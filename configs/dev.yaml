@@ -1669,7 +1669,10 @@ knowledge:
     lexical_form: unicode61_v1
     lexical_column_weights: {exact: 1.0}
     # Uses each user-declared rights class permits; a class absent here permits nothing.
-    rights_class_uses: {}
+    # Decision 498: one permissive class with every use; a record's own RightsPolicy and the
+    # request's allow_cloud still gate each use. A deployment may declare restrictive classes.
+    rights_class_uses:
+      rnd_noncommercial: [text_index, editor_reference, local_vlm, cloud_vlm, cloud_editor_reference, publish, training]
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
     lexical_weight: 0.45
@@ -1871,12 +1874,13 @@ generation_pipeline:
     max_reference_images: 4
     max_extra_vlm_calls: 3
     # Decision 319(6): what the generation-to-editing handoff may ask for; each needs the
-    # matching policy.allow_*. The flow starts closed.
+    # matching policy.allow_*. The flow starts closed, except partial_result (decision 499(2)
+    # supersedes 319(6) for this key): a labelled partial result is never a pass.
     permissions:
       pose_change: false
       layout_change: false
       global_edit: false
-      partial_result: false
+      partial_result: true
   generators:
     flux2-klein:
       kind: openai_images
@@ -2147,7 +2151,8 @@ policy:
   allow_pose_change: true
   allow_layout_change: true
   allow_global_edit: true
-  allow_partial_result: false
+  # Decision 499(2): a request may ask for a labelled partial result; it is never a pass.
+  allow_partial_result: true
   placement_approval: review_required
   # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
   # Missing structural evidence completes unverified; these invariants have no threshold.

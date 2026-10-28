@@ -53,6 +53,7 @@ from image_correction.knowledge_curator_import import (
     PlannedImport,
     RightsClassRule,
     RightsGrant,
+    cloud_retention_for,
     concept_id_for,
     describe_validation_error,
     draft_record,
@@ -425,11 +426,12 @@ def _build_records(
     issues: list[ImportIssue] = []
     publisher = class_rule.publisher
     grant = RightsGrant(
-        permissions=rights_permissions(class_rule),
+        permissions=rights_permissions(class_rule, profile.cloud_use),
         license_id=rights_class_license_id(rights_class),
         rights_holder=None,
         attribution_duties=(class_rule.duty,),
         commercial_use_allowed=class_rule.commercial_use_allowed,
+        cloud_retention_allowed=cloud_retention_for(profile.cloud_use),
     )
     for folder in folders:
         keyword = folder.text.keyword

@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -185,6 +186,7 @@ def test_automatic_add_requires_review_mode_automatic() -> None:
     data = payload()
     review = data["correction"]["review"]
     review["mode"] = "always_review"
+    without_partial_results(data)
     review.pop("automatic_protected_evidence")
     review.pop("automatic_global_pass")
     with pytest.raises(ValueError, match="require review mode automatic"):

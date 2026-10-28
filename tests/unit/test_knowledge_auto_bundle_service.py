@@ -83,6 +83,7 @@ from image_correction.references import (
 )
 from image_correction.secrets import SecretLoader
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+from tests.support.partial_off import without_partial_results
 from tests.unit import test_knowledge_api as api_fixture
 from tests.unit import test_knowledge_index as index_fixture
 
@@ -120,6 +121,7 @@ def _dev_payload(project_root: Path) -> dict[str, Any]:
     # (RuntimeSettings refuses a TTL at or below a local job deadline).
     payload["generation_pipeline"] = None
     payload["correction"] = None
+    without_partial_results(payload)  # a partial result needs the correction runtime
     # Non-default values for every auto-bundle field, so each one is proven to flow.
     knowledge["auto_bundle"].update(
         enabled=True,
@@ -196,7 +198,11 @@ def _cloud_rights_corpus(
 
 
 def _corpus_for(
-    data: bytes, *, cloud_rights: bool = False, cloud_retention: bool | None = True
+    data: bytes,
+    *,
+    cloud_rights: bool = False,
+    cloud_retention: bool | None = True,
+    license_id: str | None = None,
 ) -> tuple[tuple[KnowledgeRecord, ...], str]:
     """The index-test corpus with its asset bound to the digest of ``data``."""
 
@@ -204,6 +210,13 @@ def _corpus_for(
     records = list(index_fixture._corpus())
     if cloud_rights:
         records = _cloud_rights_corpus(records, retention=cloud_retention)
+    if license_id is not None:
+        rights = next(r for r in records if isinstance(r.payload, RightsPolicyPayload))
+        assert isinstance(rights.payload, RightsPolicyPayload)
+        classed = RightsPolicyPayload(
+            rights_policy=rights.payload.rights_policy.model_copy(update={"license_id": license_id})
+        )
+        records[records.index(rights)] = index_fixture._record(classed, domain=rights.domain)
     asset = next(record for record in records if isinstance(record.payload, AssetPayload))
     assert isinstance(asset.payload, AssetPayload)
     payload = asset.payload.model_copy(
@@ -220,8 +233,11 @@ def _seed(
     import_blob: bool = True,
     cloud_rights: bool = False,
     cloud_retention: bool | None = True,
+    license_id: str | None = None,
 ) -> str:
-    records, digest = _corpus_for(data, cloud_rights=cloud_rights, cloud_retention=cloud_retention)
+    records, digest = _corpus_for(
+        data, cloud_rights=cloud_rights, cloud_retention=cloud_retention, license_id=license_id
+    )
     if not import_blob:
         index_fixture._write(store, records)
         return digest
@@ -346,6 +362,7 @@ async def _service(
     index: Mapping[str, object] | None = None,
     cloud_rights: bool = False,
     cloud_retention: bool | None = True,
+    license_id: str | None = None,
 ):  # type: ignore[no-untyped-def]
     runtime = _runtime(project_root, project_tmp, auto=auto, bundle=bundle, api=api, index=index)
     store = KnowledgeStore(
@@ -357,6 +374,7 @@ async def _service(
         import_blob=import_blob,
         cloud_rights=cloud_rights,
         cloud_retention=cloud_retention,
+        license_id=license_id,
     )
     service = ConcreteKnowledgeProductionService(
         store=store,
@@ -2064,3 +2082,90 @@ def test_concrete_service_is_the_default_auto_bundle_service(
         )
         assert created.status_code == 409
         assert created.json()["error"]["code"] == "index_not_active"
+
+
+# R1-1 (T-CFG review 1): the live class map is checked again when a frozen bundle serves a blob.
+
+CLASS_MARKER = "rights-class:rnd_noncommercial"
+ALL_CLASS_USES = [
+    "text_index",
+    "editor_reference",
+    "local_vlm",
+    "cloud_vlm",
+    "cloud_editor_reference",
+    "publish",
+    "training",
+]
+
+
+def _with_class_map(
+    runtime: KnowledgeRuntimeSettings, uses: Mapping[str, list[str]]
+) -> KnowledgeRuntimeSettings:
+    parsed = {name: frozenset(items) for name, items in uses.items()}
+    return replace(
+        runtime, retrieval=runtime.retrieval.model_copy(update={"rights_class_uses": parsed})
+    )
+
+
+@pytest.mark.parametrize(
+    ("destination", "removed"),
+    [
+        ("local", "local_vlm"),
+        ("cloud", "cloud_vlm"),
+        ("local", "editor_reference"),
+        ("cloud", "editor_reference"),
+        ("cloud", "cloud_editor_reference"),
+    ],
+)
+async def test_r1_1_a_frozen_bundle_stops_serving_once_the_class_map_narrows(
+    project_root: Path, project_tmp: Path, destination: str, removed: str
+) -> None:
+    wide = {"rnd_noncommercial": ALL_CLASS_USES}
+    async with _service(
+        project_root,
+        project_tmp,
+        cloud_rights=destination == "cloud",
+        license_id=CLASS_MARKER,
+        index={"rights_class_uses": wide},
+    ) as env:
+        service, runtime = env.service, env.runtime
+        bundle = await service.freeze_auto_bundle(
+            _request(destination=destination), principal_id=SERVICE_PRINCIPAL_ID
+        )
+        entry = bundle.keywords[0].entries[0]
+        if removed.endswith("editor_reference"):
+            # The editor check applies to an entry that asks for the editor input.
+            assert RightsAction.USE_AS_EDITOR_INPUT in entry.candidate.required_rights_actions
+
+        async def read() -> object:
+            return await service.read_auto_bundle_blob(
+                bundle.bundle_id, env.digest, principal_id=SERVICE_PRINCIPAL_ID
+            )
+
+        # Same map: served (widening-direction control, the bytes are the entry's own).
+        assert (await read())[1].blob_id == env.digest  # type: ignore[index]
+        evenwider = {**wide, "other_class": ALL_CLASS_USES}
+        service._runtime = _with_class_map(runtime, evenwider)
+        assert (await read())[1].blob_id == env.digest  # type: ignore[index]
+        narrowed = {"rnd_noncommercial": [use for use in ALL_CLASS_USES if use != removed]}
+        service._runtime = _with_class_map(runtime, narrowed)
+        await _expect_error(read(), 409, "evidence_not_current")
+        # Widening again serves again: the refusal follows the live map, nothing is stored.
+        service._runtime = _with_class_map(runtime, wide)
+        assert (await read())[1].blob_id == env.digest  # type: ignore[index]
+        # A class removed from the map permits nothing.
+        service._runtime = _with_class_map(runtime, {})
+        await _expect_error(read(), 409, "evidence_not_current")
+
+
+async def test_r1_1_an_ordinary_licence_is_not_narrowed_by_the_class_map(
+    project_root: Path, project_tmp: Path
+) -> None:
+    async with _service(project_root, project_tmp) as env:
+        service, runtime = env.service, env.runtime
+        bundle = await service.freeze_auto_bundle(_request(), principal_id=SERVICE_PRINCIPAL_ID)
+        service._runtime = _with_class_map(runtime, {"rnd_noncommercial": []})
+        data, blob = await service.read_auto_bundle_blob(
+            bundle.bundle_id, env.digest, principal_id=SERVICE_PRINCIPAL_ID
+        )
+        assert blob.blob_id == env.digest and data

@@ -15,6 +15,7 @@ automatic bundles share one parser.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping
 from enum import StrEnum
 from types import MappingProxyType
@@ -99,9 +100,59 @@ def rights_class_of(policy: RightsPolicy) -> str | None:
 
 
 def _class_name(license_id: str | None) -> str | None:
-    if license_id is None or not license_id.startswith(RIGHTS_CLASS_PREFIX):
+    if license_id is None:
         return None
-    return license_id[len(RIGHTS_CLASS_PREFIX) :]
+    if license_id.startswith(RIGHTS_CLASS_PREFIX):
+        return license_id[len(RIGHTS_CLASS_PREFIX) :]
+    if _looks_like_class_marker(license_id):
+        # Fail closed (CF-1): a look-alike marker is a class with an invalid name, which no
+        # validated map can hold, never an ordinary licence that every use is allowed for.
+        return _SPOOFED_CLASS
+    return None
+
+
+# Safety-bound: a name no validated map holds (it fails ``RIGHTS_CLASS_NAME``).
+_SPOOFED_CLASS = "?spoofed-marker"
+
+
+# Safety-bound: scripts that hold Latin look-alike letters. An id that mixes ASCII letters with
+# one of these cannot be told from a spoof without the UTS #39 confusables table, which the
+# standard library lacks, so it is treated as a look-alike marker (fail closed).
+_LOOKALIKE_SCRIPTS = frozenset({"CYRILLIC", "GREEK", "COPTIC", "ARMENIAN", "CHEROKEE"})
+_MARKER_SKELETON = "".join(char for char in RIGHTS_CLASS_PREFIX if char.isalnum())
+
+
+def _looks_like_class_marker(license_id: str) -> bool:
+    """Whether the id reads as the class marker, whatever is inserted between its letters.
+
+    The check is by class of character, not by a list. NFKC maps full-width and other
+    compatibility forms, casefolding drops case and NFKD splits off accents. Then every
+    control, format, space, mark, punctuation, dash and symbol character is dropped, so any
+    separator or invisible insertion leaves only letters and digits. A non-ASCII letter
+    whose Unicode name ends in one Latin letter (for example the Cyrillic dotted ``i`` or the
+    dotless ``i``) counts as that letter. The id is a look-alike when the remaining skeleton
+    holds ``rightsclass``, or when ASCII letters are mixed with letters of a script that has
+    Latin look-alikes (see ``_LOOKALIKE_SCRIPTS``).
+    """
+
+    text = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", license_id).casefold())
+    skeleton: list[str] = []
+    has_ascii_letter = has_lookalike_script = False
+    for char in text:
+        category = unicodedata.category(char)
+        if char.isascii():
+            if char.isalnum():
+                skeleton.append(char)
+                has_ascii_letter = has_ascii_letter or char.isalpha()
+            continue
+        if category[0] != "L":
+            continue
+        name = unicodedata.name(char, "")
+        has_lookalike_script = has_lookalike_script or name.split(" ", 1)[0] in _LOOKALIKE_SCRIPTS
+        last = name.rsplit(" ", 1)[-1]
+        if len(last) == 1 and last.isascii() and last.isalpha():
+            skeleton.append(last.lower())
+    return _MARKER_SKELETON in "".join(skeleton) or (has_ascii_letter and has_lookalike_script)
 
 
 def class_permits(policy: RightsPolicy, use: RightsClassUse, uses: RightsClassUses) -> bool:

@@ -54,6 +54,7 @@ from tests.config_factories import (
     verification_identity_problem,
     verification_settings,
 )
+from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT, profile
 from tests.unit.test_visual_composition import _editor_inputs, _review_bundle
@@ -814,6 +815,7 @@ def test_claude_builder_runs_for_a_profile_without_vision() -> None:
     raw["vision"] = None
     raw["vlm"] = None
     raw["correction"] = None
+    without_partial_results(raw)
     raw["requirement_planner"] = None
     raw["placement_planning"] = None
     raw["claude"]["roles"]["planner_primary"]["enabled"] = False
