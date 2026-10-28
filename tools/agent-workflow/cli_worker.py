@@ -37,6 +37,8 @@ LOCK = REGISTRY.with_suffix(".lock")
 JOBS = ROOT / ".tmp" / "cli-jobs"
 # Same directory as hooks/ctx_nudge.py DEFAULT_INBOX (the hook's state root is <ROOT>/.tmp/pm-state).
 INBOX = ROOT / ".tmp" / "pm-state" / "inbox"
+# Claude Code keeps each session as <projects>/<cwd-slug>/<session_id>.jsonl; only `retire --purge-transcript` deletes one.
+CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Registry critical sections last milliseconds: a lock file older than this belongs to a launcher that died.
 STALE_LOCK_SECONDS = 30
@@ -657,6 +659,29 @@ def as_pid(value: object) -> int | None:
     return pid if pid > 0 else None
 
 
+def purge_transcript(session_id: str, projects: Path | None = None) -> list[Path]:
+    """Delete exactly the Claude transcript `<session_id>.jsonl` of a retired worker (decision 501).
+
+    Fail closed: the id must be a canonical lowercase UUID, and only a regular file (no link) directly inside
+    one project folder of `projects` is removed. Turn logs under `.tmp/cli-jobs` (cache_check.py input) stay.
+    """
+    try:
+        canonical = str(uuid.UUID(session_id))
+    except (ValueError, TypeError, AttributeError):
+        canonical = ""
+    if not session_id or canonical != session_id:
+        raise SystemExit(f"session id {session_id!r} is not a canonical UUID; nothing deleted")
+    base = (projects if projects is not None else CLAUDE_PROJECTS).resolve()
+    hits = [
+        path
+        for path in base.glob(f"*/{canonical}.jsonl")
+        if path.is_file() and not path.is_symlink() and path.resolve().parent.parent == base
+    ]
+    for path in hits:
+        path.unlink()
+    return hits
+
+
 def live_processes(entry: dict[str, Any]) -> list[str]:
     """Recorded processes of a worker entry that still run: its launcher and its `claude` child (which outlives a
     launcher that was killed without its process tree)."""
@@ -1023,6 +1048,11 @@ def main() -> int:
         action="store_true",
         help="retire a busy entry that recorded no PID (cannot be judged); never overrides a running process",
     )
+    r.add_argument(
+        "--purge-transcript",
+        action="store_true",
+        help="also delete the worker's own Claude transcript <session_id>.jsonl (decision 501); turn logs stay",
+    )
     a = ap.parse_args()
     if a.cmd == "start":
         apply_profile(ap, a)
@@ -1062,6 +1092,9 @@ def main() -> int:
             for key in ("launcher_pid", "worker_pid", "current_log"):
                 entry.pop(key, None)
             save(data)
+            if a.purge_transcript:
+                deleted = purge_transcript(str(entry.get("session_id", "")))
+                print("\n".join(f"deleted {p}" for p in deleted) or "no transcript found")
         return 0
 
     if a.cmd == "notify":

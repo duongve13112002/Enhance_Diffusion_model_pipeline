@@ -127,3 +127,22 @@ Bind every implementer, reviewer and the PM.
 - **Fix-round cap (336):** a capped number of fix rounds, then one user question; definition and count: [PM_WORKFLOW_RULES](tasks/PM_WORKFLOW_RULES.md).
 
 **Implementation starts only after an explicit user command.** Requested discovery, research and documentation may proceed within their stated scope.
+
+<!-- ORCHESTRATION:START -->
+### Agent orchestration (orchestrator only; if you are an assigned agent, skip this block)
+- CURRENT MODE: DELEGATE
+  - DELEGATE (default): delegate to Claude/Codex/Antigravity agents following `.agents/ORCHESTRATION.md`.
+  - SOLO: the orchestrator does everything itself, creates no agent and delegates nothing.
+  - Only the user changes the mode. On a permanent change request, update the "CURRENT MODE" line in both CLAUDE.md and AGENTS.md.
+- In DELEGATE mode: before assigning work, read `.agents/ORCHESTRATION.md` and follow it. After a compaction, or when unsure of a rule, read it again.
+- Agent state: `.agents/registry.json`. Log: `.agents/log.md`.
+<!-- ORCHESTRATION:END -->
+
+<!-- AGENT-WORKER:START -->
+### When you are an assigned agent (dev or QA)
+- You may receive several consecutive tasks in one session. Each message starting with [NEW TASK], [QA FEEDBACK], [EVALUATE] or [RETEST] is a separate piece of work.
+- Work only within the current task's scope. Do not change earlier work unless the message asks (if you must, give the reason in the report).
+- Report in the format the assignment message asks for.
+- Never change your own model, effort or session configuration.
+- Never create sub-agents unless the assignment message asks for it.
+<!-- AGENT-WORKER:END -->
