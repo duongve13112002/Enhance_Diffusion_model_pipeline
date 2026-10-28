@@ -622,3 +622,49 @@ Configuration impact (Configuration audit rows to fill at handoff; every value i
 Finish line (checkable): (1) `verify_text` returns the documented status and reasons for every table row of the reason-code list, proven by tests; (2) a request with `text_check` set is accepted and the result is bound into the job disposition; (3) with `mode=off` the case may pass on its other requirements with the label "text not checked" and the row reads "not checked"; (4) with `min_agreeing_readers=2` and one reader answering the case is `text_unverified` and never passes; (5) the model-memory pass is off in every committed profile and passes only with two distinct confirmers and the label; (6) no new per-language word list (grep proof); (7) C2 imports `text_check.verify_text` and has no OCR or comparison code of its own; (8) golden digests re-pinned key by key; (9) ruff and mypy clean; (10) `not_run` list names live OCR and cloud readers (S6).
 
 Risks: the planner prompt change (E2d) can move planner behaviour on the pre-registered set and needs its own measurement; the `đ`/`d` treatment in lenient mode is a product choice (Q4); cloud readers depend on S6 timing; the report column (346) is outside E2 (Q5). STOP here: no implementation until the PM approves this plan.
+
+## E2 go: PM answers and E2a attempt 1 (tests first), 2026-10-29
+
+PM answers (pending user review): Q1 TEXT requirement kind, the planner copies a verbatim prompt excerpt, one surrounding quote pair is stripped and recorded, no new request field, a planner-bypassed or failed job is "text not checked", C2 reads the expected text from the ledger TEXT requirement. Q2 quorum of complete matching readers, failed/incomplete readers excluded, empty complete read is `text_missing` on a positive and a match on a negative requirement, refuse `min_agreeing_readers` above the reader count at load. Q4 lenient = NFKD, drop Mn, case-fold, drop Z*, P*, Cf, `đ` read as `d`, no homoglyph folding. Q3 and Q5 yes.
+
+Step state: base is E1 only, so per the PM message only the E2a tests are tracked now (`tests/unit/test_text_check.py`, 104 tests). The module itself is a scratch file (`.tmp/e2a/text_check.py`, 441 lines, ruff and mypy clean) that proved the tests; it moves to `src/image_correction/text_check.py` after the PM fast-forwards this worktree. Nothing else is changed.
+
+Design decisions made beyond the PM answers (each pinned by a test; flag if wrong):
+
+- D1. Match unit is a contiguous run of whole OCR lines, not a substring: `STOPS` and `NON STOP` do not satisfy `STOP` in either mode. Cost: a line that merges the wanted text with other text fails closed (`text_mismatch`). Reason: lenient mode drops spacing, so a substring test would pass added letters, which decision 347 says must fail.
+- D2. Expectations are typed `present | absent | none`, so one function serves the negative requirement (`none`: complete empty read matches), the removal of an old text (`absent`: the folded text anywhere in the reading is a violation) and the C2 edit (`present NEW`, `absent OLD`).
+- D3. Status `matched | mismatch | unverified | not_checked`; `matched` iff at least `k` complete readers match (`k` > matching readers is never a pass; monotone in `k`). Healthy readers that all miss -> `mismatch`; a split below `k` -> `unverified` (`text_readers_disagree`); extra dissent past the quorum is recorded as `text_reader_dissent`, not a failure (348).
+- D4. Duplicate `reader_id` or duplicate `identity_sha256` makes the whole call `unverified` (`text_duplicate_reader`): one model cannot count twice.
+- D5. Never raises on bad data: invalid mode, quorum, expectation or image bytes return `unverified` with `text_invalid_*`/`text_expected_empty`; `not_checked` only for `text_off`, `text_planner_bypassed`, `text_planner_failed`, and C2 must treat it as a failure. A reader exception becomes an excluded reader and its message is not stored.
+- D6. `verify_text` asks all readers concurrently (thread pool, one per reader); the per-call deadline is the OCR client's (E2b). `off` and invalid calls ask no reader.
+
+Interface for C2 (final): `verify_text(expectations: tuple[TextExpectation, ...], image_bytes, *, mode, min_agreeing_readers, readers) -> TextCheckResult(status, mode, label, reason_codes, verdicts, agreeing_readers, min_agreeing_readers)`, `.verified` is `status == "matched"`; pure judge `judge_text(expectations, readings, ...)`; `extract_prompt_excerpt(prompt, candidate) -> ExcerptCheck(excerpt=PromptExcerpt(text NFC, quotes_stripped), reason_code)`; `not_checked(reason)`. Reasons: `text_matched`, `text_mismatch`, `text_missing`, `text_unexpected`, `text_reader_unavailable`, `text_reader_incomplete`, `text_reader_dissent`, `text_quorum_not_met`, `text_readers_disagree`, `text_duplicate_reader`, `text_expected_empty`, `text_invalid_expected|mode|quorum|image`, `text_off`, `text_planner_bypassed`, `text_planner_failed`.
+
+Pre-mortem disposition (rows N or P of `.tmp/agy-work/pm-e2/REVIEW.md`):
+
+| Row | Class | Disposition |
+|---|---|---|
+| 4 homoglyph | P | test `test_a_homoglyph_from_another_script_is_never_folded_into_latin` (both modes) |
+| 5 Cf | N | tests for ZWSP, ZWNJ, ZWJ, BOM, WJ, soft hyphen; mutant M3 |
+| 6 full-width | P | test via NFKD; mutant M5c |
+| 7 CJK/Thai spacing | P | test `test_unspaced_scripts_match_across_spacing_in_lenient_mode_only` |
+| 8 RTL | N | LRM/RLM tests; written refusal: no bidi reordering, a reversed visual order is a mismatch (test) |
+| 9 negative text | N | tests `none` kind: empty read passes, rendered text `text_unexpected` |
+| 10 removal | P | tests `absent` kind, partial and strict cases |
+| 11 occurrence count | N | written refusal (COUNT pipeline owns counts; OCR text merges objects), pinned by `test_the_number_of_occurrences_is_not_judged_here` |
+| 12, 13 hallucinated or translated excerpt | P | tests on `extract_prompt_excerpt` (`text_invalid_expected`); the planner-side wiring is E2d |
+| 14 region binding | N | written refusal (whole-image verdict, no box input), pinned by `test_the_verdict_is_for_the_whole_image_not_a_region` |
+| 15 C2 old and new text | P | test `test_a_text_edit_needs_the_new_text_and_no_old_text` |
+| 17 GPU lease | P | lands in E2b: a lease-conflict reply from the OCR service is an excluded reader (test there; `text_check` already excludes any raising reader) |
+| 18 resumed job digest | P | lands in E2c: the text profile (mode, readers, quorum) is in the identity payload and a changed reader list changes the digest (test there) |
+| 1-3, 16, 19-26 | Y | covered: rows 1-3, 23, 24 by tests here; 16, 22 by reader-exception and incomplete-read tests; 19-21, 25, 26 land in E2b/E2c/E2f as planned |
+
+Checks (E2a attempt 1; run through `test_slot.py`, `-n 2`, import origin asserted as the scratch copy): `tests/unit/test_text_check.py` 104 passed under the `ci` profile and again under `--hypothesis-profile=explore` (13 s). `ruff format --check tests/unit/test_text_check.py .tmp/e2a/text_check.py`: `2 files already formatted`; `ruff check`: `All checks passed!`; `mypy` on both: `Success: no issues found in 2 source files` (the module was checked at its scratch path).
+
+Mutants (scratch copy, focused tests only): 14 run on the module. M1 quorum ignored, M2 incomplete counted, M3 Cf kept, M4 `đ` unmapped, M5c NFD for both folds, M6 containment instead of runs, M7 `none` ignores text, M8 missing reported as mismatch, M9 duplicate identity allowed, M10 `verify_text` asks readers when off, M11 quotes not recorded, M12 verbatim check dropped, M13 clear miss not a mismatch, M14 `absent` by runs: all KILLED. M5 and M5b (NFD in only one of the two NFKD steps) SURVIVED: equivalent mutants, because each step alone already yields the NFKD fold (M5c, which changes both, is killed).
+
+Configuration audit (E2a): no configuration is read or written by this attempt. Classification of the literals in the scratch module: the three modes and the label/reason strings `protocol-bound`; the quote-pair set `protocol-bound` (delimiters, not spelling); the `đ`->`d` map `protocol-bound` (decision 347 definition, PM Q4); the fold-loop bound `safety-bound`; `min_agreeing_readers` and the reader list have no default in source and arrive from the profile in E2c (`configurable`, refusal tests land there). No `defect`.
+
+`not_run`: the module under `src/` and the E2a source checks in the final tree (waits for the PM fast-forward); a run of the full suite (worktrees never run it); any live OCR (no server); mutants M13 re-run only on the refactored module (killed), the rest ran on the same module text except the `finish()` refactor, rerun in full afterwards (14/14 as listed).
+
+Handoff labels. Current status: E2a tests tracked (104 passing against the scratch module); module and E2b-E2g not started. Already done: Step 0 plan, pre-mortem disposition, tests, scratch module, mutants. Next agent must do: after the fast-forward, move `.tmp/e2a/text_check.py` to `src/image_correction/text_check.py` (re-run the tests, ruff, mypy, 3 mutants), then E2b, E2c (re-point `TEXT_CHECK_MODES` in `generation_pipeline.py` to `text_check`). Must not repeat: the fold-property search (explore profile ran clean) and the equivalent mutants M5/M5b.
