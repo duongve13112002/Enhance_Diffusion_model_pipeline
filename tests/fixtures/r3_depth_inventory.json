@@ -3033,23 +3033,13 @@
   },
   {
     "file": "vast_flow_profile.py",
-    "function": "load_spec",
-    "parser": "json_depth.loads_bounded",
+    "function": "_loads_bounded",
+    "parser": "json.loads",
     "ordinal": 1,
-    "call": "loads_bounded(data.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_no_duplicates)",
+    "call": "json.loads(text, **kwargs)",
     "bounded": false,
-    "class": "BOUNDED",
-    "reason": "Committed flow-profile spec read by the offline Vast flow tool: bytes capped by MAX_SPEC_BYTES before the parse, then parsed at the stored-artifact ceiling MAX_STORED_JSON_DEPTH with duplicate keys refused."
-  },
-  {
-    "file": "vast_flow_profile.py",
-    "function": "_read_json_file",
-    "parser": "json_depth.loads_bounded",
-    "ordinal": 1,
-    "call": "loads_bounded(data.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
-    "bounded": false,
-    "class": "BOUNDED",
-    "reason": "Run plans and the transfer manifest read by the offline Vast flow tool: a capped read (MAX_JSON_FILE_BYTES) before the parse, then parsed at the stored-artifact ceiling MAX_STORED_JSON_DEPTH; every refusal is an OSError or ValueError the five callers map to a FlowProfileError."
+    "class": "SCANNER-PARSER",
+    "reason": "Single leaf parser of the Vast flow tool, which the host's python3 runs before the venv exists (json_depth uses 3.12 syntax): it takes the exact text just guarded by the stdlib _nesting_exceeds of vast_host against MAX_JSON_DEPTH (64). load_spec caps bytes by MAX_SPEC_BYTES and passes the duplicate-key hook; _read_json_file caps bytes by MAX_JSON_FILE_BYTES; a refusal is an OSError or ValueError the callers map to a FlowProfileError."
   },
   {
     "file": "vast_host.py",

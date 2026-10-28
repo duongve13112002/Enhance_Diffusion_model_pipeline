@@ -215,16 +215,104 @@ def test_committed_spec_latency_targets_follow_the_documented_limits() -> None:
     }
 
 
-def test_the_module_imports_nothing_heavy_at_the_top() -> None:
-    # run_flow.sh imports the module before the venv exists, on the host's stdlib python.
-    tree = ast.parse((ROOT / "src/image_correction/vast_flow_profile.py").read_text("utf-8"))
-    top: set[str] = set()
-    for node in tree.body:
+PACKAGE = "image_correction"
+# run_flow.sh and the vast_host callers run these on the host's plain python3 (3.10 minimum)
+# before the project venv exists; importing the package runs its __init__ first.
+HOST_RUN_MODULES = ("__init__", "vast_host", "vast_flow_profile")
+HOST_PYTHON = (3, 10)
+
+
+def _module_level_imports(tree: ast.Module, module: str) -> list[tuple[str, bool]]:
+    """Every import that runs when the module loads, as (dotted name, may be a submodule).
+
+    Statements inside a def or class body are skipped (they run only when called), those inside
+    if/try/with at module level are not. A relative import is resolved against the package.
+    """
+
+    found: list[tuple[str, bool]] = []
+    pending: list[ast.stmt] = list(tree.body)
+    while pending:
+        node = pending.pop()
         if isinstance(node, ast.Import):
-            top.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and not node.level:
-            top.add((node.module or "").split(".")[0])
-    assert top <= set(sys.stdlib_module_names) | {"__future__"}
+            found.extend((alias.name, False) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                # The package is flat: a leading dot (also in ``__init__``) names the package.
+                base = ".".join([PACKAGE, *([base] if base else [])])
+            found.append((base, False))
+            found.extend((f"{base}.{alias.name}", True) for alias in node.names)
+        elif not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            for field_name in ("body", "orelse", "finalbody", "handlers"):
+                pending.extend(getattr(node, field_name, []))
+    return found
+
+
+def _host_import_problems(source: Path, roots: tuple[str, ...] = HOST_RUN_MODULES) -> list[str]:
+    """Imports reached from ``roots`` that are neither stdlib nor project files parseable on 3.10.
+
+    ``source`` is the directory of the package. Relative and absolute project imports are both
+    followed, so a 3.12-only leaf such as ``json_depth`` is found wherever it is imported from.
+    """
+
+    problems: list[str] = []
+    seen: set[str] = set()
+    pending = list(roots)
+    stdlib = set(sys.stdlib_module_names) | {"__future__"}
+    while pending:
+        module = pending.pop()
+        if module in seen:
+            continue
+        seen.add(module)
+        path = source / f"{module}.py"
+        try:
+            text = path.read_text("utf-8")
+            tree = ast.parse(text, filename=str(path), feature_version=HOST_PYTHON)
+        except (OSError, SyntaxError) as error:
+            problems.append(f"{module}: {type(error).__name__}: {error}")
+            continue
+        for name, maybe_module in _module_level_imports(tree, module):
+            top, _, rest = name.partition(".")
+            if top == PACKAGE:
+                child = rest.split(".")[0] or "__init__"
+                if maybe_module and not (source / f"{child}.py").exists():
+                    continue
+                pending.append(child)
+            elif top not in stdlib and not maybe_module:
+                problems.append(f"{module}: imports {name}, which is not in the standard library")
+    return problems
+
+
+def test_the_modules_the_host_python_imports_are_stdlib_only_and_parse_as_python_310() -> None:
+    assert _host_import_problems(ROOT / "src" / PACKAGE) == []
+
+
+def test_the_host_import_guard_follows_relative_imports_to_a_python_312_leaf(
+    tmp_path: Path,
+) -> None:
+    # json_depth uses the PEP 695 ``type`` statement; the guard used to skip relative imports.
+    package = tmp_path / PACKAGE
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "vast_host.py").write_text("import json\n", encoding="utf-8")
+    (package / "leaf.py").write_text("type Alias = int | str\n", encoding="utf-8")
+    (package / "vast_flow_profile.py").write_text("from .leaf import Alias\n", encoding="utf-8")
+    problems = _host_import_problems(package)
+    assert len(problems) == 1 and problems[0].startswith("leaf: SyntaxError"), problems
+    (package / "vast_flow_profile.py").write_text("from . import leaf\n", encoding="utf-8")
+    assert [p for p in _host_import_problems(package) if p.startswith("leaf:")]
+    (package / "vast_flow_profile.py").write_text(
+        f"from {PACKAGE}.leaf import Alias\n", encoding="utf-8"
+    )
+    assert [p for p in _host_import_problems(package) if p.startswith("leaf:")]
+    (package / "vast_flow_profile.py").write_text("import yaml\n", encoding="utf-8")
+    assert _host_import_problems(package) == [
+        "vast_flow_profile: imports yaml, which is not in the standard library"
+    ]
+    (package / "vast_flow_profile.py").write_text(
+        "def later() -> None:\n    import yaml\n    from .leaf import Alias\n", encoding="utf-8"
+    )
+    assert _host_import_problems(package) == []
 
 
 @pytest.mark.parametrize("key", sorted(RAW_SPEC))
@@ -1613,7 +1701,7 @@ def mini(tmp_path: Path) -> Path:
     copy_tracked_tree(ROOT, root, "configs/vast")
     package = root / "src/image_correction"
     package.mkdir(parents=True)
-    for name in ("__init__.py", "json_depth.py", "vast_host.py", "vast_flow_profile.py"):
+    for name in ("__init__.py", "vast_host.py", "vast_flow_profile.py"):
         shutil.copy2(ROOT / "src/image_correction" / name, package / name)
     shim = root / "shim"
     shim.mkdir()
