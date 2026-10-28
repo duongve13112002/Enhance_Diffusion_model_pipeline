@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import shutil
 import sys
 from argparse import Namespace
 from dataclasses import dataclass, replace
@@ -101,6 +100,7 @@ from image_correction.support_assembly import (
     policy_sha256,
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
+from tests.support.tracked_configs import copy_tracked_tree
 
 ROUTE = "sdxl-images-edit"
 # The wire alias (transport only) and the descriptor id (recorded planner identity, D-V1).
@@ -216,7 +216,7 @@ async def _planned_parent(
     root = project_tmp / "fork-project"
     root.mkdir()
     for directory in ("configs", "prompts"):
-        shutil.copytree(project_root / directory, root / directory)
+        copy_tracked_tree(project_root, root, directory)
 
     def require_test_environment(_resolved: object) -> None:
         assert sys.prefix != sys.base_prefix

@@ -1114,7 +1114,7 @@ def test_default_provenance_bytes_omit_optional_geometry_and_source_hash(tmp_pat
     expected = {
         name: provenance.model_dump(mode="json")[name]
         for name in type(provenance).model_fields
-        if name not in {"qwen_geometry", "source_sha256"}
+        if name not in {"qwen_geometry", "source_sha256", "denoise_schedule"}
     }
     assert (
         provenance.model_dump_json().encode()

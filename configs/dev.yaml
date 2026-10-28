@@ -584,6 +584,7 @@ editor:
       capability_evidence_sha256: "2d3a3cbcdd2f4cd90d39f11999d7d60c460cf162c0073b7c105343a4d9bcc837"
   gemini:
     enabled: true
+    trust_env: false
     model: gemini-3.1-flash-lite-image
     api_key_file: ./.secrets/gemini.api-key
     output_resolution: 1024
@@ -831,6 +832,8 @@ editor:
       reference_max_aspect_error: 0.02
       inference_steps: 4
       guidance_scale: 8.0
+      # At 4 steps every strength in (0.75, 1.0] runs all 4 steps from pure noise (the
+      # pipeline starts at step int(4 - 4 * strength)); the job record shows `denoise_schedule`.
       strength: 0.8
       enable_model_cpu_offload: false
       enable_vae_tiling: true
@@ -1449,6 +1452,7 @@ requirement_planner:
       attempts: 2
   gemini_fallback:
     enabled: false
+    trust_env: false
     model: gemini-3.1-flash-lite
     repair_attempts: 0
     transport_retries: 0
@@ -1516,6 +1520,7 @@ vlm_diagnostic:
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null
   enabled: false
+  trust_env: false
   purpose: evaluation_only
   data_boundary: third_party
   provider: gemini_developer_api
@@ -1530,7 +1535,7 @@ vlm_diagnostic:
   request_timeout_seconds: 120.0
   max_response_bytes: 1048576
   max_output_tokens: 8192
-  max_total_image_bytes: 20971520
+  max_total_image_bytes: 20000000  # at most the API's inline limit, read as 20,000,000 bytes (decision 479)
   sampling_temperature: null
   response_format_mode: provider_json_schema
   evidence_directory: ./runs/vlm-diagnostic
@@ -1664,7 +1669,10 @@ knowledge:
     lexical_form: unicode61_v1
     lexical_column_weights: {exact: 1.0}
     # Uses each user-declared rights class permits; a class absent here permits nothing.
-    rights_class_uses: {}
+    # Decision 498: one permissive class with every use; a record's own RightsPolicy and the
+    # request's allow_cloud still gate each use. A deployment may declare restrictive classes.
+    rights_class_uses:
+      rnd_noncommercial: [text_index, editor_reference, local_vlm, cloud_vlm, cloud_editor_reference, publish, training]
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
     lexical_weight: 0.45
@@ -1873,14 +1881,15 @@ generation_pipeline:
     # Decision 282c: rounds asked of the correction service (its execution.max_edit_rounds caps it).
     max_edit_rounds: 2
     max_reference_images: 4
-    max_extra_vlm_calls: 1
+    max_extra_vlm_calls: 3
     # Decision 319(6): what the generation-to-editing handoff may ask for; each needs the
-    # matching policy.allow_*. The flow starts closed.
+    # matching policy.allow_*. The flow starts closed, except partial_result (decision 499(2)
+    # supersedes 319(6) for this key): a labelled partial result is never a pass.
     permissions:
       pose_change: false
       layout_change: false
       global_edit: false
-      partial_result: false
+      partial_result: true
   generators:
     flux2-klein:
       kind: openai_images
@@ -2151,7 +2160,8 @@ policy:
   allow_pose_change: true
   allow_layout_change: true
   allow_global_edit: true
-  allow_partial_result: false
+  # Decision 499(2): a request may ask for a labelled partial result; it is never a pass.
+  allow_partial_result: true
   placement_approval: review_required
   # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
   # Missing structural evidence completes unverified; these invariants have no threshold.
@@ -2165,7 +2175,7 @@ execution:
   max_concurrent_requests: 2
   # Decision 282c: same-editor edit rounds maximum (edit, verify, re-edit the missing part).
   max_edit_rounds: 2
-  max_extra_vlm_calls: 1
+  max_extra_vlm_calls: 3
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
@@ -2328,6 +2338,16 @@ correction:
       editor_placed:
         pass_policy: unverified
         timeout_seconds: 120.0
+      # Decision 502 (R-261): a boxes-mode placement passes only when the final image was
+      # verified by a listed model that is not the placement (planner) model; the count
+      # still needs the qualified route (decisions 309, 316). Listing a model attests
+      # nothing by itself: the verifier in use is the verification block. Use unverified
+      # with verifiers: [] to keep every automatic placement completed_unverified.
+      post_edit_verification:
+        pass_policy: independent
+        verifiers:
+          - provider_id: claude
+            model_id: claude-haiku-5-5
     # Decision 295 F2: automatic REMOVE-k of a typed exact counted surplus; see
     # configs/services/correction.example.yaml.
     automatic_count_removal:

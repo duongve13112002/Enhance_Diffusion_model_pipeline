@@ -236,6 +236,7 @@ def _place(
         responses=[],
         prompt=cast(Any, None),
         started=time.monotonic() if started is None else started,
+        extra_call_budget=request.policy.max_extra_vlm_calls,
     )
     return outcome, evidence
 

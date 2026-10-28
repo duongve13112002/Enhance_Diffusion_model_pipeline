@@ -367,6 +367,7 @@ def make_gemini_editor_settings(**kwargs: Any) -> GeminiEditorSettings:
                 "max_output_pixels": 4_194_304,
                 "max_total_input_bytes": 256 * 1024 * 1024,
                 "max_safe_transport_attempts": 1,
+                "trust_env": False,
             },
         )
     )
@@ -382,6 +383,7 @@ def make_gemini_planner_settings(**kwargs: Any) -> GeminiFlashLitePlannerSetting
                 "timeout_seconds": 120.0,
                 "max_response_bytes": 1_048_576,
                 "sampling_temperature": None,
+                "trust_env": False,
             },
         )
     )
@@ -904,6 +906,7 @@ def gemini_generator_payload(**changes: object) -> dict[str, object]:
         "max_transport_attempts": 1,
         "max_concurrent_requests": 2,
         "request_timeout_seconds": 180.0,
+        "trust_env": False,
         "max_candidate_bytes": 16_777_216,
         "max_output_pixels": 4_194_304,
         "cloud_references": "forbidden",

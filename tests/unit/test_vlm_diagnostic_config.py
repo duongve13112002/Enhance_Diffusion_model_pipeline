@@ -18,6 +18,8 @@ from image_correction.config import (
 )
 from image_correction.gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from tests.config_factories import make_execution_settings, verification_settings
+from tests.support.partial_off import without_partial_results
+from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_non_runtime
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +49,7 @@ def enabled_payload(**overrides: Any) -> dict[str, Any]:
     payload["vlm_diagnostic"] = diagnostic_block(**values)
     payload["policy"]["allow_cloud"] = True
     payload["correction"] = None
+    without_partial_results(payload)
     return payload
 
 
@@ -112,7 +115,7 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
     }
     profiles = [
         path
-        for path in sorted((ROOT / "configs").rglob("*.yaml"))
+        for path in sorted(tracked_configs(ROOT, "*.yaml"))
         # configs/overlays/ holds key fragments to apply to a profile, not profiles;
         # configs/hosts/ holds host resource profiles (host-resources/1), not runtime profiles.
         if path.name not in skipped
@@ -297,7 +300,7 @@ def test_paid_call_cap_is_required_and_has_no_source_ceiling() -> None:
         ("thinking_level", "off"),
         ("response_format_mode", "json_object"),
         ("sampling_temperature", 2.5),
-        ("max_total_image_bytes", 20 * 1024 * 1024 + 1),
+        ("max_total_image_bytes", 20_000_000 + 1),
         ("max_response_bytes", 0),
         ("request_timeout_seconds", 0.0),
         ("request_timeout_seconds", float("nan")),

@@ -85,6 +85,8 @@ def _rel(project_root: Path, path: Path) -> str:
 
 def _profile_in(project_root: Path, project_tmp: Path, **overrides: Any) -> CuratorImportProfile:
     staging = _rel(project_root, project_tmp / "staging")
+    # The committed example is opt-out of the cloud (decision 499(3)); these tests opt in.
+    overrides.setdefault("cloud_use", "granted")
     return example_profile(project_root, staging_dir=staging, **overrides)
 
 
@@ -154,11 +156,17 @@ def _codes(issues: Any) -> list[str]:
 # --- profile -----------------------------------------------------------------------------
 
 
-def test_example_profile_loads_and_never_grants_cloud(profile: CuratorImportProfile) -> None:
+def test_example_profile_loads_and_no_row_grants_cloud(profile: CuratorImportProfile) -> None:
+    # Decision 498: the cloud grant is the profile's cloud_use, never a licence row.
     assert profile.licenses
+    # The committed example is opt-out of the cloud (decision 499(3)); granted is a profile edit.
+    assert profile.cloud_use == "denied"
     for rule in profile.licenses.values():
         assert RightsAction.SEND_TO_CLOUD not in rule.granted_actions
-        assert rights_permissions(rule)[RightsAction.SEND_TO_CLOUD] is RightsDecision.DENIED
+        committed = rights_permissions(rule, profile.cloud_use)
+        assert committed[RightsAction.SEND_TO_CLOUD] is RightsDecision.DENIED
+        granted = rights_permissions(rule, "granted")
+        assert granted[RightsAction.SEND_TO_CLOUD] is RightsDecision.GRANTED
 
 
 def test_profile_rejects_cloud_grant_and_overlapping_identities(project_root: Path) -> None:
@@ -683,7 +691,8 @@ def test_records_carry_source_licence_author_and_standard_prohibitions(
     policy = rights.payload.rights_policy
     assert (policy.license_id, policy.rights_holder) == ("CC-BY-SA-4.0", "A. Photographer")
     assert any("ShareAlike" in duty for duty in policy.attribution_duties)
-    assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.DENIED
+    assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.GRANTED
+    assert policy.cloud_retention_allowed is True
     transfers = [r.payload for r in by_kind[KnowledgeRecordKind.TRANSFER_POLICY]]
     for transfer in transfers:
         assert isinstance(transfer, TransferPolicyPayload)
@@ -705,7 +714,7 @@ def test_records_carry_source_licence_author_and_standard_prohibitions(
 @pytest.mark.parametrize(
     "license_id", sorted(example_profile(Path(__file__).resolve().parents[2]).licenses)
 )
-def test_every_allowlisted_licence_maps_without_cloud_grant(
+def test_every_allowlisted_licence_maps_with_the_profile_cloud_grant(
     project_root: Path, project_tmp: Path, license_id: str
 ) -> None:
     profile = _profile_in(project_root, project_tmp)
@@ -720,10 +729,11 @@ def test_every_allowlisted_licence_maps_without_cloud_grant(
         if isinstance(r.payload, RightsPolicyPayload)
     )
     assert policy.license_id == license_id
-    assert policy.permissions == rights_permissions(rule)
-    assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.DENIED
+    assert policy.permissions == rights_permissions(rule, profile.cloud_use)
+    assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.GRANTED
+    assert policy.cloud_retention_allowed is True
     granted = {a for a, d in policy.permissions.items() if d is RightsDecision.GRANTED}
-    assert granted == set(rule.granted_actions)
+    assert granted == set(rule.granted_actions) | {RightsAction.SEND_TO_CLOUD}
     assert policy.commercial_use_allowed == rule.commercial_use_allowed
     assert any("ShareAlike" in d for d in policy.attribution_duties) == rule.share_alike
 
@@ -745,7 +755,8 @@ def test_licence_override_changes_the_stored_permissions(
         if isinstance(r.payload, RightsPolicyPayload)
     )
     assert RightsAction.USE_AS_EDITOR_INPUT not in policy.permissions
-    assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.DENIED
+    # A narrower licence row does not narrow the profile-wide cloud choice (decision 498).
+    assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.GRANTED
 
 
 # --- idempotency, dry run, conflicts -----------------------------------------------------
@@ -1010,13 +1021,22 @@ def test_reimport_of_unknown_licence_is_an_issue_and_cloud_grants_are_replaced(
         tampered.append(record.model_dump_json())
     sources = {path: source.read() for path, source in original.sources.items()}
     jsonl2, archive2 = write_import_set(project_tmp / "tampered", tampered, sources)
-    planned, _ = _reimport(project_root, project_tmp, jsonl2, archive2)
+    # The grant comes from the profile only (decision 498): a denied profile replaces it ...
+    planned, _ = _reimport(project_root, project_tmp, jsonl2, archive2, cloud_use="denied")
     assert not planned.issues
     for record in planned.records:
         if isinstance(record.payload, RightsPolicyPayload):
-            permissions = record.payload.rights_policy.permissions
-            assert permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.DENIED
+            policy = record.payload.rights_policy
+            assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.DENIED
+            assert policy.cloud_retention_allowed is None
     assert any(note.code == "rights_permissions_replaced" for note in planned.notes)
+    # ... and a granted profile writes both the grant and the retention statement.
+    granted_plan, _ = _reimport(project_root, project_tmp, jsonl2, archive2)
+    for record in granted_plan.records:
+        if isinstance(record.payload, RightsPolicyPayload):
+            policy = record.payload.rights_policy
+            assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.GRANTED
+            assert policy.cloud_retention_allowed is True
     narrow = {n: r for n, r in example_profile(project_root).licenses.items() if n != "CC0-1.0"}
     unknown, _ = _reimport(project_root, project_tmp, jsonl, archive, licenses=narrow)
     assert "unknown_license" in _codes(unknown.issues)
@@ -1124,7 +1144,7 @@ _CACHE: list[KnowledgeRecord] = []
 def _BASE_RECORDS() -> list[KnowledgeRecord]:  # noqa: N802
     if not _CACHE:
         root = Path(__file__).resolve().parents[2]
-        profile = example_profile(root)
+        profile = example_profile(root, cloud_use="granted")
         folder_files = {"a.png": png_bytes((9, 9, 9)), "b.png": png_bytes((99, 9, 9))}
         # Planning needs real files; build them in memory through the profile builders.
         import tempfile
@@ -1161,7 +1181,7 @@ _NAMES = st.text(
 @given(concepts=st.lists(_NAMES, min_size=1, max_size=3, unique_by=str.casefold))
 def test_property_folder_import_only_produces_pending_drafts(concepts: list[str]) -> None:
     root = Path(__file__).resolve().parents[2]
-    profile = example_profile(root)
+    profile = example_profile(root, cloud_use="granted")
     import tempfile
 
     with tempfile.TemporaryDirectory(dir=root / ".tmp") as scratch:
@@ -1187,7 +1207,7 @@ def test_property_folder_import_only_produces_pending_drafts(concepts: list[str]
         assert record.review.reviewed_by is None
         if isinstance(record.payload, RightsPolicyPayload):
             permissions = record.payload.rights_policy.permissions
-            assert permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.DENIED
+            assert permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.GRANTED
 
 
 def test_the_import_stamps_the_concept_kind_on_an_asset_only_when_the_profile_says_so(

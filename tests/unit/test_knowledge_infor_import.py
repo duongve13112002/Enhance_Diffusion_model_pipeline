@@ -297,7 +297,8 @@ def test_concept_description_contract_refuses_unsafe_text(description: str) -> N
 @pytest.fixture
 def profile(project_root: Path, project_tmp: Path) -> CuratorImportProfile:
     staging = (project_tmp / "staging").relative_to(project_root).as_posix()
-    return example_profile(project_root, staging_dir=staging)
+    # The committed example is opt-out of the cloud (decision 499(3)); this fixture opts in.
+    return example_profile(project_root, staging_dir=staging, cloud_use="granted")
 
 
 @pytest.fixture
@@ -382,7 +383,8 @@ def test_records_are_pending_drafts_with_the_class_licence_and_no_aliases(
         policy = item.rights_policy
         assert policy.license_id == f"rights-class:{CLASS}"
         assert policy.commercial_use_allowed is False
-        assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.DENIED
+        assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.GRANTED
+        assert policy.cloud_retention_allowed is True
         assert policy.permissions[RightsAction.USE_AS_EDITOR_INPUT] is RightsDecision.GRANTED
         assert "declared by the user" in policy.attribution_duties[0]
     locators = {item.source_locator for item in _payloads(planned, SourceDocumentPayload)}

@@ -240,7 +240,10 @@ class InProcessGenerationCorrector:
                 preservation_mode=settings.preservation_mode,
                 max_edit_rounds=settings.max_edit_rounds,
                 max_reference_images=settings.max_reference_images,
+                # An explicit null asks for unlimited; the unset policy value would instead
+                # follow the deployment cap.
                 max_extra_vlm_calls=settings.max_extra_vlm_calls,
+                extra_vlm_calls_unlimited=settings.max_extra_vlm_calls is None,
             ),
             provider_profile_id=cast(str, settings.provider_profile_id),
             output_dir=f"{self._output_root}/{handoff.job_id}/{_OUTPUT_LEAF}",

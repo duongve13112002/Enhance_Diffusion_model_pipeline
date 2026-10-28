@@ -96,6 +96,8 @@ Record the environment path, interpreter identity, dependency command, effective
 - **Coverage:** the 85% gate is measured on Ubuntu only. The Windows leg runs the same tests without coverage tracing.
 - **Local runs:** local full suites on the development laptop stay serial unless the PM chooses at most two workers, to limit heat.
 
+The `gemini` VLM provider (R3-VLMN-R3, [note](note/R3-gemini-vlm-provider.md)) adds no dependency: it uses the `google-genai==2.23.0` already pinned in `requirements-editor.txt`, and the adapter refuses another installed version (`vlm_gemini_sdk_unavailable`). Every Gemini client is built by `gemini_client_pin.pinned_gemini_client`, because that SDK version lets `GOOGLE_GEMINI_BASE_URL` redirect a client that names no `base_url`; a new SDK version needs the pin re-checked (`test_gemini_client_pin.py` runs the real SDK under a hostile environment). Checked on the installed source only; no compatibility lock and no live call.
+
 Claude VLM roles use `anthropic==1.12.1`, pinned beside google-genai in `requirements-editor.txt` (the existing cloud/editor dependency profile). Attempt 1 used the PM-installed canonical environment read-only; no installation or compatibility lock was produced. SDK behavior was checked against installed source, and CPU doubles remain distinct from live provider acceptance. See [N070](note/N070-claude-provider-implementation.md).
 
 ## R3 OCR reader venvs (decisions 363, 364)

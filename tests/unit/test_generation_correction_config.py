@@ -47,6 +47,8 @@ def correction(**updates: object) -> GenerationCorrectionSettings:
         ("max_edit_rounds", 3),
         ("max_reference_images", 0),
         ("max_extra_vlm_calls", 0),
+        ("max_extra_vlm_calls", 7),
+        ("max_extra_vlm_calls", None),
     ],
 )
 def test_each_correction_setting_takes_a_non_default_value(field: str, value: object) -> None:
@@ -111,6 +113,25 @@ def test_the_correction_budgets_have_no_source_ceiling(updates: dict[str, Any]) 
     assert {key: getattr(parsed, key) for key in updates} == updates
 
 
+def test_the_extra_call_limit_is_three_in_every_committed_profile_and_a_blank_is_refused() -> None:
+    # Decision 476: the generation-correction request limit follows the deployment default 3.
+    carried = 0
+    for profile in (*PROFILES, "configs/evaluation/r3-gen-8gb-correction.example.yaml"):
+        raw = yaml.safe_load((ROOT / profile).read_text(encoding="utf-8"))
+        block = (raw.get("generation_pipeline") or {}).get("correction")
+        if block is not None:
+            assert block["max_extra_vlm_calls"] == 3, profile
+            carried += 1
+    assert carried >= 4
+    payload = generation_correction_payload()
+    del payload["max_extra_vlm_calls"]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        GenerationCorrectionSettings.model_validate(payload)
+    for blank in ("", "~", "none"):
+        with pytest.raises(ValidationError, match="max_extra_vlm_calls"):
+            correction(max_extra_vlm_calls=blank)
+
+
 def test_after_generation_needs_a_provider_profile() -> None:
     with pytest.raises(ValidationError, match="needs provider_profile_id"):
         correction(mode="after_generation")
@@ -158,6 +179,9 @@ def test_after_generation_needs_the_correction_service_block() -> None:
         mode="after_generation", provider_profile_id="profile-1"
     )
     assert _validate(raw).generation_pipeline is not None
+    # Without the correction block a partial result is unavailable too (decision 321(3)).
+    raw["policy"]["allow_partial_result"] = False
+    raw["generation_pipeline"]["correction"]["permissions"]["partial_result"] = False
     raw["correction"] = None
     with pytest.raises(ValidationError, match="after_generation needs correction"):
         _validate(raw)
@@ -219,6 +243,8 @@ def _with_permissions(raw: dict[str, Any], **permissions: bool) -> dict[str, Any
 
 @pytest.mark.parametrize("profile", PROFILES)
 def test_every_committed_profile_starts_the_generation_flow_closed(profile: str) -> None:
+    # Decision 499(2) supersedes 319(6) for partial_result only: the handoff may ask for a
+    # labelled partial result exactly where the deployment policy permits it.
     settings = load_runtime_settings(profile, ROOT).settings
     pipeline = settings.generation_pipeline
     assert pipeline is not None
@@ -227,7 +253,7 @@ def test_every_committed_profile_starts_the_generation_flow_closed(profile: str)
             "pose_change": False,
             "layout_change": False,
             "global_edit": False,
-            "partial_result": False,
+            "partial_result": settings.policy.allow_partial_result,
         }
 
 
@@ -272,6 +298,7 @@ def test_pose_change_needs_layout_change() -> None:
 
 def test_a_partial_result_permission_stays_inside_the_deployment_policy() -> None:
     wider = _with_permissions(_dev_raw(), partial_result=True)
+    wider["policy"]["allow_partial_result"] = False
     assert not wider["policy"].get("allow_partial_result", False)
     with pytest.raises(ValidationError, match=r"permissions\.partial_result exceeds"):
         _validate(wider)

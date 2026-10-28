@@ -35,6 +35,7 @@ from image_correction.images_edit_served_evidence import (
     implementation_files_sha256,
 )
 from image_correction.openai_images_editor import OpenAIImagesEditConfig
+from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_non_runtime, is_noncomposable
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -93,7 +94,7 @@ def test_every_tracked_yaml_profile_is_covered_by_this_contract() -> None:
 
     tracked = {
         path.relative_to(_ROOT).as_posix()
-        for path in sorted((_ROOT / "configs").glob("*.yaml"))
+        for path in sorted(tracked_configs(_ROOT, "*.yaml", recursive=False))
         if not is_non_runtime(path.as_posix())
     }
     assert tracked == set(_EXPECTED_ORDER)

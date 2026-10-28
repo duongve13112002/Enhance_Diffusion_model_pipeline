@@ -522,3 +522,9 @@ Permit semantics: `cloud_rights_withhold_reason` is now the single function for 
 Sweep: every place knowledge-asset bytes could become a candidate, source, mask or verifier image was re-read (`_edit_source`, `_remember_rights` now `if not cloud_route`, user-reference route attach, whole-check list); no ungated path found. `tie_rule: highest_ranked` is not wrong.
 
 Mutants: A `if withheld is not None:` -> `if False:` (canvas guard) KILLED by the canvas-denied pipeline test. B drop the `USE_AS_EDITOR_INPUT` check in `cloud_rights_withhold_reason` survived the pipeline and gemini-stage files but KILLED by `tests/unit/test_gemini_generator.py` (2 failed, 239 passed).
+
+## Integration with r3-merge-20261023 (82abd228; T-CFG, T-DOCS, T-PLACE), 2026-10-29
+
+- Conflicts: `implementation-notes.md` (both entry sets kept, order by date: E1, E1b, Batch B, VLMN-R3, then E1c, CONFIG-499, T-PLACE); `test_knowledge_curator_import.py` (T-CFG's `cloud_use="granted"` opt-in and `GRANTED` assertion kept, E1's concept-kind test kept).
+- Re-pinned with each test's own procedure (new values in the tables; each comment names the cause and the old prefixes): `test_auto_reference_off_golden` and `test_object_fit_config` (dev, linux-h200, klein-9b, klein, r1-private; the other four unchanged), `test_vlm_provider_neutral` (all eight; the test now also deletes the E1 keys before the POST_R1 comparison), `test_call_limit_null` (all seven stacks). Reduction: deleting the E1 keys (`reference_long_side` on `reference_send` and on the Images Edit bindings, and the declared-off `request_images`, `place_identity`, `variant_selection` blocks) from each resolved payload or dump reproduces the r3-merge pins for every profile and stack (scratch script, 100 percent). No non-digest change.
+- Focused run: 2073 passed, 1 skipped (`-n 2`, through `test_slot.py`); ruff clean, 5 files already formatted.

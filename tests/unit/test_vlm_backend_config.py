@@ -30,6 +30,7 @@ from image_correction.resource_settings import (
     ResourceSettings,
     check_capabilities,
 )
+from tests.support.tracked_configs import tracked_configs
 
 EXAMPLES = {
     "vllm": "configs/services/vlm-attached-vllm.example.yaml",
@@ -255,7 +256,7 @@ def test_a_managed_or_external_profile_may_not_declare_a_backend_block(
 def test_every_committed_profile_states_the_backend_key() -> None:
     root = Path(__file__).resolve().parents[2]
     checked = 0
-    for path in sorted([*root.glob("configs/*.yaml"), *root.glob("configs/*/*.yaml")]):
+    for path in tracked_configs(root, "*.yaml"):
         document = yaml.safe_load(path.read_text(encoding="utf8"))
         if not isinstance(document, dict) or not isinstance(document.get("vision"), dict):
             continue

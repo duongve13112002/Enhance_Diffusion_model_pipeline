@@ -203,7 +203,7 @@ class PlacementSupport:
     source: LocalImageAttachment
     original_prompt: str
     owner_run_id: str
-    max_extra_calls: int
+    max_extra_calls: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -848,8 +848,12 @@ def _synthesize_absent(
             owner_run_id=placement.owner_run_id,
             validator=capture,
             expected_schema=schema,
-            # The request policy may lower, never raise, the configured repairs.
-            extra_call_budget=min(limits.max_schema_repairs, placement.max_extra_calls),
+            # The request policy may lower, never raise, the configured repairs; None is no limit.
+            extra_call_budget=(
+                limits.max_schema_repairs
+                if placement.max_extra_calls is None
+                else min(limits.max_schema_repairs, placement.max_extra_calls)
+            ),
             timeout_seconds=limits.request_timeout_seconds,
         )
     except QwenClientError as error:

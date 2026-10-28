@@ -67,6 +67,7 @@ from image_correction.config import (
 from image_correction.evaluation_cases import load_evaluation_suite
 from image_correction.generation_registry import GeminiGeneratorSettings
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import USD_CALL, escalation_budget, reserve_evaluation
 from tests.unit.route_a_doubles import overlay_values
 from tests.unit.test_claude_arm_config import arm_raw
@@ -779,7 +780,7 @@ def test_the_migration_is_idempotent(project_tmp: Path) -> None:
 
 def test_the_committed_profile_keeps_finite_numbers_and_no_shared_profile_is_unlimited() -> None:
     root = Path(__file__).resolve().parents[2]
-    for name in sorted((root / "configs").rglob("*.y*ml")):
+    for name in sorted(tracked_configs(root, "*.y*ml")):
         text = name.read_text(encoding="utf-8")
         # ``max_window_calls: null`` is the undeclared arm (every arm field null), not a limit.
         for key in sorted(set(CALL_LIMIT_KEYS) - {"max_window_calls"}):
@@ -1292,14 +1293,53 @@ STACKS: dict[str, Callable[[], Any]] = {
 # PYTHONHASHSEED=0 and unset) reproduces the previous pins for all seven stacks (75cb9d66 412,
 # f616cd50 429, 5c4d4f04 439, 42c8da51 451, 951a263e claude-escalation, fce80b5b dev, d690e8d2
 # linux-h200). Window 439's new ``reference_verify_primary`` grant is the excluded leaf above.
+# Decision 476 (R3-RESIDUAL-P3 attempt 3): every stack moved by exactly one key,
+# ``execution.max_extra_vlm_calls`` 1 -> 3 (the deployment cap default). Proof: replacing that
+# one value 3 -> 1 in each dump reproduces the previous pins (75cb9d66 412, f616cd50 429,
+# 5c4d4f04 439, 42c8da51 451, 951a263e claude-escalation, fce80b5b dev, d690e8d2 linux-h200).
+# Decision 476 (PM ruling after attempt 3): the cap covers the whole extra-VLM-call limit, so
+# every stack moved by one more key, ``generation_pipeline.correction.max_extra_vlm_calls``
+# 1 -> 3. Proof: replacing that one value 3 -> 1 in each dump reproduces the previous pins
+# (5d5fefbf 412, 90f9dde8 429, 33fc35c0 439, af6068ea 451, e7f851d1 claude-escalation,
+# 60ffc5b7 dev, d0294226 linux-h200).
+# Integration merge 2026-10-23 (decision 488): the merged tree carries the refverify leaves, the
+# two cap keys and R3-OBJECT-FIT's ``correction.object_fit`` block (this dump, unlike the
+# identity payload, keeps the disabled block); the pins are recomputed with this test's own
+# procedure and the key-level proof is in tasks/R3_CONFIG_CLEANUP_TASK.md.
+# R3-VLMN-R3 A4 (decision 479): every stack moved by exactly the required ``trust_env: false`` key
+# of the editor.gemini, requirement_planner.gemini_fallback and (dev-based stacks)
+# vlm_diagnostic blocks, and the dev-based stacks also by vlm_diagnostic.max_total_image_bytes
+# 20971520 -> 20000000. Proof: deleting those keys and restoring 20971520 in the resolved dump
+# reproduces the previous pins (75cb9d66 412, f616cd50 429, 5c4d4f04 439, 42c8da51 451,
+# 951a263e claude-escalation, fce80b5b dev, d690e8d2 linux-h200).
+# Integration merge 2026-10-23 (decision 488), second round: the merged tree carries the vlmn keys
+# above on top of the first-round merge; recomputed with this test's own procedure.
+# Integration merge 2026-10-29 (R3-PLACE-502 on top of R3-CONFIG-499): every stack moved by four
+# changes. T-CFG: ``knowledge.index.rights_class_uses`` ({} -> the permissive class with all seven
+# uses), ``policy.allow_partial_result`` and ``generation_pipeline.correction.permissions.
+# partial_result`` (false -> true); T-PLACE: the required ``correction.review.automatic_add.
+# post_edit_verification`` block. T-CFG did not re-pin this table, so it was already stale at its
+# tip (digests there, after undoing T-PLACE only: 412 f46d4a5f, 429 c72c6dde, 439 4a4dbf3b, 451
+# 5c46e2be, claude-escalation 015f75cd, dev fa466eee, linux-h200 6d16623d). Proof: restoring the
+# three T-CFG values and deleting the T-PLACE key from each resolved dump reproduces the previous
+# pins for all seven stacks (2331d347 412, 25ab7942 429, 3e08ea22 439, 721bbb75 451, d038d4cd
+# claude-escalation, 9cf226c6 dev, c45ddead linux-h200).
+# Integration merge 2026-10-29 (R3-FEATURES-E1 on top of R3-CONFIG-499 and R3-PLACE-502): every
+# stack moved by exactly the E1 keys, ``generation_pipeline.reference_send.reference_long_side``,
+# the declared-off ``generation_pipeline.request_images``, ``place_identity`` and
+# ``variant_selection`` blocks and, in linux-h200, the Images Edit route's ``reference_long_side``;
+# nothing else. Proof: ``model_dump_json`` with those keys excluded (pydantic ``exclude`` built
+# from the paths found in the dump) reproduces the previous pins for all seven stacks (e5feb2cb
+# 412, 9d10ccfd 429, 40607408 439, c1178d50 451, 98ea5e88 claude-escalation, e77fd722 dev,
+# ff001844 linux-h200), which are the r3-merge pins (T-CFG and T-PLACE included).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "25ebe14d1add87bd691eef29787f9b534c8f5cce6812bac3a608cb8b1e2109ad",
-    "429": "1b4addd364d3eaaee6f6bcfbbf85db5c58b8ff31c18ea29f418e53ee55d8789e",
-    "439": "9a5692c823252cb053123a5bc0d35bce1ef81ae95017f6c9dbdf941d4f537fba",
-    "451": "c26b2f0b5e1ace17963b9be954ac34406f3e768d4a0229027976520a03367fd1",
-    "claude-escalation": "41aea5a60124ec96bb67877c5af003dbc8d4d254794be557c334018e0546c691",
-    "dev": "86abf48fa83fb374dad5722e3041b2e984de43049afe698ac6e272aec7c8faae",
-    "linux-h200": "a61ca420c14ca6f7084b83ab8e1b97bae8168e801d4bd6754807a181e7142de8",
+    "412": "db385e8c2335ccf273f4a671c36e48d086ea27a0b2e42a891e0cfc2cf0867bc0",
+    "429": "d75340dff3cc3da0605703b4bf29149a325a878c401febb11016c01811cbb2e2",
+    "439": "1995eddec5630adf1552b6e8174a9c5554136401445047e8e4c2254d60b35f35",
+    "451": "2ae615fd1a451cb14032b6109ea04ed3b462ad8efcdedbcc2b18dfba07ab8a3d",
+    "claude-escalation": "6a177b6dfadd8e0c432fc327bba41569dd1d9e406d8839487d6e501a1acf4797",
+    "dev": "8708f2d48bc4301a48348601900a3aeecb26495ab0274790aafca28142630d6e",
+    "linux-h200": "19a488adf605bafe15a3b1334565fa8b55f2d47bfef872408246862aab235a41",
 }
 
 

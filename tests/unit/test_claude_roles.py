@@ -19,6 +19,7 @@ from image_correction.requirement_planner import (
 from image_correction.verification_contracts import VerificationProvenance
 from image_correction.visual_verifier import VisualVerifier, VisualVerifierSettings
 from tests.config_factories import make_requirement_planner_service
+from tests.support.partial_off import without_partial_results
 from tests.unit.claude_fixtures import ROOT, FakeClient, client, image, message, profile, settings
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 from tests.unit.test_visual_verifier import valid_output
@@ -261,6 +262,44 @@ def test_claude_observation_audit_uses_real_validator_and_no_qwen_receipt(tmp_pa
     auditor.close()
 
 
+def test_claude_audit_requests_carry_the_revision_of_their_own_stage(tmp_path: Path) -> None:
+    from image_correction.claude_audit import ClaudeAuditService
+    from image_correction.observation_audit import (
+        OBSERVATION_AUDIT_OBSERVE_REVISION,
+        OBSERVATION_AUDIT_REVISION,
+        render_observation_prompt,
+    )
+    from image_correction.vlm_prompts import VlmPromptRenderer
+    from tests.unit.test_observation_audit import _invocation
+    from tests.unit.test_observation_audit import ledger as trusted_ledger
+
+    invoked = _invocation(tmp_path, trusted_ledger())
+    prompt, schema = render_observation_prompt(
+        ledger=trusted_ledger(),
+        original_prompt=invoked.request.original_prompt,
+        source=invoked.source_image.manifest,
+    )
+    transport, _, _ = client(tmp_path, fake=FakeClient(message("{}")))
+    observation = ClaudeAuditService(
+        transport._paths, transport, VlmPromptRenderer(ROOT), "observation_first_v1"
+    )
+    full = ClaudeAuditService(
+        transport._paths, transport, VlmPromptRenderer(ROOT), "full_audit_plan_v06"
+    )
+
+    def label(service: ClaudeAuditService, stage: str) -> str:
+        return service._request(invoked, prompt, schema, (), stage).prompt_revision
+
+    # The verdict stage is V02 (the fragment-row sentence); the edit stage keeps V01; the full
+    # plan keeps V06. A revert of any one label changes the request identity and must fail here.
+    assert label(observation, "observations") == OBSERVATION_AUDIT_OBSERVE_REVISION
+    assert label(observation, "edit-proposals") == OBSERVATION_AUDIT_REVISION
+    assert label(full, "audit-plan") == "V06"
+    assert OBSERVATION_AUDIT_OBSERVE_REVISION != OBSERVATION_AUDIT_REVISION
+    for service in (observation, full):
+        service.close()
+
+
 def test_claude_audit_cloud_policy_refuses_before_budget(tmp_path: Path) -> None:
     from image_correction.audit_service import AuditExecutionError
     from image_correction.claude_audit import ClaudeAuditService
@@ -488,6 +527,7 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["policy"]["allow_cloud"] = True
     raw["correction"] = None
+    without_partial_results(raw)
     raw["claude"] = profile()
     raw["claude"]["roles"]["audit"]["enabled"] = False
     # The planner is Claude; the verifier stays the Qwen self-check (selection qwen).

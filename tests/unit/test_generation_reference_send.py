@@ -48,6 +48,7 @@ from image_correction.reference_downscale import (
     REFERENCE_DOWNSCALE_UNSUPPORTED,
     downscale_reference_png,
 )
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.auto_reference_doubles import Ref
 from tests.unit.generation_acceptance_doubles import count_ledger
 from tests.unit.generation_pipeline_doubles import GENERATOR, pipeline_settings
@@ -75,7 +76,7 @@ def _profiles_with_a_pipeline() -> dict[str, dict[str, Any]]:
     """Every committed profile or overlay that carries a ``generation_pipeline`` section."""
 
     found: dict[str, dict[str, Any]] = {}
-    for path in sorted((ROOT / "configs").rglob("*.y*ml")):
+    for path in sorted(tracked_configs(ROOT, "*.y*ml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and "generation_pipeline" in raw:
             found[path.relative_to(ROOT).as_posix()] = raw

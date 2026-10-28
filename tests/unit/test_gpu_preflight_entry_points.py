@@ -13,7 +13,6 @@ import ast
 import asyncio
 import importlib.util
 import json
-import shutil
 import sys
 import uuid
 from pathlib import Path
@@ -28,6 +27,7 @@ from image_correction.gpu_lease import GpuLeaseConflictError
 from image_correction.gpu_preflight import RUN_KINDS, _calls_precision_owner
 from image_correction.gpu_preflight_profile import load_preflight_profile
 from image_correction.paths import ProjectPaths
+from tests.support.tracked_configs import copy_tracked_tree, tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
@@ -150,7 +150,10 @@ def test_each_run_kind_has_a_tracked_enabled_example_that_uses_the_full_hash_che
 
 
 def test_there_is_no_example_without_a_run_kind() -> None:
-    names = {path.name.removesuffix(".example.yaml") for path in EXAMPLES.glob("*.yaml")}
+    names = {
+        path.name.removesuffix(".example.yaml")
+        for path in tracked_configs(ROOT, "*.yaml", subdir="configs/preflight", recursive=False)
+    }
     assert names == set(RUN_KINDS)
 
 
@@ -414,7 +417,7 @@ def _isolated_root(project_tmp: Path) -> Path:
     """
 
     root = project_tmp / "isolated"
-    shutil.copytree(ROOT / "configs", root / "configs")
+    copy_tracked_tree(ROOT, root)
     return root
 
 

@@ -117,6 +117,7 @@ def _policy(kind: str = "visible") -> CorrectionPolicy:
             "approved_scope" if kind in {"placement", "footprint"} else "review_required"
         ),
         preservation_mode="semantic",
+        max_extra_vlm_calls=1,
     )
 
 

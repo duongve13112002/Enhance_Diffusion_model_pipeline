@@ -404,6 +404,14 @@ DERIVATIONS: tuple[Derivation, ...] = (
         "builds the SQLite policy the Claude call ledger opens its database with",
     ),
     Derivation(
+        "image_correction.gemini_vlm_settings.GeminiVlmLedgerSettings.sqlite_policy",
+        "builds the SQLite policy the Gemini VLM call ledger opens its database with",
+    ),
+    Derivation(
+        "image_correction.gemini_vlm_settings.GeminiVlmSettings.stage_limit",
+        "per-stage call cap the Gemini VLM call ledger admits a reservation against",
+    ),
+    Derivation(
         "image_correction.config.AutomaticAddSettings.editor_placed_for",
         "per-route editor-placed answer; reached through CorrectionSettings.editor_placed_mode",
     ),
@@ -1739,6 +1747,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "config.VlmDiagnosticSettings.stage_routes",
             "config.VlmDiagnosticSettings.thinking_level",
             "config.VlmDiagnosticSettings.transport_retries",
+            "config.VlmDiagnosticSettings.trust_env",
         ),
     ),
     *_exempt(
@@ -1984,6 +1993,16 @@ EXEMPTIONS: tuple[Exemption, ...] = (
 
 
 PINS: tuple[Exemption, ...] = (
+    Exemption(
+        "gemini_vlm_settings.GeminiVlmSettings.data_boundary",
+        SCHEMA_PINNED,
+        (
+            "the data-boundary statement of a metered third-party provider: the ledger records it "
+            "in its meta row and refuses a profile that states another, so no profile can describe "
+            "a Gemini call as staying on the host (decisions 456, 475)"
+        ),
+        "456|gemini_vlm_ledger.py|GeminiVlmCallLedger._check_meta",
+    ),
     *_exempt(
         SCHEMA_PINNED,
         MARKER_REASON,

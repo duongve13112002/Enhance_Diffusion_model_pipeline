@@ -227,6 +227,7 @@ editor:
   openai_images_routes: {}
   gemini:
     enabled: true
+    trust_env: false
     model: gemini-3.1-flash-lite-image
     api_key_file: ./.secrets/gemini.api-key
     output_resolution: 1024
@@ -363,6 +364,7 @@ requirement_planner:
       attempts: 2
   gemini_fallback:
     enabled: false
+    trust_env: false
     model: gemini-3.1-flash-lite
     repair_attempts: 0
     transport_retries: 0
@@ -417,7 +419,7 @@ execution:
   max_gpu_workers: 1
   max_concurrent_requests: 1
   max_edit_rounds: 1
-  max_extra_vlm_calls: 1
+  max_extra_vlm_calls: 3
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false

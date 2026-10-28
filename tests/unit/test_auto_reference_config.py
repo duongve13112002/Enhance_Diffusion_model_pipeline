@@ -20,6 +20,7 @@ from image_correction.config import (
     load_runtime_settings,
     validate_knowledge_client_url,
 )
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -87,7 +88,7 @@ def _with_references(block: dict[str, Any] | None) -> dict[str, Any]:
 
 def _correction_profiles() -> list[Path]:
     profiles = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and isinstance(raw.get("correction"), dict):
             profiles.append(path)

@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from image_correction.config import SegmentationSettings, WarmPoolSettings
 from tests.config_factories import managed_segmentation_settings
 from tests.support.resource_profiles import resource_block
+from tests.support.tracked_configs import tracked_configs
 
 _ROOT = Path(__file__).resolve().parents[2]
 # B3: SAM 3 declares residency as resources.lifecycle; a warm worker keeps its idle timeout.
@@ -417,7 +418,7 @@ def warm_profile_problems(text: str) -> list[str]:
 
 def test_committed_profiles_keep_the_unload_choice_unless_a_decision_approves_a_pool() -> None:
     chosen: dict[str, str] = {}
-    for path in _profile_files(_ROOT / "configs"):
+    for path in (p for p in tracked_configs(_ROOT, "*") if p.suffix in _PROFILE_SUFFIXES):
         text = path.read_text(encoding="utf-8")
         assert warm_profile_problems(text) == [], path
         for block in _warm_blocks(yaml.safe_load(text)):

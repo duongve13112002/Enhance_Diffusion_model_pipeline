@@ -30,6 +30,7 @@ from tests.support.preservation_calibration_fixtures import (
     parameters,
     write,
 )
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 REPORT_ROUTE = "flux2-klein-images-edit"
@@ -123,7 +124,7 @@ def _gate_data(sha256: str, *, route: str = REPORT_ROUTE, **calibration: Any) ->
 
 
 def test_tracked_profiles_stay_without_the_block_and_off_or_report() -> None:
-    for path in sorted((ROOT / "configs").glob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml", recursive=False)):
         text = path.read_text(encoding="utf-8")
         if "technical_verification:" not in text or path.name.startswith("preservation-"):
             continue

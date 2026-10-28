@@ -84,8 +84,10 @@ from image_correction.concept_selection_schema import (
     PICKED_NONE,
     POOL_EMPTY,
     PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
     RECORD_VERSION_2,
     RECORD_VERSION_3,
+    RECORD_VERSION_4,
     ConceptSelectionRecord,
     KeywordRecord,
     StageFailureRecord,
@@ -97,6 +99,8 @@ from image_correction.config import (
     GenerationReferenceSendSettings,
     load_runtime_settings,
 )
+from image_correction.gemini_vlm_manifest import load_gemini_job_manifest
+from image_correction.gemini_vlm_settings import GeminiVlmError
 from image_correction.generation_output_size import (
     output_size_problem,
     output_size_profile_problem,
@@ -155,8 +159,9 @@ FALLBACK_STATUS: Final = "fallback"
 # `stored_provider_id`, so both spellings name this provider.
 CLAUDE_VERIFIER: Final = PROVIDER_CLAUDE
 # Protocol-bound: the route-A record versions that carry the ordering and context fields (decision
-# 446); version 3 (decision 456) only renames the provider ids.
-CONTEXT_RECORD_VERSIONS: Final = (RECORD_VERSION_2, RECORD_VERSION_3)
+# 446); version 3 (decision 456) only renames the provider ids and version 4 (decisions 454, 456)
+# adds the Gemini provider.
+CONTEXT_RECORD_VERSIONS: Final = (RECORD_VERSION_2, RECORD_VERSION_3, RECORD_VERSION_4)
 # Protocol-bound: scratch files of the knowledge store copy (SQLite database, WAL, shared memory).
 STORE_DATABASE: Final = "knowledge.sqlite3"
 STORE_BLOBS: Final = "blobs"
@@ -168,10 +173,12 @@ CONFIG_READ_LIMIT: Final = 1 << 20
 PROFILE_READ_LIMIT: Final = 1 << 24
 # Protocol-bound: a SHA-256 digest as the pipeline writes it.
 HASH_PATTERN: Final = re.compile(r"^[0-9a-f]{64}$")
-# Protocol-bound: `generation_pipeline.py:3017` writes the route of the generator into the record.
+# Protocol-bound: `generation_pipeline.py` (`_execute`) writes the route of the generator into the
+# record key `generator_route`.
 CLOUD_ROUTE: Final = "cloud"
 # Protocol-bound: `retrieval.status` values of a frozen bundle (`GenerationReferenceBundle.status`)
-# and the other values the pipeline writes (`generation_pipeline.py:3089, 3091, 3224, 3485-3510`).
+# and the other values the pipeline writes (`generation_pipeline.py`: the `retrieval` record key in
+# `_execute`, `_generate_without_planner` and `_retrieve`).
 RETRIEVED_STATUSES: Final = frozenset({"references", "text_only"})
 NOT_RUN_STATUSES: Final = frozenset({"off", "unavailable"})
 # Every status of a retrieval stage that holds no bundle: nothing was retrieved, so nothing sent.
@@ -390,6 +397,9 @@ class ProfileView:
     reference_send: GenerationReferenceSendSettings | None = None
     # The profile's `generation_pipeline.output_size` block (`None`: not declared).
     output_size: GenerationOutputSizeSettings | None = None
+    # The Gemini window of the profile's `gemini_vlm` block (decisions 454, 456); `None` when the
+    # block is absent or off. Route A of provider `gemini` is proven against it, never `arm`.
+    gemini_window: ArmView | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1798,6 +1808,20 @@ def check_route_a(
             route.window_key != arm.authorizing_decision
         ):
             raise _CheckError("window_mismatch", expected=expected, **detail)
+    elif route.provider_id == PROVIDER_GEMINI:
+        # Decisions 454, 456: the record sits in the profile's Gemini window and under the stage
+        # the profile names; a Claude arm window is never read for it.
+        window = profile.gemini_window
+        if window is None:
+            raise _CheckError(
+                "window_mismatch", reason="profile_declares_no_gemini_window", **detail
+            )
+        expected = {"arm_id": window.arm_id, "window_decision": window.authorizing_decision}
+        found = (block.arm_id, block.window_decision)
+        if found != (window.arm_id, window.authorizing_decision) or (
+            route.window_key != window.authorizing_decision
+        ):
+            raise _CheckError("window_mismatch", expected=expected, **detail)
     elif (block.arm_id, block.window_decision, block.arm_role) != (None, None, None) or (
         route.window_key is not None
     ):
@@ -2094,6 +2118,7 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
         None
         if resolved.settings.generation_pipeline is None
         else resolved.settings.generation_pipeline.output_size,
+        gemini_window_view(resolved),
     )
     return view, resolved
 
@@ -2144,6 +2169,22 @@ def arm_view(resolved: Any) -> ArmView | None:
     if arm.arm_id is None or arm.authorizing_decision is None:  # `declared` implies both
         raise ToolError("arm_manifest_unreadable")
     return ArmView(arm.arm_id, arm.authorizing_decision, manifest.jobs)
+
+
+def gemini_window_view(resolved: Any) -> ArmView | None:
+    """The Gemini window with its pinned job manifest; `None` when `gemini_vlm` is absent or off.
+
+    A manifest that cannot be read or does not match its digest makes the gate unusable (exit 2),
+    never a pass."""
+
+    block = resolved.settings.gemini_vlm
+    if block is None or not block.enabled:
+        return None
+    try:
+        manifest = load_gemini_job_manifest(resolved.project_paths, block)
+    except (GeminiVlmError, ProjectPathError, OSError) as error:
+        raise ToolError("arm_manifest_unreadable") from error
+    return ArmView(block.window.arm_id, block.window.authorizing_decision, manifest.jobs)
 
 
 def store_lookup(resolved: Any, scratch_root: Path, copy_retries: int) -> AssetLookup:

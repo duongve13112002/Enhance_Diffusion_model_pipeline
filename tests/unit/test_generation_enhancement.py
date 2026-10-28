@@ -51,6 +51,7 @@ from image_correction.vlm_prompts import (
     VlmPromptError,
     VlmPromptRenderer,
 )
+from tests.support.partial_off import without_partial_results
 from tests.unit.test_prompt_enhancement_modes import (
     FOX_ITEMS,
     GENERATOR_LIMIT,
@@ -1008,7 +1009,7 @@ def without_planner(raw: dict[str, Any]) -> dict[str, Any]:
     # Placement planning and the correction runtime themselves need the planner.
     raw.pop("placement_planning", None)
     raw["correction"] = None
-    return raw
+    return without_partial_results(raw)  # a partial result needs the correction runtime
 
 
 def test_an_enabled_enhancement_needs_the_planner_profile_for_its_ledger_check() -> None:

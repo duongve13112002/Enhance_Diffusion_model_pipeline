@@ -32,7 +32,7 @@ class GeminiReviewedModel:
     sdk_revision: str
     # Output side lengths the model documents; empty for a text model.
     supported_output_resolutions: frozenset[int]
-    # Documented input-image limit for one request; zero for a text-only model.
+    # Documented input-image limit for one request.
     max_input_images: int
 
 
@@ -56,7 +56,10 @@ GEMINI_REVIEWED_MODELS: Mapping[str, GeminiReviewedModel] = MappingProxyType(
             hosted_revision="gemini-3.1-flash-lite-hosted",
             sdk_revision=GEMINI_SDK_REVISION,
             supported_output_resolutions=frozenset(),
-            max_input_images=0,
+            # Images the model reads per request: the documented request image count, see
+            # docs/note/R3-vlm-image-transfer-limits.md (decision 475). It was 0 while the model
+            # was text-only; the VLM adapter (``gemini_vlm_settings``) bounds a call by it.
+            max_input_images=3600,
         ),
     }
 )

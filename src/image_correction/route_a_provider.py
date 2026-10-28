@@ -29,7 +29,11 @@ from image_correction.claude_arm_manifest import ArmJobManifest
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.claude_settings import CLAUDE_CONCEPT_SELECT_ROLE
-from image_correction.concept_selection_schema import PROVIDER_CLAUDE
+from image_correction.concept_selection_schema import (
+    GEMINI_CONCEPT_STAGE,
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+)
 from image_correction.vlm_providers import (
     ArmIdentity,
     ClaudeVlmProvider,
@@ -48,8 +52,10 @@ if TYPE_CHECKING:
     from image_correction.config import GenerationConceptSelectionSettings
 
 # Protocol-bound: the ledger call-id prefix of the Claude provider (one call per job and keyword;
-# unchanged from run 439) and of the local provider (an evidence id only; no ledger sees it).
+# unchanged from run 439), of the Gemini provider (its own ledger) and of the local provider (an
+# evidence id only; no ledger sees it).
 CLAUDE_CALL_PREFIX: Final = "claude-concept-select"
+GEMINI_CALL_PREFIX: Final = "gemini-concept-select"
 VLM_ROLE_CALL_PREFIX: Final = "vlm-concept-select"
 
 # Route A's names for the neutral types (the stage and the harness import these).
@@ -117,18 +123,26 @@ def route_a_provider_from_registry(
     """
 
     claude = selection.provider_id == PROVIDER_CLAUDE
+    gemini = selection.provider_id == PROVIDER_GEMINI
     return provider_from_registry(
         selection.provider_id,
         resolved,
         ProviderBuild(
             model_id=selection.model_id,
-            call_prefix=CLAUDE_CALL_PREFIX if claude else VLM_ROLE_CALL_PREFIX,
+            call_prefix=(
+                CLAUDE_CALL_PREFIX
+                if claude
+                else GEMINI_CALL_PREFIX
+                if gemini
+                else VLM_ROLE_CALL_PREFIX
+            ),
             claude_role=CLAUDE_CONCEPT_SELECT_ROLE if claude else None,
             arm_role=selection.arm_role,
             window_key=selection.window_key,
             vlm_stage=selection.vlm_stage,
             managed_clients=managed_clients,
             ledger=ledger,
+            gemini_stage=GEMINI_CONCEPT_STAGE if gemini else None,
         ),
         field="generation concept_selection.provider_id",
     )
@@ -136,6 +150,7 @@ def route_a_provider_from_registry(
 
 __all__ = [
     "CLAUDE_CALL_PREFIX",
+    "GEMINI_CALL_PREFIX",
     "VLM_ROLE_CALL_PREFIX",
     "ArmIdentity",
     "ClaudeSelectionProvider",

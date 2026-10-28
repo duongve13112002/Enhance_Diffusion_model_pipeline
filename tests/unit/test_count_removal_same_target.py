@@ -8,7 +8,6 @@ Class ids cite the pre-mortem catalogue (tasks/R3_COUNT_SAME_TARGET_PREMORTEM_GE
 from __future__ import annotations
 
 import math
-import shutil
 from datetime import UTC, datetime
 from itertools import permutations
 from pathlib import Path
@@ -34,6 +33,7 @@ from image_correction.count_removal import (
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.masking import combine_masks
 from image_correction.reviewed_authorizations import runtime_config_sha256
+from tests.support.tracked_configs import copy_tracked_tree, tracked_configs
 from tests.unit.test_count_removal import (
     COUNT_REGION,
     PAIR_PROMPT,
@@ -388,8 +388,8 @@ async def test_the_mint_refuses_two_selections_of_one_instance(
 def _profiles(project_root: Path) -> list[Path]:
     configs = project_root / "configs"
     found = [configs / "dev.yaml", configs / "linux-h200.yaml"]
-    for folder in (configs, configs / "services", configs / "evaluation"):
-        found += sorted(folder.glob("*.example.yaml"))
+    for subdir in ("configs", "configs/services", "configs/evaluation"):
+        found += tracked_configs(project_root, "*.example.yaml", subdir=subdir, recursive=False)
     return found
 
 
@@ -411,7 +411,7 @@ def test_the_threshold_override_loads_from_a_profile(
     from image_correction.config import ConfigurationError
 
     root = project_tmp / "same-instance-config"
-    shutil.copytree(project_root / "configs", root / "configs")
+    copy_tracked_tree(project_root, root)
     text = (root / "configs" / "dev.yaml").read_text(encoding="utf-8")
     marker = "    same_instance_min_overlap: 0.5\n"
     assert text.count(marker) == 1

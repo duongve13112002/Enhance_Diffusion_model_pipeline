@@ -123,6 +123,7 @@ from image_correction.support_preview import (
 )
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
+from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_non_runtime
 from tests.unit import test_correction_gate as gate_tests
 from tests.unit.test_observation_audit import ScriptedTransport
@@ -230,14 +231,13 @@ def verdicts(*pairs: tuple[RequirementStatus, ObservationType]) -> tuple[Observa
 
 
 def approved(**changes: Any) -> CorrectionPolicy:
-    return CorrectionPolicy.model_validate(
-        {
-            "allow_global_edit": True,
-            "placement_approval": "approved_scope",
-            "preservation_mode": "semantic",
-            **changes,
-        }
-    )
+    values: dict[str, Any] = {
+        "allow_global_edit": True,
+        "placement_approval": "approved_scope",
+        "preservation_mode": "semantic",
+        "max_extra_vlm_calls": None if changes.get("extra_vlm_calls_unlimited") else 1,
+    }
+    return CorrectionPolicy.model_validate({**values, **changes})
 
 
 def add(target: str, instruction: str = "Add the missing object.") -> EditProposal:
@@ -2215,6 +2215,8 @@ def test_service_spends_one_placement_call_with_its_own_timeout(project_tmp: Pat
     assert (
         execution.qwen_live_receipt.response_sha256 == execution.raw_response_artifacts[-1].sha256
     )
+    # Decision 502: the models that answered every call of the placement, not only the last.
+    assert execution.answerers == (execution.qwen_live_receipt.model_id,)
 
 
 def test_service_spends_no_call_on_an_unbound_target(project_tmp: Path) -> None:
@@ -2246,6 +2248,8 @@ def test_one_bounded_schema_repair_recovers_a_structural_slip(project_tmp: Path)
     assert execution.plan.recommendation is Recommendation.REVIEW
     assert execution.placement_proposal is not None
     assert len(execution.raw_response_artifacts) == 4
+    assert execution.qwen_live_receipt is not None
+    assert execution.answerers == (execution.qwen_live_receipt.model_id,)
 
 
 @pytest.mark.parametrize(
@@ -2268,19 +2272,41 @@ def test_no_repair_budget_routes_a_broken_reply_to_review(
     assert len(execution.raw_response_artifacts) == 3
 
 
-def test_failed_repair_routes_to_review_and_keeps_both_replies(project_tmp: Path) -> None:
+@pytest.mark.parametrize(
+    "policy_calls",
+    [{"max_extra_vlm_calls": 1}, {"extra_vlm_calls_unlimited": True}],
+    ids=["one", "unlimited"],
+)
+def test_failed_repair_routes_to_review_and_keeps_both_replies(
+    project_tmp: Path, policy_calls: dict[str, Any]
+) -> None:
+    # None is an unlimited policy (decision 457): the configured repair is spent and counted.
     broken = cat_reply()
     del broken["status"]
     transport = ScriptedTransport(
         [*_scripted_cat_calls(), json.dumps(broken), _repair_envelope(broken)]
     )
     execution: AuditExecution = _service(project_tmp, transport, LIMITS).audit(
-        _invocation(project_tmp, reviewed(max_extra_vlm_calls=1))
+        _invocation(project_tmp, reviewed(**policy_calls))
     )
 
     assert len(transport.calls) == 4
     assert execution.review_reason_codes == (PlacementCode.RESPONSE_INVALID.value,)
     assert len(execution.raw_response_artifacts) == 4
+
+
+def test_an_unresolved_call_limit_refuses_the_audit_before_any_call(
+    project_tmp: Path,
+) -> None:
+    # Decision 457: a policy admission never resolved is not "unlimited"; no Qwen call is made.
+    transport = ScriptedTransport(_scripted_cat_calls())
+    with pytest.raises(AuditExecutionError) as caught:
+        _service(project_tmp, transport, LIMITS).audit(
+            _invocation(project_tmp, reviewed(max_extra_vlm_calls=None))
+        )
+
+    assert caught.value.code == "extra_vlm_calls_unresolved"
+    assert not transport.calls
 
 
 def _bench_and_cat_calls() -> tuple[list[str], dict[str, Any]]:
@@ -2877,7 +2903,7 @@ TOOL_SCHEMAS = frozenset({"gpu-preflight-profile/1"})
 def test_every_correction_profile_declares_the_placement_key() -> None:
     profiles = [
         path
-        for path in sorted((ROOT / "configs").rglob("*.yaml"))
+        for path in sorted(tracked_configs(ROOT, "*.yaml"))
         # configs/overlays/ holds key fragments to apply to a profile, not profiles.
         if path.parent.name not in {"evaluation", "hosts", "overlays"}
         and not path.name.endswith(".local.yaml")
@@ -2965,7 +2991,7 @@ def test_c2r4_h2_placement_capacity_is_pinned_to_one_object(profile: str, value:
 
 def test_c2r4_h2_every_tracked_profile_declares_one_placement_object() -> None:
     checked = 0
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         if path.name.endswith(".local.yaml"):
             continue
         block = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("placement_planning")
@@ -3056,7 +3082,7 @@ def test_null_placement_block_keeps_older_profile_dumps_unchanged() -> None:
 
 def _round_trip_profiles() -> list[str]:
     profiles = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         # configs/overlays/ holds key fragments to apply to a profile, not profiles.
         if (
             path.parent.name in {"evaluation", "hosts", "overlays"}

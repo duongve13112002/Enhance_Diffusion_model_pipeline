@@ -16,6 +16,7 @@ import yaml
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.config import RuntimeSettings
 from image_correction.generation_concept_selection import ConceptSelectionStage
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_route_a_config import stack
 
@@ -62,7 +63,7 @@ def test_the_day_caps_are_40_in_the_measurement_stacks_and_30_in_run_439() -> No
 
 def test_only_the_measurement_overlay_raises_the_day_caps_above_the_run_cap() -> None:
     raised = set()
-    for path in sorted((ROOT / "configs/overlays").glob("*.example.yaml")):
+    for path in tracked_configs(ROOT, "*.example.yaml", subdir="configs/overlays", recursive=False):
         budget = (
             (yaml.safe_load(path.read_text("utf-8")) or {})
             .get("claude", {})

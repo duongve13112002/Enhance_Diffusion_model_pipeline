@@ -32,6 +32,7 @@ from .config import (
 from .contracts import ImageSize
 from .editor_contracts import (
     CanvasMode,
+    DenoiseSchedule,
     EditorResult,
     EditorResultStatus,
     EditRequest,
@@ -330,6 +331,7 @@ class Flux2KleinNativeMaskBackend:
     _precision_environment: dict[str, str | None] | None = field(
         default=None, init=False, repr=False
     )
+    _denoise_schedule: DenoiseSchedule | None = field(default=None, init=False, repr=False)
     _inference_consumed: bool = field(default=False, init=False, repr=False)
 
     @property
@@ -455,6 +457,7 @@ class Flux2KleinNativeMaskBackend:
                 "FLUX compute core is single-use; start a fresh transient child.",
             )
         self._inference_consumed = True
+        self._denoise_schedule = DenoiseSchedule.for_request(strength, self.config.inference_steps)
         try:
             with torch_tf32_scope(torch, self.config.allow_tf32) as tf32:
                 from .resources import torch_precision_ownership
@@ -705,6 +708,7 @@ class Flux2KleinNativeMaskBackend:
                 raw_candidate_byte_count=len(data),
                 raw_candidate_retained=True,
                 client_postprocessing="none",
+                denoise_schedule=self._denoise_schedule,
                 reference_inputs=reference_input_manifest(request),
             ),
         )

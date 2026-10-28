@@ -404,6 +404,11 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     execution_extra_vlm_calls_remaining: StrictInt | None = Field(
         default=None, ge=0, exclude_if=lambda value: value is None
     )
+    # Enabled multi-pass under an unlimited deployment cap (decision 457): there is no remainder
+    # to bind, so this marker stands in for it; omitted otherwise, so existing digests hold.
+    execution_extra_vlm_calls_unlimited: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: not value
+    )
     # Every received placement reply of absent-object ADD synthesis (T1, decision 162b),
     # accepted or refused, in call order; each also names a stored reply artifact.
     placement_response_sha256s: tuple[Sha256Digest, ...] = Field(
@@ -425,6 +430,10 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     def validate_complete(self) -> AutoReferenceEvidence:
         self._validate_negation_judgement()
         self._validate_merged_concepts()
+        if self.execution_extra_vlm_calls_unlimited and (
+            self.execution_extra_vlm_calls_remaining is not None
+        ):
+            raise ValueError("an unlimited VLM call allowance has no remainder")
         expected_ids = tuple(f"K{index}" for index in range(1, len(self.keywords) + 1))
         if tuple(item.keyword_id for item in self.keywords) != expected_ids:
             raise ValueError("keyword identifiers must be K1..Kn in request order")

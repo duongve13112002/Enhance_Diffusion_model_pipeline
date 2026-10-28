@@ -51,6 +51,7 @@ from tests.support.precision import (
     preserved_real_torch_precision,
 )
 from tests.support.source_root import source_environment, source_root
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_local_editor import backend_config, make_request
 from tests.unit.test_r3_precision import ROOT, fixture_snapshot
 
@@ -663,7 +664,7 @@ def test_all_changed_profiles_have_one_precision_source() -> None:
         )
         assert changed["editor"]["local"]["allow_tf32"] is True
     # Sweep all tracked profiles and examples, including the attempt-1 additions.
-    for path in (ROOT / "configs").rglob("*.yaml"):
+    for path in tracked_configs(ROOT, "*.yaml"):
         if not path.name.endswith(".local.yaml"):
             yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeySafeLoader)
 

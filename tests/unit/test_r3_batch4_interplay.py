@@ -22,6 +22,7 @@ from image_correction.generation_prompt_composition import compose_prompt, roste
 from image_correction.generation_reference_send import plan_reference_send
 from image_correction.prompt_enhancement import EnhancementResult
 from scripts.r3_e2e import preflight_check as pf
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.generation_retrieval_doubles import reference_record
 from tests.unit.test_generation_pipeline_runtime import (
     PROMPT_TAGS,
@@ -221,7 +222,7 @@ def policy_contradictions(raw: dict[str, Any]) -> list[str]:
 
 def _committed_pipeline_profiles() -> dict[str, dict[str, Any]]:
     found = {}
-    for path in sorted((ROOT / "configs").rglob("*.y*ml")):
+    for path in sorted(tracked_configs(ROOT, "*.y*ml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and (raw.get("generation_pipeline") or {}).get("generators"):
             found[path.relative_to(ROOT).as_posix()] = raw

@@ -17,6 +17,8 @@ import yaml
 
 from image_correction.candidate_coordinator import candidate_settings_from_runtime
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from tests.support.partial_off import without_partial_results
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 # Committed profiles that run fully automatic by default (R-071).
@@ -74,7 +76,7 @@ def test_every_committed_profile_declaring_automatic_names_both_keys() -> None:
     """The key is explicit in every profile: nothing relies on a hidden source default."""
 
     declared = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         # Ignored operator profiles (*.local.yaml) are not committed.
         if path.name.endswith(".local.yaml"):
             continue
@@ -129,7 +131,7 @@ def test_invalid_or_missing_automatic_keys_are_refused(
 
 @pytest.mark.parametrize("mode", ["always_review", "policy_selectable"])
 def test_automatic_keys_are_refused_outside_automatic_mode(mode: str) -> None:
-    payload = _payload()
+    payload = without_partial_results(_payload())
     payload["correction"]["review"]["mode"] = mode
     with pytest.raises(ValueError, match="require review mode automatic"):
         RuntimeSettings.model_validate(payload)
@@ -147,7 +149,7 @@ def test_overriding_the_default_to_a_human_mode_is_possible_per_profile() -> Non
     """always_review and policy_selectable stay available as explicit overrides."""
 
     for mode in ("always_review", "policy_selectable"):
-        payload = copy.deepcopy(_payload())
+        payload = without_partial_results(copy.deepcopy(_payload()))
         review = payload["correction"]["review"]
         review["mode"] = mode
         del review["automatic_protected_evidence"], review["automatic_global_pass"]

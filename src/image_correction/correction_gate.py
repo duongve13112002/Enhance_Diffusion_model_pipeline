@@ -26,6 +26,7 @@ from pydantic import (
     Field,
     SkipValidation,
     StrictFloat,
+    StrictStr,
     model_validator,
 )
 
@@ -184,6 +185,12 @@ class PreEditorOutcome(GateModel):
     placement_prompt_sha256: Sha256Digest | None = None
     placement_response_sha256s: tuple[Sha256Digest, ...] = ()
     placement_response_paths: tuple[str, ...] = ()
+    # Decision 502: every model identity that answered a call of the placement audit, frozen
+    # in the hash-bound planning evidence (the receipt names only the last). Omitted while
+    # empty, so older bytes stay; an empty set can never back an independent verification.
+    placement_answerers: tuple[StrictStr, ...] = Field(
+        default=(), max_length=64, exclude_if=lambda value: not value
+    )
     # R3-A3: the evidence (omitted when off) and, in process only, the bundle bytes
     # and member blobs the runtime persists beside it.
     auto_references: AutoReferenceEvidence | None = Field(
@@ -226,6 +233,17 @@ class PreEditorOutcome(GateModel):
                 raise ValueError("review handoff requires an exact review bundle")
         elif self.review_bundle is not None:
             raise ValueError("terminal pre-editor outcomes cannot contain a review bundle")
+        answerers = self.placement_answerers
+        if answerers and (
+            len(set(answerers)) != len(answerers)
+            or any(
+                not 1 <= len(item) <= 256 or any(char in item for char in "\r\n\x00")
+                for item in answerers
+            )
+            or self.placement_receipt is None
+            or self.placement_receipt.model_id not in answerers
+        ):
+            raise ValueError("placement answerers must be unique and include the receipt model")
         if self.placement_proposal is not None and (
             self.status is not PreEditorStatus.NEEDS_REVIEW
             or self.ledger is None
@@ -594,6 +612,7 @@ class RequirementAuditCoordinator:
                         execution.placement_proposal
                     ),
                     placement_receipt=execution.qwen_live_receipt,
+                    placement_answerers=execution.answerers,
                     placement_prompt_sha256=hashlib.sha256(
                         (execution.prompt.system_text + "\0" + execution.prompt.user_text).encode()
                     ).hexdigest(),

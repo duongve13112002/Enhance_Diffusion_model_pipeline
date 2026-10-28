@@ -592,6 +592,7 @@ editor:
       capability_evidence_sha256: "2d3a3cbcdd2f4cd90d39f11999d7d60c460cf162c0073b7c105343a4d9bcc837"
   gemini:
     enabled: true
+    trust_env: false
     model: gemini-3.1-flash-lite-image
     api_key_file: ./.secrets/gemini.api-key
     output_resolution: 1024
@@ -838,6 +839,8 @@ editor:
       reference_max_aspect_error: 0.02
       inference_steps: 4
       guidance_scale: 8.0
+      # At 4 steps every strength in (0.75, 1.0] runs all 4 steps from pure noise (the
+      # pipeline starts at step int(4 - 4 * strength)); the job record shows `denoise_schedule`.
       strength: 0.8
       enable_model_cpu_offload: false
       enable_vae_tiling: true
@@ -1457,6 +1460,7 @@ requirement_planner:
     - member: claude_escalation
   gemini_fallback:
     enabled: false
+    trust_env: false
     model: gemini-3.1-flash-lite
     repair_attempts: 0
     transport_retries: 0
@@ -1848,7 +1852,7 @@ generation_pipeline:
     # Decision 282c: rounds asked of the correction service (its execution.max_edit_rounds caps it).
     max_edit_rounds: 2
     max_reference_images: 4
-    max_extra_vlm_calls: 1
+    max_extra_vlm_calls: 3
     # Decision 319(6): what the generation-to-editing handoff may ask for; each needs the
     # matching policy.allow_*. The flow starts closed.
     permissions:
@@ -2142,7 +2146,7 @@ execution:
   max_concurrent_requests: 2
   # Decision 282c: same-editor edit rounds maximum.
   max_edit_rounds: 2
-  max_extra_vlm_calls: 1
+  max_extra_vlm_calls: 3
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
@@ -2296,6 +2300,12 @@ correction:
       editor_placed:
         pass_policy: unverified
         timeout_seconds: 120.0
+      # Decision 502 (R-261): see configs/dev.yaml.
+      post_edit_verification:
+        pass_policy: independent
+        verifiers:
+          - provider_id: claude
+            model_id: claude-haiku-5-5
     # Decision 295 F2: automatic REMOVE-k of a typed exact counted surplus; see
     # configs/services/correction.example.yaml.
     automatic_count_removal:

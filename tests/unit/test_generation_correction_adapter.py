@@ -381,6 +381,23 @@ async def test_the_request_asks_for_a_partial_result_only_when_the_profile_state
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("configured", "count", "unlimited"), [(3, 3, False), (0, 0, False), (None, None, True)]
+)
+async def test_the_request_carries_the_profile_extra_call_limit_and_an_explicit_null_is_unlimited(
+    configured: int | None, count: int | None, unlimited: bool
+) -> None:
+    # Decision 476: a count is sent as is; an explicit null is the explicit unlimited flag, never
+    # the unset value that would follow the deployment cap.
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    await adapter(dispatcher, store, max_extra_vlm_calls=configured).correct(handoff())
+    policy = dispatcher.submitted[0][0].request.policy
+    assert (policy.max_extra_vlm_calls, policy.extra_vlm_calls_unlimited) == (count, unlimited)
+    assert policy.extra_vlm_calls_limit() == count
+
+
+@pytest.mark.asyncio
 async def test_bind04_bytes_that_do_not_match_their_digest_are_never_submitted() -> None:
     store = FakeStore()
     dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)

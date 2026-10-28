@@ -271,6 +271,7 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
         count_verification=None,
         merged_vlm=None,
         placement_planning=None,
+        generation_pipeline=None,
     )
     monkeypatch.setattr(
         runner, "load_runtime_settings", lambda *_args: SimpleNamespace(settings=settings)

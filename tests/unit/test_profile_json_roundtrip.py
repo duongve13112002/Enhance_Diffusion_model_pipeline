@@ -15,13 +15,14 @@ from image_correction.config import (
     load_runtime_settings,
     runtime_settings_profile_payload,
 )
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def _committed_by_kind() -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         match = re.search(
             r"^service_profile: (\w+)\s*$", path.read_text(encoding="utf-8"), re.MULTILINE
         )

@@ -74,6 +74,7 @@ from image_correction.json_depth import (
     validate_json_bounded,
 )
 from image_correction.masking import MaskValidationError, combine_masks
+from image_correction.placement_verification import PLACEMENT_INDEPENDENTLY_VERIFIED
 from image_correction.reference_prompt_compiler import editor_prompt_record
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.result_gate import EDITOR_PLACED_UNVERIFIED_REASON, FinalResultStatus
@@ -100,6 +101,10 @@ if TYPE_CHECKING:
         CountRouteRow,
     )
     from image_correction.count_source import SourceCounterIdentity
+    from image_correction.placement_verification import (
+        PlacementJudgement,
+        PlacementVerificationPolicy,
+    )
     from image_correction.verification_contracts import VerificationReport
 
 # Job reason for an empty reviewed support mask on a composite route (verified no-op).
@@ -373,10 +378,18 @@ class CandidateCoordinatorSettings:
     # Decision 317(3): method B's configured vlm or claude SOURCE counter; a stored count
     # record serves F4 only when it names exactly this counter (``None`` for SAM).
     source_counter: SourceCounterIdentity | None = None
+    # Decision 502. Safety-bound: absent means an automatic ADD placement never passes (it ends
+    # at G17 unverified); production wiring passes ``automatic_add.post_edit_verification``.
+    placement_verification: PlacementVerificationPolicy | None = None
 
     def __post_init__(self) -> None:
         if type(self.allow_global_edit) is not bool:
             raise ValueError("deployment global permission must be boolean")
+        if self.placement_verification is not None:
+            from image_correction.placement_verification import PlacementVerificationPolicy
+
+            if not isinstance(self.placement_verification, PlacementVerificationPolicy):
+                raise TypeError("placement verification policy is invalid")
         if self.source_counter is not None:
             from image_correction.count_source import SourceCounterIdentity
 
@@ -1070,6 +1083,7 @@ class CandidateCoordinator:
             # including automatic unverified completion, in both modes.
             count_attested = False
             count_unqualified = False
+            placement_judgement: PlacementJudgement | None = None
             if _is_reviewable(result):
                 if automatic_exits and result.relation_envelopes:
                     # No relation attestation is minted: the candidate is delivered as
@@ -1095,10 +1109,18 @@ class CandidateCoordinator:
                 # the editor-placed policy above keeps its own count (no double count). A
                 # reading route (R-256) reads first; its refusal reason joins G17.
                 route_readings: CountRouteReadings | None = None
+                # Decision 502: an automatic placement attests only after the independent
+                # post-edit verification. It is judged first, so a refused placement spends
+                # no paid count reading.
+                if automatic_exits and not gate_counted and self._holds_automatic_placement(job_id):
+                    placement_judgement = self._placement_verification(
+                        route, job_id, result, current
+                    )
                 if (
                     automatic_exits
                     and not gate_counted
                     and self._requires_final_count(job_id, route.service_id)
+                    and (placement_judgement is None or placement_judgement.verified)
                 ):
                     route_readings = await self._read_count_route(route, job_id, result)
                     count_attested = self._count_attested(route, job_id, result, route_readings)
@@ -1115,6 +1137,7 @@ class CandidateCoordinator:
                         expected_etag=current.etag,
                         extra_reasons=(
                             *self._count_route_reasons(),
+                            *(() if placement_judgement is None else placement_judgement.reasons),
                             *(
                                 ()
                                 if route_readings is None or route_readings.refusal is None
@@ -1311,6 +1334,13 @@ class CandidateCoordinator:
                     # An unfrozen job (no automatic exits) must not accept what a frozen one
                     # delivers as unverified; it follows the review path below instead.
                     and not self._never_passes(route, job_id, result)
+                    # Decision 502, defence in depth: G17 above already ended an unverified
+                    # automatic placement, so this only repeats the same condition.
+                    and not (
+                        automatic_exits
+                        and self._holds_automatic_placement(job_id)
+                        and (placement_judgement is None or not placement_judgement.verified)
+                    )
                 ):
                     passed = self._store.transition(
                         job_id,
@@ -1323,8 +1353,20 @@ class CandidateCoordinator:
                             self._store,
                             passed,
                             ordinal=ordinal,
+                            placement_verification=(
+                                None
+                                if placement_judgement is None
+                                or placement_judgement.evidence is None
+                                else placement_judgement.evidence.record()
+                            ),
                             reason_codes=(
                                 "candidate_accepted_automatically",
+                                *(
+                                    (PLACEMENT_INDEPENDENTLY_VERIFIED,)
+                                    if placement_judgement is not None
+                                    and placement_judgement.verified
+                                    else ()
+                                ),
                                 *((FINAL_COUNT_VERIFIER_ATTESTED,) if count_attested else ()),
                                 *((COUNT_BASIS_VERIFIER_STATUS,) if count_unqualified else ()),
                                 *result.reason_codes,
@@ -2607,6 +2649,90 @@ class CandidateCoordinator:
             for item in self._store.artifacts_for_job(job_id)
         )
 
+    def _holds_automatic_placement(self, job_id: str) -> bool:
+        """Decision 502: a boxes-mode automatic ADD job (an AUTOMATIC_PLACEMENT record, no F4
+        child). Editor-placed automatic jobs hold none and keep their own pass policy."""
+
+        return self._store.placement_for_child(job_id) is None and any(
+            item.kind is CorrectionArtifactKind.AUTOMATIC_PLACEMENT
+            for item in self._store.artifacts_for_job(job_id)
+        )
+
+    def _placement_verification(
+        self,
+        route: CandidateRoute,
+        job_id: str,
+        result: CorrectionPipelineResult,
+        job: DurableCorrectionJob,
+    ) -> PlacementJudgement:
+        """Decision 502: was the final image of this automatic placement verified independently?
+
+        The profile policy, the set of models that answered the placement calls (frozen in the
+        job's stored planning evidence, hash-bound to the stored record of the active route),
+        the stored plan's requirements and edits, the ledger kinds and the retained candidate's
+        report are fed to the pure judge. Any unreadable input is
+        a refusal, never an exception that could pass; the count is not judged here.
+        """
+
+        from image_correction import placement_verification as pv
+        from image_correction.automatic_placement import active_placement_route
+
+        policy = self._settings.placement_verification
+        if policy is None or policy.pass_policy != "independent":
+            return pv.PlacementJudgement((pv.REASON_POLICY_UNVERIFIED,))
+        decision, visual = result.final_decision, result.visual_report
+        chained = bool(
+            result.multipass
+            or result.multipass_final_verifications
+            or result.chained_support is not None
+        )
+        checks = None
+        stored = None
+        try:
+            record = self._store.authorization_for_job_route(job_id, route.service_id)
+            requirements: Any = None
+            edits: Any = None
+            if record is not None:
+                raw = loads_bounded(
+                    self._store.read_artifact(record.payload_artifact_id),
+                    object_pairs_hook=_reject_duplicate_keys,
+                    max_depth=MAX_STORED_JSON_DEPTH,
+                )
+                plan = raw["support_request"]["reviewed_plan"]["plan"]
+                requirements, edits = plan["requirements"], plan["edits"]
+            kinds = frozenset(item.kind for item in self._store.artifacts_for_job(job_id))
+            stored = pv.stored_placer_identities(
+                self._store,
+                job_id,
+                route_index=active_placement_route(
+                    job, kinds, replan=self._replans_placement(job_id)
+                ),
+                service_id=route.service_id,
+            )
+            if (
+                stored is not None
+                and decision is not None
+                and visual is not None
+                and isinstance(requirements, list)
+                and isinstance(edits, list)
+                and (not chained or _whole_verified_chain(result))
+            ):
+                checks = pv.check_facts(
+                    decision=decision,
+                    visual=visual,
+                    stored_requirements=requirements,
+                    stored_edits=edits,
+                    ledger_kinds=stored.ledger_kinds,
+                )
+        except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError, AttributeError):
+            checks = None
+        return pv.judge_placement_verification(
+            policy=policy,
+            placers=None if stored is None else stored.placers,
+            verifier=None if visual is None else pv.verifier_facts(visual.provenance),
+            checks=checks,
+        )
+
     def _replans_placement(self, job_id: str) -> bool:
         """Decision 287a ``replan``: an automatic ADD job (never an F4 child) runs the chain,
         each later route with its own freshly planned, route-bound selection."""
@@ -3651,6 +3777,31 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         relative_count_method=relative_count_method(block),
         count_qualification=qualification,
         source_counter=source_counter,
+        placement_verification=(
+            None
+            if correction.review.automatic_add is None
+            else _placement_verification_policy(correction.review.automatic_add)
+        ),
+    )
+
+
+def _placement_verification_policy(
+    automatic_add: Any,
+) -> PlacementVerificationPolicy:
+    """The decision-502 profile value as the coordinator's frozen policy."""
+
+    from image_correction.placement_verification import (
+        ListedVerifier,
+        PlacementVerificationPolicy,
+    )
+
+    block = automatic_add.post_edit_verification
+    return PlacementVerificationPolicy(
+        pass_policy=block.pass_policy,
+        verifiers=tuple(
+            ListedVerifier(provider_id=item.provider_id, model_id=item.model_id)
+            for item in block.verifiers
+        ),
     )
 
 

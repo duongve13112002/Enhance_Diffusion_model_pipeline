@@ -36,6 +36,7 @@ from image_correction.auto_references import (
     finalize_result,
 )
 from image_correction.config import ResolvedRuntimeSettings
+from image_correction.contracts import EXTRA_VLM_CALLS_UNRESOLVED, ExtraVlmCallsUnresolvedError
 from image_correction.correction_jobs import (
     AutoReferenceRevokedError,
     CorrectionJobStoreError,
@@ -260,6 +261,10 @@ def finalize_auto_reference_result(
     # The identity judgement reads the reference bytes, so it is one dispatched consumer:
     # one lease covers every split call and the reply storage, revocation marks at once,
     # purge completion waits for it, and a revocation during it invalidates the result.
+    try:
+        extra_call_limit = support.policy.extra_vlm_calls_limit()
+    except ExtraVlmCallsUnresolvedError:
+        raise AutoReferenceIntegrityError(EXTRA_VLM_CALLS_UNRESOLVED) from None
     finalized = dispatch_auto_reference_use(
         use,
         carries_references,
@@ -268,7 +273,7 @@ def finalize_auto_reference_result(
         prepared,
         judge=None if judge is None else guarded_judge,
         max_identity_reference_images=references.max_identity_reference_images,
-        max_extra_calls=support.policy.max_extra_vlm_calls,
+        max_extra_calls=extra_call_limit,
         owner_run_id=owner_run_id,
         remaining_seconds=lambda: deadline_monotonic - monotonic(),
         record_replies=record_replies,

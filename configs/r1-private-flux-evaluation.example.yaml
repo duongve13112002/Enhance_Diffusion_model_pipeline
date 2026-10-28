@@ -315,6 +315,7 @@ editor:
       capability_evidence_sha256: "32a2aaabf514ee343c84a19cf5af459d5404ee09e7ec7710514744ef04d5ffeb"
   gemini:
     enabled: true
+    trust_env: false
     model: gemini-3.1-flash-lite-image
     api_key_file: ./.secrets/gemini.api-key
     output_resolution: 1024
@@ -565,6 +566,8 @@ editor:
       reference_max_aspect_error: 0.02
       inference_steps: 4
       guidance_scale: 8.0
+      # At 4 steps every strength in (0.75, 1.0] runs all 4 steps from pure noise (the
+      # pipeline starts at step int(4 - 4 * strength)); the job record shows `denoise_schedule`.
       strength: 0.8
       enable_model_cpu_offload: false
       enable_vae_tiling: true
@@ -716,6 +719,7 @@ requirement_planner:
       attempts: 2
   gemini_fallback:
     enabled: false
+    trust_env: false
     model: gemini-3.1-flash-lite
     repair_attempts: 0
     transport_retries: 0
@@ -855,7 +859,10 @@ knowledge:
     lexical_form: unicode61_v1
     lexical_column_weights: {exact: 1.0}
     # Uses each user-declared rights class permits; a class absent here permits nothing.
-    rights_class_uses: {}
+    # Decision 498: one permissive class with every use; a record's own RightsPolicy and the
+    # request's allow_cloud still gate each use. A deployment may declare restrictive classes.
+    rights_class_uses:
+      rnd_noncommercial: [text_index, editor_reference, local_vlm, cloud_vlm, cloud_editor_reference, publish, training]
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
     lexical_weight: 0.45
@@ -962,7 +969,7 @@ execution:
   max_gpu_workers: 1
   max_concurrent_requests: 2
   max_edit_rounds: 2
-  max_extra_vlm_calls: 1
+  max_extra_vlm_calls: 3
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false

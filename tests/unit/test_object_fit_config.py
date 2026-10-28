@@ -23,39 +23,59 @@ from image_correction.config import (
     runtime_settings_identity_payload,
 )
 from image_correction.reviewed_authorizations import _canonical_json, runtime_config_sha256
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = sorted(
     path
-    for path in (ROOT / "configs").rglob("*.yaml")
+    for path in tracked_configs(ROOT, "*.yaml")
     if isinstance(yaml.safe_load(path.read_text(encoding="utf-8")), dict)
     and isinstance(yaml.safe_load(path.read_text(encoding="utf-8")).get("correction"), dict)
 )
 
-# The nine config digests that test_auto_reference_off_golden pins, as they were before the block.
+# The nine config digests that test_auto_reference_off_golden pins, as they are without the block
+# (the disabled block is omitted from the identity payload). Integration merge 2026-10-23
+# (decision 488): re-pinned from the pre-block values (dev 52a50006..., linux-h200 7409ad32...)
+# after the refverify leaves (dev and linux-h200 only) and the decision-476 cap keys moved them;
+# the key-level diff against the object-fit parent shows the cap keys alone, so these are the
+# golden pins of the merged tree.
+# Integration merge 2026-10-29 (R3-PLACE-502 on top of R3-CONFIG-499): re-pinned again, now equal
+# to the current golden pins. T-CFG moved all nine (``knowledge.index.rights_class_uses`` in eight,
+# ``policy.allow_partial_result`` in five,``generation_pipeline.correction.permissions.
+# partial_result`` in dev and linux-h200) without re-pinning this table; T-PLACE added the required
+# ``correction.review.automatic_add.post_edit_verification`` block to dev, linux-h200 and
+# correction.example. Proof: restoring those T-CFG values and deleting that block from each
+# resolved identity payload reproduces the previous pins for all nine profiles (dev bddd5d73,
+# linux-h200 0e32c701, correction.example 2ce014a3, klein-9b 04dcfcbc, klein 5d0500a6, r1-c06
+# 10b5f770, r1-gemini bdc19fd8, r1-private 3354d51a, r1-white-mug c86ffcec).
+# Integration merge 2026-10-29 (R3-FEATURES-E1): five pins equal the current golden pins again.
+# E1 moved them by its keys only (``reference_long_side`` and, in dev and linux-h200, the
+# declared-off ``request_images``, ``place_identity`` and ``variant_selection`` blocks). Proof:
+# deleting those keys from each resolved identity payload reproduces the previous pins (dev
+# f5b06d7a, linux-h200 6c5598ca, klein-9b c6db0151, klein 0fb65342, r1-private 400a5adf).
 PRE_BLOCK_DIGESTS = {
-    "configs/dev.yaml": "52a5000691f1eb0919d3cf1a4836df81c55ee814ccdd7b3d62af51a84ba44b8d",
-    "configs/linux-h200.yaml": "7409ad32a62ecbc7b718cb547f7437a16f090052bd3aa783970210e56f35b70b",
+    "configs/dev.yaml": "69c84d61fcd3947fb5b6db994bae0deae540f419749fed219c286e70483bafd4",
+    "configs/linux-h200.yaml": "4ce0fe752a6b92213ebbc2aa7f871e1059f971cde31619539a0d2e251417474a",
     "configs/services/correction.example.yaml": (
-        "10a9b98b7f19e669de699e690e3979088297ce1cda3e07524764580ba528ca8c"
+        "3b29aad4248a451fc84f3626099a3adb7794e0b4948f8cb06d7c27202a84ed3c"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "a203ca6024aec04537c495b1cef7dc0baa5f49bf3e32a8cce1ec99df82eb62df"
+        "33212e4f37989a169da2952d1dc43f5dc0d5d381b1df28d68442f2475cc40b52"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "da8a0f2bd49748d69245dd9f3edf66743710967503c61ae5e2e868155d2cee2f"
+        "f9a5d61289e44e7cab8a1c494a51f95074e77a9570c2c4e331afff172af841e8"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "a166a55b8c1a9ef66222b7796fab454f254785040d365241294c490ece801f85"
+        "77115c55a59a4307f20655722d659f982807f99c2bfd6a1c77c51ff83371e911"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "4321e7084e2657ee02a009ae7e4b2b2672f07e47b09bea3e27051ddbb110ca0e"
+        "e6f9796296ff2ab8d97ca561f99c619f8d451be2ee8dab6b4e0f282918cc75a4"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "018e22e56bb496d4989192d6a2c152bc041fe0d5e8e5adec13df5c1e8f9d282f"
+        "13388a021d084615a7f1c8a596f3b57e50e69b6f27ef246272243abc77e06a53"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "166ec484209a28122256850c84c6dcb12564965fec2f2fdab9a0f5beba5a13cd"
+        "47476dc8390eaa0a489e8552cccfa2f7280f7a52649a7fb91bb3af0c2e6b9e18"
     ),
 }
 OFF = {"enabled": False, "factor": None, "per_side_cap_px": None, "keep_aspect": None}

@@ -98,7 +98,6 @@ import copy
 import hashlib
 import io
 import json
-import shutil
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import cache
@@ -188,6 +187,7 @@ from image_correction.wp8_evaluation import (
     validate_plan_decision,
 )
 from tests.registry_authority_fixtures import review_registry
+from tests.support.tracked_configs import copy_tracked_tree, tracked_configs
 from tests.unit.test_support_assembly import (
     PROMPT as VISIBLE_PROMPT,
 )
@@ -384,6 +384,7 @@ def relation_policy(**updates: Any) -> CorrectionPolicy:
             "allow_pose_change": True,
             "placement_approval": "review_required",
             "preservation_mode": "semantic",
+            "max_extra_vlm_calls": 1,
         }
         | updates
     )
@@ -1662,8 +1663,10 @@ def test_every_tracked_profile_declares_relation_mode_disabled(project_root: Pat
     import yaml
 
     profiles = [project_root / "configs" / "dev.yaml", project_root / "configs" / "linux-h200.yaml"]
-    profiles += list((project_root / "configs").glob("*.example.yaml"))
-    profiles += list((project_root / "configs" / "services").glob("*.example.yaml"))
+    profiles += list(tracked_configs(project_root, "*.example.yaml", recursive=False))
+    profiles += tracked_configs(
+        project_root, "*.example.yaml", subdir="configs/services", recursive=False
+    )
     declared = []
     for profile in profiles:
         raw = yaml.safe_load(profile.read_text(encoding="utf-8"))
@@ -1679,7 +1682,7 @@ def test_relation_mode_override_loads_from_a_profile(
     from image_correction.config import ConfigurationError
 
     root = project_tmp / "relation-config"
-    shutil.copytree(project_root / "configs", root / "configs")
+    copy_tracked_tree(project_root, root)
     text = (root / "configs" / "dev.yaml").read_text(encoding="utf-8")
     marker = "    relation_envelope_mode: disabled\n"
     assert text.count(marker) == 1
@@ -2037,7 +2040,7 @@ def test_relation_cap_override_from_a_profile(
     from image_correction.config import ConfigurationError
 
     root = project_tmp / "relation-cap-config"
-    shutil.copytree(project_root / "configs", root / "configs")
+    copy_tracked_tree(project_root, root)
     text = (root / "configs" / "dev.yaml").read_text(encoding="utf-8")
     mode = "    relation_envelope_mode: disabled\n"
     cap = "    max_envelope_fraction: 0.4\n"

@@ -253,6 +253,7 @@ requirement_planner:
       attempts: 2
   gemini_fallback:
     enabled: false
+    trust_env: false
     model: gemini-3.1-flash-lite
     repair_attempts: 0
     transport_retries: 0
@@ -377,6 +378,8 @@ editor:
     reference_max_aspect_error: 0.02
     inference_steps: 4
     guidance_scale: 8.0
+    # At 4 steps every strength in (0.75, 1.0] runs all 4 steps from pure noise (the
+    # pipeline starts at step int(4 - 4 * strength)); the job record shows `denoise_schedule`.
     strength: 0.8
     enable_model_cpu_offload: false
     enable_vae_tiling: true
@@ -591,7 +594,7 @@ execution:
   max_gpu_workers: 1
   max_concurrent_requests: 1
   max_edit_rounds: 1
-  max_extra_vlm_calls: 1
+  max_extra_vlm_calls: 3
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false

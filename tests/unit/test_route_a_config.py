@@ -26,6 +26,7 @@ from image_correction.config import (
 )
 from image_correction.vlm_provider_ids import PINNED_LEGACY_WINDOWS
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.route_a_doubles import OVERLAY, overlay_values
 from tests.unit.test_claude_escalation import merged
@@ -639,7 +640,7 @@ def test_retrieval_auto_without_the_knowledge_client_is_refused() -> None:
 
 def test_no_committed_profile_declares_the_block_and_only_the_overlay_does() -> None:
     declared: list[str] = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         text = path.read_text(encoding="utf-8")
         if "concept_selection" in text:
             declared.append(path.relative_to(ROOT).as_posix())

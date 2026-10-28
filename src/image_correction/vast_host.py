@@ -71,8 +71,6 @@ SCRIPT_STOP_GROUPS = 2
 # step for its own cleanup (two one-second settle sleeps after SIGKILL, process start-up); a
 # runner that gave up earlier would SIGKILL the script mid-cleanup and orphan its server group.
 STEP_STOP_SLACK_SECONDS = 10.0
-# safety-bound: one week, the ceiling of every rental deadline value (profile and command line).
-MAX_SESSION_MINUTES = 10080
 # protocol-bound: loopback bind address of the key-checking proxy and of every probe target.
 LOOPBACK_HOST = "127.0.0.1"
 
@@ -247,18 +245,26 @@ def _mapping(
     return dict(raw)
 
 
-def _positive_int(value: object, label: str, *, maximum: int = 10**13) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 < value <= maximum:
+def _positive_int(value: object, label: str, *, maximum: int | None = None) -> int:
+    # Decision 315: a deployment value has no source ceiling; ``maximum`` names a real limit only
+    # (a numeric width or a safety bound) and is passed explicitly at that call.
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value <= 0
+        or (maximum is not None and value > maximum)
+    ):
         raise VastHostError(f"{label} must be a positive integer")
     return value
 
 
-def _positive_float(value: object, label: str, *, maximum: float = 10**6) -> float:
+def _positive_float(value: object, label: str, *, maximum: float | None = None) -> float:
     if (
         isinstance(value, bool)
         or not isinstance(value, (int, float))
         or not math.isfinite(value)
-        or not 0 < value <= maximum
+        or value <= 0
+        or (maximum is not None and value > maximum)
     ):
         raise VastHostError(f"{label} must be a positive finite number")
     return float(value)
@@ -497,7 +503,7 @@ def _parse_architecture(raw: object) -> VlmArchitecture:
     return VlmArchitecture(
         source=_text(data["source"], "vlm.architecture.source"),
         **{
-            key: _positive_int(data[key], f"vlm.architecture.{key}", maximum=100_000)
+            key: _positive_int(data[key], f"vlm.architecture.{key}")
             for key in (
                 "full_attention_layers",
                 "linear_attention_layers",
@@ -550,8 +556,8 @@ def _parse_step(raw: object, index: int) -> StepSpec:
     command = _text_list(data["command"], f"{label}.command")
     if not command:
         raise VastHostError(f"{label}.command must not be empty")
-    minutes = _positive_float(data["minutes"], f"{label}.minutes", maximum=1000)
-    timeout = _positive_float(data["timeout_minutes"], f"{label}.timeout_minutes", maximum=1000)
+    minutes = _positive_float(data["minutes"], f"{label}.minutes")
+    timeout = _positive_float(data["timeout_minutes"], f"{label}.timeout_minutes")
     if timeout < minutes:
         raise VastHostError(f"{label}.timeout_minutes cannot be below the estimate")
     return StepSpec(
@@ -792,7 +798,7 @@ def parse_host_profile(raw: object) -> HostProfile:
         derived["embedding_dtype"], "derived_profile.embedding_dtype", EMBEDDING_DTYPES
     )
     embedding_gpu_id = derived["embedding_gpu_id"]
-    gpu_count = _positive_int(gpu["gpu_count"], "gpu.gpu_count", maximum=64)
+    gpu_count = _positive_int(gpu["gpu_count"], "gpu.gpu_count")
     if (
         isinstance(embedding_gpu_id, bool)
         or not isinstance(embedding_gpu_id, int)
@@ -816,15 +822,13 @@ def parse_host_profile(raw: object) -> HostProfile:
             _text(gpu["name_contains"], "gpu.name_contains"),
             capability,
             arch,
-            _positive_int(gpu["physical_vram_mib"], "gpu.physical_vram_mib", maximum=10**7),
-            _positive_int(gpu["gpu_count"], "gpu.gpu_count", maximum=64),
+            _positive_int(gpu["physical_vram_mib"], "gpu.physical_vram_mib"),
+            _positive_int(gpu["gpu_count"], "gpu.gpu_count"),
             _fraction(gpu["min_reported_fraction"], "gpu.min_reported_fraction"),
         ),
         min_driver=min_driver,
-        min_free_disk_gb=_positive_int(
-            host["min_free_disk_gb"], "host.min_free_disk_gb", maximum=10**6
-        ),
-        min_ram_gb=_positive_int(host["min_ram_gb"], "host.min_ram_gb", maximum=10**6),
+        min_free_disk_gb=_positive_int(host["min_free_disk_gb"], "host.min_free_disk_gb"),
+        min_ram_gb=_positive_int(host["min_ram_gb"], "host.min_ram_gb"),
         python_version=_text(host["python_version"], "host.python_version", r"3\.\d+"),
         required_tools=_text_list(host["required_tools"], "host.required_tools"),
         optional_tools=_text_list(host["optional_tools"], "host.optional_tools"),
@@ -838,40 +842,31 @@ def parse_host_profile(raw: object) -> HostProfile:
         ),
         vram=VramPolicy(
             _positive_int(vram["budget_bytes"], "vram.budget_bytes"),
-            _positive_int(vram["headroom_mib"], "vram.headroom_mib", maximum=10**6),
-            _positive_int(vram["idle_used_limit_mib"], "vram.idle_used_limit_mib", maximum=10**6),
-            _positive_float(
-                vram["watch_interval_seconds"], "vram.watch_interval_seconds", maximum=600
-            ),
-            _positive_float(
-                vram["release_wait_seconds"], "vram.release_wait_seconds", maximum=3600
-            ),
-            _positive_float(
-                vram["terminate_grace_seconds"], "vram.terminate_grace_seconds", maximum=600
-            ),
+            _positive_int(vram["headroom_mib"], "vram.headroom_mib"),
+            _positive_int(vram["idle_used_limit_mib"], "vram.idle_used_limit_mib"),
+            _positive_float(vram["watch_interval_seconds"], "vram.watch_interval_seconds"),
+            _positive_float(vram["release_wait_seconds"], "vram.release_wait_seconds"),
+            _positive_float(vram["terminate_grace_seconds"], "vram.terminate_grace_seconds"),
         ),
         vlm=VlmSizing(
             model_id=_text(vlm["model_id"], "vlm.model_id", r"[a-z0-9][a-z0-9._-]*"),
-            context_size=_positive_int(vlm["context_size"], "vlm.context_size", maximum=10**7),
-            parallel_slots=_positive_int(vlm["parallel_slots"], "vlm.parallel_slots", maximum=256),
-            gpu_layers=_positive_int(vlm["gpu_layers"], "vlm.gpu_layers", maximum=1000),
+            context_size=_positive_int(vlm["context_size"], "vlm.context_size"),
+            parallel_slots=_positive_int(vlm["parallel_slots"], "vlm.parallel_slots"),
+            gpu_layers=_positive_int(vlm["gpu_layers"], "vlm.gpu_layers"),
+            # protocol-bound: a cache element is at most 8 bytes wide (float64).
             kv_bytes_per_element=_positive_int(
                 vlm["kv_bytes_per_element"], "vlm.kv_bytes_per_element", maximum=8
             ),
             state_bytes_per_element=_positive_int(
                 vlm["state_bytes_per_element"], "vlm.state_bytes_per_element", maximum=8
             ),
-            compute_buffer_mib=_positive_int(
-                vlm["compute_buffer_mib"], "vlm.compute_buffer_mib", maximum=10**6
-            ),
-            cuda_context_mib=_positive_int(
-                vlm["cuda_context_mib"], "vlm.cuda_context_mib", maximum=10**6
-            ),
+            compute_buffer_mib=_positive_int(vlm["compute_buffer_mib"], "vlm.compute_buffer_mib"),
+            cuda_context_mib=_positive_int(vlm["cuda_context_mib"], "vlm.cuda_context_mib"),
             request_timeout_seconds=_positive_float(
-                vlm["request_timeout_seconds"], "vlm.request_timeout_seconds", maximum=600
+                vlm["request_timeout_seconds"], "vlm.request_timeout_seconds"
             ),
             startup_timeout_seconds=_positive_float(
-                vlm["startup_timeout_seconds"], "vlm.startup_timeout_seconds", maximum=600
+                vlm["startup_timeout_seconds"], "vlm.startup_timeout_seconds"
             ),
             architecture=architecture,
         ),
@@ -890,9 +885,7 @@ def parse_host_profile(raw: object) -> HostProfile:
             sglang_port=ports[0],
             sglang_proxy_port=ports[1],
             sglang_proxy_max_body_bytes=_positive_int(
-                flags["sglang_proxy_max_body_bytes"],
-                "runtime_flags.sglang_proxy_max_body_bytes",
-                maximum=2**31,
+                flags["sglang_proxy_max_body_bytes"], "runtime_flags.sglang_proxy_max_body_bytes"
             ),
             vllm_pass_memory_utilization=flags["vllm_pass_memory_utilization"],
             vllm_port=ports[2],
@@ -911,24 +904,22 @@ def parse_host_profile(raw: object) -> HostProfile:
             vllm_qwen_vae_tiling=flags["vllm_qwen_vae_tiling"],
             vllm_qwen_text_encoder_fp8=flags["vllm_qwen_text_encoder_fp8"],
             health_timeout_seconds=_positive_float(
-                flags["health_timeout_seconds"],
-                "runtime_flags.health_timeout_seconds",
-                maximum=7200,
+                flags["health_timeout_seconds"], "runtime_flags.health_timeout_seconds"
             ),
             probe_timeout_seconds=_positive_float(
-                flags["probe_timeout_seconds"], "runtime_flags.probe_timeout_seconds", maximum=7200
+                flags["probe_timeout_seconds"], "runtime_flags.probe_timeout_seconds"
             ),
             probe_size=_text(flags["probe_size"], "runtime_flags.probe_size", r"\d{2,5}x\d{2,5}"),
             probe_prompt=_text(flags["probe_prompt"], "runtime_flags.probe_prompt"),
             probe_edit_prompt=_text(flags["probe_edit_prompt"], "runtime_flags.probe_edit_prompt"),
             probe_inference_steps=_positive_int(
-                flags["probe_inference_steps"], "runtime_flags.probe_inference_steps", maximum=500
+                flags["probe_inference_steps"], "runtime_flags.probe_inference_steps"
             ),
         ),
+        # The deadline is the rental's wall-clock budget: required, positive, enforced by
+        # ``DeadlineGuard`` on every step and by the command-line override (no source ceiling).
         session=SessionPlan(
-            _positive_float(
-                session["deadline_minutes"], "session.deadline_minutes", maximum=MAX_SESSION_MINUTES
-            ),
+            _positive_float(session["deadline_minutes"], "session.deadline_minutes"),
             cut_order,
         ),
         artifacts=artifact_paths,
@@ -937,9 +928,9 @@ def parse_host_profile(raw: object) -> HostProfile:
         embedding_port=embedding_port,
         inputs={key: _text(value, f"inputs.{key}") for key, value in inputs.items()},
         prompts={key: _text(value, f"prompts.{key}") for key, value in prompts.items()},
-        llama_build_jobs=_positive_int(top["llama_build_jobs"], "llama_build_jobs", maximum=256),
+        llama_build_jobs=_positive_int(top["llama_build_jobs"], "llama_build_jobs"),
         llama_build_timeout_seconds=_positive_float(
-            top["llama_build_timeout_seconds"], "llama_build_timeout_seconds", maximum=86_400
+            top["llama_build_timeout_seconds"], "llama_build_timeout_seconds"
         ),
         steps=steps,
         raw=dict(top),
@@ -989,8 +980,8 @@ def _parse_variant(name: str, raw: object) -> dict[str, Any]:
     _text(data["filename"], f"{label}.filename", r"[A-Za-z0-9._-]+\.gguf")
     _positive_int(data["size_bytes"], f"{label}.size_bytes")
     _text(data["base_model"], f"{label}.base_model", r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
-    steps = _positive_int(data["steps"], f"{label}.steps", maximum=200)
-    _positive_float(data["cfg_scale"], f"{label}.cfg_scale", maximum=100)
+    steps = _positive_int(data["steps"], f"{label}.steps")
+    _positive_float(data["cfg_scale"], f"{label}.cfg_scale")
     sigmas = data["sigmas"]
     if (
         not isinstance(sigmas, list)
@@ -2354,8 +2345,12 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     # The plan phase is the default only when no explicit step ids are given.
     phase = args.phase if args.phase is not None else (None if args.only else "plan")
     steps = select_steps(profile, phase=phase, only=args.only or ())
-    if args.deadline_minutes is not None and not 0 < args.deadline_minutes <= MAX_SESSION_MINUTES:
-        raise VastHostError("--deadline-minutes must be positive")
+    if args.deadline_minutes is not None and not 0 < args.deadline_minutes <= (
+        profile.session.deadline_minutes
+    ):
+        raise VastHostError(
+            "--deadline-minutes must be positive and within session.deadline_minutes"
+        )
     deadline = DeadlineGuard(
         read_session_start(resolve_in_root(root, args.session_start_file), now=time.time()),
         float(
@@ -3232,8 +3227,10 @@ def _cmd_deadline_check(args: argparse.Namespace) -> int:
         if args.deadline_minutes is not None
         else profile.session.deadline_minutes
     )
-    if not 0 < limit <= MAX_SESSION_MINUTES:
-        raise VastHostError("--deadline-minutes must be positive")
+    if not 0 < limit <= profile.session.deadline_minutes:
+        raise VastHostError(
+            "--deadline-minutes must be positive and within session.deadline_minutes"
+        )
     guard = DeadlineGuard(
         read_session_start(resolve_in_root(root, args.session_start_file), now=time.time()), limit
     )

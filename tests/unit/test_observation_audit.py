@@ -26,6 +26,7 @@ from image_correction.audit_service import (
 )
 from image_correction.contracts import CorrectionPolicy
 from image_correction.observation_audit import (
+    OBSERVATION_AUDIT_OBSERVE_REVISION,
     OBSERVATION_AUDIT_REVISION,
     EditProposal,
     ObservationAuditError,
@@ -402,6 +403,12 @@ def test_service_runs_verdict_then_edit_call_and_binds_receipt(project_tmp: Path
     assert len(transport.calls) == 2
     assert transport.calls[0]["response_schema"] == observation_schema(trusted)
     assert transport.calls[1]["response_schema"]["required"] == ["r3"]
+    # Qwen route label: the verdict call says V02, the edit call keeps V01 (the wire text).
+    verdict_wire, edit_wire = (str(call["messages"]) for call in transport.calls)
+    assert OBSERVATION_AUDIT_OBSERVE_REVISION in verdict_wire
+    assert OBSERVATION_AUDIT_REVISION not in verdict_wire
+    assert OBSERVATION_AUDIT_REVISION in edit_wire
+    assert OBSERVATION_AUDIT_OBSERVE_REVISION not in edit_wire
     assert execution.plan.recommendation is Recommendation.EDIT
     assert execution.reconciliation is not None and execution.reconciliation.edit_authorized
     assert len(execution.raw_response_artifacts) == 2

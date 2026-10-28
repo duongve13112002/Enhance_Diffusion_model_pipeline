@@ -642,7 +642,7 @@ def finalize_result(
     *,
     judge: JudgeCallable | None,
     max_identity_reference_images: int,
-    max_extra_calls: int,
+    max_extra_calls: int | None,
     owner_run_id: str,
     remaining_seconds: Callable[[], float],
     record_replies: Callable[[tuple[JudgeReply, ...]], None],

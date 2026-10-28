@@ -107,6 +107,7 @@ from image_correction.visual_verifier import (
     VisualVerifierSettings,
 )
 from tests.config_factories import make_requirement_planner_service, verification_settings
+from tests.support.partial_off import without_partial_results
 from tests.unit.claude_fixtures import (
     ROOT,
     USD_CALL,
@@ -1337,6 +1338,7 @@ def test_runtime_composes_the_planner_hook_without_reading_a_key(tmp_path: Path)
     shutil.copytree(ROOT / "prompts", tmp_path / "prompts")
     raw = overlaid("dev")
     raw["correction"] = None
+    without_partial_results(raw)
     loader, factory = DummySecretLoader(), FakeFactory(FakeClient())
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
     runtime = requirement_audit_runtime_from_settings(

@@ -33,6 +33,7 @@ from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.knowledge_auto_bundles import bundle_lapse
 from image_correction.references import RightsDecision
 from tests.config_factories import generation_correction_payload
+from tests.support.partial_off import without_partial_results
 from tests.unit.auto_reference_doubles import NOW, Ref, build_bundle, plan_double
 from tests.unit.generation_retrieval_doubles import (
     allocate,
@@ -95,6 +96,7 @@ def _only_correction(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _only_generation(payload: dict[str, Any]) -> dict[str, Any]:
     payload["correction"] = None
+    without_partial_results(payload)
     return payload
 
 
@@ -282,6 +284,7 @@ def test_a_disabled_auto_bundle_or_a_profile_without_deadlines_is_not_constraine
     bare = _payload()
     bare["generation_pipeline"] = None
     bare["correction"] = None
+    without_partial_results(bare)
     short = _with(bare, max_age_seconds=1, min_rights_validity_seconds=0)
     assert RuntimeSettings.model_validate(short).correction is None
 
@@ -337,6 +340,7 @@ def _lifetime_scenarios() -> st.SearchStrategy[dict[str, Any]]:
         )
         if shape in ("generation", "bare"):
             payload["correction"] = None
+            without_partial_results(payload)
             chained = False
         if shape in ("correction", "bare"):
             payload["generation_pipeline"] = None

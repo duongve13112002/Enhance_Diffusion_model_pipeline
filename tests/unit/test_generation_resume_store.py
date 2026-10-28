@@ -24,6 +24,8 @@ from tests.unit.auto_reference_doubles import NOW
 from tests.unit.generation_pipeline_doubles import build_store
 from tests.unit.test_generation_jobs import DIGEST, LATER, OTHER, create, finalize
 
+PNG = b"\x89PNG\r\n\x1a\n-stale-writer-bytes"
+
 State = GenerationJobState
 
 
@@ -231,6 +233,78 @@ def test_a_superseded_writer_is_refused_and_the_current_epoch_writes(tmp_path: P
     )
     assert merged.record["progress"] == {"x": 1} and merged.record["resumes"] == 1
     assert merged.version == claim.job.version + 1 and merged.state is State.GENERATING
+
+
+@pytest.mark.parametrize("stale", [0, 2])
+def test_a_superseded_writer_cannot_finalize_and_the_current_epoch_can(
+    tmp_path: Path, stale: int
+) -> None:
+    store = resuming(tmp_path)
+    job = open_job(store)
+    store.claim_resume(job.job_id, expected_version=job.version, now=NOW, config_sha256=DIGEST)
+    before = store.get_job(job.job_id)
+    with pytest.raises(GenerationJobConflictError) as zombie:
+        store.finalize(
+            job.job_id,
+            expected_version=None,
+            terminal_state=State.FAILED,
+            reason_code="resume_stale",
+            record_update={"resumes": stale, "failure": "resume_stale"},
+            now=NOW,
+            expected_resumes=stale,
+        )
+    assert zombie.value.code == "job_superseded"
+    assert store.get_job(job.job_id) == before
+    ended, applied = store.finalize(
+        job.job_id,
+        expected_version=None,
+        terminal_state=State.FAILED,
+        reason_code="resume_current",
+        record_update={"failure": "resume_current"},
+        now=NOW,
+        expected_resumes=1,
+    )
+    assert applied and ended.state is State.FAILED and ended.record["resumes"] == 1
+    # A terminal job is still reported unchanged, whatever epoch the late writer holds.
+    again, applied = store.finalize(
+        job.job_id,
+        expected_version=None,
+        terminal_state=State.FAILED,
+        reason_code="resume_stale",
+        record_update=None,
+        now=NOW,
+        expected_resumes=0,
+    )
+    assert not applied and again == ended
+
+
+@pytest.mark.parametrize("stale", [0, 2])
+def test_a_superseded_writer_cannot_index_an_artifact_and_the_current_epoch_can(
+    tmp_path: Path, stale: int
+) -> None:
+    store = resuming(tmp_path)
+    job = open_job(store)
+    store.claim_resume(job.job_id, expected_version=job.version, now=NOW, config_sha256=DIGEST)
+    before = store.get_job(job.job_id)
+    with pytest.raises(GenerationJobConflictError) as zombie:
+        store.add_artifact(
+            job.job_id,
+            "candidate",
+            0,
+            PNG,
+            media_type="image/png",
+            expected_resumes=stale,
+        )
+    assert zombie.value.code == "job_superseded"
+    assert store.artifacts(job.job_id) == ()
+    assert store.get_job(job.job_id) == before
+    stored = store.add_artifact(
+        job.job_id, "candidate", 0, PNG, media_type="image/png", expected_resumes=1
+    )
+    assert store.read_artifact(job.job_id, "candidate", 0)[0] == PNG
+    # The writer without an epoch is unchanged (the store tests and tools that own no run).
+    again = store.add_artifact(job.job_id, "candidate", 0, PNG, media_type="image/png")
+    assert again == stored
 
 
 def test_merging_into_a_terminal_job_is_refused(tmp_path: Path) -> None:
