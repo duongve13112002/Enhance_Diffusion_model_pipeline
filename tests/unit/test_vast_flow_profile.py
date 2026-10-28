@@ -1267,6 +1267,63 @@ def test_a_malformed_manifest_is_refused_with_a_message_not_a_traceback(
         vfp.place_transfer(target, spec, "runs/vast-transfer")
 
 
+TOO_DEEP = "[" * 65 + "]" * 65
+
+
+@pytest.mark.parametrize(
+    "body",
+    [TOO_DEEP, " " * (vfp.MAX_JSON_FILE_BYTES + 1)],
+    ids=["too-deep", "over-the-byte-cap"],
+)
+def test_a_too_deep_or_oversize_manifest_is_refused(
+    transfer_root: Path, tmp_path: Path, body: str
+) -> None:
+    spec = _spec()
+    vfp.build_transfer(transfer_root, spec, "runs/vast-transfer")
+    (transfer_root / "runs/vast-transfer/MANIFEST.json").write_text(body, encoding="utf-8")
+    target = tmp_path / "target"
+    shutil.copytree(transfer_root / "runs", target / "runs")
+    with pytest.raises(FlowProfileError, match="unreadable"):
+        vfp.place_transfer(target, spec, "runs/vast-transfer")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [TOO_DEEP, " " * (vfp.MAX_JSON_FILE_BYTES + 1)],
+    ids=["too-deep", "over-the-byte-cap"],
+)
+def test_a_too_deep_or_oversize_plan_is_refused_by_every_plan_reader(
+    project: Path, body: str
+) -> None:
+    spec = _spec()
+    arm = spec.arms["add-boxes"]
+    plan = project / spec.flows[arm.flow].plan
+    plan.write_text(body, encoding="utf-8")
+    with pytest.raises(FlowProfileError, match="unreadable"):
+        vfp.arm_case_ids(project, spec, arm)
+    with pytest.raises(FlowProfileError, match="unreadable"):
+        vfp.derive_arm_plan(project, spec, arm)
+    with pytest.raises(FlowProfileError, match="unreadable"):
+        vfp._plan_output_root(project, spec.flows[arm.flow].plan)
+    variant = vfp.PlanVariant(
+        output="runs/variant.json",
+        output_root="runs/variant",
+        cases_sha256="0" * 64,
+        case_n=None,
+        inter_job_cooldown_seconds=1.0,
+        label="variant",
+    )
+    with pytest.raises(FlowProfileError, match="unreadable"):
+        vfp.derive_plan_variant(plan, variant)
+
+
+def test_a_too_deep_spec_file_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "configs/vast").mkdir(parents=True)
+    (tmp_path / "configs/vast/flow-profiles.json").write_text(TOO_DEEP, encoding="utf-8")
+    with pytest.raises(FlowProfileError, match="not UTF-8 JSON"):
+        vfp.load_spec(tmp_path)
+
+
 def test_a_symlink_in_a_transfer_directory_is_refused(transfer_root: Path) -> None:
     spec = _spec()
     required = next(
@@ -1556,7 +1613,7 @@ def mini(tmp_path: Path) -> Path:
     shutil.copytree(ROOT / "configs/vast", root / "configs/vast")
     package = root / "src/image_correction"
     package.mkdir(parents=True)
-    for name in ("__init__.py", "vast_host.py", "vast_flow_profile.py"):
+    for name in ("__init__.py", "json_depth.py", "vast_host.py", "vast_flow_profile.py"):
         shutil.copy2(ROOT / "src/image_correction" / name, package / name)
     shim = root / "shim"
     shim.mkdir()

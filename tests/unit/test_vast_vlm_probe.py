@@ -191,6 +191,7 @@ def test_solid_png_refuses_a_side_outside_the_bound(side: object) -> None:
         ("[1, 2]", None),
         ("no json here", None),
         ('{"broken": ', None),
+        ('{"a":' * 65 + "1" + "}" * 65, None),
         ("", None),
         (None, None),
         (7, None),

@@ -45,6 +45,19 @@ NON_RUNTIME_TOOL_PROFILES: dict[str, str] = {
 }
 
 
+def is_partial_overlay(path: str) -> bool:
+    """Whether a project-relative or absolute path is a partial overlay below ``configs/``.
+
+    Overlays hold key fragments merged over a full profile (the Vast arm and flow overlays, the
+    route-A fragments); they are never loaded alone, so a sweep that expects every profile to
+    declare a block skips them. The full profile they are merged over declares the block, and the
+    overlay-specific tests check what each fragment may carry.
+    """
+
+    parts = path.replace("\\", "/").split("/")
+    return "configs" in parts and "overlays" in parts[:-1]
+
+
 def is_non_runtime(path: str) -> bool:
     """Whether a project-relative or absolute path is a registered non-runtime profile."""
 

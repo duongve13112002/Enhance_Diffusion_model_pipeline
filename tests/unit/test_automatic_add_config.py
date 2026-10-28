@@ -15,6 +15,7 @@ import yaml
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import is_partial_overlay
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = (
@@ -468,6 +469,8 @@ def test_non_default_post_edit_verification_reaches_the_coordinator_policy() -> 
 def test_every_committed_profile_with_automatic_add_lists_its_post_edit_verifiers() -> None:
     swept = []
     for path in sorted(tracked_configs(ROOT, "*.yaml")):
+        if is_partial_overlay(path.relative_to(ROOT).as_posix()):
+            continue
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         review = (raw.get("correction") or {}).get("review") if isinstance(raw, dict) else None
         block = review.get("automatic_add") if isinstance(review, dict) else None

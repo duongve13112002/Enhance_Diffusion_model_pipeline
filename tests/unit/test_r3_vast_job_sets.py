@@ -416,6 +416,7 @@ def test_the_approval_parser_refuses_each_malformed_field(mutate: Any, code: str
         (b"\xff\xfe", "approval_not_utf8"),
         (b"{", "approval_not_json"),
         (b'{"schema": NaN}', "approval_not_json"),
+        pytest.param(b"[" * 65 + b"]" * 65, "approval_not_json", id="too-deep"),
         (b'{"schema": 1, "schema": 2}', "approval_duplicate_key"),
         (b"[]", "approval_keys_invalid"),
         pytest.param(b" " * 300_000, "approval_too_large", id="too-large"),

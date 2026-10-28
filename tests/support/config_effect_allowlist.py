@@ -358,13 +358,23 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
         "the reader venv (no package import), so no served module imports it",
     ),
     ("gpu_preflight", _PREFLIGHT),
-    ("gpu_preflight_profile", _PREFLIGHT),
+    (
+        "edit_source_approval",
+        "user approval of the edit-flow source images (decision 485), imported only by "
+        "scripts/r3_e2e (bind_edit_sources, write_source_approval, run_generation_e2e); no "
+        "served path",
+    ),
     (
         "entailment_check",
         "R3-CONCEPT-RETRIEVAL entailment abstention (d) helpers and floor-fit settings, imported "
         "only by scripts/retrieval_eval (rerank_pool, entailment_fit); no served path",
     ),
-    ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
+    (
+        "followup_edit_plan",
+        "follow-up edit half of the generate+edit flow (decision 460), imported only by "
+        "scripts/r3_e2e (run_followup_edits, round_agreement, write_source_approval); no served "
+        "path",
+    ),
     (
         "judging_report",
         "R-261 judging report data side, imported only by scripts/r3_e2e/judging_report.py",
@@ -374,6 +384,11 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
         "R-261 judging report page renderer, imported only by scripts/r3_e2e/judging_report.py",
     ),
     ("preservation_label_kit", "driven by scripts/preservation_label_round.py (labelling kit)"),
+    (
+        "round_agreement",
+        "judge-versus-user agreement wiring of the Vast round (decisions 483, 484), imported only "
+        "by scripts/r3_e2e/round_agreement.py; no served path",
+    ),
     ("sam_count_dump", _SWEEP),
     ("sam_count_dump_records", _SWEEP),
     ("sam_count_sweep", _SWEEP),
@@ -1386,12 +1401,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "gpu_preflight_profile.PreflightProfile.runtime_profiles",
         ),
     ),
-    *_exempt(
-        TOOL_PREFIX + "src/image_correction/gpu_preflight_profile.py",
-        _PREFLIGHT_TOOL,
-        "",
-        ("gpu_preflight_profile.PreflightProfile.enabled",),
-    ),
     *_gates(
         "config.CorrectionServiceSettings",
         "allow_remote_bind proxy_headers_enabled",
@@ -1651,24 +1660,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "b3_cluster_smoke.QualificationSettings.source_path",
             "b3_cluster_smoke.QualificationSettings.source_sha256",
             "b3_cluster_smoke.QualificationSettings.strength",
-        ),
-    ),
-    *_exempt(
-        "consumed-by-tool:src/image_correction/generation_http_client.py",
-        _TOOL_ONLY,
-        "",
-        (
-            "generation_http_client.GenerationHttpClientSettings.api_key_file",
-            "generation_http_client.GenerationHttpClientSettings.connect_timeout_seconds",
-            "generation_http_client.GenerationHttpClientSettings.dispatch",
-            "generation_http_client.GenerationHttpClientSettings.endpoints",
-            "generation_http_client.GenerationHttpClientSettings.expected_service_id",
-            "generation_http_client.GenerationHttpClientSettings.max_image_bytes",
-            "generation_http_client.GenerationHttpClientSettings.max_receipt_bytes",
-            "generation_http_client.GenerationHttpClientSettings.read_timeout_seconds",
-            "generation_http_client.GenerationHttpClientSettings.request_deadline_seconds",
-            "generation_http_client.GenerationHttpClientSettings.retry_backoff_seconds",
-            "generation_http_client.GenerationHttpClientSettings.tls_ca_bundle_file",
         ),
     ),
     *_exempt(
@@ -1978,12 +1969,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "config.LocalEditorSettings.text_encoder_artifact_manifest_path",
         ),
     ),
-    Exemption(
-        "generation_http_client.GenerationHttpClientSettings.contract",
-        SCHEMA_PINNED,
-        MARKER_REASON,
-        "315|generation_http_client.py|HttpGenerationService.start",
-    ),
     *_exempt(
         "consumed-by-tool:scripts/wp9_gemini_diagnostic.py",
         (
@@ -2011,6 +1996,14 @@ EXEMPTIONS: tuple[Exemption, ...] = (
 
 
 PINS: tuple[Exemption, ...] = (
+    # The vast_flow_profile entry point now loads this client section at runtime, so the key is
+    # effective (it was an exemption while only scripts read it); the marker stays single-valued.
+    Exemption(
+        "generation_http_client.GenerationHttpClientSettings.contract",
+        SCHEMA_PINNED,
+        MARKER_REASON,
+        "315|generation_http_client.py|HttpGenerationService.start",
+    ),
     Exemption(
         "gemini_vlm_settings.GeminiVlmSettings.data_boundary",
         SCHEMA_PINNED,

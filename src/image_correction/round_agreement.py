@@ -23,6 +23,8 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+
 REQUIREMENTS_SCHEMA: Final = "r3-round-requirements/1"
 RUBRIC_SCHEMA: Final = "r3-round-agreement-rubric/1"
 # Protocol-bound parser limits.
@@ -80,14 +82,15 @@ def parse_requirements(
     if len(data) > MAX_REQUIREMENTS_BYTES:
         raise RoundAgreementError("requirements_too_large")
     try:
-        document = json.loads(
+        document = loads_bounded(
             data.decode("utf-8"),
+            max_depth=MAX_STORED_JSON_DEPTH,
             object_pairs_hook=_reject_duplicates,
             parse_constant=_reject_constant,
         )
     except UnicodeDecodeError:
         raise RoundAgreementError("requirements_not_utf8") from None
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, JsonDepthError):
         raise RoundAgreementError("requirements_not_json") from None
     if not isinstance(document, dict) or set(document) != {"schema", "sets"}:
         raise RoundAgreementError("requirements_keys_invalid")

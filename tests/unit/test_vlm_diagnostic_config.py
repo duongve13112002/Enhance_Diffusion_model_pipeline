@@ -107,11 +107,14 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
     # Tool documents name their own schema (a runtime profile declares none): the SAM 3
     # dump/recount settings (R3-SAM-COUNT-SWEEP) and the live-run preflight profiles
     # (R3-GPU-PREFLIGHT) and the negation-judgement spike profile (R3-NEGATION-VLM-SPIKE, which
-    # names its schema under ``schema_version``). Any other declared schema is still swept.
+    # names its schema under ``schema_version``) and the R-261 judging report profile
+    # (R3-FEATURES-E3, an offline report script's thresholds, not a runtime profile). Any other
+    # declared schema is still swept.
     tool_schemas = {
         "sam-count-sweep-profile/1",
         "gpu-preflight-profile/1",
         "negation-vlm-spike-profile/1",
+        "r3-judging-report-profile-v1",
     }
     profiles = [
         path

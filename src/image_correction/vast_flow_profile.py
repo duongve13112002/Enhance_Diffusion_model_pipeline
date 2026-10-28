@@ -37,6 +37,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+# A stdlib-only leaf, so the host's python can import it before the venv exists.
+from .json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+
 SPEC_SCHEMA: Final = "vast-flow-profiles/1"
 TRANSFER_SCHEMA: Final = "vast-transfer/1"
 COMPARISON_SCHEMA: Final = "method-comparison-spec/1"
@@ -49,6 +52,9 @@ TRANSFER_PREFIXES: Final = ("data", "runs")
 RENTAL_RUN_DIRECTORIES: Final = ("vast", "vast-transfer")
 # Protocol-bound: the spec and the transfer manifest are small JSON documents.
 MAX_SPEC_BYTES: Final = 1_048_576
+# Safety-bound: the run plans and the transfer manifest this tool reads are tens of kilobytes; a
+# file this large is not one of them, and the read stops before the parse.
+MAX_JSON_FILE_BYTES: Final = 4_194_304
 # A stage is on, off with a reason, or waits for a named features batch (E1-E3, PM-confirmed).
 STAGE_STATES: Final = (
     "on",
@@ -855,9 +861,25 @@ def load_spec(root: Path, path: str = DEFAULT_SPEC) -> FlowProfileSpec:
     if len(data) > MAX_SPEC_BYTES:
         raise FlowProfileError("the flow profile spec is too large")
     try:
-        return parse_spec(json.loads(data.decode("utf-8"), object_pairs_hook=_no_duplicates))
-    except (UnicodeError, json.JSONDecodeError) as error:
+        return parse_spec(
+            loads_bounded(
+                data.decode("utf-8"),
+                max_depth=MAX_STORED_JSON_DEPTH,
+                object_pairs_hook=_no_duplicates,
+            )
+        )
+    except (UnicodeError, json.JSONDecodeError, JsonDepthError) as error:
         raise FlowProfileError("the flow profile spec is not UTF-8 JSON") from error
+
+
+def _read_json_file(path: Path) -> Any:
+    """One size-capped, depth-bounded JSON file; a refusal is an ``OSError`` or ``ValueError``."""
+
+    with path.open("rb") as handle:
+        data = handle.read(MAX_JSON_FILE_BYTES + 1)
+    if len(data) > MAX_JSON_FILE_BYTES:
+        raise ValueError(f"{path.name} is larger than {MAX_JSON_FILE_BYTES} bytes")
+    return loads_bounded(data.decode("utf-8"), max_depth=MAX_STORED_JSON_DEPTH)
 
 
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -1084,7 +1106,7 @@ class RenderContext:
 
 def _plan_output_root(root: Path, plan: str) -> str:
     try:
-        raw = json.loads((root / plan).read_text(encoding="utf-8"))
+        raw = _read_json_file(root / plan)
         output_root = raw["output_root"]
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
         raise FlowProfileError(f"plan {plan} is unreadable or has no output_root") from error
@@ -1102,7 +1124,7 @@ def derive_plan_variant(registered: Path, variant: PlanVariant) -> dict[str, Any
     """The registered plan with the variant's run settings, or ``None`` when its cases changed."""
 
     try:
-        raw = json.loads(registered.read_text(encoding="utf-8"))
+        raw = _read_json_file(registered)
         cases = raw["cases"]
         registered_set = raw["registered_set"]
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
@@ -1305,7 +1327,7 @@ def derive_arm_plan(root: Path, spec: FlowProfileSpec, arm: ArmSpec) -> str:
 
     flow = spec.flows[arm.flow]
     try:
-        raw = json.loads((root / flow.plan).read_text(encoding="utf-8"))
+        raw = _read_json_file(root / flow.plan)
     except (OSError, UnicodeError, ValueError) as error:
         raise FlowProfileError(f"plan {flow.plan} is unreadable") from error
     cases = raw.get("cases") if isinstance(raw, dict) else None
@@ -1340,7 +1362,7 @@ def arm_case_ids(root: Path, spec: FlowProfileSpec, arm: ArmSpec) -> list[str]:
 
     flow = spec.flows[arm.flow]
     try:
-        raw = json.loads((root / flow.plan).read_text(encoding="utf-8"))
+        raw = _read_json_file(root / flow.plan)
         cases = raw["cases"]
         ids = [case["case_id"] for case in cases]
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as error:
@@ -1561,7 +1583,7 @@ def place_transfer(root: Path, spec: FlowProfileSpec, input_dir: str) -> dict[st
     relative_path(input_dir, "transfer input", prefixes=("runs",))
     directory = root / input_dir
     try:
-        manifest = json.loads((directory / TRANSFER_MANIFEST).read_text(encoding="utf-8"))
+        manifest = _read_json_file(directory / TRANSFER_MANIFEST)
     except (OSError, UnicodeError, ValueError) as error:
         raise FlowProfileError("the transfer manifest is unreadable") from error
     if not isinstance(manifest, dict) or manifest.get("schema") != TRANSFER_SCHEMA:
@@ -1652,7 +1674,40 @@ def render_vlm_member(root: Path, spec: FlowProfileSpec, member_id: str) -> str:
     import yaml
 
     dumped: str = yaml.safe_dump(built, sort_keys=False, width=120, allow_unicode=True)
-    return member_header(member) + dumped
+    return member_header(member) + _comment_scaling(dumped, member)
+
+
+def _comment_scaling(dumped: str, member: VlmMember) -> str:
+    """Put the scaling comments of ``configs/services/vlm.example.yaml`` back into a dump.
+
+    ``yaml.safe_dump`` drops comments, and the committed profiles state the drain floor they
+    cite (decision 418 values and S2) beside the keys.
+    """
+
+    comments = {
+        "drain_deadline_seconds": (
+            "S2: >= vision.service.request_timeout_seconds "
+            f"({member.gateway_request_timeout_seconds:g}), the longest served request timeout.",
+        ),
+        "workload_class": (
+            "S6 (decision 418): a user choice. latency_gated needs min_replicas >= 1; batch may "
+            "use 0 with an idle period >= 1.",
+            "min_replicas counts running service processes, never resident model weights "
+            "(weights still load on demand and unload when idle).",
+        ),
+        "idle_period_seconds": ("Unmeasured; no effect while min_replicas == max_replicas.",),
+    }
+    lines = dumped.splitlines(keepends=True)
+    start = lines.index("scaling:\n")
+    out = lines[: start + 1]
+    for line in lines[start + 1 :]:
+        key = line.strip().split(":", 1)[0]
+        if line.startswith("  ") and not line.startswith("   ") and key in comments:
+            out.extend(f"  # {text}\n" for text in comments.pop(key))
+        out.append(line)
+    if comments:
+        raise FlowProfileError(f"the scaling block lacks {sorted(comments)}")
+    return "".join(out)
 
 
 # ---------------------------------------------------------------------------------------

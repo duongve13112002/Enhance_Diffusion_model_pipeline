@@ -119,6 +119,7 @@ def test_requirements_refuse_each_malformed_shape(mutate: Any, code: str) -> Non
         (b"\xff", "requirements_not_utf8"),
         (b"{", "requirements_not_json"),
         (b'{"schema": NaN}', "requirements_not_json"),
+        pytest.param(b"[" * 65 + b"]" * 65, "requirements_not_json", id="too-deep"),
         (b'{"a": 1, "a": 2}', "requirements_duplicate_key"),
         (b"[]", "requirements_keys_invalid"),
     ],

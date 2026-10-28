@@ -17,6 +17,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+
 APPROVAL_SCHEMA: Final = "r3-e2e-edit-source-approval/1"
 # Protocol-bound parser limits.
 MAX_APPROVAL_BYTES: Final = 262_144
@@ -110,14 +112,15 @@ def parse_source_approval(data: bytes) -> SourceApproval:
     if data.startswith(b"\xef\xbb\xbf"):
         raise SourceApprovalError("approval_has_bom")
     try:
-        decoded = json.loads(
+        decoded = loads_bounded(
             data.decode("utf-8"),
+            max_depth=MAX_STORED_JSON_DEPTH,
             object_pairs_hook=_reject_duplicates,
             parse_constant=_reject_constant,
         )
     except UnicodeDecodeError:
         raise SourceApprovalError("approval_not_utf8") from None
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, JsonDepthError):
         raise SourceApprovalError("approval_not_json") from None
     if not isinstance(decoded, dict) or set(decoded) != _TOP_KEYS:
         raise SourceApprovalError("approval_keys_invalid")

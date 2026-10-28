@@ -29,6 +29,7 @@ from image_correction.editor_contracts import (
     ReferenceSupport,
 )
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.references import ReferenceRole
 
 if TYPE_CHECKING:
@@ -81,6 +82,13 @@ USER_REFERENCE_NEUTRAL_SUBJECT: Final = "reference provided with the request"
 # Safety-bound: a user reference id is derived from its digest, never from a client name.
 _ID_PREFIX: Final = "user-ref-"
 _DIGEST: Final = re.compile(r"[0-9a-f]{64}")
+# Safety-bound: a subject is at most MAX_REFERENCE_SUBJECT code points, which JSON escapes to at
+# most 12 characters each; 4 more cover its quotes and separator, 2 the brackets. A longer
+# subjects string cannot hold only valid subjects, so it is refused before any parse.
+_SUBJECT_JSON_CHARACTERS: Final = MAX_REFERENCE_SUBJECT * 12 + 4
+# Safety-bound: the disposition record is the two-key document ``sendable_user_references``
+# writes (a closed reason code), far below this; a larger stored record reads as unreadable.
+MAX_DISPOSITION_BYTES: Final = 1_024
 _MEDIA_TYPES: Final = frozenset({"image/png", "image/jpeg", "image/webp"})
 
 
@@ -193,8 +201,10 @@ def declared_user_references(metadata: Mapping[str, object]) -> tuple[tuple[str,
     if type(digests) is not str or type(subjects) is not str:
         raise UserReferenceError(USER_REFERENCES_UNAVAILABLE)
     values = digests.split(",")
+    if len(subjects) > len(values) * _SUBJECT_JSON_CHARACTERS + 2:
+        raise UserReferenceError(USER_REFERENCES_UNAVAILABLE)
     try:
-        nouns = json.loads(subjects)
+        nouns = loads_bounded(subjects, max_depth=MAX_STORED_JSON_DEPTH)
     except ValueError:
         raise UserReferenceError(USER_REFERENCES_UNAVAILABLE) from None
     if (
@@ -305,7 +315,10 @@ def stored_unsent_reason(store: _ArtifactReader, job_id: str) -> str | None:
         if item.kind is not CorrectionArtifactKind.USER_REFERENCE_DISPOSITION:
             continue
         try:
-            document = json.loads(store.read_artifact(item.artifact_id))
+            stored = store.read_artifact(item.artifact_id)
+            if len(stored) > MAX_DISPOSITION_BYTES:
+                raise ValueError("user reference disposition record is too large")
+            document = loads_bounded(stored, max_depth=MAX_STORED_JSON_DEPTH)
             reason = document["reason"]
         except Exception:
             reason = USER_NOT_SENT_UNREADABLE

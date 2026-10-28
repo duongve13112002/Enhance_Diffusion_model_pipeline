@@ -2963,15 +2963,20 @@ def solid_png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
 
 
 def parse_json_reply(content: object) -> dict[str, Any] | None:
-    """The first JSON object in a model reply (code fences and prose around it are tolerated)."""
+    """The first JSON object in a model reply (code fences and prose around it are tolerated).
+
+    A reply that nests deeper than ``MAX_JSON_DEPTH`` reads as no object, before any parse."""
 
     if not isinstance(content, str):
         return None
     start = content.find("{")
     if start < 0:
         return None
+    tail = content[start:]
+    if _nesting_exceeds(tail, MAX_JSON_DEPTH):
+        return None
     try:
-        value, _ = json.JSONDecoder().raw_decode(content[start:])
+        value, _ = json.JSONDecoder().raw_decode(tail)
     except ValueError:
         return None
     return value if isinstance(value, dict) else None
