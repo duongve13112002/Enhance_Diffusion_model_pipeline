@@ -807,17 +807,6 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         ),
         ("config.OcrPaddleSettings.spotting_upscale_threshold",),
     ),
-    *_mapping(
-        "support_assembly.py",
-        "_reference_bindings",
-        (
-            "settings -> CorrectionPolicy.max_reference_images (generation_correction) -> "
-            "CorrectionPolicy.reference_budget (two hops); an explicit plan above it is refused "
-            "here, automatic references are trimmed to it in auto_references (decision 375)"
-        ),
-        ("config.GenerationCorrectionSettings.max_reference_images",),
-        "reference_budget",
-    ),
 )
 
 

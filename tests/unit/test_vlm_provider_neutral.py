@@ -604,15 +604,22 @@ POST_R1_DIGESTS = {
 # reproduce POST_R1_DIGESTS. T-CFG did not re-pin this table. Digests before: dev+bare
 # bddd5d73..., arm412 e758c004..., base439 2777a758..., pc_r1 4474877a..., pc_r2 41af1c6a...,
 # local 28409984..., linux-h200+bare 0e32c701..., arm412 d12d0d84....
+# Integration merge 2026-10-29 (R3-FEATURES-E1 on top of the above): all eight below also carry
+# the E1 keys, ``generation_pipeline.reference_send.reference_long_side``, the declared-off
+# ``generation_pipeline.request_images``, ``place_identity`` and ``variant_selection`` blocks and,
+# in linux-h200, the ``reference_long_side`` of the Images Edit route; the test deletes them
+# before the POST_R1 comparison and all eight still reproduce POST_R1_DIGESTS. Digests before:
+# dev+bare f5b06d7a..., arm412 e2fdff45..., base439 5d239f93..., pc_r1 eb2ea0d8..., pc_r2
+# 8e8f4702..., local 414b63e1..., linux-h200+bare 6c5598ca..., arm412 deebf320....
 MERGED_DIGESTS = {
-    "dev+bare": "f5b06d7a8f6af57835ab0f09a2e2b34217639eba041c63c11df8ac50c6b99751",
-    "dev+arm412": "e2fdff4509404c68a5708996de0ffe2f00e8d79ffe72a3886e120fbb414a9771",
-    "dev+base439": "5d239f93d2981e4d9adb22a57a364fd716de676a4256b7b981d076101956dff6",
-    "dev+pc_r1": "eb2ea0d863ff6a1b7ed278ab763e2d86c95dd87dcb758a7c37b40c6630135071",
-    "dev+pc_r2": "8e8f4702386ab20341cdf908bbd5b582c78f45ebcf96435ff8c93679aa39958f",
-    "dev+local": "414b63e1c9acf2441b3267d5f1636823037412692ce5b24ec6856217c52139e8",
-    "linux-h200+bare": "6c5598ca249dbc36fd77de016831de5adaac1fe37d27c8d82eaca64c75a9a385",
-    "linux-h200+arm412": "deebf320acff63a1fb7be3218e2946016cf9c37872f3bee80d70f1769a91ce59",
+    "dev+bare": "69c84d61fcd3947fb5b6db994bae0deae540f419749fed219c286e70483bafd4",
+    "dev+arm412": "e299d348775278e6f6733f9f53b0e2252523204145f7af346acf4c8eadaebcf0",
+    "dev+base439": "61d22cead7366f63c8d02c36e9be9cc2c24724d7ba191ff6f339b29d2b6d95da",
+    "dev+pc_r1": "a47f504906600b35c80421e2bb6e8feec62357edf9a57747002f21f2a9eac275",
+    "dev+pc_r2": "bee41f34ca99fd27836ceb06ccdb1338207ab4895e0cea08695ec309bf183103",
+    "dev+local": "ab5a93712860ab06a27a03117900ef533919ee1497ff6b7ed153bde56d8ca925",
+    "linux-h200+bare": "4ce0fe752a6b92213ebbc2aa7f871e1059f971cde31619539a0d2e251417474a",
+    "linux-h200+arm412": "f345befbaf5def111fc51f63c97ba9ba213903828fc1d8c4f3695ed408c98dce",
 }
 
 
@@ -701,6 +708,13 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
         pipeline["correction"]["permissions"]["partial_result"] = False
     # R3-PLACE-502 (decision 502): the required post-edit verification block is the last key.
     del payload["correction"]["review"]["automatic_add"]["post_edit_verification"]
+    # R3-FEATURES-E1: the reference long sides and the three declared-off request blocks.
+    if pipeline is not None:
+        del pipeline["reference_send"]["reference_long_side"]
+        for name in ("request_images", "place_identity", "variant_selection"):
+            del pipeline[name]
+    for route in (payload.get("editor") or {}).get("openai_images_routes", {}).values():
+        route.pop("reference_long_side", None)
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.

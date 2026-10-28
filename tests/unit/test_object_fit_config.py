@@ -48,17 +48,22 @@ PROFILES = sorted(
 # resolved identity payload reproduces the previous pins for all nine profiles (dev bddd5d73,
 # linux-h200 0e32c701, correction.example 2ce014a3, klein-9b 04dcfcbc, klein 5d0500a6, r1-c06
 # 10b5f770, r1-gemini bdc19fd8, r1-private 3354d51a, r1-white-mug c86ffcec).
+# Integration merge 2026-10-29 (R3-FEATURES-E1): five pins equal the current golden pins again.
+# E1 moved them by its keys only (``reference_long_side`` and, in dev and linux-h200, the
+# declared-off ``request_images``, ``place_identity`` and ``variant_selection`` blocks). Proof:
+# deleting those keys from each resolved identity payload reproduces the previous pins (dev
+# f5b06d7a, linux-h200 6c5598ca, klein-9b c6db0151, klein 0fb65342, r1-private 400a5adf).
 PRE_BLOCK_DIGESTS = {
-    "configs/dev.yaml": "f5b06d7a8f6af57835ab0f09a2e2b34217639eba041c63c11df8ac50c6b99751",
-    "configs/linux-h200.yaml": "6c5598ca249dbc36fd77de016831de5adaac1fe37d27c8d82eaca64c75a9a385",
+    "configs/dev.yaml": "69c84d61fcd3947fb5b6db994bae0deae540f419749fed219c286e70483bafd4",
+    "configs/linux-h200.yaml": "4ce0fe752a6b92213ebbc2aa7f871e1059f971cde31619539a0d2e251417474a",
     "configs/services/correction.example.yaml": (
         "3b29aad4248a451fc84f3626099a3adb7794e0b4948f8cb06d7c27202a84ed3c"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "c6db0151eb947e06d9320b399a5fd7eb2ec702a59fe6c3faa0402835f5f3d82a"
+        "33212e4f37989a169da2952d1dc43f5dc0d5d381b1df28d68442f2475cc40b52"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "0fb6534212a2d542cf947ec85b5aaaf4c56fe9ede4e165200155473cbc0c375e"
+        "f9a5d61289e44e7cab8a1c494a51f95074e77a9570c2c4e331afff172af841e8"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
         "77115c55a59a4307f20655722d659f982807f99c2bfd6a1c77c51ff83371e911"
@@ -67,7 +72,7 @@ PRE_BLOCK_DIGESTS = {
         "e6f9796296ff2ab8d97ca561f99c619f8d451be2ee8dab6b4e0f282918cc75a4"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "400a5adfa5df10989ff1bad16af62232cc8e0dbfcef2122e2c0b512afce7eea8"
+        "13388a021d084615a7f1c8a596f3b57e50e69b6f27ef246272243abc77e06a53"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
         "47476dc8390eaa0a489e8552cccfa2f7280f7a52649a7fb91bb3af0c2e6b9e18"

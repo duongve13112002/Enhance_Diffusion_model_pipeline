@@ -37,7 +37,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
@@ -58,6 +58,7 @@ from image_correction.gemini_generator import (
     GeminiGeneratorError,
     GeminiProgress,
     GeminiReference,
+    cloud_rights_withhold_reason,
     gemini_generator_identity,
 )
 from image_correction.generation_acceptance import (
@@ -77,6 +78,7 @@ from image_correction.generation_concept_selection import (
     record_binding,
 )
 from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
+from image_correction.generation_keywords import original_denied_texts
 from image_correction.generation_pipeline import (
     CAP_ENHANCEMENT_TIMEOUT,
     CAP_ENHANCEMENT_UNAVAILABLE,
@@ -122,6 +124,7 @@ from image_correction.generation_references import (
     GenerationReferenceRecord,
     GenerationRefillCandidate,
     RosterStyle,
+    VariantRequest,
     compile_generation_roster,
     prompt_conflicts_with_roster,
 )
@@ -179,7 +182,7 @@ from image_correction.route_a_evidence import RouteAPick
 from image_correction.verifier_attestation import configured_verifier_rule, verifier_may_attest
 from image_correction.visual_verifier import VisualVerifier
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_LOCAL
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import bounded_offset, bounded_wait
 
 if TYPE_CHECKING:
     from image_correction.route_a_provider import SelectionProvider
@@ -623,6 +626,7 @@ class ProductionGenerationStages:
             cloud_route=cloud_route,
             cancelled=context.cancelled,
             picks=picks,
+            variants=self._variant_request(context, plan),
         )
         if self._merged is not None and plan.merged is not None:
             # R3-MERGED-VLM: the concept verdicts first, then the image verification and every
@@ -637,9 +641,61 @@ class ProductionGenerationStages:
             )
         if picks:
             self._note_binding(context.job_id, outcome)
-        if gemini is not None and not cloud_route:
+        if not cloud_route:
+            # Also without a hosted generator: a canvas asset's cloud grant is read from here.
             self._remember_rights(context.job_id, outcome)
         return outcome
+
+    def canvas_cloud_withhold_reason(
+        self, context: StageContext, record: GenerationReferenceRecord
+    ) -> str | None:
+        """Why this retrieved asset may not be a cloud correction's edit source (decision 352), or
+        ``None``. The asset's bytes become the candidate, so they follow the reference path's
+        rule: the frozen grant must still be the record's own, then the one shared decision
+        (cloud transfer, model-input use, retention, expiry within the job's horizon). Retention
+        is always required: the editor path has no profile value for it (safety-bound)."""
+
+        with self._job_lock:
+            grant = self._rights.get(context.job_id, {}).get(record.record_id)
+        if grant is None or (grant.policy_id, grant.version_id, grant.payload_sha256) != (
+            record.rights_policy_id,
+            record.rights_version_id,
+            record.rights_payload_sha256,
+        ):
+            return "cloud_rights_unproven"
+        horizon = datetime.now(UTC) + timedelta(
+            seconds=bounded_offset(max(0.0, context.deadline_monotonic - time.monotonic()))
+        )
+        return cloud_rights_withhold_reason(grant, require_retention=True, horizon=horizon)
+
+    def denied_texts(self, context: StageContext, plan: PlanOutcome) -> tuple[str, ...] | None:
+        """What the ORIGINAL prompt denies (``None``: the negative scope is unproven)."""
+
+        return original_denied_texts(
+            plan.ledger,
+            original=original_prompt_envelope(context.job_id, context.submission.prompt),
+            planner_settings=self._planner_settings,
+        )
+
+    def _variant_request(self, context: StageContext, plan: PlanOutcome) -> VariantRequest | None:
+        """The variant selector's inputs (decision 357), or None while the profile has it off.
+
+        The denied texts come from the ORIGINAL prompt's trusted ledger; ``None`` there means the
+        negative scope is unproven and the selector sends no variant that the prompt mentions."""
+
+        chosen = self._settings.variant_selection
+        if chosen is None or chosen.mode != "on":
+            return None
+        prompt = context.submission.prompt
+        return VariantRequest(
+            prompt=prompt,
+            denied=original_denied_texts(
+                plan.ledger,
+                original=original_prompt_envelope(context.job_id, prompt),
+                planner_settings=self._planner_settings,
+            ),
+            tie_rule=chosen.tie_rule,
+        )
 
     def _note_binding(self, job_id: str, outcome: GenerationRetrievalOutcome) -> None:
         """Record what the freeze and the merged binding made of the job's picks."""

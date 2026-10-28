@@ -16,6 +16,8 @@ knowledge_curator_import:
   refused_identity_patterns: []
   domain: other
   concept_kind: concept
+  # true stamps the concept kind on every imported asset (place vs landmark for retrieval).
+  stamp_asset_concept_kind: false
   asset_roles:
     - illustration
   selector: whole-image

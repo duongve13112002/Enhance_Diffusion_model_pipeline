@@ -811,4 +811,5 @@ def test_every_cap_reason_is_an_allowlisted_protocol_name() -> None:
         "merged_vlm_unavailable",
         "concept_unbound",
         "concept_binding_ambiguous",
+        "variant_ambiguous",
     } == CAP_REASONS

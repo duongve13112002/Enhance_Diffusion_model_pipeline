@@ -80,6 +80,11 @@ from image_correction.user_mask import (
     user_mask_part_issue,
     validate_user_mask,
 )
+from image_correction.user_supplied_references import (
+    UserReferenceError,
+    UserSuppliedReference,
+    declared_user_references,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -402,12 +407,16 @@ class DurableCorrectionDispatcher:
         actor_id: str,
         *,
         prior: PriorGenerationMaterial,
+        user_references: tuple[UserSuppliedReference, ...] = (),
     ) -> CorrectionSubmission:
         """Submit a generate-then-correct job (GEN-CORRECT): the generation job's trusted
         ledger and frozen bundle replace the planner call and the retrieval.
 
         Only a job in the reserved id namespace is admitted, and never together with a curator
-        bundle or explicit references (those keep the standalone path).
+        bundle or explicit references (those keep the standalone path). ``user_references``
+        (E1c, decision 497) are the user-supplied reference class: the request metadata must
+        declare exactly these digests, subjects and order, so the request digest binds them; the
+        bytes are stored as the job's own artifacts before planning starts.
         """
 
         if not isinstance(prior, PriorGenerationMaterial):
@@ -419,7 +428,14 @@ class DurableCorrectionDispatcher:
             or request.explicit_reference_ids
         ):
             raise ValueError("in-process correction submission is not admissible")
-        return await self._submit(envelope, source, actor_id, prior)
+        try:
+            declared = declared_user_references(request.upstream_metadata)
+        except UserReferenceError:
+            raise ValueError("in-process correction submission is not admissible") from None
+        if declared != tuple((item.sha256, item.subject) for item in user_references):
+            # The digest-bound declaration and the bytes must be the same set, in the same order.
+            raise ValueError("in-process correction submission is not admissible")
+        return await self._submit(envelope, source, actor_id, prior, None, user_references)
 
     async def _submit(
         self,
@@ -428,6 +444,7 @@ class DurableCorrectionDispatcher:
         actor_id: str,
         prior: PriorGenerationMaterial | None,
         user_mask: bytes | None = None,
+        user_references: tuple[UserSuppliedReference, ...] = (),
     ) -> CorrectionSubmission:
         # Decision 384: a declared mask without bytes, or bytes without a declaration, would
         # otherwise run unmasked or silently ignore the mask; refuse it by name before any write.
@@ -465,6 +482,20 @@ class DurableCorrectionDispatcher:
                 )
                 raise
             if submission.job.state is CorrectionJobState.QUEUED:
+                if user_references:
+                    # Before planning starts, so every route attempt finds the whole set.
+                    try:
+                        await run_non_abandonable_thread(
+                            self._runtime.store_user_references,
+                            submission.job.job_id,
+                            user_references,
+                        )
+                    except Exception:
+                        await run_non_abandonable_thread(
+                            self._runtime.record_background_failure,
+                            envelope.request.request_id,
+                        )
+                        raise
                 if prior is not None:
                     self._priors[submission.job.job_id] = prior
                 try:

@@ -392,6 +392,9 @@ editor:
       reference_max_pixels: 1048576
       # R3-MULTIREF-SIZE (decision 447): one_size until vLLM-Omni's per-reference handling is verified from its source (open item, docs/note/R3-multiref-size.md).
       reference_size_policy: one_size
+      # Decision 349 (batch E1b): the user's reference long side (the generation reference_send
+      # value). null would refuse a reference above reference_max_pixels instead of shrinking it.
+      reference_long_side: 2048
       max_raw_reference_pixels: 16777216
       prompt_tokenizer_path: ./models/editors/flux2-klein/components/tokenizer
       max_concurrent_requests: 2
@@ -1381,12 +1384,18 @@ generation_pipeline:
     max_decode_pixels: 16777216
     max_aspect_error: 0.02
     size_policy: per_reference
+    # Decision 349: see configs/dev.yaml. Large-GPU value.
+    reference_long_side: 2048
   # R3-GEN-SIZE-REF (decisions 467, 470): see configs/dev.yaml. Off-clamp, 1 MP ceiling.
   output_size:
     policy: first_reference
     pixel_budget: 1048576
     max_aspect_error: 0.005
     aspect_clamp: {enabled: false, min: "1:2", max: "2:1"}
+  # R3 batch E1 (decisions 346, 351, 352, 357), declared explicitly, all off (see dev.yaml).
+  request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
+  place_identity: {mode: "off", reference_roles: [], landmark_names: []}
+  variant_selection: {mode: "off", tie_rule: highest_ranked}
   # GEN-CORRECT (R-008, R-165): declared explicitly (AUDIT-GEN F5); mode off runs generation
   # alone. after_generation also needs provider_profile_id and an artifact_root below runs.
   correction:

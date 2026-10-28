@@ -261,6 +261,12 @@ class CorrectionPipelineInput(PipelineModel):
     auto_reference_assignments: tuple[AutoEditAssignment, ...] = Field(
         default=(), max_length=512, exclude_if=lambda value: not value
     )
+    # E1c (decision 497): the job's user-supplied reference ids, in send order. Each is carried
+    # by every kept edit ahead of its reviewed and automatic ids; omitted from dumps when the
+    # job has none, so a job without them keeps its bytes and digest.
+    user_reference_ids: tuple[RegistryId, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
     # B4a (decisions 375-378, 384): the reviewed edits whose own support lies wholly outside
     # the user mask, and the requirements only they served. The edit request omits both; the
     # requirements stay in ``requirements`` so the result gate cannot pass without them.
@@ -678,7 +684,7 @@ class CorrectionPipelineResult(PipelineModel):
                         (item.reference_id, item.sha256)
                         for item in checked.multipass_verification_reference_inputs
                     )
-                    != tuple(original_reference_hashes)
+                    != tuple(dict(original_reference_hashes).items())
                     for checked in self.multipass_final_verifications
                 )
             ):
@@ -2607,7 +2613,11 @@ def _request_binding_problem(
             or item.reference_ids
             != tuple(
                 value
-                for value in (*planned.reference_ids, *assigned.get(item.edit_id, ()))
+                for value in (
+                    *work.user_reference_ids,
+                    *planned.reference_ids,
+                    *assigned.get(item.edit_id, ()),
+                )
                 if execution is None or value in execution.scope.reference_ids
             )
             or item.change_instruction != planned.change_instruction

@@ -254,11 +254,23 @@ class InforImportRule(_ProfileModel):
     max_description_characters: StrictInt = Field(gt=0)
     max_folders: StrictInt = Field(gt=0)
     max_images_per_folder: StrictInt = Field(gt=0)
+    # Decision 357: the optional per-folder sidecar that names a variant tag per image
+    # (``<image file name><TAB><tag>``). Absent (and outside the dump) when not set, so a profile
+    # that does not use it keeps its digest and a folder file of that name stays an unknown file.
+    variants_filename: str | None = Field(
+        default=None, min_length=1, max_length=255, exclude_if=lambda value: value is None
+    )
 
-    @field_validator("infor_filename")
+    @field_validator("infor_filename", "variants_filename")
     @classmethod
-    def validate_infor_name(cls, value: str) -> str:
-        return _check_plain_filename(value)
+    def validate_infor_name(cls, value: str | None) -> str | None:
+        return None if value is None else _check_plain_filename(value)
+
+    @model_validator(mode="after")
+    def validate_distinct_names(self) -> InforImportRule:
+        if self.variants_filename == self.infor_filename:
+            raise ValueError("variants_filename must differ from infor_filename")
+        return self
 
     @field_validator("max_description_characters")
     @classmethod
@@ -335,6 +347,9 @@ class CuratorImportProfile(_ProfileModel):
     refused_identity_patterns: tuple[str, ...] = Field(max_length=64)
     domain: KnowledgeDomain
     concept_kind: ConceptKind
+    # Batch E1b: stamp the kind on every imported asset (so retrieval can tell a place from a
+    # landmark). Off keeps each asset payload, and so its digest, as before.
+    stamp_asset_concept_kind: StrictBool = False
     asset_roles: tuple[ReferenceRole, ...] = Field(min_length=1)
     selector: str = Field(min_length=1, max_length=4_096)
     source_title_template: str = Field(min_length=1, max_length=512)
@@ -1080,9 +1095,11 @@ def linked_asset_payloads(
     source_title: str,
     source_locator: str,
     method: str,
+    variant_tag: str | None = None,
 ) -> list[KnowledgePayload]:
     """The linked records of one image: rights, applicability, transfer, provenance, source,
-    one ``depicts`` assertion per ``(concept_id, label)`` and the asset itself."""
+    one ``depicts`` assertion per ``(concept_id, label)`` and the asset itself (carrying the
+    curator-confirmed ``variant_tag`` of decision 357 when there is one)."""
 
     key = sha[:_ID_DIGEST_CHARS]
     asset_id = f"asset-{key}"
@@ -1166,6 +1183,8 @@ def linked_asset_payloads(
                 roles=profile.asset_roles,
                 assertion_ids=tuple(assertion_ids),
                 rights_policy_id=rights_id,
+                variant_tag=variant_tag,
+                concept_kind=profile.concept_kind if profile.stamp_asset_concept_kind else None,
             ),
             bundle_path=f"assets/{sha}.{suffix}",
             applicability_id=applicability_id,

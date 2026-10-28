@@ -1324,14 +1324,22 @@ STACKS: dict[str, Callable[[], Any]] = {
 # three T-CFG values and deleting the T-PLACE key from each resolved dump reproduces the previous
 # pins for all seven stacks (2331d347 412, 25ab7942 429, 3e08ea22 439, 721bbb75 451, d038d4cd
 # claude-escalation, 9cf226c6 dev, c45ddead linux-h200).
+# Integration merge 2026-10-29 (R3-FEATURES-E1 on top of R3-CONFIG-499 and R3-PLACE-502): every
+# stack moved by exactly the E1 keys, ``generation_pipeline.reference_send.reference_long_side``,
+# the declared-off ``generation_pipeline.request_images``, ``place_identity`` and
+# ``variant_selection`` blocks and, in linux-h200, the Images Edit route's ``reference_long_side``;
+# nothing else. Proof: ``model_dump_json`` with those keys excluded (pydantic ``exclude`` built
+# from the paths found in the dump) reproduces the previous pins for all seven stacks (e5feb2cb
+# 412, 9d10ccfd 429, 40607408 439, c1178d50 451, 98ea5e88 claude-escalation, e77fd722 dev,
+# ff001844 linux-h200), which are the r3-merge pins (T-CFG and T-PLACE included).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "e5feb2cb3d882ad4031aee111f7dce9238e6bdcf0b6aea39c81ec3cae87f3067",
-    "429": "9d10ccfdd22cf38000bcffb29b12d2b79e9315ea2fbe38b298c0f85287c400e7",
-    "439": "40607408f329d113a467f5ee75045c7cd5a803e323b727264015cb8cc19d8052",
-    "451": "c1178d50f089969c36e3a0554fbc4c744d31944402c648641ea38f1760c74070",
-    "claude-escalation": "98ea5e8869dbaeb3faffb2bd91e7a904ea88dd4d72a1a6770ddde31dd9a171b5",
-    "dev": "e77fd72234fad1fc475050de48b6b9dcb2fb755672d3b96b2ddab3dcec2e73f0",
-    "linux-h200": "ff001844be206f2cc418d566fcc04435b40dc5cedf568d8a5c66202ff870fda7",
+    "412": "db385e8c2335ccf273f4a671c36e48d086ea27a0b2e42a891e0cfc2cf0867bc0",
+    "429": "d75340dff3cc3da0605703b4bf29149a325a878c401febb11016c01811cbb2e2",
+    "439": "1995eddec5630adf1552b6e8174a9c5554136401445047e8e4c2254d60b35f35",
+    "451": "2ae615fd1a451cb14032b6109ea04ed3b462ad8efcdedbcc2b18dfba07ab8a3d",
+    "claude-escalation": "6a177b6dfadd8e0c432fc327bba41569dd1d9e406d8839487d6e501a1acf4797",
+    "dev": "8708f2d48bc4301a48348601900a3aeecb26495ab0274790aafca28142630d6e",
+    "linux-h200": "19a488adf605bafe15a3b1334565fa8b55f2d47bfef872408246862aab235a41",
 }
 
 
