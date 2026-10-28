@@ -304,6 +304,89 @@ def test_ci_watcher_silences_rule_b(repo_with_upstream: Path) -> None:
     assert "push and run CI" not in out
 
 
+def watch_record(root: Path, run: str, pid: int, created: float | None, **extra: Any) -> Path:
+    """The record ci_wait_private.ps1 writes: pid plus the creation time of that process (epoch seconds)."""
+    path = state(root) / f"ci-watch-{run}.json"
+    body = {"run_id": run, "pid": pid, **({} if created is None else {"created": created}), **extra}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return path
+
+
+def own_start() -> float:
+    started = pi.load_cli_worker().process_start(os.getpid())
+    assert started is not None
+    return float(started)
+
+
+def test_recorded_live_watcher_silences_rule_b_without_a_marker(
+    repo_with_upstream: Path,
+) -> None:
+    """A watcher started through the Claude tool has no marker in its command line: its own record is the signal."""
+    commit_at(repo_with_upstream, "a.txt", NOW - 45 * 60)
+    watch_record(repo_with_upstream, "1", os.getpid(), own_start())
+    assert "push and run CI" not in go(repo_with_upstream, processes=procs(*NOTHING))
+
+
+def test_recorded_live_watcher_counts_as_work(world: Path) -> None:
+    note(world, 1)
+    watch_record(world, "1", os.getpid(), own_start())
+    out = go(world, processes=procs(*NOTHING))
+    assert "CI watcher" in out and "start the supervisor" in out
+
+
+def test_record_of_an_exited_watcher_is_ignored(repo_with_upstream: Path) -> None:
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    created = pi.load_cli_worker().process_start(child.pid)
+    child.wait()
+    commit_at(repo_with_upstream, "a.txt", NOW - 45 * 60)
+    watch_record(repo_with_upstream, "1", child.pid, created or NOW)
+    assert "push and run CI" in go(repo_with_upstream)
+
+
+def test_record_with_a_reused_pid_is_ignored(repo_with_upstream: Path) -> None:
+    """The PID runs, but not the process that wrote the record: it was created at another time."""
+    commit_at(repo_with_upstream, "a.txt", NOW - 45 * 60)
+    watch_record(repo_with_upstream, "1", os.getpid(), own_start() - 3600)
+    assert "push and run CI" in go(repo_with_upstream)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "not json",
+        "[1]",
+        '{"pid": 1}',
+        '{"created": 1.5}',
+        '{"pid": true, "created": 5}',
+        '{"pid": 0, "created": 5}',
+        '{"pid": "x", "created": 5}',
+        '{"pid": 4, "created": "5"}',
+        '{"pid": 4, "created": -1}',
+    ],
+)
+def test_damaged_watch_records_are_no_signal(repo_with_upstream: Path, text: str) -> None:
+    commit_at(repo_with_upstream, "a.txt", NOW - 45 * 60)
+    (state(repo_with_upstream) / "ci-watch-1.json").write_text(text, encoding="utf-8")
+    assert "push and run CI" in go(repo_with_upstream)
+
+
+def test_one_live_record_among_stale_ones_is_enough(repo_with_upstream: Path) -> None:
+    commit_at(repo_with_upstream, "a.txt", NOW - 45 * 60)
+    watch_record(repo_with_upstream, "1", os.getpid(), own_start() - 3600)
+    watch_record(repo_with_upstream, "2", os.getpid(), own_start())
+    assert "push and run CI" not in go(repo_with_upstream)
+
+
+def test_only_ci_watch_records_by_run_count(repo_with_upstream: Path) -> None:
+    commit_at(repo_with_upstream, "a.txt", NOW - 45 * 60)
+    for name in ("ci-watch.json", "ci-watch-1.txt", "other-1.json"):
+        (state(repo_with_upstream) / name).write_text(
+            json.dumps({"pid": os.getpid(), "created": own_start()}), encoding="utf-8"
+        )
+    assert "push and run CI" in go(repo_with_upstream)
+
+
 def test_young_unpushed_commit_is_quiet(repo_with_upstream: Path) -> None:
     commit_at(repo_with_upstream, "a.txt", NOW - 10 * 60)
     quiet(repo_with_upstream)

@@ -751,11 +751,14 @@ def _push_dry_run(args: list[str]) -> bool:
 
 
 def _moves_head(sub: str, rest: list[str]) -> bool:
-    """Whether this git call can move HEAD. Path-only `checkout`/`reset` (`-- <paths>`) restore files only."""
+    """Whether this git call can move HEAD. Path-only `checkout`/`reset` (`-- <paths>`) restore files only; a `--`
+    with no path after it (`git checkout main --`, `git reset HEAD~1 --`) still switches or resets."""
     if sub not in HEAD_MOVERS:
         return False
     if sub in ("checkout", "reset") and "--" in rest:
-        return any(a in HEAD_MOVING_FLAGS for a in rest[: rest.index("--")])
+        cut = rest.index("--")
+        if any(rest[cut + 1 :]):
+            return any(a in HEAD_MOVING_FLAGS for a in rest[:cut])
     return True
 
 

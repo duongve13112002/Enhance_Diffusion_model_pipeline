@@ -272,6 +272,7 @@ def test_a_real_dry_run_after_an_option_value_passes(proj: Path, command: str) -
         "git checkout HEAD -- a.txt && git push",
         "git reset -- a.txt && git push",
         "git reset HEAD -- a.txt; git push",
+        "git checkout main -- a.txt b.txt && git push",
     ],
 )
 def test_path_only_checkout_and_reset_do_not_move_head(proj: Path, command: str) -> None:
@@ -286,6 +287,10 @@ def test_path_only_checkout_and_reset_do_not_move_head(proj: Path, command: str)
         "git checkout -b x -- && git push",
         "git reset --hard HEAD~1 && git push",
         "git reset --soft HEAD~1 -- && git push",
+        "git checkout main -- && git push",
+        "git reset HEAD~1 -- && git push",
+        "git checkout -- && git push",
+        'git checkout main -- "" && git push',
         "git checkout --detach -- && git push",
         "git switch main && git push",
     ],

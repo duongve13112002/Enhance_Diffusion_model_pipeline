@@ -4,7 +4,8 @@ Rules (each line names the action):
 (a) work is running (a busy CLI worker, a running CI watcher, an agy job without `.done`) but no supervisor process
     runs: "start the supervisor";
 (b) HEAD is ahead of its upstream, no CI watcher runs and the oldest unpushed commit is older than the configured
-    age: "push and run CI";
+    age: "push and run CI" (a CI watcher is a live `ci-watch-<run>.json` record, see `ci_watch_alive`, or a process
+    whose command line names a configured marker);
 (c) a worker result file (`.tmp/cli-jobs/<name>/NNN.result.md`) is newer than the PM's last Read of it: "read <path>";
 (d) work is running and `.tmp/pm-state/pm-continuation.md` is older than the configured age: "update the
     continuation note".
@@ -48,6 +49,9 @@ CONTINUATION_NOTE = "pm-continuation.md"
 CLI_JOBS = Path(".tmp") / "cli-jobs"
 AGY_RESULTS = Path(".tmp") / "agy-work" / "_results"
 RESULT_SUFFIX = ".result.md"
+CI_WATCH_GLOB = (
+    "ci-watch-*.json"  # written by .tmp/pm-scripts/ci_wait_private.ps1, one file per watched run
+)
 STATE_FILE = "pm-invariants.json"
 READS_DIR = "pm-invariants-reads"
 WINDOWS_NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW (protocol-bound)
@@ -137,6 +141,31 @@ def launcher_gone(entry: dict[str, Any]) -> bool:
         return bool(module.entry_process_state(entry, "launcher")[1] == module.GONE)
     except Exception:
         return False
+
+
+def ci_watch_alive(state: Path) -> bool:
+    """Whether a CI watcher recorded its own identity and still runs. `ci_wait_private.ps1` writes
+    `ci-watch-<run id>.json` (`pid`, `created` = the process creation time, epoch seconds) at start and removes it at
+    the end. A watcher the PM starts through the Claude tool has no marker in any command line, so the record is the
+    signal. A file counts only while a process with that PID exists AND was created at the recorded time
+    (cli_worker's `process_state`): a killed watcher or a reused PID leaves a stale file that is ignored, never
+    deleted here. Damaged files and a failure to load the identity code count as no record."""
+    try:
+        module = load_cli_worker()
+        for path in sorted(state.glob(CI_WATCH_GLOB)):
+            data = read_json(path)
+            if not isinstance(data, dict):
+                continue
+            pid, created = module.as_pid(data.get("pid")), module.as_time(data.get("created"))
+            if (
+                pid is not None
+                and created is not None
+                and module.process_state(pid, created) == module.ALIVE
+            ):
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def _run_lines(argv: list[str], timeout: int) -> list[str] | None:
@@ -300,9 +329,13 @@ def check(
         found = process_lines()
         return None if found is None else marker_running(found, markers)
 
+    def watcher_running() -> bool | None:
+        # The watcher's own record first; the command-line marker covers a watcher that wrote none.
+        return True if ci_watch_alive(state) else running(cfg["ci_watcher_markers"])
+
     work = [f"cli worker {n}" for n in busy_cli_workers(state)]
     work += [f"agy job {j}" for j in pending_agy_jobs(root, state)]
-    watcher = running(cfg["ci_watcher_markers"]) if not work else None
+    watcher = watcher_running() if not work else None
     if watcher:
         work.append("CI watcher")
     supervisor = running(cfg["supervisor_markers"]) if work else None
@@ -322,11 +355,7 @@ def check(
                 f"[pm-invariants] Work is running and {CONTINUATION_NOTE} {how}: update the continuation note."
             )
     ahead = unpushed_age_minutes(root, cfg["git_timeout_seconds"], now)
-    if (
-        ahead
-        and ahead[1] >= cfg["unpushed_age_minutes"]
-        and running(cfg["ci_watcher_markers"]) is False
-    ):
+    if ahead and ahead[1] >= cfg["unpushed_age_minutes"] and watcher_running() is False:
         lines.append(
             f"[pm-invariants] {ahead[0]} unpushed commit(s), oldest {ahead[1]} min old, no CI watcher: push and run CI."
         )

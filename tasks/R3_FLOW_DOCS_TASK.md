@@ -1,0 +1,92 @@
+# R3 flow docs and tooling P3s (task file)
+
+- **Trivial:** no. Role: dev. Worktree `.tmp/worktrees/r3-flow-docs`, branch `r3-flow-docs-20261028`, base `7188224b`.
+- **Requirements:** none of R-261; process documentation and PM/agent tooling only. Decisions 500-510, 503, 165.
+- **Configuration impact:** None for runtime: no service, model or backend code changes. Tooling values stay in `guard_config.json` / `pm_invariants_config.json`; the new watcher-state path is added there, not hardcoded.
+
+## Step 0 (decision 336)
+
+### 1. Unknowns and failure modes
+
+| # | Unknown | Evidence now | Failure mode |
+|---|---|---|---|
+| U1 | `tools/agent-workflow/gemini-ws.ps1` is **already tracked** and already has what B4 asks for: `tools/` is in its unconditional `$allow` list, `-ExtraNotes`, `Assert-AgyIdle`. The PM-local copy `.tmp/pm-scripts/gemini-ws.ps1` is the older 1494-byte version. Only `agy_sanitize.py` is untracked. | `tools/agent-workflow/gemini-ws.ps1:25-35`; references in `test_agy_lib.py:370`, `test_clean_checkout.py:63`, `CLAUDE_CLI_SUBAGENTS.md:103`, `README.md:44`, `PM_POLICY.md:67`, `docs/agent-workflow.md:47` | A rename to `agy_review_ws.ps1` breaks 6 references and two tests; a second script duplicates the first. |
+| U2 | `docs/agent-workflow.md` is 6035 chars against a 6000 budget (already over). The new section needs about 2000 chars. | `doc_budgets.json`, `wc -c` | Over budget fails the PM hook at the next session start. |
+| U3 | `pm_invariants` finds the CI watcher by `ci_watcher_markers: ["ci_wait_private.ps1"]` in process command lines (`pm_invariants.py:305`). A watcher started through the Claude tool has no marker. A state file needs PID identity (PID reuse) and a stale-file rule (watcher killed, file left). | `pm_invariants_config.json:11` | False "no CI watcher" nags (today) or, with a naive file, a stale file hides a real missing watcher. |
+| U4 | `_moves_head` treats `checkout`/`reset` with `--` as path-only even when nothing follows `--` (`tool_guard.py:754-760`). | code read | `git checkout main -- && git push` slips past the push guard as "path-only". |
+| U5 | `pid_alive` on Windows calls `kernel32.OpenProcess` without `restype`/`argtypes` (`cli_worker.py:399-410`). | code read | 64-bit handle truncated to a C int. |
+| U6 | The sanitizer must match the runner's path lint in `scripts/agy-runner/agy-lib.ps1` (not yet read). The test has to run the real lint patterns, not a copy. | not yet read | A copied regex drifts from the runner. |
+| U7 | The docs must state "decisions 500-510", but `DECISIONS_INDEX.md` has 500-509 and no 510 yet (PM-owned). | `DECISIONS_INDEX.md:94-103` | A wrong decision claim. I will take 510 (no cost cap) only from `ORCHESTRATION.md` and cite it as briefed. |
+
+### 2. Questions (ranked, each with a proposed answer)
+
+1. **B4 versus the tracked `gemini-ws.ps1` (U1).** Proposed: do **not** rename or duplicate. Promote only `agy_sanitize.py` to `tools/agent-workflow/agy_sanitize.py`. Add a `-Sanitize` switch to the existing `gemini-ws.ps1` that runs it over `notes/*.md`. Keep `tools/` in the archive as it is today, so the "include `tools/`" option is already met and needs no switch. Tests: sanitizer against the real `agy-lib.ps1` path lint (via the existing `agy_lib_driver.ps1` pattern). If you want the `agy_review_ws.ps1` name anyway, say so and I will rename it and fix all 6 references.
+2. **Budget (U2).** Proposed: keep 6000. Move the tools table rows in `docs/agent-workflow.md` to a link into `tools/agent-workflow/README.md`, which already holds them, to free about 2000 chars for the new section. If that cannot fit without dropping a rule, I stop and ask before raising the budget.
+3. **CI watcher signal (U3).** Proposed: `ci_wait_private.ps1` writes `.tmp/pm-state/ci-watch.json` (`run_id`, `pid`, process creation time) at start and removes it in a `finally`. `pm_invariants` counts the watcher as running only if the file parses, the PID is alive and its creation time matches (`cli_worker.pid_alive`/`windows_process_start`); a stale file is deleted and counts as not running. The command-line marker stays as a fallback. Needs the PM-local script edit (untracked), which I list in the task file and hand over as a patch since it is outside git.
+4. **`CLAUDE.md`/`AGENTS.md`.** Proposed: no change. `CLAUDE.md` already points to `.agents/ORCHESTRATION.md`, and the budget is 28216 of 29000.
+5. **Mutants.** Proposed: 3 on the B fixes: empty-`--` check, `pid_alive` argtypes, watcher identity check. Each runs on a scratch copy with focused tests only.
+
+### 3. Plan
+
+| Step | Work | Done check |
+|---|---|---|
+| 1 | Read `ORCHESTRATION.md`, `agy-lib.ps1` lint, the existing tests for each B target | notes in this file |
+| 2 | B2: `_moves_head` requires at least one word after `--`, plus tests (`git checkout main -- && git push`, `git reset HEAD~1 -- && git push`, `-- file` stays path-only) | focused tests pass |
+| 3 | B3: `pid_alive` restype/argtypes, plus a Windows test of the declared types | focused tests pass |
+| 4 | B1: watcher state file in `pm_invariants` and the PM-local script, with tests: live, stale PID, reused PID, bad JSON, missing | focused tests pass |
+| 5 | B4: tracked `agy_sanitize.py`, `-Sanitize` switch, lint-pattern tests | focused tests pass |
+| 6 | A1-A3: the docs section, ORCHESTRATION section 13 one-liners, two link lines; budgets checked | `wc -c`, `session_context` budget check |
+| 7 | ruff format/check and mypy once each; 3 mutants; audit; clean `.tmp/r3-flow-docs/` | results in this file |
+
+Finish line: all test files above green through `test_slot.py`, ruff/mypy clean, the budget script shows no over-budget file, `Configuration audit` rows filled below.
+
+## PM answers (accepted 2026-10-28)
+
+B4 keep the `gemini-ws.ps1` name, promote only `agy_sanitize.py` (start from the PM-local newer rules), add `-Sanitize`; budget stays 6000 (link the tools table to the tools README); watcher: edit `.tmp/pm-scripts/ci_wait_private.ps1`; no CLAUDE.md/AGENTS.md change; cite decision 510.
+
+## Steps
+
+1. **B2 done.** `tool_guard._moves_head`: `checkout`/`reset` with `--` are path-only only when a non-empty word follows `--`. Tests added to `test_push_guard.py` (empty `--`, `-- ""`, two-path form stays allowed).
+2. **B3 done.** `cli_worker.pid_alive` on Windows: private `WinDLL`, `restype`/`argtypes` for OpenProcess/GetExitCodeProcess/CloseHandle, handle closed in `finally`, pid range check. Test with a fake kernel32 and a handle above 32 bits.
+3. **B1 done.** Signal: `ci_wait_private.ps1` writes `.tmp/pm-state/ci-watch-<RunId>.json` (`run_id`, `pid`, `created` epoch s) and removes it in `finally`. `pm_invariants.ci_watch_alive` counts a record only when `cli_worker.process_state(pid, created) == ALIVE` (PID alive and same creation time); stale or reused-PID or damaged files are ignored and never deleted by the hook; the command-line marker stays as fallback. Deviations from Step 0: file name is per run (`ci-watch-*.json`, so two parallel watchers cannot remove each other's record); the hook does not delete stale files (a delete could race a new watcher writing its record). Verified live: the PowerShell creation time equals `process_start` to 0.1 ms (scratch probe `.tmp/r3-flow-docs/probe_check.py`).
+4. **B4 done.** `tools/agent-workflow/agy_sanitize.py` (module with `sanitize()`/`main()`), `gemini-ws.ps1 -Sanitize [-Python]`, `tests/test_agy_sanitize.py` (real lint through `agy_lib_driver.ps1`). The lint test found a real bug that the PM-local copy also has: a placeholder ending in `>` before `/` (`<venv>/Scripts/x`, `<scratch>/tests/x`) is read by the lint as an absolute path (`/Scripts/`); fixed by running the `SYS/` rule after all placeholders (output `<venv>SYS/Scripts/x`). Also added rules the PM copy lacked: UNC, `~/`, `%VAR%`/`$env:` paths, `..` segments, `.tmp\` with backslash. The PM-local `.tmp/pm-scripts/agy_sanitize.py` stays the older copy; use the tracked one.
+5. **A done.** `docs/agent-workflow.md` (5973 of 6000 characters): the Tool map table became a link to the tools README, the Guard hooks table a short paragraph with a link, and the section "Orchestration flow (decisions 500-510)" was added (links `.agents/ORCHESTRATION.md`, copies none of its rules). `.agents/ORCHESTRATION.md` section 13: five one-line bindings (flow link, PID identity and reboot, push marker, Gemini workspace, GPU peers). Link lines in `tools/agent-workflow/README.md` and `docs/README.md`; `-Sanitize` and the real allowlist in the README `gemini-ws.ps1` row and in `CLAUDE_CLI_SUBAGENTS.md` (its "src, tests, configs, scripts" was stale). `CLAUDE.md`/`AGENTS.md` unchanged (PM). Decision 510 is cited from the brief; `DECISIONS_INDEX.md` (PM-owned) has no row 510 yet.
+6. **PM-local, untracked:** `.tmp/pm-scripts/ci_wait_private.ps1` was rewritten (writes and removes `.tmp/pm-state/ci-watch-<RunId>.json`; `RunId` validated as digits). It is not in git; the PM keeps it. Until a watcher is started through it, `pm_invariants` still falls back to the command-line marker.
+
+## Checks
+
+| Check | Result |
+|---|---|
+| Focused tests (`test_push_guard`, `test_cli_worker_live`, `test_pm_invariants`, `test_agy_sanitize`, `test_agy_lib`, `test_clean_checkout`), `-n 2`, through `test_slot.py` | 361 passed in 45.64 s |
+| `ruff format --check tools/agent-workflow` | `60 files already formatted` |
+| `ruff check tools/agent-workflow` | `All checks passed!` |
+| mypy on the 9 changed Python files | no error in a changed line; 22 older errors remain in `test_cli_worker_live.py` (lines 37-593) and 1 in `hooks/process_guard.py:1171`, none from this task; CI does not run mypy on `tools/` |
+| Mutant 1: `_moves_head` empty-`--` check replaced by `if True:` | killed (4 `test_push_guard` failures) |
+| Mutant 2: `pid_alive` OpenProcess `restype`/`argtypes` removed | killed (2 failures in `test_pid_alive_on_windows_declares_the_kernel32_types`) |
+| Mutant 3: watcher identity `process_state(...) == ALIVE` replaced by `pid_alive(pid)` | killed (`test_record_with_a_reused_pid_is_ignored`) |
+| Flake `test_read_of_the_result_silences_it_until_it_changes` | failed once in a parallel run, passed in the final run; test untouched |
+| Full suite, CI | `not_run`: worktrees never run the full suite (rule 111); the Ubuntu CI of the push is canonical. The Windows-only tests (kernel32 types, real path lint) skip on Ubuntu. |
+| Linux/POSIX branch of the new code | `not_run`: no Linux host |
+| Live `gemini-ws.ps1 -Sanitize` with a Gemini job | `not_run`: only the wiring test and the lint test over `notes/*.md` ran; no agy job was started |
+
+## Open for the PM
+
+- Commit and push (workers do not). `DECISIONS_INDEX.md` has no row 510; the docs cite it as briefed.
+- `.tmp/pm-scripts/ci_wait_private.ps1` is untracked; its change is already in place.
+- Optional: replace the PM-local `gemini-ws.ps1` and `agy_sanitize.py` copies with the tracked ones.
+
+## Configuration audit
+
+Configuration impact: None for runtime (no model, service or backend code changed; agent tooling, hooks and documents only). The values below are tooling values, not deployment or user choices.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| CI watcher record glob `ci-watch-*.json` (`CI_WATCH_GLOB`) | none: shared name between `ci_wait_private.ps1` and `pm_invariants.py` | counts only a JSON object with valid `pid`, valid `created` and `process_state == ALIVE` | the PM-local script writes it | refusal: `test_damaged_watch_records_are_no_signal` (10 variants), exited-watcher and reused-PID tests; override: `test_only_ci_watch_records_by_run_count`, `test_one_live_record_among_stale_ones_is_enough` | artifact-bound (file name contract between two tools) |
+| PID identity tolerance (2 s on the creation time) | `cli_worker.process_state` (existing) | reused by the new check | n/a | `test_record_with_a_reused_pid_is_ignored` | safety-bound (guards against PID reuse) |
+| `ci_watcher_markers` command-line fallback | `pm_invariants_config.json` (existing, unchanged) | existing config validation | `pm_invariants_config.json` | existing tests | configurable |
+| Push guard: `--` with no word after it still moves HEAD | `HEAD_MOVERS` / `HEAD_MOVING_FLAGS` in `tool_guard.py` (existing) | n/a | n/a | `test_head_moving_checkout_and_reset_still_block` (4 new rows); `git checkout main -- a.txt b.txt` stays allowed | safety-bound |
+| `pid_alive` pid range (`0 < pid < 2**32`) and kernel32 prototypes | none | returns False outside the range | n/a | `test_pid_alive_on_windows_declares_the_kernel32_types` (exit codes 259 and 0, 64-bit handle) | protocol-bound (Win32 `DWORD`/`HANDLE` types) |
+| Sanitizer placeholders (`ROOT/`, `DRIVE/`, `UNC/`, `SYS/`, `UP`, `<scratch>/`, `<venv>`, `<secrets-dir>`, `<home>`) and the top-level directory list | none: they mirror `Get-AgyPathRule` in `scripts/agy-runner/agy-lib.ps1` | the real lint runs over the output | n/a | `test_sanitized_offending_text_passes_the_real_path_lint`, `test_corpus_covers_every_rule_the_runner_lint_defines` (a new lint rule without a corpus line fails), Hypothesis idempotence property | protocol-bound (to the runner lint) |
+| `gemini-ws.ps1` directory allowlist; `-Sanitize`, `-Python` | script parameters (`-Python`); the allowlist is existing code | throws if the Python path is missing or the sanitizer exits non-zero | `.venv/Scripts/python.exe`, then `.venv/bin/python` | `test_scripts_are_wired_to_the_helpers` (order: check, `New-Item`, copy, sanitize) | safety-bound (no `.secrets`, `models`, `.venv`) |
+
+Retained literals in changed code classed `defect`: none.
