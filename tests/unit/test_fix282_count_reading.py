@@ -29,7 +29,11 @@ from image_correction.automatic_placement import (
     derive_selection,
     planning_inputs,
 )
-from image_correction.config import AutomaticAddSettings
+from image_correction.config import (
+    AutomaticAddSettings,
+    PostEditVerificationSettings,
+    PostEditVerifier,
+)
 from image_correction.observation_audit import (
     PLACEMENT_READING_REVISION,
     PlacementCode,
@@ -73,6 +77,11 @@ AUTOMATIC = AutomaticAddSettings(
     placement_fallback="primary_only",
     placement_mode_by_route={},
     editor_placed=None,
+    # Decision 502: the independent post-edit verifier list (not read by selection).
+    post_edit_verification=PostEditVerificationSettings(
+        pass_policy="independent",
+        verifiers=(PostEditVerifier(provider_id="claude", model_id="claude-haiku-5-5"),),
+    ),
 )
 
 

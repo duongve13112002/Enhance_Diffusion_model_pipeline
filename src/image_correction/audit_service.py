@@ -229,6 +229,9 @@ class AuditExecution:
     # B4b: the observation verdicts of an observation-first audit, kept so a region re-plan can
     # re-run only the edit call on the same readings. None for any other protocol.
     observation: tuple[ObservationVerdict, ...] | None = None
+    # Decision 502: the model identity that answered each call of this audit (audit, placement
+    # and repair calls), in first-seen order without repeats. The receipt names only the last.
+    answerers: tuple[str, ...] = ()
 
 
 def _policy_limit(policy: CorrectionPolicy) -> int | None:
@@ -1040,6 +1043,9 @@ class QwenAuditService:
             review_reason_codes=review_reason_codes,
             placement_proposal=placement_proposal,
             observation=observation,
+            answerers=tuple(
+                dict.fromkeys(item.model_identity or item.model for item in raw_responses)
+            ),
         )
 
     def cancel(self, request_id: str) -> None:
