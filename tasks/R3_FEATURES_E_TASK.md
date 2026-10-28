@@ -500,3 +500,25 @@ Mutants (scratch copy, focused tests, 2 workers; all KILLED):
 Checks: changed and related test files `1019 passed` (`-n 2`, through `test_slot.py`); explore profile on the touched properties passed (including the whole `test_r3_e2e_preflight.py`, `218 passed`); `ruff check` clean on the 11 changed `.py` files; `ruff format --check`: `11 files already formatted`; `mypy src/image_correction`: `Success: no issues found in 419 source files`; `eol_check`: clean. `not_run`: `test_call_limit_null.py::test_the_resolved_settings_of_every_shipped_stack_are_unchanged` (stale at HEAD before this round, see F3); the full suite (CI is canonical, rule 111/120).
 
 STATE: Round 5 complete, awaiting review 2 (Gemini). F1 P1 fixed with tests and a mutant; F2-F7 closed; one pre-existing red test (stack digest pins) left for the PM re-pin.
+
+## Review 2 (delta)
+
+Reviewer 1 of 2 (Sonnet 5.5, decision 112 delta re-review). Diff `294879dc..5bc09104`, no git writes, scratch removed. **Verdict: PASS, no P0-P2 finding.**
+
+Checks: 10 changed/related `tests/unit` files (`test_batch_e1_units`, `test_batch_e1b_units`, `test_generation_batch_e1_pipeline`, `test_generation_batch_e1b_pipeline`, `test_generation_pipeline_gemini`, `test_r3_e2e_preflight`, `test_reference_pass_execution`, `test_edit_batching_execution`, `test_generation_references`, `test_user_supplied_references`), `-n 2` through `test_slot.py`: **699 passed**. Probes: 3. Mutants: 2 on a scratch copy, both killed. Not run: ruff, mypy (author ran once), the full suite, `test_call_limit_null.py` stack-digest pins (stale by design, PM re-pins).
+
+| Finding | Result | Evidence |
+|---|---|---|
+| F1 (P1) canvas + cloud, no grant | **Fixed** | Probe (`canvas_setup` + `StubCorrector`, `allow_cloud=True`): `canvas.status == not_eligible`, reason `canvas_cloud_cloud_rights_unproven`; no corrector call carries the asset sha; `generation.source != reference_canvas`. Guard in `generation_pipeline.py` `_edit_source` via `canvas_cloud_withhold_reason`; the runtime check compares the grant identity (`policy_id`, `version_id`, `payload_sha256`) and fails closed (`ScriptedStages` default `cloud_rights_unproven`). |
+| F2 (P3) whole-check binding | Fixed | `_merged_references` unions requirement/edit/region ids in first-seen order; union and order tests pass. |
+| F3 (P3) no committed example | Fixed | Three blocks (all off) in six profiles, pinned by the committed-profile test in `test_batch_e1_units.py`. |
+| F4 (P3) stale notes | Fixed | `implementation-notes.md` and `docs/generation-pipeline.md` updated. |
+| F5 (P3) preflight oracle | Fixed | The oracle test passes in the 699-test run. |
+| F6 (P3) allocation label | Fixed | Allocation-level `dropped_variant_ambiguous` test added. |
+| F7 (P3) single-tag negation | Fixed | Probe: two same-tag candidates plus a denied tag -> `all_negated`, none kept; denied word not matching the tag -> `no_variants`, both kept; two distinct tags -> `most_references`. Matches spec 357. |
+
+Permit semantics: `cloud_rights_withhold_reason` is now the single function for the reference path (`GeminiGenerator._withhold_reason` delegates) and the canvas, with the same reasons (`cloud_rights_not_granted`, `model_input_rights_not_granted`, `cloud_retention_not_granted`, `rights_expiring`). The canvas use is slightly stricter: retention is always required and the generator's `cloud_references` switch is not consulted, so a local editor with `allow_cloud=true` and an ungranted canvas is refused conservatively. Fail-closed, not a defect.
+
+Sweep: every place knowledge-asset bytes could become a candidate, source, mask or verifier image was re-read (`_edit_source`, `_remember_rights` now `if not cloud_route`, user-reference route attach, whole-check list); no ungated path found. `tie_rule: highest_ranked` is not wrong.
+
+Mutants: A `if withheld is not None:` -> `if False:` (canvas guard) KILLED by the canvas-denied pipeline test. B drop the `USE_AS_EDITOR_INPUT` check in `cloud_rights_withhold_reason` survived the pipeline and gemini-stage files but KILLED by `tests/unit/test_gemini_generator.py` (2 failed, 239 passed).
