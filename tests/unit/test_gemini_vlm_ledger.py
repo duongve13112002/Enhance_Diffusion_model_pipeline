@@ -897,7 +897,9 @@ def test_a_locked_ledger_refuses_the_reservation_and_admits_nothing(project_tmp:
     ledger = build(project_tmp, **{"ledger.busy_timeout_ms": 1})
     reserve(ledger, 0)
 
-    with closing(sqlite3.connect(project_tmp / LEDGER_PATH, isolation_level=None)) as holder:
+    # Hold the lock through the ledger's own driver: POSIX file locks do not exclude a second
+    # SQLite library (stdlib vs pysqlite3) inside one process, so a stdlib holder never blocks.
+    with closing(ledger._sqlite.connect(project_tmp / LEDGER_PATH, isolation_level=None)) as holder:
         holder.execute("BEGIN IMMEDIATE")
         with pytest.raises(GeminiVlmLedgerError):
             reserve(ledger, 1)
