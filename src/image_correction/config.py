@@ -29,6 +29,7 @@ from pydantic import (
     StrictStr,
     StringConstraints,
     ValidationInfo,
+    field_serializer,
     field_validator,
     model_serializer,
     model_validator,
@@ -150,7 +151,11 @@ from .reference_generation import REFERENCE_WIRE_MAX_IMAGES
 from .resource_admission import check_warm_binding
 from .resource_envelope import GIB_BYTES
 from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
-from .rights_classes import RightsClassUse, parse_rights_class_uses
+from .rights_classes import (
+    RightsClassUse,
+    canonical_rights_class_uses,
+    parse_rights_class_uses,
+)
 from .sam3_contracts import SAM_REQUEST_MAX_QUERIES, SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .service_signals import Replication, StoreInterface, check_replicas
@@ -5587,6 +5592,13 @@ class KnowledgeIndexSettings(FrozenConfigModel):
     @classmethod
     def parse_class_uses(cls, value: object) -> object:
         return dict(parse_rights_class_uses(value))
+
+    @field_serializer("rights_class_uses")
+    def serialize_class_uses(self, value: dict[str, frozenset[RightsClassUse]]) -> object:
+        """Sorted lists: a frozenset dumps in hash-seed order, which would make the runtime
+        config digest differ between processes and a profile round trip unrepresentable."""
+
+        return canonical_rights_class_uses(value)
 
     @model_validator(mode="after")
     def validate_limits(self) -> KnowledgeIndexSettings:

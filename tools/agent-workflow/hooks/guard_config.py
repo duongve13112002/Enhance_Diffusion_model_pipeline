@@ -222,6 +222,12 @@ SCHEMA = _section(
             }
         ),
         "read_router": _section({"mode": _mode(MODES)}),
+        "push_guard": _section(
+            {"mode": _mode(MODES), "marker_dir": _relative_dir, "lint_command": _text}
+        ),
+        "question_guard": _section(
+            {"mode": _mode(MODES), "collection": _text, "verified_field": _text}
+        ),
         "ps_error": _section({"mode": _mode(WARN_MODES), "patterns": _list(_regex)}),
         "eol": _section({"mode": _mode(WARN_MODES), "check_after_shell": _bool}),
         "worker_progress": _section(

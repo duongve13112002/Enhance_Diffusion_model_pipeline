@@ -58,12 +58,17 @@ def test_pid_alive_distinguishes_a_running_and_an_exited_process() -> None:
     assert not cw.pid_alive(child.pid)
 
 
+def ours(pid: int, role: str) -> dict[str, object]:
+    """Registry fields of a recorded process, as the launcher writes them: the PID and its creation time."""
+    return {f"{role}_pid": pid, f"{role}_created": cw.process_start(pid)}
+
+
 def test_kill_tree_ends_only_the_given_process() -> None:
     kwargs = {"start_new_session": True} if os.name != "nt" else {}
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
     try:
         assert cw.pid_alive(child.pid)
-        cw.kill_tree(child.pid)
+        assert cw.kill_tree(child.pid, cw.process_start(child.pid))
         child.wait(timeout=20)
         assert not cw.pid_alive(child.pid)
         assert cw.pid_alive(os.getpid())
@@ -169,7 +174,7 @@ def test_status_shows_live_context_log_activity_and_launcher_for_a_busy_worker(
     (reg / "jobs" / "b" / "004.jsonl").write_text(assistant(1234) + "\n", encoding="utf-8")
     cw.save(
         {
-            "b": worker(status="busy", launcher_pid=os.getpid(), current_log="004.jsonl"),
+            "b": worker(status="busy", **ours(os.getpid(), "launcher"), current_log="004.jsonl"),
             "gone": worker(status="busy", launcher_pid=2**22 + 12345, current_log="x.jsonl"),
             "old": worker(status="retired"),
         }
@@ -226,7 +231,7 @@ def test_a_launcher_that_cannot_start_the_worker_leaves_it_in_error_not_busy(
 def test_an_interrupted_launcher_kills_the_worker_and_records_the_error(
     reg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    killed: list[int] = []
+    killed: list[tuple[int, float | None]] = []
 
     class FakeProc:
         pid = 4242
@@ -237,10 +242,11 @@ def test_an_interrupted_launcher_kills_the_worker_and_records_the_error(
     cw.save({"w": worker(status="busy", launcher_pid=os.getpid())})
     monkeypatch.setattr(cw, "build_command", lambda w, m, r: ["x"])
     monkeypatch.setattr(cw.subprocess, "Popen", lambda *a, **k: FakeProc())
-    monkeypatch.setattr(cw, "kill_tree", killed.append)
+    monkeypatch.setattr(cw, "own_start", lambda pid: 1234.5)
+    monkeypatch.setattr(cw, "kill_tree", lambda pid, created: killed.append((pid, created)) or True)
     with pytest.raises(KeyboardInterrupt):
         cw.run_turn("w", cw.load()["w"], "hi", False, 5, log_number=1)
-    assert killed == [4242]
+    assert killed == [(4242, 1234.5)]  # the PID together with the creation time recorded for it
     assert cw.load()["w"]["status"] == "error KeyboardInterrupt"
 
 
@@ -269,7 +275,7 @@ def test_send_refuses_a_busy_worker_whose_launcher_is_alive(
     reg: Path, send_env: tuple[Path, list], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     msg, runs = send_env
-    cw.save({"w": worker(status="busy", launcher_pid=os.getpid())})
+    cw.save({"w": worker(status="busy", **ours(os.getpid(), "launcher"))})
     with pytest.raises(SystemExit, match="not available"):
         send(monkeypatch, msg)
     cw.save({"w": worker(status="busy")})  # legacy entry without a PID: cannot be judged dead
@@ -484,7 +490,8 @@ def test_the_error_path_does_not_touch_an_entry_of_another_session(
     cw.save({"w": worker(status="busy", launcher_pid=os.getpid())})
     monkeypatch.setattr(cw, "build_command", lambda w, m, r: ["x"])
     monkeypatch.setattr(cw.subprocess, "Popen", lambda *a, **k: FakeProc())
-    monkeypatch.setattr(cw, "kill_tree", lambda pid: None)
+    monkeypatch.setattr(cw, "own_start", lambda pid: 1234.5)
+    monkeypatch.setattr(cw, "kill_tree", lambda pid, created: True)
     with pytest.raises(KeyboardInterrupt):
         cw.run_turn("w", cw.load()["w"], "hi", False, 5, log_number=1)
     assert cw.load()["w"]["status"] == "busy" and cw.load()["w"]["launcher_pid"] == 1
@@ -493,7 +500,7 @@ def test_the_error_path_does_not_touch_an_entry_of_another_session(
 def test_retire_refuses_a_worker_whose_launcher_or_child_still_runs(
     reg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cw.save({"w": worker(status="busy", launcher_pid=os.getpid())})
+    cw.save({"w": worker(status="busy", **ours(os.getpid(), "launcher"))})
     with pytest.raises(SystemExit, match="still runs"):
         argv(monkeypatch, "retire", "--name", "w")
     with pytest.raises(SystemExit, match="still runs"):
@@ -501,7 +508,7 @@ def test_retire_refuses_a_worker_whose_launcher_or_child_still_runs(
             monkeypatch, "retire", "--name", "w", "--force"
         )  # force never overrides a live process
     with Sleeper() as child:
-        cw.save({"w": worker(status="busy", launcher_pid=dead_pid(), worker_pid=child)})
+        cw.save({"w": worker(status="busy", launcher_pid=dead_pid(), **ours(child, "worker"))})
         with pytest.raises(SystemExit, match=f"worker_pid {child}"):
             argv(monkeypatch, "retire", "--name", "w")
         assert cw.load()["w"]["status"] == "busy"
@@ -557,7 +564,7 @@ def test_a_retired_name_cannot_be_started_again_while_its_process_lives(
     ]  # fmt: skip
     with Sleeper() as child:
         cw.save(
-            {"w": worker(status="retired", worker_pid=child)}
+            {"w": worker(status="retired", **ours(child, "worker"))}
         )  # e.g. retired by an older version
         with pytest.raises(SystemExit, match="cannot be reused"):
             argv(monkeypatch, *start)
@@ -571,11 +578,11 @@ def test_send_refuses_while_the_worker_process_lives_even_if_the_launcher_died(
 ) -> None:
     msg, runs = send_env
     with Sleeper() as child:
-        cw.save({"w": worker(status="busy", launcher_pid=dead_pid(), worker_pid=child)})
+        cw.save({"w": worker(status="busy", launcher_pid=dead_pid(), **ours(child, "worker"))})
         with pytest.raises(SystemExit, match=f"worker_pid {child} still runs"):
             send(monkeypatch, msg)
         cw.save(
-            {"w": worker(status="idle", worker_pid=child)}
+            {"w": worker(status="idle", **ours(child, "worker"))}
         )  # damaged idle entry with a live child
         with pytest.raises(SystemExit, match="still runs"):
             send(monkeypatch, msg)
@@ -597,7 +604,7 @@ def test_status_shows_whether_the_worker_process_is_alive(
     with Sleeper() as child:
         cw.save(
             {
-                "orphan": worker(status="busy", launcher_pid=dead_pid(), worker_pid=child),
+                "orphan": worker(status="busy", launcher_pid=dead_pid(), **ours(child, "worker")),
                 "ended": worker(status="busy", launcher_pid=dead_pid(), worker_pid=dead_pid()),
             }
         )
@@ -702,6 +709,58 @@ def test_pid_alive_on_posix_uses_signal_zero(
     monkeypatch.setattr(cw.sys, "platform", "linux")
     monkeypatch.setattr(cw.os, "kill", fake_kill)
     assert cw.pid_alive(4321) is expected and calls == [(4321, 0)]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.wintypes declarations")
+@pytest.mark.parametrize(("exit_code", "expected"), [(259, True), (0, False)])
+def test_pid_alive_on_windows_declares_the_kernel32_types(
+    monkeypatch: pytest.MonkeyPatch, exit_code: int, expected: bool
+) -> None:
+    """A 64-bit HANDLE must round-trip through OpenProcess/CloseHandle: restype and argtypes are declared."""
+    import ctypes
+    from ctypes import wintypes
+
+    big_handle = 0x1_0000_0001
+    closed: list[int] = []
+
+    class Fn:
+        def __init__(self, impl: object) -> None:
+            self.impl = impl
+            self.restype: object = None
+            self.argtypes: object = None
+
+        def __call__(self, *args: object) -> object:
+            return self.impl(*args)  # type: ignore[operator]
+
+    def get_exit(_handle: int, ref: object) -> int:
+        ref._obj.value = exit_code  # type: ignore[attr-defined]
+        return 1
+
+    def close(handle: int) -> int:
+        closed.append(handle)
+        return 1
+
+    class FakeKernel32:
+        def __init__(self, *_a: object, **_k: object) -> None:
+            self.OpenProcess = Fn(lambda _acc, _inh, pid: big_handle if pid == 4321 else 0)
+            self.GetExitCodeProcess = Fn(get_exit)
+            self.CloseHandle = Fn(close)
+
+    made: list[FakeKernel32] = []
+
+    def factory(*a: object, **k: object) -> FakeKernel32:
+        made.append(FakeKernel32(*a, **k))
+        return made[-1]
+
+    monkeypatch.setattr(ctypes, "WinDLL", factory)
+    assert cw.pid_alive(4321) is expected
+    assert closed == [big_handle]
+    k32 = made[0]
+    assert k32.OpenProcess.restype is wintypes.HANDLE
+    assert k32.OpenProcess.argtypes == [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    assert k32.CloseHandle.argtypes == [wintypes.HANDLE]
+    assert k32.GetExitCodeProcess.argtypes[0] is wintypes.HANDLE  # type: ignore[index]
+    assert cw.pid_alive(9999) is False
 
 
 def test_a_posix_lock_of_a_live_owner_survives_even_when_rename_would_succeed(

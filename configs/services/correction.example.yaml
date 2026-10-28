@@ -361,7 +361,8 @@ policy:
   allow_pose_change: true
   allow_layout_change: true
   allow_global_edit: true
-  allow_partial_result: false
+  # Decision 499(2): a request may ask for a labelled partial result; it is never a pass.
+  allow_partial_result: true
   placement_approval: review_required
   preservation_mode: semantic
   require_same_size: true

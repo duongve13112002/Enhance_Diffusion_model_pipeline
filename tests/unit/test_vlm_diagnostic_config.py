@@ -18,6 +18,7 @@ from image_correction.config import (
 )
 from image_correction.gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from tests.config_factories import make_execution_settings, verification_settings
+from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_non_runtime
 
@@ -48,6 +49,7 @@ def enabled_payload(**overrides: Any) -> dict[str, Any]:
     payload["vlm_diagnostic"] = diagnostic_block(**values)
     payload["policy"]["allow_cloud"] = True
     payload["correction"] = None
+    without_partial_results(payload)
     return payload
 
 

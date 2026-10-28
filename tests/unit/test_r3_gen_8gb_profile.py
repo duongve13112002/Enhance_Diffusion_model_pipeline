@@ -161,6 +161,10 @@ def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
     # Decisions 293-296: the 8 GB profile runs the Claude planner escalation by default.
     expected["policy"]["allow_cloud"] = True
     expected["generation_pipeline"]["admission"]["default_allow_cloud"] = True
+    # Decision 499(2): dev permits a labelled partial result; the pre-registered 8 GB
+    # experiment profile keeps its frozen conditions (no partial result).
+    expected["policy"]["allow_partial_result"] = False
+    expected["generation_pipeline"]["correction"]["permissions"]["partial_result"] = False
     expected["claude"]["enabled"] = True
     expected["claude"]["max_output_tokens"] = 8192
     escalation = expected["claude"]["escalation"]

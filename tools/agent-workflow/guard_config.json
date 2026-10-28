@@ -59,6 +59,16 @@
   "read_router": {
     "mode": "warn"
   },
+  "push_guard": {
+    "mode": "block",
+    "marker_dir": ".tmp/pm-state/prepush-ok",
+    "lint_command": "powershell -File .tmp/pm-scripts/prepush_lint.ps1 (PM-local; writes the marker through tools/agent-workflow/prepush_mark.py only when every section is clean)"
+  },
+  "question_guard": {
+    "mode": "warn",
+    "collection": "questions",
+    "verified_field": "verified"
+  },
   "ps_error": {
     "mode": "warn",
     "patterns": ["\\+ CategoryInfo\\s*:", "\\+ FullyQualifiedErrorId\\s*:", "(?m)^\\s*\\+ ~+\\s*$"]

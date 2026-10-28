@@ -62,6 +62,7 @@ from image_correction.support_preview import (
     PluralCandidateApproval,
     create_support_preview,
 )
+from tests.support.partial_off import without_partial_results
 from tests.unit.test_count_removal import (
     COUNT_REGION,
     SIDE,
@@ -727,6 +728,7 @@ def test_the_switch_needs_automatic_mode_and_the_observation_first_qwen_audit() 
     payload = _dev_review()
     review = payload["correction"]["review"]
     review["mode"] = "always_review"
+    without_partial_results(payload)
     for key in ("automatic_protected_evidence", "automatic_global_pass", "automatic_add"):
         review.pop(key)
     payload["placement_planning"]["max_placements_per_audit"] = 1

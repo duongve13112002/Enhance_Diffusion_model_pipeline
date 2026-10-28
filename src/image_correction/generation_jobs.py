@@ -1050,10 +1050,13 @@ class GenerationJobStore:
 
         A crash between the two leaves an unindexed file, never an indexed missing one; an
         existing name is verified byte for byte instead of being replaced.
-        ``expected_resumes`` fences the writer like :meth:`merge_record`: a run that a later
-        resume superseded is refused with ``job_superseded`` when the row is committed, so its
-        late bytes are never indexed (the content-named file stays unindexed, as after a crash)
-        and can never reach the resumed run's candidate listing.
+        A terminal job takes no artifact (``job_already_terminal``: its purge time was already
+        scheduled, a later row would never be purged). ``expected_resumes`` fences the writer
+        like :meth:`merge_record`: a run that a later resume superseded is refused with
+        ``job_superseded``. Both refusals are checked before any byte is written and again in
+        the committing transaction; a refusal after this call published its file removes that
+        file again unless a row uses it, so a refused write leaves nothing behind (a crash
+        still can).
         """
 
         _identifier(job_id, "job_id")
@@ -1066,9 +1069,46 @@ class GenerationJobStore:
             or not 0 < len(data) <= MAX_ARTIFACT_BYTES
         ):
             raise ValueError("artifact arguments are invalid")
+        with self._connection() as connection:
+            self._refuse_stale_writer(self._load(connection, job_id), expected_resumes)
         digest = hashlib.sha256(data).hexdigest()
         directory = self._job_directory(job_id, create=True)
         target = directory / f"{kind}-{digest}.bin"
+        created = self._publish_bytes(directory, target, data)
+        relative = f"{job_id}/{target.name}"
+        try:
+            return self._commit_artifact(
+                job_id,
+                kind,
+                ordinal,
+                digest,
+                data,
+                media_type=media_type,
+                purge_at=purge_at,
+                expected_resumes=expected_resumes,
+                directory=directory,
+                target=target,
+                relative=relative,
+            )
+        except GenerationJobConflictError:
+            if created:
+                self._discard_unindexed(target, relative)
+            raise
+
+    @staticmethod
+    def _refuse_stale_writer(job: GenerationJob, expected_resumes: int | None) -> None:
+        if job.terminal:
+            raise GenerationJobConflictError("job_already_terminal")
+        if expected_resumes is not None and _resume_count(job.record) != expected_resumes:
+            raise GenerationJobConflictError("job_superseded")
+
+    def _publish_bytes(self, directory: Path, target: Path, data: bytes) -> bool:
+        """Publish ``data`` under the content-named ``target`` without replacing a name.
+
+        Returns True when this call created the file; an existing name is verified byte for
+        byte first.
+        """
+
         staging = directory / f".{uuid4().hex}.tmp"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0)
@@ -1085,16 +1125,58 @@ class GenerationJobStore:
                 created = publish_no_clobber(staging, target)
             except (NoClobberPublishUnsupportedError, OSError) as error:
                 raise GenerationArtifactError("artifact_publish_failed") from error
-            if not created and self._read_file(target, len(data)) != data:
-                raise GenerationArtifactError("artifact_name_holds_other_bytes")
+            if not created:
+                try:
+                    present = self._read_file(target, len(data))
+                except FileNotFoundError:
+                    # A refused writer of the same bytes removed the file between the publish
+                    # and this read (CF-7): publish it again, this call then owns the file.
+                    try:
+                        created = publish_no_clobber(staging, target)
+                    except (NoClobberPublishUnsupportedError, OSError) as error:
+                        raise GenerationArtifactError("artifact_publish_failed") from error
+                    present = data if created else self._read_file(target, len(data))
+                if present != data:
+                    raise GenerationArtifactError("artifact_name_holds_other_bytes")
         finally:
             with suppress(FileNotFoundError):
                 staging.unlink()
-        relative = f"{job_id}/{target.name}"
+        return created
+
+    def _discard_unindexed(self, target: Path, relative: str) -> None:
+        """Remove a file a refused write published, unless a row uses it.
+
+        The check and the removal run under the store's write lock, so a concurrent valid
+        writer of the same bytes either committed its row first (the file stays) or restores
+        the file in its own transaction (:meth:`_commit_artifact`). A failure here leaves the
+        file as a crash would; the refusal the caller raises is the one that matters.
+        """
+
+        with suppress(Exception), self._write() as connection:
+            used = connection.execute(
+                "SELECT 1 FROM generation_artifacts WHERE relative_path = ? LIMIT 1", (relative,)
+            ).fetchone()
+            if used is None:
+                with suppress(FileNotFoundError):
+                    target.unlink()
+
+    def _commit_artifact(
+        self,
+        job_id: str,
+        kind: str,
+        ordinal: int,
+        digest: str,
+        data: bytes,
+        *,
+        media_type: str,
+        purge_at: datetime | None,
+        expected_resumes: int | None,
+        directory: Path,
+        target: Path,
+        relative: str,
+    ) -> GenerationArtifact:
         with self._write() as connection:
-            job = self._load(connection, job_id)
-            if expected_resumes is not None and _resume_count(job.record) != expected_resumes:
-                raise GenerationJobConflictError("job_superseded")
+            self._refuse_stale_writer(self._load(connection, job_id), expected_resumes)
             existing = connection.execute(
                 "SELECT sha256 FROM generation_artifacts WHERE job_id = ? AND kind = ? "
                 "AND ordinal = ?",
@@ -1104,6 +1186,15 @@ class GenerationJobStore:
                 if str(existing[0]) != digest:
                     raise GenerationJobConflictError("artifact_ordinal_taken")
             else:
+                # A refused writer of the same bytes may have removed the file between this
+                # call's publish and now; both run under the write lock, so restore it here.
+                try:
+                    present = self._read_file(target, len(data))
+                except FileNotFoundError:
+                    self._publish_bytes(directory, target, data)
+                else:
+                    if present != data:
+                        raise GenerationArtifactError("artifact_name_holds_other_bytes")
                 connection.execute(
                     "INSERT INTO generation_artifacts(job_id, kind, ordinal, sha256, byte_size, "
                     "media_type, relative_path, created_at, purge_at) "

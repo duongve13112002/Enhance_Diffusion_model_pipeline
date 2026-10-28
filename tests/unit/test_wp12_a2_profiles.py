@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -254,6 +255,7 @@ def test_standalone_correction_orders_editors_only_through_images_edit(
     # (a1 made the committed correction profile automatic), so this probe reviews by a person.
     review = payload["correction"]["review"]
     review["mode"] = "always_review"
+    without_partial_results(payload)
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
     review.pop("automatic_add", None)
