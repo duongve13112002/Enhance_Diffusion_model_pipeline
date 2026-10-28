@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import io
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -122,9 +123,10 @@ def refusal_cases() -> list[Any]:
             {"input_image": image(INPUT), "n": 2}, "input_image_n_unsupported", id="input-n-two"
         ),
         pytest.param(
-            {"input_image": image(INPUT), "user_references": (image(USER),)},
-            "user_references_with_input_image_unsupported",
-            id="input-and-references",
+            # E1c: with an input image the limit is the correction's own (4 in the test profile).
+            {"input_image": image(INPUT), "user_references": two_refs},
+            "user_references_over_limit",
+            id="input-and-references-over-correction-limit",
         ),
         pytest.param(
             {"user_references": two_refs}, "user_references_over_limit", id="references-over-limit"
@@ -149,6 +151,44 @@ async def test_a_request_image_combination_the_build_cannot_honour_is_refused_un
         )
     assert refused.value.code == code
     assert stages.events == [] and store.count_open() == 0
+    await service.aclose()
+
+
+@pytest.mark.parametrize(
+    ("limit", "count", "code"),
+    [(2, 2, None), (2, 3, "user_references_over_limit"), (0, 1, "user_references_over_limit")],
+    ids=["at-the-limit", "one-over", "limit-zero"],
+)
+@pytest.mark.asyncio
+async def test_the_user_reference_limit_of_an_edit_is_the_profiles_correction_limit(
+    tmp_path: Path, limit: int, count: int, code: str | None
+) -> None:
+    # E1c audit row: the limit is `generation_pipeline.correction.max_reference_images`.
+    base = corrected(correct_when="always", max_reference_images=limit)
+    settings = base.model_copy(
+        update={"n": base.n.model_copy(update={"default": 1}), "request_images": None}
+    )
+    payloads = tuple(png(8 + index, 8) for index in range(count))
+    service, _stages, store = make_service(
+        tmp_path, self_hosted(settings), settings=settings, corrector=StubCorrector()
+    )
+    submission = GenerationSubmission(
+        PROMPT_TAGS,
+        input_image=image(INPUT),
+        user_references=tuple(image(item) for item in payloads),
+    )
+    if code is not None:
+        with pytest.raises(GenerationPipelineError) as refused:
+            await service.submit(
+                actor_id=ACTOR,
+                idempotency_key="k",
+                submission=submission,
+                images=(INPUT, *payloads),
+            )
+        assert refused.value.code == code and store.count_open() == 0
+    else:
+        job = await finish(service, submission, (INPUT, *payloads))
+        assert job.state is State.COMPLETED, job.record
     await service.aclose()
 
 
@@ -310,6 +350,223 @@ async def test_input_image_is_the_one_candidate_and_no_generator_call_is_made(
     assert "edit_source" in job.record
     assert [item.candidate_bytes for item in corrector.calls] == [INPUT]
     assert corrector.calls[0].candidate_sha256 == sha(INPUT)
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_input_image_with_user_references_hands_them_to_the_correction_in_order(
+    tmp_path: Path,
+) -> None:
+    # E1c example C1 (decision 497): a reference-guided edit. The references never reach the
+    # generator, lead the handoff in request order and keep their digests and bytes.
+    settings = edit_settings()
+    corrector = StubCorrector()
+    service, stages, _ = make_service(
+        tmp_path, self_hosted(settings), settings=settings, corrector=corrector
+    )
+    second = png(16, 48, (5, 5, 200))
+    job = await finish(
+        service,
+        GenerationSubmission(
+            PROMPT_TAGS,
+            input_image=image(INPUT),
+            user_references=(image(USER, "red coat"), image(second)),
+        ),
+        (INPUT, USER, second),
+    )
+    assert job.state is State.COMPLETED, job.record
+    assert stages.calls.get("generate_args") is None
+    (handoff,) = corrector.calls
+    assert [item.sha256 for item in handoff.user_references] == [sha(USER), sha(second)]
+    assert [item.data for item in handoff.user_references] == [USER, second]
+    assert [item.subject for item in handoff.user_references] == [
+        "red coat",
+        "reference provided with the request",
+    ]
+    assert handoff.candidate_bytes == INPUT
+    rows = job.record["user_references"]
+    assert [row["sha256"] for row in rows] == [sha(USER), sha(second)]
+    assert [row["label_used"] for row in rows] == [True, False]
+    assert {row["class"] for row in rows} == {"user_supplied"}
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_job_without_user_references_hands_none_to_the_correction(tmp_path: Path) -> None:
+    settings = edit_settings()
+    corrector = StubCorrector()
+    service, _stages, _ = make_service(
+        tmp_path, self_hosted(settings), settings=settings, corrector=corrector
+    )
+    job = await finish(
+        service, GenerationSubmission(PROMPT_TAGS, input_image=image(INPUT)), (INPUT,)
+    )
+    assert corrector.calls[0].user_references == ()
+    assert "user_references" not in job.record
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_an_editor_that_takes_no_references_is_reported_in_the_requests_terms(
+    tmp_path: Path,
+) -> None:
+    # E1c example C3: the correction refused for lack of reference capability; the record names
+    # the request-level reason, and the unedited input is not presented as a corrected result.
+    settings = edit_settings()
+    corrector = StubCorrector()
+    corrector.echo = {"reason_code": "references_unsupported", "passed": False}
+    service, _stages, _ = make_service(
+        tmp_path, self_hosted(settings), settings=settings, corrector=corrector
+    )
+    job = await finish(
+        service,
+        GenerationSubmission(PROMPT_TAGS, input_image=image(INPUT), user_references=(image(USER),)),
+        (INPUT, USER),
+    )
+    assert job.record["correction"]["status"] == "not_corrected"
+    assert job.record["correction"]["reason"] == "user_references_with_input_image_unsupported"
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_the_support_stage_reason_is_kept_for_references_the_editor_was_not_required_to_take(
+    tmp_path: Path,
+) -> None:
+    # A generation-flow job's references are optional: the editor's own refusal (here of the
+    # knowledge-base references) is not renamed as if the user's references had been refused.
+    settings = edit_settings()
+    corrector = StubCorrector()
+    corrector.echo = {"reason_code": "references_unsupported", "passed": False}
+    service, _stages, _ = make_service(
+        tmp_path, self_hosted(settings), settings=settings, corrector=corrector
+    )
+    job = await finish(
+        service, GenerationSubmission(PROMPT_TAGS, user_references=(image(USER),)), (USER,)
+    )
+    assert job.record["correction"]["reason"] == "references_unsupported"
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_the_support_stage_reason_is_kept_when_the_job_has_no_user_references(
+    tmp_path: Path,
+) -> None:
+    settings = edit_settings()
+    corrector = StubCorrector()
+    corrector.echo = {"reason_code": "references_unsupported", "passed": False}
+    service, _stages, _ = make_service(
+        tmp_path, self_hosted(settings), settings=settings, corrector=corrector
+    )
+    job = await finish(
+        service, GenerationSubmission(PROMPT_TAGS, input_image=image(INPUT)), (INPUT,)
+    )
+    assert job.record["correction"]["reason"] == "references_unsupported"
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_an_undecodable_user_reference_fails_the_edit_job_by_name(tmp_path: Path) -> None:
+    broken = b"\x89PNG\r\n\x1a\nnot-a-png"
+    settings = edit_settings()
+    corrector = StubCorrector()
+    service, stages, _ = make_service(
+        tmp_path, self_hosted(settings), settings=settings, corrector=corrector
+    )
+    job = await finish(
+        service,
+        GenerationSubmission(
+            PROMPT_TAGS, input_image=image(INPUT), user_references=(image(broken),)
+        ),
+        (INPUT, broken),
+    )
+    assert job.state is State.FAILED and corrector.calls == []
+    assert stages.calls.get("generate_args") is None
+    assert "user_references_invalid" in str(job.record.get("failure"))
+    await service.aclose()
+
+
+def test_a_reference_the_correction_stage_cannot_take_refuses_the_job() -> None:
+    from image_correction.generation_pipeline import GenerationPipelineService, StageFailureError
+
+    broken = b"\x89PNG\r\n\x1a\nnot-a-png"
+    service = SimpleNamespace(
+        _settings=SimpleNamespace(reference_send=SimpleNamespace(max_decode_pixels=1_000_000))
+    )
+    run = SimpleNamespace(
+        submission=SimpleNamespace(input_image=None, user_references=(image(broken),)),
+        request_images=(broken,),
+    )
+    with pytest.raises(StageFailureError) as refused:
+        GenerationPipelineService._correction_user_references(service, run)  # type: ignore[arg-type]
+    assert refused.value.code == "user_reference_unusable"
+
+
+@pytest.mark.asyncio
+async def test_a_generation_flow_job_hands_its_user_references_to_the_correction_as_optional(
+    tmp_path: Path,
+) -> None:
+    # E1c, decision 497 (bound to the whole job): the references that conditioned the generator
+    # also go to the correction edit; unlike the edit flow's they may be left out by an editor
+    # that cannot take them, with a recorded reason.
+    settings = edit_settings()
+    corrector = StubCorrector()
+    service, stages, _ = make_service(
+        tmp_path, self_hosted(settings), settings=settings, corrector=corrector
+    )
+    job = await finish(
+        service,
+        GenerationSubmission(PROMPT_TAGS, user_references=(image(USER, "mine"),)),
+        (USER,),
+    )
+    assert job.state is State.COMPLETED, job.record
+    assert stages.calls.get("generate_args") is not None
+    (handoff,) = corrector.calls
+    assert [(item.sha256, item.data, item.subject) for item in handoff.user_references] == [
+        (sha(USER), USER, "mine")
+    ]
+    assert [item.required for item in handoff.user_references] == [False]
+    assert "user_references_not_sent" not in job.record["correction"]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_an_edit_flow_job_requires_its_user_references_of_the_editor(
+    tmp_path: Path,
+) -> None:
+    settings = edit_settings()
+    corrector = StubCorrector()
+    service, _stages, _ = make_service(
+        tmp_path, self_hosted(settings), settings=settings, corrector=corrector
+    )
+    await finish(
+        service,
+        GenerationSubmission(PROMPT_TAGS, input_image=image(INPUT), user_references=(image(USER),)),
+        (INPUT, USER),
+    )
+    assert [item.required for item in corrector.calls[0].user_references] == [True]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_the_record_names_why_the_editor_was_not_sent_the_user_references(
+    tmp_path: Path,
+) -> None:
+    # The correction still ran and passed; the reason sits beside the verdict, never in place of
+    # it, and a job whose editor took the references has no such key.
+    settings = edit_settings()
+    corrector = StubCorrector()
+    corrector.echo = {"user_references_not_sent": "editor_takes_no_references"}
+    service, _stages, _ = make_service(
+        tmp_path, self_hosted(settings), settings=settings, corrector=corrector
+    )
+    job = await finish(
+        service,
+        GenerationSubmission(PROMPT_TAGS, user_references=(image(USER),)),
+        (USER,),
+    )
+    part = job.record["correction"]
+    assert part["user_references_not_sent"] == "editor_takes_no_references"
+    assert part["status"] == "corrected"
     await service.aclose()
 
 

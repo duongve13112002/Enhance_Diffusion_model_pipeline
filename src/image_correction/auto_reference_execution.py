@@ -56,7 +56,32 @@ from image_correction.reviewed_authorizations import (
     ReviewedExecutionRegistry,
 )
 from image_correction.support_assembly import SupportAssemblyRequest
+from image_correction.user_supplied_references import (
+    USER_REFERENCES_CLOUD_NOT_ALLOWED,
+    UserReferenceError,
+    UserSuppliedReference,
+)
 from image_correction.wait_limits import bounded_offset
+
+
+def attach_user_references(
+    support: SupportAssemblyRequest,
+    user_references: Sequence[UserSuppliedReference],
+    *,
+    cloud_route: bool,
+) -> SupportAssemblyRequest:
+    """Add the job's user-supplied references to this route attempt's support request (E1c).
+
+    They are sent first and to every editor whose capability takes references (support assembly
+    refuses one whose capability takes none). A cloud editor gets them only under the job's
+    ``allow_cloud`` policy, the rule every cloud destination already follows. The identity when
+    the job has none, so a job without them is unchanged."""
+
+    if not user_references:
+        return support
+    if cloud_route and not support.policy.allow_cloud:
+        raise UserReferenceError(USER_REFERENCES_CLOUD_NOT_ALLOWED)
+    return replace(support, user_references=tuple(user_references))
 
 
 def prepare_auto_reference_support(
@@ -116,6 +141,7 @@ def prepare_auto_reference_support(
         selected_reference_ids=None
         if reference_pass is None
         else frozenset(reference_pass.reference_ids),
+        reserved_slots=len(support.user_references or ()),
     )
     if (
         material.bundle is not None
@@ -265,4 +291,8 @@ def finalize_auto_reference_result(
     return CorrectionPipelineResult(**fields)
 
 
-__all__ = ["finalize_auto_reference_result", "prepare_auto_reference_support"]
+__all__ = [
+    "attach_user_references",
+    "finalize_auto_reference_result",
+    "prepare_auto_reference_support",
+]

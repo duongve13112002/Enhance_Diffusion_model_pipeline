@@ -190,7 +190,8 @@ from image_correction.generation_request_images import (
     RequestImageError,
     canvas_document,
     is_user_reference,
-    place_identity_document,
+    landmark_mentioned,
+    place_label_document,
     prepare_edit_source,
     select_canvas,
     user_reference_document,
@@ -264,6 +265,7 @@ from image_correction.reference_downscale import (
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
+from image_correction.user_supplied_references import UserReferenceError, UserSuppliedReference
 from image_correction.variant_selection import decisions_document
 from image_correction.wait_limits import bounded_offset, bounded_wait
 
@@ -447,6 +449,10 @@ OPTIONAL_REQUEST_FIELDS: Final = (
 SUPPORTED_REQUEST_FIELDS: Final[frozenset[str]] = frozenset(
     {"aspect_ratio", "size", "input_image", "user_references"}
 )
+# Protocol-bound: the correction stage's refusal for an editor whose capability takes no
+# references, and the request-level code the job record names it by when the user sent some.
+_EDITOR_REFERENCES_UNSUPPORTED: Final = "references_unsupported"
+USER_REFERENCES_WITH_INPUT_IMAGE_UNSUPPORTED: Final = "user_references_with_input_image_unsupported"
 # Protocol-bound: the text-check modes a request may name (exact lowercase ASCII).
 TEXT_CHECK_MODES: Final = frozenset({"lenient", "strict", "off"})
 # Protocol-bound: media types of a declared request image.
@@ -868,6 +874,9 @@ class CorrectionHandoff:
     allow_cloud: bool
     generator_identity: Mapping[str, str]
     frozen_bundle_withheld: str | None = None
+    # E1c (decision 497): the user's references of an edit-flow job, class ``user_supplied``,
+    # bound to the whole job. The corrector sends them to the editor before any other reference.
+    user_references: tuple[UserSuppliedReference, ...] = ()
 
     @property
     def frozen_service_ids(self) -> tuple[str | None, str | None]:
@@ -903,6 +912,9 @@ class CorrectionOutcome:
     # record it wrote for exactly those bytes), when it delivers one that can be served.
     delivered_sha256: str | None = None
     delivered_label: Mapping[str, Any] | None = None
+    # E1c (decision 497): why the editor was not sent the job's user references (generation flow
+    # only; the edit flow refuses instead). ``None``: sent, or the job has none.
+    user_references_not_sent: str | None = None
 
 
 class GenerationCorrector(Protocol):
@@ -959,6 +971,11 @@ class GenerationStages(Protocol):
 
     def concept_selection_record(self, job_id: str) -> Mapping[str, Any] | None:
         """The job's route-A evidence so far (``record["concept_selection"]``), or ``None``."""
+        ...
+
+    def denied_texts(self, context: StageContext, plan: PlanOutcome) -> tuple[str, ...] | None:
+        """Texts of the requirements the ORIGINAL prompt denies (its NEGATIVE requirements and
+        their scope), or ``None`` when that negative scope cannot be proven."""
         ...
 
     def retrieve(
@@ -2100,8 +2117,11 @@ class GenerationPipelineService:
         ``input_image`` starts the edit flow: the (optionally resized) input is the one candidate
         the correction stage edits, so ``n`` must be 1, correction must be on and the job must not
         resume (an adopted candidate has no seed to resume from). ``user_references`` condition a
-        self-hosted generator that takes references; they are never silently left out. A mask is a
-        field of its own and is not part of this request (decision 384)."""
+        self-hosted generator that takes references; they are never silently left out. Together
+        with an ``input_image`` (E1c, decision 497) they go to the correction's editor instead,
+        within ``correction.max_reference_images``; whether the configured editor takes
+        references is that editor's own capability, answered when the correction runs. A mask is
+        a field of its own and is not part of this request (decision 384)."""
 
         pipeline = self._settings
         if input_image is not None:
@@ -2112,9 +2132,9 @@ class GenerationPipelineService:
                 raise GenerationPipelineError("input_image_requires_correction")
             if self._resume:
                 raise GenerationPipelineError("input_image_unsupported_with_resume")
-            if user_references:
-                raise GenerationPipelineError("user_references_with_input_image_unsupported")
-        if user_references:
+            if user_references and len(user_references) > correction.max_reference_images:
+                raise GenerationPipelineError("user_references_over_limit")
+        elif user_references:
             limits = self._stages.limits(generator_id)
             if limits.reference_family is None or limits.reference_limit < 1:
                 raise GenerationPipelineError("user_references_unsupported_by_generator")
@@ -3247,13 +3267,19 @@ class GenerationPipelineService:
         # instead of generating; the generator is not called and nothing is sent to it.
         edit_source = await self._edit_source(run, limits, kb_references, images)
         # Decision 351: the place label is a record annotation; it never changes a verdict.
-        self._annotate_place_identity(run, kb_references)
+        self._annotate_place_label(run, kb_references, context, plan)
         user_records: tuple[GenerationReferenceRecord, ...] = ()
         send_images: Mapping[str, bytes] = images
         if edit_source is None and submission.user_references:
             user_records, user_images = self._user_references(run, kb_references)
             send_images = {**images, **user_images}
             references = user_records + kb_references
+        elif submission.user_references:
+            # E1c (decision 497): the edit flow hands the user's references to the correction
+            # stage, which sends them to the editor first; the generator never sees them. They
+            # are checked now so a bad one ends the job before any work; the handoff rebuilds
+            # them from the stored request images (`_correction_user_references`).
+            self._user_references(run, kb_references)
         # R3-GEN-REF-DOWNSCALE: a self-hosted generator receives each reference brought to its
         # bound (the correction path's downscale), so the roster below names exactly what is sent.
         reference_plan: ReferenceSendPlan | None = None
@@ -3295,12 +3321,16 @@ class GenerationPipelineService:
             # The user's references are the point of the request: never generate without them.
             raise StageFailureError("user_references_not_sent")
         sent_records = references if send else ()
+        # Batch E1b: the edit flow sends nothing to a generator, but its acceptance judges the
+        # same retrieved references as generation acceptance does, so an IDENTITY requirement is
+        # not capped only because this flow skipped the send plan.
+        accepted_records = kb_references if edit_source is not None else sent_records
         # P4 (decision 355), on every path (retrieval off, fresh or resumed): an in-scope
-        # IDENTITY with no SENT reference never passes on the checker's memory alone.
+        # IDENTITY with no reference to judge against never passes on the checker's memory alone.
         if check_identity_unreferenced(
             plan.ledger,
             original=original_prompt_envelope(run.job_id, run.submission.prompt),
-            sent_requirement_ids={key for item in sent_records for key in item.requirement_ids},
+            sent_requirement_ids={key for item in accepted_records for key in item.requirement_ids},
             settings=settings.acceptance,
         ):
             run.caps.add(IDENTITY_UNREFERENCED)
@@ -3363,7 +3393,12 @@ class GenerationPipelineService:
         )
         items: tuple[GenerationReferenceItem, ...] = ()
         # A user's reference is conditioning, not requirement evidence: acceptance never sees it.
-        judged_records = tuple(item for item in sent_records if not is_user_reference(item))
+        judged_records = tuple(item for item in accepted_records if not is_user_reference(item))
+        if edit_source is not None and judged_records:
+            run.record["acceptance_references"] = {
+                "source": "retrieved",
+                "count": len(judged_records),
+            }
         if judged_records:
             assert bundle is not None
             # Acceptance judges the ORIGINAL bytes of the references that were sent.
@@ -3516,14 +3551,27 @@ class GenerationPipelineService:
         if label not in labels:
             labels.append(label)
 
-    def _annotate_place_identity(
-        self, run: _Run, kb_references: tuple[GenerationReferenceRecord, ...]
+    def _annotate_place_label(
+        self,
+        run: _Run,
+        kb_references: tuple[GenerationReferenceRecord, ...],
+        context: StageContext,
+        plan: PlanOutcome,
     ) -> None:
-        """Decision 351: a place judged only against a retrieved place reference is labelled."""
+        """Decision 351: a place judged only against a retrieved place reference is labelled.
 
-        document = place_identity_document(
-            run.submission.prompt, kb_references, self._settings.place_identity
-        )
+        A landmark the prompt mentions counts as named only outside the original prompt's denied
+        texts; the stage is asked for them only when the prompt mentions a configured landmark."""
+
+        settings = self._settings.place_identity
+        denied: tuple[str, ...] | None = ()
+        if (
+            settings is not None
+            and settings.mode == "label"
+            and landmark_mentioned(run.submission.prompt, settings.landmark_names)
+        ):
+            denied = self._stages.denied_texts(context, plan)
+        document = place_label_document(run.submission.prompt, kb_references, settings, denied)
         if document is None:
             return
         run.record["place_identity"] = document
@@ -3553,6 +3601,39 @@ class GenerationPipelineService:
             raise StageFailureError(error.code) from None
         run.record["user_references"] = user_reference_document(declared, records)
         return records, {item.blob_id: data for item, data in zip(records, payloads, strict=True)}
+
+    def _correction_user_references(self, run: _Run) -> tuple[UserSuppliedReference, ...]:
+        """The user's references as the correction stage takes them (decision 497: bound to the
+        whole job), rebuilt from the verified request images so a resumed job hands over the same
+        bytes. In the edit flow the editor must take them; in the generation flow, where the
+        generator already used them, an editor that cannot take them gets them left out with a
+        labelled reason (``user_references_not_sent_*`` in the correction's cap reasons)."""
+
+        submission = run.submission
+        declared = submission.user_references or ()
+        if not declared:
+            return ()
+        start = 0 if submission.input_image is None else 1
+        payloads = run.request_images[start : start + len(declared)]
+        try:
+            records = user_reference_records(
+                declared,
+                payloads,
+                first_source_index=1,
+                max_decode_pixels=self._settings.reference_send.max_decode_pixels,
+            )
+            return tuple(
+                UserSuppliedReference(
+                    sha256=item.blob_id,
+                    media_type=item.media_type,
+                    subject=item.subject,
+                    data=data,
+                    required=submission.input_image is not None,
+                )
+                for item, data in zip(records, payloads, strict=True)
+            )
+        except (RequestImageError, UserReferenceError):
+            raise StageFailureError("user_reference_unusable") from None
 
     @staticmethod
     def _require_user_references_sent(
@@ -4754,6 +4835,7 @@ class GenerationPipelineService:
             job = await self._db(self._store.get_job, run.job_id)
             if job is None:
                 raise StageFailureError("job_missing")
+            user_references = self._correction_user_references(run)
             header = read_encoded_image_header(
                 stored.data,
                 max_image_pixels=self._stages.limits(
@@ -4781,6 +4863,7 @@ class GenerationPipelineService:
             allow_cloud=run.submission.allow_cloud,
             generator_identity=dict(run.record.get("generator_identity") or {}),
             frozen_bundle_withheld=withheld,
+            user_references=user_references,
         )
         pending.frozen_service_ids = handoff.frozen_service_ids
         bundle_id, bundle_sha256 = handoff.frozen_service_ids
@@ -4981,12 +5064,26 @@ class GenerationPipelineService:
             if outcome.delivered_sha256 is not None and outcome.delivered_label is not None
             else {}
         )
+        reason = outcome.reason_code or unproven
+        if (
+            any(item.required for item in handoff.user_references)
+            and reason == _EDITOR_REFERENCES_UNSUPPORTED
+        ):
+            # E1c: the configured editor takes no references, so the edit job's were not sent;
+            # the record says so in the request's own terms instead of the support stage's.
+            reason = USER_REFERENCES_WITH_INPUT_IMAGE_UNSUPPORTED
+        unsent = (
+            {"user_references_not_sent": outcome.user_references_not_sent}
+            if outcome.user_references_not_sent is not None
+            else {}
+        )
         return {
             **cause,
             **partial,
             **offer,
+            **unsent,
             "status": "corrected" if verified else "not_corrected",
-            "reason": outcome.reason_code or unproven,
+            "reason": reason,
             "correction_job_id": outcome.correction_job_id,
             "state": outcome.state,
             "result_sha256": outcome.result_sha256,

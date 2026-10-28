@@ -86,6 +86,7 @@ from image_correction.references import (
     ApplicabilityGate,
     BindingDecision,
     BindingStrength,
+    ConceptKind,
     GateName,
     GateState,
     ReferenceAsset,
@@ -470,6 +471,9 @@ class AutoBundleEntry(_AutoModel):
         max_length=MAX_VARIANT_TAG_CHARACTERS,
         exclude_if=lambda value: value is None,
     )
+    # Batch E1b: the asset's concept kind, copied from the stored asset. Absent (and outside the
+    # digest) when the asset has none, so a bundle of unstamped assets keeps its digest.
+    concept_kind: ConceptKind | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AutoBundleDrop(_AutoModel):
@@ -1436,6 +1440,7 @@ def _entry(accepted: _Accepted, blob: AutoBundleBlob, rank: int) -> AutoBundleEn
         ),
         blob=blob,
         variant_tag=accepted.asset.variant_tag,
+        concept_kind=accepted.asset.concept_kind,
     )
 
 

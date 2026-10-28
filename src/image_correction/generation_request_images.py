@@ -175,6 +175,7 @@ def user_reference_document(
         {
             "ordinal": ordinal,
             "reference_asset_id": record.reference_asset_id,
+            "class": USER_REFERENCE_BINDING,
             "sha256": record.blob_id,
             "media_type": record.media_type,
             "width": record.width,
@@ -320,41 +321,71 @@ def canvas_document(record: GenerationReferenceRecord, original: bytes) -> dict[
     }
 
 
-def landmark_named(prompt: str, names: Sequence[str]) -> tuple[str, ...]:
-    """The configured landmark names the prompt names, matched on NFC case-folded text with
+def landmark_mentioned(prompt: str, names: Sequence[str]) -> tuple[str, ...]:
+    """The configured landmark names the prompt contains, matched on NFC case-folded text with
     word boundaries (a script written without word spaces matches on its characters)."""
 
     text = fold_text(prompt)
     return tuple(name for name in names if contains_whole(text, fold_text(name)))
 
 
-def place_identity_document(
+def landmark_named(
+    prompt: str, names: Sequence[str], denied: Sequence[str] | None = ()
+) -> tuple[str, ...]:
+    """The landmark names the prompt NAMES: mentioned, and not inside a text the prompt denies
+    (``denied``: the original ledger's negative scope; the same word-bounded match). ``None``
+    means the negative scope is unproven, so a mentioned landmark is not counted as named."""
+
+    mentioned = landmark_mentioned(prompt, names)
+    if denied is None:
+        return ()
+    folded = [fold_text(text) for text in denied]
+    return tuple(
+        name
+        for name in mentioned
+        if not any(contains_whole(text, fold_text(name)) for text in folded)
+    )
+
+
+def place_label_document(
     prompt: str,
     records: Sequence[GenerationReferenceRecord],
     settings: GenerationPlaceIdentitySettings | None,
+    denied: Sequence[str] | None = (),
 ) -> dict[str, Any] | None:
     """The place-identity annotation of a job (decision 351), else ``None``.
 
-    With mode ``label`` and at least one sent reference whose frozen role is a configured place
-    role: the place is judged only ``consistent_with`` the reference and the job carries the
-    label ``place_identity_unverified``, unless the prompt names a configured distinctive
-    landmark (then the place is named, not inferred, and no label is added). The annotation
-    never changes a verdict."""
+    With mode ``label`` and at least one reference whose frozen role is a configured place role
+    (or whose concept kind is a configured place or landmark kind): the place is judged only
+    ``consistent_with`` the reference and the job carries the label ``place_identity_unverified``,
+    unless the prompt names a configured distinctive landmark outside its denied texts, or a
+    place reference's concept kind is a configured landmark kind (the reference itself names a
+    distinctive place). Then the place is named, not inferred, and no label is added. The
+    annotation never changes a verdict."""
 
     if settings is None or settings.mode != "label":
         return None
     roles = {role.value for role in settings.reference_roles}
+    landmark_kinds = {kind.value for kind in settings.landmark_kinds}
+    place_kinds = {kind.value for kind in settings.place_kinds} | landmark_kinds
     places = [
-        item for item in records if not is_user_reference(item) and item.reference_role in roles
+        item
+        for item in records
+        if not is_user_reference(item)
+        and (item.reference_role in roles or item.concept_kind in place_kinds)
     ]
     if not places:
         return None
-    named = landmark_named(prompt, settings.landmark_names)
+    mentioned = landmark_mentioned(prompt, settings.landmark_names)
+    named = landmark_named(prompt, settings.landmark_names, denied)
+    by_kind = any(item.concept_kind in landmark_kinds for item in places)
     return {
         "schema": PLACE_IDENTITY_SCHEMA,
         "status": PLACE_CONSISTENT_WITH,
-        "label": None if named else LABEL_PLACE_IDENTITY_UNVERIFIED,
+        "label": None if named or by_kind else LABEL_PLACE_IDENTITY_UNVERIFIED,
         "landmarks_named": len(named),
+        "landmarks_denied": len(mentioned) - len(named),
+        "named_by": "prompt" if named else ("reference_kind" if by_kind else None),
         "reference_asset_ids": [item.reference_asset_id for item in places],
     }
 
@@ -371,8 +402,9 @@ __all__ = [
     "RequestImageError",
     "canvas_document",
     "is_user_reference",
+    "landmark_mentioned",
     "landmark_named",
-    "place_identity_document",
+    "place_label_document",
     "prepare_edit_source",
     "select_canvas",
     "user_reference_document",

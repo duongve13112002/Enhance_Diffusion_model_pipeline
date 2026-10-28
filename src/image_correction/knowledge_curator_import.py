@@ -343,6 +343,9 @@ class CuratorImportProfile(_ProfileModel):
     refused_identity_patterns: tuple[str, ...] = Field(max_length=64)
     domain: KnowledgeDomain
     concept_kind: ConceptKind
+    # Batch E1b: stamp the kind on every imported asset (so retrieval can tell a place from a
+    # landmark). Off keeps each asset payload, and so its digest, as before.
+    stamp_asset_concept_kind: StrictBool = False
     asset_roles: tuple[ReferenceRole, ...] = Field(min_length=1)
     selector: str = Field(min_length=1, max_length=4_096)
     source_title_template: str = Field(min_length=1, max_length=512)
@@ -1156,6 +1159,7 @@ def linked_asset_payloads(
                 assertion_ids=tuple(assertion_ids),
                 rights_policy_id=rights_id,
                 variant_tag=variant_tag,
+                concept_kind=profile.concept_kind if profile.stamp_asset_concept_kind else None,
             ),
             bundle_path=f"assets/{sha}.{suffix}",
             applicability_id=applicability_id,

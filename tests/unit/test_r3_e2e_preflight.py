@@ -514,6 +514,62 @@ def test_a_concept_excluded_drop_has_no_recorded_reason_today(tmp_path: Path) ->
     assert ("references", "drop_reason_unrecorded") in codes(verdict)
 
 
+@pytest.mark.parametrize(
+    ("row", "proven"),
+    [
+        ({"reason": "named", "chosen": "leaf", "tags": ["leaf", "bare"], "kept": 1}, True),
+        ({"reason": "most_references", "chosen": "bare", "tags": ["bare"], "kept": 2}, True),
+        ({"reason": "tie_highest_ranked", "chosen": "leaf", "tags": [], "kept": 1}, True),
+        ({"reason": "tie_dropped", "chosen": None, "tags": [], "kept": 0}, False),
+        ({"reason": "all_negated", "chosen": None, "tags": [], "kept": 0}, False),
+        ({"reason": "named", "chosen": "leaf", "tags": [], "kept": 0}, False),
+        ({"reason": "named", "chosen": "leaf", "tags": [], "kept": True}, False),
+        ({"reason": "unknown_reason", "chosen": "leaf", "tags": [], "kept": 1}, False),
+        (None, False),
+    ],
+)
+def test_a_not_selected_variant_passes_only_when_the_record_shows_a_kept_variant(
+    tmp_path: Path, row: dict[str, Any] | None, proven: bool
+) -> None:
+    # Decision 357 (E1b): `dropped_variant_not_selected` is deliberate, proven by the keyword's
+    # recorded variant decision (keyword `G2` in the `trimmed` fixture).
+    job, terminal = trimmed([ASSET_A], [(ASSET_B, "dropped_variant_not_selected")])
+    if row is not None:
+        job["record"]["retrieval"]["variants"] = {"G2": row}
+    verdict = run(make_tree(tmp_path, job, terminal), lookup=usable(ASSET_B))
+    if proven:
+        assert verdict["checks"]["references"]["status"] == "pass"
+    else:
+        assert ("references", "drop_reason_unproven") in codes(verdict)
+
+
+def test_a_variant_row_of_another_keyword_proves_nothing(tmp_path: Path) -> None:
+    job, terminal = trimmed([ASSET_A], [(ASSET_B, "dropped_variant_not_selected")])
+    job["record"]["retrieval"]["variants"] = {
+        "OTHER": {"reason": "named", "chosen": "leaf", "tags": [], "kept": 1}
+    }
+    verdict = run(make_tree(tmp_path, job, terminal), lookup=usable(ASSET_B))
+    assert ("references", "drop_reason_unproven") in codes(verdict)
+
+
+def test_an_ambiguous_variant_drop_is_a_loss_even_beside_a_variants_row(tmp_path: Path) -> None:
+    job, terminal = trimmed([], [(ASSET_B, "dropped_variant_ambiguous")])
+    job["record"]["retrieval"]["variants"] = {
+        "G2": {"reason": "tie_dropped", "chosen": None, "tags": [], "kept": 0}
+    }
+    verdict = run(make_tree(tmp_path, job, terminal), lookup=usable(ASSET_B))
+    assert ("references", "references_missing") in codes(verdict)
+
+
+def test_the_chosen_variant_reasons_are_the_selectors_non_ambiguous_ones() -> None:
+    from typing import get_args
+
+    from image_correction.variant_selection import AMBIGUOUS_REASONS, VariantReason
+
+    chosen = set(get_args(VariantReason)) - AMBIGUOUS_REASONS - {"no_variants"}
+    assert set(pf.VARIANT_CHOSEN_REASONS) == chosen
+
+
 def test_concept_count_alone_never_proves_that_no_asset_was_found(tmp_path: Path) -> None:
     # F5: `merged_vlm.retrieval.sent` counts concepts, not assets (the 2026-10-17 req-gen-03
     # shape: 5 concepts, an empty trim). The asset count is unavailable -> FAIL, never PASS.

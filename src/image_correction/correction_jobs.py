@@ -268,6 +268,13 @@ class CorrectionArtifactKind(StrEnum):
     # Decision 384: the optional user edit mask (the uploaded PNG bytes), a request input in
     # its own role beside SOURCE_IMAGE; never a reference. At most one per job.
     USER_MASK = "user_mask"
+    # E1c (decision 497): one user-supplied reference image of a reference-guided edit, in its
+    # own role (never a knowledge-base reference). The request metadata binds their digests and
+    # order into the request digest; the bytes are rewritten only by the in-process submitter.
+    USER_REFERENCE_IMAGE = "user_reference_image"
+    # E1c: the route's record that an editor was NOT sent the generation job's user references
+    # (a small JSON document with the reason); evidence only, it grants nothing.
+    USER_REFERENCE_DISPOSITION = "user_reference_disposition"
 
 
 # Protocol-bound DELIVERABLE artifact identity and the three image roles it may name.

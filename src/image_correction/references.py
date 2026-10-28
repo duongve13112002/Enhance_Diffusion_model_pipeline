@@ -304,6 +304,11 @@ class ReferenceAsset(ReferenceModel):
         exclude_if=lambda value: value is None,
     )
 
+    # Batch E1b (decision 351): the kind of the concept this asset depicts (place, landmark, ...),
+    # stamped by an import whose profile asks for it. Left out of the serialized form when absent,
+    # so every asset stored before this field existed keeps its payload digest.
+    concept_kind: ConceptKind | None = Field(default=None, exclude_if=lambda value: value is None)
+
     @field_validator("variant_tag")
     @classmethod
     def validate_variant_tag(cls, value: str | None) -> str | None:

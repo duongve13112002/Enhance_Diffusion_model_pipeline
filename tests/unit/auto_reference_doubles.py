@@ -58,6 +58,7 @@ from image_correction.reference_retrieval import RetrievalRecord, ScoredRetrieva
 from image_correction.references import (
     ApplicabilityGate,
     BindingStrength,
+    ConceptKind,
     GateName,
     GateState,
     ReferenceAsset,
@@ -130,6 +131,8 @@ class Ref:
     concept_state: str = "active"
     # Decision 357: the asset's curator-confirmed variant tag (None: the asset has none).
     variant_tag: str | None = None
+    # Batch E1b: the kind stamped on the asset (None: the asset has none).
+    concept_kind: str | None = None
 
 
 def _concept_evidence(ref: Ref) -> list[dict[str, object]]:
@@ -174,6 +177,7 @@ def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidenc
         roles=(ref.role,),
         rights_policy_id=policy.policy_id,
         variant_tag=ref.variant_tag,
+        concept_kind=None if ref.concept_kind is None else ConceptKind(ref.concept_kind),
     )
     candidate = ReferenceBindingCandidate(
         binding_id=f"binding-{ref.record_id}",

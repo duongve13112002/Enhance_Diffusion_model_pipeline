@@ -32,7 +32,7 @@ from image_correction.generation_request_images import (
     RequestImageError,
     is_user_reference,
     landmark_named,
-    place_identity_document,
+    place_label_document,
     prepare_edit_source,
     select_canvas,
     user_reference_document,
@@ -538,7 +538,7 @@ def test_a_user_reference_is_never_the_canvas() -> None:
 
 def test_a_place_reference_without_a_named_landmark_is_consistent_with_and_labelled() -> None:
     records = [kb_record("placement_guide", 1, "a-1")]
-    document = place_identity_document("a man on a boat in Ha Long Bay", records, place_block())
+    document = place_label_document("a man on a boat in Ha Long Bay", records, place_block())
     assert document is not None
     assert document["status"] == "consistent_with"
     assert document["label"] == LABEL_PLACE_IDENTITY_UNVERIFIED
@@ -547,18 +547,18 @@ def test_a_place_reference_without_a_named_landmark_is_consistent_with_and_label
 
 def test_a_named_landmark_keeps_the_normal_verification() -> None:
     records = [kb_record("placement_guide", 1, "a-1")]
-    spaced = place_identity_document("a man in front of LANDMARK  81", records, place_block())
+    spaced = place_label_document("a man in front of LANDMARK  81", records, place_block())
     assert spaced is not None and spaced["label"] == LABEL_PLACE_IDENTITY_UNVERIFIED
-    exact = place_identity_document("a man in front of LANDMARK 81", records, place_block())
+    exact = place_label_document("a man in front of LANDMARK 81", records, place_block())
     assert exact is not None and exact["label"] is None and exact["landmarks_named"] == 1
 
 
 def test_no_annotation_when_off_absent_or_no_place_reference() -> None:
     records = [kb_record("illustration", 1, "a-1")]
-    assert place_identity_document("x", records, place_block()) is None
+    assert place_label_document("x", records, place_block()) is None
     off = place_block(mode="off", reference_roles=[])
-    assert place_identity_document("x", [kb_record("placement_guide", 1, "a-1")], off) is None
-    assert place_identity_document("x", records, None) is None
+    assert place_label_document("x", [kb_record("placement_guide", 1, "a-1")], off) is None
+    assert place_label_document("x", records, None) is None
 
 
 @pytest.mark.parametrize(

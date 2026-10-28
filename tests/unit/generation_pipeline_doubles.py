@@ -153,6 +153,9 @@ class ScriptedStages:
         self.prompt_override: PromptOutcome | None = None
         self.chunk_override: Callable[[GenerationCall], GeneratedChunk] | None = None
         self.plan_override: PlanOutcome | None = None
+        # The ORIGINAL prompt's denied texts: "ledger" derives them from the plan's ledger like the
+        # runtime; a tuple or None (the negative scope is unproven) is scripted.
+        self.denied: tuple[str, ...] | str | None = "ledger"
         self.accept_override: Callable[..., GenerationAcceptanceResult] | None = None
         # Composes a labelled escalation double behind the runtime's gate (``may_escalate``).
         self.escalation_factory: Callable[[], Any] | None = None
@@ -232,6 +235,18 @@ class ScriptedStages:
 
     def concept_selection_record(self, job_id: str) -> Mapping[str, Any] | None:
         return self.concept_records.get(job_id) or self.concept_records.get("*")
+
+    def denied_texts(self, context: Any, plan: Any) -> tuple[str, ...] | None:
+        if self.denied == "ledger":
+            from tests.unit.test_generation_retrieval import PLANNER
+
+            return original_denied_texts(
+                plan.ledger,
+                original=original_prompt_envelope(context.job_id, context.submission.prompt),
+                planner_settings=PLANNER,
+            )
+        assert not isinstance(self.denied, str)
+        return self.denied
 
     def retrieve(
         self,

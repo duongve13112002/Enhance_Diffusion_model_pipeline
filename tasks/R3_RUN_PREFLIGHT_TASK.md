@@ -247,6 +247,8 @@ Scratch removed; `.tmp/r3-review/{probes,run_real,store_probe}.py` kept (small).
 | `dropped_reference_conflict` | 100 (verification verdict `drop_conflict`; "the check working", 139) | deliberate | `record.reference_verification.verdicts` holds at least as many `drop_conflict` as dropped assets (verdict ids are wire ids `R1..`, not asset ids, so a count) |
 | `dropped_reference_off_concept` | 101 (same, 139) | deliberate | same with `drop_off_concept` |
 | `dropped_concept_excluded` | 112 (negated concept) | deliberate | none recorded: `merged_vlm` keeps counts only, so `drop_reason_unrecorded` today |
+| `dropped_variant_not_selected` | decision 357 (E1b): another variant of the keyword was chosen | deliberate | `record.retrieval.variants[keyword_id]` has a `reason` in `VARIANT_CHOSEN_REASONS` (`named`, `most_references`, `only_remaining`, `tie_highest_ranked`) and an int `kept >= 1` |
+| `dropped_variant_ambiguous` | decision 357 (E1b): no variant could be chosen (tie under `drop_keyword`, unproven negation, all denied); the keyword sends nothing | loss | |
 | `dropped_generator_reference_limit` | 738, 768, 851 (generator capability; cap reason 143) | loss | |
 | `dropped_binding_conflict` | 815, 845, 912 (cap reason 144) | loss | |
 | `dropped_unsafe_transfer_text` | 817 (cap 145) | loss | |

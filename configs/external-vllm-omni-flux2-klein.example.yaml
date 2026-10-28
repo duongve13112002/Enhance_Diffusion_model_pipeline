@@ -305,6 +305,9 @@ editor:
     reference_max_pixels: 1048576
     # R3-MULTIREF-SIZE (decision 447): one_size until vLLM-Omni's per-reference handling is verified from its source (open item, docs/note/R3-multiref-size.md).
     reference_size_policy: one_size
+    # Decision 349 (batch E1b): the user's reference long side (the generation reference_send
+    # value). null would refuse a reference above reference_max_pixels instead of shrinking it.
+    reference_long_side: 1536
     # R2 WP12-B2c decision 63: raw references up to this area are
     # admitted and downscaled to reference_max_pixels before transport;
     # a larger one is refused. It is also the downscale decode bound.

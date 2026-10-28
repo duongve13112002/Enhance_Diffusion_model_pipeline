@@ -644,6 +644,15 @@ class ProductionGenerationStages:
             self._remember_rights(context.job_id, outcome)
         return outcome
 
+    def denied_texts(self, context: StageContext, plan: PlanOutcome) -> tuple[str, ...] | None:
+        """What the ORIGINAL prompt denies (``None``: the negative scope is unproven)."""
+
+        return original_denied_texts(
+            plan.ledger,
+            original=original_prompt_envelope(context.job_id, context.submission.prompt),
+            planner_settings=self._planner_settings,
+        )
+
     def _variant_request(self, context: StageContext, plan: PlanOutcome) -> VariantRequest | None:
         """The variant selector's inputs (decision 357), or None while the profile has it off.
 

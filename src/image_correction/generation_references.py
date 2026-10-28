@@ -291,6 +291,9 @@ class GenerationReferenceRecord(_Model):
     license_id: str | None = Field(max_length=512)
     rights_holder: str | None = Field(max_length=1_024)
     attribution_duties: tuple[str, ...] = Field(max_length=32)
+    # Batch E1b (decision 351): the depicted concept's kind when the asset carries one. Absent
+    # from the serialized form (and so from every digest) while None.
+    concept_kind: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 # Safety-bound: the longest verdict reason kept as evidence (a short sentence).
@@ -1286,6 +1289,7 @@ def _reference_record(index: int, asset_id: str, item: _Sent) -> GenerationRefer
         license_id=entry.rights.license_id,
         rights_holder=entry.rights.rights_holder,
         attribution_duties=entry.rights.attribution_duties,
+        concept_kind=None if entry.concept_kind is None else entry.concept_kind.value,
     )
 
 

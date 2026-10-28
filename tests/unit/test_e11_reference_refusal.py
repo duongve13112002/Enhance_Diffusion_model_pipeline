@@ -49,6 +49,10 @@ async def test_e11_generation_refuses_too_many_reference_parts_before_any_job(
     by name (no job, no stage call), a bound of four admits the same request."""
 
     service, stages, store = make_service(tmp_path, request_capabilities=ALL)
+    # E1 admission (not decision 497): user references need a generator that takes references,
+    # else `user_references_unsupported_by_generator`; the double names one so only the part
+    # bound decides here.
+    stages.reference_family = "qwen_image"
     bounded = limits(
         multipart=make_correction_api_limits(max_metadata_bytes=4096, max_parts=max_parts)
     )

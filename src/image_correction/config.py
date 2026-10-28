@@ -33,7 +33,7 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.references import ReferenceRole
+from image_correction.references import ConceptKind, ReferenceRole
 from image_correction.wait_limits import SQLITE_COUNT_LIMIT_MAX
 
 from .call_limits import (
@@ -3805,7 +3805,13 @@ ImagesEditPromptProjection = Literal[
 # ``reference_max_pixels`` (WP12-B2b) is required on every binding since WP12-B2c (QA
 # P3-3): a value on a FLUX.2 Klein reference route, null elsewhere.
 _OPENAI_IMAGES_OPTIONAL_KEYS = frozenset(
-    {"prompt_projection", "flux_prompt_contract", "qwen_prompt_contract", "reference_tag_style"}
+    {
+        "prompt_projection",
+        "flux_prompt_contract",
+        "qwen_prompt_contract",
+        "reference_tag_style",
+        "reference_long_side",
+    }
 )
 # Images Edit variants served by a FLUX.2 Klein pipeline (protocol-bound identity).
 FLUX_IMAGES_MODEL_VARIANTS = frozenset({"flux2-klein-4b", "flux2-klein-9b"})
@@ -3981,6 +3987,14 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     # Decision 447: whether the references this route sends may differ in size. Required
     # key with no default: a value exactly where ``reference_max_pixels`` is set, else null.
     reference_size_policy: ReferenceSizePolicy | None
+    # Decision 349 (batch E1b), the same value as ``generation_pipeline.reference_send``'s: the
+    # long side in pixels a reference is brought down to before transport (ratio kept, never
+    # enlarged), and on to ``reference_max_pixels`` when it still exceeds that. Absent (null) the
+    # job is refused for a reference above ``reference_max_pixels``
+    # (``reference_too_large_for_hardware``) instead of shrinking it on its own. Valid only where
+    # ``reference_max_pixels`` is set; omitted from dumps while absent, so a profile without it
+    # keeps its settings hash.
+    reference_long_side: StrictInt | None = Field(default=None, ge=1)
     # Required on each binding; used when a reference cap is active.
     reference_max_aspect_error: StrictFloat = Field(gt=0, lt=1)
     # R2 WP12-B2c decision 63: the largest raw reference the correction pipeline admits and
@@ -4056,6 +4070,8 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         data = handler(self)
         if isinstance(data, dict) and data.get("reference_tag_style", "") is None:
             del data["reference_tag_style"]
+        if isinstance(data, dict) and data.get("reference_long_side", "") is None:
+            del data["reference_long_side"]
         return data
 
     @field_validator("model", mode="before")
@@ -4175,6 +4191,14 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         if (self.reference_size_policy is None) != (self.reference_max_pixels is None):
             raise ValueError(
                 "reference_size_policy is required by, and only valid with, reference_max_pixels"
+            )
+        if self.reference_long_side is not None and (
+            self.reference_max_pixels is None
+            or self.reference_long_side < self.source_size_multiple
+        ):
+            raise ValueError(
+                "reference_long_side is valid only with reference_max_pixels and not below "
+                "source_size_multiple"
             )
         if (self.max_raw_reference_pixels is None) != (self.reference_max_pixels is None):
             raise ValueError(
@@ -9726,22 +9750,29 @@ class GenerationRequestImagesSettings(FrozenConfigModel):
 class GenerationPlaceIdentitySettings(FrozenConfigModel):
     """The place label of decision 351.
 
-    ``label``: a sent reference whose frozen role is in ``reference_roles`` is a place
-    reference; unless the original prompt names one of ``landmark_names`` (a distinctive
-    landmark, matched on NFC case-folded whole words) the place is verified only as
-    ``consistent_with`` the reference and the record carries the label
+    ``label``: a sent reference whose frozen role is in ``reference_roles`` (or whose
+    knowledge concept kind is in ``place_kinds``) is a place reference; unless the original
+    prompt names one of ``landmark_names`` (a distinctive landmark, matched on NFC case-folded
+    whole words, and not inside a text the prompt denies) or the place reference's concept kind
+    is in ``landmark_kinds`` (the reference itself names a distinctive place) the place is
+    verified only as ``consistent_with`` the reference and the record carries the label
     ``place_identity_unverified``. A label never promotes a verdict. ``off`` records nothing.
-    The block is optional (absent reads ``off``) and omitted from dumps while absent.
+    The block is optional (absent reads ``off``) and omitted from dumps while absent;
+    ``place_kinds`` and ``landmark_kinds`` are optional and omitted while empty.
     """
 
     mode: Literal["off", "label"]
     reference_roles: tuple[ReferenceRole, ...]
     landmark_names: tuple[Annotated[str, StringConstraints(min_length=1, max_length=256)], ...]
+    place_kinds: tuple[ConceptKind, ...] = Field(default=(), exclude_if=lambda value: not value)
+    landmark_kinds: tuple[ConceptKind, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+        if isinstance(value, Mapping) and (
+            set(cls.model_fields).difference(value) - {"place_kinds", "landmark_kinds"}
+        ):
             raise ValueError("generation place_identity must declare every setting explicitly")
         return value
 
@@ -9749,8 +9780,11 @@ class GenerationPlaceIdentitySettings(FrozenConfigModel):
     def validate_lists(self) -> Self:
         if len(set(self.reference_roles)) != len(self.reference_roles):
             raise ValueError("generation place_identity reference_roles must be unique")
-        if self.mode == "label" and not self.reference_roles:
-            raise ValueError("generation place_identity label needs reference_roles")
+        if self.mode == "label" and not (self.reference_roles or self.place_kinds):
+            raise ValueError("generation place_identity label needs reference_roles or place_kinds")
+        for kinds in (self.place_kinds, self.landmark_kinds):
+            if len(set(kinds)) != len(kinds):
+                raise ValueError("generation place_identity kinds must be unique")
         folded = [unicodedata.normalize("NFC", name).casefold() for name in self.landmark_names]
         if len(set(folded)) != len(folded) or any(
             unicodedata.normalize("NFC", name) != name for name in self.landmark_names
