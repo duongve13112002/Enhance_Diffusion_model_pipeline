@@ -53,6 +53,7 @@ from image_correction.managed_service_server import (
     global_edit_listener_projection,
 )
 from tests.config_factories import generator_client, generator_output_geometry_payload
+from tests.support.partial_off import without_partial_results
 
 
 def test_compatible_concurrent_qwen_edits_form_one_batch_of_two() -> None:
@@ -511,6 +512,7 @@ def test_no_listener_generation_identity_check(flux):
     values["editor"]["services"] = {}
     values["editor"]["openai_images_routes"] = {}
     values["correction"] = None
+    without_partial_results(values)  # a partial result needs the correction runtime
     client = generator_client(values, "flux2-klein" if flux else "qwen-image-2.1")
     client["request"]["mode"] = "qualification"
     if flux:

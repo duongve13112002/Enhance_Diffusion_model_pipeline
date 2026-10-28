@@ -1896,13 +1896,15 @@ class GenerationPipelineService:
         else:
             reason = ""
         if reason:
-            await self._finalize(
+            # Nothing is listed as ended when a successor already ended or owns the job.
+            if not await self._finalize(
                 job.job_id,
                 GenerationJobState.NEEDS_REVIEW,
                 reason,
                 {**record, "failure": reason, "restored": True},
                 epoch=_resumes_of(record),
-            )
+            ):
+                return None
             return job.job_id, GenerationJobState.NEEDS_REVIEW, reason
         assert since is not None
         wait = _RestoredWait(job.job_id, record, ranking, since)
@@ -2486,6 +2488,8 @@ class GenerationPipelineService:
         except GenerationJobConflictError as error:
             if error.code == "job_superseded":
                 raise _SupersededError from None
+            if error.code == "job_already_terminal":
+                raise StageFailureError("job_already_terminal") from None
             raise
 
     async def _store_stage_document(
@@ -5129,15 +5133,19 @@ class GenerationPipelineService:
         job_id: str,
         attempts: Sequence[tuple[GenerationJobState, str, Mapping[str, Any], bool]],
         epoch: int,
-    ) -> Literal["written", "superseded", "failed"]:
-        """``written`` when a terminal row exists for the job afterwards (written now or
-        earlier), ``superseded`` when a later resume owns the job (the writer's ``epoch`` is no
-        longer the stored one: nothing is written, whatever the attempt), else ``failed``."""
+    ) -> Literal["written", "already_terminal", "superseded", "failed"]:
+        """``written`` when this call wrote the terminal row, ``already_terminal`` when the job
+        was terminal before (a successor ended it; nothing is written), ``superseded`` when a
+        later resume owns the job (the writer's ``epoch`` is no longer the stored one: nothing
+        is written, whatever the attempt), else ``failed``. An earlier attempt of this call that
+        raised an unknown error may have committed before it raised: a later "already
+        terminal" is then this writer's own row, so it still counts as ``written``."""
 
+        maybe_committed = False
         for state, reason, update, replace_record in attempts:
             assert state in TERMINAL_STATES
             try:
-                await self._db(
+                _, applied = await self._db(
                     self._store.finalize,
                     job_id,
                     expected_version=None,
@@ -5148,12 +5156,13 @@ class GenerationPipelineService:
                     replace_record=replace_record,
                     expected_resumes=epoch,
                 )
-                return "written"
+                return "written" if applied or maybe_committed else "already_terminal"
             except GenerationJobConflictError as error:
                 if error.code == "job_superseded":
                     return "superseded"
                 logger.error("generation job %s finalize failed: %s", job_id, type(error).__name__)
             except Exception as error:
+                maybe_committed = True
                 logger.error("generation job %s finalize failed: %s", job_id, type(error).__name__)
         return "failed"
 
@@ -5180,7 +5189,9 @@ class GenerationPipelineService:
         ``epoch`` is the resume epoch of the writing run or claimant (its claim record's
         ``resumes``): the write is fenced by it like every other record write, so a superseded
         writer ends nothing and changes nothing; the result is then False (the job belongs to
-        the later claimant), else True.
+        the later claimant), and also False when the job was already terminal (a successor
+        ended it; this call wrote nothing), else True: only a caller whose own write landed
+        may announce the outcome.
 
         Order: the full record, a minimal record (replacing the stored one), the smallest
         one. A job none of them could be written for is excluded from the admission count
@@ -5196,7 +5207,7 @@ class GenerationPipelineService:
         self._runs.pop(job_id, None)
         with suppress(Exception):
             await self._db(self._store.sweep_expired, self._clock())
-        return outcome != "superseded"
+        return outcome in ("written", "failed")
 
 
 _RESULT_STATES: Final = frozenset(

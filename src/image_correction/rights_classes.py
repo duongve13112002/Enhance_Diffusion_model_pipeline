@@ -15,6 +15,7 @@ automatic bundles share one parser.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping
 from enum import StrEnum
 from types import MappingProxyType
@@ -99,9 +100,37 @@ def rights_class_of(policy: RightsPolicy) -> str | None:
 
 
 def _class_name(license_id: str | None) -> str | None:
-    if license_id is None or not license_id.startswith(RIGHTS_CLASS_PREFIX):
+    if license_id is None:
         return None
-    return license_id[len(RIGHTS_CLASS_PREFIX) :]
+    if license_id.startswith(RIGHTS_CLASS_PREFIX):
+        return license_id[len(RIGHTS_CLASS_PREFIX) :]
+    if _looks_like_class_marker(license_id):
+        # Fail closed (CF-1): a look-alike marker is a class with an invalid name, which no
+        # validated map can hold, never an ordinary licence that every use is allowed for.
+        return _SPOOFED_CLASS
+    return None
+
+
+# Safety-bound: a name no validated map holds (it fails ``RIGHTS_CLASS_NAME``).
+_SPOOFED_CLASS = "?spoofed-marker"
+
+
+def _looks_like_class_marker(license_id: str) -> bool:
+    """Whether the id reads as the class marker after Unicode folding.
+
+    NFKC maps full-width forms to ASCII, casefolding drops case, and whitespace, format
+    characters (zero-width) and dash punctuation are normalised or removed, so ``Rights-Class:x``,
+    a zero-width or full-width variant and a Unicode hyphen all read as the marker.
+    """
+
+    folded = unicodedata.normalize("NFKC", license_id).casefold()
+    kept: list[str] = []
+    for char in folded:
+        category = unicodedata.category(char)
+        if category == "Cf" or char.isspace():
+            continue
+        kept.append("-" if category == "Pd" else char)
+    return RIGHTS_CLASS_PREFIX in "".join(kept)
 
 
 def class_permits(policy: RightsPolicy, use: RightsClassUse, uses: RightsClassUses) -> bool:

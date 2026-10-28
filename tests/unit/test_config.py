@@ -1787,6 +1787,10 @@ def test_correction_profile_consumes_non_default_service_and_store_overrides(
     store["database_path"] = "./runs/test-correction/jobs.sqlite3"
     store["artifact_root"] = "./runs/test-correction/artifacts"
     review["mode"] = "always_review"
+    # A partial result needs the automatic review mode (decision 321(3)); the generation
+    # permission follows its deployment ceiling.
+    payload["policy"]["allow_partial_result"] = False
+    payload["generation_pipeline"]["correction"]["permissions"]["partial_result"] = False
     # The automatic_* keys are forbidden outside automatic mode (R3-AUTO-MODE).
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)

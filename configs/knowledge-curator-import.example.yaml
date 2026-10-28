@@ -38,9 +38,14 @@ knowledge_curator_import:
   pin_file: .secrets/curator-pin
   pin_max_attempts: 5
   pin_min_length: 8
+  # Cloud use of imported records (decision 498; required, denied | granted). granted writes
+  # send_to_cloud granted and cloud_retention_allowed true on every record this import writes;
+  # denied writes send_to_cloud denied and leaves retention unstated. It never sends anything by
+  # itself: a request still needs allow_cloud and the deployment its own cloud gates.
+  cloud_use: granted
   # Licence allowlist (R-230): CC0-1.0 and CC BY / CC BY-SA 2.0, 2.5, 3.0, 4.0 plus the listed
   # jurisdiction ports. Code refuses any other id, including public-domain marks, NC and ND. A
-  # licence missing here is refused. No row may grant send_to_cloud.
+  # licence missing here is refused. No row may grant send_to_cloud (see cloud_use above).
   licenses:
     CC0-1.0:
       url: https://creativecommons.org/publicdomain/zero/1.0/
@@ -162,7 +167,7 @@ knowledge_curator_import:
   default_publisher: null
   # User-declared rights classes (decision 346(2)) that `import-infor --rights-class <name>` may
   # write. Each image record gets license_id `rights-class:<name>`, these grants (send_to_cloud
-  # is always denied) and the duty text verbatim. Which runtime uses a class permits is the
+  # follows cloud_use, never a row) and the duty text verbatim. Which runtime uses a class permits is the
   # knowledge profile's knowledge.index.rights_class_uses map, not this file. {} for none.
   rights_classes:
     rnd_noncommercial:

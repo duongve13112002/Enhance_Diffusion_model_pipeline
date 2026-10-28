@@ -1030,14 +1030,18 @@ async def _freeze_hau_dong(root: Path, asset_id: str) -> Any:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("uses", "in_editor"),
+    ("uses", "in_editor", "in_cloud_verifier"),
     [
-        (["text_index", "editor_reference", "local_vlm", "cloud_vlm"], True),
-        (["text_index", "local_vlm"], False),
+        (["text_index", "editor_reference", "local_vlm", "cloud_vlm"], True, True),
+        (["text_index", "local_vlm"], False, False),
     ],
 )
 async def test_curator_freeze_projects_a_class_record_only_into_its_permitted_uses(
-    project_root: Path, curator_project: Path, uses: list[str], in_editor: bool
+    project_root: Path,
+    curator_project: Path,
+    uses: list[str],
+    in_editor: bool,
+    in_cloud_verifier: bool,
 ) -> None:
     _set_class_uses(curator_project, uses)
     asset_id = await asyncio.to_thread(_import_and_approve_hau_dong, project_root, curator_project)
@@ -1046,8 +1050,11 @@ async def test_curator_freeze_projects_a_class_record_only_into_its_permitted_us
 
     assert [e.reference_asset_id for e in bundle.verifier_projection] == [asset_id]
     assert bool(bundle.editor_projection) is in_editor
-    # The importer denies send_to_cloud, so no cloud projection ever holds the record.
-    assert bundle.cloud_editor_projection == bundle.cloud_verifier_projection == ()
+    # The example profile imports with cloud_use granted (decision 498): the cloud verifier
+    # holds the record exactly when the class permits cloud_vlm; the cloud editor needs its own
+    # cloud_editor_reference use, which neither case lists.
+    assert bool(bundle.cloud_verifier_projection) is in_cloud_verifier
+    assert bundle.cloud_editor_projection == ()
 
 
 @pytest.mark.asyncio

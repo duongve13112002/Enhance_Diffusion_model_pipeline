@@ -382,7 +382,8 @@ def test_records_are_pending_drafts_with_the_class_licence_and_no_aliases(
         policy = item.rights_policy
         assert policy.license_id == f"rights-class:{CLASS}"
         assert policy.commercial_use_allowed is False
-        assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.DENIED
+        assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.GRANTED
+        assert policy.cloud_retention_allowed is True
         assert policy.permissions[RightsAction.USE_AS_EDITOR_INPUT] is RightsDecision.GRANTED
         assert "declared by the user" in policy.attribution_duties[0]
     locators = {item.source_locator for item in _payloads(planned, SourceDocumentPayload)}
