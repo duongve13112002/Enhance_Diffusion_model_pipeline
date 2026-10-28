@@ -175,6 +175,18 @@ Reviewer 1 (Sonnet 5.5), single pass, `140c0830..40d792b9`. Verdict: **no false 
 
 Not run: `ruff`, `mypy`, the full suite; no live call. Scratch removed.
 
+## Review 1 delta
+
+Reviewer 1 (Sonnet 5.5), `git diff 40d792b9..f76ff1aa` (`placement_verification.py`, `test_placement_na.py`, this file). **PASS: N1, N2, N3 fixed; no regression; no new finding.**
+
+| Item | Result | Evidence |
+|---|---|---|
+| N1 `_has_text` (`placement_verification.py:352-358`) | fixed | Needs a char of category `L*`/`N*` outside `_IGNORABLE_LETTERS` (U+115F, U+1160, U+3164, U+FFA0, the four Default_Ignorable `Lo`; the other ignorable code points are `Cf`/`Mn`/`Zs`, already dropped). Dot, punctuation, symbols, the four fillers, bare combining marks, format-only and mixes are refused (11 tests). Vietnamese, Thai, digit-only `7` and `". ㅤ mood"` are accepted (4 tests); precomposed Vietnamese letters are `Ll`, Thai consonants `Lo`, so no real script is refused. Braille blank U+2800 is `So`, so refused. reasoned + tests |
+| N2 member check (`:379-383`) | fixed | `member[0] == verifier.planner[0]` compares provider ids (`Identity = (provider, model)`), applied to every member including the primary. Haiku (anthropic/claude) beside a `local` planner still verifies; a merged `(HAIKU, ("local", "qwen35-7b"))` is refused for NA but still verifies for the satisfied path; a `gemini` second member verifies. No legitimate different-provider verifier is refused. tests `test_n2_*` |
+| N3 guard test | fixed | `test_n3_..._blocked_by_the_guard_alone` runs without a frozen planning artifact so G17 and the 502 condition stay out of the way. Mutant M1' (guard clause replaced by `False`, scratch copy) is now KILLED: 1 failed, 91 passed in `test_placement_na.py` |
+
+Run (`test_slot.py`, `-n 2`): `test_placement_na.py` + `test_placement_verification.py` + `test_automatic_mode.py` = 256 passed. **`tests/unit/test_automatic_gate_sweep.py` does not exist in this tree**: it is only in commit `a7f5f3e2` (R3-AUTO-GAPS), which is not an ancestor of `f76ff1aa`, so the sweep is `not_run` (file absent). I ran `test_automatic_mode.py` (the human-exit tests) in its place; it is not that sweep. `ruff`, `mypy`: `not_run`. No git writes; scratch removed.
+
 Research evidence (source-verified, merged tree `a02a7b6f`, no external API involved): every claim in section 1 comes from the file:line cited; `observation_verify.py:589-596` and `:90-100` were read directly. Unverified: the ledger kind of mood clauses (Q3); the real Haiku arm's behaviour on an NA answer (no live call).
 
 ## Round 2 (QA feedback: three P3s, one bug class: an NA accepted on weaker evidence than intended)
