@@ -156,6 +156,9 @@ class ScriptedStages:
         # The ORIGINAL prompt's denied texts: "ledger" derives them from the plan's ledger like the
         # runtime; a tuple or None (the negative scope is unproven) is scripted.
         self.denied: tuple[str, ...] | str | None = "ledger"
+        # Decision 352: why a canvas asset may not go to a cloud correction. Labelled double that
+        # fails closed like the production stage (no frozen grant); a test sets None to grant.
+        self.canvas_cloud_reason: str | None = "cloud_rights_unproven"
         self.accept_override: Callable[..., GenerationAcceptanceResult] | None = None
         # Composes a labelled escalation double behind the runtime's gate (``may_escalate``).
         self.escalation_factory: Callable[[], Any] | None = None
@@ -236,6 +239,10 @@ class ScriptedStages:
     def concept_selection_record(self, job_id: str) -> Mapping[str, Any] | None:
         return self.concept_records.get(job_id) or self.concept_records.get("*")
 
+    def canvas_cloud_withhold_reason(self, context: Any, record: Any) -> str | None:
+        self._log("canvas_cloud_withhold_reason", context)
+        return self.canvas_cloud_reason
+
     def denied_texts(self, context: Any, plan: Any) -> tuple[str, ...] | None:
         if self.denied == "ledger":
             from tests.unit.test_generation_retrieval import PLANNER
@@ -264,17 +271,11 @@ class ScriptedStages:
         variants = None
         chosen = self.settings.variant_selection
         if chosen is not None and chosen.mode == "on":
-            # Mirrors the runtime's request: the denied texts come from the original ledger.
-            from tests.unit.test_generation_retrieval import PLANNER
-
-            prompt = context.submission.prompt
+            # Mirrors the runtime's request: the denied texts come from the original ledger
+            # (or the scripted ``denied``, ``None`` being an unproven negative scope).
             variants = VariantRequest(
-                prompt=prompt,
-                denied=original_denied_texts(
-                    plan.ledger,
-                    original=original_prompt_envelope(context.job_id, prompt),
-                    planner_settings=PLANNER,
-                ),
+                prompt=context.submission.prompt,
+                denied=self.denied_texts(context, plan),
                 tie_rule=chosen.tie_rule,
             )
         return retrieve_generation_references(

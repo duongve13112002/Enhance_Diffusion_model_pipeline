@@ -478,10 +478,16 @@ def test_variant_selection_overrides_and_refusals() -> None:
 
 
 def test_the_new_blocks_are_optional_and_leave_the_settings_dump_unchanged_when_absent() -> None:
-    dumped = pipeline_settings().model_dump(mode="json")
-    for name in ("request_images", "place_identity", "variant_selection"):
+    names = ("request_images", "place_identity", "variant_selection")
+    declared = pipeline_settings().model_dump(mode="json")
+    assert all(name in declared for name in names)  # the committed dev profile declares them
+    bare = GenerationPipelineSettings.model_validate(
+        {key: value for key, value in declared.items() if key not in names}
+    )
+    dumped = bare.model_dump(mode="json")
+    for name in names:
         assert name not in dumped
-    with_block = pipeline_settings().model_copy(update={"request_images": images_block()})
+    with_block = bare.model_copy(update={"request_images": images_block()})
     assert "request_images" in with_block.model_dump(mode="json")
 
 
@@ -685,6 +691,23 @@ def test_one_variant_or_untagged_references_are_left_alone() -> None:
         assert decision.reason == "no_variants" and len(decision.keep) == len(tags)
 
 
+def test_a_negated_variant_is_excluded_even_when_it_is_the_only_tag() -> None:
+    only = refs(LEAF, LEAF)
+    gone = select_variant(only, prompt="x", denied=(LEAF_WORD,), tie_rule="highest_ranked")
+    assert gone.reason == "all_negated" and gone.keep == frozenset() and gone.ambiguous
+    # Untagged references make no claim, so they stay when the one tag goes.
+    mixed = select_variant(
+        refs(LEAF, None, LEAF), prompt="x", denied=(LEAF_WORD,), tie_rule="highest_ranked"
+    )
+    assert (mixed.reason, mixed.chosen, mixed.keep) == ("only_remaining", None, {"r2"})
+    # A denial that does not touch the tag, no denial, or an unproven scope leaves it alone.
+    for denied in ((BARE_WORD,), ()):
+        kept = select_variant(only, prompt="x", denied=denied, tie_rule="highest_ranked")
+        assert kept.reason == "no_variants" and kept.keep == {"r1", "r2"}
+    unproven = select_variant(only, prompt=LEAF, denied=None, tie_rule="highest_ranked")
+    assert unproven.reason == "no_variants" and unproven.keep == {"r1", "r2"}
+
+
 def test_untagged_references_make_no_variant_claim_and_stay() -> None:
     decision = select_variant(
         refs(None, LEAF, BARE, BARE), prompt="x", denied=(), tie_rule="highest_ranked"
@@ -742,6 +765,11 @@ def test_property_selection_is_deterministic_single_variant_and_never_returns_a_
         common = frozenset.intersection(*(frozenset(word_tokens(k)) for k in every))
         for key in kept_tags:
             assert not ((frozenset(word_tokens(key)) - common) & denied_words)
+    if denied is not None and len({tag_key(t) for t in by_id.values() if t is not None}) == 1:
+        (only,) = {tag_key(t) for t in by_id.values() if t is not None}
+        denied_all = {word for text in denied for word in word_tokens(text)}
+        if frozenset(word_tokens(only)) & denied_all:  # a lone negated tag is never sent
+            assert not kept_tags
 
 
 # --- 357: the import sidecar and the asset tag --------------------------------------------------
@@ -858,3 +886,30 @@ def test_committed_profiles_declare_the_decision_349_long_side(
     assert block["reference_long_side"] == long_side
     parsed = GenerationReferenceSendSettings.model_validate(block)
     assert parsed.reference_long_side == long_side
+
+
+FULL_GENERATION_PROFILES = [
+    "configs/dev.yaml",
+    "configs/linux-h200.yaml",
+    "configs/qwen-image-2-1.example.yaml",
+    "configs/external-sglang-qwen-image-2-1.example.yaml",
+    "configs/evaluation/r3-gen-8gb.example.yaml",
+    "configs/evaluation/r3-gen-8gb-correction.example.yaml",
+]
+
+
+@pytest.mark.parametrize("profile", FULL_GENERATION_PROFILES)
+def test_committed_profiles_declare_the_e1_blocks_off(profile: str) -> None:
+    """Rule 315: each full generation profile carries today's value of every E1 setting."""
+
+    block = yaml.safe_load((ROOT / profile).read_text(encoding="utf-8"))["generation_pipeline"]
+    images = GenerationRequestImagesSettings.model_validate(block["request_images"])
+    place = GenerationPlaceIdentitySettings.model_validate(block["place_identity"])
+    variants = GenerationVariantSelectionSettings.model_validate(block["variant_selection"])
+    assert (images.edit_source_long_side, images.reference_as_canvas, images.canvas_roles) == (
+        None,
+        "off",
+        (),
+    )
+    assert (place.mode, place.reference_roles, place.landmark_names) == ("off", (), ())
+    assert (variants.mode, variants.tie_rule) == ("off", "highest_ranked")

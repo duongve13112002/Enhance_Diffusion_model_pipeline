@@ -978,6 +978,14 @@ class GenerationStages(Protocol):
         their scope), or ``None`` when that negative scope cannot be proven."""
         ...
 
+    def canvas_cloud_withhold_reason(
+        self, context: StageContext, record: GenerationReferenceRecord
+    ) -> str | None:
+        """Why a retrieved asset may not be a ``reference_as_canvas`` edit source of a job that
+        may use the cloud (decision 352), or ``None`` when its frozen grant allows it: the same
+        decision a retrieved reference needs before it leaves for a cloud destination."""
+        ...
+
     def retrieve(
         self,
         context: StageContext,
@@ -3265,7 +3273,7 @@ class GenerationPipelineService:
         references = kb_references
         # Batch E1: an input image, or a reference used as the canvas (decision 352), is edited
         # instead of generating; the generator is not called and nothing is sent to it.
-        edit_source = await self._edit_source(run, limits, kb_references, images)
+        edit_source = await self._edit_source(run, limits, kb_references, images, context)
         # Decision 351: the place label is a record annotation; it never changes a verdict.
         self._annotate_place_label(run, kb_references, context, plan)
         user_records: tuple[GenerationReferenceRecord, ...] = ()
@@ -3481,6 +3489,7 @@ class GenerationPipelineService:
         limits: GeneratorLimits,
         kb_references: tuple[GenerationReferenceRecord, ...],
         images: Mapping[str, bytes],
+        context: StageContext,
     ) -> _EditFlow | None:
         """The bytes the correction stage edits instead of a generation, or ``None``.
 
@@ -3488,7 +3497,10 @@ class GenerationPipelineService:
         346) or, when the request names none and the profile allows it (decision 352), a
         retrieved reference whose frozen role is a configured canvas role, used as it is and
         labelled ``reference_used_as_canvas``. A canvas that does not fit is recorded as not
-        eligible and the job generates as usual."""
+        eligible and the job generates as usual. The canvas is the candidate and so the editor's
+        and verifier's source: under ``allow_cloud`` (the only way a cloud boundary is reached)
+        it needs the same frozen cloud grant a retrieved reference needs, else it is not
+        eligible (``canvas_cloud_*``)."""
 
         submission = run.submission
         settings = self._settings.request_images
@@ -3520,6 +3532,10 @@ class GenerationPipelineService:
             reason = "resume_policy"
         elif data is None or hashlib.sha256(data).hexdigest() != canvas.blob_id:
             reason = "canvas_bytes_unavailable"
+        elif submission.allow_cloud:
+            withheld = self._stages.canvas_cloud_withhold_reason(context, canvas)
+            if withheld is not None:
+                reason = f"canvas_cloud_{withheld}"
         prepared_canvas: EditSource | None = None
         if reason is None and data is not None:
             # The canvas takes the same edit-source long side as a supplied input image (346).

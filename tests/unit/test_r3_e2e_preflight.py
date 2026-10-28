@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from typing import Any, get_args
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from image_correction.claude_settings import ClaudePrimaryVlmArm
@@ -1823,21 +1823,23 @@ def is_int(value: Any) -> bool:
     return type(value) is int
 
 
+# The pre-rename provider ids a job record keeps on disk, read as the current ids (decision 456).
+CURRENT_PROVIDER = {"qwen": "local", "claude-api": "claude"}
+
+
 def block_is_valid(block: dict[str, Any], profile: pf.ProfileView, produced: int) -> bool:
     """Independent oracle: when a verifier block proves its calls for the given profile."""
 
     cloud = block["route"] == "primary_cloud"
     if block["route"] not in ("local", "primary_cloud"):
         return False
-    if (block["provider_id"], block["model_id"]) != (
-        profile.verifier_provider,
-        profile.verifier_model,
-    ):
+    provider = CURRENT_PROVIDER.get(block["provider_id"], block["provider_id"])
+    if (provider, block["model_id"]) != (profile.verifier_provider, profile.verifier_model):
         return False
     dispatched, ok = block["calls_dispatched"], block["calls_ok"]
     if not (is_int(dispatched) and is_int(ok) and 0 <= ok <= dispatched):
         return False
-    if cloud != (block["provider_id"] == "claude-api"):
+    if cloud != (provider == "claude"):
         return False
     if not cloud:
         return block["arm_id"] is None and block["window_decision"] is None
@@ -1854,6 +1856,18 @@ def block_is_valid(block: dict[str, Any], profile: pf.ProfileView, produced: int
 
 
 @given(block=block_cases(), cloud_profile=st.booleans())
+@example(  # the explore-profile falsifier: a pre-rename local id the oracle must read as `local`
+    block={
+        "provider_id": "qwen",
+        "model_id": "qwen35-2b",
+        "route": "local",
+        "calls_dispatched": 0,
+        "calls_ok": 0,
+        "arm_id": None,
+        "window_decision": None,
+    },
+    cloud_profile=False,
+)
 @settings(
     max_examples=400,
     deadline=None,

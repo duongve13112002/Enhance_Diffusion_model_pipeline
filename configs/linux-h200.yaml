@@ -1379,6 +1379,10 @@ generation_pipeline:
     pixel_budget: 1048576
     max_aspect_error: 0.005
     aspect_clamp: {enabled: false, min: "1:2", max: "2:1"}
+  # R3 batch E1 (decisions 346, 351, 352, 357), declared explicitly, all off (see dev.yaml).
+  request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
+  place_identity: {mode: "off", reference_roles: [], landmark_names: []}
+  variant_selection: {mode: "off", tie_rule: highest_ranked}
   # GEN-CORRECT (R-008, R-165): declared explicitly (AUDIT-GEN F5); mode off runs generation
   # alone. after_generation also needs provider_profile_id and an artifact_root below runs.
   correction:

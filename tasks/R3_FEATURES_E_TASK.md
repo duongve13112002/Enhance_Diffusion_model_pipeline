@@ -401,3 +401,102 @@ Regression risk for QA: `whole_references` and the pipeline's whole-manifest che
 - Read (no need to redo): only two route files build editor requests (`gemini_correction_route.py`, `openai_images_correction_route.py`; both call `prepare_auto_reference_support` then `composer.compose`; `reference_pass_execution._run_reference_passes` is called first). `support_assembly._reference_bindings` builds `EditorReferenceBinding` from `evidence.reference_bindings` + `edit.reference_ids` + overlay assignments; `reviewed_authorizations.validate_auto_reference_request` requires every request reference to be an `AutomaticReferenceImage` (must tolerate user ids). `reference_prompt_compiler._named_references` needs `subject`. `allocate_references` (auto_references.py:387) computes `cap = min(policy.reference_budget(route_max), total_reference_limit)`.
 - Done: `src/image_correction/user_supplied_references.py` (dataclass, metadata declare/read, codes).
 - Next: none for the implementer; the reviewer takes E1 + E1b + E1c once.
+
+## Review 1
+
+Reviewer 1 of 2 (Sonnet 5.5, single pass, decision 112). Diff `b572aa55..294879dc`, no git writes, scratch removed. Tests: the 27 new/changed `tests/unit` files, `-n 2` through `test_slot.py`: **1726 passed, 1 skipped** (host symlink skip). Hypothesis `explore` on the four property files: 120 passed, 1 failed (F5, not in this diff). Probes: 2 (canvas+cloud, whole-check binding). Mutants: 3 on a scratch copy (1 equivalent-survived, 2 killed).
+
+### Findings (most severe first)
+
+**F1 - P1, reasoned for the last hop, reproduced for the first. A knowledge asset used as `reference_as_canvas` reaches a cloud editor with no cloud-rights gate (decisions 498/499(3)).**
+- `src/image_correction/generation_pipeline.py:3510-3546` (`_edit_source`, `select_canvas` in `generation_request_images.py:291`).
+- Probe (scratch test built on `canvas_setup` + `StubCorrector`, `GenerationSubmission(..., allow_cloud=True)`): the job ends `canvas.status == "used"`, the corrector handoff has `allow_cloud True` and `candidate_sha256` = the KB asset's sha. Output: `CANVAS used allow_cloud True`. No code on this path reads the frozen rights grant (`_stage_cloud_references`, `generation_pipeline_runtime.py:773`, and `cloud_references: rights_checked`, `gemini_generator.py:342`, guard every other cloud use of a KB asset; they cover references, not a candidate).
+- Expected: a canvas whose record has no cloud grant must not become the source of a correction whose editor is a cloud route, or the canvas must be refused (`canvas` not eligible, reason recorded) when the correction route is cloud and the record lacks the frozen grant.
+- Observed: the raw KB asset becomes candidate 0 and the Gemini or cloud Images Edit route sends it as the SOURCE under the request's `allow_cloud` alone. The route-side hop is reasoned from `gemini_correction_route.py:205,263` (only `allow_cloud` is checked) and from the handoff, not run.
+- Impact: wrong authorization on the data boundary (a KB asset whose rights forbid cloud use is uploaded). The canvas arm is default off, but it is the arm the first rental runs.
+- Minimal fix: in `_edit_source`, when `select_canvas` picks a record and the configured correction editor is a cloud boundary (or `allow_cloud` is true), require the record's frozen cloud grant (the `_rights` grant the Gemini stage already compares) or record `canvas: not_eligible, reason canvas_cloud_rights`. Add a test with `allow_cloud=True` plus a cloud editor, and one with the grant present.
+
+**F2 - P3 (reproduced). Whole-request check sees a deduplicated user reference bound to the LAST pass's requirements only.**
+- `reference_pass_execution.py:533-541` (dict-comprehension dedupe by `reference_id`; later binding overwrites).
+- Probe (copy of `test_a_two_pass_edit_sends_the_user_reference_in_both_passes_first` printing `verification_reference_inputs`): `WHOLE [('user-ref-0f46...', ('q2',)), ('ref1', ('q1',)), ('ref2', ('q2',))]`. The user reference guided q1 in pass 1 and q2 in pass 2.
+- Impact: the whole check's reference attachment names only q2 for it; q1 loses the link. Fail-safe (no false pass found; an illustration has no verdict authority) but wrong evidence. Without the dedupe the list had duplicate ids and `VisualVerificationRequest` refuses ("visual reference IDs must be unique"), so the dedupe itself is needed; the merge should union `requirement_ids`/`edit_ids`/`region_ids`.
+- Fix: merge duplicate bindings with a union of the three id tuples instead of overwriting. Test: assert the user reference's whole-check `requirement_ids == ('q1','q2')`.
+
+**F3 - P3 (reasoned). Config audit gap: no committed profile or example carries `request_images`, `place_identity` or `variant_selection`.**
+- `rg request_images|place_identity|variant_selection configs` finds nothing; the audit says "absent = off". CLAUDE.md section 5 demands an example/profile for every user value and no silent absence fallback. The values for 346 (`edit_source_long_side`), 352 (`reference_as_canvas`, `canvas_roles`), 351 and 357 therefore have no committed enabled example, only tests and `docs/generation-pipeline.md`. Block-level optionality is a digest-stability choice; the PM should accept it explicitly or add one enabled example (for example in `r3-gen-8gb-correction.example.yaml`, which the rental uses).
+
+**F4 - P3 (reasoned). `implementation-notes.md` E1c entry contradicts itself.** The "Decisions taken without the PM" bullet still says a multi-pass or batched edit with user references "is refused rather than approximated", while the next bullet (decision 506) says the opposite. Same file, E1b entry still says `input_image` with `user_references` is "NOT built" (superseded by the E1c line, but not struck). Fix: edit the two stale sentences.
+
+**F5 - P3, not from this diff (reproduced, `explore`).** `tests/unit/test_r3_e2e_preflight.py::test_a_verifier_block_passes_exactly_when_an_independent_oracle_proves_it` fails with `block={provider qwen, model qwen35-2b, route local, calls_dispatched 0, calls_ok 0, ledger_calls None, refusal None}, cloud_profile=False`: `block_is_valid` says pass, the oracle says not. The tested lines (`preflight_check.py` about 1410-1435) and the test are outside the diff hunks (the diff touches `DROP_OUTCOMES` and the variant proof only); not checked on the base. Belongs to the preflight owner.
+
+**F6 - P3 (reasoned, test gap). `negation_unproven` allocation label is pinned only by a set-equality test.** Mutant "remove `negation_unproven` from `AMBIGUOUS_REASONS`" was killed only by `test_the_chosen_variant_reasons_are_the_selectors_non_ambiguous_ones`; no allocation-level test shows the per-asset outcome `dropped_variant_ambiguous` for an unproven negation (the keyword cap `variant_ambiguous` still appears through `top_outcome`, so the effect is the asset label, i.e. the preflight class loss vs deliberate). Add one allocation test.
+
+**F7 - P3 (reasoned, by design, noted for the PM). A single variant tag is never excluded by a negation.** `variant_selection.py` `select_variant`: with fewer than two distinct tags the reason is `no_variants` and every candidate stays. Prompt "bánh bột lọc, không lá" with only leaf-tagged approved references sends the leaf images. The negation judge and verification are the remaining guards. Spec 357 says "a negated variant is excluded"; confirm the one-tag case is accepted.
+
+### Not findings (probed, clean)
+- Gemini `cloud_route=True` mutant (`gemini_correction_route.py:520`) SURVIVED, but it is equivalent in production: the route already refuses `allow_cloud` false at `:205` and `:263`. The OpenAI route is covered (`test_a_cloud_editor_gets_the_references_only_under_allow_cloud`).
+- Prompt-enhancer cloud: `prompt_enhancement.py:1150` drops the Claude escalation when references are sent, so user bytes do not reach it.
+- Claude visual verifier: `_claude_preflight` needs `allow_cloud` (`visual_verifier.py:959`); the request flag is the job's own.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| Data boundary, user references (Gemini, OpenAI-images, enhancer, verifier, hosted generator) | clean: all follow the request's `allow_cloud`; hosted generator refuses them (`user_references_unsupported_by_generator`) |
+| Data boundary, knowledge assets | **F1** (canvas) |
+| Binding (`user_reference_ids`, request digest, reorder/duplicate/drop/swap, stale manifest, re-edit round) | clean: declaration and bytes compared in `submit_in_process`, `read_user_references` refuses missing/extra/reordered/altered, duplicate digests refused at admission and in `declare`, narrowed round keeps the ids; whole-manifest dedupe does not drop a reference but narrows its ids (**F2**) |
+| Limits (`cap - len(user)`, zero capacity, count = cap, the two codes) | clean by reading and by the author's tests; probe with zero plan references on a full route `not_run` (needs a new fixture) |
+| Refusals (no capability, canvas, sizes under null) | clean (tests green, 1726) |
+| Variants (E1b outcomes, drop table) | clean except F6, F7 |
+| Configuration audit | F3 |
+| Docs | F4 |
+| Tests | green; F5, F6; Gemini-route user-reference path untested (equivalent as shown) |
+| Lifecycle / cleanup | clean: scratch `.tmp/review1` removed, nothing left running |
+
+`ruff`/`mypy` were not rerun (the author ran them once on these bytes, decision 111).
+
+## Round 5 (fixes for Review 1; progress, 2026-10-28)
+
+Work order: F1, F2, F7, F6, F3, F4, F5. The STATE line at the end is final.
+
+- F1 design: `gemini_generator.cloud_rights_withhold_reason(rights, require_retention, horizon)` extracted from `GeminiGenerator._withhold_reason` (one decision, two callers). New stage method `canvas_cloud_withhold_reason(context, record)` (runtime: frozen grant from `_rights`, same identity compare as `_stage_cloud_references`, retention always required, horizon = job deadline); `_remember_rights` now runs also without a hosted generator. `_edit_source` calls it when the resolved `allow_cloud` is true (the generation pipeline does not know the correction editor; a cloud boundary is reachable only under `allow_cloud`, so keying on it is fail-closed) and records `canvas: not_eligible, reason: canvas_cloud_<reason>`.
+- Sweep (F1), every place KB-asset bytes become a candidate, edit source, mask source or verifier image:
+  - canvas as edit source/candidate (`_edit_source`): the one open path, now gated (above).
+  - mask source: only the request's own `mask` field (`extra=forbid`, decision 384); a KB asset never becomes a mask. Clean.
+  - reference to a cloud generator: `_stage_cloud_references` (unchanged, same shared decision). Clean.
+  - reference to the editor: `allocate_references(cloud_route=True)` drops all KB references for a cloud editor (D4, `dropped_cloud_destination`). Clean.
+  - reference to the reference verifier: `generation_reference_verification` (about line 375) runs no call and marks every reference unverified when a cloud route lacks the grant or the arm manifest entry. Clean.
+  - acceptance/correction verifier images: the canvas candidate is the only KB byte string among them, and a cloud verifier or escalation needs `allow_cloud` (`escalation_allowed`), the key the new guard uses. Clean after F1.
+  - user references and `input_image`: caller bytes, not knowledge assets; no knowledge-asset rights apply.
+- F2: `reference_pass_execution._merged_references` unions `requirement_ids`, `edit_ids` and `region_ids` per reference id in first-seen order (was: last pass wins). Tests in `test_reference_pass_execution.py`: `test_the_whole_check_binds_a_shared_user_reference_to_every_pass_it_guided`, `test_merging_references_keeps_first_seen_order_and_a_lone_binding_unchanged`.
+- F1 tests: `test_generation_batch_e1_pipeline.py::test_a_canvas_without_the_frozen_cloud_grant_is_not_eligible_under_allow_cloud` (cloud + denied), `::test_a_canvas_with_the_frozen_cloud_grant_is_used_under_allow_cloud` (granted with retention), `::test_a_canvas_for_a_local_job_never_asks_for_a_cloud_grant` (local); runtime permit: `test_generation_pipeline_gemini.py::test_a_canvas_asset_goes_to_the_cloud_only_under_the_reference_paths_grant`, `::test_a_canvas_asset_without_a_proven_frozen_grant_is_withheld`.
+- F7: `select_variant` excludes a proven-negated variant when it is the keyword's only tag (untagged references stay with reason `only_remaining`; none left: `all_negated`, no new literal). It needs a proven scope (`denied is not None`); an unproven scope with one tag stays `no_variants` (nothing to choose between). Same any-token rule as the multi-variant case. Tests: `test_a_negated_variant_is_excluded_even_when_it_is_the_only_tag` plus a property clause in the existing selector property.
+- F6: `ScriptedStages.retrieve` now takes the denied texts from `denied_texts` (default `"ledger"`, so every existing test is unchanged). `test_an_unproven_negation_drops_every_variant_with_the_ambiguous_label` (3 cases) shows through the job record's `reference_trim.dropped` that an unproven negation gives per-asset `dropped_variant_ambiguous` for both assets and the cap `variant_ambiguous`, while a proven scope and an untouched prompt give `dropped_variant_not_selected` and no cap.
+- F3: `request_images`, `place_identity` and `variant_selection` are written into the six full generation profiles (`dev`, `linux-h200`, `qwen-image-2-1.example`, `external-sglang-qwen-image-2-1.example`, `evaluation/r3-gen-8gb.example`, `evaluation/r3-gen-8gb-correction.example`), all off: `edit_source_long_side: null`, `reference_as_canvas: off`, `canvas_roles: []`, `place_identity.mode: off` with empty roles and names, `variant_selection.mode: off` with `tie_rule: highest_ranked` (inert while off; the field has no source default, so the value is a PM-reviewable choice). Overlays carry only partial `generation_pipeline` sections and are unchanged. Non-default override and refusal tests already existed for each block (`test_a_non_default_request_images_block_is_accepted`, `test_a_bad_*`, `test_variant_selection_overrides_and_refusals`); new `test_committed_profiles_declare_the_e1_blocks_off` pins the six profiles. `test_the_new_blocks_are_optional_*` now strips the blocks from the dev profile before it checks the absent case. Doc line in `docs/generation-pipeline.md` corrected.
+  - Moved digests: every resolved stack digest in `tests/unit/test_call_limit_null.py::RESOLVED_STACK_SHA256` moves by exactly these three blocks. Proof: key-level exclusion of the three blocks from the working-tree dump reproduces the HEAD-config dump for all seven stacks (scratch script, `exclude` on `generation_pipeline`). The pins themselves were already stale at HEAD (294879dc: pin != HEAD digest for all seven, E1 `reference_long_side` and later changes), so that test fails before and after this round; I did not re-pin on this branch because the pins conflict with the root's at merge. The PM re-pins at integration; the working-tree values are 412 `75e2c77a`, 429 `0b6f8100`, 439 `284b2b9f`, 451 `372be858`, claude-escalation `4d3afe63`, dev `b77f0b7a`, linux-h200 `3ea52ce1` (prefixes; they include everything on this branch).
+- F4: `implementation-notes.md` E1b "NOT built" bullet now says it was built in E1c and decision 506; the E1c "Decisions taken without the PM" bullet no longer says multi-pass is refused (superseded by 506).
+- F5: the failing example was `{provider_id: qwen, model_id: qwen35-2b, route: local, calls_dispatched: 0, calls_ok: 0, arm_id: None, window_decision: None}` with the local profile. Production passes it (the preflight reads the pre-rename id `qwen` as `local` through `stored_provider_id`); the test oracle `block_is_valid` compared the raw `qwen`/`claude-api` ids with the profile's current ids, so it said "not valid". Classification: a test-side oracle bug, not a product bug. The root `r3-batch-20261011` has the same oracle and the same profile, so it has the same latent failure (one root run of the explore profile passed by luck of the draw; the example is deterministic, proven by an exhaustive scan of 1225 local blocks that found the mismatch before the fix and none after). Fix here: the oracle maps `qwen -> local` and `claude-api -> claude` itself (independent table) and the falsifier is pinned with `@example`. The root needs the same two-line change at merge.
+
+Configuration audit (Round 5):
+
+| Value | Class | Config / example | Override test | Refusal test |
+|---|---|---|---|---|
+| `request_images.*`, `place_identity.*`, `variant_selection.*` in six profiles | configurable | six committed profiles (above) | `test_a_non_default_request_images_block_is_accepted`, `test_variant_selection_overrides_and_refusals`, place block `place_block()` default is a non-default `label` | `test_a_bad_request_images_value_is_refused`, `test_request_images_must_declare_every_setting`, `test_a_bad_place_identity_value_is_refused`, variant refusals |
+| canvas cloud retention requirement (`require_retention=True`) | safety-bound (the editor path has no profile value for retention; same as the reference path to a cloud editor) | none | granted-with-retention case | denied and missing-grant cases |
+| canvas cloud guard keys on resolved `allow_cloud` | safety-bound (a cloud boundary is reachable only under it) | `admission.default_allow_cloud` (existing) | cloud and local cases | denied case |
+| canvas reason strings `canvas_cloud_<reason>`, `cloud_rights_unproven` | protocol-bound (record vocabulary) | none | asserted in tests | n/a |
+| `CURRENT_PROVIDER` in the preflight test | test-only | none | n/a | n/a |
+
+Mutants (scratch copy, focused tests, 2 workers; all KILLED):
+
+| Id | Mutant | Killed by |
+|---|---|---|
+| M1 | `elif submission.allow_cloud:` -> `elif False:` (guard removed) | canvas + cloud + denied test |
+| M2 | `require_retention=True` -> `False` in the runtime permit | runtime permit test (grant without retention) |
+| M3 | grant identity compare dropped | runtime permit test (grant of another asset) |
+| M4 | `_merged_references` keeps the first binding only | the F2 union test |
+| M5 | F7 single-tag negation block disabled | the F7 unit test and the property clause |
+
+Checks: changed and related test files `1019 passed` (`-n 2`, through `test_slot.py`); explore profile on the touched properties passed (including the whole `test_r3_e2e_preflight.py`, `218 passed`); `ruff check` clean on the 11 changed `.py` files; `ruff format --check`: `11 files already formatted`; `mypy src/image_correction`: `Success: no issues found in 419 source files`; `eol_check`: clean. `not_run`: `test_call_limit_null.py::test_the_resolved_settings_of_every_shipped_stack_are_unchanged` (stale at HEAD before this round, see F3); the full suite (CI is canonical, rule 111/120).
+
+STATE: Round 5 complete, awaiting review 2 (Gemini). F1 P1 fixed with tests and a mutant; F2-F7 closed; one pre-existing red test (stack digest pins) left for the PM re-pin.

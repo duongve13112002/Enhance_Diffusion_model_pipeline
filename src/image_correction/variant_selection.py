@@ -84,20 +84,25 @@ def select_variant(
         if tag is not None:
             keys.setdefault(tag_key(tag), tag)
     everything = frozenset(record_id for record_id, _tag in candidates)
+    untagged = frozenset(record_id for record_id, tag in candidates if tag is None)
+    denied_words = frozenset(word for text in denied or () for word in word_tokens(text))
+    if len(keys) == 1 and denied is not None:
+        # One tag is still a claim: a tag the prompt denies is excluded (decision 357), so the
+        # tagged references go and the untagged ones, which make no claim, stay.
+        (only,) = keys
+        if frozenset(word_tokens(only)) & denied_words:
+            if untagged:
+                return VariantDecision("only_remaining", None, untagged, tuple(keys.values()))
+            return VariantDecision("all_negated", None, frozenset(), tuple(keys.values()))
     if len(keys) < 2:
         return VariantDecision("no_variants", None, everything, tuple(keys.values()))
     tags = tuple(keys.values())
-    untagged = frozenset(record_id for record_id, tag in candidates if tag is None)
     tokens = {key: frozenset(word_tokens(key)) for key in keys}
     common = frozenset.intersection(*tokens.values())
     distinct = {key: tokens[key] - common for key in keys}
     in_prompt = frozenset(word_tokens(prompt))
-    if denied is None:
-        if any(words & in_prompt for words in distinct.values()):
-            return VariantDecision("negation_unproven", None, frozenset(), tags)
-        denied_words: frozenset[str] = frozenset()
-    else:
-        denied_words = frozenset(word for text in denied for word in word_tokens(text))
+    if denied is None and any(words & in_prompt for words in distinct.values()):
+        return VariantDecision("negation_unproven", None, frozenset(), tags)
     remaining = [key for key in keys if not distinct[key] & denied_words]
     if not remaining:
         return VariantDecision("all_negated", None, frozenset(), tags)

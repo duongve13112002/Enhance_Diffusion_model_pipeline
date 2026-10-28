@@ -195,6 +195,7 @@ class VisualDouble:
         self.requests: list[Any] = []
         self.errors: list[Any] = []
         self.whole_reference_ids: tuple[str, ...] = ()
+        self.whole_reference_scopes: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
         self.unknown, self.fail_whole = unknown, fail_whole
 
     def __call__(
@@ -219,6 +220,10 @@ class VisualDouble:
             self.whole_reference_ids = tuple(
                 item.reference_id for item in verification_reference_inputs
             )
+            self.whole_reference_scopes = {
+                item.reference_id: (item.requirement_ids, item.edit_ids)
+                for item in verification_reference_inputs
+            }
         candidate = final_candidate or result.candidate
         checks: list[Any] = []
         with Image.open(io.BytesIO(candidate.data)) as image:
@@ -609,6 +614,50 @@ def test_a_two_pass_edit_sends_the_user_reference_in_both_passes_first(
     documents = [item for item in pass_reports(editor) if item["phase"] in {"pass", "whole"}]
     assert {item["phase"] for item in documents} == {"pass", "whole"}
     assert all(item["user_reference_ids"] == [user_id] for item in documents)
+
+
+def test_the_whole_check_binds_a_shared_user_reference_to_every_pass_it_guided(
+    monkeypatch: Any,
+) -> None:
+    # Review 1 F2: the dedupe by reference id merges the requirement and edit ids of each pass
+    # (stable order) instead of keeping the last pass's; a plan reference keeps its one pass.
+    support = _with_user_reference()
+    user_id = support.user_references[0].reference_id
+    result, editor, visual, *_ = execute(
+        monkeypatch, support_override=support, automatic_add=_automatic_add("sequential")
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    first, second = (request.edits for request in editor.requests)
+    scopes = visual.whole_reference_scopes
+    assert scopes[user_id][0] == ("q1", "q2")
+    assert scopes[user_id][1] == (first[0].edit_id, second[0].edit_id)
+    assert scopes["ref1"][0] == ("q1",) and scopes["ref2"][0] == ("q2",)
+    assert result.multipass_whole_verified
+
+
+def test_merging_references_keeps_first_seen_order_and_a_lone_binding_unchanged() -> None:
+    from image_correction.reference_pass_execution import _merged_references
+
+    class Binding:
+        def __init__(self, reference_id: str, **ids: tuple[str, ...]) -> None:
+            self.reference_id = reference_id
+            self.requirement_ids = ids.get("requirement_ids", ())
+            self.edit_ids = ids.get("edit_ids", ())
+            self.region_ids = ids.get("region_ids", ())
+
+        def model_copy(self, *, update: dict[str, Any]) -> Binding:
+            copy = Binding(self.reference_id)
+            copy.__dict__.update(self.__dict__ | update)
+            return copy
+
+    a = Binding("a", requirement_ids=("q2", "q1"), edit_ids=("e1",), region_ids=("r1",))
+    b = Binding("b", requirement_ids=("q3",), edit_ids=("e2",))
+    again = Binding("a", requirement_ids=("q1", "q4"), edit_ids=("e2",), region_ids=("r1", "r2"))
+    merged = _merged_references(cast(Any, [a, b, again]))
+    assert [item.reference_id for item in merged] == ["a", "b"]
+    assert merged[0].requirement_ids == ("q2", "q1", "q4")
+    assert merged[0].edit_ids == ("e1", "e2") and merged[0].region_ids == ("r1", "r2")
+    assert merged[1] is b
 
 
 def test_the_user_reference_never_binds_to_a_requirement_in_a_pass(monkeypatch: Any) -> None:

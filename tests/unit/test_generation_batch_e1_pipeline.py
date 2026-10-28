@@ -660,6 +660,56 @@ async def test_a_canvas_role_reference_is_the_edit_source_and_labelled(tmp_path:
 
 
 @pytest.mark.asyncio
+async def test_a_canvas_without_the_frozen_cloud_grant_is_not_eligible_under_allow_cloud(
+    tmp_path: Path,
+) -> None:
+    # Review 1 F1: the canvas is the candidate a cloud editor or verifier would receive, so with
+    # `allow_cloud` it needs the same grant as a reference; denied -> generate as usual.
+    settings, stages, _kb = canvas_setup()
+    corrector = StubCorrector()
+    service, _, _ = dated(tmp_path, settings, stages, corrector=corrector)
+    submission = GenerationSubmission(service._stages.plan_text, n=1, allow_cloud=True)
+    job = await finish(service, submission)
+    assert job.record["canvas"] == {
+        "status": "not_eligible",
+        "reason": "canvas_cloud_cloud_rights_unproven",
+    }
+    assert "reference_used_as_canvas" not in job.record.get("labels", [])
+    assert stages.calls["generate_args"]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_canvas_with_the_frozen_cloud_grant_is_used_under_allow_cloud(
+    tmp_path: Path,
+) -> None:
+    settings, stages, _kb = canvas_setup()
+    stages.canvas_cloud_reason = None
+    corrector = StubCorrector()
+    service, _, _ = dated(tmp_path, settings, stages, corrector=corrector)
+    job = await finish(
+        service, GenerationSubmission(service._stages.plan_text, n=1, allow_cloud=True)
+    )
+    assert job.record["canvas"]["status"] == "used"
+    assert stages.calls["canvas_cloud_withhold_reason"]
+    assert stages.calls.get("generate_args") is None
+    assert corrector.calls[0].candidate_sha256 == job.record["canvas"]["source_sha256"]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_canvas_for_a_local_job_never_asks_for_a_cloud_grant(tmp_path: Path) -> None:
+    settings, stages, _kb = canvas_setup()
+    service, _, _ = dated(tmp_path, settings, stages, corrector=StubCorrector())
+    job = await finish(
+        service, GenerationSubmission(service._stages.plan_text, n=1, allow_cloud=False)
+    )
+    assert job.record["canvas"]["status"] == "used"
+    assert "canvas_cloud_withhold_reason" not in stages.calls
+    await service.aclose()
+
+
+@pytest.mark.asyncio
 async def test_the_canvas_takes_the_edit_source_long_side(tmp_path: Path) -> None:
     settings, stages, _kb = canvas_setup(edit_source_long_side=20)
     corrector = StubCorrector()
@@ -810,6 +860,52 @@ async def test_variant_selection_sends_one_variant_or_names_the_ambiguity(
     assert set(sent_ids(job)) == {f"asset-{name}" for name in kept}
     assert ("variant_ambiguous" in job.record["caps"]) is capped
     assert bool(job.record["retrieval"].get("variants")) is decided
+    await service.aclose()
+
+
+def dropped_outcomes(job: Any) -> dict[str, str]:
+    trim = job.record["retrieval"]["reference_trim"]
+    return {item["reference_asset_id"]: item["outcome"] for item in trim["dropped"]}
+
+
+@pytest.mark.parametrize(
+    ("tags", "denied", "reason", "outcome", "capped"),
+    [
+        # The prompt ("entity:cat, entity:hat") uses the word "cat", which tells the variants
+        # apart: an unproven negative scope cannot tell a mention from a denial.
+        ({"cat-1": "cat", "cat-2": "blue"}, None, "negation_unproven", "ambiguous", True),
+        # The same tags with a proven (empty) scope: the other variant is simply not chosen.
+        ({"cat-1": "cat", "cat-2": "blue"}, (), "named", "not_selected", False),
+        # A prompt that does not touch a variant word leaves the unproven scope harmless.
+        ({"cat-1": "red", "cat-2": "blue"}, None, "tie_highest_ranked", "not_selected", False),
+    ],
+    ids=["unproven-touched", "proven-empty", "unproven-untouched"],
+)
+@pytest.mark.asyncio
+async def test_an_unproven_negation_drops_every_variant_with_the_ambiguous_label(
+    tmp_path: Path,
+    tags: dict[str, str | None],
+    denied: tuple[str, ...] | None,
+    reason: str,
+    outcome: str,
+    capped: bool,
+) -> None:
+    settings, stages, _kb = variant_setup(tags, "highest_ranked")
+    stages.denied = denied
+    service, _, _ = dated(tmp_path, settings, stages)
+    job = await finish(service, GenerationSubmission(service._stages.plan_text, n=1))
+    assert job.state is not State.FAILED, job.record
+    (decision,) = job.record["retrieval"]["variants"].values()
+    assert decision["reason"] == reason
+    dropped = dropped_outcomes(job)
+    cats = {name: dropped.get(f"asset-{name}") for name in tags}
+    if outcome == "ambiguous":
+        assert set(cats.values()) == {"dropped_variant_ambiguous"}
+        assert not {item for item in sent_ids(job) if item.startswith("asset-cat")}
+    else:
+        assert "dropped_variant_ambiguous" not in cats.values()
+        assert "dropped_variant_not_selected" in cats.values()
+    assert ("variant_ambiguous" in job.record["caps"]) is capped
     await service.aclose()
 
 

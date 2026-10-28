@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -29,7 +29,7 @@ from image_correction.edit_batching import (
     partition_digest,
     partition_passes,
 )
-from image_correction.editor_contracts import ReferenceSupport
+from image_correction.editor_contracts import EditorReferenceBinding, ReferenceSupport
 from image_correction.reference_multipass import (
     ReferencePass,
     ReferencePassExecution,
@@ -530,14 +530,13 @@ def _run_reference_passes(
         )
     final_verifications: list[CorrectionPipelineResult] = []
     terminal_binding = bindings[-1]
-    # The user references travel in every pass; the whole check sees each reference once.
-    whole_references = tuple(
-        {
-            reference.reference_id: reference
-            for binding in bindings
-            if binding.work.edit_request is not None
-            for reference in binding.work.edit_request.references
-        }.values()
+    # The user references travel in every pass; the whole check sees each reference once, bound
+    # to the requirements, edits and regions of every pass that sent it.
+    whole_references = _merged_references(
+        reference
+        for binding in bindings
+        if binding.work.edit_request is not None
+        for reference in binding.work.edit_request.references
     )
     terminal_prepared = prepared_sets[-1]
     if terminal_prepared is not None:
@@ -655,6 +654,27 @@ def _retry_owners(
     if owners is None or not set(owners.edit_ids).issubset(scope.edit_ids):
         return None
     return owners.edit_ids
+
+
+def _merged_references(
+    references: Iterable[EditorReferenceBinding],
+) -> tuple[EditorReferenceBinding, ...]:
+    """One binding per reference id, in first-seen order, with the union (stable order) of the
+    requirement, edit and region ids of every binding that sent it."""
+
+    merged: dict[str, EditorReferenceBinding] = {}
+    for reference in references:
+        first = merged.get(reference.reference_id)
+        if first is None:
+            merged[reference.reference_id] = reference
+            continue
+        merged[reference.reference_id] = first.model_copy(
+            update={
+                name: tuple(dict.fromkeys((*getattr(first, name), *getattr(reference, name))))
+                for name in ("requirement_ids", "edit_ids", "region_ids")
+            }
+        )
+    return tuple(merged.values())
 
 
 def _with_user_references(scope: ReferencePass, user_ids: tuple[str, ...]) -> ReferencePass:

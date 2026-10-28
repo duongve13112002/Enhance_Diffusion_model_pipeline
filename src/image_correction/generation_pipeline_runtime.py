@@ -37,7 +37,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
@@ -58,6 +58,7 @@ from image_correction.gemini_generator import (
     GeminiGeneratorError,
     GeminiProgress,
     GeminiReference,
+    cloud_rights_withhold_reason,
     gemini_generator_identity,
 )
 from image_correction.generation_acceptance import (
@@ -181,7 +182,7 @@ from image_correction.route_a_evidence import RouteAPick
 from image_correction.verifier_attestation import configured_verifier_rule, verifier_may_attest
 from image_correction.visual_verifier import VisualVerifier
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_LOCAL
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import bounded_offset, bounded_wait
 
 if TYPE_CHECKING:
     from image_correction.route_a_provider import SelectionProvider
@@ -640,9 +641,32 @@ class ProductionGenerationStages:
             )
         if picks:
             self._note_binding(context.job_id, outcome)
-        if gemini is not None and not cloud_route:
+        if not cloud_route:
+            # Also without a hosted generator: a canvas asset's cloud grant is read from here.
             self._remember_rights(context.job_id, outcome)
         return outcome
+
+    def canvas_cloud_withhold_reason(
+        self, context: StageContext, record: GenerationReferenceRecord
+    ) -> str | None:
+        """Why this retrieved asset may not be a cloud correction's edit source (decision 352), or
+        ``None``. The asset's bytes become the candidate, so they follow the reference path's
+        rule: the frozen grant must still be the record's own, then the one shared decision
+        (cloud transfer, model-input use, retention, expiry within the job's horizon). Retention
+        is always required: the editor path has no profile value for it (safety-bound)."""
+
+        with self._job_lock:
+            grant = self._rights.get(context.job_id, {}).get(record.record_id)
+        if grant is None or (grant.policy_id, grant.version_id, grant.payload_sha256) != (
+            record.rights_policy_id,
+            record.rights_version_id,
+            record.rights_payload_sha256,
+        ):
+            return "cloud_rights_unproven"
+        horizon = datetime.now(UTC) + timedelta(
+            seconds=bounded_offset(max(0.0, context.deadline_monotonic - time.monotonic()))
+        )
+        return cloud_rights_withhold_reason(grant, require_retention=True, horizon=horizon)
 
     def denied_texts(self, context: StageContext, plan: PlanOutcome) -> tuple[str, ...] | None:
         """What the ORIGINAL prompt denies (``None``: the negative scope is unproven)."""
