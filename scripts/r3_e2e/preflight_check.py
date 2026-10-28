@@ -173,10 +173,12 @@ CONFIG_READ_LIMIT: Final = 1 << 20
 PROFILE_READ_LIMIT: Final = 1 << 24
 # Protocol-bound: a SHA-256 digest as the pipeline writes it.
 HASH_PATTERN: Final = re.compile(r"^[0-9a-f]{64}$")
-# Protocol-bound: `generation_pipeline.py:3017` writes the route of the generator into the record.
+# Protocol-bound: `generation_pipeline.py` (`_execute`) writes the route of the generator into the
+# record key `generator_route`.
 CLOUD_ROUTE: Final = "cloud"
 # Protocol-bound: `retrieval.status` values of a frozen bundle (`GenerationReferenceBundle.status`)
-# and the other values the pipeline writes (`generation_pipeline.py:3089, 3091, 3224, 3485-3510`).
+# and the other values the pipeline writes (`generation_pipeline.py`: the `retrieval` record key in
+# `_execute`, `_generate_without_planner` and `_retrieve`).
 RETRIEVED_STATUSES: Final = frozenset({"references", "text_only"})
 NOT_RUN_STATUSES: Final = frozenset({"off", "unavailable"})
 # Every status of a retrieval stage that holds no bundle: nothing was retrieved, so nothing sent.

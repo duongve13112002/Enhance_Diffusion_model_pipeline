@@ -385,7 +385,7 @@ async def test_a_job_whose_terminal_write_always_fails_does_not_hold_a_slot_and_
     broken[0] = False
     reaped = await service.get(ACTOR, ids[0])
     assert reaped.state is State.FAILED and reaped.reason_code == "persist_failed"
-    assert store.count_open() == 0 and service._stranded == set()
+    assert store.count_open() == 0 and service._stranded == {}
     await service.aclose()
 
 

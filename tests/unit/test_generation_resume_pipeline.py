@@ -23,6 +23,7 @@ import pytest
 
 from image_correction.generation_jobs import (
     GenerationJob,
+    GenerationJobConflictError,
     GenerationJobState,
     GenerationJobStore,
     read_verified_bundle,
@@ -797,11 +798,20 @@ async def test_rc_two_services_starting_together_finish_the_job_once_with_one_ca
     other, _, _ = make_service(
         tmp_path, two, settings=crashed.settings, store=crashed.store, config_sha256=CONFIG
     )
-    await asyncio.gather(first.start(), other.start())
+    claims = count_claims(crashed.store)
+    started = await asyncio.gather(first.start(), other.start())
     await asyncio.gather(first.wait_idle(), other.wait_idle())
     job = job_of(crashed)
     assert job.terminal and job.record["resumes"] in {1, 2}
-    assert len(one.resumed) + len(two.resumed) == job.record["resumes"]
+    # Every accepted claim counts a resume at claim time and the terminal write is fenced by that
+    # epoch, so the record holds exactly the accepted claims. A claim whose re-check refuses
+    # ends before the stage hook: it is a hook call, a refusal that ``start`` reports, or (when
+    # a later claim superseded it) a refusal whose terminal write was dropped.
+    refused = sum(len(ended) for ended in started)
+    assert 1 <= len(claims) <= 2
+    assert job.record["resumes"] == len(claims)
+    assert len(one.resumed) + len(two.resumed) + refused <= len(claims)
+    assert len(one.resumed) + len(two.resumed) >= 1 or refused >= 1
     ordinals = [item.ordinal for item in crashed.store.artifacts(job.job_id, "candidate")]
     assert ordinals == list(range(len(ordinals)))
     if job.state is State.COMPLETED:
@@ -811,6 +821,171 @@ async def test_rc_two_services_starting_together_finish_the_job_once_with_one_ca
         # The stale run's late candidate write can make the later claim's re-check refuse
         # (no liveness lease exists); the job then fails closed with a precise cause.
         assert job.state is State.FAILED and str(job.reason_code).startswith("resume_")
+    await asyncio.gather(first.aclose(), other.aclose())
+
+
+def count_claims(store: GenerationJobStore) -> list[str]:
+    """Record every resume claim that the store accepted (a refusal that ends the job too)."""
+
+    claim = store.claim_resume
+    taken: list[str] = []
+
+    def counted(job_id: str, **kwargs: Any) -> Any:
+        result = claim(job_id, **kwargs)
+        if result.terminal is None:
+            taken.append(job_id)
+        return result
+
+    store.claim_resume = counted  # type: ignore[method-assign]
+    return taken
+
+
+@pytest.mark.asyncio
+async def test_rc_a_stale_runs_late_candidate_bytes_are_refused_and_the_successor_completes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The forced interleaving behind the two-services test: the first service saved the
+    progress entry of candidate 2 but has not stored its bytes when the second service claims
+    the job (epoch 2). The bytes arrive after the second re-check read the missing candidate
+    and before it lists them; the epoch fence refuses that stale write (``job_superseded``), so
+    the listing stays ``[0, 1]``, the re-check drops the unstored last entry and the second
+    claimant regenerates candidate 2 and completes the job. ``resumes`` counts both claims."""
+
+    crashed = await crash(tmp_path, at="generate2", seed=40)
+    store = crashed.store
+    one, two = ScriptedStages(crashed.settings), ScriptedStages(crashed.settings)
+    first, _, _ = make_service(
+        tmp_path, one, settings=crashed.settings, store=store, config_sha256=CONFIG
+    )
+    other, _, _ = make_service(
+        tmp_path, two, settings=crashed.settings, store=store, config_sha256=CONFIG
+    )
+    claims = count_claims(store)
+    gap, second_read, bytes_stored = threading.Event(), threading.Event(), threading.Event()
+    stale_refusals: list[str] = []
+    add_artifact = store.add_artifact
+    read_artifact = store.read_artifact
+    artifacts = store.artifacts
+
+    def late_bytes(job_id: str, kind: str, ordinal: int, *args: Any, **kwargs: Any) -> Any:
+        if kind == "candidate" and ordinal == 2 and not gap.is_set():
+            gap.set()  # the progress entry is durable, the bytes are not yet
+            assert second_read.wait(30)
+            try:
+                return add_artifact(job_id, kind, ordinal, *args, **kwargs)
+            except GenerationJobConflictError as error:
+                stale_refusals.append(error.code)
+                raise
+            finally:
+                bytes_stored.set()
+        return add_artifact(job_id, kind, ordinal, *args, **kwargs)
+
+    def observed_read(job_id: str, kind: str, ordinal: int, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return read_artifact(job_id, kind, ordinal, *args, **kwargs)
+        finally:
+            if kind == "candidate" and ordinal == 2 and gap.is_set():
+                second_read.set()
+
+    def listed_after_the_bytes(job_id: str, kind: str, *args: Any, **kwargs: Any) -> Any:
+        if kind == "candidate" and second_read.is_set():
+            assert bytes_stored.wait(30)
+        return artifacts(job_id, kind, *args, **kwargs)
+
+    finalize_epochs: list[int | None] = []
+    finalize = store.finalize
+
+    def spied_finalize(*args: Any, **kwargs: Any) -> Any:
+        finalize_epochs.append(kwargs.get("expected_resumes"))
+        return finalize(*args, **kwargs)
+
+    monkeypatch.setattr(store, "add_artifact", late_bytes)
+    monkeypatch.setattr(store, "read_artifact", observed_read)
+    monkeypatch.setattr(store, "artifacts", listed_after_the_bytes)
+    monkeypatch.setattr(store, "finalize", spied_finalize)
+
+    assert await first.start() == ()
+    assert await asyncio.to_thread(gap.wait, 30)
+    assert await other.start() == ()
+    await asyncio.gather(first.wait_idle(), other.wait_idle())
+    job = job_of(crashed)
+    assert stale_refusals == ["job_superseded"]
+    # The stale run stopped quietly: it never tried to end the job (no failure write at all).
+    assert finalize_epochs == [2]
+    assert job.state is State.COMPLETED
+    assert len(claims) == 2 and job.record["resumes"] == 2
+    assert one.resumed == [crashed.job_id] and two.resumed == [crashed.job_id]
+    # Only the second claimant generated candidate 2 (and 3); the stale bytes were never indexed.
+    ordinals = [item.ordinal for item in store.artifacts(job.job_id, "candidate")]
+    assert ordinals == [0, 1, 2, 3]
+    assert candidate_seeds(store, job.job_id) == [40, 41, 42, 43]
+    await asyncio.gather(first.aclose(), other.aclose())
+
+
+@pytest.mark.asyncio
+async def test_rc_a_superseded_claimant_whose_recheck_refuses_cannot_end_the_successors_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The interleaving that broke the epoch fence: the first service claims (epoch 1) and
+    stops before its re-check lists the candidates; the second service claims (epoch 2), starts
+    its run and is held after candidate 2; the first re-check then finds the listing past what
+    it kept and refuses. Its terminal write carries the epoch-1 claim record, so the store
+    refuses it: ``start`` reports nothing as ended, ``resumes`` equals the two accepted claims
+    and the second claimant's run completes the job."""
+
+    crashed = await crash(tmp_path, at="generate2", seed=40)
+    store = crashed.store
+    one, two = ScriptedStages(crashed.settings), ScriptedStages(crashed.settings)
+    first, _, _ = make_service(
+        tmp_path, one, settings=crashed.settings, store=store, config_sha256=CONFIG
+    )
+    other, _, _ = make_service(
+        tmp_path, two, settings=crashed.settings, store=store, config_sha256=CONFIG
+    )
+    claims = count_claims(store)
+    reading, release_reading = threading.Event(), threading.Event()
+    held, release_held = threading.Event(), threading.Event()
+    lock = threading.Lock()
+    first_reads: list[int] = []
+    read_artifact = store.read_artifact
+    add_artifact = store.add_artifact
+
+    def paused_first_read(job_id: str, kind: str, ordinal: int, *args: Any, **kwargs: Any) -> Any:
+        if kind == "candidate":
+            with lock:
+                first_reads.append(ordinal)
+                mine = len(first_reads) == 1
+            if mine:  # the first claimant's re-check, right after its claim
+                reading.set()
+                assert release_reading.wait(30)
+        return read_artifact(job_id, kind, ordinal, *args, **kwargs)
+
+    def held_after_candidate_two(
+        job_id: str, kind: str, ordinal: int, *args: Any, **kwargs: Any
+    ) -> Any:
+        if kind == "candidate" and ordinal == 3:
+            held.set()  # candidate 2 is stored, so the first listing now exceeds its kept set
+            assert release_held.wait(30)
+        return add_artifact(job_id, kind, ordinal, *args, **kwargs)
+
+    monkeypatch.setattr(store, "read_artifact", paused_first_read)
+    monkeypatch.setattr(store, "add_artifact", held_after_candidate_two)
+
+    stale = asyncio.create_task(first.start())
+    assert await asyncio.to_thread(reading.wait, 30)
+    assert await other.start() == ()
+    assert await asyncio.to_thread(held.wait, 30)
+    release_reading.set()
+    assert await stale == ()
+    assert job_of(crashed).state is not State.FAILED
+    release_held.set()
+    await asyncio.gather(first.wait_idle(), other.wait_idle())
+    job = job_of(crashed)
+    assert job.state is State.COMPLETED
+    assert len(claims) == 2 and job.record["resumes"] == 2
+    assert one.resumed == [] and two.resumed == [crashed.job_id]
+    ordinals = [item.ordinal for item in store.artifacts(job.job_id, "candidate")]
+    assert ordinals == [0, 1, 2, 3]
     await asyncio.gather(first.aclose(), other.aclose())
 
 
