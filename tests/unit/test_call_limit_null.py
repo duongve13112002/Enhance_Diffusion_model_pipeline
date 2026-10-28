@@ -1324,14 +1324,19 @@ STACKS: dict[str, Callable[[], Any]] = {
 # three T-CFG values and deleting the T-PLACE key from each resolved dump reproduces the previous
 # pins for all seven stacks (2331d347 412, 25ab7942 429, 3e08ea22 439, 721bbb75 451, d038d4cd
 # claude-escalation, 9cf226c6 dev, c45ddead linux-h200).
+# T-PLACE-NA (decision 502): every stack moved by exactly one key, the required
+# ``correction.review.automatic_add.post_edit_verification.not_applicable_kinds`` (["global"]).
+# Proof: excluding that one key from each resolved dump (pydantic ``exclude``, with the
+# ``granted_roles`` exclusion above) reproduces the previous pins (e5feb2cb 412, 9d10ccfd 429,
+# 40607408 439, c1178d50 451, 98ea5e88 claude-escalation, e77fd722 dev, ff001844 linux-h200).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "e5feb2cb3d882ad4031aee111f7dce9238e6bdcf0b6aea39c81ec3cae87f3067",
-    "429": "9d10ccfdd22cf38000bcffb29b12d2b79e9315ea2fbe38b298c0f85287c400e7",
-    "439": "40607408f329d113a467f5ee75045c7cd5a803e323b727264015cb8cc19d8052",
-    "451": "c1178d50f089969c36e3a0554fbc4c744d31944402c648641ea38f1760c74070",
-    "claude-escalation": "98ea5e8869dbaeb3faffb2bd91e7a904ea88dd4d72a1a6770ddde31dd9a171b5",
-    "dev": "e77fd72234fad1fc475050de48b6b9dcb2fb755672d3b96b2ddab3dcec2e73f0",
-    "linux-h200": "ff001844be206f2cc418d566fcc04435b40dc5cedf568d8a5c66202ff870fda7",
+    "412": "5893acaa39d68272ad5063b00493ebdb3dfe55bf926f3a563ebcd77185f907c1",
+    "429": "48320ed72e08094028cecdb1197d25d999cb718a5de6851076b1edd51b128c41",
+    "439": "1252e4a69e261ca917a2cdb187b4c17390f5b4c71ca8b2a67bfd2e5fb7c50bd0",
+    "451": "112f10a3cbbae753bbe6d30db4c3367ba3142746ff1b7f7219bcfcb3096921a0",
+    "claude-escalation": "92cbeb7f1330da5b3fb93604568256ae40ac79853c300b9c947e1b3a286ad9e8",
+    "dev": "e87805d36811ed2bdb1029fd3a56bc084b66d4911acdad2707b3ded13da4b76a",
+    "linux-h200": "52e5b80870bbfd4e5600f8418d6f74636b1eabb356104559eec2fadfd9033b28",
 }
 
 

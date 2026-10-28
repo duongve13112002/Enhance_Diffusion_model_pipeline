@@ -48,11 +48,15 @@ PROFILES = sorted(
 # resolved identity payload reproduces the previous pins for all nine profiles (dev bddd5d73,
 # linux-h200 0e32c701, correction.example 2ce014a3, klein-9b 04dcfcbc, klein 5d0500a6, r1-c06
 # 10b5f770, r1-gemini bdc19fd8, r1-private 3354d51a, r1-white-mug c86ffcec).
+# T-PLACE-NA (decision 502): re-pinned to the current golden pins for the three profiles with an
+# automatic_add block; the required ``post_edit_verification.not_applicable_kinds`` key is the only
+# change (f5b06d7a dev, 6c5598ca linux-h200, 3b29aad4 correction.example are the previous pins;
+# deleting that key from each resolved identity payload reproduces them).
 PRE_BLOCK_DIGESTS = {
-    "configs/dev.yaml": "f5b06d7a8f6af57835ab0f09a2e2b34217639eba041c63c11df8ac50c6b99751",
-    "configs/linux-h200.yaml": "6c5598ca249dbc36fd77de016831de5adaac1fe37d27c8d82eaca64c75a9a385",
+    "configs/dev.yaml": "4bc469758261ba77ee51eb17b38f1c194cbdb294f0e85adf4afacac6ea437be7",
+    "configs/linux-h200.yaml": "66fe6dd060b8056d4ef5c8eca453ff94ef372d5f64f6d69d1207605de53f96d2",
     "configs/services/correction.example.yaml": (
-        "3b29aad4248a451fc84f3626099a3adb7794e0b4948f8cb06d7c27202a84ed3c"
+        "c369369b332b58fa3a21a916279f1e7053518d527eaf156cec740114def13bc3"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
         "c6db0151eb947e06d9320b399a5fd7eb2ec702a59fe6c3faa0402835f5f3d82a"

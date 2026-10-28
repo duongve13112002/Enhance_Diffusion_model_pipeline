@@ -7088,6 +7088,24 @@ class PostEditVerificationSettings(FrozenConfigModel):
 
     pass_policy: Literal["unverified", "independent"]
     verifiers: tuple[PostEditVerifier, ...]
+    # Requirement kinds whose placer-marked ``not_applicable`` row the independent verifier may
+    # itself judge ``not_applicable`` (a non-visual clause such as a mood). Empty keeps every
+    # such row required ``satisfied``. Declared by every profile (R-255).
+    not_applicable_kinds: tuple[str, ...]
+
+    @field_validator("not_applicable_kinds")
+    @classmethod
+    def validate_not_applicable_kinds(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        from image_correction.audit_plan import RequirementKind
+
+        known = {item.value for item in RequirementKind}
+        if len(set(value)) != len(value) or any(item not in known for item in value):
+            raise ValueError("not_applicable_kinds must be unique requirement kinds")
+        # Safety-bound: a negative clause is never exempted (F1) and a count is attested only
+        # by the qualified count route (decisions 309, 316), whatever a profile lists.
+        if {"negative", "count"} & set(value):
+            raise ValueError("not_applicable_kinds cannot list negative or count")
+        return value
 
     @model_validator(mode="after")
     def validate_list(self) -> PostEditVerificationSettings:

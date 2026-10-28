@@ -54,6 +54,11 @@ PLACEMENT_VERIFICATION_SCHEMA: Final = "placement-verification-v1"
 # an advisory pass lacks it and never counts here.
 _FULL_PASS_REASON: Final = "all_automated_checks_passed"
 
+# Safety-bound: the kinds no profile may exempt (negative: F1; count: decisions 309, 316).
+_NEVER_EXEMPT_KINDS: Final = frozenset({"negative", "count"})
+# Protocol-bound: the only relation under which a verifier's own ``not_applicable`` verdict counts.
+_NA_RELATION: Final = "different_provider"
+
 PassPolicy = Literal["unverified", "independent"]
 Identity = tuple[str, str]
 
@@ -72,10 +77,20 @@ class PlacementVerificationPolicy:
 
     pass_policy: PassPolicy
     verifiers: tuple[ListedVerifier, ...]
+    # Ledger kinds whose placer-marked ``not_applicable`` row the verifier may judge itself;
+    # empty (nobody) keeps every such row required ``satisfied``.
+    not_applicable_kinds: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if self.pass_policy not in ("unverified", "independent"):
             raise ValueError("placement verification pass policy is invalid")
+        if (
+            type(self.not_applicable_kinds) is not frozenset
+            or not all(type(item) is str for item in self.not_applicable_kinds)
+            or self.not_applicable_kinds & _NEVER_EXEMPT_KINDS
+        ):
+            # Safety-bound (F1; decisions 309, 316): a negative or count clause is never exempt.
+            raise ValueError("placement verification not_applicable kinds are invalid")
         if type(self.verifiers) is not tuple or not all(
             type(item) is ListedVerifier
             and type(item.provider_id) is str
@@ -116,9 +131,20 @@ class CheckFacts:
     # The stored plan covers exactly the ledger's requirements with allowlisted statuses, and
     # every ADD edit names plan requirements only.
     plan_bound: bool = False
-    # Ids the placer wrote as ``not_applicable``: still required, but a refusal on them names
+    # Ids the placer wrote as ``not_applicable``: still required (``satisfied``, or the
+    # verifier's own accepted ``not_applicable``); a refusal on them names
     # ``REASON_UNCONFIRMED_NOT_APPLICABLE`` so an operator can tell it from a failed check.
     placer_not_applicable: tuple[str, ...] = ()
+    # (plan requirement id, ledger kind): the kind comes from the stored, hash-bound ledger.
+    kinds: tuple[tuple[str, str], ...] = ()
+    # (requirement id, evidence text) of every check of the report, in report order.
+    evidence: tuple[tuple[str, str], ...] = ()
+    # Ids the frozen job kept applicable only because the placer wrote ``not_applicable``
+    # (``FrozenRequirement.placer_not_applicable``): the one state in which a verifier's own
+    # ``not_applicable`` verdict can be read at all.
+    frozen_open: tuple[str, ...] = ()
+    # The job is an automatic boxes placement (an AUTOMATIC_PLACEMENT record, no F4 child).
+    automatic_boxes: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,9 +159,11 @@ class PlacementVerificationEvidence:
     candidate_sha256: str
     checked_requirement_ids: tuple[str, ...]
     preservation_checks: int
+    # Placer-``not_applicable`` ids the verifier itself judged ``not_applicable`` (sorted).
+    accepted_not_applicable: tuple[str, ...] = ()
 
     def record(self) -> dict[str, object]:
-        return {
+        record: dict[str, object] = {
             "schema": PLACEMENT_VERIFICATION_SCHEMA,
             "placers": [list(item) for item in self.placers],
             "verifier": list(self.verifier),
@@ -146,6 +174,9 @@ class PlacementVerificationEvidence:
             "checked_requirement_ids": list(self.checked_requirement_ids),
             "preservation_checks": self.preservation_checks,
         }
+        if self.accepted_not_applicable:
+            record["accepted_not_applicable"] = list(self.accepted_not_applicable)
+        return record
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,7 +273,9 @@ def judge_placement_verification(
     relation, and the evidence is live and independent; P5 every
     applicable requirement of the stored plan is satisfied once, every preservation check passed,
     the result gate gave the full (non-advisory) pass and the report is bound to the retained
-    candidate. The first failing group names its one closed reason.
+    candidate. A requirement the placer wrote ``not_applicable`` stays required: ``satisfied``,
+    or the verifier's own ``not_applicable`` under ``_accepted_not_applicable``. The first
+    failing group names its one closed reason.
     """
 
     if policy is None or policy.pass_policy != "independent":
@@ -292,7 +325,8 @@ def judge_placement_verification(
         or any(status != "passed" for status in checks.preservation)
     ):
         return _refused(REASON_VERIFICATION_INCOMPLETE)
-    if any(by_id[key] != "satisfied" for key in checks.required_ids):
+    accepted = _accepted_not_applicable(policy, placers, verifier, checks, by_id)
+    if any(by_id[key] != "satisfied" and key not in accepted for key in checks.required_ids):
         return _refused(REASON_UNCONFIRMED_NOT_APPLICABLE)
     return PlacementJudgement(
         (),
@@ -305,13 +339,57 @@ def judge_placement_verification(
             candidate_sha256=verifier.candidate_sha256,
             checked_requirement_ids=tuple(sorted(checks.required_ids)),
             preservation_checks=len(checks.preservation),
+            accepted_not_applicable=tuple(sorted(accepted)),
         ),
+    )
+
+
+def _has_text(value: str) -> bool:
+    """Whether ``value`` shows at least one visible character (not blank, not zero-width)."""
+
+    return any(not char.isspace() and unicodedata.category(char) != "Cf" for char in value)
+
+
+def _accepted_not_applicable(
+    policy: PlacementVerificationPolicy,
+    placers: frozenset[Identity],
+    verifier: VerifierFacts,
+    checks: CheckFacts,
+    by_id: Mapping[str, str],
+) -> frozenset[str]:
+    """The placer-``not_applicable`` ids whose verdict the independent verifier gave itself.
+
+    The placer's status exempts nothing: an id counts only when every condition holds, and
+    each one is read from stored or frozen evidence, never from the placer. The verifier must
+    be a different provider than the planner (whatever the trust scope), no member of the
+    report is a placing model, the frozen job kept the id open for this purpose on an
+    automatic boxes placement, the ledger kind is on the profile list, and the reply gave
+    visible evidence. Anything else leaves the id required ``satisfied``.
+    """
+
+    if (
+        verifier.relation != _NA_RELATION
+        or not checks.automatic_boxes
+        or verifier.verifier in placers
+        or any(member in placers for member in verifier.members)
+    ):
+        return frozenset()
+    kinds = dict(checks.kinds)
+    evidence = dict(checks.evidence)
+    return frozenset(
+        key
+        for key in checks.placer_not_applicable
+        if by_id.get(key) == "not_applicable"
+        and key in checks.frozen_open
+        and kinds.get(key) in policy.not_applicable_kinds
+        and _has_text(evidence.get(key, ""))
     )
 
 
 # The statuses a stored plan requirement may carry (``audit_plan.RequirementStatus``).
 # The status is the placing model's own answer, so it can never remove a requirement from the
-# independent check (``not_applicable`` stays required and must be confirmed ``satisfied``);
+# independent check (``not_applicable`` stays required and must be confirmed ``satisfied`` or
+# judged ``not_applicable`` by the independent verifier itself);
 # anything else makes the plan unbound.
 _PLAN_STATUSES: Final = frozenset({"satisfied", "violated", "unverifiable", "not_applicable"})
 
@@ -323,15 +401,20 @@ def check_facts(
     stored_requirements: Sequence[Mapping[str, Any]],
     stored_edits: Sequence[Mapping[str, Any]],
     ledger_kinds: Mapping[str, str],
+    frozen_open: Sequence[str] = (),
+    automatic_boxes: bool = False,
 ) -> CheckFacts | None:
     """The gate decision and report statuses as plain facts, or ``None`` on any malformed input.
 
     ``stored_requirements`` and ``stored_edits`` are the dicts of the stored, hash-bound plan;
     a requirement the placer marked ``not_applicable`` is not exempt (no source other than the
     placer can show a requirement inapplicable): it stays required and the independent report
-    must give it ``satisfied``. The required set is every id of the plan, which must equal the
-    ids of ``ledger_kinds`` (ledger id -> kind): it comes from stored evidence, every object
-    kind, and never from the prompt or from a status the placer wrote.
+    must give it ``satisfied``, or, for a ledger kind the profile lists, ``not_applicable``
+    itself (``judge_placement_verification``). The required set is every id of the plan, which
+    must equal the ids of ``ledger_kinds`` (ledger id -> kind): it comes from stored evidence,
+    every object kind, and never from the prompt or from a status the placer wrote.
+    ``frozen_open`` is the ids of the job's frozen registry that stayed applicable because
+    the placer wrote ``not_applicable`` (the trusted pipeline state, not a reply).
     """
 
     from image_correction.result_gate import FULL_PASS_REASONS, FinalResultStatus
@@ -371,6 +454,12 @@ def check_facts(
                 if status == "not_applicable"
             ),
             plan_bound=plan_bound,
+            kinds=tuple((key, ledger_kinds[key]) for key in plan_ids if key in ledger_kinds),
+            evidence=tuple(
+                (check.requirement_id, check.evidence) for check in visual.payload.checks
+            ),
+            frozen_open=tuple(frozen_open),
+            automatic_boxes=automatic_boxes is True,
         )
     except (AttributeError, KeyError, TypeError):
         return None

@@ -332,7 +332,11 @@ EXPECTED_PROFILE_DIGESTS = {
     # with this test's own procedure (merged vs the first-round tree: only the vlmn keys moved).
     # T-CFG (decisions 498, 499): permissive rnd_noncommercial class map and the labelled
     # partial result (bddd5d73... is the previous digest).
-    "configs/dev.yaml": "f5b06d7a8f6af57835ab0f09a2e2b34217639eba041c63c11df8ac50c6b99751",
+    # T-PLACE-NA (decision 502): the required ``post_edit_verification.not_applicable_kinds`` key
+    # moved the three profiles with an automatic_add block (f5b06d7a... dev, 6c5598ca...
+    # linux-h200, 3b29aad4... correction.example are the pre-change digests; deleting that one
+    # key from the resolved identity payload reproduces each of them).
+    "configs/dev.yaml": "4bc469758261ba77ee51eb17b38f1c194cbdb294f0e85adf4afacac6ea437be7",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -363,7 +367,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # Merge of root 84d244db: recomputed (see the dev comment above).
     # Integration merge 2026-10-23: recomputed (see the dev comment above).
     # T-CFG (decisions 498, 499): as dev (0e32c701... is the previous digest).
-    "configs/linux-h200.yaml": "6c5598ca249dbc36fd77de016831de5adaac1fe37d27c8d82eaca64c75a9a385",
+    "configs/linux-h200.yaml": "66fe6dd060b8056d4ef5c8eca453ff94ef372d5f64f6d69d1207605de53f96d2",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -374,7 +378,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # Batch 4 merge: reference_size_policy / reference_send keys (51ca0193... is the previous).
     "configs/services/correction.example.yaml": (
-        "3b29aad4248a451fc84f3626099a3adb7794e0b4948f8cb06d7c27202a84ed3c"
+        "c369369b332b58fa3a21a916279f1e7053518d527eaf156cec740114def13bc3"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the

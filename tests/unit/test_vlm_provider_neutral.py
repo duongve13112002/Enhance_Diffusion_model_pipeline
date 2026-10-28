@@ -604,15 +604,20 @@ POST_R1_DIGESTS = {
 # reproduce POST_R1_DIGESTS. T-CFG did not re-pin this table. Digests before: dev+bare
 # bddd5d73..., arm412 e758c004..., base439 2777a758..., pc_r1 4474877a..., pc_r2 41af1c6a...,
 # local 28409984..., linux-h200+bare 0e32c701..., arm412 d12d0d84....
+# T-PLACE-NA (decision 502): all eight below also carry the required
+# ``post_edit_verification.not_applicable_kinds`` key, which the POST_R1 deletion below removes with
+# the block. Digests before: dev+bare f5b06d7a..., arm412 e2fdff45..., base439 5d239f93...,
+# pc_r1 eb2ea0d8..., pc_r2 8e8f4702..., local 414b63e1..., linux-h200+bare 6c5598ca...,
+# arm412 deebf320...; deleting that one key reproduces each of them.
 MERGED_DIGESTS = {
-    "dev+bare": "f5b06d7a8f6af57835ab0f09a2e2b34217639eba041c63c11df8ac50c6b99751",
-    "dev+arm412": "e2fdff4509404c68a5708996de0ffe2f00e8d79ffe72a3886e120fbb414a9771",
-    "dev+base439": "5d239f93d2981e4d9adb22a57a364fd716de676a4256b7b981d076101956dff6",
-    "dev+pc_r1": "eb2ea0d863ff6a1b7ed278ab763e2d86c95dd87dcb758a7c37b40c6630135071",
-    "dev+pc_r2": "8e8f4702386ab20341cdf908bbd5b582c78f45ebcf96435ff8c93679aa39958f",
-    "dev+local": "414b63e1c9acf2441b3267d5f1636823037412692ce5b24ec6856217c52139e8",
-    "linux-h200+bare": "6c5598ca249dbc36fd77de016831de5adaac1fe37d27c8d82eaca64c75a9a385",
-    "linux-h200+arm412": "deebf320acff63a1fb7be3218e2946016cf9c37872f3bee80d70f1769a91ce59",
+    "dev+bare": "4bc469758261ba77ee51eb17b38f1c194cbdb294f0e85adf4afacac6ea437be7",
+    "dev+arm412": "0223fa6d807d7cb974c92ca750c3ba306b9f789f277f008df2147c0d389bdf4c",
+    "dev+base439": "a6475355c12d5188761d628c96b4217514a8838ed6cfd7c4e40b9b280718262e",
+    "dev+pc_r1": "a2bac8db798775cfd5ced70da53927a0cc65ff1aaeb6e97497c404136afb0a48",
+    "dev+pc_r2": "64160a4926a0481dadb2cce7f4108384a20f2795714af65b83dd9e54cc1bf52d",
+    "dev+local": "8b8c2124cc1aa11e6cec0b733973694498c3fba78e684d4c3514b484e1b35e0f",
+    "linux-h200+bare": "66fe6dd060b8056d4ef5c8eca453ff94ef372d5f64f6d69d1207605de53f96d2",
+    "linux-h200+arm412": "098ec19d5bcc14038c5c6aabb2327372a8ca3cbdccf2cc57c1b64459b2e66613",
 }
 
 

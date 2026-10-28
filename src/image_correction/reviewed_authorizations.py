@@ -899,6 +899,7 @@ class ReviewedExecutionRegistry:
             service_id=verified.record.service_id,
             capability_id=verified.record.capability_id,
             editor_seed=verified.record.editor_seed,
+            automatic=True,
             _key=_PLACEMENT_RESOLUTION_KEY,
         )
 

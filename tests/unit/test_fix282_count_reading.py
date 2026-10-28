@@ -81,6 +81,7 @@ AUTOMATIC = AutomaticAddSettings(
     post_edit_verification=PostEditVerificationSettings(
         pass_policy="independent",
         verifiers=(PostEditVerifier(provider_id="claude", model_id="claude-haiku-5-5"),),
+        not_applicable_kinds=("global",),
     ),
 )
 

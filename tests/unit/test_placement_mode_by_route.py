@@ -231,6 +231,7 @@ def test_the_declaration_helper_names_the_profile_mode_and_any_entry() -> None:
         "post_edit_verification": {
             "pass_policy": "independent",
             "verifiers": [{"provider_id": "claude", "model_id": "claude-haiku-5-5"}],
+            "not_applicable_kinds": ["global"],
         },
     }
     block = {"timeout_seconds": 1.0, "pass_policy": "unverified"}

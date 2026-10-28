@@ -346,6 +346,7 @@ Candidates that are **not** markers because no decision documents them, so they 
 3. `allow_partial_result` and the execution warm-pool switch are now in the mutation proof (both fail the test and name the key).
 4. Open for the PM: whether the wire constants that cite decision 315 (`protocol_revision`, `endpoint_route`, `encoding_format`, `schema_version`, `contract`, `kind`) are the "schema-bound presence or protocol marker" you meant; no decision names them one by one.
 
+6. **T-PLACE-NA:** `post_edit_verification.not_applicable_kinds` is a new required key, read by `_placement_verification_policy`, the pipeline verifier (`_not_applicable_kinds`) and the placement judge (not an ignored setting). Tests: `test_automatic_add_config.py` (missing, invalid, non-default override, committed-profile sweep) and `test_placement_na.py`.
 5. **Decision 502 (T-PLACE):** `correction.review.automatic_add.post_edit_verification.{pass_policy,verifiers}` is a new required key; it is read by `_placement_verification_policy` and the placement judge (not an ignored setting). Tests: `test_automatic_add_config.py` (missing, invalid, non-default override, committed-profile sweep) and `test_placement_verification_coordinator.py`.
 
 ## Derivations and resolved entries (F2)
