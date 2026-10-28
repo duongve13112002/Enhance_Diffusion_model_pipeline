@@ -142,4 +142,46 @@ Finish line (checkable):
 - **What the next agent must do:** PM review (high-risk: a second fresh reviewer per decision 377), commit, batch the Ubuntu CI run; at the next live round measure how a mood clause is typed (`global` vs `attribute`) and the Haiku arm's `not_applicable` behaviour; decide whether `attribute` should be listed if the over-refusal is frequent.
 - **What must not be repeated:** the pin recomputation (done once; the reduced-payload proofs are in the test comments), the Q3 read-only search (no ledger fixture carries a mood clause), the five mutants, and the broad focused run (about 5 minutes, 6246 tests).
 
+## Review 1
+
+Reviewer 1 (Sonnet 5.5), single pass, `140c0830..40d792b9`. Verdict: **no false pass found; no P0-P2. Four P3 residuals/gaps.**
+
+**Probes** (judge level, scratch copy, 15 variants of `na_judge`): baseline mood with listed kind `global`, open row, `different_provider` Haiku, evidence: verified. Refused with a named reason: unlisted kind (entity) `unconfirmed_not_applicable`; row not frozen open; not an automatic boxes job; blank, whitespace and NBSP+ZWSP evidence; NA plus a violated object row `incomplete`; NA on the object row (placer applicable) `incomplete`; q1 not placer-NA `incomplete`; `same_model` and verifier in the placer set `not_independent`; `same_provider_different_model` (trust_all) `unconfirmed_not_applicable`; empty kinds list; `unverified` policy. All as the PM rulings require. Tests: 1250 passed in the 11 new/changed/pin files (`test_slot.py`, `-n 2`); Hypothesis `explore` on `test_placement_na.py` + `test_placement_verification.py` 173 passed.
+
+**Findings**
+
+| # | Sev | file:line | Probe | Observed vs expected | Impact | Minimal fix | Evidence |
+|---|---|---|---|---|---|---|---|
+| N1 | P3 | `placement_verification.py:_has_text` (about line 347) | evidence `U+3164` (Hangul filler) and `"."` | `verified=True`. Only whitespace and `Cf` count as blank, so an invisible Lo/So filler or bare punctuation is "visible evidence" | The non-blank condition is weaker than "shows a reason"; a lazy verifier that writes a filler passes. No false pass beyond the accepted NA-verdict-not-interpreted residual | Require at least one letter or digit (`char.isalnum()`), keeping the whitespace/Cf test | reproduced |
+| N2 | P3 | `placement_verification.py:_accepted_not_applicable` | reasoned from `verifier_facts` and the merged escalation | The NA path checks only the report-level `relation == different_provider` and that no member is a placing model. In a merged Haiku escalation whose local member is another local model (listed by the admin), an NA that the local member wrote counts although it is the placer's provider | Needs the admin to list a second local verifier; committed profiles list Haiku only (member not listed -> `not_listed`), so unreachable today | Also require every member's provider differs from the planner provider | reasoned |
+| N3 | P3 | `candidate_coordinator.py:1344-1349` | mutant M1 (drop the `_answered_open_not_applicable` clause of the pass block) | Survived: `test_placement_na.py` (75), the 3 coordinator suites and `test_count_attestation.py` (205 total) still pass. The helper is unit-tested but the pass-block use is not | Defence in depth only: G17 already ends an unjudged placement and the editor-placed policies reject NA; no reachable false pass found | One coordinator test with an open NA and `placement_verification=None` (non-boxes job) that must not reach `COMPLETED` | reproduced (mutant survived) |
+| N4 | P3 | `prompts/vlm/verify.md` V07, `candidate_coordinator`/judge | reasoned | Accepted residual named by the PM: NA text is not interpreted, and the planner prompt lists "style" under `global`, so a visible clause ("in watercolor style") typed `global` and dismissed by the placer is offered the NA answer; a verifier error there passes without a visual check. Two models must err | Measure in the live round (rate of NA on visible `global` clauses); consider requiring the placer-NA kind list to be `[global]` only for clauses with no visual noun | none now | reasoned |
+
+**Clean (checked):**
+- `automatic_review._frozen_flags` exemption: it only skips the applicability-equality error for ids the registry marks open; a status other than NA already passed that test, other rows still raise, and ranking counts the open row as unmet. It cannot pass a candidate whose other row is `report_unverified`; it is a ranking function, not a pass path. Mutant M2 (exemption removed) killed (2 failed).
+- Observation protocol: an NA on a non-flagged row is read as `unverifiable` (mutant M3, remap removed, killed: 1 failed); `negative`/`count` rows are never offered (four independent guards: config, policy, request model, schema); edits may name only violated or unverifiable rows (`audit_plan.py:713-745`), so the added object cannot be an NA row.
+- Config: key required in all five profiles (`grep`), unknown, duplicate, `negative`, `count` and non-list values refused, empty list valid (nobody), `[]`/`[global]`/`[global, attribute]` override test present.
+- Contracts/gate: an open row may read NA only for coverage; the pass needs the judge (coordinator G17 plus the guard); the pipeline refuses a flag without `automatic_placement` or without a plan-NA row; the verifier prompt dump hides `placer_not_applicable` (blind), the offer is uniform across the listed kind.
+- Docs and pins: `prompts/README.md`, `R3-auto-add.md`, `architecture.md`, `configs/README.md`, `R3-config-effect-findings.md` match the code; no other consumer of the `VERIFY_V06` header; recomputed pin tests pass. `docs/verification.md` does not mention the verifier-NA path (nonblocking).
+
+| Dimension | Result |
+|---|---|
+| Listed kind only / non-open / same-provider / placer-set / blank evidence / mixed NA+fail / count and object rows | clean (probes above) |
+| `automatic_review` exemption | clean |
+| Config (missing, invalid, empty, profiles, override) | clean |
+| V07 prompt and protocol mapping, NA from a provider that never saw the row | clean for committed profiles; N2 residual |
+| Tests and mutants | M1 survived (N3); M2, M3 killed |
+| Docs and pins | clean |
+
+Not run: `ruff`, `mypy`, the full suite; no live call. Scratch removed.
+
 Research evidence (source-verified, merged tree `a02a7b6f`, no external API involved): every claim in section 1 comes from the file:line cited; `observation_verify.py:589-596` and `:90-100` were read directly. Unverified: the ledger kind of mood clauses (Q3); the real Haiku arm's behaviour on an NA answer (no live call).
+
+## Round 2 (QA feedback: three P3s, one bug class: an NA accepted on weaker evidence than intended)
+
+- **Findings:** N1 `_has_text` took `.` or U+3164 as evidence; N2 only the primary verifier had to be a different provider; N3 no coordinator test killed M1 (guard removed).
+- **Fix:** `placement_verification.py`: `_has_text` needs one `L*`/`N*` character outside `_IGNORABLE_LETTERS` (U+115F, U+1160, U+3164, U+FFA0: the `Lo` Default_Ignorable_Code_Point set of DerivedCoreProperties.txt; `protocol-bound`, no per-language rule). `_accepted_not_applicable` also refuses a member whose provider equals the planner's provider (fail closed). No new config value, no digest change, no re-pin; no behaviour text changed outside this file, so no other doc edit.
+- **Tests (`test_placement_na.py`):** `test_n1_evidence_without_a_visible_letter_or_digit_is_refused` (11 forms: dot, punctuation, symbols, U+3164, U+115F, U+1160, U+FFA0, combining marks, Cf only, filler plus space, punctuation plus filler); `test_n1_real_evidence_in_any_script_still_counts` (Vietnamese, Thai, digit, letter after filler); `test_n2_every_merged_escalation_member_must_be_a_different_provider`; `test_n3_a_pass_holding_an_open_not_applicable_is_blocked_by_the_guard_alone` (unseeded job: no G17, only the guard decides). `test_placement_na.py` + `test_placement_verification.py` via `test_slot.py -n 2`: 190 passed.
+- **Mutants (scratch copy, `-x`, focused):** M1 guard removed: killed by N3 (the old coordinator tests passed it, which was the gap). M2 `_has_text` back to the old rule: killed (dot, symbols). M3 `L*`/`N*` without the ignorable set: killed (U+3164, U+115F). M4 no member-provider check: killed by N2.
+- **Checks:** `ruff check`: `All checks passed!`; `ruff format --check` (both changed files): `2 files already formatted`; mypy on `placement_verification.py`: `Success: no issues found in 1 source file`.
+- **Not run:** `test_automatic_gate_sweep.py` (brief limited the run to the changed test files; the change only narrows what counts as evidence); full suite; live calls. The whitespace-only `ruff format` edit came after the 190-test run.

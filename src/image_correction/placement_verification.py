@@ -344,10 +344,18 @@ def judge_placement_verification(
     )
 
 
-def _has_text(value: str) -> bool:
-    """Whether ``value`` shows at least one visible character (not blank, not zero-width)."""
+# Default_Ignorable_Code_Point letters (Unicode DerivedCoreProperties.txt): categories Lo that
+# render as nothing. ``unicodedata`` has no such property and the rest of the set is Cf/Mn/Zs,
+# which the category test already drops. Protocol-bound (Unicode data), not a language rule.
+_IGNORABLE_LETTERS: Final = frozenset("ᅟᅠㅤﾠ")
 
-    return any(not char.isspace() and unicodedata.category(char) != "Cf" for char in value)
+
+def _has_text(value: str) -> bool:
+    """Whether ``value`` holds at least one visible letter or digit (``L*``/``N*``)."""
+
+    return any(
+        unicodedata.category(char)[0] in "LN" and char not in _IGNORABLE_LETTERS for char in value
+    )
 
 
 def _accepted_not_applicable(
@@ -371,7 +379,7 @@ def _accepted_not_applicable(
         verifier.relation != _NA_RELATION
         or not checks.automatic_boxes
         or verifier.verifier in placers
-        or any(member in placers for member in verifier.members)
+        or any(member in placers or member[0] == verifier.planner[0] for member in verifier.members)
     ):
         return frozenset()
     kinds = dict(checks.kinds)

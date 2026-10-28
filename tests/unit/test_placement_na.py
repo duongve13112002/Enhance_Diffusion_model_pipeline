@@ -236,6 +236,79 @@ def test_row_15_blank_or_zero_width_evidence_is_refused(note: str) -> None:
     assert missing.reasons == (pv.REASON_UNCONFIRMED_NOT_APPLICABLE,)
 
 
+@pytest.mark.parametrize(
+    "note",
+    [
+        ".",
+        "?!...,;:-",
+        "•©→+=",
+        "ㅤ",
+        "ᅟ",
+        "ᅠ",
+        "ﾠ",
+        "่́̀",
+        "‍⁠﻿",
+        f"ㅤ {chr(0x115F)}\t{chr(0xFFA0)}　",
+        ". ㅤ -",
+    ],
+    ids=[
+        "dot",
+        "punctuation",
+        "symbols",
+        "hangul-filler",
+        "choseong-filler",
+        "jungseong-filler",
+        "halfwidth-filler",
+        "combining-marks",
+        "format-only",
+        "filler-plus-space",
+        "punctuation-plus-filler",
+    ],
+)
+def test_n1_evidence_without_a_visible_letter_or_digit_is_refused(note: str) -> None:
+    judgement = na_judge(checks=na_checks(evidence=(("q0", "seen"), ("q1", note))))
+    assert judgement.reasons == (pv.REASON_UNCONFIRMED_NOT_APPLICABLE,)
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "không khí ấm cúng không thể thấy được trong ảnh",
+        "บรรยากาศอบอุ่นไม่สามารถแสดงในภาพ",
+        "7",
+        ". ㅤ mood",
+    ],
+    ids=["vietnamese", "thai", "digit", "letter-after-filler"],
+)
+def test_n1_real_evidence_in_any_script_still_counts(note: str) -> None:
+    judgement = na_judge(checks=na_checks(evidence=(("q0", "seen"), ("q1", note))))
+    assert judgement.verified, judgement.reasons
+    assert accepted(judgement) == ("q1",)
+
+
+def test_n2_every_merged_escalation_member_must_be_a_different_provider() -> None:
+    # A merged escalation whose second verifier shares the planner's provider (a different
+    # model, listed, not a placer) is independent for the satisfied path (decision 502) but
+    # cannot confirm a placer-not_applicable id.
+    sibling = ("local", "qwen35-7b")
+    policy = pv.PlacementVerificationPolicy(
+        "independent",
+        (pv.ListedVerifier(*HAIKU), pv.ListedVerifier(*sibling)),
+        frozenset({"global"}),
+    )
+    merged = verifier_facts(members=(HAIKU, sibling))
+    assert judge(policy=policy, verifier=merged).verified
+    refused = na_judge(policy=policy, verifier=merged)
+    assert refused.reasons == (pv.REASON_UNCONFIRMED_NOT_APPLICABLE,)
+    other = ("gemini", "gemini-judge")
+    clean = pv.PlacementVerificationPolicy(
+        "independent",
+        (pv.ListedVerifier(*HAIKU), pv.ListedVerifier(*other)),
+        frozenset({"global"}),
+    )
+    assert na_judge(policy=clean, verifier=verifier_facts(members=(HAIKU, other))).verified
+
+
 def test_p16_the_verdict_text_is_not_a_license_and_a_failed_gate_still_refuses() -> None:
     # A not_applicable whose evidence describes a violation passes only for a listed kind; for
     # any other kind the kind check refuses it. The reply text never lifts the gate: a verifier
@@ -1061,6 +1134,29 @@ async def test_an_open_not_applicable_never_passes_without_a_placement_judgement
     assert (
         pv.PLACEMENT_INDEPENDENTLY_VERIFIED not in disposition(store, final.job_id)["reason_codes"]
     )
+
+
+@pytest.mark.asyncio
+async def test_n3_a_pass_holding_an_open_not_applicable_is_blocked_by_the_guard_alone(
+    project_tmp: Path,
+) -> None:
+    # No planning artifact is frozen, so the job holds no automatic placement: G17 and the
+    # decision-502 pass condition both stay out of the way and only
+    # ``_answered_open_not_applicable`` stands between the gate's coverage and the pass.
+    from test_automatic_mode import disposition
+
+    store, final = await run(
+        project_tmp,
+        "na-guard-alone",
+        policy=policy_for(frozenset({"entity"})),
+        seeded=False,
+        mutate_result=open_not_applicable,
+        plan_changes=mark_entity_not_applicable,
+    )
+    record = disposition(store, final.job_id)
+    assert final.state is not CorrectionJobState.COMPLETED, record
+    assert final.reason_code != "candidate_accepted_automatically"
+    assert pv.PLACEMENT_INDEPENDENTLY_VERIFIED not in record["reason_codes"]
 
 
 def test_the_open_row_guard_reads_only_the_frozen_flag_and_the_report() -> None:
