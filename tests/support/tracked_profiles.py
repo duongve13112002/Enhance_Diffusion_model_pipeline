@@ -35,6 +35,9 @@ NON_RUNTIME_TOOL_PROFILES: dict[str, str] = {
     "configs/services/concept-models.h200.example.yaml": (
         "concept_model_pool block (concept_model_pool.load_concept_model_pool), H200 board"
     ),
+    "configs/services/concept-models.l40s.example.yaml": (
+        "concept_model_pool block (concept_model_pool.load_concept_model_pool), Vast L40S board"
+    ),
     "configs/services/diacritics-restorer.example.yaml": (
         "diacritics_restorer block (diacritics_restoration.load_restorer_profile)"
     ),

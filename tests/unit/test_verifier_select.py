@@ -683,7 +683,9 @@ def test_descriptors_that_disagree_on_the_vision_identity_are_a_test_error() -> 
 def test_tracked_profiles_load_and_select_the_qwen_self_check(name: str) -> None:
     resolved = load_runtime_settings(f"configs/{name}.yaml", ROOT)
     selection = resolved.settings.verification
-    assert (selection.provider_id, selection.model_id) == ("local", APPROVED_QWEN_MODEL_ID)
+    # Decision 218: the H200 profile selects the registered Qwen3.8-27B; the others the 2B.
+    expected = "qwen38-27b" if name == "linux-h200" else APPROVED_QWEN_MODEL_ID
+    assert (selection.provider_id, selection.model_id) == ("local", expected)
 
 
 # --- Factory: dispatch on verification.provider_id only. ------------------------------------

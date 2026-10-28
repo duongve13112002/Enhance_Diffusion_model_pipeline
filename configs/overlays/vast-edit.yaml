@@ -1,0 +1,34 @@
+# Vast edit flow overlay (R3 batch F; decisions 455, 459, 460, 485, 489, 492, R-261): the
+# correction run consults the knowledge service for approved references (mode auto) and the merged
+# VLM call gets the retrieved concepts (merged-concepts.h200.example.yaml supplies merged_vlm). Not a
+# runtime profile; merged by image_correction.vast_flow_profile over the rendered Vast profile.
+# The knowledge service is the host's own loopback service (port 8092); the auto-bundle lifetimes
+# cover the longest correction job (knowledge.auto_bundle.deadline_margin_seconds on top).
+correction:
+  references:
+    mode: auto
+    knowledge:
+      base_url: http://127.0.0.1:8092
+      allow_remote_endpoint: false
+      api_key_file: .secrets/knowledge-correction.api-key
+      tls_ca_bundle_file: null
+      connect_timeout_seconds: 3.0
+      read_timeout_seconds: 60.0
+      total_deadline_seconds: 180.0
+      max_attempts: 1
+      retry_backoff_seconds: 0.0
+      cancel_poll_interval_seconds: 0.05
+      max_bundle_bytes: 1048576
+      max_blob_bytes: 8388608
+      max_total_blob_bytes: 33554432
+      allowed_media_types: [image/png, image/jpeg, image/webp]
+knowledge:
+  auto_bundle:
+    enabled: true
+    max_age_seconds: 8700
+    min_rights_validity_seconds: 8700
+    principals:
+      correction_retrieval:
+        api_key_file: .secrets/knowledge-correction.api-key
+      generation_retrieval:
+        api_key_file: .secrets/knowledge-generation.api-key

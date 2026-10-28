@@ -36,6 +36,7 @@ from image_correction.config import (
     RuntimeSettings,
     runtime_settings_identity_payload,
 )
+from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
 from image_correction.planner_attribution import planner_provider_label
 from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID, ExtractionMethod
 from image_correction.requirement_planner import PlannerProviderKind
@@ -618,8 +619,12 @@ MERGED_DIGESTS = {
     "dev+pc_r1": "a47f504906600b35c80421e2bb6e8feec62357edf9a57747002f21f2a9eac275",
     "dev+pc_r2": "bee41f34ca99fd27836ceb06ccdb1338207ab4895e0cea08695ec309bf183103",
     "dev+local": "ab5a93712860ab06a27a03117900ef533919ee1497ff6b7ed153bde56d8ca925",
-    "linux-h200+bare": "4ce0fe752a6b92213ebbc2aa7f871e1059f971cde31619539a0d2e251417474a",
-    "linux-h200+arm412": "f345befbaf5def111fc51f63c97ba9ba213903828fc1d8c4f3695ed408c98dce",
+    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
+    # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
+    # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
+    # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
+    "linux-h200+bare": "3ebc254fbd24dc0f2ec50ff6f457ecbb3d6680a25a7c02447b2678dcd420d4db",
+    "linux-h200+arm412": "98f800b18cd82e10f91adad99df1e0ecac2db9e7cab0244b5faaf3c2a39155e3",
 }
 
 
@@ -649,6 +654,39 @@ def canonical_sha256(payload: Mapping[str, Any]) -> str:
             payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
         ).encode()
     ).hexdigest()
+
+
+def _revert_h200_27b_selection(payload: dict[str, Any]) -> None:
+    """Put the Qwen3.5-2B selection back into an identity payload of the H200 profile."""
+
+    two_b = APPROVED_VLM_GGUF_IDENTITIES[APPROVED_QWEN_MODEL_ID]
+    payload["verification"]["model_id"] = two_b.model_id
+    payload["verification"]["independence_scope"] = "trust_all"
+    vision = payload["vision"]
+    model_dir = f"./models/{two_b.model_id}"
+    vision.update(
+        model_alias=two_b.model_id,
+        artifact_repository=two_b.repository,
+        artifact_revision=two_b.revision,
+        gguf_filename=two_b.model_filename,
+        gguf_sha256=two_b.model_sha256,
+        mmproj_filename=two_b.projector_filename,
+        mmproj_sha256=two_b.projector_sha256,
+        artifact_manifest_path=f"{model_dir}/.artifact-manifest.json",
+        gguf_model_path=f"{model_dir}/{two_b.model_filename}",
+        mmproj_path=f"{model_dir}/{two_b.projector_filename}",
+    )
+    vision["resources"]["gpu_vram_budget_bytes"] = {0: 3221225472}
+    vision["resources"]["ram_budget_bytes"] = 4294967296
+    for provider in payload["vlm"]["providers"].values():
+        provider.update(
+            family=two_b.family,
+            variant=two_b.variant,
+            model_id=two_b.model_id,
+            artifact_repository=two_b.repository,
+            artifact_revision=two_b.revision,
+            artifact_hashes={"checkpoint": two_b.model_sha256, "projector": two_b.projector_sha256},
+        )
 
 
 @pytest.mark.parametrize("key", sorted(COMPOSITIONS))
@@ -715,6 +753,8 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
             del pipeline[name]
     for route in (payload.get("editor") or {}).get("openai_images_routes", {}).values():
         route.pop("reference_long_side", None)
+    if key.startswith("linux-h200"):
+        _revert_h200_27b_selection(payload)
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.

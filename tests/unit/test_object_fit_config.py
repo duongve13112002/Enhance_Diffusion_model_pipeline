@@ -26,10 +26,13 @@ from image_correction.reviewed_authorizations import _canonical_json, runtime_co
 from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
+# Overlays are partial files merged over a full profile, which declares the block; an overlay that
+# repeated it would override the host's own value (the Vast flow overlays set ``correction`` keys).
 PROFILES = sorted(
     path
     for path in tracked_configs(ROOT, "*.yaml")
-    if isinstance(yaml.safe_load(path.read_text(encoding="utf-8")), dict)
+    if "overlays" not in path.relative_to(ROOT).parts
+    and isinstance(yaml.safe_load(path.read_text(encoding="utf-8")), dict)
     and isinstance(yaml.safe_load(path.read_text(encoding="utf-8")).get("correction"), dict)
 )
 
@@ -55,7 +58,9 @@ PROFILES = sorted(
 # f5b06d7a, linux-h200 6c5598ca, klein-9b c6db0151, klein 0fb65342, r1-private 400a5adf).
 PRE_BLOCK_DIGESTS = {
     "configs/dev.yaml": "69c84d61fcd3947fb5b6db994bae0deae540f419749fed219c286e70483bafd4",
-    "configs/linux-h200.yaml": "4ce0fe752a6b92213ebbc2aa7f871e1059f971cde31619539a0d2e251417474a",
+    # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
+    # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
+    "configs/linux-h200.yaml": "3ebc254fbd24dc0f2ec50ff6f457ecbb3d6680a25a7c02447b2678dcd420d4db",
     "configs/services/correction.example.yaml": (
         "3b29aad4248a451fc84f3626099a3adb7794e0b4948f8cb06d7c27202a84ed3c"
     ),

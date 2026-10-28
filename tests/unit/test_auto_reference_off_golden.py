@@ -370,7 +370,11 @@ EXPECTED_PROFILE_DIGESTS = {
     # Merge of root 84d244db: recomputed (see the dev comment above).
     # Integration merge 2026-10-23: recomputed (see the dev comment above).
     # T-CFG (decisions 498, 499): as dev (0e32c701... is the previous digest).
-    "configs/linux-h200.yaml": "4ce0fe752a6b92213ebbc2aa7f871e1059f971cde31619539a0d2e251417474a",
+    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the Qwen3.8-27B VLM selection,
+    # scope trust_all and the 45 GB VLM budget key on top of T-CFG, T-PLACE and E1 (4ce0fe75...
+    # is the r3-merge digest). Proof: reverting that selection in the identity payload
+    # (test_vlm_provider_neutral._revert_h200_27b_selection) reproduces 4ce0fe75... exactly.
+    "configs/linux-h200.yaml": "3ebc254fbd24dc0f2ec50ff6f457ecbb3d6680a25a7c02447b2678dcd420d4db",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the

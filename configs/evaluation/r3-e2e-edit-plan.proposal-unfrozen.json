@@ -1,0 +1,205 @@
+{
+  "schema": "r3-e2e-edit-plan/1",
+  "registered_set": "PROPOSAL-UNFROZEN (decisions 459, 460, 483; drafted 2026-10-23 for user approval): not registered, not frozen, not user-approved; 30 edit jobs; sources are not chosen, so every digest is zero",
+  "output_root": "runs/r3-e2e-h200-edit",
+  "job_deadline_seconds": 3600,
+  "run_deadline_seconds": 14400,
+  "cancel_grace_seconds": 120,
+  "poll_interval_seconds": 5,
+  "inter_job_cooldown_seconds": 60,
+  "provider_profile_id": "flux2-klein-images-edit",
+  "policy": {
+    "allow_cloud": false,
+    "allow_pose_change": false,
+    "allow_layout_change": false,
+    "allow_global_edit": false,
+    "placement_approval": "review_required",
+    "preservation_mode": "semantic",
+    "require_same_size": true,
+    "max_edit_rounds": null,
+    "max_reference_images": null,
+    "max_extra_vlm_calls": 1
+  },
+  "cases": [
+    {
+      "case_id": "edit-obj-01",
+      "prompt": "Add a small potted plant on the windowsill.",
+      "source_image": "data/r3-e2e-edit/sources/edit-obj-01.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-obj-02",
+      "prompt": "Remove the bicycle leaning against the wall.",
+      "source_image": "data/r3-e2e-edit/sources/edit-obj-02.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-obj-03",
+      "prompt": "Thay cái ghế nhựa bằng một cái ghế gỗ.",
+      "source_image": "data/r3-e2e-edit/sources/edit-obj-03.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-attr-01",
+      "prompt": "Make the car red.",
+      "source_image": "data/r3-e2e-edit/sources/edit-attr-01.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-attr-02",
+      "prompt": "Change her jacket from blue to dark green.",
+      "source_image": "data/r3-e2e-edit/sources/edit-attr-02.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-attr-03",
+      "prompt": "Làm cho chiếc áo sơ mi thành tay dài thay vì tay ngắn.",
+      "source_image": "data/r3-e2e-edit/sources/edit-attr-03.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-cnt-01",
+      "prompt": "Add three more oranges to the plate.",
+      "source_image": "data/r3-e2e-edit/sources/edit-cnt-01.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-cnt-02",
+      "prompt": "Remove one of the birds from the wire.",
+      "source_image": "data/r3-e2e-edit/sources/edit-cnt-02.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-cnt-03",
+      "prompt": "Giảm số nến trên bánh xuống còn bốn cây.",
+      "source_image": "data/r3-e2e-edit/sources/edit-cnt-03.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-cnt-04",
+      "prompt": "Add one more person to the group on the bench.",
+      "source_image": "data/r3-e2e-edit/sources/edit-cnt-04.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-idn-01",
+      "prompt": "Keep the same woman but give her short black hair.",
+      "source_image": "data/r3-e2e-edit/sources/edit-idn-01.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-idn-02",
+      "prompt": "Replace the dog with a golden retriever.",
+      "source_image": "data/r3-e2e-edit/sources/edit-idn-02.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-idn-03",
+      "prompt": "Keep the man's face unchanged and put him in a business suit.",
+      "source_image": "data/r3-e2e-edit/sources/edit-idn-03.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-rel-01",
+      "prompt": "Move the cat from the floor onto the sofa.",
+      "source_image": "data/r3-e2e-edit/sources/edit-rel-01.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-rel-02",
+      "prompt": "Put the lamp on the left side of the sofa instead of the right.",
+      "source_image": "data/r3-e2e-edit/sources/edit-rel-02.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-rel-03",
+      "prompt": "Make the child hold the balloon instead of the woman.",
+      "source_image": "data/r3-e2e-edit/sources/edit-rel-03.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-evt-01",
+      "prompt": "Make everyone raise their glasses as if making a toast.",
+      "source_image": "data/r3-e2e-edit/sources/edit-evt-01.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-evt-02",
+      "prompt": "Show the runner crossing the finish line with both arms raised.",
+      "source_image": "data/r3-e2e-edit/sources/edit-evt-02.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-evt-03",
+      "prompt": "Làm cho cô ấy đang cười thay vì nghiêm túc.",
+      "source_image": "data/r3-e2e-edit/sources/edit-evt-03.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-glb-01",
+      "prompt": "Change the scene from day to night, keeping everything else.",
+      "source_image": "data/r3-e2e-edit/sources/edit-glb-01.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-glb-02",
+      "prompt": "Turn the photo into a pencil sketch.",
+      "source_image": "data/r3-e2e-edit/sources/edit-glb-02.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-glb-03",
+      "prompt": "Make it look like winter, with snow on the ground and the roofs.",
+      "source_image": "data/r3-e2e-edit/sources/edit-glb-03.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-neg-01",
+      "prompt": "Remove all the people from the beach and keep the rest unchanged.",
+      "source_image": "data/r3-e2e-edit/sources/edit-neg-01.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-neg-02",
+      "prompt": "Remove everything from the table except the vase.",
+      "source_image": "data/r3-e2e-edit/sources/edit-neg-02.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-neg-03",
+      "prompt": "Chỉ xóa chiếc xe máy ở góc trái, đừng thêm hay đổi gì khác.",
+      "source_image": "data/r3-e2e-edit/sources/edit-neg-03.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-vn-01",
+      "prompt": "Dress the man in an áo ngũ thân and a khăn đóng.",
+      "source_image": "data/r3-e2e-edit/sources/edit-vn-01.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-vn-02",
+      "prompt": "Đổi bát mì trên bàn thành một bát phở bò.",
+      "source_image": "data/r3-e2e-edit/sources/edit-vn-02.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-vn-03",
+      "prompt": "Put Landmark 81 in the background behind her.",
+      "source_image": "data/r3-e2e-edit/sources/edit-vn-03.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-vn-04",
+      "prompt": "doi nen phia sau thanh Vinh Ha Long",
+      "source_image": "data/r3-e2e-edit/sources/edit-vn-04.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "case_id": "edit-vn-05",
+      "prompt": "Đổi hòn đá nhỏ ngoài biển thành Hòn Trống Mái.",
+      "source_image": "data/r3-e2e-edit/sources/edit-vn-05.png",
+      "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ]
+}

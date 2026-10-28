@@ -1339,7 +1339,11 @@ RESOLVED_STACK_SHA256: dict[str, str] = {
     "451": "2ae615fd1a451cb14032b6109ea04ed3b462ad8efcdedbcc2b18dfba07ab8a3d",
     "claude-escalation": "6a177b6dfadd8e0c432fc327bba41569dd1d9e406d8839487d6e501a1acf4797",
     "dev": "8708f2d48bc4301a48348601900a3aeecb26495ab0274790aafca28142630d6e",
-    "linux-h200": "19a488adf605bafe15a3b1334565fa8b55f2d47bfef872408246862aab235a41",
+    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
+    # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
+    # (19a488ad... is the r3-merge pin). Proof: the stack dump with
+    # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
+    "linux-h200": "43cbae0495724a34a38272629745b10e50319dd6fdbe64c464a40e483c37a606",
 }
 
 

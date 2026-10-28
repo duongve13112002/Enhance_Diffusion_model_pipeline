@@ -209,7 +209,10 @@ def test_a_probe_is_refused_for_a_service_without_image_probes() -> None:
         (lambda r: r["services"]["sglang"].update(remote_proxy_port=31999), "differs"),
         (lambda r: r["services"]["sglang"].update(model="Other-Model"), "differs"),
         (lambda r: r["services"]["vlm"].update(model="other-vlm"), "VLM"),
-        (lambda r: r["session"].update(target_minutes=361), "exceeds the host profile deadline"),
+        (
+            lambda r: r["session"].update(target_minutes=481, max_deadline_minutes=600),
+            "exceeds the host profile deadline",
+        ),
         (lambda r: r["services"]["vlm"].update(remote_proxy_port=30011), "equals|clash|share"),
     ],
 )

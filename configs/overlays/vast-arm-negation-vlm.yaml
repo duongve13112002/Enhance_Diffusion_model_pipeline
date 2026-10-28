@@ -1,0 +1,13 @@
+# Vast experiment arm (R3 batch F; decision 290(4)): negation in the reference retrieval is judged by
+# the VLM (needs references mode auto and a timeout; an unknown or failed reply refuses), with the
+# merged VLM call off (merged_vlm.mode on replaces the judge and refuses mode vlm). Applied after
+# vast-edit.yaml; compared with vast-arm-negation-word-list.yaml (comparison group
+# `negation-judgement`). Not a runtime profile.
+merged_vlm:
+  mode: "off"
+  concepts: null
+correction:
+  references:
+    negation_judgement:
+      mode: vlm
+      timeout_seconds: 120
