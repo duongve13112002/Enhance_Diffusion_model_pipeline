@@ -125,3 +125,23 @@ Checks run: `test_agy_sanitize`, `test_push_guard`, `test_pm_invariants`, `test_
 - Literals: `NON_MOVING_GIT`, `HEAD_MOVERS`, `MAYBE_EMPTY`, `GIT_PROGRAM` safety-bound; `MAX_PASSES` safety-bound.
 - Checks: `test_push_guard`, `test_pm_invariants`, `test_agy_sanitize`, `test_agy_lib`, `test_cli_worker_live`, `test_clean_checkout` through `test_slot.py` `-n 2`: 437 passed. `ruff format --check tools/agent-workflow`: `60 files already formatted`; `ruff check`: `All checks passed!`; mypy on the 6 changed files: only the old `hooks/process_guard.py:1171` error. Mutants (scratch copy, focused tests), all killed: (1) F1 guard ignores `MAYBE_EMPTY`; (2) F2 one pass; (3) F3 unknown subcommand trusted; (4) F3 `-c alias.*` ignored; (5) F4 `try` back outside the loop.
 - Found on the way: a literal NUL byte and real newlines inside string literals (shell heredoc escaping) were fixed before the first run; a 100000-character parametrize id broke `PYTEST_CURRENT_TEST` (ids added).
+
+## Review 2 (delta `326d48f2..18c41ee3`, decision 112)
+
+**PASS.** No new P0-P2 finding. Probes ran against the real `tool_guard.evaluate`, the real `agy-lib.ps1` lint and the real `ci_watch_alive`; scratch removed.
+
+| Finding | Status | Evidence |
+|---|---|---|
+| F1 possibly-empty word after `--` | fixed | with a valid marker: `-- $v`, `"$v"`, `${v}`, `$env:V`, `(Get-Item nothing*)`, `$(...)`, `%FILES%` all `B`; `-C x checkout -- $v` `B`; redirections after `--` (`2>&1`, `>nul`, `<nul`, `&>`, `\|`) `B`; `-- a.txt` and `-- a.txt 2>&1` stay `A` |
+| F2 sanitizer (rule order, case) | fixed | real lint over JSON-escaped `.venv\\lib`, `.secrets\\\\srv`, `.VENV/`, `.SECRETS\`, `.venvc:/`, `.venv~user/`, `[.venv]\\\\lib`: 0 violations; fuzz seeds 1-3 (4500 lines): 0 violations (round 1: 6); 300000 random strings: 0 `RuntimeError` (no spurious refusal); ordinary text keeps its meaning |
+| F3 alias / `update-ref` / `symbolic-ref` | fixed | `git co other && git push`, `git sw`, `git co -- x`, `git-co`, `git-checkout(.exe)`, `git-switch`, `GIT-CO`, `update-ref`, `symbolic-ref HEAD refs/heads/x` (also `-m why`, `--`, `--no-recurse`) all `B`; reads (`symbolic-ref HEAD`, `--short`, `-q`) `A`; `git-push` without a marker `B`; `-c alias.*` `B` through git_guard |
+| F4 damaged watcher record | fixed | deep nesting, 400-digit `created` or `pid`, `NaN`/`Infinity`, invalid UTF-8, each beside a live record: `True`; damaged only: `False` |
+| F5 docs | fixed | the "main after decision 260" sentence is gone; `docs/agent-workflow.md` 5902 of 6000 characters. Decision 510 still has no `DECISIONS_INDEX` row (PM-owned, acknowledged) |
+
+Residual, nonblocking (P3):
+- R1: an allowlisted built-in that carries `-c alias.*` or `--config-env=alias.*` (`git -c alias.x=y push`) is treated as a mover, so `_push_reasons` skips its own marker check (`tool_guard.py` `_moves_head` then `continue`). Today the `-c` form is blocked by git_guard and `--config-env` is `redirected` (allowed before this delta too), so no new bypass; it would matter only if git_guard were set to `warn` or `off`. Fix: check `sub == "push"` before the mover branch.
+- R2: over-blocking. `git stash list && git push` and `git read-tree`/`git merge-file`/`git svn` before a push are refused as "maybe an alias" or HEAD movers (reason shown). Fix: add read-only stash forms and the plumbing names to `NON_MOVING_GIT` if it gets in the way.
+- R3: `symbolic-ref --del HEAD` and `-qd HEAD` (abbreviated or clustered delete) count as a read; git refuses to delete HEAD, so no effect.
+- R4: on several files, `agy_sanitize.main` rewrites the earlier files before it refuses a later unsettled one (a failed run leaves a part-sanitized `notes/`; `gemini-ws.ps1` then throws, so no job starts).
+
+Mutants (scratch copy, focused tests, `-n 2`): M1 `MAYBE_EMPTY` without `$`/backtick: killed (8 failed); M2 `alias_cfg` ignored for built-ins: killed (2 failed); M3 `MAX_PASSES` 8 to 1: killed (55 failed). `not_run`: the author's 437 tests, ruff and mypy (no suspicion; the author ran them once on these bytes); Linux branch (no host).
