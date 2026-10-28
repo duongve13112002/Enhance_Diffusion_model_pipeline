@@ -297,7 +297,8 @@ def test_concept_description_contract_refuses_unsafe_text(description: str) -> N
 @pytest.fixture
 def profile(project_root: Path, project_tmp: Path) -> CuratorImportProfile:
     staging = (project_tmp / "staging").relative_to(project_root).as_posix()
-    return example_profile(project_root, staging_dir=staging)
+    # The committed example is opt-out of the cloud (decision 499(3)); this fixture opts in.
+    return example_profile(project_root, staging_dir=staging, cloud_use="granted")
 
 
 @pytest.fixture

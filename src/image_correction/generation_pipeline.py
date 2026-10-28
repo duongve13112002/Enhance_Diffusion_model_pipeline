@@ -5139,9 +5139,11 @@ class GenerationPipelineService:
         later resume owns the job (the writer's ``epoch`` is no longer the stored one: nothing
         is written, whatever the attempt), else ``failed``. An earlier attempt of this call that
         raised an unknown error may have committed before it raised: a later "already
-        terminal" is then this writer's own row, so it still counts as ``written``."""
+        terminal" counts as ``written`` only when the stored row proves it is this writer's
+        (same resume epoch and the state and reason of an attempt that raised); a row of a
+        successor, or of any other writer, stays ``already_terminal``."""
 
-        maybe_committed = False
+        raised: list[tuple[GenerationJobState, str]] = []
         for state, reason, update, replace_record in attempts:
             assert state in TERMINAL_STATES
             try:
@@ -5156,15 +5158,42 @@ class GenerationPipelineService:
                     replace_record=replace_record,
                     expected_resumes=epoch,
                 )
-                return "written" if applied or maybe_committed else "already_terminal"
+                if applied or not raised:
+                    return "written" if applied else "already_terminal"
+                return (
+                    "written"
+                    if await self._is_own_row(job_id, epoch, raised)
+                    else ("already_terminal")
+                )
             except GenerationJobConflictError as error:
                 if error.code == "job_superseded":
                     return "superseded"
                 logger.error("generation job %s finalize failed: %s", job_id, type(error).__name__)
             except Exception as error:
-                maybe_committed = True
+                raised.append((state, reason))
                 logger.error("generation job %s finalize failed: %s", job_id, type(error).__name__)
         return "failed"
+
+    async def _is_own_row(
+        self, job_id: str, epoch: int, raised: Sequence[tuple[GenerationJobState, str]]
+    ) -> bool:
+        """Whether the stored terminal row is one an attempt of this writer may have written.
+
+        A successor resumed the job (another epoch), or another writer ended it (a cancel or a
+        completion with another state or reason), leaves a row that is not this writer's. An
+        unreadable job proves nothing, so it is not this writer's either (fail closed).
+        """
+
+        try:
+            job = await self._db(self._store.get_job, job_id)
+        except Exception as error:
+            logger.error("generation job %s read failed: %s", job_id, type(error).__name__)
+            return False
+        return (
+            job is not None
+            and _resumes_of(job.record) == epoch
+            and (job.state, job.reason_code) in raised
+        )
 
     async def _reap_stranded(self) -> None:
         """Retry the terminal write of jobs whose every attempt failed (a transient lock)."""

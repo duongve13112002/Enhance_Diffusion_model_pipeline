@@ -224,6 +224,11 @@ def test_the_profile_cloud_use_decides_the_imported_cloud_permission(project_tmp
     assert not may_send_to_cloud(denied, require_retention=False)
 
 
+def test_the_committed_curator_example_is_opt_out_of_the_cloud() -> None:
+    # Decision 499(3): cloud use is opt-in, so the committed profile imports denied (R1-4).
+    assert example_profile(ROOT).cloud_use == "denied"
+
+
 def test_granted_cloud_use_does_not_change_any_other_permission() -> None:
     profile = example_profile(ROOT)
     for rule in profile.licenses.values():
@@ -503,6 +508,14 @@ ZERO_WIDTH = "\u200b"
         "\ufeffrights-class:rnd_noncommercial",
         "\uff52ights-class:rnd_noncommercial",
         "CC0-1.0 rights-class:rnd_noncommercial",
+        "rights\u2212class:rnd_noncommercial",  # minus sign (R1-3)
+        "r\u0456ghts-class:rnd_noncommercial",  # Cyrillic dotted i
+        "r\u0131ghts-class:rnd_noncommercial",  # dotless i
+        "rights-\u0441lass:rnd_noncommercial",  # Cyrillic es: no Latin letter in its name
+        "rights\x00-class:rnd_noncommercial",
+        "ri\u0301ghts-class:rnd_noncommercial",  # combining acute
+        "rights_class:rnd_noncommercial",
+        "rights.class/rnd_noncommercial",
     ],
 )
 def test_cf1_a_look_alike_class_marker_permits_nothing(spoof: str) -> None:
@@ -568,8 +581,42 @@ def test_property_cf1_an_id_is_ordinary_only_when_it_holds_no_marker(
     permitted = license_class_permits(licence, use, uses)
     if licence.startswith(MARKER):
         assert permitted is (licence == MARKER + "rnd_noncommercial")
-    elif "rights" not in licence.casefold():
+    elif licence.isascii() and "rights" not in licence.casefold():
         assert permitted is True
+
+
+# Characters a spoofer may insert: control, format, space, mark, dash and symbol classes (R1-3).
+INSERTED = st.characters(
+    whitelist_categories=("Cc", "Cf", "Mn", "Zs", "Zl", "Zp", "Pd", "Sm"), codec="utf-8"
+)
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    inserts=st.lists(
+        st.tuples(st.integers(min_value=0, max_value=len(MARKER + "rnd_noncommercial")), INSERTED),
+        min_size=1,
+        max_size=4,
+    ),
+    use=st.sampled_from(list(RightsClassUse)),
+)
+def test_property_r1_3_inserting_any_separator_class_into_the_marker_permits_nothing(
+    inserts: list[tuple[int, str]], use: RightsClassUse
+) -> None:
+    uses = parse_rights_class_uses({"rnd_noncommercial": EVERY_USE})
+    text = MARKER + "rnd_noncommercial"
+    for position, char in inserts:
+        text = text[:position] + char + text[position:]
+    assert text != MARKER + "rnd_noncommercial"
+    assert license_class_permits(text, use, uses) is False
+
+
+@pytest.mark.parametrize(
+    "licence", ["CC0-1.0", "CC-BY-4.0", "CC-BY-SA-3.0-DE", "Lizenz-\u00e4\u00f6"]
+)
+def test_r1_3_ordinary_licence_ids_stay_ordinary(licence: str) -> None:
+    uses = parse_rights_class_uses({"rnd_noncommercial": ["publish"]})
+    assert license_class_permits(licence, RightsClassUse.TRAINING, uses) is True
 
 
 def test_cf2_the_cloud_grant_is_import_wide_and_a_row_has_no_cloud_field() -> None:

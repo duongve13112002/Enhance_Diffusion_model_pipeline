@@ -951,6 +951,17 @@ async def test_import_approve_build_activate_retrieves_only_the_approved_asset(
     assert result.candidates[0].binding.decision is BindingDecision.ACCEPTED
 
 
+def _grant_cloud_use(root: Path) -> None:
+    """Opt the copied example profile's import into the cloud (it commits ``denied``)."""
+
+    path = root / EXAMPLE_PROFILE
+    text = path.read_text(encoding="utf-8")
+    assert text.count("  cloud_use: denied\n") == 1
+    path.write_text(
+        text.replace("  cloud_use: denied\n", "  cloud_use: granted\n"), encoding="utf-8"
+    )
+
+
 def _set_class_uses(root: Path, uses: list[str]) -> None:
     path = root / CONFIG_NAME
     payload = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -1044,13 +1055,14 @@ async def test_curator_freeze_projects_a_class_record_only_into_its_permitted_us
     in_cloud_verifier: bool,
 ) -> None:
     _set_class_uses(curator_project, uses)
+    _grant_cloud_use(curator_project)
     asset_id = await asyncio.to_thread(_import_and_approve_hau_dong, project_root, curator_project)
 
     bundle = await _freeze_hau_dong(curator_project, asset_id)
 
     assert [e.reference_asset_id for e in bundle.verifier_projection] == [asset_id]
     assert bool(bundle.editor_projection) is in_editor
-    # The example profile imports with cloud_use granted (decision 498): the cloud verifier
+    # The import is opted in with cloud_use granted (decision 498): the cloud verifier
     # holds the record exactly when the class permits cloud_vlm; the cloud editor needs its own
     # cloud_editor_reference use, which neither case lists.
     assert bool(bundle.cloud_verifier_projection) is in_cloud_verifier

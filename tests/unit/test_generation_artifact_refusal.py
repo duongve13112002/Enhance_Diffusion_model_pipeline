@@ -418,3 +418,69 @@ async def test_cf8_an_error_after_the_commit_still_counts_as_this_writers_row(
     again = await service._write_terminal(crashed.job_id, attempts, 0)
     assert again == "already_terminal"
     await asyncio.wait_for(service.aclose(), timeout=30)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("successor", ["other_writer", "resumed_run"])
+async def test_r1_5_an_error_before_a_successor_ends_the_job_is_not_this_writers_row(
+    tmp_path: Path, successor: str
+) -> None:
+    """The first attempt raises without committing; a successor then ends the job. The
+    second attempt sees a terminal job, but the row is not this writer's (another state or
+    reason, or another resume epoch), so it is ``already_terminal`` and nothing is announced."""
+
+    crashed = await crash(tmp_path, at="generate2", seed=40)
+    service, _, _ = make_service(
+        tmp_path,
+        ScriptedStages(crashed.settings),
+        settings=crashed.settings,
+        store=crashed.store,
+        config_sha256=CONFIG,
+    )
+    store = crashed.store
+    real = store.finalize
+    calls: list[int] = []
+
+    def successor_ends_then_raise(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            if successor == "other_writer":
+                real(
+                    crashed.job_id,
+                    expected_version=None,
+                    terminal_state=State.CANCELLED,
+                    reason_code="done",
+                    record_update=None,
+                    now=NOW,
+                )
+            else:
+                # A later resume owns the job and ends it with the very state and reason the
+                # stale writer tried: only the resume epoch tells the rows apart.
+                job = store.get_job(crashed.job_id)
+                assert job is not None
+                store.claim_resume(
+                    crashed.job_id, expected_version=job.version, now=NOW, config_sha256=CONFIG
+                )
+                real(
+                    crashed.job_id,
+                    expected_version=None,
+                    terminal_state=State.FAILED,
+                    reason_code="first",
+                    record_update={},
+                    now=NOW,
+                    expected_resumes=1,
+                )
+            raise RuntimeError("connection lost before the commit")
+        return real(*args, **kwargs)
+
+    store.finalize = successor_ends_then_raise  # type: ignore[method-assign]
+    attempts = [
+        (State.FAILED, "first", {}, False),
+        (State.FAILED, "second", {}, True),
+    ]
+    outcome = await service._write_terminal(crashed.job_id, attempts, 0)
+    assert outcome == "already_terminal" and len(calls) == 2
+    stored = job_of(crashed)
+    assert stored.terminal and stored.reason_code != "second"
+    store.finalize = real  # type: ignore[method-assign]
+    await asyncio.wait_for(service.aclose(), timeout=30)

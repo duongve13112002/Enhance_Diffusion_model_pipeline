@@ -85,6 +85,8 @@ def _rel(project_root: Path, path: Path) -> str:
 
 def _profile_in(project_root: Path, project_tmp: Path, **overrides: Any) -> CuratorImportProfile:
     staging = _rel(project_root, project_tmp / "staging")
+    # The committed example is opt-out of the cloud (decision 499(3)); these tests opt in.
+    overrides.setdefault("cloud_use", "granted")
     return example_profile(project_root, staging_dir=staging, **overrides)
 
 
@@ -157,12 +159,13 @@ def _codes(issues: Any) -> list[str]:
 def test_example_profile_loads_and_no_row_grants_cloud(profile: CuratorImportProfile) -> None:
     # Decision 498: the cloud grant is the profile's cloud_use, never a licence row.
     assert profile.licenses
-    assert profile.cloud_use == "granted"
+    # The committed example is opt-out of the cloud (decision 499(3)); granted is a profile edit.
+    assert profile.cloud_use == "denied"
     for rule in profile.licenses.values():
         assert RightsAction.SEND_TO_CLOUD not in rule.granted_actions
-        denied = rights_permissions(rule, "denied")
-        assert denied[RightsAction.SEND_TO_CLOUD] is RightsDecision.DENIED
-        granted = rights_permissions(rule, profile.cloud_use)
+        committed = rights_permissions(rule, profile.cloud_use)
+        assert committed[RightsAction.SEND_TO_CLOUD] is RightsDecision.DENIED
+        granted = rights_permissions(rule, "granted")
         assert granted[RightsAction.SEND_TO_CLOUD] is RightsDecision.GRANTED
 
 
@@ -1141,7 +1144,7 @@ _CACHE: list[KnowledgeRecord] = []
 def _BASE_RECORDS() -> list[KnowledgeRecord]:  # noqa: N802
     if not _CACHE:
         root = Path(__file__).resolve().parents[2]
-        profile = example_profile(root)
+        profile = example_profile(root, cloud_use="granted")
         folder_files = {"a.png": png_bytes((9, 9, 9)), "b.png": png_bytes((99, 9, 9))}
         # Planning needs real files; build them in memory through the profile builders.
         import tempfile
@@ -1178,7 +1181,7 @@ _NAMES = st.text(
 @given(concepts=st.lists(_NAMES, min_size=1, max_size=3, unique_by=str.casefold))
 def test_property_folder_import_only_produces_pending_drafts(concepts: list[str]) -> None:
     root = Path(__file__).resolve().parents[2]
-    profile = example_profile(root)
+    profile = example_profile(root, cloud_use="granted")
     import tempfile
 
     with tempfile.TemporaryDirectory(dir=root / ".tmp") as scratch:

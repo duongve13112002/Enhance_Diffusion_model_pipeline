@@ -71,6 +71,7 @@ from image_correction.method_comparison import method_labels
 from image_correction.paths import ProjectPaths
 from image_correction.result_gate import FinalResultStatus
 from image_correction.vlm_selection import identity_digest
+from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import copy_tracked_tree
 from tests.unit.generation_acceptance_doubles import (
     DIFFERENT,
@@ -299,6 +300,7 @@ def test_a_profile_with_generation_or_correction_requires_the_block() -> None:
     with pytest.raises(ValidationError, match="count_verification is required"):
         RuntimeSettings.model_validate(payload)
     payload["correction"] = None
+    without_partial_results(payload)
     payload["generation_pipeline"] = None
     assert RuntimeSettings.model_validate(payload).count_verification is None
 

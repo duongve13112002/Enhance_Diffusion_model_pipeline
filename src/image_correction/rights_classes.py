@@ -115,22 +115,44 @@ def _class_name(license_id: str | None) -> str | None:
 _SPOOFED_CLASS = "?spoofed-marker"
 
 
-def _looks_like_class_marker(license_id: str) -> bool:
-    """Whether the id reads as the class marker after Unicode folding.
+# Safety-bound: scripts that hold Latin look-alike letters. An id that mixes ASCII letters with
+# one of these cannot be told from a spoof without the UTS #39 confusables table, which the
+# standard library lacks, so it is treated as a look-alike marker (fail closed).
+_LOOKALIKE_SCRIPTS = frozenset({"CYRILLIC", "GREEK", "COPTIC", "ARMENIAN", "CHEROKEE"})
+_MARKER_SKELETON = "".join(char for char in RIGHTS_CLASS_PREFIX if char.isalnum())
 
-    NFKC maps full-width forms to ASCII, casefolding drops case, and whitespace, format
-    characters (zero-width) and dash punctuation are normalised or removed, so ``Rights-Class:x``,
-    a zero-width or full-width variant and a Unicode hyphen all read as the marker.
+
+def _looks_like_class_marker(license_id: str) -> bool:
+    """Whether the id reads as the class marker, whatever is inserted between its letters.
+
+    The check is by class of character, not by a list. NFKC maps full-width and other
+    compatibility forms, casefolding drops case and NFKD splits off accents. Then every
+    control, format, space, mark, punctuation, dash and symbol character is dropped, so any
+    separator or invisible insertion leaves only letters and digits. A non-ASCII letter
+    whose Unicode name ends in one Latin letter (for example the Cyrillic dotted ``i`` or the
+    dotless ``i``) counts as that letter. The id is a look-alike when the remaining skeleton
+    holds ``rightsclass``, or when ASCII letters are mixed with letters of a script that has
+    Latin look-alikes (see ``_LOOKALIKE_SCRIPTS``).
     """
 
-    folded = unicodedata.normalize("NFKC", license_id).casefold()
-    kept: list[str] = []
-    for char in folded:
+    text = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", license_id).casefold())
+    skeleton: list[str] = []
+    has_ascii_letter = has_lookalike_script = False
+    for char in text:
         category = unicodedata.category(char)
-        if category == "Cf" or char.isspace():
+        if char.isascii():
+            if char.isalnum():
+                skeleton.append(char)
+                has_ascii_letter = has_ascii_letter or char.isalpha()
             continue
-        kept.append("-" if category == "Pd" else char)
-    return RIGHTS_CLASS_PREFIX in "".join(kept)
+        if category[0] != "L":
+            continue
+        name = unicodedata.name(char, "")
+        has_lookalike_script = has_lookalike_script or name.split(" ", 1)[0] in _LOOKALIKE_SCRIPTS
+        last = name.rsplit(" ", 1)[-1]
+        if len(last) == 1 and last.isascii() and last.isalpha():
+            skeleton.append(last.lower())
+    return _MARKER_SKELETON in "".join(skeleton) or (has_ascii_letter and has_lookalike_script)
 
 
 def class_permits(policy: RightsPolicy, use: RightsClassUse, uses: RightsClassUses) -> bool:
