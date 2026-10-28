@@ -1,0 +1,19 @@
+# Vast experiment arm (R3 batch F; decision 287a): automatic ADD re-plans placement on the fallback
+# editor when the primary editor fails ("neu co vast ai thi chay tren A thu xem co khac biet"). The
+# primary is FLUX.2 Klein and the fallback is Qwen-Image-2.1, the H200 editor order of decision 287(b)
+# (SDXL is the third and is the separate required arm); the Qwen candidate timeout and drain deadline
+# are the Qwen arm's (vast-edit-qwen.yaml). Applied after vast-edit.yaml; compared with
+# vast-arm-placement-primary-only.yaml (comparison group `placement-fallback`). Needs the FLUX and
+# the Qwen-Image listeners (flow `edit-replan`). Not a runtime profile.
+scaling:
+  drain_deadline_seconds: 2500
+correction:
+  service:
+    candidate_timeout_seconds: 2500.0
+    job_timeout_seconds: 7500.0
+  candidate_policy:
+    ordered_service_ids: [flux2-klein-images-edit]
+    fallback_service_ids: [qwen-image-images-edit]
+  review:
+    automatic_add:
+      placement_fallback: replan

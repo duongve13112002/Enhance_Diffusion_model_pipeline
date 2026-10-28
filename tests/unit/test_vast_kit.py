@@ -88,8 +88,16 @@ def _profile_json(path: Path) -> dict[str, object]:
 
 def test_script_set_is_the_documented_kit() -> None:
     names = {path.name for path in SCRIPTS}
-    # with_source_digest.sh is a command wrapper used by the requal-*-images-edit steps (Batch C).
-    assert names == {*ENTRY_SCRIPTS, "common.sh", "serve_common.sh", "with_source_digest.sh"}
+    # with_source_digest.sh is a command wrapper used by the requal-*-images-edit steps (Batch C);
+    # run_flow.sh starts the listeners of one flow around its driver (Batch F, tested in
+    # test_vast_flow_profile.py).
+    assert names == {
+        *ENTRY_SCRIPTS,
+        "common.sh",
+        "serve_common.sh",
+        "with_source_digest.sh",
+        "run_flow.sh",
+    }
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda path: path.name)
@@ -420,7 +428,7 @@ def test_run_plan_dry_run_lists_every_plan_command(tmp_path: Path) -> None:
             assert step["id"] in done.stdout, step["id"]
     assert "dependency_" not in done.stdout
     listed = _run_script(tmp_path, "run_plan.sh", "--list")
-    assert listed.returncode == 0 and "total estimate: 534 min" in listed.stdout
+    assert listed.returncode == 0 and "total estimate: 756 min" in listed.stdout
 
 
 @needs_bash

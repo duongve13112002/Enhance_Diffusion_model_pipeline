@@ -1,0 +1,103 @@
+{
+  "schema": "r3-e2e-edit-plan/1",
+  "registered_set": "PROPOSAL-UNFROZEN (decisions 341, 343, 485, 490; drafted 2026-10-23 for user approval): not registered, not frozen, not user-approved by this file; the 13 independent edit cases of data/requirement_experiment/extra_cases.txt section V a-c on the user's three source images (SHA-256 of each file), verbatim except the list number and the trailing grading note; case extra-edit-<letter><n> is item V.<letter>.<n> of the gold keyword map evaluation-data/r3-a0/kb-keyword-map-v1.json. NOT included: V.a.5 (continues the result of V.a.2) and V.d.1-3 (sources are generation-flow results that are wrong); they need outputs of a run and cannot be a static plan",
+  "output_root": "runs/r3-e2e-h200-set-extra-edit",
+  "job_deadline_seconds": 3600,
+  "run_deadline_seconds": 14400,
+  "cancel_grace_seconds": 120,
+  "poll_interval_seconds": 5,
+  "inter_job_cooldown_seconds": 10,
+  "provider_profile_id": "flux2-klein-images-edit",
+  "policy": {
+    "allow_cloud": false,
+    "allow_pose_change": false,
+    "allow_layout_change": false,
+    "allow_global_edit": false,
+    "placement_approval": "review_required",
+    "preservation_mode": "semantic",
+    "require_same_size": true,
+    "max_edit_rounds": null,
+    "max_reference_images": null,
+    "max_extra_vlm_calls": 1
+  },
+  "cases": [
+    {
+      "case_id": "extra-edit-a1",
+      "prompt": "Bỏ bó hoa đi",
+      "source_image": "data/requirement_experiment/generate_image/co_gai_ao_dai.jpg",
+      "source_sha256": "b9cc3ab1f64dc858d3c7ddc87921aa30670e182a9a3f05321c872e69ea0d7004"
+    },
+    {
+      "case_id": "extra-edit-a2",
+      "prompt": "Đổi áo dài sang màu đỏ",
+      "source_image": "data/requirement_experiment/generate_image/co_gai_ao_dai.jpg",
+      "source_sha256": "b9cc3ab1f64dc858d3c7ddc87921aa30670e182a9a3f05321c872e69ea0d7004"
+    },
+    {
+      "case_id": "extra-edit-a3",
+      "prompt": "Thay bó hoa bằng một chiếc nón lá",
+      "source_image": "data/requirement_experiment/generate_image/co_gai_ao_dai.jpg",
+      "source_sha256": "b9cc3ab1f64dc858d3c7ddc87921aa30670e182a9a3f05321c872e69ea0d7004"
+    },
+    {
+      "case_id": "extra-edit-a4",
+      "prompt": "Make her look 60 years old",
+      "source_image": "data/requirement_experiment/generate_image/co_gai_ao_dai.jpg",
+      "source_sha256": "b9cc3ab1f64dc858d3c7ddc87921aa30670e182a9a3f05321c872e69ea0d7004"
+    },
+    {
+      "case_id": "extra-edit-b1",
+      "prompt": "Xóa logo Bernie trên ảnh",
+      "source_image": "data/requirement_experiment/generate_image/be_trai.webp",
+      "source_sha256": "565f456af0c2098a64d4996f5d15ceabc4714d2b8980f4324374d84248550e10"
+    },
+    {
+      "case_id": "extra-edit-b2",
+      "prompt": "Cho bé cầm một tô phở nhỏ",
+      "source_image": "data/requirement_experiment/generate_image/be_trai.webp",
+      "source_sha256": "565f456af0c2098a64d4996f5d15ceabc4714d2b8980f4324374d84248550e10"
+    },
+    {
+      "case_id": "extra-edit-b3",
+      "prompt": "Cậu bé đang mặc áo sơ mi",
+      "source_image": "data/requirement_experiment/generate_image/be_trai.webp",
+      "source_sha256": "565f456af0c2098a64d4996f5d15ceabc4714d2b8980f4324374d84248550e10"
+    },
+    {
+      "case_id": "extra-edit-b4",
+      "prompt": "Cậu bé không đội mũ",
+      "source_image": "data/requirement_experiment/generate_image/be_trai.webp",
+      "source_sha256": "565f456af0c2098a64d4996f5d15ceabc4714d2b8980f4324374d84248550e10"
+    },
+    {
+      "case_id": "extra-edit-b5",
+      "prompt": "Cambia los zapatos del niño a rojos",
+      "source_image": "data/requirement_experiment/generate_image/be_trai.webp",
+      "source_sha256": "565f456af0c2098a64d4996f5d15ceabc4714d2b8980f4324374d84248550e10"
+    },
+    {
+      "case_id": "extra-edit-c1",
+      "prompt": "Thêm một cậu bạn nữa đứng bên phải",
+      "source_image": "data/requirement_experiment/generate_image/4_thieu_nien.jpg",
+      "source_sha256": "c54ca2f8af37e9695597a97b6fe664cee618d12e49e97cbf903de65d08c11546"
+    },
+    {
+      "case_id": "extra-edit-c2",
+      "prompt": "Cho cô gái mặc áo thun rằn ri mặc đồ lục quân dã chiến",
+      "source_image": "data/requirement_experiment/generate_image/4_thieu_nien.jpg",
+      "source_sha256": "c54ca2f8af37e9695597a97b6fe664cee618d12e49e97cbf903de65d08c11546"
+    },
+    {
+      "case_id": "extra-edit-c3",
+      "prompt": "Bỏ cô gái tóc đỏ đi",
+      "source_image": "data/requirement_experiment/generate_image/4_thieu_nien.jpg",
+      "source_sha256": "c54ca2f8af37e9695597a97b6fe664cee618d12e49e97cbf903de65d08c11546"
+    },
+    {
+      "case_id": "extra-edit-c4",
+      "prompt": "Cho hai bạn ở giữa nắm tay nhau",
+      "source_image": "data/requirement_experiment/generate_image/4_thieu_nien.jpg",
+      "source_sha256": "c54ca2f8af37e9695597a97b6fe664cee618d12e49e97cbf903de65d08c11546"
+    }
+  ]
+}

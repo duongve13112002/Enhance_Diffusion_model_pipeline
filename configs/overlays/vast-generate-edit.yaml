@@ -1,0 +1,15 @@
+# Vast generate+edit flow overlay (R3 batch F; decisions 455, 459, 460, 461, 489): generation, then
+# the correction of the selected candidate inside correction-serve (the driver runs in HTTP mode with
+# the service client). Applied after vast-generation.yaml and vast-edit.yaml. Not a runtime profile.
+# knowledge.auto_bundle lifetimes cover the longest protected deadline of a client, which here is the
+# generation job (generation_pipeline.deadlines.job_seconds 8000) followed by the correction job
+# (job_timeout_seconds 4500), plus knowledge.auto_bundle.deadline_margin_seconds 600:
+# 8000 + 4500 + 600 = 13100 <= 13200 (the loader refuses a shorter lifetime).
+generation_pipeline:
+  correction:
+    mode: after_generation
+    provider_profile_id: flux2-klein-images-edit
+knowledge:
+  auto_bundle:
+    max_age_seconds: 13200
+    min_rights_validity_seconds: 13200

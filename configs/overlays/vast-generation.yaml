@@ -1,0 +1,66 @@
+# Vast generation flow overlay (R3 batch F; decisions 455, 459, 460, 489, R-261): generation on, the
+# VLM prompt enhancement, the FLUX.2 Klein generator with its reference generation (qualification
+# mode, as the 8 GB runs; the evidence-bound mode needs digests of the same rental's reports), the
+# DINO identity client (identity_metric report: gate is refused until a calibrated threshold exists)
+# and the knowledge auto-bundle for both consumers. Not a runtime profile; merged by
+# image_correction.vast_flow_profile over the rendered Vast profile.
+# Validator-driven values: vlm.enhancement.timeout_seconds >= 690 and
+# generation_pipeline.deadlines.enhancement_seconds >= 725 (the 27B call plus its repair),
+# editor frame size 268435456 while reference generation is on, auto-bundle lifetimes >= the job
+# deadline plus the margin (knowledge.auto_bundle.deadline_margin_seconds).
+generation_pipeline:
+  enabled: true
+  deadlines:
+    enhancement_seconds: 800
+  enhancement:
+    mode: vlm
+  generators:
+    flux2-klein:
+      client:
+        request:
+          mode: qualification
+        reference_generation:
+          enabled: true
+  acceptance:
+    identity_metric: report
+    dino:
+      endpoints:
+        - url: http://127.0.0.1:8098
+      dispatch:
+        policy: least_loaded
+        readings: none
+        idempotent: true
+        capacity_poll_seconds: 5.0
+        capacity_ttl_seconds: 15.0
+        cooldown_seconds: 10.0
+        max_endpoint_attempts: 1
+      allow_remote_endpoint: false
+      api_key_file: .secrets/dino-service.api-key
+      tls_ca_bundle_file: null
+      model: facebook/dinov2-small
+      connect_timeout_seconds: 3.0
+      read_timeout_seconds: 60.0
+      total_deadline_seconds: 90.0
+      retry_backoff_seconds: 0.0
+      max_response_bytes: 1048576
+editor:
+  local_services:
+    flux2-klein:
+      worker_max_frame_bytes: 268435456
+      images_generations:
+        mode: qualification
+      reference_generation:
+        enabled: true
+vlm:
+  enhancement:
+    timeout_seconds: 700.0
+knowledge:
+  auto_bundle:
+    enabled: true
+    max_age_seconds: 8700
+    min_rights_validity_seconds: 8700
+    principals:
+      correction_retrieval:
+        api_key_file: .secrets/knowledge-correction.api-key
+      generation_retrieval:
+        api_key_file: .secrets/knowledge-generation.api-key

@@ -281,8 +281,9 @@ def test_both_tracked_host_profiles_load_and_differ_only_in_the_gpu() -> None:
         raw["session"].pop("deadline_minutes")
     assert left == right
     assert l40s.vram.budget_bytes == b5090.vram.budget_bytes == 45_000_000_000
-    # Decision 486: the first rental is one 8 h L40S session; the RTX 5090 file keeps 6 h (221).
-    assert (l40s.session.deadline_minutes, b5090.session.deadline_minutes) == (480, 360)
+    # Decision 495: the one L40S session is 865 min (756 min of estimates plus a margin); the
+    # RTX 5090 file keeps 6 h (221).
+    assert (l40s.session.deadline_minutes, b5090.session.deadline_minutes) == (865, 360)
 
 
 @pytest.mark.parametrize(
@@ -1025,12 +1026,17 @@ def test_step_schedule_is_cumulative_and_reports_the_overrun_of_the_six_hour_bud
             )
             assert right["start_minute"] == group_end
     total = vast_host.total_minutes(steps)
-    # Batch D (decisions 486, 489, 492): the round steps (FP8 and A+ checks 34, three main flows
-    # 100, follow-up edits 20, the Qwen-Image and SDXL arms 60) sit before the older smokes and
-    # requalifications. The estimate is 534 min against the 480 min deadline (decision 486), so the
-    # guard marks the late serve steps not_run and the PM reports their minutes.
-    assert total == rows[-1]["end_minute"] == 534
-    assert profile.session.deadline_minutes == 480 < total
+    # Batch D (decisions 486, 489, 492) put the round steps (FP8 and A+ checks 34, three main
+    # flows 100, follow-up edits 20, the Qwen-Image and SDXL arms 60) before the older smokes;
+    # Batch F (decisions 455, 489, 490) moved the same-rental qualifications ahead of the flows
+    # (their reports bind the editor evidence) and added the transfer, the profile render, the
+    # four set steps, the count verification (the 60 existing images, no regeneration) and the
+    # experiment arms with their comparison reports. Decision 495 reads four baseline arms from
+    # the main flow runs instead of running them again (10 arms run, 52 min saved), so the
+    # estimate is 756 min against the 865 min deadline; the minutes table of the task file lists
+    # every block and what proves its coverage is kept.
+    assert total == rows[-1]["end_minute"] == 756
+    assert 756 < profile.session.deadline_minutes == 865
     assert [s.step_id for s in select_steps(profile, phase="serve", only=())] == [
         "serve-sglang",
         "serve-vllm-flux",
@@ -1164,6 +1170,83 @@ def test_run_plan_missing_input_or_credential_is_not_run_never_a_failure(tmp_pat
     assert outcomes["free"] == ("passed", "ok")
 
 
+def test_run_plan_missing_source_approval_is_not_run_with_its_own_reason(tmp_path: Path) -> None:
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/approved.json").write_text("{}", encoding="utf-8")
+    results = _run(
+        tmp_path,
+        [
+            _step("unapproved", "pass", requires_source_approvals=["data/source-approval.json"]),
+            _step("approved", "pass", requires_source_approvals=["data/approved.json"]),
+            _step(
+                "both-missing",
+                "pass",
+                requires_files=["runs/a.png"],
+                requires_source_approvals=["data/source-approval.json"],
+            ),
+        ],
+    )
+    outcomes = _outcomes(results)
+    assert outcomes["unapproved"] == (
+        "not_run",
+        "source_approval_missing:data/source-approval.json",
+    )
+    assert outcomes["approved"] == ("passed", "ok")
+    # A missing plan or profile is reported first: the plan is the kit's, the approval the user's.
+    assert outcomes["both-missing"] == ("not_run", "missing_input:runs/a.png")
+    (tmp_path / "dry").mkdir()
+    dry = _run(
+        tmp_path / "dry",
+        [_step("unapproved", "pass", requires_source_approvals=["data/source-approval.json"])],
+        dry_run=True,
+    )
+    assert "[source_approval_missing:data/source-approval.json]" in dry[0].reason
+
+
+def test_a_malformed_source_approval_entry_is_refused() -> None:
+    raw = _raw()
+    raw["steps"][0]["requires_source_approvals"] = "data/approval.json"
+    with pytest.raises(VastHostError, match="requires_source_approvals"):
+        parse_host_profile(raw)
+
+
+def test_every_user_approval_in_the_kit_is_a_source_approval_never_a_plain_input() -> None:
+    """Decision 485: the approvals (30 FLUX edit sources, 14 + 13 user photos) arrive together."""
+
+    profile = _profile()
+    context = _kit_context(ROOT / "runs" / "vast" / "t")
+    expected = {
+        "data/r3-e2e-edit/source-approval.json": 0,
+        "data/requirement_experiment/source-approval-340.json": 0,
+        "data/requirement_experiment/source-approval-extra.json": 0,
+    }
+    for step in profile.steps:
+        plain = format_command(step.requires_files, context)
+        assert not any("source-approval" in path for path in plain), step.step_id
+        for path in format_command(step.requires_source_approvals, context):
+            expected[path] += 1
+    assert all(count > 0 for count in expected.values()), expected
+    by_id = {step.step_id: step for step in profile.steps}
+    for step_id, name in (
+        ("set-340-edit", "source-approval-340.json"),
+        ("set-extra-edit", "source-approval-extra.json"),
+    ):
+        approvals = format_command(by_id[step_id].requires_source_approvals, context)
+        assert approvals == [f"data/requirement_experiment/{name}"]
+        assert "source_approval_missing" in by_id[step_id].fallback
+
+
+def test_the_plan_report_measures_each_step_against_its_estimate(tmp_path: Path) -> None:
+    steps = [_step("quick", "pass"), _step("skipped", "pass", requires_files=["runs/none.png"])]
+    results = _run(tmp_path, steps)
+    profile = _synthetic_profile(steps)
+    rows = vast_host.measured_rows(profile.steps, results)
+    assert [row["step"] for row in rows] == ["quick"]
+    row = rows[0]
+    assert row["estimate_minutes"] == 1 and row["outcome"] == "passed"
+    assert row["elapsed_minutes"] >= 0 and "peak_vram_mib" in row
+
+
 def test_run_plan_present_input_runs_and_escaping_input_paths_are_a_definition_error(
     tmp_path: Path,
 ) -> None:
@@ -1285,6 +1368,7 @@ ROUND_ORDER = (
     "vlm-fp8-sglang",
     "vlm-fp8-vllm",
     "vlm-a-plus-sglang",
+    "flow-profiles",
     "flow-generation",
     "flow-edit",
     "flow-generate-edit",
@@ -1303,7 +1387,11 @@ ARM_ROUTES = {
 def test_batch_d_round_steps_follow_the_489_order_before_the_older_smokes() -> None:
     steps = [step.step_id for step in _profile().steps if step.phase == "plan"]
     positions = [steps.index(step_id) for step_id in ROUND_ORDER]
-    assert positions == sorted(positions) and positions[0] == 0
+    assert positions == sorted(positions)
+    # The transfer is placed before anything reads data/; the qualifications that produce the
+    # same-rental reports sit between the A+ check and the profile render.
+    assert steps[:2] == ["place-transfer", "plan-doctor"]
+    assert steps.index("plan-flux-live") < steps.index("flow-profiles")
 
 
 def test_batch_d_edit_arms_are_required_never_optional_and_use_their_own_route() -> None:
@@ -1319,7 +1407,13 @@ def test_batch_d_edit_arms_are_required_never_optional_and_use_their_own_route()
         argv = format_command(step.command, context)
         assert argv[argv.index("--plan") + 1] == profile.prompts[plan_key]
         assert argv[argv.index("--source-approval") + 1] == profile.prompts["source_approval"]
-        assert profile.prompts["source_approval"] in format_command(step.requires_files, context)
+        # The approval is a user input: its absence is source_approval_missing, not a generic
+        # missing file.
+        approvals = format_command(step.requires_source_approvals, context)
+        assert approvals == [profile.prompts["source_approval"]]
+        assert profile.prompts["source_approval"] not in format_command(
+            step.requires_files, context
+        )
         template = json.loads((ROOT / "configs/evaluation" / template_name).read_text("utf-8"))
         assert template["provider_profile_id"] == route
         assert template["inter_job_cooldown_seconds"] == 10
@@ -1341,31 +1435,51 @@ def test_batch_d_followup_step_reads_the_generate_edit_run_it_depends_on() -> No
     )
     assert argv[argv.index("--generation-run") + 1] == "vast-generate-edit"
     assert argv[argv.index("--plan") + 1] == profile.prompts["plan_followups"]
-    assert steps["flow-followups"].depends_on == ("flow-generate-edit",)
+    assert "flow-generate-edit" in steps["flow-followups"].depends_on
     assert "scripts/r3_e2e/run_followup_edits.py" in argv
 
 
-def test_batch_d_minutes_table_is_reported_against_the_480_minute_deadline() -> None:
-    """Decision 489: the schedule is the minutes table; steps past the deadline are listed."""
+def test_batch_d_minutes_table_is_reported_against_the_865_minute_deadline() -> None:
+    """Decisions 489, 495: the schedule is the minutes table; every step fits the deadline."""
 
     profile = _profile()
     rows = {row["id"]: row for row in schedule_table(select_steps(profile, phase=None, only=()))}
     assert rows["verify"]["end_minute"] == 58
     assert [rows[step_id]["end_minute"] for step_id in ROUND_ORDER[2:-1]] == [
-        73,
-        85,
-        95,
-        125,
-        155,
-        195,
-        215,
-        245,
-        275,
+        74,
+        86,
+        96,
+        249,
+        280,
+        310,
+        350,
+        370,
+        400,
+        430,
     ]
+    # Decision 495: the whole kit, the frozen extra sets (decision 496) and the ten arms finish
+    # inside the 865 min deadline with a 109 min margin; no step is late.
     deadline = profile.session.deadline_minutes
     late = [step_id for step_id, row in rows.items() if row["end_minute"] > deadline]
-    assert late == ["serve-sglang", "serve-vllm-flux", "serve-vllm-qwen"]
-    assert max(row["end_minute"] for row in rows.values()) - deadline == 54
+    assert rows["set-340-generation"]["end_minute"] == 443
+    assert rows["set-340-edit"]["end_minute"] == 457
+    assert rows["set-extra-generation"]["end_minute"] == 483
+    assert rows["set-extra-edit"]["end_minute"] == 496
+    assert rows["set-count-verify"]["end_minute"] == 511
+    assert late == []
+    assert deadline - max(row["end_minute"] for row in rows.values()) == 109
+    # The four reused baselines have no step; each compare waits for its main flow instead.
+    assert not {"arm-placement-primary-only", "arm-add-boxes"} & set(rows)
+    assert not {"arm-refverify-on", "arm-relative-cross-check"} & set(rows)
+    steps = {step.step_id: step for step in profile.steps}
+    for compare, main, variant in (
+        ("compare-placement-fallback", "flow-edit", "arm-placement-replan"),
+        ("compare-add-placement-mode", "flow-edit", "arm-add-editor-placed"),
+        ("compare-ref-verify", "flow-generation", "arm-refverify-off"),
+        ("compare-relative-count", "flow-edit", "arm-relative-unverified"),
+    ):
+        assert steps[compare].depends_on == ("comparison-specs", main, variant)
+        assert rows[main]["end_minute"] <= rows[compare]["start_minute"]
 
 
 def test_batch_c_flow_steps_are_not_run_until_the_operator_supplies_the_inputs(
@@ -1724,7 +1838,7 @@ def test_cli_steps_get_and_vram_plan_use_the_tracked_profile(
     )
     payload = json.loads(capsys.readouterr().out)
     assert payload["total_minutes"] == 24 + 18 + 24 and len(payload["steps"]) == 3
-    assert payload["deadline_minutes"] == 480 and payload["cut_order"][0] == "plan-sdxl-service"
+    assert payload["deadline_minutes"] == 865 and payload["cut_order"][0] == "plan-sdxl-service"
     assert (
         vast_host.main(
             [

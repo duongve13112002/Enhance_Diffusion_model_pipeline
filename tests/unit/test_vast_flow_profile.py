@@ -1,0 +1,1594 @@
+"""Flow profiles, listeners, experiment arms and transfer of the Vast rental (R3 batch F).
+
+Evidence class: ``unit`` / ``contract``. Every render runs in a throw-away copy of ``configs/``
+under ``tmp_path`` with fake same-rental reports (empty JSON files) and copies of the committed
+plans standing in for the user's bound plans; no listener, model, GPU, network or credential is
+used. The shell wrapper tests are skipped when no usable bash exists.
+"""
+
+from __future__ import annotations
+
+import ast
+import copy
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from hypothesis import given
+from hypothesis import strategies as st
+
+from image_correction import vast_flow_profile as vfp
+from image_correction.vast_flow_profile import FlowProfileError
+
+ROOT = Path(__file__).resolve().parents[2]
+RAW_SPEC: dict[str, Any] = json.loads((ROOT / "configs/vast/flow-profiles.json").read_text("utf-8"))
+RUN_DIR = "runs/vast/test"
+BASE_CONFIG = "configs/evaluation/vast-l40s.local.yaml"
+FLOWS = {
+    "generation",
+    "edit",
+    "generate-edit",
+    "followups",
+    "edit-qwen",
+    "edit-sdxl",
+    "set-340-generation",
+    "set-340-edit",
+    "set-extra-generation",
+    "set-extra-edit",
+    "set-count-verify",
+}
+SET_FLOWS = (
+    "set-340-generation",
+    "set-340-edit",
+    "set-extra-generation",
+    "set-extra-edit",
+    "set-count-verify",
+)
+# The registered 8 GB plans and the count set live in gitignored folders; the extra plans are
+# committed (decision 496) and need no stand-in.
+STAND_IN_FLOWS = tuple(flow_id for flow_id in SET_FLOWS if "extra" not in flow_id)
+RUNNABLE_ARMS = sorted(
+    arm_id for arm_id, body in RAW_SPEC["arms"].items() if body["reuse_flow_run"] is None
+)
+REUSED_ARMS = sorted(
+    arm_id for arm_id, body in RAW_SPEC["arms"].items() if body["reuse_flow_run"] is not None
+)
+STAND_INS = {
+    "generation": "configs/evaluation/r3-vast-generation-plan.json",
+    "edit": "configs/evaluation/r3-vast-edit-plan.json",
+    "count": "configs/evaluation/count-verifier-set.example.json",
+}
+BOUND_PLANS = {
+    "data/r3-e2e-edit/bound/r3-vast-edit-plan.json": "configs/evaluation/r3-vast-edit-plan.json",
+    "data/r3-e2e-edit/bound/r3-vast-edit-qwen-plan.json": (
+        "configs/evaluation/r3-vast-edit-qwen-plan.json"
+    ),
+    "data/r3-e2e-edit/bound/r3-vast-edit-sdxl-plan.json": (
+        "configs/evaluation/r3-vast-edit-sdxl-plan.json"
+    ),
+}
+HOST_JSON = ROOT / "configs/vast/l40s-host.json"
+
+
+def _spec(raw: dict[str, Any] | None = None) -> vfp.FlowProfileSpec:
+    return vfp.parse_spec(copy.deepcopy(raw if raw is not None else RAW_SPEC))
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """A project root with the committed configs, a rendered base profile and the bound plans."""
+
+    from image_correction.vast_host import (
+        load_host_profile,
+        render_vast_embedding_profile,
+        render_vast_profile,
+    )
+
+    root = tmp_path / "project"
+    for name in ("configs", "prompts", "contracts"):
+        # Rendered *.local.yaml files of an earlier run are not part of the committed inputs.
+        shutil.copytree(ROOT / name, root / name, ignore=shutil.ignore_patterns("*.local.yaml"))
+    host = load_host_profile(HOST_JSON)
+    rendered = render_vast_profile((ROOT / "configs/dev.yaml").read_text("utf-8"), host)
+    (root / BASE_CONFIG).write_text(rendered, encoding="utf-8")
+    (root / "configs/evaluation/vast-l40s-embedding.local.yaml").write_text(
+        render_vast_embedding_profile(
+            (ROOT / "configs/services/embedding.example.yaml").read_text("utf-8"), rendered, host
+        ),
+        encoding="utf-8",
+    )
+    for bound, source in BOUND_PLANS.items():
+        (root / bound).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / source, root / bound)
+    return root
+
+
+def _reports(root: Path, spec: vfp.FlowProfileSpec, skip: str | None = None) -> dict[str, str]:
+    """Create every producible same-rental report; returns report path -> content digest."""
+
+    digests: dict[str, str] = {}
+    for rows in spec.evidence.values():
+        for row in rows:
+            if row.report is None or row.report == skip:
+                continue
+            target = root / RUN_DIR / row.report
+            target.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps({"report": row.row_id}).encode()
+            target.write_bytes(payload)
+            digests[row.report] = hashlib.sha256(payload).hexdigest()
+    return digests
+
+
+def _spec_with_set_plans(root: Path) -> vfp.FlowProfileSpec:
+    """The committed spec, with stand-in plans in place of the registered sets.
+
+    The registered plans of the 439 run live in a gitignored runs/ folder, so the test pins the
+    stand-in bytes instead: the pin check itself is exercised, not skipped.
+    """
+
+    raw = copy.deepcopy(RAW_SPEC)
+    for flow_id in STAND_IN_FLOWS:
+        kind = "count" if flow_id.endswith("verify") else flow_id.rsplit("-", 1)[1]
+        body = raw["flows"][flow_id]
+        target = root / body["plan"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / STAND_INS[kind], target)
+        if body["plan_variant"] is not None:
+            # Like the registered 8 GB plans: another cooldown and another output root.
+            registered = json.loads(target.read_text("utf-8"))
+            registered["inter_job_cooldown_seconds"] = 60
+            registered["output_root"] = "runs/registered-8gb"
+            target.write_text(json.dumps(registered, indent=2) + "\n", encoding="utf-8")
+            body["plan_variant"]["cases_sha256"] = vfp.cases_digest(registered["cases"])
+        if body["plan_sha256"] is not None:
+            body["plan_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+    return vfp.parse_spec(raw)
+
+
+# ---------------------------------------------------------------------------------------
+# The committed spec
+# ---------------------------------------------------------------------------------------
+
+
+def test_committed_spec_names_every_flow_arm_and_stage_state() -> None:
+    spec = _spec()
+    assert set(spec.flows) == FLOWS
+    assert len(spec.arms) == 14
+    states = {row.state for row in spec.stages}
+    assert states == {
+        "on",
+        "pending feature batch (E1)",
+        "pending feature batch (E2)",
+        "pending feature batch (E3)",
+    }
+    for row in spec.stages:
+        if row.state == "on":
+            assert row.checks, row.stage
+        else:
+            assert row.reason and not row.checks, row.stage
+
+
+def test_committed_spec_latency_targets_follow_the_documented_limits() -> None:
+    spec = _spec()
+    assert {
+        f: spec.flows[f].latency_target_seconds for f in ("generation", "edit", "generate-edit")
+    } == {
+        "generation": 30,
+        "edit": 30,
+        "generate-edit": 40,
+    }
+
+
+def test_the_module_imports_nothing_heavy_at_the_top() -> None:
+    # run_flow.sh imports the module before the venv exists, on the host's stdlib python.
+    tree = ast.parse((ROOT / "src/image_correction/vast_flow_profile.py").read_text("utf-8"))
+    top: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            top.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            top.add((node.module or "").split(".")[0])
+    assert top <= set(sys.stdlib_module_names) | {"__future__"}
+
+
+@pytest.mark.parametrize("key", sorted(RAW_SPEC))
+def test_a_missing_top_level_key_is_refused(key: str) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    del raw[key]
+    with pytest.raises(FlowProfileError):
+        _spec(raw)
+
+
+def test_an_unknown_key_anywhere_is_refused() -> None:
+    for path in (
+        ("flows", "edit"),
+        ("arms", "add-boxes"),
+        ("services", "flux"),
+        ("vlm_members", "l40s"),
+    ):
+        raw = copy.deepcopy(RAW_SPEC)
+        node = raw
+        for part in path:
+            node = node[part]
+        node["surprise"] = 1
+        with pytest.raises(FlowProfileError):
+            _spec(raw)
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["surprise"] = 1
+    with pytest.raises(FlowProfileError):
+        _spec(raw)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda raw: raw.update(schema="vast-flow-profiles/2"), "schema"),
+        (lambda raw: raw["flows"]["edit"].update(config="nope"), "needs nope"),
+        (lambda raw: raw["flows"]["edit"].update(services=["ghost"]), "ghost"),
+        (lambda raw: raw["arms"]["add-boxes"].update(flow="ghost"), "ghost"),
+        (lambda raw: raw["arms"]["add-boxes"].update(role="variant"), "baseline"),
+        (lambda raw: raw["arms"]["add-boxes"].update(cases=11), "mixes"),
+        (lambda raw: raw["stages"][0]["checks"][0].update(document="ghost"), "ghost"),
+        (lambda raw: raw["services"]["flux"].update(port=0), "port"),
+        (
+            lambda raw: raw["documents"]["edit-config"].update(
+                output="configs/evaluation/vast-flow-generation.local.yaml"
+            ),
+            "share",
+        ),
+        (
+            lambda raw: raw["documents"]["edit-config"].update(output="configs/evaluation/x.yaml"),
+            "local.yaml",
+        ),
+        (lambda raw: raw.update(arm_plan_directory="../escape"), "arm_plan_directory"),
+        (lambda raw: raw["stages"][0].update(state="maybe"), "state"),
+    ],
+)
+def test_a_wrong_value_or_reference_is_refused(mutate: Any, message: str) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    mutate(raw)
+    with pytest.raises(FlowProfileError, match=message):
+        _spec(raw)
+
+
+def test_a_non_on_stage_without_a_reason_is_refused() -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    row = next(item for item in raw["stages"] if item["state"] != "on")
+    row["reason"] = ""
+    with pytest.raises(FlowProfileError):
+        _spec(raw)
+
+
+def test_a_duplicate_key_in_the_spec_file_is_refused(tmp_path: Path) -> None:
+    root = tmp_path
+    (root / "configs").mkdir()
+    text = (ROOT / "configs/vast/flow-profiles.json").read_text("utf-8")
+    (root / "configs/vast/").mkdir()
+    (root / "configs/vast/flow-profiles.json").write_text(
+        text.replace(
+            '"schema": "vast-flow-profiles/1",',
+            '"schema": "vast-flow-profiles/1", "schema": "x",',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(FlowProfileError, match="repeats"):
+        vfp.load_spec(root)
+
+
+# ---------------------------------------------------------------------------------------
+# Paths, overlays, dotted values (property tests of the invariants)
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "../x",
+        "a/../b",
+        "/abs",
+        "C:/x",
+        "a\\b",
+        "a//b",
+        "",
+        ".",
+        "./a",
+        "a/./b",
+        "a b",
+        "a;b",
+        "a/",
+        "~/x",
+    ],
+)
+def test_relative_path_refuses_escapes_and_odd_forms(value: str) -> None:
+    with pytest.raises(FlowProfileError):
+        vfp.relative_path(value, "value")
+
+
+def test_relative_path_enforces_the_prefix_and_accepts_a_leading_dot_directory() -> None:
+    assert vfp.relative_path(".tmp/a/b.json", "value", prefixes=(".tmp",)) == ".tmp/a/b.json"
+    with pytest.raises(FlowProfileError):
+        vfp.relative_path("runs/a", "value", prefixes=(".tmp",))
+
+
+@given(st.text(max_size=40))
+def test_relative_path_never_returns_an_escaping_or_unsafe_value(value: str) -> None:
+    try:
+        result = vfp.relative_path(value, "value")
+    except FlowProfileError:
+        return
+    parts = result.split("/")
+    assert result == value
+    assert not result.startswith("/") and "\\" not in result and ".." not in parts
+    assert "" not in parts and "." not in parts
+
+
+_JSONISH = st.recursive(
+    st.one_of(st.integers(), st.text(max_size=5), st.booleans(), st.none()),
+    lambda children: st.one_of(
+        st.lists(children, max_size=3),
+        st.dictionaries(st.text(min_size=1, max_size=3), children, max_size=3),
+    ),
+    max_leaves=12,
+)
+
+
+@given(
+    st.dictionaries(st.text(min_size=1, max_size=3), _JSONISH, max_size=4),
+    st.dictionaries(st.text(min_size=1, max_size=3), _JSONISH, max_size=4),
+)
+def test_merge_overlay_merges_mappings_replaces_everything_else_and_never_aliases(
+    base: dict[str, Any], overlay: dict[str, Any]
+) -> None:
+    merged = copy.deepcopy(base)
+    snapshot = copy.deepcopy(overlay)
+    vfp.merge_overlay(merged, overlay)
+    assert overlay == snapshot
+    for key, value in overlay.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            assert set(merged[key]) == set(base[key]) | set(value)
+        else:
+            assert merged[key] == value
+            assert merged[key] is not value or not isinstance(value, dict | list)
+    for key in base:
+        assert key in merged
+
+
+def test_set_path_replaces_an_existing_value_and_refuses_a_missing_one() -> None:
+    document = {"a": {"b": 1, "c": [1]}}
+    vfp.set_path(document, "a.b", "{0: 5}")
+    assert document["a"]["b"] == {0: 5}
+    with pytest.raises(FlowProfileError):
+        vfp.set_path(document, "a.zzz", "1")
+    with pytest.raises(FlowProfileError):
+        vfp.set_path(document, "x.y", "1")
+    with pytest.raises(FlowProfileError):
+        vfp.set_path(document, "a.b", "[unclosed")
+
+
+# ---------------------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------------------
+
+
+def test_every_flow_renders_a_profile_the_real_loader_accepts(project: Path) -> None:
+    spec = _spec_with_set_plans(project)
+    digests = _reports(project, spec)
+    report = vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR)
+    assert [row["status"] for row in report["flows"]] == ["rendered"] * len(FLOWS)
+    assert {row["flow"] for row in report["flows"]} == FLOWS
+    for row in report["flows"]:
+        for path in row["documents"].values():
+            assert (project / path).is_file()
+    on_rows = [row for row in report["stages"] if row["state"] == "on"]
+    assert on_rows and all(row["checked"] > 0 for row in on_rows)
+    # The editor evidence points at this rental's report and carries its digest.
+    config = yaml.safe_load(
+        (project / spec.documents["generation-config"].output).read_text("utf-8")
+    )
+    bound = [r for r in spec.evidence["flux"] if r.report is not None]
+    assert bound
+    for row in bound:
+        assert row.report is not None
+        parent, _, leaf = row.path_key.rpartition(".")
+        node = config
+        for part in parent.split("."):
+            node = node[part]
+        assert node[leaf] == f"./{RUN_DIR}/{row.report}"
+        assert node[vfp.sha_key(leaf)] == digests[row.report]
+
+
+def test_a_missing_same_rental_report_makes_the_flow_not_run_and_writes_nothing(
+    project: Path,
+) -> None:
+    spec = _spec()
+    first = next(r.report for r in spec.evidence["flux"] if r.report)
+    _reports(project, spec, skip=first)
+    report = vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generation"]
+    )
+    flow = report["flows"][0]
+    assert flow["status"] == "not_run" and flow["reason"] == "missing_input"
+    assert flow["missing_evidence"]
+    assert not (project / spec.documents["generation-config"].output).exists()
+    assert not (project / spec.documents["generation-preflight"].output).exists()
+
+
+def test_a_missing_bound_plan_makes_the_edit_flow_not_run(project: Path) -> None:
+    spec = _spec()
+    _reports(project, spec)
+    (project / "data/r3-e2e-edit/bound/r3-vast-edit-plan.json").unlink()
+    report = vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit"])
+    flow = report["flows"][0]
+    assert flow["status"] == "not_run" and flow["missing_plan"].endswith("r3-vast-edit-plan.json")
+    # The stage table is still checked on the in-memory profile.
+    assert any(row["checked"] > 0 for row in report["stages"] if row["state"] == "on")
+
+
+def test_a_stage_whose_check_disagrees_with_the_profile_fails_closed(project: Path) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    check = raw["stages"][0]["checks"][0]
+    check["equals"] = "a value the profile does not hold"
+    spec = _spec(raw)
+    _reports(project, spec)
+    with pytest.raises(FlowProfileError, match="stage table disagrees"):
+        vfp.render_all(
+            project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generation"]
+        )
+
+
+def test_a_stage_check_on_an_absent_path_fails_closed(project: Path) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["stages"][0]["checks"][0]["path"] = "no.such.path"
+    spec = _spec(raw)
+    _reports(project, spec)
+    with pytest.raises(FlowProfileError, match="absent"):
+        vfp.render_all(
+            project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generation"]
+        )
+
+
+def test_a_value_the_loader_refuses_removes_the_file_and_names_the_document(project: Path) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["documents"]["generation-config"]["set"] = {"policy.surprise_key_that_is_unknown": "1"}
+    spec = _spec(raw)
+    _reports(project, spec)
+    with pytest.raises(FlowProfileError):
+        vfp.render_all(
+            project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generation"]
+        )
+    assert not (project / spec.documents["generation-config"].output).exists()
+
+
+def test_a_non_default_set_value_is_applied_to_the_rendered_document(project: Path) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["documents"]["dino-service"]["set"]["dino.resources.gpu_vram_budget_bytes"] = (
+        "{0: 3221225472}"
+    )
+    spec = _spec(raw)
+    _reports(project, spec)
+    vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generation"])
+    written = yaml.safe_load((project / spec.documents["dino-service"].output).read_text("utf-8"))
+    assert written["dino"]["resources"]["gpu_vram_budget_bytes"] == {0: 3221225472}
+
+
+def test_run_dir_outside_runs_is_refused(project: Path) -> None:
+    with pytest.raises(FlowProfileError):
+        vfp.render_all(project, _spec(), base_config=BASE_CONFIG, run_dir="../outside")
+    with pytest.raises(FlowProfileError):
+        vfp.render_all(project, _spec(), base_config=BASE_CONFIG, run_dir=".tmp/x")
+
+
+def test_unbound_evidence_rows_are_listed_not_hidden(project: Path) -> None:
+    spec = _spec()
+    _reports(project, spec)
+    report = vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generation"]
+    )
+    expected = [r.row_id for r in spec.evidence["flux"] if r.report is None]
+    assert report["flows"][0]["unbound_evidence"] == expected
+    assert expected, "the spec must keep stating which rows have no producing step"
+
+
+# ---------------------------------------------------------------------------------------
+# Arms and comparison specs
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("arm_id", RUNNABLE_ARMS)
+def test_every_arm_renders_a_loadable_profile_on_a_truncated_plan(
+    project: Path, arm_id: str
+) -> None:
+    spec = _spec()
+    _reports(project, spec)
+    result = vfp.render_arm(project, spec, arm_id, base_config=BASE_CONFIG, run_dir=RUN_DIR)
+    assert result["status"] == "rendered", result
+    arm = spec.arms[arm_id]
+    plan = json.loads((project / f"{spec.arm_plan_directory}/{arm_id}.json").read_text("utf-8"))
+    assert len(plan["cases"]) == arm.cases
+    assert plan["output_root"] == f"runs/r3-vast-arm-{arm_id}"
+    assert result["output_dir"] == f"runs/r3-vast-arm-{arm_id}/vast-arm-{arm_id}"
+    assert (project / result["documents"]["config"]).name == f"vast-arm-{arm_id}.local.yaml"
+
+
+def test_an_arm_asking_for_more_cases_than_the_plan_has_is_refused(project: Path) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    for arm in raw["arms"].values():
+        if arm["group"] == "ref-verify":
+            arm["cases"] = 10_000
+    spec = _spec(raw)
+    _reports(project, spec)
+    with pytest.raises(FlowProfileError, match="fewer than"):
+        vfp.render_arm(project, spec, "refverify-off", base_config=BASE_CONFIG, run_dir=RUN_DIR)
+
+
+def test_an_unknown_arm_is_refused(project: Path) -> None:
+    with pytest.raises(FlowProfileError):
+        vfp.render_arm(project, _spec(), "ghost", base_config=BASE_CONFIG, run_dir=RUN_DIR)
+
+
+def test_an_arm_overlay_changes_only_its_own_values(project: Path) -> None:
+    spec = _spec()
+    _reports(project, spec)
+    vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit"])
+    main = yaml.safe_load((project / spec.documents["edit-config"].output).read_text("utf-8"))
+    vfp.render_arm(project, spec, "add-editor-placed", base_config=BASE_CONFIG, run_dir=RUN_DIR)
+    arm = yaml.safe_load(
+        (project / "configs/evaluation/vast-arm-add-editor-placed.local.yaml").read_text("utf-8")
+    )
+    changed = [key for key in main if main[key] != arm[key]]
+    overlay = yaml.safe_load((ROOT / spec.arms["add-editor-placed"].overlay).read_text("utf-8"))
+    assert changed and set(changed) <= set(overlay), changed
+
+
+def test_comparison_specs_use_the_flow_target_and_put_the_baseline_first(project: Path) -> None:
+    spec = _spec()
+    groups = {arm.group for arm in spec.arms.values()}
+    for group in groups:
+        document = vfp.comparison_spec(project, spec, group, base_config=BASE_CONFIG)
+        arms = [a for a in spec.arms.values() if a.group == group]
+        assert document["schema"] == "method-comparison-spec/1"
+        assert document["latency_target_seconds"] == spec.flows[arms[0].flow].latency_target_seconds
+        baseline = next(a for a in arms if a.role == "baseline")
+        first = document["runs"][0]
+        if baseline.reuse_flow_run is None:
+            assert first["run_directory"].endswith(f"vast-arm-{baseline.arm_id}")
+            assert "case_ids" not in first
+        else:
+            main = spec.flows[baseline.reuse_flow_run]
+            assert first["run_directory"].endswith(f"/{main.run_id}")
+            assert "vast-arm-" not in first["run_directory"]
+            assert len(first["case_ids"]) == baseline.cases
+        assert len(document["runs"]) == len(arms)
+    with pytest.raises(FlowProfileError):
+        vfp.comparison_spec(project, spec, "ghost", base_config=BASE_CONFIG)
+
+
+@pytest.mark.parametrize(
+    ("arm_id", "run_directory"),
+    [
+        ("placement-primary-only", "runs/r3-vast-edit-flux/vast-edit"),
+        ("add-boxes", "runs/r3-vast-edit-flux/vast-edit"),
+        ("relative-cross-check", "runs/r3-vast-edit-flux/vast-edit"),
+        ("refverify-on", "runs/r3-vast-generation/vast-generation"),
+    ],
+)
+def test_a_reused_baseline_reads_the_first_cases_of_the_main_flow_run(
+    project: Path, arm_id: str, run_directory: str
+) -> None:
+    spec = _spec()
+    arm = spec.arms[arm_id]
+    assert arm.reuse_flow_run == arm.flow and arm.role == "baseline"
+    document = vfp.comparison_spec(project, spec, arm.group, base_config=BASE_CONFIG)
+    entry = document["runs"][0]
+    plan = json.loads((project / spec.flows[arm.flow].plan).read_text("utf-8"))
+    expected = [case["case_id"] for case in plan["cases"][: arm.cases]]
+    assert entry["run_directory"] == run_directory
+    assert entry["case_ids"] == expected == vfp.arm_case_ids(project, spec, arm)
+    assert len(expected) == arm.cases < len(plan["cases"])
+    # The variant arm of the group keeps its own run and has no case selection.
+    assert all("case_ids" not in run for run in document["runs"][1:])
+
+
+def test_a_reused_baseline_whose_overlay_changes_the_profile_is_refused(project: Path) -> None:
+    spec = _spec()
+    arm = spec.arms["add-boxes"]
+    vfp.check_reused_baseline(project, spec, arm, BASE_CONFIG)
+    raw = copy.deepcopy(RAW_SPEC)
+    # The variant overlay of the same flow stands in for a baseline overlay that changes values.
+    raw["arms"]["add-boxes"]["overlay"] = RAW_SPEC["arms"]["add-editor-placed"]["overlay"]
+    changed = _spec(raw)
+    with pytest.raises(FlowProfileError, match="cannot reuse the main run"):
+        vfp.check_reused_baseline(project, changed, changed.arms["add-boxes"], BASE_CONFIG)
+    with pytest.raises(FlowProfileError, match="cannot reuse the main run"):
+        vfp.comparison_spec(project, changed, arm.group, base_config=BASE_CONFIG)
+
+
+@pytest.mark.parametrize("arm_id", REUSED_ARMS)
+def test_a_reused_baseline_has_no_run_profile_listener_or_key(project: Path, arm_id: str) -> None:
+    spec = _spec()
+    arm = spec.arms[arm_id]
+    _reports(project, spec)
+    with pytest.raises(FlowProfileError, match="reuses the main run"):
+        vfp.render_arm(project, spec, arm_id, base_config=BASE_CONFIG, run_dir=RUN_DIR)
+    with pytest.raises(FlowProfileError, match="reuses the main run"):
+        vfp.flow_service_table(spec, arm.flow, arm_id)
+    with pytest.raises(FlowProfileError, match="reuses the main run"):
+        vfp.flow_key_files(project, spec, arm.flow, arm_id)
+    assert not (project / f"configs/evaluation/vast-arm-{arm_id}.local.yaml").exists()
+
+
+def test_the_committed_spec_reuses_four_baselines_and_runs_ten_arms() -> None:
+    spec = _spec()
+    assert REUSED_ARMS == [
+        "add-boxes",
+        "placement-primary-only",
+        "refverify-on",
+        "relative-cross-check",
+    ]
+    assert len(RUNNABLE_ARMS) == 10 and len(spec.arms) == 14
+    for arm in spec.arms.values():
+        if arm.reuse_flow_run is not None:
+            assert arm.role == "baseline" and arm.reuse_flow_run == arm.flow
+            # The group's variant arm runs in the same flow and with the same first cases.
+            variants = [a for a in spec.arms.values() if a.group == arm.group and a is not arm]
+            assert variants and all(v.flow == arm.flow and v.cases == arm.cases for v in variants)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda body: body.update(reuse_flow_run="ghost"),
+        lambda body: body.update(reuse_flow_run="generation"),
+        lambda body: body.update(reuse_flow_run=7),
+        lambda body: body.update(role="variant"),
+        lambda body: body.pop("reuse_flow_run"),
+    ],
+)
+def test_a_malformed_reuse_flow_run_is_refused(mutate: Any) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    mutate(raw["arms"]["add-boxes"])
+    with pytest.raises(FlowProfileError):
+        _spec(raw)
+
+
+def test_comparison_specs_are_accepted_by_the_report_reader(project: Path) -> None:
+    from image_correction.method_comparison import read_spec
+    from image_correction.paths import ProjectPaths
+
+    spec = _spec()
+    for group in {arm.group for arm in spec.arms.values()}:
+        document = vfp.comparison_spec(project, spec, group, base_config=BASE_CONFIG)
+        target = project / "runs" / f"{group}.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(document), encoding="utf-8")
+        parsed, _ = read_spec(ProjectPaths(project), f"runs/{group}.json")
+        assert parsed.latency_target_seconds == document["latency_target_seconds"]
+        expected = document["runs"][0].get("case_ids")
+        assert parsed.runs[0].case_ids == (tuple(expected) if expected else None)
+
+
+# ---------------------------------------------------------------------------------------
+# Listeners and keys
+# ---------------------------------------------------------------------------------------
+
+
+def test_the_listener_table_names_port_health_serve_kind_and_profile() -> None:
+    spec = _spec()
+    rows = vfp.flow_service_table(spec, "generate-edit")
+    assert [row["service_id"] for row in rows] == [
+        "embedding",
+        "knowledge",
+        "dino",
+        "flux",
+        "correction",
+    ]
+    by_id = {row["service_id"]: row for row in rows}
+    assert by_id["correction"]["health_path"] == "/health/live"
+    assert (
+        by_id["flux"]["serve"] == "editor-serve"
+        and by_id["flux"]["service_name"] == "flux2-klein-editor"
+    )
+    assert by_id["flux"]["config"] == "configs/evaluation/vast-flow-generate-edit.local.yaml"
+    arm_rows = vfp.flow_service_table(spec, "edit", "placement-replan")
+    assert [row["service_id"] for row in arm_rows] == ["embedding", "knowledge", "flux", "qwen"]
+    assert all(
+        row["config"] == "configs/evaluation/vast-arm-placement-replan.local.yaml"
+        for row in arm_rows
+        if row["service_id"] in ("flux", "qwen")
+    )
+
+
+def test_listener_ports_are_distinct() -> None:
+    spec = _spec()
+    ports = [service.port for service in spec.services.values()]
+    assert len(set(ports)) == len(ports)
+
+
+def test_only_generated_service_keys_are_listed_and_never_a_cloud_key(project: Path) -> None:
+    spec = _spec()
+    _reports(project, spec)
+    vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generate-edit"])
+    keys = vfp.flow_key_files(project, spec, "generate-edit")
+    assert keys and set(keys) <= set(spec.generated_key_files)
+    assert not any("claude" in key or "gemini" in key or "huggingface" in key for key in keys)
+
+
+# ---------------------------------------------------------------------------------------
+# Sets: registered plans by reference with a hash, unfrozen proposals for the rest
+# ---------------------------------------------------------------------------------------
+
+
+def test_all_four_sets_are_pinned_by_hash_and_the_extra_sets_are_the_frozen_plans() -> None:
+    spec = _spec()
+    for flow_id in ("set-340-generation", "set-340-edit"):
+        flow = spec.flows[flow_id]
+        assert flow.plan.startswith("runs/r3-gpu4/20261017-w4/plans/")
+        assert flow.plan_sha256 and len(flow.plan_sha256) == 64
+    for flow_id in ("set-extra-generation", "set-extra-edit"):
+        flow = spec.flows[flow_id]
+        # Decision 496: the frozen plan is committed and pinned; the proposal stays as history.
+        assert "proposal" not in flow.plan and (ROOT / flow.plan).is_file()
+        assert flow.plan_sha256 == hashlib.sha256((ROOT / flow.plan).read_bytes()).hexdigest()
+        assert flow.plan_variant is None
+    assert "runs/r3-gpu4/20261017-w4/plans" in {entry.path for entry in spec.transfer}
+
+
+def test_a_pinned_plan_with_other_bytes_is_not_run_and_writes_nothing(project: Path) -> None:
+    spec = _spec_with_set_plans(project)
+    _reports(project, spec)
+    pinned = project / spec.flows["set-340-generation"].plan
+    pinned.write_bytes(pinned.read_bytes() + b" ")
+    report = vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["set-340-generation"]
+    )
+    row = report["flows"][0]
+    assert row["status"] == "not_run" and row["reason"] == "plan_digest_mismatch"
+    assert not (project / spec.documents["set-340-generation-config"].output).exists()
+
+
+def test_an_unfrozen_set_plan_is_not_run_while_its_file_is_absent(project: Path) -> None:
+    spec = _spec_with_set_plans(project)
+    _reports(project, spec)
+    absent = project / spec.flows["set-extra-edit"].plan
+    absent.unlink()
+    report = vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["set-extra-edit"]
+    )
+    row = report["flows"][0]
+    assert row["status"] == "not_run" and row["missing_plan"] == spec.flows["set-extra-edit"].plan
+
+
+def test_the_340_variants_keep_the_registered_cases_and_change_only_the_run_settings(
+    project: Path,
+) -> None:
+    """Decision 486 run settings: n 1 and cooldown 10 s; the registered plan is not edited."""
+
+    spec = _spec_with_set_plans(project)
+    _reports(project, spec)
+    registered = {
+        flow_id: (project / spec.flows[flow_id].plan).read_bytes()
+        for flow_id in ("set-340-generation", "set-340-edit")
+    }
+    report = vfp.render_all(
+        project,
+        spec,
+        base_config=BASE_CONFIG,
+        run_dir=RUN_DIR,
+        flows=["set-340-generation", "set-340-edit"],
+    )
+    for row in report["flows"]:
+        flow = spec.flows[row["flow"]]
+        variant = flow.plan_variant
+        assert variant and row["status"] == "rendered" and row["plan"] == variant.output
+        assert row["registered_plan"] == flow.plan
+        assert row["variant"]["label"] == "decision 486 run settings"
+        assert (project / flow.plan).read_bytes() == registered[row["flow"]]
+        before = json.loads(registered[row["flow"]])
+        after = json.loads((project / variant.output).read_text("utf-8"))
+        assert after["inter_job_cooldown_seconds"] == 10 != before["inter_job_cooldown_seconds"]
+        assert after["output_root"] == variant.output_root != before["output_root"]
+        assert "decision 486 run settings" in after["registered_set"]
+        assert vfp.cases_digest(before["cases"]) == variant.cases_sha256
+        if variant.case_n is None:
+            assert after["cases"] == before["cases"]
+        else:
+            assert {case["n"] for case in after["cases"]} == {1}
+            assert [{**c, "n": 0} for c in after["cases"]] == [
+                {**c, "n": 0} for c in before["cases"]
+            ]
+        preflight = yaml.safe_load((project / row["documents"]["preflight"]).read_text("utf-8"))
+        assert preflight["outputs"] == [f"{variant.output_root}/{flow.run_id}"]
+
+
+def test_the_committed_variants_pin_the_cases_of_the_registered_340_plans() -> None:
+    spec = _spec()
+    for flow_id, count in (("set-340-generation", 13), ("set-340-edit", 14)):
+        variant = spec.flows[flow_id].plan_variant
+        assert variant is not None and variant.label == "decision 486 run settings"
+        assert variant.inter_job_cooldown_seconds == 10
+        assert variant.output.endswith(".local.json") and variant.output_root.startswith("runs/")
+        registered = ROOT / spec.flows[flow_id].plan
+        if registered.is_file():  # the registered plans live in the gitignored runs/ tree
+            cases = json.loads(registered.read_text("utf-8"))["cases"]
+            assert len(cases) == count and vfp.cases_digest(cases) == variant.cases_sha256
+    assert spec.flows["set-340-generation"].plan_variant.case_n == 1  # type: ignore[union-attr]
+    assert spec.flows["set-340-edit"].plan_variant.case_n is None  # type: ignore[union-attr]
+
+
+def test_a_registered_plan_with_other_cases_is_not_run_and_writes_no_variant(
+    project: Path,
+) -> None:
+    spec = _spec_with_set_plans(project)
+    flow = spec.flows["set-340-generation"]
+    assert flow.plan_variant is not None
+    _reports(project, spec)
+    changed = copy.deepcopy(RAW_SPEC)
+    for flow_id in STAND_IN_FLOWS:
+        body = changed["flows"][flow_id]
+        target = project / body["plan"]
+        if body["plan_sha256"] is not None:
+            body["plan_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+    # The pin matches the file bytes, but the pinned case list is another one.
+    changed["flows"]["set-340-generation"]["plan_variant"]["cases_sha256"] = "a" * 64
+    other = vfp.parse_spec(changed)
+    report = vfp.render_all(
+        project, other, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["set-340-generation"]
+    )
+    row = report["flows"][0]
+    assert row["status"] == "not_run" and row["reason"] == "plan_cases_digest_mismatch"
+    assert not (project / flow.plan_variant.output).exists()
+
+
+def test_a_variant_of_an_unpinned_plan_or_a_non_generated_output_is_refused() -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["flows"]["edit"]["plan_variant"] = copy.deepcopy(
+        raw["flows"]["set-340-edit"]["plan_variant"]
+    )
+    with pytest.raises(FlowProfileError, match="pinned"):
+        vfp.parse_spec(raw)
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["flows"]["set-340-edit"]["plan_variant"]["output"] = "configs/evaluation/plan.json"
+    with pytest.raises(FlowProfileError, match=r"\.local\.json"):
+        vfp.parse_spec(raw)
+    raw = copy.deepcopy(RAW_SPEC)
+    del raw["flows"]["set-340-edit"]["plan_variant"]["inter_job_cooldown_seconds"]
+    with pytest.raises(FlowProfileError, match="keys differ"):
+        vfp.parse_spec(raw)
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["flows"]["set-340-edit"]["plan_variant"]["inter_job_cooldown_seconds"] = -1
+    with pytest.raises(FlowProfileError, match="non-negative"):
+        vfp.parse_spec(raw)
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["flows"]["set-340-edit"]["output_path"] = "runs/x/report.json"
+    with pytest.raises(FlowProfileError, match="both"):
+        vfp.parse_spec(raw)
+
+
+def test_the_count_flow_renders_with_its_report_file_as_the_preflight_output(
+    project: Path,
+) -> None:
+    spec = _spec_with_set_plans(project)
+    _reports(project, spec)
+    report = vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["set-count-verify"]
+    )
+    row = report["flows"][0]
+    flow = spec.flows["set-count-verify"]
+    assert row["status"] == "rendered" and flow.output_path
+    preflight = yaml.safe_load((project / row["documents"]["preflight"]).read_text("utf-8"))
+    assert preflight["outputs"] == [flow.output_path]
+    assert preflight["runtime_profiles"] == [row["documents"]["config"]]
+    assert preflight["artifact_groups"] == ["vlm_qwen_gguf"]
+    config = yaml.safe_load((project / row["documents"]["config"]).read_text("utf-8"))
+    assert config["count_verification"]["route"] == "vlm"
+
+
+def test_the_unmeasured_values_are_listed_with_their_figure_and_must_resolve() -> None:
+    spec = _spec()
+    rows = {row["path"]: row for row in vfp.unmeasured_report(spec)}
+    lease = rows["vlm_members.l40s.lease_timeout_seconds"]
+    assert lease["value"] == spec.vlm_members["l40s"].lease_timeout_seconds
+    assert lease["status"] == "unmeasured, measured on the rental"
+    assert ("documents", "dino-service", "set", "dino.resources.gpu_vram_budget_bytes") in {
+        row.path for row in spec.unmeasured_values
+    }
+    for member in ("l40s", "h200"):
+        for key in (
+            "lease_timeout_seconds",
+            "gateway_request_timeout_seconds",
+            "drain_deadline_seconds",
+            "ram_budget_bytes",
+        ):
+            assert f"vlm_members.{member}.{key}" in rows
+    for path in (["vlm_members", "l40s", "nope"], ["vlm_members", "l40s"], ["flows"]):
+        raw = copy.deepcopy(RAW_SPEC)
+        raw["unmeasured_values"].append({"path": path, "measured_by": "x"})
+        with pytest.raises(FlowProfileError, match="path"):
+            vfp.parse_spec(raw)
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["unmeasured_values"].append(copy.deepcopy(raw["unmeasured_values"][0]))
+    with pytest.raises(FlowProfileError, match="repeats"):
+        vfp.parse_spec(raw)
+    raw = copy.deepcopy(RAW_SPEC)
+    del raw["unmeasured_values"]
+    with pytest.raises(FlowProfileError, match="unmeasured_values"):
+        vfp.parse_spec(raw)
+
+
+def test_the_render_report_lists_the_unmeasured_values(project: Path) -> None:
+    spec = _spec_with_set_plans(project)
+    _reports(project, spec)
+    report = vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generation"]
+    )
+    assert report["unmeasured_values"] == vfp.unmeasured_report(spec)
+
+
+@pytest.mark.parametrize("digest", ["", "A" * 64, "a" * 63, "g" * 64, 5])
+def test_a_malformed_plan_pin_is_refused(digest: object) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["flows"]["set-340-edit"]["plan_sha256"] = digest
+    with pytest.raises(FlowProfileError, match="plan_sha256"):
+        vfp.parse_spec(raw)
+
+
+def test_a_flow_without_the_pin_key_is_refused() -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    del raw["flows"]["generation"]["plan_sha256"]
+    with pytest.raises(FlowProfileError, match="plan_sha256"):
+        vfp.parse_spec(raw)
+
+
+def test_the_committed_reference_files_match_their_pins() -> None:
+    spec = _spec()
+    rows = vfp.check_references(ROOT, spec)
+    assert {row["path"] for row in rows} == {"evaluation-data/r3-a0/kb-keyword-map-v1.json"}
+    assert {row["status"] for row in rows} == {"ok"}
+    # The keyword map gold-labels the 70 cases of the 340 sets (II 13, III 14, IV 26, V 17).
+    keyword_map = json.loads(
+        (ROOT / "evaluation-data/r3-a0/kb-keyword-map-v1.json").read_text("utf-8")
+    )
+    assert len(keyword_map["cases"]) == 70
+
+
+def test_a_changed_or_absent_reference_file_is_listed_not_hidden(tmp_path: Path) -> None:
+    spec = _spec()
+    root = tmp_path / "root"
+    target = root / spec.reference_files[0].path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"other bytes")
+    statuses = {row["path"]: row["status"] for row in vfp.check_references(root, spec)}
+    assert statuses[spec.reference_files[0].path] == "mismatch"
+    target.unlink()
+    statuses = {row["path"]: row["status"] for row in vfp.check_references(root, spec)}
+    assert statuses[spec.reference_files[0].path] == "missing"
+
+
+def test_a_malformed_reference_file_row_is_refused() -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["reference_files"][0]["sha256"] = "x"
+    with pytest.raises(FlowProfileError, match="sha256"):
+        vfp.parse_spec(raw)
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["reference_files"].append(dict(raw["reference_files"][0]))
+    with pytest.raises(FlowProfileError, match="repeats"):
+        vfp.parse_spec(raw)
+
+
+def test_the_feature_batch_rows_carry_the_confirmed_e1_e2_e3_mapping() -> None:
+    rows = {row.state: row for row in _spec().stages if row.state != "on"}
+    assert set(rows) == {
+        "pending feature batch (E1)",
+        "pending feature batch (E2)",
+        "pending feature batch (E3)",
+    }
+    assert "request images" in rows["pending feature batch (E1)"].stage
+    assert "text_check" in rows["pending feature batch (E2)"].stage
+    assert "OCR readers" in rows["pending feature batch (E2)"].stage
+    assert "HTML report" in rows["pending feature batch (E3)"].stage
+    assert not any("OCR" in row.stage for row in _spec().stages if row.state == "off")
+
+
+def test_an_unknown_stage_state_is_refused() -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["stages"][-1]["state"] = "pending feature batch (E4)"
+    with pytest.raises(FlowProfileError, match="state"):
+        vfp.parse_spec(raw)
+
+
+# ---------------------------------------------------------------------------------------
+# Transfer
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def transfer_root(tmp_path: Path) -> Path:
+    root = tmp_path / "source"
+    for entry in _spec().transfer:
+        if entry.kind == "file":
+            (root / entry.path).parent.mkdir(parents=True, exist_ok=True)
+            (root / entry.path).write_text("file " + entry.path, encoding="utf-8")
+        elif entry.required:
+            (root / entry.path / "sub").mkdir(parents=True, exist_ok=True)
+            (root / entry.path / "a.txt").write_text("a " + entry.path, encoding="utf-8")
+            (root / entry.path / "sub" / "b.bin").write_bytes(b"\x00\x01" + entry.path.encode())
+    return root
+
+
+def test_transfer_round_trip_places_every_listed_file(transfer_root: Path, tmp_path: Path) -> None:
+    spec = _spec()
+    document = vfp.build_transfer(transfer_root, spec, "runs/vast-transfer")
+    assert document["schema"] == "vast-transfer/1" and document["files"]
+    target = tmp_path / "target"
+    shutil.copytree(transfer_root / "runs", target / "runs")
+    placed = vfp.place_transfer(target, spec, "runs/vast-transfer")
+    assert placed["placed"] == len(document["files"])
+    for row in document["files"]:
+        assert hashlib.sha256((target / row["path"]).read_bytes()).hexdigest() == row["sha256"]
+
+
+@pytest.mark.parametrize(
+    "path", ["runs/vast/evidence", "runs/vast-transfer/x", "runs/vast", "other/plans", "runs"]
+)
+def test_a_transfer_entry_never_targets_the_rentals_own_run_directories(path: str) -> None:
+    raw = copy.deepcopy(RAW_SPEC)
+    raw["transfer"].append({"path": path, "kind": "dir", "required": False, "why": "probe"})
+    with pytest.raises(FlowProfileError):
+        vfp.parse_spec(raw)
+
+
+def test_a_registered_plan_directory_travels_with_the_transfer(
+    transfer_root: Path, tmp_path: Path
+) -> None:
+    spec = _spec()
+    document = vfp.build_transfer(transfer_root, spec, "runs/vast-transfer")
+    plans = [row["path"] for row in document["files"] if row["path"].startswith("runs/r3-gpu4/")]
+    assert plans
+    target = tmp_path / "target"
+    shutil.copytree(transfer_root / "runs/vast-transfer", target / "runs/vast-transfer")
+    vfp.place_transfer(target, spec, "runs/vast-transfer")
+    assert all((target / path).is_file() for path in plans)
+
+
+def test_an_optional_transfer_path_is_skipped_only_when_absent(transfer_root: Path) -> None:
+    spec = _spec()
+    optional = [entry.path for entry in spec.transfer if not entry.required]
+    assert optional
+    document = vfp.build_transfer(transfer_root, spec, "runs/vast-transfer")
+    assert document["skipped_optional"] == optional
+
+
+def test_a_missing_required_transfer_path_is_refused(transfer_root: Path) -> None:
+    spec = _spec()
+    required = next(entry.path for entry in spec.transfer if entry.required)
+    shutil.rmtree(transfer_root / required)
+    with pytest.raises(FlowProfileError, match="missing"):
+        vfp.build_transfer(transfer_root, spec, "runs/vast-transfer")
+
+
+def _rewrite_archive(directory: Path, edit: Any) -> None:
+    archive_path = directory / "transfer.tar"
+    with tarfile.open(archive_path, "r") as source:
+        members = []
+        for member in source.getmembers():
+            handle = source.extractfile(member) if member.isreg() else None
+            members.append((member, handle.read() if handle else b""))
+    members = edit(members)
+    with tarfile.open(archive_path, "w") as out:
+        for info, data in members:
+            import io
+
+            out.addfile(info, io.BytesIO(data))
+    manifest_path = directory / "MANIFEST.json"
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    manifest["archive_sha256"] = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def test_a_tampered_archive_is_refused_before_anything_is_written(
+    transfer_root: Path, tmp_path: Path
+) -> None:
+    spec = _spec()
+    vfp.build_transfer(transfer_root, spec, "runs/vast-transfer")
+    archive = transfer_root / "runs/vast-transfer/transfer.tar"
+    data = bytearray(archive.read_bytes())
+    data[600] ^= 0xFF
+    archive.write_bytes(bytes(data))
+    target = tmp_path / "target"
+    shutil.copytree(transfer_root / "runs", target / "runs")
+    with pytest.raises(FlowProfileError, match="does not match"):
+        vfp.place_transfer(target, spec, "runs/vast-transfer")
+    assert not (target / "data").exists()
+
+
+def test_a_member_with_changed_content_is_refused_even_with_a_matching_archive_hash(
+    transfer_root: Path, tmp_path: Path
+) -> None:
+    spec = _spec()
+    vfp.build_transfer(transfer_root, spec, "runs/vast-transfer")
+    directory = transfer_root / "runs/vast-transfer"
+
+    def edit(members: list[tuple[tarfile.TarInfo, bytes]]) -> list[tuple[tarfile.TarInfo, bytes]]:
+        info, data = members[0]
+        info.size = len(data) + 1
+        return [(info, data + b"x"), *members[1:]]
+
+    _rewrite_archive(directory, edit)
+    target = tmp_path / "target"
+    shutil.copytree(transfer_root / "runs", target / "runs")
+    with pytest.raises(FlowProfileError, match="does not match its manifest"):
+        vfp.place_transfer(target, spec, "runs/vast-transfer")
+
+
+def test_a_same_size_member_with_other_bytes_is_refused_by_its_hash(
+    transfer_root: Path, tmp_path: Path
+) -> None:
+    spec = _spec()
+    vfp.build_transfer(transfer_root, spec, "runs/vast-transfer")
+    directory = transfer_root / "runs/vast-transfer"
+
+    def edit(members: list[tuple[tarfile.TarInfo, bytes]]) -> list[tuple[tarfile.TarInfo, bytes]]:
+        info, data = members[0]
+        assert data
+        return [(info, bytes([data[0] ^ 0x01]) + data[1:]), *members[1:]]
+
+    _rewrite_archive(directory, edit)
+    target = tmp_path / "target"
+    shutil.copytree(transfer_root / "runs", target / "runs")
+    with pytest.raises(FlowProfileError, match="does not match its manifest"):
+        vfp.place_transfer(target, spec, "runs/vast-transfer")
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["../escape.txt", "/abs.txt", "data/../../escape.txt", "other/file.txt", "data/unlisted/x.txt"],
+)
+def test_a_member_outside_the_listed_data_paths_is_refused(
+    transfer_root: Path, tmp_path: Path, name: str
+) -> None:
+    spec = _spec()
+    vfp.build_transfer(transfer_root, spec, "runs/vast-transfer")
+    directory = transfer_root / "runs/vast-transfer"
+
+    def edit(members: list[tuple[tarfile.TarInfo, bytes]]) -> list[tuple[tarfile.TarInfo, bytes]]:
+        info, data = members[0]
+        info.name = name
+        return [(info, data), *members[1:]]
+
+    _rewrite_archive(directory, edit)
+    manifest_path = directory / "MANIFEST.json"
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    manifest["files"][0]["path"] = name
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    target = tmp_path / "target"
+    shutil.copytree(transfer_root / "runs", target / "runs")
+    with pytest.raises(FlowProfileError):
+        vfp.place_transfer(target, spec, "runs/vast-transfer")
+    assert not (tmp_path / "escape.txt").exists()
+
+
+def test_a_link_member_is_refused(transfer_root: Path, tmp_path: Path) -> None:
+    spec = _spec()
+    vfp.build_transfer(transfer_root, spec, "runs/vast-transfer")
+    directory = transfer_root / "runs/vast-transfer"
+
+    def edit(members: list[tuple[tarfile.TarInfo, bytes]]) -> list[tuple[tarfile.TarInfo, bytes]]:
+        info, _ = members[0]
+        link = tarfile.TarInfo(info.name)
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/etc/passwd"
+        return [(link, b""), *members[1:]]
+
+    _rewrite_archive(directory, edit)
+    target = tmp_path / "target"
+    shutil.copytree(transfer_root / "runs", target / "runs")
+    with pytest.raises(FlowProfileError):
+        vfp.place_transfer(target, spec, "runs/vast-transfer")
+
+
+def test_a_malformed_manifest_is_refused_with_a_message_not_a_traceback(
+    transfer_root: Path, tmp_path: Path
+) -> None:
+    spec = _spec()
+    vfp.build_transfer(transfer_root, spec, "runs/vast-transfer")
+    manifest_path = transfer_root / "runs/vast-transfer/MANIFEST.json"
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    manifest["files"] = [{"path": "data/x"}]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    target = tmp_path / "target"
+    shutil.copytree(transfer_root / "runs", target / "runs")
+    with pytest.raises(FlowProfileError, match="malformed"):
+        vfp.place_transfer(target, spec, "runs/vast-transfer")
+
+
+def test_a_symlink_in_a_transfer_directory_is_refused(transfer_root: Path) -> None:
+    spec = _spec()
+    required = next(
+        entry.path for entry in spec.transfer if entry.required and entry.kind != "file"
+    )
+    try:
+        os.symlink(transfer_root / required / "a.txt", transfer_root / required / "link.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available")
+    with pytest.raises(FlowProfileError, match="link"):
+        vfp.build_transfer(transfer_root, spec, "runs/vast-transfer")
+
+
+# ---------------------------------------------------------------------------------------
+# VLM members and the warm pool
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("member", sorted(RAW_SPEC["vlm_members"]))
+def test_the_committed_vlm_member_equals_its_render(member: str) -> None:
+    spec = _spec()
+    rendered = vfp.render_vlm_member(ROOT, spec, member)
+    assert (ROOT / spec.vlm_members[member].output).read_text("utf-8") == rendered
+
+
+@pytest.mark.parametrize(
+    ("pool", "host", "vlm"),
+    [
+        (
+            "concept-models.l40s.example.yaml",
+            "configs/hosts/l40s.example.yaml",
+            "configs/services/vlm-l40s.example.yaml",
+        ),
+        (
+            "concept-models.h200.example.yaml",
+            "configs/hosts/h200.example.yaml",
+            "configs/services/vlm-h200.example.yaml",
+        ),
+    ],
+)
+def test_pool_host_file_and_vlm_member_load_with_their_own_loaders(
+    pool: str, host: str, vlm: str
+) -> None:
+    from image_correction.concept_model_pool import load_concept_model_pool
+    from image_correction.config import load_service_settings
+    from image_correction.host_service_set import load_host_service_set
+
+    load_concept_model_pool(ROOT, Path("configs/services") / pool)
+    load_host_service_set(ROOT, host)
+    load_service_settings(vlm, ROOT, "vlm")
+
+
+def test_the_l40s_pool_holds_the_decision_399_budget() -> None:
+    block = yaml.safe_load(
+        (ROOT / "configs/services/concept-models.l40s.example.yaml").read_text("utf-8")
+    )
+    pool = block["concept_model_pool"]
+    warm = pool["warm_pool"]
+    assert warm["approval_decision"] == "399"
+    assert warm["ram_budget_bytes"] == 24 * 1024**3
+    assert warm["vram_budget_bytes"] == 12 * 1024**3
+    assert warm["cpu_threads_budget"] == 6
+    assert pool["idle_grace_seconds"] == 900.0
+    assert pool["gpu_sharing"]["mode"] == "host_lease"
+    assert pool["gpu_sharing"]["host_service_set"] == "configs/hosts/l40s.example.yaml"
+
+
+def test_an_l40s_pool_with_a_smaller_ram_budget_than_its_members_is_refused(tmp_path: Path) -> None:
+    from image_correction.concept_model_pool import load_concept_model_pool
+
+    root = tmp_path / "p"
+    for name in ("configs",):
+        shutil.copytree(ROOT / name, root / name)
+    path = root / "configs/services/concept-models.l40s.example.yaml"
+    document = yaml.safe_load(path.read_text("utf-8"))
+    document["concept_model_pool"]["warm_pool"]["ram_budget_bytes"] = 1024**3
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    with pytest.raises(Exception):  # noqa: B017 - the loader's own refusal type
+        load_concept_model_pool(root, Path("configs/services/concept-models.l40s.example.yaml"))
+
+
+# ---------------------------------------------------------------------------------------
+# The kit: host profile steps, bootstrap script and run_flow.sh
+# ---------------------------------------------------------------------------------------
+
+
+def _steps() -> dict[str, dict[str, Any]]:
+    return {step["id"]: step for step in json.loads(HOST_JSON.read_text("utf-8"))["steps"]}
+
+
+def test_every_arm_and_set_flow_has_a_kit_step_that_runs_it_through_run_flow() -> None:
+    spec = _spec()
+    steps = _steps()
+    for arm in spec.arms.values():
+        if arm.reuse_flow_run is not None:
+            # Decision 495: the baseline is the main run's first cases, so no step runs it.
+            assert f"arm-{arm.arm_id}" not in steps
+            continue
+        step = steps[f"arm-{arm.arm_id}"]
+        command = step["command"]
+        assert command[:2] == ["bash", "scripts/vast/run_flow.sh"]
+        assert command[command.index("--flow") + 1] == arm.flow
+        assert command[command.index("--arm") + 1] == arm.arm_id
+        assert f"configs/evaluation/vast-arm-{arm.arm_id}.local.yaml" in command
+        assert f"configs/preflight/vast-arm-{arm.arm_id}.local.yaml" in command
+        assert f"{spec.arm_plan_directory}/{arm.arm_id}.json" in command
+        assert command[command.index("--run-id") + 1] == f"vast-arm-{arm.arm_id}"
+    for group in {arm.group for arm in spec.arms.values()}:
+        step = steps[f"compare-{group}"]
+        assert step["depends_on"][0] == "comparison-specs"
+        arms = [a for a in spec.arms.values() if a.group == group]
+        needed = {f"arm-{a.arm_id}" for a in arms if a.reuse_flow_run is None}
+        needed |= {f"flow-{a.reuse_flow_run}" for a in arms if a.reuse_flow_run is not None}
+        assert needed <= set(step["depends_on"])
+    for flow_id in SET_FLOWS:
+        flow = spec.flows[flow_id]
+        command = steps[flow_id]["command"]
+        assert command[command.index("--flow") + 1] == flow_id
+        assert spec.documents[flow.config_doc].output in command
+        assert spec.documents[flow.preflight_doc].output in command
+        if flow_id == "set-count-verify":
+            continue
+        assert command[command.index("--run-id") + 1] == flow.run_id
+        if flow.plan_variant is not None:
+            # The kit runs the derived plan; the registered plan is only pinned and transferred.
+            assert "{plan_" + flow_id.replace("-", "_") + "}" in command
+
+
+def test_the_count_step_verifies_the_existing_images_and_regenerates_nothing() -> None:
+    spec = _spec()
+    steps = _steps()
+    assert "set-count-images" not in steps
+    step = steps["set-count-verify"]
+    flow = spec.flows["set-count-verify"]
+    command = step["command"]
+    joined = " ".join(command)
+    assert "generate_count_sets" not in joined
+    assert "count_verifier_qualification.py" in joined
+    assert command[command.index("--route") + 1] == "vlm"
+    assert command[command.index("--output") + 1] == flow.output_path
+    assert flow.plan_sha256 and flow.plan.startswith("runs/count-verifier/count-verifier-r3/")
+    assert {"{count_set}", "{count_verify_concurrency}"} <= set(command)
+    transfer = {entry.path for entry in spec.transfer}
+    assert flow.plan in transfer
+    assert "runs/count-verifier/count-verifier-r3/images" in transfer
+
+
+def test_main_flow_steps_run_through_run_flow_and_wait_for_the_rendered_profiles() -> None:
+    steps = _steps()
+    spec = _spec()
+    for step_id, flow_id in (
+        ("flow-generation", "generation"),
+        ("flow-edit", "edit"),
+        ("flow-generate-edit", "generate-edit"),
+        ("flow-followups", "followups"),
+        ("flow-edit-qwen", "edit-qwen"),
+        ("flow-edit-sdxl", "edit-sdxl"),
+    ):
+        step = steps[step_id]
+        assert step["command"][:2] == ["bash", "scripts/vast/run_flow.sh"]
+        assert step["command"][step["command"].index("--flow") + 1] == flow_id
+        assert "flow-profiles" in step["depends_on"]
+        assert spec.flows[flow_id].run_id in step["command"]
+
+
+def test_the_same_rental_reports_are_produced_before_the_profiles_are_rendered() -> None:
+    order = list(_steps())
+    spec = _spec()
+    produced = {
+        "flux-base": "plan-flux-live",
+        "flux-service": "plan-flux-service",
+        "flux-images-edit": "requal-flux-images-edit",
+        "qwen-base": "plan-qwen-live",
+        "qwen-service": "plan-qwen-service",
+        "qwen-images-edit": "requal-qwen-images-edit",
+        "sdxl-base": "plan-sdxl-live",
+        "sdxl-service": "plan-sdxl-service",
+        "sdxl-images-edit": "requal-sdxl-images-edit",
+    }
+    reports = {
+        row.report.split("/")[0] for rows in spec.evidence.values() for row in rows if row.report
+    }
+    assert reports <= set(produced)
+    for directory in reports:
+        assert order.index(produced[directory]) < order.index("flow-profiles")
+    assert order.index("flow-profiles") < order.index("flow-generation")
+    assert order.index("place-transfer") < order.index("plan-doctor")
+
+
+def test_the_kit_resolves_every_placeholder_of_the_new_steps() -> None:
+    from image_correction.vast_host import format_command, load_host_profile
+
+    profile = load_host_profile(HOST_JSON)
+    context = {
+        "python": "py",
+        "root": "r",
+        "config": "c",
+        "host_profile": "h",
+        "run_dir": RUN_DIR,
+        "embedding_config": "e",
+        **profile.inputs,
+        **profile.prompts,
+    }
+    for step_id, step in _steps().items():
+        if step_id.startswith(("arm-", "compare-", "set-", "flow-", "place-", "comparison-")):
+            rendered = format_command(step["command"], context)
+            assert not any(re.search(r"\{[a-z_]+\}", token) for token in rendered), step_id
+            for required in step["requires_files"]:
+                assert "{" not in format_command([required], context)[0]
+
+
+def test_bootstrap_script_has_a_function_for_each_new_artifact_step() -> None:
+    text = (ROOT / "scripts/vast/bootstrap.sh").read_text("utf-8")
+    for name in ("artifacts_pool", "artifacts_dino"):
+        assert f"step_{name}()" in text
+    assert "acquire_profile_manifest restorer_manifest" in text
+    assert "acquire_profile_manifest reranker_manifest" in text
+    assert "acquire_profile_manifest concept_embedder_manifest" in text
+    assert "acquire_profile_manifest dino_manifest" in text
+
+
+@pytest.mark.parametrize("name", ["l40s-host.json", "rtx5090-host.json"])
+def test_the_new_artifact_keys_name_existing_manifests(name: str) -> None:
+    artifacts = json.loads((ROOT / "configs/vast" / name).read_text("utf-8"))["artifacts"]
+    for key in (
+        "restorer_manifest",
+        "reranker_manifest",
+        "concept_embedder_manifest",
+        "dino_manifest",
+    ):
+        assert (ROOT / artifacts[key]).is_file(), key
+
+
+def test_a_host_profile_without_the_new_artifact_keys_is_refused(tmp_path: Path) -> None:
+    from image_correction.vast_host import VastHostError, load_host_profile
+
+    document = json.loads(HOST_JSON.read_text("utf-8"))
+    del document["artifacts"]["dino_manifest"]
+    target = tmp_path / "host.json"
+    target.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(VastHostError):
+        load_host_profile(target)
+
+
+def _find_bash() -> str | None:
+    if sys.platform == "win32":
+        git_bash = Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Git/bin/bash.exe"
+        candidates = [str(git_bash)] if git_bash.is_file() else []
+    else:
+        found = shutil.which("bash")
+        candidates = [found] if found else []
+    for candidate in candidates:
+        try:
+            done = subprocess.run(
+                [candidate, "-c", "exit 0"], capture_output=True, timeout=60, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if done.returncode == 0:
+            return candidate
+    return None
+
+
+BASH = _find_bash()
+needs_bash = pytest.mark.skipif(BASH is None, reason="no usable bash on this machine")
+
+
+@pytest.fixture
+def mini(tmp_path: Path) -> Path:
+    root = tmp_path / "mini"
+    shutil.copytree(ROOT / "scripts/vast", root / "scripts/vast")
+    shutil.copytree(ROOT / "configs/vast", root / "configs/vast")
+    package = root / "src/image_correction"
+    package.mkdir(parents=True)
+    for name in ("__init__.py", "vast_host.py", "vast_flow_profile.py"):
+        shutil.copy2(ROOT / "src/image_correction" / name, package / name)
+    shim = root / "shim"
+    shim.mkdir()
+    launcher = shim / "python3"
+    launcher.write_bytes(
+        b'#!/bin/sh\nexec "' + Path(sys.executable).as_posix().encode() + b'" "$@"\n'
+    )
+    launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
+    return root
+
+
+def _run_flow(mini: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    assert BASH is not None
+    env = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
+    env["PATH"] = str(mini / "shim") + os.pathsep + env.get("PATH", "")
+    env["PYTHONNOUSERSITE"] = "1"
+    return subprocess.run(
+        [BASH, "scripts/vast/run_flow.sh", *args],
+        cwd=mini,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+@needs_bash
+def test_run_flow_lists_the_listeners_of_a_flow_and_of_an_arm(mini: Path) -> None:
+    done = _run_flow(mini, "--flow", "generate-edit", "--list")
+    assert done.returncode == 0, done.stderr
+    rows = [line.split("\t") for line in done.stdout.splitlines()]
+    assert [row[0] for row in rows] == ["embedding", "knowledge", "dino", "flux", "correction"]
+    assert rows[4][1:4] == ["8070", "/health/live", "correction-serve"]
+    arm = _run_flow(mini, "--flow", "edit", "--arm", "placement-replan", "--list")
+    assert [line.split("\t")[0] for line in arm.stdout.splitlines()] == [
+        "embedding",
+        "knowledge",
+        "flux",
+        "qwen",
+    ]
+
+
+@needs_bash
+def test_run_flow_runs_a_flow_without_listeners_around_its_driver_only(mini: Path) -> None:
+    listed = _run_flow(mini, "--flow", "set-count-verify", "--list")
+    assert listed.returncode == 0, listed.stderr
+    assert listed.stdout.strip() == ""
+    done = _run_flow(mini, "--flow", "set-count-verify", "--dry-run", "--", "echo", "driver-ran")
+    assert done.returncode == 0, done.stderr
+    assert "start " not in done.stdout and "+ echo driver-ran" in done.stdout
+    assert done.stdout.count("gpu-free") == 2
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "args",
+    [["--flow", "ghost", "--list"], ["--flow", "edit", "--arm", "ghost", "--list"], ["--bogus"]],
+)
+def test_run_flow_refuses_unknown_flows_arms_and_arguments(mini: Path, args: list[str]) -> None:
+    done = _run_flow(mini, *args)
+    assert done.returncode != 0
+
+
+@needs_bash
+def test_run_flow_refuses_a_reused_baseline_arm(mini: Path) -> None:
+    for args in (["--list"], ["--dry-run", "--run-dir", RUN_DIR, "--", "echo", "hi"]):
+        done = _run_flow(mini, "--flow", "edit", "--arm", "add-boxes", *args)
+        assert done.returncode != 0 and "echo" not in done.stdout
+
+
+@needs_bash
+def test_run_flow_needs_a_driver_command_and_an_arm_needs_a_run_dir(mini: Path) -> None:
+    assert _run_flow(mini, "--flow", "edit").returncode != 0
+    done = _run_flow(
+        mini, "--flow", "edit", "--arm", "add-editor-placed", "--dry-run", "--", "echo", "hi"
+    )
+    assert done.returncode != 0 and "--run-dir" in (done.stdout + done.stderr)
+
+
+@needs_bash
+def test_run_flow_dry_run_starts_each_listener_then_the_driver_and_checks_the_gpu(
+    mini: Path,
+) -> None:
+    done = _run_flow(mini, "--flow", "generation", "--dry-run", "--", "echo", "driver-ran")
+    assert done.returncode == 0, done.stderr
+    out = done.stdout
+    starts = [
+        m.start()
+        for m in re.finditer(r"start (embedding|knowledge|dino|flux) on 127\.0\.0\.1", out)
+    ]
+    assert len(starts) == 4 and starts == sorted(starts)
+    assert out.index("run the driver for flow generation") > starts[-1]
+    assert out.count("gpu-free") == 2
+    assert "+ echo driver-ran" in out
+    assert "editor-serve" in out and "--service-id flux2-klein-editor" in out
+    assert "dino_server" in out
+
+
+@needs_bash
+def test_run_flow_script_traps_exit_and_signals_and_stops_in_reverse_order() -> None:
+    text = (ROOT / "scripts/vast/run_flow.sh").read_text("utf-8")
+    assert "trap flow_cleanup EXIT" in text and "INT" in text and "TERM" in text
+    assert "index = ${#PIDS[@]} - 1; index >= 0" in text
+    assert "\r" not in text

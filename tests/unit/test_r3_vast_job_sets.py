@@ -56,6 +56,17 @@ _PROPOSAL_SHA256 = {
     "r3-e2e-generate-edit-followups.proposal-unfrozen.json": (
         "8066e0afa1a33adf3100a8e3a580905ef1da62ed720ea8047a12236d14569048"
     ),
+    # Batch F: the cases of extra_cases.txt (decisions 341, 343) that no registered plan covers.
+    "r3-e2e-set-extra-generation.proposal-unfrozen.json": (
+        "679b8d8fb73ddd8800507856f086b66f63776ed47f62325566da55143d2082df"
+    ),
+    "r3-e2e-set-extra-edit.proposal-unfrozen.json": (
+        "73657fc216d53e91e2bbf7e88816ea56e8220d2d9b18c57161992b83b2aa908b"
+    ),
+}
+_EXTRA_PROPOSALS = {
+    "r3-e2e-set-extra-generation.proposal-unfrozen.json": 26,
+    "r3-e2e-set-extra-edit.proposal-unfrozen.json": 13,
 }
 _EDIT_TEMPLATES = (
     ("r3-vast-edit-plan.json", "flux2-klein-images-edit", "runs/r3-vast-edit-flux"),
@@ -96,6 +107,41 @@ def test_the_refused_proposals_are_unchanged(name: str) -> None:
     assert drv.UNFROZEN_PROPOSAL_MARKER in name
 
 
+@pytest.mark.parametrize(("name", "count"), sorted(_EXTRA_PROPOSALS.items()))
+def test_an_extra_case_proposal_is_refused_but_has_the_shape_of_a_runnable_plan(
+    name: str, count: int
+) -> None:
+    """Decision 490: absent plans are drafted as unfrozen proposals, never frozen by an agent."""
+
+    document = _load_json(name)
+    ids = [case["case_id"] for case in document["cases"]]
+    assert len(ids) == count == len(set(ids))
+    assert document["registered_set"].startswith("PROPOSAL-UNFROZEN")
+    with pytest.raises(drv.E2EError) as refused:
+        drv.parse_plan(document)
+    assert refused.value.code == "plan_unfrozen_proposal"
+    # Without the marker the same bytes parse: the draft is in the runner's own format.
+    document["registered_set"] = "stand-in"
+    plan = drv.parse_plan(document)
+    assert len(plan.cases) == count
+    assert document["inter_job_cooldown_seconds"] == 10
+    if "n" in document["cases"][0]:
+        assert {case["n"] for case in document["cases"]} == {1}
+    else:
+        assert document["provider_profile_id"] == "flux2-klein-images-edit"
+        assert all(case["source_sha256"] != ZERO_SHA256 for case in document["cases"])
+
+
+@pytest.mark.skipif(
+    not (_REPOSITORY / "data/requirement_experiment/extra_cases.txt").is_file(),
+    reason="the user's gitignored requirement-experiment set is not in this checkout",
+)
+def test_the_extra_generation_proposal_carries_the_user_approved_prompts() -> None:
+    text = (_REPOSITORY / "data/requirement_experiment/extra_cases.txt").read_text("utf-8")
+    for case in _load_json("r3-e2e-set-extra-generation.proposal-unfrozen.json")["cases"]:
+        assert case["prompt"] in text, case["case_id"]
+
+
 @pytest.mark.parametrize(
     ("registered", "proposal", "set_id"),
     [
@@ -129,6 +175,63 @@ def test_a_registered_plan_carries_the_proposal_prompts_byte_for_byte(
     assert drv.UNFROZEN_PROPOSAL_MARKER not in frozen["registered_set"].casefold()
     assert drv.UNFROZEN_PROPOSAL_MARKER not in registered
     assert {case["case_id"].split("-")[1] for case in frozen["cases"]} == _CATEGORIES
+
+
+_FROZEN_EXTRA = (
+    (
+        "r3-vast-set-extra-generation-plan.json",
+        "r3-e2e-set-extra-generation.proposal-unfrozen.json",
+        "r3-vast-set-extra-generation-v1",
+        26,
+    ),
+    (
+        "r3-vast-set-extra-edit-plan.json",
+        "r3-e2e-set-extra-edit.proposal-unfrozen.json",
+        "r3-vast-set-extra-edit-v1",
+        13,
+    ),
+)
+
+
+@pytest.mark.parametrize(("registered", "proposal", "set_id", "count"), _FROZEN_EXTRA)
+def test_a_frozen_extra_plan_carries_the_proposal_cases_byte_for_byte(
+    registered: str, proposal: str, set_id: str, count: int
+) -> None:
+    """Decision 496: the user approved the two proposals; the kit runs the frozen copies."""
+
+    frozen, drafted = _load_json(registered), _load_json(proposal)
+    assert frozen["cases"] == drafted["cases"] and len(frozen["cases"]) == count
+    assert len({case["case_id"] for case in frozen["cases"]}) == count
+    assert frozen["registered_set"].startswith(set_id)
+    assert drv.UNFROZEN_PROPOSAL_MARKER not in frozen["registered_set"].casefold()
+    assert drv.UNFROZEN_PROPOSAL_MARKER not in registered
+    # Only the identity text and the output folder differ from the refused history.
+    changed = {key for key in frozen if frozen[key] != drafted[key]}
+    assert changed == {"registered_set", "output_root"}
+    assert frozen["output_root"] == f"runs/{set_id.rsplit('-v', 1)[0]}"
+    assert frozen["output_root"] != drafted["output_root"]
+    plan = drv.parse_plan(frozen)
+    assert len(plan.cases) == count and plan.inter_job_cooldown_seconds == 10
+    assert drv.parse_plan(drv._plan_document(plan)) == plan
+    if plan.edit is None:
+        assert {case.n for case in plan.cases} == {1} and plan.gemini_success_budget == 0
+        assert all(case.allow_cloud is None for case in plan.cases)
+    else:
+        assert frozen["provider_profile_id"] == "flux2-klein-images-edit"
+        assert frozen["policy"]["allow_cloud"] is False
+        assert all(case.source_sha256 != ZERO_SHA256 for case in plan.cases)
+
+
+def test_a_frozen_extra_plan_changed_by_one_byte_no_longer_matches_the_flow_pin() -> None:
+    raw = json.loads((_REPOSITORY / "configs/vast/flow-profiles.json").read_text("utf-8"))
+    for flow_id, (registered, *_rest) in zip(
+        ("set-extra-generation", "set-extra-edit"), _FROZEN_EXTRA, strict=True
+    ):
+        body = raw["flows"][flow_id]
+        assert body["plan"] == f"configs/evaluation/{registered}"
+        data = (_EVALUATION / registered).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == body["plan_sha256"]
+        assert hashlib.sha256(data + b" ").hexdigest() != body["plan_sha256"]
 
 
 @pytest.mark.parametrize(

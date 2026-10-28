@@ -383,6 +383,9 @@ class StepSpec:
     blocking: bool
     fallback: str
     parallel_group: str | None = None
+    # User approvals (source images) the step needs; a missing one is not_run:
+    # source_approval_missing, never a generic missing input (PM ruling on decision 485).
+    requires_source_approvals: tuple[str, ...] = ()
 
 
 SGLANG_PERFORMANCE_MODES = ("manual", "auto", "speed", "memory")
@@ -456,6 +459,10 @@ ARTIFACT_KEYS = (
     "embedding_manifest",
     "vlm_fp8_snapshot_manifest",
     "vlm_fp8_snapshot_dir",
+    "restorer_manifest",
+    "reranker_manifest",
+    "concept_embedder_manifest",
+    "dino_manifest",
 )
 EMBEDDING_DTYPES = ("float32", "float16", "bfloat16")
 
@@ -547,7 +554,10 @@ def _parse_step(raw: object, index: int) -> StepSpec:
             "blocking",
             "fallback",
         },
-        {"parallel_group"},
+        {"parallel_group", "requires_source_approvals"},
+    )
+    approvals = _text_list(
+        data.get("requires_source_approvals", []), f"{label}.requires_source_approvals"
     )
     group = data.get("parallel_group")
     if group is not None:
@@ -585,6 +595,7 @@ def _parse_step(raw: object, index: int) -> StepSpec:
         blocking=data["blocking"],
         fallback=_text(data["fallback"], f"{label}.fallback"),
         parallel_group=group,
+        requires_source_approvals=approvals,
     )
 
 
@@ -2103,17 +2114,26 @@ def run_plan(
             missing = [
                 relative for relative in required if not resolve_in_root(root, relative).exists()
             ]
+            approvals = format_command(step.requires_source_approvals, context)
+            unapproved = [
+                relative for relative in approvals if not resolve_in_root(root, relative).exists()
+            ]
         except VastHostError as error:
             finish("failed", f"invalid_step_definition:{error}")
             continue
         if dry_run:
             note = f" [missing_input:{','.join(sorted(missing))}]" if missing else ""
+            if unapproved:
+                note += f" [source_approval_missing:{','.join(sorted(unapproved))}]"
             finish("not_run", "dry_run:" + " ".join(argv) + note)
             # A dry run lists every later step's command too instead of cascading dependency skips.
             outcome_by_id[step.step_id] = "passed"
             continue
         if missing:
             finish("not_run", "missing_input:" + ",".join(sorted(missing)))
+            continue
+        if unapproved:
+            finish("not_run", "source_approval_missing:" + ",".join(sorted(unapproved)))
             continue
         log_path = run_dir / f"{step.step_id}.log"
         started = datetime.now(UTC).isoformat()
@@ -2392,6 +2412,31 @@ def select_cut_ids(profile: HostProfile, count: int) -> frozenset[str]:
     return frozenset(profile.session.cut_order[:count])
 
 
+def measured_rows(steps: Sequence[StepSpec], results: Sequence[StepResult]) -> list[dict[str, Any]]:
+    """What the rental measured per step run: wall time against the estimate, peak VRAM.
+
+    The next rental takes its step minutes and VRAM budgets from these rows, not from the
+    estimates (PM ruling: unmeasured values are measured on the rental).
+    """
+
+    by_id = {step.step_id: step for step in steps}
+    rows: list[dict[str, Any]] = []
+    for item in results:
+        if item.started_at is None:
+            continue
+        step = by_id[item.step_id]
+        rows.append(
+            {
+                "step": item.step_id,
+                "outcome": item.outcome,
+                "estimate_minutes": step.minutes,
+                "elapsed_minutes": round(item.elapsed_seconds / 60.0, 2),
+                "peak_vram_mib": item.peak_vram_mib,
+            }
+        )
+    return rows
+
+
 def _cmd_run_plan(args: argparse.Namespace) -> int:
     profile = load_host_profile(Path(args.host_profile))
     root = Path(args.project_root).resolve()
@@ -2438,6 +2483,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         "cut_ids": sorted(cut_ids),
         "ignored_dependencies": {key: list(value) for key, value in sorted(ignored.items())},
         "results": [{key: getattr(item, key) for key in item.__slots__} for item in results],
+        "measured": measured_rows(steps, results),
     }
     for step_id, dependencies in sorted(ignored.items()):
         print(

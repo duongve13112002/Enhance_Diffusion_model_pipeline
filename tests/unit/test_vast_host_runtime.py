@@ -1861,6 +1861,10 @@ def test_the_embedding_plan_steps_take_the_rendered_embedding_service_profile(
         value = tokens[tokens.index("--config") + 1]
         if step.step_id in flow_profiles:
             assert value == profile.prompts[flow_profiles[step.step_id]] != context["config"]
+        elif step.step_id.startswith(("set-340", "set-extra", "set-count-verify", "arm-")):
+            # Rendered by vast_flow_profile from configs/vast/flow-profiles.json (Batch F).
+            pattern = r"configs/evaluation/vast-(flow|arm)-[a-z0-9-]+\.local\.yaml"
+            assert re.fullmatch(pattern, value), value
         elif step.step_id in embedding_steps:
             seen.add(step.step_id)
             assert value == context["embedding_config"] != context["config"]

@@ -21,10 +21,10 @@ set -euo pipefail
 # shellcheck source=scripts/vast/common.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
-STEPS=(preflight prereqs layout python venv torch deps profile editor-deps artifacts-vlm artifacts-sam3 artifacts-embedding artifacts-sdxl artifacts-flux artifacts-qwen21 artifacts-sglang artifacts-vllm-flux artifacts-vlm-fp8 runtime-sglang runtime-vllm verify)
+STEPS=(preflight prereqs layout python venv torch deps profile editor-deps artifacts-vlm artifacts-sam3 artifacts-embedding artifacts-sdxl artifacts-flux artifacts-qwen21 artifacts-sglang artifacts-vllm-flux artifacts-vlm-fp8 artifacts-pool artifacts-dino runtime-sglang runtime-vllm verify)
 # The steps before and after the profile's concurrent "fetch" group (tests keep them equal to it).
 PRE_STEPS=(preflight prereqs layout python venv torch deps profile editor-deps)
-FETCH_STEPS=(artifacts-vlm artifacts-sam3 artifacts-embedding artifacts-sdxl artifacts-flux artifacts-qwen21 artifacts-sglang artifacts-vllm-flux artifacts-vlm-fp8 runtime-sglang runtime-vllm)
+FETCH_STEPS=(artifacts-vlm artifacts-sam3 artifacts-embedding artifacts-sdxl artifacts-flux artifacts-qwen21 artifacts-sglang artifacts-vllm-flux artifacts-vlm-fp8 artifacts-pool artifacts-dino runtime-sglang runtime-vllm)
 POST_STEPS=(verify)
 ONLY=""
 SKIP=""
@@ -335,6 +335,18 @@ step_artifacts_vllm_flux() {
 step_artifacts_vlm_fp8() {
   # Decision 408(1): the official Qwen3.8-27B-FP8 snapshot, hash-verified against its manifest.
   acquire_profile_manifest vlm_fp8_snapshot_manifest
+}
+
+step_artifacts_pool() {
+  # Concept-retrieval pool members (decisions 399, 455): restorer, reranker, gemma2 embedder.
+  acquire_profile_manifest restorer_manifest
+  acquire_profile_manifest reranker_manifest
+  acquire_profile_manifest concept_embedder_manifest
+}
+
+step_artifacts_dino() {
+  # The DINO listener's pinned snapshot (decision 455: DINO is a stage of the full local pipeline).
+  acquire_profile_manifest dino_manifest
 }
 
 serve_install() {
