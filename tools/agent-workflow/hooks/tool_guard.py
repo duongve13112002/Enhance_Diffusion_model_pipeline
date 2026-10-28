@@ -57,9 +57,35 @@ CRASH_LOG = pg.STATE_DIR / "guard-crash.log"
 
 GIT_TRIGGER = re.compile(r"(?i)git")
 HEAD_MOVERS = {
-    *("commit", "merge", "pull", "rebase", "reset", "cherry-pick"),
-    *("am", "revert", "checkout", "switch"),
+    *("commit", "merge", "pull", "rebase", "reset", "cherry-pick", "am", "revert"),
+    *("checkout", "switch", "stash", "bisect", "update-ref", "symbolic-ref"),
+    *("filter-branch", "fast-import"),
 }  # git subcommands that can move HEAD (detection coverage, safety-bound)
+# Built-in subcommands that cannot move HEAD. Every other name may be a user alias (`git co` = `git checkout`) or an
+# external `git-<name>` program, so it counts as possibly moving HEAD (fail closed, safety-bound).
+NON_MOVING_GIT = {
+    *("add", "annotate", "apply", "archive", "blame", "branch", "bundle", "cat-file", "check-attr"),
+    *(
+        "check-ignore",
+        "check-ref-format",
+        "cherry",
+        "clean",
+        "clone",
+        "commit-graph",
+        "commit-tree",
+    ),
+    *("config", "count-objects", "credential", "describe", "diff", "diff-files", "diff-index"),
+    *("diff-tree", "difftool", "fetch", "for-each-ref", "format-patch", "fsck", "gc", "grep"),
+    *("hash-object", "help", "init", "log", "ls-files", "ls-remote", "ls-tree", "maintenance"),
+    *("merge-base", "mktree", "mv", "name-rev", "notes", "pack-objects", "prune", "push"),
+    *("range-diff", "reflog", "remote", "repack", "restore", "rev-list", "rev-parse", "rm"),
+    *("shortlog", "show", "show-ref", "sparse-checkout", "status", "submodule", "tag"),
+    *("update-index", "var", "verify-commit", "verify-tag", "version", "whatchanged"),
+    *("worktree", "write-tree", "stage", "show-branch", "merge-tree", "check-mailmap", "column"),
+    *("interpret-trailers", "patch-id", "stripspace", "pack-refs", "for-each-repo", "bugreport"),
+    *("diagnose", "index-pack", "verify-pack", "show-index", "request-pull", "fast-export"),
+    *("replace", "refs", "hook", "send-email", "rerere", "update-server-info"),
+}
 HEAD_MOVING_FLAGS = {
     *("-b", "-B", "--orphan", "-d", "--detach", "--hard", "--soft"),
     *("--mixed", "--keep", "--merge"),
@@ -700,17 +726,26 @@ def check_git(ctx: Context) -> list[str]:
     return list(dict.fromkeys(reasons))
 
 
-def _git_call(cmd: st.Cmd) -> tuple[list[str], str, list[str], bool] | None:
-    """(`-C` directories, subcommand, its arguments, repository redirected) of a git call; None without a subcommand."""
+def _git_call(cmd: st.Cmd) -> tuple[list[str], str, list[str], bool, bool] | None:
+    """(`-C` directories, subcommand, its arguments, repository redirected, alias defined on the command line) of a
+    git call; None without a subcommand."""
     args = [str(a) for a in cmd.args]
+    program = GIT_PROGRAM.match(cmd.name)
+    if program:
+        return [], program.group(1).lower(), args, False, False
     c_dirs: list[str] = []
     redirected = False
+    alias_cfg = False
     k = 0
     while k < len(args):
         a = args[k]
         if a == "-c":
+            alias_cfg = alias_cfg or (
+                k + 1 < len(args) and args[k + 1].lower().startswith("alias.")
+            )
             k += 2
         elif a.startswith("-c") and not a.startswith("--") and len(a) > 2:
+            alias_cfg = alias_cfg or a[2:].lower().startswith("alias.")
             k += 1
         elif a == "-C":
             if k + 1 >= len(args):
@@ -720,9 +755,10 @@ def _git_call(cmd: st.Cmd) -> tuple[list[str], str, list[str], bool] | None:
         elif a.startswith("-"):
             name = a.split("=", 1)[0]
             redirected = redirected or any(_long_prefix(name, full, 5) for full in GIT_REDIRECTING)
+            alias_cfg = alias_cfg or "alias." in a.lower()  # `--config-env=alias.x=VAR`
             k += 2 if name in GIT_VALUE_GLOBALS and "=" not in a else 1
         else:
-            return c_dirs, a, args[k + 1 :], redirected
+            return c_dirs, a, args[k + 1 :], redirected, alias_cfg
     return None
 
 
@@ -750,14 +786,26 @@ def _push_dry_run(args: list[str]) -> bool:
     return False
 
 
-def _moves_head(sub: str, rest: list[str]) -> bool:
+GIT_PROGRAM = re.compile(r"(?i)^git-([a-z0-9][a-z0-9-]*)(?:\.exe)?$")  # `git-co` = `git co`
+MAYBE_EMPTY = re.compile(
+    r"[$`]|@[({]|@$|%[^%\s]+%"
+)  # a word the shell may expand to nothing (variable, substitution)
+
+
+def _moves_head(sub: str, rest: list[str], alias_cfg: bool = False) -> bool:
     """Whether this git call can move HEAD. Path-only `checkout`/`reset` (`-- <paths>`) restore files only; a `--`
-    with no path after it (`git checkout main --`, `git reset HEAD~1 --`) still switches or resets."""
-    if sub not in HEAD_MOVERS:
+    with no path after it (`git checkout main --`, `git reset HEAD~1 --`) still switches or resets, and so does one
+    whose only words may expand to nothing (`-- $FILES`). A subcommand that is not a known built-in may be an alias
+    for a mover, as may any call made with `-c alias.*`; `symbolic-ref` only moves HEAD when it sets a value."""
+    if sub in NON_MOVING_GIT and not alias_cfg:
         return False
+    if sub == "symbolic-ref":
+        return (
+            sum(1 for a in rest if not a.startswith("-")) >= 2 or "--delete" in rest or "-d" in rest
+        )
     if sub in ("checkout", "reset") and "--" in rest:
         cut = rest.index("--")
-        if any(rest[cut + 1 :]):
+        if any(w and not MAYBE_EMPTY.search(w) for w in rest[cut + 1 :]):
             return any(a in HEAD_MOVING_FLAGS for a in rest[:cut])
     return True
 
@@ -792,16 +840,20 @@ def _push_reasons(ctx: Context) -> list[str]:
             continue
         gits = (
             [cmd]
-            if cmd.name == "git"
-            else [c for c in st.resolved_cmds(cmd, walked) or [] if c.name == "git"]
+            if cmd.name == "git" or GIT_PROGRAM.match(cmd.name)
+            else [
+                c
+                for c in st.resolved_cmds(cmd, walked) or []
+                if c.name == "git" or GIT_PROGRAM.match(c.name)
+            ]
         )
         for call in gits:
             parsed = _git_call(call)
             if parsed is None:
                 continue
-            c_dirs, sub, rest, redirected = parsed
-            if _moves_head(sub, rest):
-                moved = moved or f"git {sub}"
+            c_dirs, sub, rest, redirected, alias_cfg = parsed
+            if _moves_head(sub, rest, alias_cfg):
+                moved = moved or f"git {sub}" + ("" if sub in HEAD_MOVERS else " (maybe an alias)")
                 continue
             if sub != "push" or redirected or _push_dry_run(rest):
                 continue

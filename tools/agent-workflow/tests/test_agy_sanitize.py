@@ -34,6 +34,9 @@ OFFENDING = [
     "read ../x, ..\\x, notes/../../x, ..\\..\\y, .tmp/agy-work/../x and a/..",
     "see [doc](../../docs/a.md), [x](../docs/../../a.md), [y](./../a.md) and plain ../docs/a.md and `../docs/b.md`",
     "<root>/src/a.py and <root>SYS/tests/b.py",
+    # JSON-escaped separators, upper case names, and glued text that only becomes a violation after a rewrite (F2).
+    r"D:\\proj\\.venv\\Scripts\\python.exe and path .secrets\\key and .venv\\lib and [.venv]\\\\lib",
+    r".VENV/x and .SECRETS\y and .SECRETS\\y and .Venv/z and .venv~user/ and .venvc:/ and .secrets~x/",
 ]
 # Text the lint accepts in notes/ (depth 1) and that the sanitizer must leave alone.
 HARMLESS = [
@@ -47,6 +50,40 @@ HARMLESS = [
     "ROOT/src/a.py, DRIVE/x, SYS/etc/y, UP/z, <scratch>/a, <venv>, <secrets-dir>, <home>/x",
     "naïve café - 日本語 text stays as it is",
 ]
+
+
+def lint_patterns() -> list[tuple[str, re.Pattern[str]]]:
+    """The runner's path rules, parsed from agy-lib.ps1 itself (PowerShell single-quoted strings), so no copy drifts."""
+    lib = (ROOT / "scripts" / "agy-runner" / "agy-lib.ps1").read_text(encoding="utf-8")
+    found = re.findall(r"@\{ Name = '([^']+)'; Pattern = '((?:[^']|'')*)' \}", lib)
+    assert len(found) >= 8
+    return [(name, re.compile(pattern.replace("''", "'"))) for name, pattern in found]
+
+
+LINT = lint_patterns()
+
+
+def traverses(line: str, depth: int = 1) -> bool:
+    """Python port of Test-AgyTraversal."""
+    for m in re.finditer(r"(?P<link>\]\()?(?P<tok>[^\s()\[\]`'\",;<>|*]+)", line):
+        token = m.group("tok")
+        if "://" in token:
+            continue
+        segments = re.split(r"[/\\]", token.split("#")[0])
+        if len(segments) < 2 or ".." not in segments:
+            continue
+        lead = 0
+        while lead < len(segments) and segments[lead] == "..":
+            lead += 1
+        if m.group("link") and lead <= depth and ".." not in segments[lead:]:
+            continue
+        return True
+    return False
+
+
+def lint_hits(line: str) -> list[str]:
+    names = [name for name, pattern in LINT if pattern.search(line)]
+    return [*names, "parent-directory path"] if traverses(line) else names
 
 
 # -- the rewrite itself (platform-neutral) ------------------------------------------------------------------------
@@ -122,6 +159,80 @@ def test_property_sanitizing_is_idempotent_and_removes_the_hidden_names(text: st
     assert not re.search(r"(?<!\w)[A-Za-z]:[/\\]", once)
 
 
+LINT_PARTS = st.sampled_from(
+    [
+        ".venv",
+        ".VENV",
+        ".Secrets",
+        ".secrets",
+        ".tmp",
+        ".TMP",
+        "agy-work",
+        "src",
+        "tests",
+        "home",
+        "user",
+        "x",
+        "c",
+        "D",
+        "\\",
+        "\\\\",
+        "/",
+        "//",
+        ":",
+        "~",
+        "%",
+        "$",
+        "env",
+        "{",
+        "}",
+        "<",
+        ">",
+        "..",
+        ".",
+        "-",
+        " ",
+        "](",
+        ")",
+        "[",
+    ]
+)
+PATHLIKE = st.lists(LINT_PARTS, max_size=14).map("".join)
+
+
+@given(PATHLIKE)
+def test_property_sanitized_text_passes_the_runner_lint_and_is_stable(text: str) -> None:
+    once = san.sanitize(text)
+    assert [hit for line in once.split("\n") for hit in lint_hits(line)] == [], (text, once)
+    assert san.sanitize(once) == once
+
+
+@pytest.mark.parametrize("line", OFFENDING)
+def test_the_port_of_the_lint_sees_the_offending_lines_and_not_their_sanitized_form(
+    line: str,
+) -> None:
+    assert lint_hits(line)
+    assert lint_hits(san.sanitize(line)) == []
+
+
+@pytest.mark.parametrize("line", HARMLESS)
+def test_the_port_of_the_lint_accepts_the_harmless_lines(line: str) -> None:
+    assert lint_hits(line) == []
+
+
+def test_a_rewrite_that_never_settles_fails_instead_of_looping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(san, "RULES", ((re.compile(r"a"), "aa"),))
+    with pytest.raises(RuntimeError, match="did not settle"):
+        san.sanitize("a")
+    note = tmp_path / "n.md"
+    note.write_text("a\n", encoding="utf-8")
+    assert san.main([str(note)]) == 1
+    assert note.read_text(encoding="utf-8") == "a\n"
+    assert "did not settle" in capsys.readouterr().err
+
+
 def test_cli_rewrites_in_place_with_lf_and_keeps_unicode(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -166,6 +277,16 @@ def test_corpus_covers_every_rule_the_runner_lint_defines(tmp_path: Path) -> Non
     assert len(defined) >= 9
     seen = lint_rule_names(violations(tmp_path, "\n".join(OFFENDING) + "\n", depth=1))
     assert defined <= seen, sorted(defined - seen)
+
+
+@win_only
+def test_the_python_port_of_the_lint_agrees_with_the_real_lint_line_by_line(tmp_path: Path) -> None:
+    from test_agy_lib import violations
+
+    lines = [*OFFENDING, *HARMLESS, *(san.sanitize(line) for line in OFFENDING)]
+    found = violations(tmp_path, "\n".join(lines), depth=1)
+    real = {int(item.split(": ")[0].rsplit(":", 1)[1]) - 1 for item in found}
+    assert real == {k for k, line in enumerate(lines) if lint_hits(line)}
 
 
 @win_only

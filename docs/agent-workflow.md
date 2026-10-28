@@ -48,7 +48,7 @@ Full rules: [.agents/ORCHESTRATION.md](../.agents/ORCHESTRATION.md) (not copied 
 - **Reuse:** a warm agent inside its cache TTL (dev 1 h, QA 5 min) gets the next task before a new one starts; at most 8 running agents; retire with `cli_worker.py retire --name <w> --purge-transcript`.
 - **Worker limits:** profiles in `worker_profiles.json` (context window, nudges; `--profile`), `--mcp minimal`, tool allow and deny lists `TOOLS` / `DENIED_TOOLS` in `cli_worker.py`; no per-turn cost or time cap (510).
 - **Review:** freeze a commit; Gemini first through a review workspace (`gemini-ws.ps1`, `-Sanitize` for path-lint-safe notes), otherwise Sonnet; high-risk work gets a pre-mortem and 2 reviewers; re-reviews cover the delta only.
-- **Push:** the PM push guard needs a clean `prepush_lint` marker for the HEAD ([`prepush_mark.py`](../tools/agent-workflow/README.md#tools)). "Merge" means into the working branch; `main` only after decision 260.
+- **Push:** the PM push guard needs a clean `prepush_lint` marker for the HEAD ([`prepush_mark.py`](../tools/agent-workflow/README.md#tools)).
 - **After a reboot:** (1) CI visibility, (2) the supervisor, (3) `cli_worker.py status`, then `send` (a recorded PID counts only with the same creation time; `--pid-checked` after a manual check), (4) relaunch Gemini jobs.
 - **GPU peers:** other Claude sessions on this machine share the GPU. Run `nvidia-smi`, post a start and a free message, never kill another session's job ([PLATFORM_GPU_RULES](../tasks/PLATFORM_GPU_RULES.md)).
 

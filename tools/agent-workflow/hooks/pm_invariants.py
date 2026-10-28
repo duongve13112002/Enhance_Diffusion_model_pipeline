@@ -149,10 +149,15 @@ def ci_watch_alive(state: Path) -> bool:
     the end. A watcher the PM starts through the Claude tool has no marker in any command line, so the record is the
     signal. A file counts only while a process with that PID exists AND was created at the recorded time
     (cli_worker's `process_state`): a killed watcher or a reused PID leaves a stale file that is ignored, never
-    deleted here. Damaged files and a failure to load the identity code count as no record."""
+    deleted here. A damaged file (also one that makes the reader raise: deep nesting, a huge number) counts as no
+    record without hiding a live one beside it; a failure to load the identity code counts as no record at all."""
     try:
         module = load_cli_worker()
-        for path in sorted(state.glob(CI_WATCH_GLOB)):
+        paths = sorted(state.glob(CI_WATCH_GLOB))
+    except Exception:
+        return False
+    for path in paths:
+        try:
             data = read_json(path)
             if not isinstance(data, dict):
                 continue
@@ -163,8 +168,8 @@ def ci_watch_alive(state: Path) -> bool:
                 and module.process_state(pid, created) == module.ALIVE
             ):
                 return True
-    except Exception:
-        return False
+        except Exception:
+            continue
     return False
 
 

@@ -371,6 +371,26 @@ def test_damaged_watch_records_are_no_signal(repo_with_upstream: Path, text: str
     assert "push and run CI" in go(repo_with_upstream)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[" * 100000,  # RecursionError in the JSON reader
+        '{"pid": 5, "created": ' + "9" * 400 + "}",  # OverflowError in the number check
+        '{"pid": ' + "9" * 400 + ', "created": 5}',
+        "\x00\x00",
+        "{",
+    ],
+    ids=["deep-nesting", "huge-created", "huge-pid", "nul-bytes", "truncated"],
+)
+def test_a_record_that_makes_the_reader_raise_does_not_hide_a_live_one(
+    repo_with_upstream: Path, text: str
+) -> None:
+    commit_at(repo_with_upstream, "a.txt", NOW - 45 * 60)
+    (state(repo_with_upstream) / "ci-watch-1.json").write_text(text, encoding="utf-8")
+    watch_record(repo_with_upstream, "2", os.getpid(), own_start())
+    assert "push and run CI" not in go(repo_with_upstream)
+
+
 def test_one_live_record_among_stale_ones_is_enough(repo_with_upstream: Path) -> None:
     commit_at(repo_with_upstream, "a.txt", NOW - 45 * 60)
     watch_record(repo_with_upstream, "1", os.getpid(), own_start() - 3600)

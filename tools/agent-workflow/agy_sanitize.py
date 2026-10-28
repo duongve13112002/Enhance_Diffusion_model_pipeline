@@ -39,8 +39,8 @@ RULES: tuple[tuple[re.Pattern[str], Replacement], ...] = (
         re.compile(r"(?i)(?<!\w)\.tmp[/\\]+(?!agy-work(?![\w-]|\.[\w-]))"),
         "<scratch>/",
     ),
-    (re.compile(r"\.secrets"), "<secrets-dir>"),
-    (re.compile(r"\.venv"), "<venv>"),
+    (re.compile(r"(?i)\.secrets"), "<secrets-dir>"),
+    (re.compile(r"(?i)\.venv"), "<venv>"),
     # The runner lint reads "/" + a top-level directory as an absolute path, also after a placeholder such as
     # `<venv>/Scripts/`, so this rule runs after every placeholder above; the "SYS" prefix reads as relative.
     (
@@ -56,10 +56,26 @@ RULES: tuple[tuple[re.Pattern[str], Replacement], ...] = (
 )
 
 
-def sanitize(text: str) -> str:
+MAX_PASSES = (
+    8  # bound on the fixpoint loop (safety-bound: a rewrite that never settles must fail, not hang)
+)
+
+
+def sanitize_once(text: str) -> str:
     for pattern, replacement in RULES:
         text = pattern.sub(replacement, text)
     return text
+
+
+def sanitize(text: str) -> str:
+    """Apply `RULES` until the text stops changing: a placeholder can sit next to text that makes a new violation
+    (JSON-escaped `.venv\\\\lib` becomes `<venv>\\\\lib`, which the lint reads as a UNC path), and the next pass fixes it."""
+    for _ in range(MAX_PASSES):
+        rewritten = sanitize_once(text)
+        if rewritten == text:
+            return text
+        text = rewritten
+    raise RuntimeError(f"agy_sanitize: the rules did not settle within {MAX_PASSES} passes")
 
 
 def main(argv: list[str]) -> int:
@@ -73,7 +89,12 @@ def main(argv: list[str]) -> int:
         except (OSError, UnicodeDecodeError) as exc:
             sys.stderr.write(f"agy_sanitize: cannot read {path}: {exc}\n")
             return 1
-        path.write_text(sanitize(text), encoding="utf-8", newline="\n")
+        try:
+            clean = sanitize(text)
+        except RuntimeError as exc:
+            sys.stderr.write(f"{exc} ({path})\n")
+            return 1
+        path.write_text(clean, encoding="utf-8", newline="\n")
         sys.stdout.write(f"sanitized {path}\n")
     return 0
 
