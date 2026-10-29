@@ -710,6 +710,12 @@ async def test_clashing_edit_terms_for_one_version_are_flagged(tmp_path: Path) -
         {"multipass": [None]},
         {"multipass": "abc"},
         {"multipass": 3},
+        {"auto_references": "credit"},
+        {"auto_references": 5},
+        {"auto_references": None},
+        {"auto_references": [edit_entry("a", "va")]},
+        {"multipass": [{"auto_references": "credit"}]},
+        {"multipass": [{"auto_references": 5}], "auto_references": {}},
     ],
 )
 def test_any_malformed_stored_licence_data_is_the_modules_own_error(

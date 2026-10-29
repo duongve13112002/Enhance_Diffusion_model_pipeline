@@ -257,8 +257,31 @@ Other fallout fixed: `auto_reference_evidence.py` error text shortened to one li
 
 No deployment, model, path, device, worker or budget value was added. Literals: `_MAX_SUMMARY_DEPTH = 4` (safety-bound, unchanged), `_EDITED_KINDS` (protocol-bound: the deliverable roles that carry an edited image), the `REFERENCE_BUNDLE` / `editor_projection` check (safety-bound: never claim "no duty" for terms nobody could read). The retained residual list of the build stands, plus: the caller-bundle record branch is unreachable (reason above).
 
+Retest 1 P3 (same class as G-F1): `_collect` now raises `LicenceProvenanceError` for a present non-mapping `auto_references` (also inside a pass); an absent key still means none. Sibling keys `multipass` and `licence` already raised; 6 cases added to `test_any_malformed_stored_licence_data_is_the_modules_own_error`; no producer writes `auto_references: null` (`candidate_coordinator.py:4461`). Checks: `test_r3_prov_238.py` + `_api.py` 106 passed, flake8 clean, ruff format clean.
+
 ### Residuals and `not_run`
 
 - Caller `reference_bundle`: flag only (over-flags when the editor projection is non-empty but nothing was sent).
 - "Sent" is the allocation outcome, not proof of provider receipt; doubles only, no live editor call (`not_run`: live GPU/provider runs).
 - Scratch `.tmp/r3-prov-238/` is deleted at handoff.
+
+## Retest 1
+
+Reviewer 1 of 2, delta only (`git show 2c83eb4e`, 14 files), single pass (decision 112 point 4). **Verdict: PASS.** No new P0-P2 in the changed lines; two P3 notes.
+
+| Finding | Result | Evidence |
+|---|---|---|
+| R1-F1 claimed pass, no stored deliverable | Fixed | `generation_correction.py` reads the licence when `delivered is not None` and passes `must_deliver`; `delivered_licence` raises when the deliverable is absent or `source`. `test_a_correction_without_a_stored_deliverable_offers_nothing` now asserts `licence_unreadable is True`; author mutants M1/M5 killed |
+| G-F1 malformed stored data | Fixed, one P3 left | `merge_licence` checks group and item types and catches `TypeError`; `_collect` checks pass and list types; `delivered_licence` catches `TypeError`/`KeyError`. Three properties pass under `--hypothesis-profile=explore`; the receipt test returns 200 with `licence_unreadable: true` for 4 corrupt reports. P3-a below |
+| R1-F2 caller `reference_bundle` | Fixed by flag (PM ruling) | `_refuse_caller_bundle` raises when the stored bundle's `editor_projection` is non-empty. `cloud_editor_projection` is validated as a subset of `editor_projection` (`reference_bundles.py:126-131`), and `reference_pipeline.py:162` reads only those two for the editor, so every editor-bound bundle reference trips the flag; the verifier projections never reach the editor (verification, not use). Generate-then-edit submits no `REFERENCE_BUNDLE` (`generation_correction.py:254`), so the automatic route is not over-flagged. The over-flag (offered, not sent) says "terms unreadable", never "none", so it errs safe. Mutant (mine) `editor_projection` -> `cloud_editor_projection`: killed |
+| R1-F3 = G-F3 order | Fixed | `_collect` visits children first, own record last; `test_a_chain_lists_the_passes_in_the_order_they_ran` checks both directions |
+| R1-F4 = G-F2 | Fixed (docs now match) | Call site passes every reference. Mutant (mine) restoring the `is_user_reference` filter: survived. Equivalent for every reachable input (a user record has `license_id None` and no duties, so the classifier adds nothing), so no test can fail without the fix; the docs are the change. P3-b |
+| R1-F5 `edit_rounds` key | Fixed | Key removed; `test_an_edit_rounds_key_is_not_a_source_of_entries`. Only `edit_rounds.py:306` writes `edit_rounds`, and it returns before any round when `auto_references` or `first.auto_references` is set (`:161`); multipass returns on `ROUND_SCOPE_UNSUPPORTED` the same way |
+| Side changes | None weakens a guard | `SKIPPED_ROOTS` entry covers a stored data model (it carries rights ids and projections, no profile keys; limits come from the scanned `ReferenceBundleSettings`); `test_config_key_effect` passes. The `loads_bounded` read has `max_depth=MAX_STORED_JSON_DEPTH` and a BOUNDED inventory row whose call text matches; `test_json_depth` passes. The shortened message is not matched by any test or src text (grep) |
+| M8 (`licence` list type unchecked in `_collect`) | Equivalent, confirmed | A non-list from JSON reaches `merge_licence`, which refuses any group that is not a list or tuple with the same `LicenceProvenanceError`; JSON cannot produce a tuple, so only the message differs |
+
+Notes (P3, nonblocking):
+- **P3-a** `licence_provenance.py` `_collect`: a non-mapping `auto_references` (`"credit"`, `5`, a list holding a valid entry, `true`) is skipped, so `licence_from_summary` returns `[]` instead of raising (reproduced on a scratch copy, 4 of 4). The claim "raises on every read path" does not hold for this one shape, and the property accepts `[]` as a valid list. Unreachable today: the writer always dumps a mapping and the report is hash-verified. Minimal fix: raise when `auto_references` is present and not a mapping, and add the case to the parametrized test.
+- **P3-b** R1-F4 has no failing-without-fix test (equivalent behaviour, above).
+
+Run (through `test_slot.py -n 2`, `PYTHONPATH` unset): `test_r3_prov_238.py`, `test_r3_prov_238_api.py`, `test_generation_correction_adapter.py`, `test_json_depth.py`, `test_config_key_effect.py`: 340 passed; `test_r3_prov_238.py --hypothesis-profile=explore -k property`: 3 passed. Mutants (2 of mine, scratch copy): bundle projection swap killed; user-filter restore survived (equivalent). `not_run`: ruff, mypy, the full suite (unchanged bytes, author ran them); a live editor call.

@@ -206,12 +206,15 @@ def _collect(node: Mapping[str, Any], depth: int, groups: list[Sequence[Any]]) -
         if not isinstance(child, Mapping):
             raise LicenceProvenanceError("a stored pass is not an object")
         _collect(child, depth + 1, groups)
-    auto = node.get("auto_references")
-    if isinstance(auto, Mapping):
-        entries = auto.get("licence", [])
-        if not isinstance(entries, list):
-            raise LicenceProvenanceError("a stored licence list is not a list")
-        groups.append(entries)
+    if "auto_references" not in node:
+        return
+    auto = node["auto_references"]
+    if not isinstance(auto, Mapping):
+        raise LicenceProvenanceError("a stored automatic-reference record is not an object")
+    entries = auto.get("licence", [])
+    if not isinstance(entries, list):
+        raise LicenceProvenanceError("a stored licence list is not a list")
+    groups.append(entries)
 
 
 __all__ = [
