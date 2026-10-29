@@ -11,7 +11,7 @@ from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
-from image_correction.claude_call_ledger import ClaudeLedgerError
+from image_correction.claude_call_ledger import ClaudeBudgetExhaustedError
 from image_correction.claude_capabilities import ClaudeWindowRefusedError
 from image_correction.claude_client import (
     ClaudeImage,
@@ -227,7 +227,9 @@ class ClaudeVisualVerifierTransport:
             ):
                 raise ClaudeWindowRefusedError() from None
             raise
-        except ClaudeLedgerError:
+        except ClaudeBudgetExhaustedError:
+            # Only a ceiling that admitted nothing is "unverified"; any other ledger error (a
+            # settlement failure after a send, tamper) keeps its failure code.
             if escalation.window_refusal_is_unverified:
                 raise ClaudeWindowRefusedError() from None
             raise

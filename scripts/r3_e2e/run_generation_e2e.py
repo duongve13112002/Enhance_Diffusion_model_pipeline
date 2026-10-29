@@ -596,7 +596,7 @@ def read_plan(paths: ProjectPaths, plan_path: Path) -> tuple[RunPlan, str]:
             try:
                 source = read_source(paths, case.source_image)
             except E2EError as error:
-                raise E2EError(f"plan_{error.code}") from None
+                raise E2EError(f"plan_{error.code}", reason=error.reason) from None
             if hashlib.sha256(source).hexdigest() != case.source_sha256:
                 raise E2EError("plan_source_digest_mismatch")
     return plan, hashlib.sha256(data).hexdigest()
@@ -2200,7 +2200,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         )
     except E2EError as error:
-        print(json.dumps({"status": "failed", "reason": error.code}))
+        failure = {"status": "failed", "reason": error.code}
+        if error.reason is not None:
+            # The closed rung of the refusal (e.g. the edit-cloud gate), beside the stable code.
+            failure["detail"] = error.reason
+        print(json.dumps(failure))
         return 2
     except (ConfigurationError, OSError, ValueError):
         print(json.dumps({"status": "failed", "reason": "generation_e2e_setup"}))

@@ -889,19 +889,27 @@ def visual_verifier_settings_from_runtime(
     settings: RuntimeSettings,
     *,
     protocol: Literal["observation_first_v1", "full_payload_v06"] | None = None,
+    arm_window: bool = False,
 ) -> VisualVerifierSettings:
     """Build the verifier settings from ``verification.*`` and the selected provider's budgets.
 
     Provider, model, protocol and timeout come only from the verification selection; the
     provider section supplies byte and image budgets. ``protocol`` is for a caller bound to
     one prompt contract (reviewed V06 replay); it never changes provider or model.
+    ``arm_window`` is the edit verifier booked inside the primary arm's window (decision 527):
+    it needs no ``claude.roles.verification`` role, the window's own grant was checked by the
+    transport composition.
     """
 
     selection = settings.verification
     selected_protocol = selection.protocol if protocol is None else protocol
     if selection.provider_id == PROVIDER_CLAUDE:
         claude = settings.claude
-        if claude is None or not claude.enabled or not claude.roles.verification.enabled:
+        if (
+            claude is None
+            or not claude.enabled
+            or not (arm_window or claude.roles.verification.enabled)
+        ):
             raise ValueError("Claude verification is not enabled by the runtime profile")
         from image_correction.claude_runtime import verified_claude_runtime_revision
 
@@ -1019,7 +1027,6 @@ def visual_pipeline_verifier_from_settings(
             )
         else:
             # Decisions 526, 527: inside the arm's window only, never an evaluation-purpose spend.
-            from image_correction.claude_runtime import verified_claude_runtime_revision
             from image_correction.edit_arm_verifier import edit_arm_transport
 
             if claude is None or escalation_job_id is None:
@@ -1030,17 +1037,8 @@ def visual_pipeline_verifier_from_settings(
                 original_prompt_sha256=context.original_prompt_sha256,
                 evidence_store=evidence_store,
             )
-            selection = resolved.settings.verification
-            cloud_settings = VisualVerifierSettings(
-                independence_scope=selection.independence_scope,
-                verifier_provider_id=PROVIDER_CLAUDE,
-                verifier_model_id=selection.model_id,
-                verifier_runtime_revision=verified_claude_runtime_revision(),
-                protocol=selection.protocol,
-                timeout_seconds=selection.timeout_seconds,
-                max_response_bytes=claude.max_response_bytes,
-                max_prompt_bytes=claude.max_prompt_bytes,
-                max_images=claude.max_images,
+            cloud_settings = visual_verifier_settings_from_runtime(
+                resolved.settings, arm_window=True
             )
         verifier = VisualVerifier(resolved.project_paths.root, cloud_settings, cloud_transport)
         return PipelineVisualVerifier(

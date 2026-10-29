@@ -27,7 +27,12 @@ import pytest
 
 import image_correction.edit_arm_verifier as edit_module
 from image_correction.claude_arm_manifest import ArmJobManifest
-from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_call_ledger import (
+    ClaudeArmWindowExhaustedError,
+    ClaudeBudgetExhaustedError,
+    ClaudeCallLedger,
+    ClaudeLedgerError,
+)
 from image_correction.claude_capabilities import ClaudeSetupError, ClaudeWindowRefusedError
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.claude_visual_transport import (
@@ -35,11 +40,16 @@ from image_correction.claude_visual_transport import (
     ClaudeVisualVerifierTransport,
 )
 from image_correction.edit_arm_verifier import ARM_EDIT_MODE, UnregisteredEditTransport
-from image_correction.visual_composition import PipelineVisualVerifier, VisualEvidenceStore
+from image_correction.visual_composition import (
+    PipelineVisualVerifier,
+    VisualEvidenceStore,
+    visual_verifier_settings_from_runtime,
+)
 from image_correction.visual_verifier import (
     VisualVerificationUnverifiedError,
     VisualVerifier,
     VisualVerifierError,
+    VisualVerifierSettings,
 )
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import ROOT, USD_CALL
@@ -644,3 +654,93 @@ async def test_a_plan_edit_verify_cycle_extends_an_old_ledger_without_touching_i
     assert new_witness["admitted"] == 4
     status = store.arm_window_status("525")
     assert status is not None and status.used == 4
+
+
+# --- round 2: only a ceiling that admitted nothing is "unverified" (review F2) ------------------
+
+
+def _binding(controller: Any) -> ClaudeVisualEscalationBinding:
+    return ClaudeVisualEscalationBinding(
+        controller, "job-1", TRIGGER, VERIFIER, window_refusal_is_unverified=True
+    )
+
+
+def _refusing_controller(error: Exception) -> Any:
+    async def complete(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+
+    return SimpleNamespace(complete=complete)
+
+
+def _bare_transport() -> ClaudeVisualVerifierTransport:
+    return ClaudeVisualVerifierTransport(None, None, allow_cloud=True)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [ClaudeBudgetExhaustedError(), ClaudeArmWindowExhaustedError()])
+async def test_a_budget_ceiling_is_the_window_refusal_under_the_flag(error: Exception) -> None:
+    binding = _binding(_refusing_controller(error))
+    with pytest.raises(ClaudeWindowRefusedError) as caught:
+        await _bare_transport()._complete_escalated(SimpleNamespace(), binding)  # type: ignore[arg-type]
+    assert caught.value.code == "window_exhausted" and caught.value.__cause__ is None
+
+
+@pytest.mark.asyncio
+async def test_any_other_ledger_error_keeps_its_failure_under_the_flag() -> None:
+    # A settlement failure after a send, or tamper, is not "nothing was sent": it stays a failure.
+    error = ClaudeLedgerError()
+    binding = _binding(_refusing_controller(error))
+    with pytest.raises(ClaudeLedgerError) as caught:
+        await _bare_transport()._complete_escalated(SimpleNamespace(), binding)  # type: ignore[arg-type]
+    assert caught.value is error and not isinstance(caught.value, ClaudeBudgetExhaustedError)
+
+
+@pytest.mark.asyncio
+async def test_without_the_flag_a_ceiling_keeps_its_own_error() -> None:
+    binding = ClaudeVisualEscalationBinding(
+        _refusing_controller(ClaudeBudgetExhaustedError()), "job-1", TRIGGER, VERIFIER
+    )
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        await _bare_transport()._complete_escalated(SimpleNamespace(), binding)  # type: ignore[arg-type]
+
+
+# --- round 2: one settings builder for both Claude verifier routes (review F3) ------------------
+
+
+def _claude_runtime(*, role_enabled: bool) -> Any:
+    return SimpleNamespace(
+        verification=SimpleNamespace(
+            provider_id="claude",
+            independence_scope="trust_all",
+            model_id="claude-haiku-5-5",
+            protocol="observation_first_v1",
+            timeout_seconds=120.0,
+        ),
+        claude=SimpleNamespace(
+            enabled=True,
+            roles=SimpleNamespace(verification=SimpleNamespace(enabled=role_enabled)),
+            max_response_bytes=2_000_000,
+            max_prompt_bytes=300_000,
+            max_images=7,
+        ),
+    )
+
+
+def test_the_arm_and_role_routes_build_identical_verifier_settings_field_for_field() -> None:
+    role = visual_verifier_settings_from_runtime(_claude_runtime(role_enabled=True))
+    arm = visual_verifier_settings_from_runtime(
+        _claude_runtime(role_enabled=False), arm_window=True
+    )
+    assert arm == role
+    # Every declared field is carried, none left to a source default (a new field fails here).
+    assert set(arm.model_fields_set) == set(VisualVerifierSettings.model_fields)
+    assert arm.max_images == 7 and arm.max_response_bytes == 2_000_000
+
+
+def test_the_settings_builder_still_refuses_a_profile_without_the_role_or_the_window() -> None:
+    with pytest.raises(ValueError, match="not enabled"):
+        visual_verifier_settings_from_runtime(_claude_runtime(role_enabled=False))
+    off = _claude_runtime(role_enabled=True)
+    off.claude.enabled = False
+    with pytest.raises(ValueError, match="not enabled"):
+        visual_verifier_settings_from_runtime(off, arm_window=True)

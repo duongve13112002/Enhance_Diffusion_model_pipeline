@@ -417,6 +417,8 @@ Examples: `overlays/concept-pool-route-a.example.yaml` (service) and `overlays/r
 
 ### Route A provider and the pc_r2 measurement (decisions 450-452)
 
+`overlays/edit-attest-different-model.example.yaml` (decisions 526-528) sets only `verification.independence_scope: model`: with the shipped `trust_all` the VLM that planned an ordinary edit may also attest it (labelled same model, never independent); with `model` a same-model verifier is untrusted. A new window must list `verification_primary` in `granted_roles` to book a Claude edit verifier; the four legacy windows never grant it ([note](../docs/note/R3-vlm-edit-neutral.md)).
+
 `concept_selection.provider_id` is a closed vocabulary (decision 456: `local`, `claude`, `gemini`; any other id is refused with `vlm_provider_unknown`). A retired spelling (`claude-api`, `vlm-role`, `qwen`) in a profile is refused with `vlm_provider_legacy_id`; it is read only from stored records and from the byte-frozen run overlays of the pinned windows 412, 429, 439 and 451 (the byte-frozen `overlays/claude-haiku-primary-verifier` and `route-a-generation` keep `claude-api`, and the 451 measurement stacks on them; the loader resolves it through the pinned-window alias table, `vlm_provider_ids.resolve_pinned_window_ids`, and nothing else). The prompt, parser, `missing_context` handling and `reply_failure` capture are the same code for both.
 
 | Key / file | Effect |
