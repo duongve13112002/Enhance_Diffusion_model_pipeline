@@ -60,8 +60,10 @@ from image_correction.requirement_ledger import (
     RequirementPlannerPayload,
     build_structured_requirement_ledger,
     escalation_failure_code_matches_outcome,
+    flagged_negative_spans,
     ledger_from_planner_payload,
     qwen_failure_code_matches_outcome,
+    repair_raises_edit_flag,
     resolve_planner_payload,
     untyped_planner_segments,
 )
@@ -1457,28 +1459,6 @@ def _retagged_entities(
     )
 
 
-def _raised_flags(
-    flagged: frozenset[tuple[int, int]], requirements: Iterable[LedgerRequirement]
-) -> bool:
-    """True when a repaired negative carries the edit flag outside every first-reply flagged span.
-
-    A repair may keep a flag the first reply set, never turn one on (F-REMOVAL): a flag raised
-    after the answer to the user's prompt was already checked would widen what an edit may do.
-    """
-
-    return any(
-        item.requested_edit
-        and not any(
-            item.source.start is not None
-            and item.source.end is not None
-            and start <= item.source.start
-            and item.source.end <= end
-            for start, end in flagged
-        )
-        for item in requirements
-    )
-
-
 def _hold_repair_to_first_reply(
     repaired: RequirementLedger,
     bindings: FirstReplyBindings,
@@ -1494,7 +1474,7 @@ def _hold_repair_to_first_reply(
     if not _trusted(repaired) or not (
         _unmet_obligations(bindings.obligations, repaired.requirements)
         or _retagged_entities(bindings.entity_kinds, repaired.requirements)
-        or _raised_flags(bindings.flagged_negatives, repaired.requirements)
+        or repair_raises_edit_flag(bindings.flagged_negatives, repaired.requirements)
     ):
         return repaired
     return _review_ledger(
@@ -1573,15 +1553,16 @@ def _reply_flagged_negatives(
 ) -> frozenset[tuple[int, int]]:
     """Return the spans of the readable reply's negative items that carry the edit flag."""
 
-    return frozenset(
-        (item.start, item.end)
-        for item in _provider_items(
-            original,
-            content,
-            max_response_bytes=max_response_bytes,
-            max_atomic_excerpt_units=max_atomic_excerpt_units,
-        )
-        if item.kind is RequirementKind.NEGATIVE and item.requested_edit
+    payload: RequirementPlannerPayload | None = None
+    if content is not None:
+        try:
+            payload = RequirementPlannerPayload.model_validate(
+                parse_single_json_object(content, max_response_bytes)
+            )
+        except (JsonStructureError, ValidationError, QwenClientError):
+            payload = None
+    return flagged_negative_spans(
+        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
 
 

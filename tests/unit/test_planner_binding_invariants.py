@@ -21,6 +21,7 @@ from image_correction.claude_requirement_provider import claude_planner_descript
 from image_correction.requirement_ledger import (
     CoverageVerdict,
     ExtractionMethod,
+    PlannerAttemptOutcome,
     RequirementLedger,
     RequirementPlannerPayload,
     assess_coverage,
@@ -31,6 +32,7 @@ from image_correction.requirement_ledger import (
 from image_correction.requirement_planner import (
     PLANNER_ILLUSTRATIONS,
     PlannerAttemptKind,
+    PlannerProviderError,
     PlannerProviderKind,
     _reply_obligations,
     _trusted,
@@ -53,7 +55,8 @@ from tests.unit.test_planner_contract_v3 import (
     wire,
     without,
 )
-from tests.unit.test_requirement_planner import ScriptedProvider
+from tests.unit.test_requirement_planner import ScriptedProvider, valid_payload
+from tests.unit.test_requirement_planner import invocation as plain_invocation
 
 GREEN_BOWL = "A red cup beside a green bowl."
 GREEN_BOWL_ITEMS: list[Item] = [
@@ -908,6 +911,91 @@ def test_a_repair_that_leaves_the_negative_unflagged_stays_unflagged_and_trusted
     result = plan_with_raw_repair(first, second, provider)
     assert _trusted(result.ledger) and not dropped_code(result)
     assert not any(item.requested_edit for item in result.ledger.requirements)
+
+
+def flag_last(body: dict[str, Any], count: int) -> dict[str, Any]:
+    for entry in body["requirements"][-count:]:
+        assert entry["kind"] == "negative"
+        entry["change_kind"] = "object_remove"
+        entry["requested_edit"] = True
+    return body
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+def test_a_repair_cannot_flag_a_span_broader_than_the_first_replys(provider: str) -> None:
+    # QA F2: the first reply flagged "no water"; the repair keeps it and also flags the wider
+    # "no water inside", which overlaps the flagged span but is not inside it.
+    first_items = [*VASE_FAN[:-1], ("no water", "negative", [0])]
+    first = json.dumps(flag_last(wire(first_items), 1))
+    both = [*VASE_ITEMS, ("no water", "negative", [0])]
+    wider = flag_last(wire(both), 2)
+    result = plan_with_raw_repair(first, wider, provider)
+    assert not _trusted(result.ledger) and dropped_code(result)
+    # Control: the same repair without the wider flag is not held (the merged-VLM suite covers
+    # a repair that flags a span inside the first reply's).
+    kept = flag_last(wire([*VASE_ITEMS, ("no water", "negative", [0])]), 2)
+    kept["requirements"][-2].pop("requested_edit")
+    kept["requirements"][-2].pop("change_kind")
+    assert _trusted(plan_with_raw_repair(first, kept, provider).ledger)
+
+
+class RecordingProvider(ScriptedProvider):
+    """Scripted provider that notes which attempts were handed an earlier reply."""
+
+    def __init__(self, kind: PlannerProviderKind, outputs: list[Any]) -> None:
+        super().__init__(kind, outputs)
+        self.shown_previous: list[tuple[PlannerAttemptKind, bool]] = []
+
+    async def complete(self, **kwargs: Any) -> Any:
+        prompt = kwargs["prompt"]
+        shown = "previous_output_as_untrusted_json_string" in prompt.user_text
+        self.shown_previous.append((kwargs["attempt"], shown))
+        return await super().complete(**kwargs)
+
+
+def test_only_a_repair_is_shown_the_previous_reply() -> None:
+    # Sweep of second-reply paths (F-REMOVAL): the local re-evaluation and the cloud fallback are
+    # independent readings that never receive the earlier reply, so only a REPAIR can amend one,
+    # and every repair goes through the shared flag hold.
+    failed = PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
+    qwen = RecordingProvider(PlannerProviderKind.LOCAL, [failed, valid_payload(bad_source=True)])
+    fallback = RecordingProvider(PlannerProviderKind.GEMINI, [valid_payload()])
+    service = make_requirement_planner_service(
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+        qwen=qwen,
+        fallback=fallback,
+        fallback_enabled=True,
+        primary_repair_attempts=0,
+        max_attempts=4,
+    )
+
+    asyncio.run(service.plan(plain_invocation(allow_cloud=True)))
+
+    assert qwen.shown_previous == [
+        (PlannerAttemptKind.NORMAL, False),
+        (PlannerAttemptKind.REEVALUATION, False),
+    ]
+    assert fallback.shown_previous == [(PlannerAttemptKind.FALLBACK, False)]
+    repaired = RecordingProvider(
+        PlannerProviderKind.LOCAL, [valid_payload(bad_source=True), valid_payload()]
+    )
+    service = make_requirement_planner_service(
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+        qwen=repaired,
+        primary_repair_attempts=0,
+        max_attempts=4,
+    )
+    asyncio.run(service.plan(plain_invocation()))
+    assert repaired.shown_previous == [
+        (PlannerAttemptKind.NORMAL, False),
+        (PlannerAttemptKind.REPAIR, True),
+    ]
 
 
 def test_the_requested_edit_flag_does_not_leak_across_segments() -> None:

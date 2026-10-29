@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Annotated, Any, Literal, Self
@@ -981,6 +981,54 @@ def _locate(
         issues.append(PlannerIssue("excerpt_not_found", index, excerpt))
         return None
     return segment, located[0], located[1]
+
+
+def flagged_negative_spans(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload | None,
+    *,
+    max_atomic_excerpt_units: int,
+) -> frozenset[tuple[int, int]]:
+    """The source spans of the payload's negative items that carry ``requested_edit``.
+
+    Read through the same binding as a ledger (``resolve_planner_payload``), so a flag that
+    binding would demote or refuse is not counted. None (no readable reply or no plan) has none.
+    """
+
+    if payload is None:
+        return frozenset()
+    bound, _ = resolve_planner_payload(
+        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
+    )
+    return frozenset(
+        (item.start, item.end)
+        for item in bound
+        if item.provider_authored and item.kind is RequirementKind.NEGATIVE and item.requested_edit
+    )
+
+
+def repair_raises_edit_flag(
+    flagged: frozenset[tuple[int, int]], requirements: Iterable[LedgerRequirement]
+) -> bool:
+    """True when a repaired requirement carries the edit flag outside every first-reply span.
+
+    The one hold every repair of a model reply goes through (F-REMOVAL; the planner service and
+    the merged-VLM service share it): a repair may keep a flag the first reply set, on the same
+    span or a narrower one inside it, and may never turn one on. ``flagged`` is empty when the
+    first reply was unreadable or had no plan, so then no flag may appear at all.
+    """
+
+    return any(
+        item.requested_edit
+        and not any(
+            item.source.start is not None
+            and item.source.end is not None
+            and start <= item.source.start
+            and item.source.end <= end
+            for start, end in flagged
+        )
+        for item in requirements
+    )
 
 
 def ledger_from_planner_payload(

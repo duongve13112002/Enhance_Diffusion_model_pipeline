@@ -22,6 +22,12 @@ from image_correction.merged_vlm_contract import (
     MergedRequestError,
     RenderedMergedRequest,
 )
+from image_correction.prompts import PromptEnvelope
+from image_correction.requirement_ledger import (
+    RequirementLedger,
+    flagged_negative_spans,
+    repair_raises_edit_flag,
+)
 
 # Artifact-bound: the repair template id and its digest are recorded with the repaired call.
 MERGED_VLM_REPAIR_TEMPLATE_ID: Final = "merged_vlm_repair_v01"
@@ -29,6 +35,9 @@ MERGED_VLM_REPAIR_TEMPLATE_ID: Final = "merged_vlm_repair_v01"
 MERGED_VLM_REPAIR_CONTRACT_VERSION: Final = "merged-vlm-repair-v1"
 # Protocol-bound closed code of a repaired reply that loosened a verdict of the first reply.
 REPAIR_LOOSENED_VERDICT: Final = "repair_loosened_verdict"
+# Protocol-bound closed code of a repaired plan that turned the edit flag (F-REMOVAL) on where the
+# first reply had not set it.
+REPAIR_RAISED_EDIT_FLAG: Final = "repair_raised_edit_flag"
 # Reply codes that no repair can cure: the reply was cut or too large to replay.
 UNREPAIRABLE_CODES: Final = frozenset({"response_too_large"})
 _ISSUE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -130,14 +139,40 @@ def repair_verdict_refusal(first: MergedReply | None, repaired: MergedReply) -> 
     return None
 
 
+def repair_flag_refusal(
+    original: PromptEnvelope,
+    first: MergedReply | None,
+    repaired: RequirementLedger,
+    *,
+    max_atomic_excerpt_units: int,
+) -> str | None:
+    """``repair_raised_edit_flag`` when the repaired plan flags a span the first reply did not.
+
+    The same shared hold as the planner service's repair (``repair_raises_edit_flag``): the first
+    reply's flagged spans come from its own plan bound through the planner's authority; a first
+    reply that did not parse, or carried no plan, flags nothing, so no flag may appear.
+    """
+
+    spans = flagged_negative_spans(
+        original,
+        None if first is None else first.plan,
+        max_atomic_excerpt_units=max_atomic_excerpt_units,
+    )
+    if repair_raises_edit_flag(spans, repaired.requirements):
+        return REPAIR_RAISED_EDIT_FLAG
+    return None
+
+
 __all__ = [
     "MERGED_VLM_REPAIR_CONTRACT_VERSION",
     "MERGED_VLM_REPAIR_TEMPLATE_ID",
     "MERGED_VLM_REPAIR_TEMPLATE_SHA256",
     "REPAIR_LOOSENED_VERDICT",
+    "REPAIR_RAISED_EDIT_FLAG",
     "REPAIR_RULES",
     "UNREPAIRABLE_CODES",
     "RenderedMergedRepair",
     "render_merged_repair",
+    "repair_flag_refusal",
     "repair_verdict_refusal",
 ]
