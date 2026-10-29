@@ -1,0 +1,67 @@
+# R3-FEATURES-E2 local overlay example: text checking of rendered text (decisions 346, 347, 348).
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. Apply these
+# keys to an untracked copy of configs/dev.yaml or configs/linux-h200.yaml. No committed profile
+# declares `text_verification`, so text checking is off wherever you do not add it.
+#
+# Each reader is an outbound client of one `ocr-v1` OCR service (configs/services/ocr-*.example.yaml)
+# with its own host or tunnel and its own service key, a direct child of .secrets/. A loopback IP
+# literal may use plain HTTP; every other host needs HTTPS, `allow_remote_endpoint: true` and, for a
+# private CA, a project-local `tls_ca_bundle_file`. `reader_id` is the reader the service must report
+# (`surya`, `paddleocr_vl` or `vlm`); a reply from another reader makes this reader unavailable.
+# `model` is the served model name the OCR service checks. Several replicas of one reader go in
+# `endpoints`; two readers never share an endpoint.
+#
+# `min_agreeing_readers` is the quorum of complete readers that must read the expected text: at
+# least 1 and at most the number of readers. A reader that fails or returns an incomplete read does
+# not count, and with fewer complete readers than the quorum the text is "unverified", never a
+# pass (decision 348). `default_mode` is the mode of a job whose request names none: `lenient`
+# (accent, case, spacing and punctuation tolerant), `strict` (NFC then exact) or `off` ("text not
+# checked"). A profile without readers must say `default_mode: off`, `min_agreeing_readers: null`
+# and `readers: []`.
+#
+# The numbers below are EXAMPLES; write the ones your deployment needs.
+text_verification:
+  default_mode: lenient
+  min_agreeing_readers: 2
+  readers:
+    - reader_id: surya
+      model: surya-ocr
+      endpoints:
+        - url: http://127.0.0.1:8095
+      dispatch:
+        policy: least_loaded
+        readings: none
+        idempotent: true  # an OCR read is deterministic pure compute: a lost reply may be re-sent
+        capacity_poll_seconds: 5.0
+        capacity_ttl_seconds: 15.0
+        cooldown_seconds: 10.0
+        max_endpoint_attempts: 2
+      allow_remote_endpoint: false
+      api_key_file: ./.secrets/ocr-surya-client.api-key
+      tls_ca_bundle_file: null
+      connect_timeout_seconds: 2.0
+      read_timeout_seconds: 60.0
+      total_deadline_seconds: 90.0
+      retry_backoff_seconds: 0.5
+      max_response_bytes: 4194304
+    - reader_id: paddleocr_vl
+      model: PaddlePaddle/PaddleOCR-VL-1.6
+      endpoints:
+        - url: http://127.0.0.1:8096
+      dispatch:
+        policy: least_loaded
+        readings: none
+        idempotent: true
+        capacity_poll_seconds: 5.0
+        capacity_ttl_seconds: 15.0
+        cooldown_seconds: 10.0
+        max_endpoint_attempts: 2
+      allow_remote_endpoint: false
+      api_key_file: ./.secrets/ocr-paddle-client.api-key
+      tls_ca_bundle_file: null
+      connect_timeout_seconds: 2.0
+      read_timeout_seconds: 60.0
+      total_deadline_seconds: 90.0
+      retry_backoff_seconds: 0.5
+      max_response_bytes: 4194304

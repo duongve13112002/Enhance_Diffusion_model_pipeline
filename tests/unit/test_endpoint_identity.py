@@ -11,6 +11,7 @@ from hypothesis import strategies as st
 from image_correction.endpoint_identity import (
     dino_identity_of,
     embedding_identity_of,
+    ocr_identity_of,
     sam3_identity_of,
     vlm_identity_of,
 )
@@ -34,6 +35,11 @@ DOCS: list[tuple[Any, dict[str, Any], str]] = [
     ),
     (sam3_identity_of, {"service": "sam3-segmentation", "provenance": "p"}, "provenance"),
     (vlm_identity_of, {"service": "qwen-vlm-gateway", "model": "m"}, "model"),
+    (
+        ocr_identity_of,
+        {"schema": "ocr-v1", "identity_sha256": "b" * 64, "model": "m", "reader": "surya"},
+        "reader",
+    ),
 ]
 
 
@@ -70,6 +76,7 @@ def test_property_an_arbitrary_document_never_raises_and_never_verifies_a_strang
     for identity_of, _, _ in DOCS:
         assert identity_of(document) is None or document.get("service", document.get("schema")) in {
             "dino-v1",
+            "ocr-v1",
             "managed-embedding",
             "sam3-segmentation",
             "qwen-vlm-gateway",

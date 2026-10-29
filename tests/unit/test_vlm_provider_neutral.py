@@ -36,6 +36,7 @@ from image_correction.config import (
     RuntimeSettings,
     runtime_settings_identity_payload,
 )
+from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
 from image_correction.planner_attribution import planner_provider_label
 from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID, ExtractionMethod
 from image_correction.requirement_planner import PlannerProviderKind
@@ -611,15 +612,30 @@ POST_R1_DIGESTS = {
 # before the POST_R1 comparison and all eight still reproduce POST_R1_DIGESTS. Digests before:
 # dev+bare f5b06d7a..., arm412 e2fdff45..., base439 5d239f93..., pc_r1 eb2ea0d8..., pc_r2
 # 8e8f4702..., local 414b63e1..., linux-h200+bare 6c5598ca..., arm412 deebf320....
+# Integration merge 2026-10-29 (R3-FEATURES-E3): the eight below (every composition declares the
+# generation pipeline) also carry the required ``generation_pipeline.likeness`` block (decision
+# 342); the test deletes it before the POST_R1 comparison and all eight still reproduce
+# POST_R1_DIGESTS. Digests before this merge: dev+bare 69c84d61..., arm412 e299d348...,
+# base439 61d22cea..., pc_r1 a47f5049..., pc_r2 bee41f34..., local ab5a9371...,
+# linux-h200+bare 3ebc254f..., arm412 98f800b1....
+# Integration merge 2026-10-29 (T-PLACE-NA, decision 502): all eight below also carry the
+# required ``post_edit_verification.not_applicable_kinds`` key, which the POST_R1 deletion below
+# removes with the block. Digests before this merge: dev+bare 23268879..., arm412 7c5679e1...,
+# base439 f4650a9a..., pc_r1 73adb790..., pc_r2 82510b9b..., local 39f9df7c...,
+# linux-h200+bare eac80215..., arm412 6f530012...; deleting that one key reproduces each of them.
 MERGED_DIGESTS = {
-    "dev+bare": "69c84d61fcd3947fb5b6db994bae0deae540f419749fed219c286e70483bafd4",
-    "dev+arm412": "e299d348775278e6f6733f9f53b0e2252523204145f7af346acf4c8eadaebcf0",
-    "dev+base439": "61d22cead7366f63c8d02c36e9be9cc2c24724d7ba191ff6f339b29d2b6d95da",
-    "dev+pc_r1": "a47f504906600b35c80421e2bb6e8feec62357edf9a57747002f21f2a9eac275",
-    "dev+pc_r2": "bee41f34ca99fd27836ceb06ccdb1338207ab4895e0cea08695ec309bf183103",
-    "dev+local": "ab5a93712860ab06a27a03117900ef533919ee1497ff6b7ed153bde56d8ca925",
-    "linux-h200+bare": "4ce0fe752a6b92213ebbc2aa7f871e1059f971cde31619539a0d2e251417474a",
-    "linux-h200+arm412": "f345befbaf5def111fc51f63c97ba9ba213903828fc1d8c4f3695ed408c98dce",
+    "dev+bare": "023de00aed87846959aa77c3f0d40237519576c2a1016edb50793f3fea4b4912",
+    "dev+arm412": "75d584b80fcef1d218ad07b0acd9db5ae977a8f859a0de4856c838ab766c298a",
+    "dev+base439": "93dfc4a14d12ed8699c53dcab091a6a71ffcc815c2fd74efe8dd6917a229bed9",
+    "dev+pc_r1": "7d162e62e494da04a8ca00f2f51f27890f003e9dd745d878fc22e1c6695c04cc",
+    "dev+pc_r2": "92041b8f78f0dd627dbff9963ff232aa27deb8c68cbc26f39328d29b3d189800",
+    "dev+local": "7fe376a976da932838945e599006499e61e8190f5a58e90d986f1b0ffe286855",
+    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
+    # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
+    # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
+    # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
+    "linux-h200+bare": "d7b6d9943f3b712156b79bc2a6ec886afc326ef27b055a3d89dd18180088e647",
+    "linux-h200+arm412": "dda29c097bb18f862cbbf8de0c1954ef74100d027bf5a3961539911984e1ae2e",
 }
 
 
@@ -649,6 +665,39 @@ def canonical_sha256(payload: Mapping[str, Any]) -> str:
             payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
         ).encode()
     ).hexdigest()
+
+
+def _revert_h200_27b_selection(payload: dict[str, Any]) -> None:
+    """Put the Qwen3.5-2B selection back into an identity payload of the H200 profile."""
+
+    two_b = APPROVED_VLM_GGUF_IDENTITIES[APPROVED_QWEN_MODEL_ID]
+    payload["verification"]["model_id"] = two_b.model_id
+    payload["verification"]["independence_scope"] = "trust_all"
+    vision = payload["vision"]
+    model_dir = f"./models/{two_b.model_id}"
+    vision.update(
+        model_alias=two_b.model_id,
+        artifact_repository=two_b.repository,
+        artifact_revision=two_b.revision,
+        gguf_filename=two_b.model_filename,
+        gguf_sha256=two_b.model_sha256,
+        mmproj_filename=two_b.projector_filename,
+        mmproj_sha256=two_b.projector_sha256,
+        artifact_manifest_path=f"{model_dir}/.artifact-manifest.json",
+        gguf_model_path=f"{model_dir}/{two_b.model_filename}",
+        mmproj_path=f"{model_dir}/{two_b.projector_filename}",
+    )
+    vision["resources"]["gpu_vram_budget_bytes"] = {0: 3221225472}
+    vision["resources"]["ram_budget_bytes"] = 4294967296
+    for provider in payload["vlm"]["providers"].values():
+        provider.update(
+            family=two_b.family,
+            variant=two_b.variant,
+            model_id=two_b.model_id,
+            artifact_repository=two_b.repository,
+            artifact_revision=two_b.revision,
+            artifact_hashes={"checkpoint": two_b.model_sha256, "projector": two_b.projector_sha256},
+        )
 
 
 @pytest.mark.parametrize("key", sorted(COMPOSITIONS))
@@ -713,8 +762,12 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
         del pipeline["reference_send"]["reference_long_side"]
         for name in ("request_images", "place_identity", "variant_selection"):
             del pipeline[name]
+        # R3-FEATURES-E3 (decision 342): the required likeness block is the last key.
+        del pipeline["likeness"]
     for route in (payload.get("editor") or {}).get("openai_images_routes", {}).values():
         route.pop("reference_long_side", None)
+    if key.startswith("linux-h200"):
+        _revert_h200_27b_selection(payload)
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.

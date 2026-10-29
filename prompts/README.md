@@ -15,7 +15,7 @@ Write runtime instructions and ordinary generated explanations in English. Origi
 | `EDIT_INSTRUCTION_V06` | Compile validated edits | [edit-instruction](editor/edit-instruction.md) | When editing. |
 | `GEMINI_GUIDE_APPENDIX_V06` | Explain an optional visual hint | [edit-instruction](editor/edit-instruction.md) | Only in guide mode. |
 | `LOCAL_NATIVE_MASK_APPENDIX_V06` | Explain tested native mask input | [edit-instruction](editor/edit-instruction.md) | Only in native mode. |
-| `VERIFY_V06` | Requirement completion and preservation | [verify](vlm/verify.md) | After an edit. |
+| `VERIFY_V07` | Requirement completion and preservation; a row with `offer_not_applicable` may be answered `not_applicable` (T-PLACE-NA) | [verify](vlm/verify.md) | After an edit. |
 | `SCHEMA_REPAIR_V06` | Unambiguous structural repair | [schema-repair](vlm/schema-repair.md) | Bounded structural-error retry. |
 | `REQUIREMENT_LEDGER_V14` | Exact spans, reply-local entity bindings (superset rule restricted by kind), atomic coverage and named places/landmarks/insignia/cultural items as identity (wire `requirement-planner-wire-v4`, payload v3) | Code: `requirement_planner.py`, `planner_wire_schema.py`; [guidance](vlm/requirement-planner.md) | Every planner call for a segment the application cannot type itself. |
 | `OBSERVATION_AUDIT_V01` | Per-requirement observations, then edit proposals for violated items | Code: `observation_audit.py` | When `requirement_planner.audit_protocol: observation_first_v1`. |

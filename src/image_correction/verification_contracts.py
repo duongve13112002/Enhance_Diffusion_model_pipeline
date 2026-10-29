@@ -60,6 +60,17 @@ class FrozenRequirement(VerificationModel):
     requirement_id: RegistryId
     mandatory: StrictBool
     applicable: StrictBool = True
+    # Decision 502 (T-PLACE-NA): the reviewed plan's placing model wrote ``not_applicable`` but
+    # the row stays open for the independent verifier, which may judge it ``not_applicable``
+    # itself. Only an automatic boxes placement freezes it (``CorrectionPipelineInput``); the
+    # result gate alone never turns it into a pass. Off the wire when False.
+    placer_not_applicable: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def open_row_is_applicable(self) -> Self:
+        if self.placer_not_applicable and not self.applicable:
+            raise ValueError("a placer-not-applicable row stays open, so it is applicable")
+        return self
 
 
 class FrozenPreservationGoal(VerificationModel):
@@ -293,7 +304,11 @@ class VerificationPayload(VerificationModel):
 
         for check in self.checks:
             expected = expected_requirements[check.requirement_id]
-            if expected.applicable and check.status is RequirementStatus.NOT_APPLICABLE:
+            if (
+                expected.applicable
+                and not expected.placer_not_applicable
+                and check.status is RequirementStatus.NOT_APPLICABLE
+            ):
                 raise ValueError("an applicable requirement cannot be marked not_applicable")
             if not expected.applicable and check.status is not RequirementStatus.NOT_APPLICABLE:
                 raise ValueError("an inapplicable requirement must be marked not_applicable")

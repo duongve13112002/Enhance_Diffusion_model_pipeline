@@ -15,6 +15,7 @@ import yaml
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import is_partial_overlay
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = (
@@ -359,7 +360,7 @@ def post_edit(data: dict[str, Any]) -> dict[str, Any]:
     return block
 
 
-@pytest.mark.parametrize("field", ["pass_policy", "verifiers"])
+@pytest.mark.parametrize("field", ["pass_policy", "verifiers", "not_applicable_kinds"])
 def test_a_missing_post_edit_verification_field_is_refused(field: str) -> None:
     data = payload()
     del post_edit(data)[field]
@@ -391,6 +392,15 @@ def test_a_missing_post_edit_verification_field_is_refused(field: str) -> None:
         ({"verifiers": [{**HAIKU_ENTRY, "model_id": f"{FULLWIDTH_Q}wen35-2b"}]}, "model_id"),
         ({"verifiers": [{**HAIKU_ENTRY, "model_id": "ab"}]}, "model_id"),
         ({"verifiers": [{**HAIKU_ENTRY, "model_id": ""}]}, "model_id"),
+        # T-PLACE-NA: the kinds the verifier may itself judge not_applicable.
+        ({"not_applicable_kinds": None}, "not_applicable_kinds"),
+        ({"not_applicable_kinds": "global"}, "not_applicable_kinds"),
+        ({"not_applicable_kinds": ["mood"]}, "unique requirement kinds"),
+        ({"not_applicable_kinds": ["Global"]}, "unique requirement kinds"),
+        ({"not_applicable_kinds": ["global", "global"]}, "unique requirement kinds"),
+        ({"not_applicable_kinds": ["negative"]}, "negative or count"),
+        ({"not_applicable_kinds": ["global", "count"]}, "negative or count"),
+        ({"not_applicable_kinds": [3]}, "not_applicable_kinds"),
     ],
 )
 def test_an_invalid_post_edit_verification_value_is_refused(
@@ -408,7 +418,8 @@ def test_a_padded_model_id_is_stored_as_the_exact_id(padded: str) -> None:
     # the judge's exact list match never sees the padding.
     data = payload()
     post_edit(data)["verifiers"] = [{**HAIKU_ENTRY, "model_id": padded}]
-    declared = RuntimeSettings.model_validate(data).correction.review.automatic_add  # type: ignore[union-attr]
+    loaded = RuntimeSettings.model_validate(data)
+    declared = loaded.correction.review.automatic_add  # type: ignore[union-attr]
     assert [item.model_id for item in declared.post_edit_verification.verifiers] == [
         "claude-haiku-5-5"
     ]
@@ -416,7 +427,8 @@ def test_a_padded_model_id_is_stored_as_the_exact_id(padded: str) -> None:
 
 def test_a_listed_verifier_equal_to_the_planner_model_is_refused_at_load() -> None:
     data = payload()
-    planner = RuntimeSettings.model_validate(data).vlm.descriptor("planner").model_id  # type: ignore[union-attr]
+    loaded = RuntimeSettings.model_validate(data)
+    planner = loaded.vlm.descriptor("planner").model_id  # type: ignore[union-attr]
     post_edit(data)["verifiers"] = [{"provider_id": "local", "model_id": planner}]
     with pytest.raises(ValueError, match="differ from the model that placed"):
         RuntimeSettings.model_validate(data)
@@ -437,6 +449,7 @@ def test_case_and_spacing_variants_of_the_planner_id_are_the_planner(planner_id:
         {
             "pass_policy": "independent",
             "verifiers": [{"provider_id": "local", "model_id": "qwen35-2b"}],
+            "not_applicable_kinds": [],
         }
     )
     with pytest.raises(ValueError, match="differ from the model that placed"):
@@ -460,14 +473,40 @@ def test_non_default_post_edit_verification_reaches_the_coordinator_policy() -> 
     ]
     off = payload()
     post_edit(off).update(pass_policy="unverified", verifiers=[])
-    declared = RuntimeSettings.model_validate(off).correction.review.automatic_add  # type: ignore[union-attr]
+    loaded_off = RuntimeSettings.model_validate(off)
+    declared = loaded_off.correction.review.automatic_add  # type: ignore[union-attr]
     assert _placement_verification_policy(declared).pass_policy == "unverified"
     assert _placement_verification_policy(declared).verifiers == ()
+
+
+@pytest.mark.parametrize(
+    ("kinds", "expected"),
+    [
+        ([], frozenset()),
+        (["global"], {"global"}),
+        (["global", "attribute"], {"global", "attribute"}),
+    ],
+)
+def test_non_default_not_applicable_kinds_reach_the_policy_and_the_verifier(
+    kinds: list[str], expected: set[str]
+) -> None:
+    # T-PLACE-NA override test: the profile list is the one source of both the judge's kinds and
+    # the kinds the verifier request offers the not_applicable answer on.
+    from image_correction.candidate_coordinator import _placement_verification_policy
+
+    data = payload()
+    post_edit(data)["not_applicable_kinds"] = kinds
+    loaded = RuntimeSettings.model_validate(data)
+    declared = loaded.correction.review.automatic_add  # type: ignore[union-attr]
+    assert _placement_verification_policy(declared).not_applicable_kinds == frozenset(expected)
+    assert frozenset(declared.post_edit_verification.not_applicable_kinds) == frozenset(expected)
 
 
 def test_every_committed_profile_with_automatic_add_lists_its_post_edit_verifiers() -> None:
     swept = []
     for path in sorted(tracked_configs(ROOT, "*.yaml")):
+        if is_partial_overlay(path.relative_to(ROOT).as_posix()):
+            continue
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         review = (raw.get("correction") or {}).get("review") if isinstance(raw, dict) else None
         block = review.get("automatic_add") if isinstance(review, dict) else None
@@ -477,6 +516,8 @@ def test_every_committed_profile_with_automatic_add_lists_its_post_edit_verifier
         declared = block["post_edit_verification"]
         assert declared["pass_policy"] in ("unverified", "independent"), path
         assert bool(declared["verifiers"]) == (declared["pass_policy"] == "independent"), path
+        # T-PLACE-NA: every committed profile declares the list, today's value is [global].
+        assert declared["not_applicable_kinds"] == ["global"], path
     assert len(swept) >= len(PROFILES)
 
 

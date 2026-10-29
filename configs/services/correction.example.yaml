@@ -596,6 +596,10 @@ correction:
         verifiers:
           - provider_id: claude
             model_id: claude-haiku-5-5
+        # Requirement kinds whose placer-marked not_applicable row the independent verifier may
+        # itself judge not_applicable (a non-visual clause such as a mood). Required; [] keeps
+        # every such row required satisfied. negative and count are refused.
+        not_applicable_kinds: [global]
     # Decision 295 F2 (R-073, R-195): automatic REMOVE-k of a typed exact counted
     # surplus ("make it 5 apples" with 7 visible, "remove one of the cups"). The audit
     # VLM picks exactly k of the frozen SAM instances (at most

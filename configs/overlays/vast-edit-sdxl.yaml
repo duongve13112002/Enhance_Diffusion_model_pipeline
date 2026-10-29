@@ -1,0 +1,8 @@
+# Vast edit flow, SDXL inpainting required extra arm (R3 batch F; decision 492; reported separately
+# from the FLUX.2 Klein main arm). Applied after vast-edit.yaml. Not a runtime profile. The edit
+# candidate comes from the SDXL images-edit route (sdxl-images-edit, listener sdxl-editor on port
+# 8100) and nothing else: no fallback service.
+correction:
+  candidate_policy:
+    ordered_service_ids: [sdxl-images-edit]
+    fallback_service_ids: []

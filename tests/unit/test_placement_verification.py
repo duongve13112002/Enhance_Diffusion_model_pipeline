@@ -258,7 +258,10 @@ def test_an_independent_policy_without_a_listed_verifier_cannot_be_built() -> No
     with pytest.raises(ValueError):
         pv.PlacementVerificationPolicy("trusted", ())  # type: ignore[arg-type]
     with pytest.raises(TypeError):
-        pv.PlacementVerificationPolicy("independent", [pv.ListedVerifier(*HAIKU)])  # type: ignore[arg-type]
+        pv.PlacementVerificationPolicy(
+            "independent",
+            [pv.ListedVerifier(*HAIKU)],  # type: ignore[arg-type]
+        )
 
 
 def test_a_judgement_is_either_verified_with_evidence_or_refused_by_a_known_reason() -> None:
@@ -386,6 +389,10 @@ IDENTITIES = st.sampled_from(
     [PLACER, HAIKU, ("local", "other"), ("gemini", "judge"), ("claude", "claude-sonnet-5-5")]
 )
 STATUSES = st.sampled_from(["satisfied", "violated", "unverifiable", "not_applicable", "Satisfied"])
+# T-PLACE-NA: the kinds a profile may list (negative and count are refused by the policy itself).
+EXEMPTABLE_KINDS = ["global", "attribute", "entity", "event"]
+ALL_KINDS = st.sampled_from([*EXEMPTABLE_KINDS, "negative", "count", "relation", "identity"])
+EVIDENCE = st.sampled_from(["", "   ", chr(0x200B), "\t\n", "The mood is not shown."])
 
 
 @st.composite
@@ -393,16 +400,17 @@ def drawn_inputs(draw: Any) -> dict[str, Any]:
     placers = draw(st.one_of(st.none(), st.frozensets(IDENTITIES, max_size=3)))
     listed = draw(st.lists(IDENTITIES, max_size=3, unique=True))
     policy_kind = draw(st.sampled_from(["independent", "unverified", "none"]))
+    na_kinds = frozenset(draw(st.sets(st.sampled_from(EXEMPTABLE_KINDS))))
     if policy_kind == "none":
         policy = None
     elif policy_kind == "unverified":
         policy = pv.PlacementVerificationPolicy(
-            "unverified", tuple(pv.ListedVerifier(*item) for item in listed)
+            "unverified", tuple(pv.ListedVerifier(*item) for item in listed), na_kinds
         )
     else:
         policy = (
             pv.PlacementVerificationPolicy(
-                "independent", tuple(pv.ListedVerifier(*item) for item in listed)
+                "independent", tuple(pv.ListedVerifier(*item) for item in listed), na_kinds
             )
             if listed
             else None
@@ -439,8 +447,18 @@ def drawn_inputs(draw: Any) -> dict[str, Any]:
             placer_not_applicable=tuple(
                 draw(st.lists(st.sampled_from(["q0", "q1", "q2"]), max_size=2))
             ),
+            kinds=tuple(
+                (key, draw(ALL_KINDS)) for key in ("q0", "q1", "q2") if draw(st.booleans())
+            ),
+            evidence=tuple((key, draw(EVIDENCE)) for key in ids),
+            frozen_open=tuple(draw(st.lists(st.sampled_from(["q0", "q1", "q2"]), max_size=3))),
+            automatic_boxes=draw(st.booleans()),
         )
     return {"policy": policy, "placers": placers, "verifier": verifier, "checks": checks}
+
+
+def _visible(text: str) -> bool:
+    return any(not char.isspace() and char != chr(0x200B) for char in text)
 
 
 def _oracle(policy, placers, verifier, checks) -> bool:  # type: ignore[no-untyped-def]
@@ -461,6 +479,23 @@ def _oracle(policy, placers, verifier, checks) -> bool:  # type: ignore[no-untyp
     if any(item not in listed for item in verifier.members):
         return False
     by_id = dict(checks.requirements)
+    kinds = dict(checks.kinds)
+    notes = dict(checks.evidence)
+
+    def own_verdict(key: str) -> bool:
+        # T-PLACE-NA: the whole allowlist of a placer-not_applicable id the verifier judged itself.
+        return (
+            by_id.get(key) == "not_applicable"
+            and key in checks.placer_not_applicable
+            and key in checks.frozen_open
+            and kinds.get(key) in policy.not_applicable_kinds
+            and _visible(notes.get(key, ""))
+            and checks.automatic_boxes
+            and verifier.relation == "different_provider"
+            and verifier.verifier not in placers
+            and not any(item in placers for item in verifier.members)
+        )
+
     return (
         checks.full_pass
         and checks.trusted
@@ -469,7 +504,7 @@ def _oracle(policy, placers, verifier, checks) -> bool:  # type: ignore[no-untyp
         and checks.plan_bound
         and bool(checks.required_ids)
         and len(set(checks.required_ids)) == len(checks.required_ids)
-        and all(by_id.get(key) == "satisfied" for key in checks.required_ids)
+        and all(by_id.get(key) == "satisfied" or own_verdict(key) for key in checks.required_ids)
         and bool(checks.preservation)
         and all(item == "passed" for item in checks.preservation)
     )
@@ -511,13 +546,20 @@ def _decision(**changes: Any) -> Any:
 
 
 def _visual(
-    checks: dict[str, str] | list[tuple[str, str]], preservation: tuple[str, ...] = ("passed",)
+    checks: dict[str, str] | list[tuple[str, str]],
+    preservation: tuple[str, ...] = ("passed",),
+    evidence: dict[str, str] | None = None,
 ) -> Any:
     items = checks.items() if isinstance(checks, dict) else checks
+    notes = evidence or {}
     return SimpleNamespace(
         payload=SimpleNamespace(
             checks=[
-                SimpleNamespace(requirement_id=key, status=SimpleNamespace(value=status))
+                SimpleNamespace(
+                    requirement_id=key,
+                    status=SimpleNamespace(value=status),
+                    evidence=notes.get(key, "The candidate shows it."),
+                )
                 for key, status in items
             ],
             preservation_checks=[
@@ -558,6 +600,12 @@ def test_check_facts_reads_the_gate_decision_and_every_status() -> None:
         preservation=("passed",),
         required_ids=("e", "c", "r"),
         plan_bound=True,
+        kinds=(("e", "entity"), ("c", "count"), ("r", "relation")),
+        evidence=(
+            ("e", "The candidate shows it."),
+            ("c", "The candidate shows it."),
+            ("r", "The candidate shows it."),
+        ),
     )
     assert judge(checks=facts, verifier=verifier_facts()).reasons == ()
 

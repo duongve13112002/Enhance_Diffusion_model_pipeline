@@ -15,12 +15,14 @@ import yaml
 from image_correction.config import CorrectionSettings, RuntimeSettings, load_runtime_settings
 from image_correction.correction_production import _region_replan_hook
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import is_partial_overlay
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = sorted(
     path
     for path in tracked_configs(ROOT, "*.yaml")
-    if isinstance(yaml.safe_load(path.read_text(encoding="utf-8")), dict)
+    if not is_partial_overlay(path.relative_to(ROOT).as_posix())
+    and isinstance(yaml.safe_load(path.read_text(encoding="utf-8")), dict)
     and isinstance(yaml.safe_load(path.read_text(encoding="utf-8")).get("correction"), dict)
 )
 

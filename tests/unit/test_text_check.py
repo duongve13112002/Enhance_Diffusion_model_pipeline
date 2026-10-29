@@ -24,6 +24,8 @@ from typing import Any, Literal
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+
+from image_correction.ocr_contracts import OcrImageResult, OcrLine, OcrResponse, OcrSize
 from image_correction.text_check import (
     LABEL_TEXT_NOT_CHECKED,
     TEXT_CHECK_MODES,
@@ -42,9 +44,10 @@ from image_correction.text_check import (
     verify_text,
 )
 
-from image_correction.ocr_contracts import OcrImageResult, OcrLine, OcrResponse, OcrSize
-
 NONE = TextExpectation("none")
+# Deliberately invalid values, built past the type checker.
+BAD_KIND = TextExpectation("maybe", "A")  # type: ignore[arg-type]
+BAD_TEXT = TextExpectation("present", b"A")  # type: ignore[arg-type]
 Form = Literal["NFC", "NFD", "NFKC", "NFKD"]
 
 
@@ -193,6 +196,40 @@ def test_the_lenient_key_has_no_mark_space_punctuation_or_format_character() -> 
     assert all(
         unicodedata.category(c)[0] not in "ZPM" and unicodedata.category(c) != "Cf" for c in key
     )
+
+
+def test_a_mark_is_dropped_only_after_a_latin_base_letter() -> None:
+    """Decision 512: Latin and Vietnamese marks fold; Thai and Devanagari marks are kept."""
+
+    assert lenient_key("Phở") == "pho"
+    assert lenient_key(unicodedata.normalize("NFD", "Đà Nẵng")) == "danang"
+    assert lenient_key("a‍́") == "a"
+    thai, devanagari = "ที่", "कु"
+    thai_key, devanagari_key = lenient_key(thai), lenient_key(devanagari)
+    assert thai_key == thai and devanagari_key == devanagari
+    assert [unicodedata.category(c) for c in thai_key].count("Mn") == 2
+    assert unicodedata.category(devanagari_key[-1]) == "Mn"
+    # A mark that follows a dropped space still belongs to the base before it.
+    assert lenient_key("ท ่") == "ท่"
+    assert lenient_key("a ́") == "a"
+    # Without any base the mark stays: the stricter reading.
+    assert lenient_key("́") == "́"
+
+
+@pytest.mark.parametrize(
+    ("expected", "read"),
+    [("ที่", "ที"), ("ที", "ที่"), ("कु", "क"), ("कि", "कु"), ("й", "и"), ("ά", "α")],
+)
+def test_a_mark_error_outside_latin_still_fails_in_lenient_mode(expected: str, read: str) -> None:
+    assert status((present(expected),), read)[0] == "mismatch"
+
+
+def test_the_same_non_latin_text_still_matches_and_latin_marks_still_fold() -> None:
+    for text in ("ที่", "कु", "й", "ά"):
+        assert status((present(text),), text)[0] == "matched"
+        assert status((present(text),), unicodedata.normalize("NFD", text))[0] == "matched"
+    assert status((present("Café Đà Lạt"),), "CAFE DA LAT")[0] == "matched"
+    assert status((present("ТЕСТ"),), "тест")[0] == "matched"
 
 
 # --- what counts as a match: whole OCR lines --------------------------------------------------
@@ -413,10 +450,10 @@ def test_not_checked_refuses_a_reason_that_would_hide_a_failure() -> None:
         ({"expected": (TextExpectation("present", "!!! ​"),)}, "text_invalid_expected"),
         ({"expected": (TextExpectation("absent", "..."),)}, "text_invalid_expected"),
         ({"expected": (TextExpectation("none", "A"),)}, "text_invalid_expected"),
-        ({"expected": (TextExpectation("maybe", "A"),)}, "text_invalid_expected"),  # type: ignore[arg-type]
+        ({"expected": (BAD_KIND,)}, "text_invalid_expected"),
         ({"expected": (TextExpectation("present", "A\ud800"),)}, "text_invalid_expected"),
         ({"expected": (TextExpectation("present", "A\x00"),)}, "text_invalid_expected"),
-        ({"expected": (TextExpectation("present", b"A"),)}, "text_invalid_expected"),  # type: ignore[arg-type]
+        ({"expected": (BAD_TEXT,)}, "text_invalid_expected"),
     ],
 )
 def test_bad_arguments_are_unverified_even_with_perfect_readers(
@@ -747,9 +784,14 @@ def test_property_a_strict_match_is_always_a_lenient_match(text: str, form: Form
 @settings(max_examples=examples(200))
 @given(TEXTS)
 def test_property_the_lenient_key_holds_no_dropped_character(text: str) -> None:
+    latin_base = False
     for char in lenient_key(text):
         category = unicodedata.category(char)
-        assert not char.isspace() and category not in ("Mn", "Cf") and category[0] not in "ZP"
+        assert not char.isspace() and category != "Cf" and category[0] not in "ZP"
+        if category == "Mn":
+            assert not latin_base
+        else:
+            latin_base = unicodedata.name(char, "").startswith("LATIN ")
 
 
 Outcome = st.sampled_from(["match", "mismatch", "failed", "truncated"])

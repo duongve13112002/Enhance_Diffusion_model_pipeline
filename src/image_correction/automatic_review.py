@@ -513,8 +513,14 @@ def _frozen_flags(
     applicable = frozenset(
         item.requirement_id for item in registries.requirements if item.applicable
     )
+    # T-PLACE-NA: a row the placer left open is applicable and may read not_applicable; the
+    # ranking still counts it as unmet (only the placement judge accepts such a verdict).
+    open_ids = frozenset(
+        item.requirement_id for item in registries.requirements if item.placer_not_applicable
+    )
     if any(
         (item.get("status") == "not_applicable") == (str(item.get("requirement_id")) in applicable)
+        and str(item.get("requirement_id")) not in open_ids
         for item in checks
     ):
         raise AutomaticReviewError("candidate check applicability differs from the registry")

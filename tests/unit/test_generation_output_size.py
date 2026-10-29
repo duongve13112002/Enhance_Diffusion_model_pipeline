@@ -50,6 +50,7 @@ from image_correction.generation_output_size import (
 )
 from image_correction.generation_registry import batch_measurement_binding
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import is_partial_overlay
 from tests.unit.generation_pipeline_doubles import GENERATOR, pipeline_settings
 from tests.unit.test_gemini_generator import gemini_settings
 
@@ -605,13 +606,9 @@ def _profiles_with_a_pipeline() -> dict[str, dict[str, Any]]:
 
 # Partial overlays merged onto a base profile: they carry no ``reference_send`` either. The three
 # route-a overlays after route-a-generation change only concept_selection values or a provider.
-OVERLAYS = {
-    "configs/overlays/gemini-generator.example.yaml",
-    "configs/overlays/route-a-generation.example.yaml",
-    "configs/overlays/route-a-generation-context.example.yaml",
-    "configs/overlays/route-a-local-vlm.example.yaml",
-    "configs/overlays/route-a-measurement.example.yaml",
-}
+# The Vast arm and flow overlays are partial the same way; every file below an overlays directory
+# is found by path, so the five named above and the Vast ones are all checked.
+OVERLAYS = {name for name in _profiles_with_a_pipeline() if is_partial_overlay(name)}
 PROFILES = tuple(name for name in _profiles_with_a_pipeline() if name not in OVERLAYS)
 
 

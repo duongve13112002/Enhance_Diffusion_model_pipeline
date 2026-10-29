@@ -566,11 +566,22 @@ def _assemble_support(
         request.reviewed_plan.provenance.source_sha256
     ):
         raise ValueError("source bytes do not match reviewed plan provenance")
+    # T-PLACE-NA: only the registry-minted authority of an automatic boxes placement (never an
+    # F4 child, editor-placed job or missing authority) keeps a placer-not_applicable row open
+    # for the independent verifier; every other job freezes it inapplicable as planned.
+    from .placement_authority import RegistryResolvedPlacement
+
+    automatic_boxes = (
+        type(placement_authority) is RegistryResolvedPlacement
+        and placement_authority.automatic is True
+    )
     requirements = tuple(
         FrozenRequirement(
             requirement_id=item.id,
             mandatory=True,
-            applicable=item.status is not RequirementStatus.NOT_APPLICABLE,
+            applicable=automatic_boxes or item.status is not RequirementStatus.NOT_APPLICABLE,
+            placer_not_applicable=automatic_boxes
+            and item.status is RequirementStatus.NOT_APPLICABLE,
         )
         for item in plan.requirements
     )
@@ -2472,6 +2483,8 @@ def _pipeline_input(
         dropped_edit_ids=dropped_edit_ids,
         dropped_requirement_ids=dropped_requirement_ids,
         object_fit=object_fit,
+        # Only ``_assemble`` flags a row, and only from an automatic boxes authority.
+        automatic_placement=any(item.placer_not_applicable for item in requirements),
     )
     work._auto_reference_use = request.auto_reference_use
     return work

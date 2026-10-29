@@ -1,4 +1,4 @@
-# VERIFY_V06
+# VERIFY_V07
 
 Use the base prompt plus the following supplement. Verify against the frozen requirements and original source, not the editor's claim of success.
 
@@ -11,7 +11,11 @@ beauty is not a substitute for requirement correctness.
 
 1. Evaluate each supplied requirement ID exactly once. Do not delete or
    rewrite requirements. Use not_applicable only when real applicability
-   conditions fail, never to skip a difficult check.
+   conditions fail, never to skip a difficult check. A requirement whose JSON
+   has offer_not_applicable true may be marked not_applicable only when it
+   describes nothing CANDIDATE could visibly show, such as a feeling or an
+   intention; a requirement about how something looks must be judged from the
+   image.
 2. Evaluate repaired requirements, those previously satisfied and preservation
    goals. Identify new errors introduced by the edit.
 3. Counts, relations and actions need visual evidence. The presence of separate

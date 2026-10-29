@@ -202,7 +202,9 @@ async def test_the_stage_is_asked_for_denied_texts_only_when_a_landmark_is_menti
     asked: list[str] = []
     settings, stages = place_job("A quiet street", (("entity", "A quiet street", None),))
     original = stages.denied_texts
-    stages.denied_texts = lambda context, plan: asked.append("x") or original(context, plan)  # type: ignore[method-assign]
+    stages.denied_texts = (  # type: ignore[method-assign]
+        lambda context, plan: asked.append("x") or original(context, plan)
+    )
     service, _, _ = dated(tmp_path, settings, stages, corrector=StubCorrector())
     job = await finish(service, GenerationSubmission("A quiet street", n=1))
     assert asked == [] and job.record["place_identity"]["label"] == "place_identity_unverified"

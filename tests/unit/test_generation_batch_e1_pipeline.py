@@ -497,7 +497,10 @@ def test_a_reference_the_correction_stage_cannot_take_refuses_the_job() -> None:
         request_images=(broken,),
     )
     with pytest.raises(StageFailureError) as refused:
-        GenerationPipelineService._correction_user_references(service, run)  # type: ignore[arg-type]
+        GenerationPipelineService._correction_user_references(
+            service,  # type: ignore[arg-type]
+            run,
+        )
     assert refused.value.code == "user_reference_unusable"
 
 

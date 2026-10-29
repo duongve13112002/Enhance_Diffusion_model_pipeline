@@ -23,6 +23,7 @@ from hypothesis import strategies as st
 from PIL import Image
 
 import image_correction.support_assembly as assembly_module
+import image_correction.user_supplied_references as user_references_module
 from image_correction.auto_reference_execution import attach_user_references
 from image_correction.correction_jobs import CorrectionArtifactKind
 from image_correction.correction_pipeline import SupportStatus
@@ -37,6 +38,7 @@ from image_correction.support_assembly import (
     assemble_correction_pipeline_input,
 )
 from image_correction.user_supplied_references import (
+    MAX_DISPOSITION_BYTES,
     USER_NOT_SENT_NO_REFERENCE_SUPPORT,
     USER_NOT_SENT_OVER_EDITOR_LIMIT,
     USER_NOT_SENT_UNREADABLE,
@@ -133,6 +135,7 @@ def test_a_duplicate_reference_is_refused_never_merged() -> None:
         {USER_REFERENCE_DIGESTS_KEY: "a" * 64, USER_REFERENCE_SUBJECTS_KEY: '[""]'},
         {USER_REFERENCE_DIGESTS_KEY: "a" * 64, USER_REFERENCE_SUBJECTS_KEY: '["bad\\u0007"]'},
         {USER_REFERENCE_DIGESTS_KEY: 7, USER_REFERENCE_SUBJECTS_KEY: '["x"]'},
+        {USER_REFERENCE_DIGESTS_KEY: "a" * 64, USER_REFERENCE_SUBJECTS_KEY: "[" * 65 + "]" * 65},
     ],
     ids=[
         "digests-only",
@@ -145,11 +148,27 @@ def test_a_duplicate_reference_is_refused_never_merged() -> None:
         "empty-subject",
         "control-character",
         "digests-not-a-string",
+        "subjects-too-deep",
     ],
 )
 def test_a_malformed_declaration_is_refused_by_name(metadata: dict[str, Any]) -> None:
     with pytest.raises(UserReferenceError) as caught:
         declared_user_references(metadata)
+    assert caught.value.code == USER_REFERENCES_UNAVAILABLE
+
+
+def test_an_oversize_subjects_string_is_refused_before_any_parse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def parsed(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the subjects string was parsed")
+
+    monkeypatch.setattr(user_references_module, "loads_bounded", parsed)
+    oversize = '["' + "x" * (MAX_REFERENCE_SUBJECT * 12 + 8) + '"]'
+    with pytest.raises(UserReferenceError) as caught:
+        declared_user_references(
+            {USER_REFERENCE_DIGESTS_KEY: "a" * 64, USER_REFERENCE_SUBJECTS_KEY: oversize}
+        )
     assert caught.value.code == USER_REFERENCES_UNAVAILABLE
 
 
@@ -597,7 +616,21 @@ def test_leaving_references_out_is_recorded_on_the_job_and_read_back(project_tmp
     assert stored_unsent_reason(runtime.store, "user-ref-job") == USER_NOT_SENT_NO_REFERENCE_SUPPORT
 
 
-@pytest.mark.parametrize("body", [b"not json", b'{"reason": ["x"]}', b'{"reason": "invented"}'])
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"not json",
+        b'{"reason": ["x"]}',
+        b'{"reason": "invented"}',
+        b'{"reason":' + b"[" * 65 + b"]" * 65 + b"}",
+        # A valid record padded past the byte cap would read as its reason without the cap.
+        b'{"reason":"'
+        + USER_NOT_SENT_NO_REFERENCE_SUPPORT.encode("ascii")
+        + b'"}'
+        + b" " * MAX_DISPOSITION_BYTES,
+    ],
+    ids=["not-json", "reason-not-text", "unknown-reason", "too-deep", "over-the-byte-cap"],
+)
 def test_an_unreadable_or_unknown_record_never_reads_as_sent(project_tmp: Any, body: bytes) -> None:
     runtime = composed_runtime(project_tmp)
     submit(runtime, ())

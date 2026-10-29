@@ -511,6 +511,34 @@ def generation_dino_client_payload(**overrides: object) -> dict[str, object]:
     return block
 
 
+def text_reader_payload(reader_id: str = "surya", **overrides: object) -> dict[str, object]:
+    """Return an explicit test-owned ``text_verification.readers`` entry (a dummy key path).
+
+    Same shorthand as ``generation_dino_client_payload``; the port and key file follow the reader.
+    """
+
+    ports = {"surya": 8095, "paddleocr_vl": 8096}
+    values: dict[str, object] = {
+        "base_url": f"http://127.0.0.1:{ports.get(reader_id, 8097)}",
+        "api_key_file": f".secrets/ocr-{reader_id}-test.key",
+        "model": f"{reader_id}-test-model",
+        **overrides,
+    }
+    return {**generation_dino_client_payload(**values), "reader_id": reader_id}
+
+
+def text_verification_payload(**overrides: object) -> dict[str, object]:
+    """Return an explicit two-reader ``text_verification`` block with a quorum of two."""
+
+    block: dict[str, object] = {
+        "default_mode": "lenient",
+        "min_agreeing_readers": 2,
+        "readers": [text_reader_payload("surya"), text_reader_payload("paddleocr_vl")],
+    }
+    block.update(overrides)
+    return block
+
+
 def endpoint_dispatch_payload(**overrides: object) -> dict[str, object]:
     """Return an explicit single-endpoint ``dispatch`` block (``readings: none``, no polling)."""
 

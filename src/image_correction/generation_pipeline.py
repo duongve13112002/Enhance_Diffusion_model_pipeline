@@ -250,6 +250,7 @@ from image_correction.json_depth import (
     loads_bounded,
     validate_json_bounded,
 )
+from image_correction.likeness_block import LIKENESS_REFUSAL_CODE, matching_names
 from image_correction.merged_vlm_generation import RECORD_KEY as MERGED_RECORD_KEY
 from image_correction.merged_vlm_generation import MergedGenerationPlan
 from image_correction.prompts import PromptRole
@@ -260,6 +261,7 @@ from image_correction.reference_downscale import (
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
+from image_correction.text_check import TEXT_CHECK_MODES
 from image_correction.user_supplied_references import UserReferenceError, UserSuppliedReference
 from image_correction.variant_selection import decisions_document
 from image_correction.wait_limits import bounded_offset, bounded_wait
@@ -448,8 +450,6 @@ SUPPORTED_REQUEST_FIELDS: Final[frozenset[str]] = frozenset(
 # references, and the request-level code the job record names it by when the user sent some.
 _EDITOR_REFERENCES_UNSUPPORTED: Final = "references_unsupported"
 USER_REFERENCES_WITH_INPUT_IMAGE_UNSUPPORTED: Final = "user_references_with_input_image_unsupported"
-# Protocol-bound: the text-check modes a request may name (exact lowercase ASCII).
-TEXT_CHECK_MODES: Final = frozenset({"lenient", "strict", "off"})
 # Protocol-bound: media types of a declared request image.
 REQUEST_IMAGE_MEDIA_TYPES: Final = frozenset({"image/png", "image/jpeg", "image/webp"})
 _ASPECT_RATIO = re.compile(ASPECT_RATIO_PATTERN, re.ASCII)
@@ -2055,6 +2055,12 @@ class GenerationPipelineService:
             mode = pipeline.enhancement.mode
             if mode not in _CALLER_ENHANCED_MODES:
                 raise GenerationPipelineError(f"enhanced_prompt_refused_mode_{mode}")
+        likeness = pipeline.likeness
+        if likeness.block_named_persons and matching_names(
+            likeness.named_person_names, prompt, *(() if enhanced is None else (enhanced,))
+        ):
+            # Decision 342, best effort: a text match on the deployment's list, no job exists.
+            raise GenerationPipelineError(LIKENESS_REFUSAL_CODE)
         if submission.allow_cloud is not None and type(submission.allow_cloud) is not bool:
             raise GenerationPipelineError("allow_cloud_invalid")
         allow_cloud = (

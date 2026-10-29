@@ -655,6 +655,8 @@ def test_no_committed_profile_declares_the_block_and_only_the_overlay_does() -> 
         "configs/overlays/route-a-generation.example.yaml",
         "configs/overlays/route-a-local-vlm.example.yaml",
         "configs/overlays/route-a-measurement.example.yaml",
+        # The Vast flow's route A on the local 27B VLM (T-F4, decisions 446, 455, 489).
+        "configs/overlays/vast-route-a-local.yaml",
     ]
     assert OVERLAY.relative_to(ROOT).as_posix() == declared[1]
 

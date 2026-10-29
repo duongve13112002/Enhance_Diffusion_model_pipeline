@@ -346,6 +346,7 @@ Candidates that are **not** markers because no decision documents them, so they 
 3. `allow_partial_result` and the execution warm-pool switch are now in the mutation proof (both fail the test and name the key).
 4. Open for the PM: whether the wire constants that cite decision 315 (`protocol_revision`, `endpoint_route`, `encoding_format`, `schema_version`, `contract`, `kind`) are the "schema-bound presence or protocol marker" you meant; no decision names them one by one.
 
+6. **T-PLACE-NA:** `post_edit_verification.not_applicable_kinds` is a new required key, read by `_placement_verification_policy`, the pipeline verifier (`_not_applicable_kinds`) and the placement judge (not an ignored setting). Tests: `test_automatic_add_config.py` (missing, invalid, non-default override, committed-profile sweep) and `test_placement_na.py`.
 5. **Decision 502 (T-PLACE):** `correction.review.automatic_add.post_edit_verification.{pass_policy,verifiers}` is a new required key; it is read by `_placement_verification_policy` and the placement judge (not an ignored setting). Tests: `test_automatic_add_config.py` (missing, invalid, non-default override, committed-profile sweep) and `test_placement_verification_coordinator.py`.
 
 ## Derivations and resolved entries (F2)
@@ -410,6 +411,18 @@ Batch M1 added the `merged_vlm` block and its contract (`merged_vlm_contract.py`
 | `config.MergedVlmSettings.reference_leak_min_span_bytes` | `generation_pipeline_runtime.merged_generation_step` and (M3b) `requirement_runtime.requirement_audit_runtime_from_settings` into `merged_vlm_edit.MergedEditPlanner.rewrite`, both into `merged_reference_leak.carries_reference_text` (UTF-8 bytes of the folded letters of a copied span; the edit binding records the value) |
 | `config.MergedVlmSettings.max_concepts_per_call`, `description_max_characters`, `max_reason_characters` | `MergedVlmLimits.from_settings` in the contract; also stored in each evidence record |
 | `config.RuntimeSettings.merged_vlm` | the assembly and `RuntimeSettings.validate_merged_vlm` (cross-field refusals) |
+
+## R3-FEATURES-E2E (text_verification, added by E2c)
+
+E2c added the optional `text_verification` block (decisions 346-348). Its five keys are validated, credential-registered and covered by tests, but their readers (`ocr_client.py`, the quorum and judge in `text_check.py`) are called by no served module until the coordinator stage lands in E2e, so each is a `known-defect:R3-FEATURES-E2E` row that the detector fails as stale once E2e reads it. Request admission keeps refusing `text_check` until then, so no accepted field is ignored.
+
+| Key | Location | Reader after E2e |
+|---|---|---|
+| `config.RuntimeSettings.text_verification` | `config.py:10546` | the coordinator text-check stage (block present = text checking configured) |
+| `config.TextVerificationSettings.default_mode` | `config.py:8720` | request admission (mode of a request that names none) |
+| `config.TextVerificationSettings.min_agreeing_readers` | `config.py:8721` | `text_check.verify_text` quorum |
+| `config.TextVerificationSettings.readers` | `config.py:8722` | `ocr_client.text_readers_from_settings` |
+| `config.TextReaderSettings.reader_id` | `config.py:8705` | `OcrReaderClient` (reply `reader` must equal it) and the verdict's reader id |
 
 ## Scanner limits
 

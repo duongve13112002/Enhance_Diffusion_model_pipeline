@@ -75,7 +75,10 @@ def test_infor_folder_scans_with_a_count_bound_beyond_sys_maxsize_list_the_direc
     tmp_path: Path, limit: int
 ) -> None:
     rule = SimpleNamespace(
-        max_folders=limit, max_images_per_folder=limit, infor_filename="infor.txt"
+        max_folders=limit,
+        max_images_per_folder=limit,
+        infor_filename="infor.txt",
+        variants_filename=None,
     )
     folders, issues = scan_infor_folders(tmp_path, rule, None)  # type: ignore[arg-type]
     assert folders == []

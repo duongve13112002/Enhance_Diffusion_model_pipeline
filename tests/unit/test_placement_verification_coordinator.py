@@ -515,7 +515,9 @@ async def test_an_f4_child_keeps_its_present_behaviour(project_tmp: Path) -> Non
         candidate_review_mode="automatic",
     )
     seed(store, job, led, planning_bytes(led))
-    store.placement_for_child = lambda _job_id: SimpleNamespace(parent_job_id="parent")  # type: ignore[method-assign]
+    store.placement_for_child = (  # type: ignore[method-assign]
+        lambda _job_id: SimpleNamespace(parent_job_id="parent")
+    )
     store.placement_parent_reference_revoked = lambda _job_id: False  # type: ignore[method-assign]
     result = result_for(led)
     coordinator = CandidateCoordinator(

@@ -36,6 +36,7 @@ from image_correction.generation_http_client import (
 from image_correction.paths import ProjectPaths
 from tests.config_factories import endpoint_dispatch_payload, generation_dino_client_payload
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import is_partial_overlay
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIGS = ROOT / "configs"
@@ -378,6 +379,8 @@ def _client_sections(raw: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
 def test_every_tracked_client_section_states_endpoints_and_dispatch_and_no_base_url() -> None:
     checked = 0
     for path in tracked_configs(CONFIGS.parent, "*.yaml"):
+        if is_partial_overlay(path.relative_to(ROOT).as_posix()):
+            continue
         raw = yaml.safe_load(path.read_text("utf-8"))
         if not isinstance(raw, dict):
             continue

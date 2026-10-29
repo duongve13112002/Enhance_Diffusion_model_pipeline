@@ -26,10 +26,13 @@ from image_correction.reviewed_authorizations import _canonical_json, runtime_co
 from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
+# Overlays are partial files merged over a full profile, which declares the block; an overlay that
+# repeated it would override the host's own value (the Vast flow overlays set ``correction`` keys).
 PROFILES = sorted(
     path
     for path in tracked_configs(ROOT, "*.yaml")
-    if isinstance(yaml.safe_load(path.read_text(encoding="utf-8")), dict)
+    if "overlays" not in path.relative_to(ROOT).parts
+    and isinstance(yaml.safe_load(path.read_text(encoding="utf-8")), dict)
     and isinstance(yaml.safe_load(path.read_text(encoding="utf-8")).get("correction"), dict)
 )
 
@@ -53,11 +56,21 @@ PROFILES = sorted(
 # declared-off ``request_images``, ``place_identity`` and ``variant_selection`` blocks). Proof:
 # deleting those keys from each resolved identity payload reproduces the previous pins (dev
 # f5b06d7a, linux-h200 6c5598ca, klein-9b c6db0151, klein 0fb65342, r1-private 400a5adf).
+# Integration merge 2026-10-29 (R3-FEATURES-E3): dev and linux-h200 equal the current golden pins
+# again; the required ``generation_pipeline.likeness`` block (decision 342) moved them alone
+# (dev 69c84d61, linux-h200 3ebc254f before; deleting that key from each resolved identity payload
+# reproduces them). The other seven profiles have no such block and keep their pins.
+# Integration merge 2026-10-29 (T-PLACE-NA, decision 502): the three profiles with an
+# automatic_add block (dev, linux-h200, correction.example) are re-pinned to the current golden
+# pins; the required ``post_edit_verification.not_applicable_kinds`` key is the only change
+# (deleting it from each resolved identity payload reproduces the previous pins).
 PRE_BLOCK_DIGESTS = {
-    "configs/dev.yaml": "69c84d61fcd3947fb5b6db994bae0deae540f419749fed219c286e70483bafd4",
-    "configs/linux-h200.yaml": "4ce0fe752a6b92213ebbc2aa7f871e1059f971cde31619539a0d2e251417474a",
+    "configs/dev.yaml": "023de00aed87846959aa77c3f0d40237519576c2a1016edb50793f3fea4b4912",
+    # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
+    # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
+    "configs/linux-h200.yaml": "d7b6d9943f3b712156b79bc2a6ec886afc326ef27b055a3d89dd18180088e647",
     "configs/services/correction.example.yaml": (
-        "3b29aad4248a451fc84f3626099a3adb7794e0b4948f8cb06d7c27202a84ed3c"
+        "c369369b332b58fa3a21a916279f1e7053518d527eaf156cec740114def13bc3"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
         "33212e4f37989a169da2952d1dc43f5dc0d5d381b1df28d68442f2475cc40b52"
