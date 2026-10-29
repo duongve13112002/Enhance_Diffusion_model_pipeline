@@ -63,6 +63,7 @@ None open. Next: the user's go for the L40S rental (417), asked in plain chat wh
   - A plain "no X" stays refused (decision 514).
   - Live evidence: round 504 plus a planner-only probe of about 30 prompts on the local 2B (no paid calls).
   - Pre-mortem by Gemini, then 2 reviewers.
+- **B1, F-REMOVAL review and T-INV-FIX choices below: approved by the user 2026-10-29 (decision 522).**
 - **B1 rulings (2026-10-29):** under `completed_unverified_only` a pixel CHANGED verdict is recorded only and changes no status or delivery (decision 512); only `structure_verified` lets it decide. `min_changed_area_fraction` stays a validated lower bound until calibration, although the new min <= max refusal makes it inert.
 - **F-REMOVAL review (2026-10-29):** the Gemini delta review was skipped: the finder reproduced the defect and swept its class, and the Sonnet delta review passed.
 - **T-INV-FIX (2026-10-29):** both supervisors write the heartbeat; `pm_invariants` config schema 2 trusts only this project's heartbeat or repo-named markers; an old supervisor warns until restarted; a branch without upstream reports its unpushed commits, a repository with no remote reports nothing.
