@@ -275,7 +275,9 @@ def test_waiver_needs_a_reason_and_is_logged(cw: ModuleType, tmp_path: Path, cap
     err = capsys.readouterr().err
     assert "WAIVED" in err and "user-approved one-off" in err
     row = json.loads(
-        (tmp_path / ".tmp" / "pm-state" / "lint-waivers.jsonl").read_text().splitlines()[0]
+        (tmp_path / ".tmp" / "pm-state" / "lint-waivers.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()[0]
     )
     assert row["worker"] == "w" and row["reason"] == "user-approved one-off"
     assert {"kind", "footer"} <= set(row["rules"])
@@ -296,7 +298,9 @@ def test_a_crashing_linter_warns_loudly_and_does_not_block(
     cw.lint_gate("start", "w", "anything", None)
     assert "brief lint crashed (RuntimeError)" in capsys.readouterr().err
     row = json.loads(
-        (tmp_path / ".tmp" / "pm-state" / "lint-waivers.jsonl").read_text().splitlines()[0]
+        (tmp_path / ".tmp" / "pm-state" / "lint-waivers.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()[0]
     )
     assert row["lint_error"] == "RuntimeError"
 
@@ -371,7 +375,9 @@ def test_send_of_an_unchecked_brief_is_refused_not_skipped(
         "send", "w", text, "user-approved one-off"
     )  # a waiver is the only way through, and it is logged
     row = json.loads(
-        (tmp_path / ".tmp" / "pm-state" / "lint-waivers.jsonl").read_text().splitlines()[0]
+        (tmp_path / ".tmp" / "pm-state" / "lint-waivers.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()[0]
     )
     assert row["command"] == "send" and "footer" in row["rules"]
 

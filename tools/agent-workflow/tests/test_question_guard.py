@@ -50,19 +50,38 @@ def item(op: str, data: dict[str, Any], collection: str = "questions") -> dict[s
     return {"op": op, "collection": collection, "doc_id": "q-2", "data": data}
 
 
+def _copy_tree(tmp: Path, cfg: dict[str, Any]) -> Path:
+    """Copy the hook under `tmp` with `cfg` as its guard config; return the copied script."""
+    tools = tmp / "tools" / "agent-workflow"
+    (tools / "hooks").mkdir(parents=True)
+    for name in ("guard_config.py", "question_guard.py"):
+        (tools / "hooks" / name).write_bytes((HOOK.parent / name).read_bytes())
+    (tools / "guard_config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    return tools / "hooks" / "question_guard.py"
+
+
+BLOCK_SCRIPT: Path | None = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _block_tree(tmp_path_factory: pytest.TempPathFactory) -> None:
+    # The committed mode is a deployment choice (decision 509 runs it as `warn`); the default
+    # tests pin the blocking behaviour on a copy so they do not depend on that choice.
+    global BLOCK_SCRIPT
+    cfg = json.loads(gc.DEFAULT_PATH.read_text(encoding="utf-8"))
+    cfg["question_guard"]["mode"] = "block"
+    BLOCK_SCRIPT = _copy_tree(tmp_path_factory.mktemp("block"), cfg)
+
+
 def run(
     event: Any, cfg: dict[str, Any] | None = None, tmp: Path | None = None
 ) -> tuple[int, str, str]:
     """Run the real hook process; `cfg` is a replacement guard config written into a copied tree under `tmp`."""
-    script = HOOK
+    assert BLOCK_SCRIPT is not None
+    script = BLOCK_SCRIPT
     if cfg is not None:
         assert tmp is not None
-        tools = tmp / "tools" / "agent-workflow"
-        (tools / "hooks").mkdir(parents=True)
-        for name in ("guard_config.py", "question_guard.py"):
-            (tools / "hooks" / name).write_bytes((HOOK.parent / name).read_bytes())
-        (tools / "guard_config.json").write_text(json.dumps(cfg), encoding="utf-8")
-        script = tools / "hooks" / "question_guard.py"
+        script = _copy_tree(tmp, cfg)
     proc = subprocess.run(
         [sys.executable, "-B", "-I", str(script)],
         input=event if isinstance(event, str) else json.dumps(event),
@@ -166,7 +185,9 @@ def test_batch_inherits_the_top_level_collection() -> None:
 
 def test_override_collection_and_field(tmp_path: Path) -> None:
     cfg = json.loads(gc.DEFAULT_PATH.read_text(encoding="utf-8"))
-    cfg["question_guard"].update({"collection": "asks", "verified_field": "evidence"})
+    cfg["question_guard"].update(
+        {"mode": "block", "collection": "asks", "verified_field": "evidence"}
+    )
     assert run(single("set", question(), "questions"), cfg, tmp_path)[0] == 0
     code = run(single("set", question(verified=["x"]), "asks"), cfg, tmp_path / "b")[0]
     assert code == 2  # the field is now `evidence`
