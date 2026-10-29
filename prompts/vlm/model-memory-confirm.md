@@ -1,6 +1,6 @@
 # MODEL_MEMORY_CONFIRM_V01
 
-Code-owned template `model_memory_confirm_v01` in `src/image_correction/model_memory_pass.py` (T-E2f, R-262; decisions 347, 352, 514, 315, 130). The text below mirrors the code; evidence records `PROMPT_ID` and `PROMPT_SHA256` (SHA-256 of `id + NUL + system text`). `tests/unit/test_model_memory_pass.py` fails when the code text and its hash drift.
+Code-owned template `model_memory_confirm_v01` in `src/image_correction/model_memory_pass.py` (T-E2f; no R-row owns it, decision 347 does; decisions 347, 352, 514, 315, 130). The text below mirrors the code; evidence records `PROMPT_ID` and `PROMPT_SHA256` (SHA-256 of `id + NUL + system text`). `tests/unit/test_model_memory_pass.py` fails when the code text and its hash drift.
 
 Used only by the optional model-memory pass (`generation_pipeline.model_memory_pass.mode: on`, [note](../../docs/note/R3-model-memory-pass.md)): one call per candidate, keyword and configured confirmer, for a keyword that has no approved knowledge record. The image is the generated candidate (never a reference). A `recognised` answer from every configured confirmer lifts only the `identity_unreferenced` cap; the job then carries the exact label "verified by model memory, no reference". No repair call exists: an unparseable reply never confirms.
 

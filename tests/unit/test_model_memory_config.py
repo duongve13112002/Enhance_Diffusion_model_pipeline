@@ -454,7 +454,9 @@ def test_a_claude_confirmer_needs_the_cloud_policy() -> None:
 def test_a_claude_confirmer_needs_an_sdk_without_retries() -> None:
     raw = runtime()
     raw["claude"]["sdk_max_retries"] = 1
-    with pytest.raises(ValidationError):
+    # A roomy per-job budget, so the budget rule holds one retrying call and only this check fires.
+    raw["claude"]["escalation"]["budget"]["max_calls_per_job"] = 20
+    with pytest.raises(ValidationError, match=r"model_memory_pass confirmer books calls"):
         RuntimeSettings.model_validate(raw)
 
 

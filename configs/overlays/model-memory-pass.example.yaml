@@ -1,4 +1,4 @@
-# T-E2f local overlay example (R-262; decisions 347, 352, 514): the optional model-memory pass.
+# T-E2f local overlay example (no R-row owns it, decision 347 does; decisions 347, 352, 514): the optional model-memory pass.
 # Apply it to an untracked copy of a profile that already runs the generation pipeline. Not a
 # runtime profile (no schema_version or profile key) and never loaded by itself. The block is
 # required in every full profile (a missing block or field is refused, decision 315) and every

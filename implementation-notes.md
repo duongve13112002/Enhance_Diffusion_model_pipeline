@@ -3933,7 +3933,7 @@ See [tasks/R3_PLACE_NA_TASK.md](tasks/R3_PLACE_NA_TASK.md) and [docs/note/R3-aut
 - Deviation: `text_check` stays refused `text_check_unsupported` (the plan said the admission refusal lifts in E2c). Lifting it before a coordinator stage and an expected-text carrier exist would accept a field and ignore it (decision 315). The five new keys are `known-defect:R3-FEATURES-E2E` rows in the config-effect detector until E2e reads them.
 - Risk: E2e needs the expected text from E2d (TEXT requirement kind bound to the T-R259 `text` change kind); E2d waits for T-R259. No live OCR was run.
 
-## 2026-10-29 R3-FEATURES-E2f model-memory pass (R-262; decisions 130, 315, 347, 352, 355, 457, 475, 514; uncommitted in the E2 worktree)
+## 2026-10-29 R3-FEATURES-E2f model-memory pass (no R-row owns it, decision 347 does; decisions 130, 315, 347, 352, 355, 457, 475, 514; uncommitted in the E2 worktree)
 
 See [docs/note/R3-model-memory-pass.md](docs/note/R3-model-memory-pass.md) and [tasks/R3_FEATURES_E_TASK.md](tasks/R3_FEATURES_E_TASK.md).
 

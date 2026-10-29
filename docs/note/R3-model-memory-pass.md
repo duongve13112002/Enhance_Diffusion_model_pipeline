@@ -1,6 +1,6 @@
 # Model-memory pass (T-E2f)
 
-Task: [R3_FEATURES_E_TASK.md](../../tasks/R3_FEATURES_E_TASK.md) (section "T-E2f"). Requirement R-262; decisions 130, 315, 347, 352, 355 (P4), 457, 475, 514. Overlay: [model-memory-pass.example.yaml](../../configs/overlays/model-memory-pass.example.yaml). Key table: [configs/README.md](../../configs/README.md). Status: built with doubles; no live call, no key read, no GPU.
+Task: [R3_FEATURES_E_TASK.md](../../tasks/R3_FEATURES_E_TASK.md) (section "T-E2f"). Requirement: no `tasks/REQUIREMENTS.md` row owns this pass (R-262 is the source-text row; `rg "model memory"` finds none), so the owner is decision 347; decisions 130, 315, 347, 352, 355 (P4), 457, 475, 514. Overlay: [model-memory-pass.example.yaml](../../configs/overlays/model-memory-pass.example.yaml). Key table: [configs/README.md](../../configs/README.md). Status: built with doubles; no live call, no key read, no GPU.
 
 ## What it is
 
@@ -20,7 +20,8 @@ A specific-entity keyword with no approved knowledge record caps a generation jo
 
 `generation_pipeline._model_memory_pass` runs once all other caps of the job are known and before `run.caps` is recorded and accepted: it removes only `IDENTITY_UNREFERENCED` from `run.caps`, so the acceptance gate and `_verdict_gate` (cap equality, `verdict_cap_mismatch`) read the waived cap set and need no special case. The waiver record (schema `model-memory-pass/1`) is bound to the job, each candidate sha256, each keyword and each confirmer's identity, verdict and reply hash (`record_sha256`). The waiver is job-level: every candidate must be confirmed.
 
-- Resume: a stored record is replayed only after `record_is_bound` re-verifies it against the current profile, candidates and keywords (stored body equals the rebuilt body); a changed confirmer list, a tampered field or an unbound record is not kept: the stage asks again within the call cap, or the job stays `completed_unverified`.
+- Resume: a stored record is replayed only after `record_is_bound` re-verifies it against the current profile, candidates and keywords (stored body equals the rebuilt body); a changed confirmer list, a tampered field or an unbound record is not kept and is not asked again: `confirm_model_memory` returns `None` and the job stays `completed_unverified`.
+- Call ids: each cell's image is named `candidate-<index>-item-<position>` on the wire, and a Claude call id digests the texts and the image ids, so two identical keyword texts are two distinct, deterministic (resume-safe) calls. Identical candidates (equal sha256) are ineligible and ask nothing. The first dissent records `model_memory_not_recognised` (the unasked cells are not an incomplete plan).
 - Correction cannot take over a waived pass: `_correction_pass_is_bound` is false when the waiver is set.
 - Restored waits (terminal records): `record_is_intact` (job id, candidate sha256) must hold, else the job fails `MODEL_MEMORY_RECORD_INVALID`.
 - Any exception in the stage is a `not_confirmed` record with a closed reason; the job is never failed by the pass and never passed by it.

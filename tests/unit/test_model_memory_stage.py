@@ -17,10 +17,16 @@ import json
 import threading
 import time
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+import image_correction.claude_reference_verifier as claude_module
+from image_correction.claude_capabilities import ClaudeSetupError
+from image_correction.claude_reference_verifier import MODEL_MEMORY_CALL_PREFIX
+from image_correction.claude_settings import CLAUDE_MODEL_MEMORY_ROLE
+from image_correction.generation_pipeline_runtime import model_memory_stage_from_settings
 from image_correction.generation_reference_verification import (
     ReferenceVerifierError,
     VerifierReply,
@@ -470,3 +476,156 @@ def test_a_record_from_one_job_never_replays_for_another() -> None:
         limits(require_distinct_providers=True),
     )
     assert not tighter.is_bound(stored, job_id=JOB, **common)
+
+
+def test_the_first_dissent_of_a_multi_cell_plan_records_the_real_reason() -> None:
+    _, _, stage = pair(local={"Mickey Mouse": "not_recognised"})
+
+    stored = ask(stage, candidates=candidates(2))
+
+    # Three of the four cells were never asked, yet the record names the dissent, not a gap.
+    assert stored["status"] == "not_confirmed"
+    assert stored["reason_code"] == "model_memory_not_recognised"
+
+
+def test_candidate_bytes_that_are_not_the_bound_digest_ask_nothing() -> None:
+    local, cloud, stage = pair()
+    red, green = candidates(2)
+    swapped = CandidateImage(red.index, green.data, red.sha256)  # a real image, not the bound one
+
+    stored = ask(stage, candidates=[swapped])
+
+    assert stored["reason_code"] == "model_memory_image_unusable"
+    assert not local.calls and not cloud.calls
+
+
+def test_two_identical_keywords_get_two_distinct_calls_that_a_resume_rebuilds() -> None:
+    twins = (Item("r1", "Nike"), Item("r2", "Nike"))
+
+    def wire_ids() -> tuple[list[str], dict[str, Any]]:
+        _, cloud, stage = pair()
+        stored = ask(stage, items=twins)
+        return [call["images"][0].image_id for call in cloud.calls], stored
+
+    first, stored = wire_ids()
+    second, _ = wire_ids()
+
+    # A Claude call id digests the texts and the image ids: identical texts must not collapse.
+    assert len(first) == 2 and len(set(first)) == 2
+    assert first == second  # deterministic, so a resumed job reuses its own reservations
+    assert stored["status"] == "confirmed" and stored["calls"] == 4
+
+
+def test_identical_candidates_are_ineligible_and_ask_nothing() -> None:
+    local, cloud, stage = pair()
+    once = candidates()[0]
+
+    stored = ask(stage, candidates=[once, CandidateImage(1, once.data, once.sha256)])
+
+    assert stored["reason_code"] == "model_memory_ineligible"
+    assert stored["status"] == "not_confirmed"
+    assert not local.calls and not cloud.calls
+
+
+def settings_stub(mode: str, *confirmers: SimpleNamespace) -> Any:
+    block = SimpleNamespace(
+        mode=mode,
+        confirmers=confirmers,
+        min_confirmers=2,
+        require_distinct_providers=True,
+        max_calls_per_job=12,
+        stage_seconds=77,
+        max_image_pixels=123_456,
+        max_image_bytes=654_321,
+    )
+    pipeline = SimpleNamespace(model_memory_pass=block)
+    return SimpleNamespace(settings=SimpleNamespace(generation_pipeline=pipeline))
+
+
+def confirmer_stub(provider: str, model: str, stage: str | None = None) -> SimpleNamespace:
+    return SimpleNamespace(
+        provider_id=provider, model_id=model, vlm_stage=stage, timeout_seconds=17
+    )
+
+
+def test_an_off_block_composes_nothing() -> None:
+    assert (
+        model_memory_stage_from_settings(
+            settings_stub("off", confirmer_stub("local", "qwen35-2b", "audit")),
+            stage_contexts={"audit": lambda: None},
+            ledger=None,
+        )
+        is None
+    )
+
+
+def test_a_local_and_a_claude_confirmer_compose_in_profile_order_with_the_profile_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    class Composed:
+        def admission_refusal(self, **_: Any) -> str | None:
+            return None
+
+        def __call__(self, **_: Any) -> None:
+            raise AssertionError("composition must not call the verifier")
+
+    composed = Composed()
+
+    def build(resolved: Any, *, ledger: Any, **kwargs: Any) -> Composed:
+        seen.update(ledger=ledger, **kwargs)
+        return composed
+
+    monkeypatch.setattr(claude_module, "claude_reference_verifier_from_settings", build)
+    marker = object()
+
+    stage = model_memory_stage_from_settings(
+        settings_stub(
+            "on",
+            confirmer_stub("local", "qwen35-2b", "audit"),
+            confirmer_stub("claude", "claude-haiku-5-5"),
+        ),
+        stage_contexts={"audit": lambda: None},
+        ledger=marker,  # type: ignore[arg-type]
+    )
+
+    assert stage is not None
+    assert [(c.provider_id, c.model_id) for c in stage.confirmers] == [
+        ("local", "qwen35-2b"),
+        ("claude", "claude-haiku-5-5"),
+    ]
+    local_handle, claude_handle = stage._handles
+    assert local_handle.admission is None and local_handle.timeout_seconds == 17
+    assert claude_handle.ask is composed
+    assert claude_handle.admission == composed.admission_refusal
+    # The memory role, its own call-id family and the candidate label are requested.
+    assert seen == {
+        "ledger": marker,
+        "role": CLAUDE_MODEL_MEMORY_ROLE,
+        "call_prefix": MODEL_MEMORY_CALL_PREFIX,
+        "candidate_image": True,
+    }
+    assert stage._limits == StageLimits(2, True, 12, 77, 123_456, 654_321)
+
+
+def test_a_local_confirmer_without_its_stage_is_refused() -> None:
+    with pytest.raises(ClaudeSetupError, match="no local VLM stage 'audit'"):
+        model_memory_stage_from_settings(
+            settings_stub("on", confirmer_stub("local", "qwen35-2b", "audit")),
+            stage_contexts={},
+            ledger=None,
+        )
+
+
+def test_a_provider_without_an_adapter_is_refused_by_name() -> None:
+    with pytest.raises(ClaudeSetupError, match="confirmer 'gemini' has no adapter"):
+        model_memory_stage_from_settings(
+            settings_stub(
+                "on",
+                confirmer_stub("local", "qwen35-2b", "audit"),
+                confirmer_stub("gemini", "gemini-x"),
+            ),
+            stage_contexts={"audit": lambda: None},
+            ledger=None,
+        )

@@ -29,7 +29,7 @@ from image_correction.generation_reference_verification import (
     ReferenceVerifierError,
     ReferenceVerifyCallable,
 )
-from image_correction.image_headers import read_encoded_image_header
+from image_correction.image_headers import EncodedImageHeader, read_encoded_image_header
 from image_correction.model_memory_pass import (
     FAILED,
     MODEL_UNVERIFIED,
@@ -39,6 +39,7 @@ from image_correction.model_memory_pass import (
     REASON_DEADLINE,
     REASON_IMAGE,
     REASON_INELIGIBLE,
+    REASON_NOT_RECOGNISED,
     REASON_REFUSED,
     RESPONSE_SCHEMA,
     SYSTEM_TEXT,
@@ -153,7 +154,12 @@ class ModelMemoryStage:
             )
 
         planned = len(candidates) * len(items) * len(self._handles)
-        if not candidates or not items or len(self._handles) < 2:
+        if (
+            not candidates
+            or not items
+            or len(self._handles) < 2
+            or len({image.sha256 for image in candidates}) != len(candidates)
+        ):
             return record((), 0, REASON_INELIGIBLE)
         if not admits(planned, limits.max_calls_per_job):
             return record((), 0, REASON_CALL_CAP)
@@ -165,19 +171,19 @@ class ModelMemoryStage:
                 is not None
             ):
                 return record((), 0, REASON_REFUSED)
-        attachments: dict[str, InlineImageAttachment] = {}
+        headers: dict[str, EncodedImageHeader] = {}
         for image in candidates:
-            attachment = self._attachment(image)
-            if attachment is None:
+            header = self._header(image)
+            if header is None:
                 return record((), 0, REASON_IMAGE)
-            attachments[image.sha256] = attachment
+            headers[image.sha256] = header
 
         stage_end = time.monotonic() + limits.stage_seconds
         readings: list[Reading] = []
         calls = 0
         with ThreadPoolExecutor(max_workers=len(self._handles)) as pool:
             for image in candidates:
-                for item in items:
+                for item_index, item in enumerate(items):
                     if cancelled():
                         return record(readings, calls, REASON_CANCELLED)
                     budget = min(stage_end - time.monotonic(), remaining())
@@ -187,7 +193,7 @@ class ModelMemoryStage:
                         pool.submit(
                             _ask_one,
                             handle,
-                            attachments[image.sha256],
+                            _cell_attachment(image, headers[image.sha256], item_index),
                             image.sha256,
                             item,
                             job_id,
@@ -199,29 +205,42 @@ class ModelMemoryStage:
                     cell = [future.result() for future in futures]
                     readings.extend(cell)
                     if any(row.verdict != "recognised" for row in cell):
-                        # The first dissent decides: asking further would only spend calls.
-                        return record(readings, calls, None)
+                        # The first dissent decides: asking further would only spend calls, and
+                        # the unasked cells must not read as an incomplete plan.
+                        return record(readings, calls, REASON_NOT_RECOGNISED)
         return record(readings, calls, None)
 
-    def _attachment(self, image: CandidateImage) -> InlineImageAttachment | None:
+    def _header(self, image: CandidateImage) -> EncodedImageHeader | None:
         limits = self._limits
         if len(image.data) > limits.max_image_bytes or (
             hashlib.sha256(image.data).hexdigest() != image.sha256
         ):
             return None
         try:
-            header = read_encoded_image_header(image.data, max_image_pixels=limits.max_image_pixels)
-            return InlineImageAttachment(
-                "candidate",
-                f"candidate-{image.index}",
-                image.sha256,
-                header.media_type,
-                header.width,
-                header.height,
-                image.data,
-            )
+            return read_encoded_image_header(image.data, max_image_pixels=limits.max_image_pixels)
         except ValueError:
             return None
+
+
+def _cell_attachment(
+    image: CandidateImage, header: EncodedImageHeader, item_index: int
+) -> InlineImageAttachment:
+    """The candidate as one cell's attachment.
+
+    The wire id names the candidate and the keyword position, so two cells never share a call
+    id (a Claude call id digests the texts and the image ids) while a resumed job rebuilds the
+    same ids: two identical keyword texts are still two separately bound calls.
+    """
+
+    return InlineImageAttachment(
+        "candidate",
+        f"candidate-{image.index}-item-{item_index}",
+        image.sha256,
+        header.media_type,
+        header.width,
+        header.height,
+        image.data,
+    )
 
 
 def _ask_one(

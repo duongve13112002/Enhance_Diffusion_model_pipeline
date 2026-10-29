@@ -311,6 +311,7 @@ async def test_a_stage_that_returns_a_forged_record_does_not_lift_the_cap(tmp_pa
     assert LABEL not in job.record.get("labels", [])
 
 
+@pytest.mark.asyncio
 async def test_a_confirmation_covering_only_some_candidates_does_not_lift_the_cap(
     tmp_path: Path,
 ) -> None:

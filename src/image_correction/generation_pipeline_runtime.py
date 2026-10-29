@@ -737,8 +737,10 @@ class ProductionGenerationStages:
 
         A ``stored`` record is replayed only when it re-verifies against this job, ledger, items,
         candidates and the configured confirmers (the resume path never trusts a bare verdict);
-        otherwise the confirmers are asked. ``None``: the stage is not composed (the pipeline
-        treats that as no waiver). Blocking; the orchestrator runs it in a thread.
+        a stored record that does not re-verify returns ``None`` and the confirmers are not asked.
+        Without a ``stored`` record the confirmers are asked. ``None`` is also returned when the
+        stage is not composed (the pipeline treats that as no waiver). Blocking; the orchestrator
+        runs it in a thread.
         """
 
         stage = self._model_memory
