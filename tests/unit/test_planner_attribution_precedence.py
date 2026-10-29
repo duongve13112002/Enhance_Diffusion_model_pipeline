@@ -269,7 +269,8 @@ class _SlowRepairEscalation(ClaudePlannerEscalation):
         (
             valid_payload(complete=False),
             "incomplete_coverage",
-            "escalation_incomplete_coverage",
+            # The escalation's own first blocking issue, from its attempt detail.
+            "planner_segment_not_atomic",
             "model",
         ),
         # A readable reply with untrusted coverage names no failure of its own: its diagnostics

@@ -31,7 +31,7 @@ from image_correction.prompt_segments import (
     excerpt_units,
     locate_excerpt,
     segment_prompt,
-    uncovered_alnum_runs,
+    uncovered_alnum_spans,
 )
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, PromptRole
 from image_correction.vlm_provider_ids import (
@@ -150,6 +150,214 @@ class PlannerEscalationFailureCode(StrEnum):
     OUTPUT_TRUNCATED = "output_truncated"
 
 
+PlannerIssueCode = Literal[
+    "segment_invalid",
+    "excerpt_not_found",
+    "segment_uncovered",
+    "segment_not_atomic",
+    "words_uncovered",
+    "binding_unbound",
+    "binding_ambiguous",
+    "binding_duplicate_conflict",
+    "binding_inference_conflict",
+    "binding_fan_out",
+    "binding_entity_in_identity",
+    "change_kind_conflict",
+]
+# Missing atomic coverage and explicit binding refusals block the ledger. Other
+# unmatched excerpts and uncovered words remain advisory and visible to review.
+BLOCKING_PLANNER_ISSUES: frozenset[str] = frozenset(
+    {
+        "segment_uncovered",
+        "segment_not_atomic",
+        "binding_unbound",
+        "binding_ambiguous",
+        "binding_duplicate_conflict",
+        "binding_inference_conflict",
+        "binding_fan_out",
+        "binding_entity_in_identity",
+        "change_kind_conflict",
+    }
+)
+# Protocol bounds of one attempt's detail (not a deployment choice): the reply parser already
+# caps items at MAX_LEDGER_REQUIREMENTS, so the item bound never cuts; the issue and
+# uncovered-run bounds leave room for several findings per item plus the segment-level ones.
+# Over a bound the builder records ``truncation`` and the attempt is a domain failure.
+DETAIL_MAX_ITEMS: Final = MAX_LEDGER_REQUIREMENTS
+DETAIL_MAX_ISSUES: Final = 4 * MAX_LEDGER_REQUIREMENTS
+DETAIL_MAX_UNCOVERED: Final = 4 * MAX_LEDGER_REQUIREMENTS
+# Outcomes of an attempt whose reply parsed into a planner payload (or that owes a closed reason
+# for having none): such an attempt must carry ``detail`` or ``no_detail_reason``.
+_PARSED_OUTCOMES: Final = frozenset(
+    {
+        PlannerAttemptOutcome.SUCCEEDED,
+        PlannerAttemptOutcome.INCOMPLETE_COVERAGE,
+        PlannerAttemptOutcome.DOMAIN_FAILURE,
+    }
+)
+NoDetailReason = Literal["no_plan_requested", "identity_mismatch", "provider_reported"]
+
+
+class PlannerDetailItem(LedgerModel):
+    """One reply item as the model declared it: offsets, enums and indices, never text.
+
+    ``index`` is the item's position in the reply before any deduplication, so ``depends_on``
+    and ``duplicate_of`` refer to the same numbering. ``change_kind`` and ``requested_edit`` are
+    the declared values; the binding lifts or drops them deterministically from ``kind``. An
+    unlocated excerpt keeps only its length in characters and a sha256.
+    """
+
+    index: StrictInt = Field(ge=0)
+    segment: StrictInt = Field(ge=0)
+    kind: RequirementKind
+    start: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    end: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    excerpt_length: StrictInt | None = Field(
+        default=None, ge=1, le=MAX_LEDGER_TEXT, exclude_if=lambda value: value is None
+    )
+    excerpt_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    change_kind: ChangeKind | None = Field(default=None, exclude_if=lambda value: value is None)
+    requested_edit: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    depends_on: tuple[StrictInt, ...] | None = Field(
+        default=None, max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
+    )
+    duplicate_of: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_item(self) -> Self:
+        if (self.start is None) != (self.end is None):
+            raise ValueError("detail item span needs both offsets")
+        if self.start is not None and self.end is not None and self.end <= self.start:
+            raise ValueError("detail item span is empty")
+        located = self.start is not None
+        if located == (self.excerpt_length is not None) or located == (
+            self.excerpt_sha256 is not None
+        ):
+            raise ValueError("only an unlocated detail item keeps an excerpt length and hash")
+        if self.depends_on is not None and (
+            any(value < 0 for value in self.depends_on)
+            or any(a >= b for a, b in zip(self.depends_on, self.depends_on[1:], strict=False))
+        ):
+            raise ValueError("detail item dependencies must be sorted, unique and non-negative")
+        if self.duplicate_of is not None and self.duplicate_of >= self.index:
+            raise ValueError("a duplicate points at an earlier item")
+        return self
+
+
+class PlannerDetailIssue(LedgerModel):
+    """One planner issue as a code and coordinates; the issue text is never kept."""
+
+    code: PlannerIssueCode
+    blocking: StrictBool
+    item: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    segment: StrictInt = Field(ge=0)
+    start: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    end: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def validate_issue(self) -> Self:
+        if self.blocking != (self.code in BLOCKING_PLANNER_ISSUES):
+            raise ValueError("detail issue blocking flag disagrees with its code")
+        if (self.start is None) != (self.end is None) or (
+            self.start is not None and self.end is not None and self.end <= self.start
+        ):
+            raise ValueError("detail issue span is invalid")
+        return self
+
+    def sort_key(self) -> tuple[bool, int, int, int, str]:
+        return (
+            self.item is None,
+            self.item or 0,
+            self.segment,
+            -1 if self.start is None else self.start,
+            self.code,
+        )
+
+
+class PlannerDetailUncovered(LedgerModel):
+    """A run of prompt words no atomic excerpt covers: a span and its unit count only."""
+
+    segment: StrictInt = Field(ge=0)
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(ge=1)
+    units: StrictInt = Field(ge=1)
+
+    @model_validator(mode="after")
+    def validate_span(self) -> Self:
+        if self.end <= self.start:
+            raise ValueError("uncovered span is empty")
+        return self
+
+
+class PlannerDetailTruncation(LedgerModel):
+    """How many entries a bound cut; present only when something was cut, never silent."""
+
+    omitted_items: StrictInt = Field(default=0, ge=0)
+    omitted_issues: StrictInt = Field(default=0, ge=0)
+    omitted_uncovered: StrictInt = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def validate_cut(self) -> Self:
+        if not (self.omitted_items or self.omitted_issues or self.omitted_uncovered):
+            raise ValueError("a truncation record must omit something")
+        return self
+
+
+class PlannerAttemptDetail(LedgerModel):
+    """What one parsed planner reply said and where it failed, without any prompt text.
+
+    The counts are totals of the reply; the lists hold every entry unless ``truncation`` says
+    otherwise. Lists are in reply order (items by index, issues by item then segment then
+    offset, uncovered runs by segment then offset), so equal replies serialize equally.
+    """
+
+    items: tuple[PlannerDetailItem, ...] = Field(max_length=DETAIL_MAX_ITEMS)
+    issues: tuple[PlannerDetailIssue, ...] = Field(max_length=DETAIL_MAX_ISSUES)
+    uncovered: tuple[PlannerDetailUncovered, ...] = Field(max_length=DETAIL_MAX_UNCOVERED)
+    item_count: StrictInt = Field(ge=0)
+    issue_count: StrictInt = Field(ge=0)
+    blocking_issue_count: StrictInt = Field(ge=0)
+    uncovered_count: StrictInt = Field(ge=0)
+    truncation: PlannerDetailTruncation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_detail(self) -> Self:
+        cut = self.truncation or PlannerDetailTruncation.model_construct(
+            omitted_items=0, omitted_issues=0, omitted_uncovered=0
+        )
+        if (
+            len(self.items) + cut.omitted_items != self.item_count
+            or len(self.issues) + cut.omitted_issues != self.issue_count
+            or len(self.uncovered) + cut.omitted_uncovered != self.uncovered_count
+        ):
+            raise ValueError("detail counts disagree with its lists")
+        recorded_blocking = sum(item.blocking for item in self.issues)
+        if self.truncation is None:
+            if recorded_blocking != self.blocking_issue_count:
+                raise ValueError("detail blocking count disagrees with its issues")
+        elif not recorded_blocking <= self.blocking_issue_count <= self.issue_count:
+            raise ValueError("detail blocking count is out of range")
+        if any(a.index >= b.index for a, b in zip(self.items, self.items[1:], strict=False)):
+            raise ValueError("detail items must be in reply order")
+        keys = [item.sort_key() for item in self.issues]
+        if keys != sorted(keys):
+            raise ValueError("detail issues must be in canonical order")
+        runs = [(item.segment, item.start, item.end) for item in self.uncovered]
+        if runs != sorted(runs):
+            raise ValueError("detail uncovered runs must be in source order")
+        return self
+
+
+class PlannerEvidenceIncompleteError(ValueError):
+    """A parsed planner attempt carries neither detail nor a closed reason for having none."""
+
+
 class LedgerDiagnostic(LedgerModel):
     code: RegistryId
     message: Annotated[str, Field(min_length=1, max_length=256)]
@@ -182,6 +390,51 @@ class PlannerAttemptEvidence(LedgerModel):
     escalation_failure_code: PlannerEscalationFailureCode | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # What a parsed reply said (offsets, enums, indices; never text) and, when a parsed-outcome
+    # attempt has none, the closed reason. Both are omitted while absent, so stored attempts keep
+    # their bytes; ``require_attempt_evidence`` refuses a new parsed attempt with neither.
+    detail: PlannerAttemptDetail | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    no_detail_reason: NoDetailReason | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_detail_evidence(self) -> Self:
+        if self.detail is not None:
+            if self.outcome not in _PARSED_OUTCOMES or self.no_detail_reason is not None:
+                raise ValueError("planner detail needs a parsed outcome and no absence reason")
+            truncated = self.detail.truncation is not None
+            blocking = self.detail.blocking_issue_count
+            domain_failure = self.outcome is PlannerAttemptOutcome.DOMAIN_FAILURE
+            if truncated and not domain_failure:
+                raise ValueError("a truncated planner detail is a domain failure")
+            incomplete = self.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
+            if not truncated and not domain_failure and (blocking > 0) != incomplete:
+                raise ValueError("planner outcome disagrees with its blocking issues")
+            if not truncated and (
+                self.unmatched_excerpt_count
+                != sum(
+                    item.code in {"excerpt_not_found", "segment_invalid"}
+                    for item in self.detail.issues
+                )
+                or self.uncovered_word_segment_count
+                != sum(item.code == "words_uncovered" for item in self.detail.issues)
+            ):
+                raise ValueError("planner counters disagree with the detail issues")
+        elif self.no_detail_reason is not None:
+            allowed = {
+                "no_plan_requested": {
+                    PlannerAttemptOutcome.SUCCEEDED,
+                    PlannerAttemptOutcome.DOMAIN_FAILURE,
+                },
+                "identity_mismatch": {PlannerAttemptOutcome.DOMAIN_FAILURE},
+                "provider_reported": _PARSED_OUTCOMES,
+            }[self.no_detail_reason]
+            if self.outcome not in allowed:
+                raise ValueError("planner detail absence reason does not match the outcome")
+        return self
 
     @model_validator(mode="after")
     def validate_schema_error_evidence(self) -> Self:
@@ -655,37 +908,6 @@ class RequirementPlannerPayload(LedgerModel):
         return self
 
 
-PlannerIssueCode = Literal[
-    "segment_invalid",
-    "excerpt_not_found",
-    "segment_uncovered",
-    "segment_not_atomic",
-    "words_uncovered",
-    "binding_unbound",
-    "binding_ambiguous",
-    "binding_duplicate_conflict",
-    "binding_inference_conflict",
-    "binding_fan_out",
-    "binding_entity_in_identity",
-    "change_kind_conflict",
-]
-# Missing atomic coverage and explicit binding refusals block the ledger. Other
-# unmatched excerpts and uncovered words remain advisory and visible to review.
-BLOCKING_PLANNER_ISSUES: frozenset[str] = frozenset(
-    {
-        "segment_uncovered",
-        "segment_not_atomic",
-        "binding_unbound",
-        "binding_ambiguous",
-        "binding_duplicate_conflict",
-        "binding_inference_conflict",
-        "binding_fan_out",
-        "binding_entity_in_identity",
-        "change_kind_conflict",
-    }
-)
-
-
 @dataclass(frozen=True, slots=True)
 class PlannerIssue:
     """A precise, repairable disagreement between a planner reply and the source."""
@@ -693,6 +915,9 @@ class PlannerIssue:
     code: PlannerIssueCode
     segment: int
     detail: str
+    # Zero-based position of the reply item the issue names; ``None`` for a segment-level issue.
+    # Never rendered into a repair prompt, so the prompt digests do not depend on it.
+    item: int | None = None
 
     @property
     def blocking(self) -> bool:
@@ -821,12 +1046,40 @@ def untyped_planner_segments(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class PlannerReplyTrace:
+    """Where each reply item landed in the source, as offsets only (never text).
+
+    Offsets are code-point indices into ``original.raw_content``. ``item_spans`` and
+    ``duplicate_of`` are parallel to the reply's ``requirements`` before any deduplication.
+    """
+
+    item_spans: tuple[tuple[int, int] | None, ...]
+    duplicate_of: tuple[int | None, ...]
+    segment_spans: tuple[tuple[int, int, int], ...]
+    uncovered: tuple[tuple[int, int, int], ...]
+
+
 def resolve_planner_payload(
     original: PromptEnvelope,
     payload: RequirementPlannerPayload,
     *,
     max_atomic_excerpt_units: int,
 ) -> tuple[tuple[BoundRequirement, ...], tuple[PlannerIssue, ...]]:
+    """Bind a planner reply to source spans; see ``resolve_planner_payload_traced``."""
+
+    bound, issues, _ = resolve_planner_payload_traced(
+        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
+    )
+    return bound, issues
+
+
+def resolve_planner_payload_traced(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload,
+    *,
+    max_atomic_excerpt_units: int,
+) -> tuple[tuple[BoundRequirement, ...], tuple[PlannerIssue, ...], PlannerReplyTrace]:
     """Bind a planner reply to exact source spans and check language-neutral coverage.
 
     Every untyped segment must contain at least one atomic requirement, meaning an
@@ -854,6 +1107,10 @@ def resolve_planner_payload(
             atomic[segment.index].append((segment.start, segment.end))
             covering[segment.index].append((segment.start, segment.end))
     reply_spans: dict[int, tuple[int, int, RequirementKind]] = {}
+    item_spans: dict[int, tuple[int, int]] = {}
+    first_by_key: dict[tuple[int, int, RequirementKind], int] = {}
+    duplicate_of: dict[int, int] = {}
+    uncovered_spans: list[tuple[int, int, int]] = []
     binding_endpoints = {
         endpoint
         for index, requirement in enumerate(payload.requirements)
@@ -861,16 +1118,18 @@ def resolve_planner_payload(
         for endpoint in (index, *requirement.depends_on)
     }
     for index, requirement in enumerate(payload.requirements):
-        located = _locate(raw, by_index, requirement.segment, requirement.excerpt, issues)
+        located = _locate(raw, by_index, requirement.segment, requirement.excerpt, issues, index)
         if located is None:
             continue
         segment, start, end = located
+        item_spans[index] = (start, end)
         if index in binding_endpoints and excerpt_is_ambiguous(raw, segment, requirement.excerpt):
             issues.append(
                 PlannerIssue(
                     "binding_ambiguous",
                     requirement.segment,
                     "Explicit binding endpoint matches multiple source occurrences.",
+                    index,
                 )
             )
             continue
@@ -884,6 +1143,9 @@ def resolve_planner_payload(
             change_kind = change_kind if lifted else None
             requested_edit = lifted
         existing = bound.get((start, end, requirement.kind))
+        first_index = first_by_key.setdefault((start, end, requirement.kind), index)
+        if first_index != index:
+            duplicate_of[index] = first_index
         if (
             existing is not None
             and existing.provider_authored
@@ -894,6 +1156,7 @@ def resolve_planner_payload(
                     "change_kind_conflict",
                     requirement.segment,
                     "Duplicate obligation names two different change kinds or edit flags.",
+                    index,
                 )
             )
             continue
@@ -927,6 +1190,7 @@ def resolve_planner_payload(
                     "binding_unbound",
                     requirement.segment,
                     "Explicit binding lacks an exact source-bound item.",
+                    index,
                 )
             )
             continue
@@ -942,6 +1206,7 @@ def resolve_planner_payload(
                     "binding_duplicate_conflict",
                     requirement.segment,
                     "Duplicate obligation has contradictory binding declarations.",
+                    index,
                 )
             )
             continue
@@ -969,6 +1234,7 @@ def resolve_planner_payload(
                     "binding_inference_conflict",
                     requirement.segment,
                     "Explicit binding disagrees with span-contained entities.",
+                    index,
                 )
             )
         elif item.kind in _SINGLE_SUBJECT_KINDS and _fans_out(
@@ -979,6 +1245,7 @@ def resolve_planner_payload(
                     "binding_fan_out",
                     requirement.segment,
                     "Explicit binding names more subjects than the excerpt describes.",
+                    index,
                 )
             )
         bound[key] = replace(
@@ -1020,13 +1287,25 @@ def resolve_planner_payload(
             )
             issues.append(PlannerIssue(code, segment.index, segment.text))
             continue
-        missing = uncovered_alnum_runs(raw, segment, atomic[segment.index])
+        missing = uncovered_alnum_spans(raw, segment, atomic[segment.index])
         if missing:
-            issues.append(PlannerIssue("words_uncovered", segment.index, " ".join(missing)))
+            issues.append(
+                PlannerIssue(
+                    "words_uncovered", segment.index, " ".join(raw[a:b] for a, b in missing)
+                )
+            )
+            uncovered_spans.extend((segment.index, a, b) for a, b in missing)
     ordered = tuple(
         sorted(bound.values(), key=lambda item: (item.start, item.end, item.kind.value))
     )
-    return ordered, tuple(issues)
+    count = len(payload.requirements)
+    trace = PlannerReplyTrace(
+        item_spans=tuple(item_spans.get(index) for index in range(count)),
+        duplicate_of=tuple(duplicate_of.get(index) for index in range(count)),
+        segment_spans=tuple((item.index, item.start, item.end) for item in segments),
+        uncovered=tuple(uncovered_spans),
+    )
+    return ordered, tuple(issues), trace
 
 
 def _locate(
@@ -1035,16 +1314,178 @@ def _locate(
     index: int,
     excerpt: str,
     issues: list[PlannerIssue],
+    item: int | None = None,
 ) -> tuple[PromptSegment, int, int] | None:
     segment = by_index.get(index)
     if segment is None or segment.declared_kind is not None:
-        issues.append(PlannerIssue("segment_invalid", index, excerpt))
+        issues.append(PlannerIssue("segment_invalid", index, excerpt, item))
         return None
     located = locate_excerpt(raw, segment, excerpt)
     if located is None:
-        issues.append(PlannerIssue("excerpt_not_found", index, excerpt))
+        issues.append(PlannerIssue("excerpt_not_found", index, excerpt, item))
         return None
     return segment, located[0], located[1]
+
+
+@dataclass(frozen=True, slots=True)
+class PlannerReplyAnalysis:
+    """One resolution of a planner reply: its bound items, its issues and its recorded detail."""
+
+    bound: tuple[BoundRequirement, ...]
+    issues: tuple[PlannerIssue, ...]
+    detail: PlannerAttemptDetail
+
+    @property
+    def outcome(self) -> PlannerAttemptOutcome:
+        """The attempt outcome: a cut detail is a domain failure, never a trusted plan."""
+
+        if self.detail.truncation is not None:
+            return PlannerAttemptOutcome.DOMAIN_FAILURE
+        if any(item.blocking for item in self.issues):
+            return PlannerAttemptOutcome.INCOMPLETE_COVERAGE
+        return PlannerAttemptOutcome.SUCCEEDED
+
+    def evidence_fields(self) -> dict[str, Any]:
+        """The ``PlannerAttemptEvidence`` fields this analysis owns (counters and detail)."""
+
+        return {
+            "unmatched_excerpt_count": sum(
+                item.code in {"excerpt_not_found", "segment_invalid"} for item in self.issues
+            ),
+            "uncovered_word_segment_count": sum(
+                item.code == "words_uncovered" for item in self.issues
+            ),
+            "detail": self.detail,
+        }
+
+
+def analyse_planner_reply(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload,
+    *,
+    max_atomic_excerpt_units: int,
+) -> PlannerReplyAnalysis:
+    """Resolve a planner reply once and record where each finding sits (offsets, no text).
+
+    Every attempt that parses a payload builds its detail here, so no provider path can mint a
+    parsed attempt with an empty record. A span outside the prompt is an internal defect and
+    raises; a bound overrun is recorded as ``truncation`` and the outcome becomes a domain failure.
+    """
+
+    bound, issues, trace = resolve_planner_payload_traced(
+        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
+    )
+    raw = original.raw_content
+    segment_spans = {index: (start, end) for index, start, end in trace.segment_spans}
+    items: list[PlannerDetailItem] = []
+    for index, requirement in enumerate(payload.requirements):
+        span = trace.item_spans[index]
+        located: dict[str, Any] = (
+            {"start": span[0], "end": span[1]}
+            if span is not None
+            else {
+                "excerpt_length": len(requirement.excerpt),
+                "excerpt_sha256": hashlib.sha256(requirement.excerpt.encode("utf-8")).hexdigest(),
+            }
+        )
+        items.append(
+            PlannerDetailItem(
+                index=index,
+                segment=requirement.segment,
+                kind=requirement.kind,
+                change_kind=requirement.change_kind,
+                requested_edit=requirement.requested_edit,
+                depends_on=(
+                    None
+                    if requirement.depends_on is None
+                    else tuple(sorted(set(requirement.depends_on)))
+                ),
+                duplicate_of=trace.duplicate_of[index],
+                **located,
+            )
+        )
+    entries: list[PlannerDetailIssue] = []
+    for issue in issues:
+        span = None
+        if issue.code in {"segment_uncovered", "segment_not_atomic"}:
+            span = segment_spans.get(issue.segment)
+        elif issue.item is not None:
+            span = trace.item_spans[issue.item]
+        entries.append(
+            PlannerDetailIssue(
+                code=issue.code,
+                blocking=issue.blocking,
+                item=issue.item,
+                segment=issue.segment,
+                start=None if span is None else span[0],
+                end=None if span is None else span[1],
+            )
+        )
+    entries.sort(key=PlannerDetailIssue.sort_key)
+    runs = [
+        PlannerDetailUncovered(
+            segment=segment, start=start, end=end, units=max(1, excerpt_units(raw[start:end]))
+        )
+        for segment, start, end in sorted(trace.uncovered)
+    ]
+    for span_start, span_end in (
+        *(item for item in trace.item_spans if item is not None),
+        *((start, end) for _, start, end in trace.uncovered),
+    ):
+        if not 0 <= span_start < span_end <= len(raw):
+            raise ValueError("planner detail span lies outside the prompt")
+    cut = PlannerDetailTruncation.model_construct(
+        omitted_items=max(0, len(items) - DETAIL_MAX_ITEMS),
+        omitted_issues=max(0, len(entries) - DETAIL_MAX_ISSUES),
+        omitted_uncovered=max(0, len(runs) - DETAIL_MAX_UNCOVERED),
+    )
+    truncated = bool(cut.omitted_items or cut.omitted_issues or cut.omitted_uncovered)
+    detail = PlannerAttemptDetail(
+        items=tuple(items[:DETAIL_MAX_ITEMS]),
+        issues=tuple(entries[:DETAIL_MAX_ISSUES]),
+        uncovered=tuple(runs[:DETAIL_MAX_UNCOVERED]),
+        item_count=len(items),
+        issue_count=len(entries),
+        blocking_issue_count=sum(item.blocking for item in entries),
+        uncovered_count=len(runs),
+        truncation=(
+            PlannerDetailTruncation(
+                omitted_items=cut.omitted_items,
+                omitted_issues=cut.omitted_issues,
+                omitted_uncovered=cut.omitted_uncovered,
+            )
+            if truncated
+            else None
+        ),
+    )
+    return PlannerReplyAnalysis(bound=bound, issues=issues, detail=detail)
+
+
+def require_attempt_evidence(attempt: PlannerAttemptEvidence) -> None:
+    """Refuse a parsed-outcome attempt that has neither detail nor a closed reason for none.
+
+    Called where an attempt is written and again where the job record is built, so an attempt
+    whose evidence a code path forgot cannot reach a record as an empty success.
+    """
+
+    if (
+        attempt.outcome in _PARSED_OUTCOMES
+        and attempt.detail is None
+        and attempt.no_detail_reason is None
+    ):
+        raise PlannerEvidenceIncompleteError(
+            f"planner attempt {attempt.attempt.value}/{attempt.outcome.value} has no detail"
+        )
+
+
+def unparsed_domain_reason(outcome: PlannerAttemptOutcome) -> NoDetailReason | None:
+    """The closed reason of a provider-reported outcome that never produced a payload.
+
+    A provider error carries its own outcome; one that names a parsed outcome (a domain failure,
+    or a synthetic coverage result) parsed nothing here, so it owes a reason instead of detail.
+    """
+
+    return "provider_reported" if outcome in _PARSED_OUTCOMES else None
 
 
 def flagged_negative_spans(

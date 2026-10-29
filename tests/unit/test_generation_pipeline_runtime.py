@@ -72,6 +72,9 @@ from tests.unit.generation_pipeline_doubles import (
 )
 from tests.unit.generation_retrieval_doubles import reference_record
 from tests.unit.test_generation_retrieval import PLANNER
+from tests.unit.test_planner_attempt_detail import PROMPT as DETAIL_PROMPT
+from tests.unit.test_planner_attempt_detail import analyse as detail_analyse
+from tests.unit.test_planner_attempt_detail import reply as detail_reply
 
 JOB = "gen-0123456789abcdef01234567"
 NOW = datetime(2026, 10, 10, tzinfo=UTC)
@@ -177,6 +180,18 @@ def context(
     )
 
 
+def parsed_evidence(outcome: PlannerAttemptOutcome) -> dict[str, Any]:
+    """The detail a parsed attempt must carry (T-PLANNER-OBS): a real analysis, or its reason."""
+
+    if outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE:
+        return detail_analyse(
+            DETAIL_PROMPT, detail_reply(("global", DETAIL_PROMPT))
+        ).evidence_fields()
+    if outcome in {PlannerAttemptOutcome.SUCCEEDED, PlannerAttemptOutcome.DOMAIN_FAILURE}:
+        return {"no_detail_reason": "no_plan_requested"}
+    return {}
+
+
 def ledger_with_planner() -> Any:
     _, ledger = tags_ledger()
     attempt = PlannerAttemptEvidence(
@@ -184,6 +199,7 @@ def ledger_with_planner() -> Any:
         model_id="qwen-planner",
         attempt=PlannerAttemptKind.NORMAL,
         outcome=PlannerAttemptOutcome.SUCCEEDED,
+        **parsed_evidence(PlannerAttemptOutcome.SUCCEEDED),
     )
     return ledger.model_copy(update={"planner_attempts": (attempt,)})
 
@@ -340,6 +356,7 @@ def produced_ledger(
             model_id=model,
             attempt=PlannerAttemptKind.NORMAL if index == 0 else PlannerAttemptKind.REPAIR,
             outcome=outcome,
+            **parsed_evidence(outcome),
         )
         for index, ((provider, model), outcome) in enumerate(attempts)
     )

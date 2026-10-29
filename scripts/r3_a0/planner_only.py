@@ -100,6 +100,56 @@ def describe(ledger, units_limit: int) -> dict[str, object]:
     }
 
 
+def detail_view(prompt: str, evidence: dict[str, object]) -> list[dict[str, object]]:
+    """Read the offsets of every attempt's detail against the case prompt (diagnostic only).
+
+    The job record keeps offsets, never text; this view slices the prompt this script already
+    holds, so a failed attempt shows which words each issue, item and uncovered run named.
+    """
+
+    def text(item: dict[str, object]) -> str | None:
+        start, end = item.get("start"), item.get("end")
+        if isinstance(start, int) and isinstance(end, int):
+            return prompt[start:end]
+        return None
+
+    views: list[dict[str, object]] = []
+    for attempt in evidence.get("attempts", []):  # type: ignore[attr-defined]
+        detail = attempt.get("detail")
+        view: dict[str, object] = {
+            "index": attempt["index"],
+            "label": attempt["label"],
+            "outcome": attempt["outcome"],
+        }
+        if detail is not None:
+            view["issues"] = [
+                {
+                    "code": i["code"],
+                    "blocking": i["blocking"],
+                    "item": i.get("item"),
+                    "text": text(i),
+                }
+                for i in detail["issues"]
+            ]
+            view["items"] = [
+                {
+                    "index": i["index"],
+                    "kind": i["kind"],
+                    "text": text(i),
+                    "unlocated_length": i.get("excerpt_length"),
+                    "change_kind": i.get("change_kind"),
+                    "requested_edit": i.get("requested_edit", False),
+                    "depends_on": i.get("depends_on"),
+                    "duplicate_of": i.get("duplicate_of"),
+                }
+                for i in detail["items"]
+            ]
+            view["uncovered"] = [text(i) for i in detail["uncovered"]]
+            view["truncation"] = detail.get("truncation")
+        views.append(view)
+    return views
+
+
 async def plan_case(runtime, case: PromptCase, data_root: Path, request_id: str, allow_cloud: bool):
     from PIL import Image
 
@@ -231,6 +281,7 @@ async def run(args: argparse.Namespace) -> int:
                 )
                 row["status"] = "planned"
                 row.update(describe(ledger, planner_settings.max_atomic_excerpt_units))
+                row["detail_view"] = detail_view(case.text, row["evidence"])  # type: ignore[arg-type]
             except Exception as error:  # recorded per case; never retried
                 row["status"] = "error"
                 row["error"] = f"{type(error).__name__}: {error}"[:600]

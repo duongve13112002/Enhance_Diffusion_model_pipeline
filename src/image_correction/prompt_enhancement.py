@@ -63,9 +63,9 @@ from .requirement_ledger import (
     PlannerAttemptOutcome,
     RequirementLedger,
     RequirementPlannerPayload,
+    analyse_planner_reply,
     build_structured_requirement_ledger,
     ledger_from_planner_payload,
-    resolve_planner_payload,
 )
 from .vlm_prompts import PromptTemplateProvenance, VlmPromptRenderer
 from .vlm_selection import PromptEnhancementSettings, identity_digest
@@ -684,20 +684,20 @@ def candidate_ledger_from_reply(
         if getattr(error, "code", None) in {"invalid_json_structure", "invalid_json"}:
             return None, "candidate_verification_invalid_json"
         raise
-    _bound, issues = resolve_planner_payload(
+    analysis = analyse_planner_reply(
         envelope, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
+    if analysis.outcome is PlannerAttemptOutcome.DOMAIN_FAILURE:
+        # The reply's detail overran a protocol bound: it cannot be recorded, so it is refused.
+        return None, "candidate_ledger_invalid"
     attempt = PlannerAttemptEvidence(
         provider_id=provider_id,
         model_id=model_id,
         runtime_revision=runtime_revision,
         attempt=PlannerAttemptKind.NORMAL,
-        outcome=(
-            PlannerAttemptOutcome.INCOMPLETE_COVERAGE
-            if any(item.blocking for item in issues)
-            else PlannerAttemptOutcome.SUCCEEDED
-        ),
+        outcome=analysis.outcome,
         response_sha256=response_sha256,
+        **analysis.evidence_fields(),
     )
     try:
         extracted = ledger_from_planner_payload(
