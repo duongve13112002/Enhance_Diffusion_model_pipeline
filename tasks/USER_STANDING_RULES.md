@@ -12,11 +12,11 @@ S07 | GPU: `nvidia-smi` first, tell the peer "starting GPU job"/"GPU free", busy
 S08 | Each GPU test: one job, STOP, PM verdict per image after opening the ORIGINAL input | decision 439, memory gpu-per-image-review | remembered only
 S09 | Build every approved feature before the GPU round; requalify once | 298d "Tui nghĩ nên làm trước nha để test 1 lần luon" | remembered only
 S10 | Round: laptop gen 10 + edit 10 (list shown first); Vast ONE L40S at most 480 min, all GGUF, is the R-261 gate | decisions 504-509 | remembered only
-S11 | VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; 2B is a VRAM stopgap (2B not OK = Haiku) | decisions 218, 408, 222, 236 | remembered only
+S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; the 8 GB laptop's 2B is a VRAM stopgap (2B not OK = Haiku) | decisions 218, 408, 222, 236 | remembered only
 S12 | Push freely to `r3-batch-20261011`; repo public only during an Actions run; never push during a run; main only after green CI, GPU round and audits; "merge" = into the batch | decisions 259, 260, 270, 277 | `push_guard`, `ci_wait_private.ps1`
 S13 | Every user decision enters DECISIONS_INDEX in the same session with an `applied:` marker | memory stay-on-flow | `decisions_applied.py check`
 S14 | Delegate per `.agents/ORCHESTRATION.md` (read it before each assignment); at most 8 running agents; workers only via `cli_worker.py` | decisions 500, 501 | `cli_worker.py`
-S15 | Reuse warm agents; retire only above ~250K context or on an area change | 2026-10-28 "sau bạn retire agent mà ko cho agent tiếp tục dc sử dụng nhỉ ... hơi tốn token" | remembered only
+S15 | Reuse warm agents; a LARGE new build gets a fresh worker when the warm one is above ~120K; retire above ~250K or on an area change; TTL expiry per ORCHESTRATION | 2026-10-28 "sau bạn retire agent mà ko cho agent tiếp tục dc sử dụng nhỉ ... hơi tốn token"; 2026-10-29 "những chia sẽ cua agent kia bạn note vô nha" | remembered only
 S16 | Every brief: Step 0 then STOP, footer, `Kind:`, R-IDs (feature), class test sets (code), "`ANTHROPIC_BASE_URL` unset" | decisions 183, 336 | `brief_lint.py` via `cli_worker.py start/send`
 S17 | Effort per task: high for builds, P2+ and high-risk reviews; medium for lint, merge, pins, P3 | decision 513 | remembered only
 S18 | Reviews: Gemini first, else Sonnet; Haiku reviews only Haiku work; high-risk = pre-mortem plus 2 reviewers | decisions 377, 130 | remembered only
@@ -30,3 +30,4 @@ S25 | Facts from the store or the run record, never from memory; references 0 = 
 S26 | Supervisor every 45 min while work is active, never 120 | memory supervisor-cadence-45 | `pm_invariants.py`
 S27 | Multilingual: no per-language spelling or negation rules; prefer model-based checks | memory multilingual-no-rule-growth | remembered only
 S28 | A status-update request also refreshes tracked `tasks/STATUS.md` | memory stay-on-flow | remembered only
+S29 | Wait for the user only on a truly important decision, else keep working | 2026-10-28 "nếu quyết định nào quan trọng thực sự cần tui thì bạn mới chờ đợi tui còn ko cứ tiếp tục làm nha" | remembered only
