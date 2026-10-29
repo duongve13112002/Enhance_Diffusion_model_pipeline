@@ -49,7 +49,7 @@ None open. Next: the user's go for the L40S rental (417), asked in plain chat wh
   - The verdict is closed JSON (`recognised`, `not_recognised`, `unsure`). Anything unparseable counts as not confirming.
   - Any configured confirmer that dissents, answers `unsure`, errors or times out blocks the pass. `min_confirmers` is a profile value, at least 2 (decision 347: "two independent models"; safety-bound).
   - A pass lifts only the no-record cap, never another failed requirement.
-- **T-AUTO-GAPS pre-mortem rulings (2026-10-29), PM decisions pending user review.** Full list: `.tmp/pm-state/briefs/t-auto-gaps-rulings.md` (R1-R14).
+- **T-AUTO-GAPS pre-mortem rulings (2026-10-29): approved by the user (decision 515).** Full list: `.tmp/pm-state/briefs/t-auto-gaps-rulings.md` (R1-R14).
   - Text edits keep `text` at target scope only. A whole-image text request is refused, with the reason shown.
   - The expected text must be a verbatim excerpt of the prompt and is never translated by a model. If it is missing from the prompt, the result is `unverified`. A replacement checks that the new text is present inside the edited region and the old text is absent everywhere.
   - Candidate text that matches reference text counts as a leak, unless it sits in the region of a source mark with the same text.
