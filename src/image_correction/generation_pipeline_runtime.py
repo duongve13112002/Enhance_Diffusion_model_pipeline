@@ -171,7 +171,11 @@ from image_correction.prompt_enhancement import (
 )
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.reference_generation import ReferenceGenerationClient
-from image_correction.requirement_ledger import PlannerAttemptOutcome
+from image_correction.requirement_ledger import (
+    PlannerAttemptOutcome,
+    PlannerEvidenceIncompleteError,
+    RequirementLedger,
+)
 from image_correction.requirement_planner import (
     PlannerBusyError,
     PlannerProviderError,
@@ -279,8 +283,17 @@ def _planner_identity(plan_ledger: Any) -> tuple[str, str]:
         and (not producers or attempt.provider_id in producers)
     }
     if len(producers) > 1 or len(identities) != 1:
-        raise StageFailureError("planner_identity_missing", planner_evidence(plan_ledger))
+        raise StageFailureError("planner_identity_missing", _planner_record(plan_ledger))
     return next(iter(identities))
+
+
+def _planner_record(ledger: RequirementLedger) -> dict[str, Any]:
+    """The job-record evidence of a planner ledger; an attempt without evidence fails the stage."""
+
+    try:
+        return planner_evidence(ledger)
+    except PlannerEvidenceIncompleteError:
+        raise StageFailureError("planner_evidence_incomplete") from None
 
 
 def _unconfigured_reference_verifier(**_: Any) -> VerifierReply:
@@ -522,7 +535,7 @@ class ProductionGenerationStages:
                 enhanced=enhanced,
             )
         return PlanOutcome(
-            ledger, keyword_set, provider_id, model_id, planner_evidence(ledger), merged
+            ledger, keyword_set, provider_id, model_id, _planner_record(ledger), merged
         )
 
     async def _plan_merged(self, context: StageContext) -> MergedGenerationPlan:

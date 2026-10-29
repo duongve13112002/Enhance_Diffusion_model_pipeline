@@ -25,7 +25,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 
 from image_correction.auto_reference_artifacts import StoredReply
 from image_correction.merged_concept_evidence import (
@@ -68,7 +68,10 @@ from image_correction.requirement_ledger import (
     PlannerEscalationFailureCode,
     PlannerQwenFailureCode,
     RequirementLedger,
+    analyse_planner_reply,
     build_structured_requirement_ledger,
+    require_attempt_evidence,
+    unparsed_domain_reason,
 )
 from image_correction.requirement_planner import (
     ESCALATION_TRIGGER_OUTCOMES,
@@ -974,7 +977,8 @@ class MergedVlmService:
                             if isinstance(raised, PlannerProviderError)
                             else PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
                         )
-                        state.attempts.append(
+                        _record_attempt(
+                            state.attempts,
                             PlannerAttemptEvidence(
                                 provider_id=descriptor.provider_id,
                                 model_id=descriptor.model_id,
@@ -982,8 +986,9 @@ class MergedVlmService:
                                 attempt=kind,
                                 outcome=error.outcome,
                                 response_sha256=error.response_sha256,
+                                no_detail_reason=unparsed_domain_reason(error.outcome),
                                 qwen_failure_code=error.qwen_failure_code,
-                            )
+                            ),
                         )
                         state.failure = error.outcome.value
                         if error.outcome in _NO_RETRY:
@@ -1139,7 +1144,8 @@ class MergedVlmService:
                     state.claude_calls -= 1
                     state.repaired = False
                     state.repair_baseline = None
-                state.attempts.append(
+                _record_attempt(
+                    state.attempts,
                     PlannerAttemptEvidence(
                         provider_id=descriptor.provider_id,
                         model_id=descriptor.model_id,
@@ -1149,7 +1155,8 @@ class MergedVlmService:
                         response_sha256=error.response_sha256,
                         escalation_trigger=trigger,
                         escalation_failure_code=error.escalation_failure_code,
-                    )
+                        no_detail_reason=unparsed_domain_reason(error.outcome),
+                    ),
                 )
                 # A repair the ledger or setup refused never reached Claude, so the first reply's
                 # code still names why the call has no reply (the refusal stays in the attempts).
@@ -1254,7 +1261,17 @@ class MergedVlmService:
         if hold:
             refusal = repair_verdict_refusal(first, reply)
             if refusal is not None:
-                state.attempts.append(
+                # The refused repair still parsed: its detail is recorded like any other reply.
+                if plan_required and reply.plan is not None:
+                    detail_fields: dict[str, Any] = analyse_planner_reply(
+                        step.original,
+                        reply.plan,
+                        max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
+                    ).evidence_fields()
+                else:
+                    detail_fields = {"no_detail_reason": "no_plan_requested"}
+                _record_attempt(
+                    state.attempts,
                     PlannerAttemptEvidence(
                         provider_id=descriptor.provider_id,
                         model_id=descriptor.model_id,
@@ -1263,7 +1280,8 @@ class MergedVlmService:
                         outcome=PlannerAttemptOutcome.DOMAIN_FAILURE,
                         response_sha256=completion.sha256,
                         escalation_trigger=trigger,
-                    )
+                        **detail_fields,
+                    ),
                 )
                 return refusal
         if plan_required:
@@ -1291,24 +1309,21 @@ class MergedVlmService:
                     max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
                 )
                 if refusal is not None:
-                    state.attempts.append(
-                        PlannerAttemptEvidence(
-                            provider_id=descriptor.provider_id,
-                            model_id=descriptor.model_id,
-                            runtime_revision=descriptor.runtime_revision,
-                            attempt=kind,
-                            outcome=PlannerAttemptOutcome.DOMAIN_FAILURE,
-                            response_sha256=completion.sha256,
-                            escalation_trigger=trigger,
-                        )
+                    # The binding already holds the refused repair's detail.
+                    _record_attempt(
+                        state.attempts,
+                        binding.attempt.model_copy(
+                            update={"outcome": PlannerAttemptOutcome.DOMAIN_FAILURE}
+                        ),
                     )
                     return refusal
-            state.attempts.append(binding.attempt)
+            _record_attempt(state.attempts, binding.attempt)
             if not binding.trusted or binding.ledger is None:
                 return PLAN_UNTRUSTED
             state.ledger = binding.ledger
         else:
-            state.attempts.append(
+            _record_attempt(
+                state.attempts,
                 PlannerAttemptEvidence(
                     provider_id=descriptor.provider_id,
                     model_id=descriptor.model_id,
@@ -1317,7 +1332,8 @@ class MergedVlmService:
                     outcome=PlannerAttemptOutcome.SUCCEEDED,
                     response_sha256=completion.sha256,
                     escalation_trigger=trigger,
-                )
+                    no_detail_reason="no_plan_requested",
+                ),
             )
         state.reply = reply
         return None
@@ -1400,6 +1416,15 @@ class MergedVlmService:
             attempts=tuple(state.attempts),
             seconds=max(0.0, self._clock() - started),
         )
+
+
+def _record_attempt(
+    attempts: list[PlannerAttemptEvidence], evidence: PlannerAttemptEvidence
+) -> None:
+    """Write one attempt; a parsed attempt without detail or a closed reason is refused."""
+
+    require_attempt_evidence(evidence)
+    attempts.append(evidence)
 
 
 class _CallState:

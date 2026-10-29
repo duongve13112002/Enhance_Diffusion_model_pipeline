@@ -407,6 +407,32 @@ def test_planner_case_selection_and_ledger(tmp_path: Path) -> None:
     assert planner.TASK_CLAUDE_CALL_CEILING == 15
 
 
+def test_planner_only_prints_the_attempt_detail_and_reads_it_against_the_prompt() -> None:
+    """T-PLANNER-OBS: the paid diagnostic shows each issue, item and uncovered run as words."""
+
+    import asyncio
+
+    from tests.unit.test_planner_attempt_detail import PROMPT, run_service
+    from tests.unit.test_requirement_planner import valid_payload
+
+    ledger = asyncio.run(
+        run_service([valid_payload(bad_source=True), valid_payload(bad_source=True)])
+    ).ledger
+    described = planner.describe(ledger, 4)
+    evidence = described["evidence"]
+    first = evidence["attempts"][0]
+    assert first["detail"]["issue_count"] >= 1 and "attribution" in evidence
+    assert set(evidence["attribution"]) >= {"deciding_attempt", "standing_ledger"}
+    view = planner.detail_view(PROMPT, evidence)
+    assert [row["label"] for row in view] == ["first", "repair"]
+    codes = {issue["code"] for issue in view[0]["issues"]}
+    assert "segment_uncovered" in codes and "excerpt_not_found" in codes
+    segment = next(i for i in view[0]["issues"] if i["code"] == "segment_uncovered")
+    assert segment["text"] == PROMPT
+    unlocated = view[0]["items"][0]
+    assert unlocated["text"] is None and unlocated["unlocated_length"] == len("blue collar")
+
+
 def _kb_map(status: str = "confirmed") -> dict:
     return {
         "status": status,

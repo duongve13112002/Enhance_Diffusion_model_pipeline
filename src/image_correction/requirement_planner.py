@@ -58,13 +58,16 @@ from image_correction.requirement_ledger import (
     PlannerSchemaCode,
     RequirementLedger,
     RequirementPlannerPayload,
+    analyse_planner_reply,
     build_structured_requirement_ledger,
     escalation_failure_code_matches_outcome,
     flagged_negative_spans,
     ledger_from_planner_payload,
     qwen_failure_code_matches_outcome,
     repair_raises_edit_flag,
+    require_attempt_evidence,
     resolve_planner_payload,
+    unparsed_domain_reason,
     untyped_planner_segments,
 )
 from image_correction.vlm_provider_ids import (
@@ -1159,8 +1162,9 @@ class RequirementPlannerService:
                 ),
                 escalation_trigger=escalation_trigger,
                 escalation_failure_code=error.escalation_failure_code,
+                no_detail_reason=unparsed_domain_reason(error.outcome),
             )
-            attempts.append(evidence)
+            _record_attempt(attempts, evidence)
             return error.outcome, None, previous_content, ()
         if (
             completion.provider_id != provider.descriptor.provider_id
@@ -1173,7 +1177,8 @@ class RequirementPlannerService:
                 if self._is_qwen_like(provider)
                 else PlannerAttemptOutcome.DOMAIN_FAILURE
             )
-            attempts.append(
+            _record_attempt(
+                attempts,
                 PlannerAttemptEvidence(
                     provider_id=provider.descriptor.provider_id,
                     model_id=provider.descriptor.model_id,
@@ -1187,7 +1192,12 @@ class RequirementPlannerService:
                         else None
                     ),
                     escalation_trigger=escalation_trigger,
-                )
+                    no_detail_reason=(
+                        "identity_mismatch"
+                        if outcome is PlannerAttemptOutcome.DOMAIN_FAILURE
+                        else None
+                    ),
+                ),
             )
             return outcome, None, completion.content, ()
         payload: RequirementPlannerPayload | None = None
@@ -1215,7 +1225,8 @@ class RequirementPlannerService:
                 category = classified.category
                 locations = classified.locations
                 codes = classified.codes
-            attempts.append(
+            _record_attempt(
+                attempts,
                 PlannerAttemptEvidence(
                     provider_id=provider.descriptor.provider_id,
                     model_id=provider.descriptor.model_id,
@@ -1233,19 +1244,16 @@ class RequirementPlannerService:
                     schema_error_locations=locations,
                     schema_error_codes=codes,
                     escalation_trigger=escalation_trigger,
-                )
+                ),
             )
             return outcome, None, completion.content, ()
-        _bound, issues = resolve_planner_payload(
+        analysis = analyse_planner_reply(
             invocation.original_prompt,
             payload,
             max_atomic_excerpt_units=self._max_atomic_excerpt_units,
         )
-        outcome = (
-            PlannerAttemptOutcome.INCOMPLETE_COVERAGE
-            if any(item.blocking for item in issues)
-            else PlannerAttemptOutcome.SUCCEEDED
-        )
+        issues = analysis.issues
+        outcome = analysis.outcome
         evidence = PlannerAttemptEvidence(
             provider_id=provider.descriptor.provider_id,
             model_id=provider.descriptor.model_id,
@@ -1253,12 +1261,13 @@ class RequirementPlannerService:
             attempt=attempt,
             outcome=outcome,
             response_sha256=completion.sha256,
-            unmatched_excerpt_count=sum(
-                item.code in {"excerpt_not_found", "segment_invalid"} for item in issues
-            ),
-            uncovered_word_segment_count=sum(item.code == "words_uncovered" for item in issues),
             escalation_trigger=escalation_trigger,
+            **analysis.evidence_fields(),
         )
+        if outcome is PlannerAttemptOutcome.DOMAIN_FAILURE:
+            # The detail overran a protocol bound: record it as cut and keep the plan untrusted.
+            _record_attempt(attempts, evidence)
+            return outcome, None, completion.content, issues
         prospective_attempts = (*attempts, evidence)
         try:
             ledger = ledger_from_planner_payload(
@@ -1275,9 +1284,9 @@ class RequirementPlannerService:
         except (ValueError, ValidationError):
             outcome = PlannerAttemptOutcome.DOMAIN_FAILURE
             evidence = evidence.model_copy(update={"outcome": outcome})
-            attempts.append(evidence)
+            _record_attempt(attempts, evidence)
             return outcome, None, completion.content, issues
-        attempts.append(evidence)
+        _record_attempt(attempts, evidence)
         if attempt is PlannerAttemptKind.REPAIR:
             # Decision 276: every provider's repair is held to the first reply here, not at
             # a call site, so no repair path (Claude, Qwen or a later provider) can skip it.
@@ -1587,6 +1596,15 @@ def _provider_items(
         original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
     return [item for item in bound if item.provider_authored]
+
+
+def _record_attempt(
+    attempts: list[PlannerAttemptEvidence], evidence: PlannerAttemptEvidence
+) -> None:
+    """Write one attempt; a parsed attempt without its detail is refused here, not recorded."""
+
+    require_attempt_evidence(evidence)
+    attempts.append(evidence)
 
 
 def _with_attempts(
@@ -1904,14 +1922,10 @@ def bind_merged_plan(
     its segment or uncovered words is never trusted.
     """
 
-    _bound, issues = resolve_planner_payload(
+    analysis = analyse_planner_reply(
         original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
-    outcome = (
-        PlannerAttemptOutcome.INCOMPLETE_COVERAGE
-        if any(item.blocking for item in issues)
-        else PlannerAttemptOutcome.SUCCEEDED
-    )
+    outcome = analysis.outcome
     evidence = PlannerAttemptEvidence(
         provider_id=descriptor.provider_id,
         model_id=descriptor.model_id,
@@ -1919,12 +1933,12 @@ def bind_merged_plan(
         attempt=attempt,
         outcome=outcome,
         response_sha256=response_sha256,
-        unmatched_excerpt_count=sum(
-            item.code in {"excerpt_not_found", "segment_invalid"} for item in issues
-        ),
-        uncovered_word_segment_count=sum(item.code == "words_uncovered" for item in issues),
         escalation_trigger=escalation_trigger,
+        **analysis.evidence_fields(),
     )
+    if outcome is PlannerAttemptOutcome.DOMAIN_FAILURE:
+        # The detail overran a protocol bound (recorded as cut): no ledger, never trusted.
+        return MergedPlanBinding(ledger=None, trusted=False, attempt=evidence)
     try:
         ledger = ledger_from_planner_payload(
             original=original,

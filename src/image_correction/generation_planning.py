@@ -11,9 +11,14 @@ from __future__ import annotations
 
 from typing import Any, Final
 
-from image_correction.planner_attribution import attribute_ledger
+from image_correction.planner_attribution import attempt_label, attribute_ledger
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
-from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
+from image_correction.requirement_ledger import (
+    CoverageVerdict,
+    LedgerStatus,
+    RequirementLedger,
+    require_attempt_evidence,
+)
 from image_correction.requirement_planner import (
     RequirementPlannerService,
     RequirementPlanningInvocation,
@@ -123,14 +128,21 @@ async def plan_generation_prompt(
 def planner_evidence(ledger: RequirementLedger) -> dict[str, Any]:
     """Bounded, payload-free record of how the planner sequence ended, for the job record.
 
-    Only fixed labels, counts and digests: no prompt or reply text, so the record can name
-    why a ledger is untrusted (``diagnostic_codes``) and what every attempt returned
-    without retaining private content.
+    Only fixed labels, counts, digests, offsets and indices: no prompt or reply text, so the
+    record can name why a ledger is untrusted (``diagnostic_codes``) and what every attempt
+    returned (issue codes, item indices, spans) without retaining private content.
+
+    Raises:
+        PlannerEvidenceIncompleteError: a parsed attempt has neither detail nor a closed reason
+            for none; the record is refused rather than written as an empty success.
     """
 
     attempts: list[dict[str, Any]] = []
-    for attempt in ledger.planner_attempts[:MAX_EVIDENCE_ATTEMPTS]:
+    for index, attempt in enumerate(ledger.planner_attempts[:MAX_EVIDENCE_ATTEMPTS]):
+        require_attempt_evidence(attempt)
         item: dict[str, Any] = {
+            "index": index,
+            "label": attempt_label(attempt),
             "attempt": attempt.attempt.value,
             "outcome": attempt.outcome.value,
             "provider_id": attempt.provider_id,
@@ -148,6 +160,10 @@ def planner_evidence(ledger: RequirementLedger) -> dict[str, Any]:
             item["escalation_trigger"] = attempt.escalation_trigger
         if attempt.escalation_failure_code is not None:
             item["escalation_failure_code"] = attempt.escalation_failure_code.value
+        if attempt.detail is not None:
+            item["detail"] = attempt.detail.model_dump(mode="json")
+        if attempt.no_detail_reason is not None:
+            item["no_detail_reason"] = attempt.no_detail_reason
         attempts.append(item)
     trusted = is_trusted_generation_ledger(ledger)
     return {

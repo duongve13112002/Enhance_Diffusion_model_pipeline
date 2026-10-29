@@ -1,0 +1,100 @@
+{
+  "ledger": {
+    "contract_version": "3",
+    "coverage_verdict": "needs_review",
+    "diagnostics": [
+      {
+        "code": "planner_segment_not_atomic",
+        "message": "The planner reply left a prompt segment without an atomic requirement."
+      },
+      {
+        "code": "trusted_ledger_incomplete",
+        "message": "The bounded planner sequence did not establish complete coverage."
+      }
+    ],
+    "enhanced_prompt_id": null,
+    "enhanced_prompt_sha256": null,
+    "ledger_id": "ledger_c0ed3f224483ff0e7aa2f230",
+    "original_prompt_id": "original_prompt",
+    "original_prompt_sha256": "c0ed3f224483ff0e7aa2f230a51282215ac20f2846733f3fb5e14ed86a80f51d",
+    "planner_attempts": [
+      {
+        "attempt": "normal",
+        "model_id": "qwen35-2b",
+        "outcome": "incomplete_coverage",
+        "provider_id": "qwen-requirement-planner",
+        "qwen_failure_code": null,
+        "response_sha256": "210b9b0ead600d0b07428a48ad0a9324aeb7778d708a5ec31cce3fbc31f18019",
+        "schema_error_category": null,
+        "schema_error_codes": [],
+        "schema_error_locations": [],
+        "uncovered_word_segment_count": 0,
+        "unmatched_excerpt_count": 0
+      },
+      {
+        "attempt": "repair",
+        "model_id": "qwen35-2b",
+        "outcome": "incomplete_coverage",
+        "provider_id": "qwen-requirement-planner",
+        "qwen_failure_code": null,
+        "response_sha256": "210b9b0ead600d0b07428a48ad0a9324aeb7778d708a5ec31cce3fbc31f18019",
+        "schema_error_category": null,
+        "schema_error_codes": [],
+        "schema_error_locations": [],
+        "uncovered_word_segment_count": 0,
+        "unmatched_excerpt_count": 0
+      }
+    ],
+    "requirements": [
+      {
+        "depends_on": [],
+        "id": "req_2e32cdd2f065e53b0b8f765c",
+        "kind": "global",
+        "mandatory": true,
+        "source": {
+          "end": 44,
+          "excerpt": "A red fox with exactly two tails and no hat.",
+          "excerpt_sha256": "c0ed3f224483ff0e7aa2f230a51282215ac20f2846733f3fb5e14ed86a80f51d",
+          "extraction_method": "local",
+          "locator": "sentence[1][0:44]",
+          "prompt_id": "original_prompt",
+          "prompt_sha256": "c0ed3f224483ff0e7aa2f230a51282215ac20f2846733f3fb5e14ed86a80f51d",
+          "provider_id": "qwen-requirement-planner",
+          "start": 0
+        },
+        "text": "A red fox with exactly two tails and no hat."
+      }
+    ],
+    "stage": "requirement_ledger",
+    "status": "needs_review",
+    "upgraded_from_version": null
+  },
+  "planner_attempts": [
+    {
+      "attempt": "normal",
+      "model_id": "qwen35-2b",
+      "outcome": "incomplete_coverage",
+      "provider_id": "qwen-requirement-planner",
+      "qwen_failure_code": null,
+      "response_sha256": "210b9b0ead600d0b07428a48ad0a9324aeb7778d708a5ec31cce3fbc31f18019",
+      "schema_error_category": null,
+      "schema_error_codes": [],
+      "schema_error_locations": [],
+      "uncovered_word_segment_count": 0,
+      "unmatched_excerpt_count": 0
+    },
+    {
+      "attempt": "repair",
+      "model_id": "qwen35-2b",
+      "outcome": "incomplete_coverage",
+      "provider_id": "qwen-requirement-planner",
+      "qwen_failure_code": null,
+      "response_sha256": "210b9b0ead600d0b07428a48ad0a9324aeb7778d708a5ec31cce3fbc31f18019",
+      "schema_error_category": null,
+      "schema_error_codes": [],
+      "schema_error_locations": [],
+      "uncovered_word_segment_count": 0,
+      "unmatched_excerpt_count": 0
+    }
+  ]
+}

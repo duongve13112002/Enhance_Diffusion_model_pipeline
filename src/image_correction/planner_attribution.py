@@ -16,6 +16,7 @@ from image_correction.claude_settings import CLAUDE_PROVIDER_ID
 from image_correction.requirement_ledger import (
     LedgerStatus,
     PlannerAttemptEvidence,
+    PlannerAttemptKind,
     PlannerAttemptOutcome,
     RequirementLedger,
 )
@@ -42,6 +43,9 @@ COVERAGE_NOT_TRUSTED_CODE: Final = "coverage_not_trusted"
 #   ledger; a reason only when no planner attempt ran at all.
 WRAPPER_DIAGNOSTICS: Final = frozenset({"trusted_ledger_incomplete"})
 DEADLINE_DIAGNOSTIC: Final = "planner_deadline_exceeded"
+# Wire name of ``merged_vlm_service.MERGED_VLM_UNAVAILABLE`` (a test pins the equality; the
+# service module is not imported here).
+MERGED_REVIEW_DIAGNOSTIC: Final = "merged_vlm_unavailable"
 CONTEXT_DIAGNOSTICS: Final = frozenset(
     {
         "prompt_has_no_content",
@@ -78,6 +82,11 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     "planner_repair_dropped_requirement": _MODEL,
     COVERAGE_NOT_TRUSTED_CODE: _MODEL,
     DEADLINE_DIAGNOSTIC: _SYSTEM,
+    # The merged route's review marker (``MERGED_VLM_UNAVAILABLE``): a local attempt that did not
+    # succeed names its own failure instead (parity with the planner service); the marker stays
+    # the reason with no local attempt, a succeeded one, or an escalation that left no blocking
+    # code, and then says the planning step was unavailable, a system-side statement.
+    MERGED_REVIEW_DIAGNOSTIC: _SYSTEM,
     "local_schema_failure": _MODEL,
     "local_domain_failure": _MODEL,
     "local_invalid_completion": _MODEL,
@@ -120,13 +129,35 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
 
 
 @dataclass(frozen=True, slots=True)
+class StandingLedger:
+    """The ledger that stood after a failed escalation, with its own reason (never the cause)."""
+
+    provider: PlannerProviderLabel
+    reason_code: str | None
+    cause: LedgerCause | None
+
+    def as_record(self) -> dict[str, Any]:
+        return {"provider": self.provider, "reason": self.reason_code, "cause": self.cause}
+
+
+@dataclass(frozen=True, slots=True)
 class LedgerAttribution:
-    """Who authored the final ledger, how it was reached and why it is untrusted."""
+    """Who authored the final ledger, how it was reached and why it is untrusted.
+
+    ``reason_code`` and ``cause`` name the deciding attempt: the last one recorded. When an
+    escalation (or a primary Claude attempt) is that attempt and a local ledger stands behind it,
+    ``standing`` carries the standing ledger's own reason separately, so one attempt's code is
+    never shown as another's.
+    """
 
     provider: PlannerProviderLabel
     attempt_sequence: tuple[str, ...]
     reason_code: str | None
     cause: LedgerCause | None
+    deciding_attempt: int | None = None
+    deciding_scope: Literal["local", "claude", "escalation"] | None = None
+    deciding_provider: str | None = None
+    standing: StandingLedger | None = None
 
     def as_record(self) -> dict[str, Any]:
         return {
@@ -134,6 +165,10 @@ class LedgerAttribution:
             "attempt_sequence": list(self.attempt_sequence),
             "untrusted_reason": self.reason_code,
             "untrusted_cause": self.cause,
+            "deciding_attempt": self.deciding_attempt,
+            "deciding_scope": self.deciding_scope,
+            "deciding_provider": self.deciding_provider,
+            "standing_ledger": None if self.standing is None else self.standing.as_record(),
         }
 
 
@@ -151,6 +186,21 @@ def attempt_scope(attempt: PlannerAttemptEvidence) -> Literal["local", "claude",
     if attempt.escalation_trigger is not None:
         return "escalation"
     return "claude" if same_provider(attempt.provider_id, CLAUDE_PROVIDER_ID) else "local"
+
+
+def attempt_label(attempt: PlannerAttemptEvidence) -> str:
+    """The role of an attempt: first, repair, reevaluation, fallback, escalation or its repair."""
+
+    kind = attempt.attempt
+    if attempt.escalation_trigger is None or attempt.escalation_trigger == "primary_vlm_route":
+        # The primary arm has no attempt before its call: its normal attempt is the first one.
+        return {
+            PlannerAttemptKind.NORMAL: "first",
+            PlannerAttemptKind.REPAIR: "repair",
+            PlannerAttemptKind.REEVALUATION: "reevaluation",
+            PlannerAttemptKind.FALLBACK: "fallback",
+        }[kind]
+    return "escalation_repair" if kind is PlannerAttemptKind.REPAIR else "escalation"
 
 
 def attempt_reason_code(attempt: PlannerAttemptEvidence) -> str:
@@ -193,6 +243,9 @@ def untrusted_reason_code(ledger: RequirementLedger) -> str | None:
 
     1. A terminal Claude attempt that returned no ledger (a budget, truncation or provider
        failure ended the sequence, so Claude could not rescue the local result).
+    1b. The last attempt's own first blocking code, when it left an incomplete reply and the
+       returned ledger is not authored by it: an escalation, or a local attempt behind the merged
+       route's review ledger (marked by ``merged_vlm_unavailable``).
     2. The diagnostics the planner reply itself produced; any code outside the table is
        reported first and makes the attribution ``unclassified``.
     3. A complete ledger whose atomic coverage was not trusted.
@@ -205,27 +258,120 @@ def untrusted_reason_code(ledger: RequirementLedger) -> str | None:
     6. The structured parser's context, only when no planner attempt ran.
     """
 
-    last = ledger.planner_attempts[-1] if ledger.planner_attempts else None
-    failed_last = last is not None and last.outcome not in _LEDGER_BEARING
-    if last is not None and failed_last and attempt_scope(last) != "local":
-        return attempt_reason_code(last)
+    return _reason_of(ledger, ledger.planner_attempts)[0]
+
+
+def _first_blocking_code(attempt: PlannerAttemptEvidence) -> str | None:
+    """The first blocking issue code of an attempt's detail, in its canonical order."""
+
+    if attempt.detail is None:
+        return None
+    return next((item.code for item in attempt.detail.issues if item.blocking), None)
+
+
+def _authored_by(ledger: RequirementLedger, attempt: PlannerAttemptEvidence) -> bool:
+    """Whether every requirement of the ledger was authored by this attempt's provider."""
+
+    producers = {
+        _current_spelling(item.source.provider_id)
+        for item in ledger.requirements
+        if item.source.provider_id
+    }
+    return producers == {_current_spelling(attempt.provider_id)}
+
+
+def _unowned_blocking_reason(
+    ledger: RequirementLedger, attempt: PlannerAttemptEvidence
+) -> str | None:
+    """``planner_<first blocking code>`` of an incomplete attempt the ledger is not authored by."""
+
+    if attempt.outcome is not PlannerAttemptOutcome.INCOMPLETE_COVERAGE:
+        return None
+    blocking = _first_blocking_code(attempt)
+    if blocking is None or _authored_by(ledger, attempt):
+        return None
+    return f"planner_{blocking}"
+
+
+def _reason_of(
+    ledger: RequirementLedger, attempts: tuple[PlannerAttemptEvidence, ...]
+) -> tuple[str | None, bool]:
+    """The reason of the attempts' last one, and whether a non-local attempt decided it.
+
+    The second item is true when the last attempt is an escalation (or a primary Claude attempt)
+    that does not own the ledger, so its reason is the deciding one and the ledger's is standing.
+    """
+
+    last = attempts[-1] if attempts else None
     codes = [item.code for item in ledger.diagnostics]
-    own = [code for code in codes if code not in _NOT_REASONS]
+    if last is not None:
+        non_local = attempt_scope(last) != "local"
+        if non_local and last.outcome not in _LEDGER_BEARING:
+            return attempt_reason_code(last), True
+        # The returned ledger is not the last attempt's own (the planner service dropped an
+        # escalated ledger for the standing one; the merged route returns a review ledger,
+        # marked so): the attempt's own blocking code decides, never the returned ledger's
+        # diagnostics. A local attempt on the planner service keeps the diagnostics reading, and
+        # so does an attempt stored without detail.
+        if non_local or MERGED_REVIEW_DIAGNOSTIC in codes:
+            reason = _unowned_blocking_reason(ledger, last)
+            if reason is not None:
+                return reason, non_local
+    # Parity with the planner service: behind the merged review marker, a local attempt that did
+    # not succeed names its own failure (``local_<outcome>``), as the service's wrapper-free
+    # reading does. The marker stays the reason with no local attempt or a succeeded one.
+    marker_is_a_reason = not (
+        last is not None
+        and attempt_scope(last) == "local"
+        and last.outcome is not PlannerAttemptOutcome.SUCCEEDED
+    )
+    skipped = _NOT_REASONS if marker_is_a_reason else _NOT_REASONS | {MERGED_REVIEW_DIAGNOSTIC}
+    own = [code for code in codes if code not in skipped]
     if own:
         unknown = [code for code in own if code not in LEDGER_CAUSE_TABLE]
-        return unknown[0] if unknown else own[0]
+        return (unknown[0] if unknown else own[0]), False
     if ledger.status is LedgerStatus.COMPLETE:
-        return COVERAGE_NOT_TRUSTED_CODE
+        return COVERAGE_NOT_TRUSTED_CODE, False
     if last is not None:
         # The latest recorded attempt wins, ledger-bearing or not, including a deadline that cut
         # the next attempt in flight (never recorded). A succeeded attempt names no failure.
-        return (
+        reason = (
             None if last.outcome is PlannerAttemptOutcome.SUCCEEDED else attempt_reason_code(last)
         )
+        return reason, False
     if DEADLINE_DIAGNOSTIC in codes:
-        return DEADLINE_DIAGNOSTIC
+        return DEADLINE_DIAGNOSTIC, False
     context = [code for code in codes if code in CONTEXT_DIAGNOSTICS]
-    return context[0] if context else None
+    return (context[0] if context else None), False
+
+
+def _attempt_provider_label(attempt: PlannerAttemptEvidence) -> PlannerProviderLabel:
+    """The provider label of one attempt's own provider id."""
+
+    return (
+        "claude_haiku" if _current_spelling(attempt.provider_id) == CLAUDE_PROVIDER_ID else "local"
+    )
+
+
+def _standing_reason(
+    ledger: RequirementLedger, local: tuple[PlannerAttemptEvidence, ...]
+) -> str | None:
+    """The reason of the standing local ledger, read from the local attempt that produced it.
+
+    The planner service returns the local ledger itself, whose diagnostics are the local
+    attempt's. The merged route returns a review ledger (structured base plus the wrapper
+    marker), which holds none of the 2B reply's findings, so the reason comes from that attempt
+    itself: its first blocking code, else its outcome code. A ledger without requirements is no
+    author either, so it takes the same path. A complete ledger keeps the diagnostics reading.
+    """
+
+    last = local[-1]
+    if _authored_by(ledger, last) or ledger.status is LedgerStatus.COMPLETE:
+        return _reason_of(ledger, local)[0]
+    reason = _unowned_blocking_reason(ledger, last)
+    if reason is not None:
+        return reason
+    return None if last.outcome is PlannerAttemptOutcome.SUCCEEDED else attempt_reason_code(last)
 
 
 def attribute_ledger(ledger: RequirementLedger, *, trusted: bool) -> LedgerAttribution:
@@ -234,11 +380,32 @@ def attribute_ledger(ledger: RequirementLedger, *, trusted: bool) -> LedgerAttri
         for item in ledger.planner_attempts
     )
     provider = planner_provider_label(ledger)
+    attempts = ledger.planner_attempts
+    last = attempts[-1] if attempts else None
+    deciding: dict[str, Any] = {
+        "deciding_attempt": None if last is None else len(attempts) - 1,
+        "deciding_scope": None if last is None else attempt_scope(last),
+        "deciding_provider": None if last is None else last.provider_id,
+    }
     if trusted:
-        return LedgerAttribution(provider, sequence, None, None)
-    reason = untrusted_reason_code(ledger)
+        return LedgerAttribution(provider, sequence, None, None, **deciding)
+    reason, by_non_local = _reason_of(ledger, attempts)
     cause = _UNCLASSIFIED if reason is None else classify_ledger_failure_cause(reason)
-    return LedgerAttribution(provider, sequence, reason, cause)
+    standing: StandingLedger | None = None
+    local = tuple(item for item in attempts if attempt_scope(item) == "local")
+    if by_non_local and local:
+        # The deciding attempt is not local, yet a local ledger stands behind it: keep its own
+        # reason apart, judged by the local attempts alone, and bind its provider to the local
+        # attempt that produced it (never to the returned ledger's authors or the last attempt).
+        standing_reason = _standing_reason(ledger, local)
+        standing = StandingLedger(
+            _attempt_provider_label(local[-1]),
+            standing_reason,
+            _UNCLASSIFIED
+            if standing_reason is None
+            else classify_ledger_failure_cause(standing_reason),
+        )
+    return LedgerAttribution(provider, sequence, reason, cause, standing=standing, **deciding)
 
 
 def summarize_attributions(records: Iterable[Mapping[str, Any] | None]) -> dict[str, Any]:

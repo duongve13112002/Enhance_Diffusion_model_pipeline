@@ -63,6 +63,8 @@ from image_correction.requirement_ledger import (
     PlannerAttemptKind,
     PlannerAttemptOutcome,
     PlannerQwenFailureCode,
+    RequirementPlannerPayload,
+    analyse_planner_reply,
 )
 from image_correction.requirement_planner import (
     PLANNER_SOURCE_IMAGE_MISSING_CODE,
@@ -461,6 +463,21 @@ def test_planner_evidence_records_outcomes_and_codes_but_no_text() -> None:
         )
     )
     digest = "a" * 64
+    # One excerpt the prompt does not contain plus a catch-all: blocking, one unmatched excerpt.
+    analysis = analyse_planner_reply(
+        envelope(PROSE),
+        RequirementPlannerPayload.model_validate(
+            {
+                "contract_version": "2",
+                "stage": "requirement_planning",
+                "requirements": [
+                    {"segment": 0, "kind": "entity", "excerpt": "blue collar"},
+                    {"segment": 0, "kind": "global", "excerpt": PROSE},
+                ],
+            }
+        ),
+        max_atomic_excerpt_units=4,
+    )
     attempts = (
         PlannerAttemptEvidence(
             provider_id="qwen",
@@ -468,8 +485,7 @@ def test_planner_evidence_records_outcomes_and_codes_but_no_text() -> None:
             attempt=PlannerAttemptKind.NORMAL,
             outcome=PlannerAttemptOutcome.INCOMPLETE_COVERAGE,
             response_sha256=digest,
-            unmatched_excerpt_count=1,
-            uncovered_word_segment_count=2,
+            **analysis.evidence_fields(),
         ),
         PlannerAttemptEvidence(
             provider_id="qwen",
@@ -502,7 +518,8 @@ def test_planner_evidence_records_outcomes_and_codes_but_no_text() -> None:
     first, second = evidence["attempts"]
     assert (first["attempt"], first["outcome"]) == ("normal", "incomplete_coverage")
     assert first["response_sha256"] == digest
-    assert (first["unmatched_excerpt_count"], first["uncovered_word_segment_count"]) == (1, 2)
+    assert (first["unmatched_excerpt_count"], first["uncovered_word_segment_count"]) == (1, 0)
+    assert first["detail"]["blocking_issue_count"] == 1
     assert "qwen_failure_code" not in first
     assert (second["attempt"], second["outcome"]) == ("repair", "response_failure")
     assert second["qwen_failure_code"] == "truncated_response"
