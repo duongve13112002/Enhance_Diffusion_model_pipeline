@@ -258,6 +258,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "local_filesystem.py",
     "os_file_locks.py",
     "model_artifacts.py",
+    "model_memory_pass.py",
     "openai_images_correction_route.py",
     "openai_transport_safety.py",
     "outbound_tls.py",

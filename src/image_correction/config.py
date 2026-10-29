@@ -50,6 +50,7 @@ from .call_limits import (
 from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
+    CLAUDE_MODEL_MEMORY_ROLE,
     CLAUDE_PROVIDER_ID,
     CLAUDE_REFERENCE_VERIFY_ROLE,
     ClaudeSettings,
@@ -129,6 +130,9 @@ from .likeness_block import fold_text as likeness_fold_text
 from .likeness_block import name_problem as likeness_name_problem
 from .method_registry import DenseBackend, DiagnosticProvider, FusionAlgorithm, LexicalBackend
 from .model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
+from .model_memory_pass import MODEL_ID as MODEL_MEMORY_MODEL_ID
+from .model_memory_pass import independence_refusal as model_memory_independence_refusal
+from .model_memory_pass import provider_refusal as model_memory_provider_refusal
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
@@ -10014,6 +10018,113 @@ class GenerationPlaceIdentitySettings(FrozenConfigModel):
         return self
 
 
+class ModelMemoryConfirmerSettings(FrozenConfigModel):
+    """One confirmer of the model-memory pass: a provider family and a model id (decision 514).
+
+    ``local`` leases ``vlm_stage``'s role of the profile's VLM and needs it; ``claude`` books its
+    calls in the primary Haiku arm window under the arm role ``model_memory_confirm`` and has no
+    stage (``null``). ``gemini`` never attests (decision 475) and is refused here; any other
+    provider has no image-capable adapter and is refused by name. ``model_id`` is ASCII, exact
+    and equals the served model: a reply from another model is no confirmation.
+    """
+
+    provider_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9-]*$")
+    model_id: str
+    vlm_stage: Literal["verification", "audit"] | None
+    timeout_seconds: StrictInt = Field(ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("a model_memory_pass confirmer must declare every setting explicitly")
+        return value
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_current_provider_id(cls, value: object) -> str:
+        current = profile_provider_id(
+            value, field="generation_pipeline.model_memory_pass.confirmers.provider_id"
+        )
+        refusal = model_memory_provider_refusal(current)
+        if refusal is not None:
+            raise ValueError(refusal)
+        return current
+
+    @field_validator("model_id", mode="before")
+    @classmethod
+    def require_ascii_model_id(cls, value: object) -> str:
+        if type(value) is not str or MODEL_MEMORY_MODEL_ID.fullmatch(value) is None:
+            raise ValueError("a model_memory_pass confirmer model_id must be exact ASCII text")
+        return value
+
+    @model_validator(mode="after")
+    def validate_stage(self) -> Self:
+        if (self.provider_id == PROVIDER_LOCAL) != (self.vlm_stage is not None):
+            raise ValueError(
+                "a local model_memory_pass confirmer names a vlm_stage; a claude one has null"
+            )
+        return self
+
+
+class GenerationModelMemoryPassSettings(FrozenConfigModel):
+    """The optional model-memory pass (decisions 347, 352, 514): labelled.
+
+    ``on`` waives the single cap ``identity_unreferenced`` (a specific-entity keyword with no
+    approved record) only when EVERY configured confirmer answers ``recognised`` for each such
+    keyword on each candidate, and labels the job "verified by model memory, no reference". Any
+    dissent, ``unsure``, unparseable reply, failure, refusal, timeout or call cap leaves the job
+    ``completed_unverified``. ``min_confirmers`` is the minimum LENGTH of ``confirmers`` (at least
+    two, safety-bound by decision 347); it is never a quorum. ``require_distinct_providers`` true
+    refuses two confirmers of one provider family at load (committed profiles: false, decision
+    514). ``max_calls_per_job`` bounds the confirmer calls of one job (``null``: unlimited,
+    decision 457); a job that would exceed it asks nothing. ``stage_seconds`` bounds the whole
+    stage; ``max_image_pixels`` and ``max_image_bytes`` bound each candidate shown (a larger one
+    is never resampled: the pass is unavailable). The block is required in every profile (committed:
+    ``off``); an absent block is refused. Two names for one cloud model, or a local gateway that
+    fronts a cloud model, cannot be detected from the profile and are not claimed to be.
+    """
+
+    mode: Literal["off", "on"]
+    confirmers: tuple[ModelMemoryConfirmerSettings, ...]
+    min_confirmers: StrictInt | None
+    require_distinct_providers: StrictBool
+    max_calls_per_job: CallLimit
+    stage_seconds: StrictInt = Field(ge=1)
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation model_memory_pass must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_confirmers(self) -> Self:
+        count = len(self.confirmers)
+        if self.mode == "on" or count or self.min_confirmers is not None:
+            if self.min_confirmers is None or not 2 <= self.min_confirmers <= count:
+                raise ValueError(
+                    "model_memory_pass min_confirmers is the minimum length of confirmers: "
+                    "2 <= min_confirmers <= len(confirmers)"
+                )
+            refusal = model_memory_independence_refusal(
+                [(item.provider_id, item.model_id) for item in self.confirmers],
+                require_distinct_providers=self.require_distinct_providers,
+            )
+            if refusal is not None:
+                raise ValueError(refusal)
+            stages = [item.vlm_stage for item in self.confirmers if item.vlm_stage is not None]
+            if len(set(stages)) != len(stages):
+                raise ValueError(
+                    "model_memory_pass local confirmers need distinct vlm_stage values "
+                    "(one lease cannot be two models)"
+                )
+        return self
+
+
 class GenerationVariantSelectionSettings(FrozenConfigModel):
     """Which variant of a keyword's references is sent (decision 357).
 
@@ -10076,6 +10187,9 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     variant_selection: GenerationVariantSelectionSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # T-E2f (decisions 315, 347, 352, 514): the optional model-memory pass, required in every
+    # profile (committed `mode: off`); an absent block is refused, never read as off.
+    model_memory_pass: GenerationModelMemoryPassSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -10092,6 +10206,19 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
         if set(cls.model_fields) - set(value) - optional:
             raise ValueError("generation pipeline must declare every section explicitly")
         return value
+
+    @model_validator(mode="after")
+    def validate_model_memory_pass_candidates(self) -> Self:
+        memory = self.model_memory_pass
+        reseed = self.count_reseed
+        if memory.mode == "on" and reseed is not None and reseed.enabled:
+            # A reseed round adds candidates after the confirmers answered; each pass is bound to
+            # the candidate set it was asked about, so the two cannot run together.
+            raise ValueError(
+                "generation model_memory_pass on cannot run with count_reseed enabled: reseeded "
+                "candidates would be unconfirmed"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_canvas_needs_correction(self) -> Self:
@@ -10998,6 +11125,49 @@ class RuntimeSettings(FrozenConfigModel):
                 "reference_verification.provider_id claude books calls in the arm window, which "
                 "counts calls and not SDK attempts: claude.sdk_max_retries must be 0"
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_model_memory_confirmers(self) -> RuntimeSettings:
+        """T-E2f (decision 514): the providers a model-memory pass confirms with must be usable.
+
+        ``local`` needs the profile's VLM block. ``claude`` books every call in the primary Haiku
+        arm window under ``model_memory_confirm``, so it needs the Claude profile, the cloud
+        policy, the window granting that role, an SDK without retries (the window counts calls,
+        not attempts) and the escalation model as its ``model_id``. Gemini never attests.
+        """
+
+        pipeline = self.generation_pipeline
+        block = None if pipeline is None else pipeline.model_memory_pass
+        if block is None or block.mode != "on":
+            return self
+        for confirmer in block.confirmers:
+            if confirmer.provider_id == PROVIDER_LOCAL:
+                if self.vlm is None:
+                    raise ValueError("a local model_memory_pass confirmer needs the vlm block")
+                continue
+            claude = self.claude
+            if (
+                claude is None
+                or not claude.enabled
+                or not claude.escalation.allows(CLAUDE_MODEL_MEMORY_ROLE)
+            ):
+                raise ValueError(
+                    "a claude model_memory_pass confirmer needs claude.enabled and the primary "
+                    "Haiku VLM arm window granting model_memory_confirm"
+                )
+            if self.policy.allow_cloud is not True:
+                raise ValueError("a claude model_memory_pass confirmer requires policy.allow_cloud")
+            if claude.sdk_max_retries != 0:
+                raise ValueError(
+                    "a claude model_memory_pass confirmer books calls in the arm window, which "
+                    "counts calls and not SDK attempts: claude.sdk_max_retries must be 0"
+                )
+            if confirmer.model_id != claude.escalation.model_id:
+                raise ValueError(
+                    "a claude model_memory_pass confirmer model_id must equal "
+                    "claude.escalation.model_id"
+                )
         return self
 
     def _validate_gemini_selection(

@@ -37,9 +37,11 @@ from image_correction.claude_client import (
 )
 from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
 from image_correction.claude_settings import (
+    CLAUDE_MODEL_MEMORY_ROLE,
     CLAUDE_PRIMARY_VLM_TRIGGER,
     CLAUDE_REFERENCE_VERIFY_ROLE,
     ArmLimits,
+    ClaudeCallRole,
 )
 from image_correction.concept_selection_schema import (
     CLOUD_NOT_ALLOWED,
@@ -65,6 +67,8 @@ if TYPE_CHECKING:
 # Protocol-bound ledger call-id prefix (a reference verification never shares a call id with the
 # arm's other roles) and the manifest job mode of a generation job.
 CALL_PREFIX: Final = "claude-reference-verify"
+# The same, for the model-memory confirmation role (T-E2f): a distinct call-id family.
+MODEL_MEMORY_CALL_PREFIX: Final = "claude-model-memory"
 _ARM_GENERATION_MODE: Final = "generate"
 # Protocol-bound prompt revision recorded with the call (the code-owned template ids name the text).
 _PROMPT_REVISION: Final = "reference_verification"
@@ -93,17 +97,34 @@ _OUTCOME_CODES: Final[Mapping[PlannerAttemptOutcome, str]] = {
 class ClaudeReferenceVerifier:
     """The metered Claude arm as a reference verifier: one counted call per verification call."""
 
-    def __init__(self, *, controller: ClaudeEscalationController, manifest: ArmJobManifest) -> None:
-        if not controller.allows(CLAUDE_REFERENCE_VERIFY_ROLE):
-            raise ClaudeSetupError("the Claude reference verification role is not enabled")
+    def __init__(
+        self,
+        *,
+        controller: ClaudeEscalationController,
+        manifest: ArmJobManifest,
+        role: ClaudeCallRole = CLAUDE_REFERENCE_VERIFY_ROLE,
+        call_prefix: str = CALL_PREFIX,
+        candidate_image: bool = False,
+    ) -> None:
+        # ``role``, ``call_prefix`` and ``candidate_image`` let the model-memory confirmation
+        # (T-E2f) reuse this one image-capable choke point under its own ledger role; the defaults
+        # are the reference verifier's, unchanged. ``candidate_image`` labels the one attached
+        # image ``CANDIDATE`` (a generated image) instead of ``REFERENCE:<label>``.
+        if role not in {CLAUDE_REFERENCE_VERIFY_ROLE, CLAUDE_MODEL_MEMORY_ROLE}:
+            raise ClaudeSetupError("this verifier serves only the reference or memory role")
+        if not controller.allows(role):
+            raise ClaudeSetupError(f"the Claude {role} role is not enabled")
         # No arm binding, no verifier: the window, its limits and its granted roles come from here.
         arm = controller.arm_admission()
-        if CLAUDE_REFERENCE_VERIFY_ROLE not in arm.granted_roles:
-            raise ClaudeSetupError("the arm window does not grant the reference verification role")
+        if role not in arm.granted_roles:
+            raise ClaudeSetupError(f"the arm window does not grant the {role} role")
         if manifest.authorizing_decision != arm.authorizing_decision:
             raise ClaudeSetupError("the arm job manifest names another authorizing decision")
         self._controller = controller
         self._manifest = manifest
+        self._role: ClaudeCallRole = role
+        self._call_prefix = call_prefix
+        self._candidate_image = candidate_image
         self.model_id = controller.model_id
 
     def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
@@ -176,9 +197,11 @@ class ClaudeReferenceVerifier:
         digest: str,
     ) -> VerifierReply:
         controller = self._controller
-        call_id = await controller.resumed_call_id(escalation_call_id(CALL_PREFIX, job_id, digest))
+        call_id = await controller.resumed_call_id(
+            escalation_call_id(self._call_prefix, job_id, digest)
+        )
         request = ClaudeStageRequest(
-            role=CLAUDE_REFERENCE_VERIFY_ROLE,
+            role=self._role,
             call_id=call_id,
             prompt_revision=_PROMPT_REVISION,
             system_text=system_text,
@@ -186,7 +209,7 @@ class ClaudeReferenceVerifier:
             schema=schema,
             images=tuple(
                 ClaudeImage(
-                    f"REFERENCE:{item.label}",
+                    "CANDIDATE" if self._candidate_image else f"REFERENCE:{item.label}",
                     item.image_id,
                     item.media_type,
                     item.width,
@@ -253,6 +276,9 @@ def claude_reference_verifier_from_settings(
     ledger: ClaudeCallLedger | None,
     client_factory: ClaudeClientFactory | None = None,
     secret_loader: SecretLoader | None = None,
+    role: ClaudeCallRole = CLAUDE_REFERENCE_VERIFY_ROLE,
+    call_prefix: str = CALL_PREFIX,
+    candidate_image: bool = False,
 ) -> ClaudeReferenceVerifier:
     """The Claude reference verifier of a profile whose provider is ``claude``.
 
@@ -269,21 +295,28 @@ def claude_reference_verifier_from_settings(
         raise ClaudeSetupError("the Claude reference verifier needs the Claude profile and ledger")
     controller = escalation_controller_from_settings(
         resolved,
-        CLAUDE_REFERENCE_VERIFY_ROLE,
+        role,
         client_factory=client_factory,
         secret_loader=secret_loader,
         ledger=ledger,
     )
     if controller is None:
-        raise ClaudeSetupError("the Claude reference verification role is not enabled")
+        raise ClaudeSetupError(f"the Claude {role} role is not enabled")
     manifest = load_arm_job_manifest(
         resolved.project_paths, claude.escalation.primary_vlm_arm, ArmLimits.of(claude)
     )
-    return ClaudeReferenceVerifier(controller=controller, manifest=manifest)
+    return ClaudeReferenceVerifier(
+        controller=controller,
+        manifest=manifest,
+        role=role,
+        call_prefix=call_prefix,
+        candidate_image=candidate_image,
+    )
 
 
 __all__ = [
     "CALL_PREFIX",
+    "MODEL_MEMORY_CALL_PREFIX",
     "ClaudeReferenceVerifier",
     "claude_reference_verifier_from_settings",
 ]

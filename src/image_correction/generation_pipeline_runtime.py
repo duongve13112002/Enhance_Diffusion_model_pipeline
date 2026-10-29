@@ -46,6 +46,7 @@ from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.call_limits import admits
 from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_settings import CLAUDE_MODEL_MEMORY_ROLE
 from image_correction.concept_pool_client import KnowledgeConceptPoolClient
 from image_correction.config import (
     GenerationPipelineSettings,
@@ -161,6 +162,15 @@ from image_correction.image_headers import read_encoded_image_header
 from image_correction.knowledge_auto_bundles import AutoBundleRights
 from image_correction.merged_vlm_generation import MergedGenerationPlan, MergedGenerationStep
 from image_correction.merged_vlm_service import MergedTarget
+from image_correction.model_memory_pass import Item as ModelMemoryItem
+from image_correction.model_memory_stage import (
+    CandidateImage as ModelMemoryCandidate,
+)
+from image_correction.model_memory_stage import (
+    ConfirmerHandle,
+    ModelMemoryStage,
+    StageLimits,
+)
 from image_correction.prompt_enhancement import (
     ENHANCEMENT_OVERRUN_REASONS,
     ENHANCEMENT_SKIPPED_REASONS,
@@ -312,8 +322,11 @@ class ProductionGenerationStages:
         merged: MergedGenerationStep | None = None,
         verifier_source: GenerationVerifierSource | None = None,
         concept_stage: ConceptSelectionStage | None = None,
+        model_memory: ModelMemoryStage | None = None,
     ) -> None:
         self._settings = settings
+        # T-E2f: the optional model-memory confirmers (None unless the profile has the pass on).
+        self._model_memory = model_memory
         # R3-ROUTE-A-W2: the experimental concept pick (None unless the profile carries
         # ``retrieval.concept_selection``) and each job's own record of it (memory only).
         self._concept_stage = concept_stage
@@ -710,6 +723,51 @@ class ProductionGenerationStages:
             record = self._concept_records.get(job_id)
         if record is not None:
             mark_unbound(record, "merged_call_missing")
+
+    def confirm_model_memory(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        *,
+        items: Sequence[ModelMemoryItem],
+        candidates: Sequence[ModelMemoryCandidate],
+        stored: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """T-E2f (decisions 347, 514): the waiver record for the unreferenced IDENTITY items.
+
+        A ``stored`` record is replayed only when it re-verifies against this job, ledger, items,
+        candidates and the configured confirmers (the resume path never trusts a bare verdict);
+        otherwise the confirmers are asked. ``None``: the stage is not composed (the pipeline
+        treats that as no waiver). Blocking; the orchestrator runs it in a thread.
+        """
+
+        stage = self._model_memory
+        if stage is None:
+            return None
+        shas = [item.sha256 for item in candidates]
+        if stored is not None:
+            return (
+                dict(stored)
+                if stage.is_bound(
+                    stored,
+                    job_id=context.job_id,
+                    ledger_sha256=plan.ledger.sha256,
+                    original_prompt_sha256=plan.ledger.original_prompt_sha256,
+                    items=items,
+                    candidate_sha256s=shas,
+                )
+                else None
+            )
+        return stage.confirm(
+            job_id=context.job_id,
+            allow_cloud=context.submission.allow_cloud,
+            ledger_sha256=plan.ledger.sha256,
+            original_prompt_sha256=plan.ledger.original_prompt_sha256,
+            items=items,
+            candidates=candidates,
+            remaining=lambda: context.deadline_monotonic - time.monotonic(),
+            cancelled=context.cancelled,
+        )
 
     def verify_references(
         self,
@@ -1519,6 +1577,89 @@ def build_production_stages(
         reference_admission=reference_admission,
         count_gate=generation_count_gate(resolved),
         concept_stage=concept_stage,
+        model_memory=model_memory_stage_from_settings(
+            resolved,
+            stage_contexts={"verification": verification_context, "audit": audit_context},
+            ledger=getattr(requirement_runtime, "claude_call_ledger", None),
+        ),
+    )
+
+
+def model_memory_stage_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    stage_contexts: Mapping[str, Callable[[], Any]],
+    ledger: ClaudeCallLedger | None,
+) -> ModelMemoryStage | None:
+    """The confirmers of a profile whose ``model_memory_pass.mode`` is ``on`` (decision 514).
+
+    None when the block is absent or ``off``: nothing is composed, read or sent. An allowlist on
+    the provider id: ``local`` leases the stage client the confirmer names (``vlm_stage``);
+    ``claude`` composes the metered arm verifier under its own ledger role
+    (``model_memory_confirm``) and the admission rule of the arm; anything else (Gemini never
+    attests, decision 475) is refused by name, never served by another family. Inert: no
+    credential is read and nothing is sent here.
+    """
+
+    from image_correction.claude_capabilities import ClaudeSetupError
+    from image_correction.claude_reference_verifier import (
+        MODEL_MEMORY_CALL_PREFIX,
+        claude_reference_verifier_from_settings,
+    )
+
+    pipeline = resolved.settings.generation_pipeline
+    block = None if pipeline is None else pipeline.model_memory_pass
+    if block is None or block.mode != "on":
+        return None
+    handles: list[ConfirmerHandle] = []
+    for confirmer in block.confirmers:
+        if confirmer.provider_id == PROVIDER_LOCAL:
+            context = stage_contexts.get(confirmer.vlm_stage or "")
+            if context is None:
+                raise ClaudeSetupError(
+                    f"vlm_provider_unavailable: no local VLM stage {confirmer.vlm_stage!r}"
+                )
+            handles.append(
+                ConfirmerHandle(
+                    confirmer.provider_id,
+                    confirmer.model_id,
+                    qwen_reference_verifier(context),
+                    None,
+                    confirmer.timeout_seconds,
+                )
+            )
+        elif confirmer.provider_id == PROVIDER_CLAUDE:
+            verifier = claude_reference_verifier_from_settings(
+                resolved,
+                ledger=ledger,
+                role=CLAUDE_MODEL_MEMORY_ROLE,
+                call_prefix=MODEL_MEMORY_CALL_PREFIX,
+                candidate_image=True,
+            )
+            handles.append(
+                ConfirmerHandle(
+                    confirmer.provider_id,
+                    confirmer.model_id,
+                    verifier,
+                    verifier.admission_refusal,
+                    confirmer.timeout_seconds,
+                )
+            )
+        else:
+            raise ClaudeSetupError(
+                f"vlm_provider_unavailable: model_memory_pass confirmer {confirmer.provider_id!r} "
+                "has no adapter in this build"
+            )
+    return ModelMemoryStage(
+        handles,
+        StageLimits(
+            block.min_confirmers,
+            block.require_distinct_providers,
+            block.max_calls_per_job,
+            block.stage_seconds,
+            block.max_image_pixels,
+            block.max_image_bytes,
+        ),
     )
 
 

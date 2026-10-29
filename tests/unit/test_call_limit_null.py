@@ -1343,19 +1343,25 @@ STACKS: dict[str, Callable[[], Any]] = {
 # (["global"]). Proof: excluding that one key from each resolved dump (pydantic ``exclude``, with
 # the ``granted_roles`` exclusion above) reproduces the pre-merge pins (52e5d9f0 412, 44103be0
 # 429, 0584bf6e 439, ff11626a 451, c4e5e558 claude-escalation, faf285ec dev, 40a670ee linux-h200).
+# T-E2f QA fix (decisions 315, 514): every stack moved by exactly the required
+# ``generation_pipeline.model_memory_pass`` block that dev.yaml and linux-h200.yaml now declare
+# (mode off) and the overlays inherit; the 412/429/439/451 overlay files are byte-identical.
+# Proof (checked): ``model_dump_json`` with ``generation_pipeline.model_memory_pass`` added to the
+# ``exclude`` below reproduces the previous pins for all seven stacks (f52be584 412, a752f7a8 429,
+# 19bbf4d5 439, 708cf444 451, 9763c6a6 claude-escalation, 067bc088 dev, 50d04d21 linux-h200).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "f52be5847ba5da353e0781fff277f61e2491b250236ced8941ab1021925677f0",
-    "429": "a752f7a82742afb62a1ddb636c7a9267286e5435509ba148a7ae1b79b061d3ea",
-    "439": "19bbf4d5a457b4108cfbb149206750e84b5c62195a9766c7d9590ee280991ba9",
-    "451": "708cf444083afae7e7c39b221c333605d2313364d0ab3ed18f0fc966fc800ca7",
-    "claude-escalation": "9763c6a6e765d5d610b20722fb2b59700469956df919e77e37296e8431935c4d",
-    "dev": "067bc08834b784f55d8f993d49f6b62923e6f326094ad0e5b524ec9d90e0b9f5",
+    "412": "5aba441187c096c313463d9eb40479e586335d4e73587fdd0049e60d017f2c46",
+    "429": "97d6e7816e35e227bcdcb86eb5a18d7cf43c629a7c9923ef78a07613703a8bc9",
+    "439": "9accda8ab48cd50d48d7a7af880b54c4c9fc1e350372205a0a442f07e4d1124e",
+    "451": "9cc0d35daa55fb8b5176c0813a90e2f0b2119618975ab3d70fb4a0d8ac5f8c9e",
+    "claude-escalation": "1a41ca9d5798d98b0da884aaeeb6d14bad4ef24d69eeff9e3ba781f09ea2fc26",
+    "dev": "442d351e474760cbf0dbd3377eb8d380dcaeeacaa9e89f20f7d4f70215e9dbfe",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
     # (19a488ad... is the r3-merge pin). Proof: the stack dump with
     # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
     # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
-    "linux-h200": "50d04d21243983f1d2429fdb00cda622d2984f2c0a96da3a8884784b2c0dcad7",
+    "linux-h200": "db9febf1e9ff08e7aea637609da6308985cdac8918c5b37c55016485dc6ec381",
 }
 
 

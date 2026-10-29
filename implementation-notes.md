@@ -3932,3 +3932,14 @@ See [tasks/R3_PLACE_NA_TASK.md](tasks/R3_PLACE_NA_TASK.md) and [docs/note/R3-aut
 - Found while testing: `OcrResponse` is a strict model, so its JSON array did not validate as a tuple when parsed from a Python object; the client validates the JSON text after a bounded pass.
 - Deviation: `text_check` stays refused `text_check_unsupported` (the plan said the admission refusal lifts in E2c). Lifting it before a coordinator stage and an expected-text carrier exist would accept a field and ignore it (decision 315). The five new keys are `known-defect:R3-FEATURES-E2E` rows in the config-effect detector until E2e reads them.
 - Risk: E2e needs the expected text from E2d (TEXT requirement kind bound to the T-R259 `text` change kind); E2d waits for T-R259. No live OCR was run.
+
+## 2026-10-29 R3-FEATURES-E2f model-memory pass (R-262; decisions 130, 315, 347, 352, 355, 457, 475, 514; uncommitted in the E2 worktree)
+
+See [docs/note/R3-model-memory-pass.md](docs/note/R3-model-memory-pass.md) and [tasks/R3_FEATURES_E_TASK.md](tasks/R3_FEATURES_E_TASK.md).
+
+- Built: `model_memory_pass.py` (pure judge, verdict grammar, record binding), `model_memory_stage.py` (call cap, timeout, served-model check), the optional `generation_pipeline.model_memory_pass` block, a new Claude arm role `model_memory_confirm`, the hook in `generation_pipeline.py` before the caps are recorded, the judging-report label count, an example overlay.
+- Decision of the build: the waiver removes only `IDENTITY_UNREFERENCED` from `run.caps` before acceptance, so `_verdict_gate` sees one consistent cap set; the record is bound to job, candidates, keywords and confirmer identity and verdict hashes; resume replays it only after re-verification; correction cannot take over a waived pass.
+- Decision 514 (user: not strict, default false): `require_distinct_providers` is a required profile value, committed `false`.
+- QA fix (decisions 315, 514): the first build read an absent block as off, a hidden default. The block is now required in `GenerationPipelineSettings` (a missing block or field is refused) and the six committed full profiles declare it with `mode: off`, `confirmers: []`, `min_confirmers: null`, `require_distinct_providers: false`; their dumps and settings hashes moved once. Partial overlays inherit it; the example overlay carries `mode: "on"`.
+- Hashed scopes moved: four evidence-scope manifests list `model_memory_pass.py` because `config.py` imports it.
+- Risks: aliases of one cloud model and local gateways fronting a cloud model are undetectable; recall is not evidence (shared wrong belief). No live call ran; a live Claude confirmer needs a new window decision and the user's per-run go.

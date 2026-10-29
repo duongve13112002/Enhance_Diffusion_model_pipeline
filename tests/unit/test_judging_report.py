@@ -26,6 +26,7 @@ from image_correction.judging_report import (
     CANVAS_LABEL,
     CASES_SCHEMA,
     MAX_NOTE_CHARACTERS,
+    MODEL_MEMORY_LABEL,
     USER_VERDICTS_SCHEMA,
     Automatic,
     Case,
@@ -688,6 +689,30 @@ def test_the_canvas_label_is_read_from_the_terminal_row_when_no_cases_file(tmp_p
     report = build_report(run, profile(), hardware="h200")
     assert {c.case_id for c in report.cases if c.is_canvas} == {"a", "b"}
     assert (report.flows[0].total, report.flows[0].canvas_cases) == (3, 2)
+
+
+def test_model_memory_cases_are_counted_apart_and_never_as_reference_verified(
+    tmp_path: Path,
+) -> None:
+    run = make_run(
+        tmp_path,
+        {
+            "a": row_pass(labels=[MODEL_MEMORY_LABEL]),
+            "b": row_pass(),
+            "c": row_pass(labels=[CANVAS_LABEL]),
+        },
+    )
+    report = build_report(run, profile(), hardware="h200")
+    assert MODEL_MEMORY_LABEL == "verified by model memory, no reference"
+    assert {c.case_id for c in report.cases if c.is_model_memory} == {"a"}
+    flow = report.flows[0]
+    assert (flow.total, flow.model_memory_cases, flow.canvas_cases) == (3, 1, 1)
+    page = render_page(report)
+    assert MODEL_MEMORY_LABEL in page
+    assert "1 ca mang nhãn" in page
+    assert "không được tính là bằng chứng đó" in page
+    other = make_run(tmp_path, {"b": row_pass()}, "run-b")
+    assert MODEL_MEMORY_LABEL not in render_page(build_report(other, profile(), hardware="h200"))
 
 
 def _canvas_run(tmp_path: Path, *, main: int = 30, canvas: int = 3) -> tuple[Path, bytes, Report]:

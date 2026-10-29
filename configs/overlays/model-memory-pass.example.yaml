@@ -1,0 +1,56 @@
+# T-E2f local overlay example (R-262; decisions 347, 352, 514): the optional model-memory pass.
+# Apply it to an untracked copy of a profile that already runs the generation pipeline. Not a
+# runtime profile (no schema_version or profile key) and never loaded by itself. The block is
+# required in every full profile (a missing block or field is refused, decision 315) and every
+# committed profile declares it with `mode: off`, `confirmers: []`, `min_confirmers: null` and
+# `require_distinct_providers: false`; this overlay changes it to on.
+#
+# What it does: a specific-entity keyword with no approved knowledge record caps a job at
+# completed_unverified (cap identity_unreferenced, decision 355). With `mode: on`, every
+# configured confirmer is shown each candidate and each such keyword and must answer
+# `recognised`; only then is that ONE cap lifted. Any dissent, `unsure`, unparseable reply,
+# failure, refusal, timeout or call cap leaves the job completed_unverified. A job that passes
+# this way carries the exact label "verified by model memory, no reference" in its record,
+# result and deliverable and in the judging report; it is never counted as reference-verified.
+# Every other cap, a negated entity and a count_reseed profile are never touched (count_reseed
+# beside `mode: on` is refused at load).
+#
+# The fields (every one is required, no source default or cap, decision 315):
+# - confirmers: at least two. `local` leases the profile's own VLM stage (`vlm_stage`:
+#   verification or audit, distinct per local confirmer); `claude` has `vlm_stage: null`, books
+#   its calls in the primary Haiku arm window under the role model_memory_confirm, needs
+#   policy.allow_cloud and claude.sdk_max_retries: 0, and its model_id equals
+#   claude.escalation.model_id. `gemini` never attests (decision 475) and is refused at load.
+#   `model_id` is exact ASCII and must equal the model the service reports serving.
+# - min_confirmers: the minimum LENGTH of the confirmer list (2 <= n <= len(confirmers)). It is a
+#   floor, never a K-of-N quorum: every configured confirmer must still say `recognised`.
+# - require_distinct_providers (decision 514, committed false): true refuses two confirmers of
+#   one provider family at load. Two names for one cloud model, or a local gateway that fronts a
+#   cloud model, cannot be detected from a profile and are not claimed to be.
+# - max_calls_per_job: confirmer calls of one job (candidates x keywords x confirmers); a job
+#   that would exceed it asks nothing. null is unlimited (decision 457).
+# - stage_seconds, max_image_pixels, max_image_bytes: the whole stage and each candidate shown
+#   (a larger image is never resampled: the pass is unavailable for that job).
+#
+# The Claude confirmer needs a primary-arm window whose `granted_roles` lists model_memory_confirm.
+# The byte-pinned legacy windows (decisions 412, 429, 439, 451) never grant it, so a live run
+# needs a NEW authorizing decision, its job manifest and the user's per-run go (decision 365).
+# The numbers below are examples.
+generation_pipeline:
+  model_memory_pass:
+    mode: "on"
+    confirmers:
+      - provider_id: local
+        model_id: qwen35-2b
+        vlm_stage: verification
+        timeout_seconds: 60
+      - provider_id: claude
+        model_id: claude-haiku-5-5
+        vlm_stage: null
+        timeout_seconds: 60
+    min_confirmers: 2
+    require_distinct_providers: false
+    max_calls_per_job: 8
+    stage_seconds: 180
+    max_image_pixels: 16777216
+    max_image_bytes: 16777216

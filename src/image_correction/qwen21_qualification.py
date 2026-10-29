@@ -374,6 +374,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "os_file_locks.py",
     "images_edit_served_evidence.py",
     "model_artifacts.py",
+    "model_memory_pass.py",
     "openai_transport_safety.py",
     "outbound_tls.py",
     "private_flux_evaluation.py",

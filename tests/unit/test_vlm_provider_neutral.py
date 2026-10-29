@@ -623,19 +623,24 @@ POST_R1_DIGESTS = {
 # removes with the block. Digests before this merge: dev+bare 23268879..., arm412 7c5679e1...,
 # base439 f4650a9a..., pc_r1 73adb790..., pc_r2 82510b9b..., local 39f9df7c...,
 # linux-h200+bare eac80215..., arm412 6f530012...; deleting that one key reproduces each of them.
+# T-E2f QA fix (decisions 315, 514): all eight below also carry the required
+# ``generation_pipeline.model_memory_pass`` block (mode off); the test deletes it before the
+# POST_R1 comparison and all eight still reproduce POST_R1_DIGESTS. Digests before: dev+bare
+# 023de00a..., arm412 75d584b8..., base439 93dfc4a1..., pc_r1 7d162e62..., pc_r2 92041b8f...,
+# local 7fe376a9..., linux-h200+bare d7b6d994..., arm412 dda29c09....
 MERGED_DIGESTS = {
-    "dev+bare": "023de00aed87846959aa77c3f0d40237519576c2a1016edb50793f3fea4b4912",
-    "dev+arm412": "75d584b80fcef1d218ad07b0acd9db5ae977a8f859a0de4856c838ab766c298a",
-    "dev+base439": "93dfc4a14d12ed8699c53dcab091a6a71ffcc815c2fd74efe8dd6917a229bed9",
-    "dev+pc_r1": "7d162e62e494da04a8ca00f2f51f27890f003e9dd745d878fc22e1c6695c04cc",
-    "dev+pc_r2": "92041b8f78f0dd627dbff9963ff232aa27deb8c68cbc26f39328d29b3d189800",
-    "dev+local": "7fe376a976da932838945e599006499e61e8190f5a58e90d986f1b0ffe286855",
+    "dev+bare": "7d16c9cc7cf4c44b916826fdb8c77b9e761601e49bee6761aa5e82c23ec7f3a2",
+    "dev+arm412": "81c91ed87593b4946a46f60019f64f32476e6394cd1d4d2118ca4e52fcf55aee",
+    "dev+base439": "72065237a32aa64f646d7d4ab4189b20cf78bf7580059973491a9b8502962ef5",
+    "dev+pc_r1": "3024bba5430c0f2dadd5ae5fcf40189176945df22f356557d2af60425856abb8",
+    "dev+pc_r2": "ea2ad1d346f9338145167ee7a1d8e63e0094f59c285e40e9b57687f7277d5465",
+    "dev+local": "8178ac3d2e4bc154fd035dae49173936f8d6c8c7e5604fff37e3f3d9cb882cf0",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "d7b6d9943f3b712156b79bc2a6ec886afc326ef27b055a3d89dd18180088e647",
-    "linux-h200+arm412": "dda29c097bb18f862cbbf8de0c1954ef74100d027bf5a3961539911984e1ae2e",
+    "linux-h200+bare": "5bd9961357d7c94012174dfd76bd3c04a369f8a13142df077e652fbf09f38498",
+    "linux-h200+arm412": "46f8f7de9473259c311cf8ffbcddead41c89adca3e6f6697dbdbc991916257f1",
 }
 
 
@@ -762,8 +767,10 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
         del pipeline["reference_send"]["reference_long_side"]
         for name in ("request_images", "place_identity", "variant_selection"):
             del pipeline[name]
-        # R3-FEATURES-E3 (decision 342): the required likeness block is the last key.
+        # R3-FEATURES-E3 (decision 342): the required likeness block.
         del pipeline["likeness"]
+        # T-E2f QA fix (decisions 315, 514): the required model-memory block (mode off) is the last.
+        del pipeline["model_memory_pass"]
     for route in (payload.get("editor") or {}).get("openai_images_routes", {}).values():
         route.pop("reference_long_side", None)
     if key.startswith("linux-h200"):

@@ -2029,6 +2029,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "model_memory_pass.py",
+    "function": "parse_verdict",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=_no_duplicate_keys)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "A confirmer's reply is untrusted model output: the length cap (4096 characters) and MAX_REQUEST_JSON_DEPTH bound the parse, the duplicate-key hook rejects an ambiguous object, and any failure is a non-confirmation."
+  },
+  {
     "file": "ocr_client.py",
     "function": "_read_error_code",
     "parser": "loads_bounded",

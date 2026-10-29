@@ -389,6 +389,7 @@ IMPLEMENTATION_FILES = (
     "managed_service_server.py",
     "masking.py",
     "model_artifacts.py",
+    "model_memory_pass.py",
     "object_fit.py",
     "observation_audit.py",
     "observation_verify.py",

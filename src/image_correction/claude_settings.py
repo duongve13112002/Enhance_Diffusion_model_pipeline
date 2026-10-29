@@ -84,6 +84,7 @@ ClaudeCallRole = Literal[
     "verification_primary",
     "concept_select_primary",
     "reference_verify_primary",
+    "model_memory_confirm",
 ]
 CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "planner",
@@ -96,6 +97,7 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "verification_primary",
     "concept_select_primary",
     "reference_verify_primary",
+    "model_memory_confirm",
 )
 ClaudeEscalationTrigger = Literal[
     "per_request", "failure_rate_window", "primary_count_route", "primary_vlm_route"
@@ -129,11 +131,16 @@ CLAUDE_CONCEPT_SELECT_ROLE: Final = "concept_select_primary"
 # the arm verifier's ``ledger_calls`` (role ``verification_primary``) never counts them and the
 # client does not treat the images as spatial evidence (an EXIF-rotated reference is transposed).
 CLAUDE_REFERENCE_VERIFY_ROLE: Final = "reference_verify_primary"
+# T-E2f (decisions 347, 352, 514): the optional model-memory confirmation of a no-record identity.
+# Its own role, so no other role's ledger count includes it, and a window grants it by name; the
+# legacy windows (412, 429, 439, 451) never granted it.
+CLAUDE_MODEL_MEMORY_ROLE: Final = "model_memory_confirm"
 CLAUDE_ARM_ROLES: Final = (
     CLAUDE_PRIMARY_VLM_ROLE,
     CLAUDE_PRIMARY_VERIFY_ROLE,
     CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_REFERENCE_VERIFY_ROLE,
+    CLAUDE_MODEL_MEMORY_ROLE,
 )
 
 
@@ -150,6 +157,7 @@ ClaudeArmRole = Literal[
     "verification_primary",
     "concept_select_primary",
     "reference_verify_primary",
+    "model_memory_confirm",
 ]
 # Protocol-bound shapes: a window label and the manifest digest it is bound to.
 CLAUDE_ARM_ID = re.compile(r"[a-z0-9_-]{3,64}")
