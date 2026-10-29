@@ -3,7 +3,8 @@
 The ledgers are hand-built stand-ins for what a planner reply binds (labelled doubles, never
 live planner evidence). They pin what the application does with each typing: a removal request
 typed as an affirmative item tagged ``object_remove`` (or ``text``) is authorised under a ceiling
-that allows it, a removal typed ``negative`` is refused whatever its tag, and a mixed binding is
+that allows it, a removal typed ``negative`` is refused whatever its tag unless the planner flagged
+it ``requested_edit`` (F-REMOVAL, see ``test_removal_requested_edit.py``), and a mixed binding is
 refused as the gate's rules say. English and Vietnamese, no keyword table anywhere.
 """
 
@@ -52,14 +53,23 @@ ABSENT = (RequirementStatus.SATISFIED, ObservationType.NOT_OBSERVED)
 Item = tuple[str, str, str]
 
 
-def build(prompt: str, items: list[Item]) -> RequirementLedger:
-    """A trusted ledger: (excerpt, kind, change_kind) per item, in reply order."""
+def build(prompt: str, items: list[Item], flagged: tuple[str, ...] = ()) -> RequirementLedger:
+    """A trusted ledger: (excerpt, kind, change_kind) per item, in reply order.
+
+    ``flagged`` names the excerpts whose item carries the planner's ``requested_edit`` flag.
+    """
 
     body = {
         "contract_version": "2",
         "stage": "requirement_planning",
         "requirements": [
-            {"segment": 0, "kind": kind, "excerpt": excerpt, "change_kind": change}
+            {
+                "segment": 0,
+                "kind": kind,
+                "excerpt": excerpt,
+                "change_kind": change,
+                **({"requested_edit": True} if excerpt in flagged else {}),
+            }
             for excerpt, kind, change in items
         ],
     }
@@ -90,6 +100,9 @@ def gate(trusted: RequirementLedger, ceiling: Any = EVERYTHING, requested: Any =
         requirement_kinds={item.id: item.change_kind for item in trusted.requirements},
         negative_requirement_ids=frozenset(
             item.id for item in trusted.requirements if item.kind.value == "negative"
+        ),
+        requested_edit_requirement_ids=frozenset(
+            item.id for item in trusted.requirements if item.requested_edit
         ),
     )
 

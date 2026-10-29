@@ -162,7 +162,7 @@ _SYSTEM_WITHOUT_PLAN: Final = (
     + _PROMPT_DUTY
     + "Answer with the JSON object only."
 )
-_PLANNER_RULES_HEAD = "\n\nPlanner rules for the plan field (requirement-planner-wire-v5):\n"
+_PLANNER_RULES_HEAD = "\n\nPlanner rules for the plan field (requirement-planner-wire-v6):\n"
 MERGED_VLM_TEMPLATE_SHA256: Final = hashlib.sha256(
     f"{MERGED_VLM_TEMPLATE_ID}\0{_SYSTEM_WITH_PLAN}\0{_SYSTEM_WITHOUT_PLAN}".encode()
 ).hexdigest()
@@ -444,7 +444,7 @@ def _concepts_schema(request: MergedRequest) -> dict[str, Any]:
 
 
 def _plan_schema(request: MergedRequest) -> dict[str, Any]:
-    """The planner wire-v5 schema of this request without its envelope fields."""
+    """The planner wire-v6 schema of this request without its envelope fields."""
 
     wire = project_requirement_planner_wire_schema(
         [item.index for item in request.plan_segments],

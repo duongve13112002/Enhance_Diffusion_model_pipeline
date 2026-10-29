@@ -14,6 +14,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     field_validator,
     model_validator,
@@ -21,7 +22,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from image_correction.audit_plan import RequirementKind
-from image_correction.change_kinds import ChangeKind
+from image_correction.change_kinds import ALLOWED_NEGATIVE_CHANGE_KINDS, ChangeKind
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryId, Sha256Digest
 from image_correction.prompt_segments import (
     PromptSegment,
@@ -294,13 +295,22 @@ class LedgerRequirement(LedgerModel):
     )
     # R-259: the change kind the planner bound to this requirement's verbatim excerpt. None
     # (omitted from dumps, so old ledger digests keep their bytes) is untagged: no edit bound to
-    # it is ever authorised. A negative requirement never carries one.
+    # it is ever authorised. A negative requirement carries one only when it is flagged below.
     change_kind: ChangeKind | None = Field(default=None, exclude_if=lambda value: value is None)
+    # F-REMOVAL: the planner's flag that this negative item is an instruction to edit (remove,
+    # erase, replace), not a description of what must be absent. Default false and omitted from
+    # dumps while false, so every stored ledger digest keeps its bytes.
+    requested_edit: StrictBool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
-    def negative_requirement_has_no_change_kind(self) -> Self:
-        if self.change_kind is not None and self.kind is RequirementKind.NEGATIVE:
-            raise ValueError("a negative requirement authorises no change kind")
+    def negative_requirement_kind_follows_the_flag(self) -> Self:
+        negative = self.kind is RequirementKind.NEGATIVE
+        if self.requested_edit and not negative:
+            raise ValueError("only a negative requirement may be flagged requested_edit")
+        if negative and self.change_kind is not None and not self.requested_edit:
+            raise ValueError("an unflagged negative requirement authorises no change kind")
+        if self.requested_edit and self.change_kind not in ALLOWED_NEGATIVE_CHANGE_KINDS:
+            raise ValueError("a flagged negative requirement needs a removal-type change kind")
         return self
 
     @field_validator("text")
@@ -501,6 +511,8 @@ class PlannerRequirementItem(LedgerModel):
     # R-259: a closed enum chosen by the planner for this excerpt; the grammar requires it, the
     # model leaves it optional so an old reply parses as untagged (and authorises nothing).
     change_kind: ChangeKind | None = Field(default=None, exclude_if=lambda value: value is None)
+    # F-REMOVAL (wire-v6): true only on a negative item that instructs an edit; strict boolean.
+    requested_edit: StrictBool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("excerpt")
     @classmethod
@@ -508,6 +520,12 @@ class PlannerRequirementItem(LedgerModel):
         if not value.strip():
             raise ValueError("planner excerpt must not be blank")
         return value
+
+    @model_validator(mode="after")
+    def only_a_negative_item_is_flagged(self) -> Self:
+        if self.requested_edit and self.kind is not RequirementKind.NEGATIVE:
+            raise ValueError("only a negative item may be flagged requested_edit")
+        return self
 
 
 class PlannerNonVisualItem(LedgerModel):
@@ -629,6 +647,7 @@ class BoundRequirement:
     explicit_dependencies: tuple[tuple[int, int, RequirementKind], ...] | None = None
     binding_evidence: Literal["explicit_agrees", "explicit_no_inference"] | None = None
     change_kind: ChangeKind | None = None
+    requested_edit: bool = False
 
 
 # Protocol-bound ceiling shared with RequirementPlannerSettings.max_atomic_excerpt_units.
@@ -791,21 +810,26 @@ def resolve_planner_payload(
                 )
             )
             continue
-        # A negative requirement authorises no change kind (R-259), whatever the reply says.
-        change_kind = (
-            None if requirement.kind is RequirementKind.NEGATIVE else requirement.change_kind
-        )
+        # A negative requirement authorises no change kind (R-259) unless the planner flagged it
+        # as an instruction to edit with a removal-type kind (F-REMOVAL); any other flagged or
+        # kind-bearing negative keeps neither, so it can only lose authority here.
+        change_kind: ChangeKind | None = requirement.change_kind
+        requested_edit = requirement.requested_edit
+        if requirement.kind is RequirementKind.NEGATIVE:
+            lifted = requested_edit and change_kind in ALLOWED_NEGATIVE_CHANGE_KINDS
+            change_kind = change_kind if lifted else None
+            requested_edit = lifted
         existing = bound.get((start, end, requirement.kind))
         if (
             existing is not None
             and existing.provider_authored
-            and existing.change_kind != change_kind
+            and (existing.change_kind != change_kind or existing.requested_edit != requested_edit)
         ):
             issues.append(
                 PlannerIssue(
                     "change_kind_conflict",
                     requirement.segment,
-                    "Duplicate obligation names two different change kinds.",
+                    "Duplicate obligation names two different change kinds or edit flags.",
                 )
             )
             continue
@@ -813,7 +837,15 @@ def resolve_planner_payload(
         # Identical duplicates describe the same obligation and are merged.
         bound.setdefault(
             (start, end, requirement.kind),
-            BoundRequirement(segment, requirement.kind, start, end, True, change_kind=change_kind),
+            BoundRequirement(
+                segment,
+                requirement.kind,
+                start,
+                end,
+                True,
+                change_kind=change_kind,
+                requested_edit=requested_edit,
+            ),
         )
         covering[segment.index].append((start, end))
         if excerpt_units(raw[start:end]) <= max_atomic_excerpt_units:
@@ -1146,6 +1178,7 @@ def _ledger(
                 depends_on=depends_on,
                 binding_evidence=item.binding_evidence,
                 change_kind=item.change_kind,
+                requested_edit=item.requested_edit,
             )
         )
     complete = bool(ledger_requirements) and not diagnostics

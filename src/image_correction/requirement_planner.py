@@ -73,7 +73,7 @@ from image_correction.vlm_provider_ids import (
 )
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
-PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V15"
+PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V16"
 # Protocol-bound diagnostic code of a repair that dropped or re-typed a first-reply item.
 REPAIR_DROPPED_REQUIREMENT_CODE = "planner_repair_dropped_requirement"
 
@@ -1292,6 +1292,12 @@ class RequirementPlannerService:
                     max_response_bytes=self._max_response_bytes,
                     max_atomic_excerpt_units=self._max_atomic_excerpt_units,
                 ),
+                _reply_flagged_negatives(
+                    invocation.original_prompt,
+                    previous_content,
+                    max_response_bytes=self._max_response_bytes,
+                    max_atomic_excerpt_units=self._max_atomic_excerpt_units,
+                ),
             )
             ledger = _hold_repair_to_first_reply(ledger, bindings, tuple(attempts))
         return outcome, ledger, completion.content, issues
@@ -1376,10 +1382,17 @@ class EntityKindBinding(NamedTuple):
 
 
 class FirstReplyBindings(NamedTuple):
-    """Everything a repair is held to: kept items and the change kinds bound to excerpts."""
+    """Everything a repair is held to: kept items and the change kinds bound to excerpts.
+
+    ``flagged_negatives`` are the spans of the first reply's negative items that the planner
+    flagged as an instruction to edit (F-REMOVAL). It is the only place a repair may keep a flag:
+    a flag on any other span, including every flag when the first reply was unreadable, is
+    refused.
+    """
 
     obligations: frozenset[ReplyObligation]
     entity_kinds: frozenset[EntityKindBinding]
+    flagged_negatives: frozenset[tuple[int, int]]
 
 
 def _unmet_obligations(
@@ -1444,6 +1457,28 @@ def _retagged_entities(
     )
 
 
+def _raised_flags(
+    flagged: frozenset[tuple[int, int]], requirements: Iterable[LedgerRequirement]
+) -> bool:
+    """True when a repaired negative carries the edit flag outside every first-reply flagged span.
+
+    A repair may keep a flag the first reply set, never turn one on (F-REMOVAL): a flag raised
+    after the answer to the user's prompt was already checked would widen what an edit may do.
+    """
+
+    return any(
+        item.requested_edit
+        and not any(
+            item.source.start is not None
+            and item.source.end is not None
+            and start <= item.source.start
+            and item.source.end <= end
+            for start, end in flagged
+        )
+        for item in requirements
+    )
+
+
 def _hold_repair_to_first_reply(
     repaired: RequirementLedger,
     bindings: FirstReplyBindings,
@@ -1452,13 +1487,14 @@ def _hold_repair_to_first_reply(
     """Trust a repaired ledger only if it keeps every obligation of the first reply.
 
     The one check every REPAIR attempt of every provider goes through (``_attempt``),
-    so a repair can never launder a dropped, re-typed or re-tagged (R-259) requirement into a
-    trusted ledger.
+    so a repair can never launder a dropped, re-typed or re-tagged (R-259) requirement, or a
+    newly raised edit flag (F-REMOVAL), into a trusted ledger.
     """
 
     if not _trusted(repaired) or not (
         _unmet_obligations(bindings.obligations, repaired.requirements)
         or _retagged_entities(bindings.entity_kinds, repaired.requirements)
+        or _raised_flags(bindings.flagged_negatives, repaired.requirements)
     ):
         return repaired
     return _review_ledger(
@@ -1466,8 +1502,8 @@ def _hold_repair_to_first_reply(
         attempts=attempts,
         code=REPAIR_DROPPED_REQUIREMENT_CODE,
         message=(
-            "The repair reply dropped, re-typed or re-tagged (change kind) a requirement of the "
-            "first reply."
+            "The repair reply dropped, re-typed, re-tagged (change kind) or newly flagged "
+            "(requested edit) a requirement of the first reply."
         ),
         coverage_verdict=CoverageVerdict.NEEDS_REVIEW,
     )
@@ -1525,6 +1561,27 @@ def _reply_entity_kinds(
             max_atomic_excerpt_units=max_atomic_excerpt_units,
         )
         if item.kind is RequirementKind.ENTITY and item.change_kind is not None
+    )
+
+
+def _reply_flagged_negatives(
+    original: PromptEnvelope,
+    content: str | None,
+    *,
+    max_response_bytes: int,
+    max_atomic_excerpt_units: int,
+) -> frozenset[tuple[int, int]]:
+    """Return the spans of the readable reply's negative items that carry the edit flag."""
+
+    return frozenset(
+        (item.start, item.end)
+        for item in _provider_items(
+            original,
+            content,
+            max_response_bytes=max_response_bytes,
+            max_atomic_excerpt_units=max_atomic_excerpt_units,
+        )
+        if item.kind is RequirementKind.NEGATIVE and item.requested_edit
     )
 
 
@@ -1629,8 +1686,13 @@ _PLANNER_SYSTEM_TEXT = (
     "view/composition; negative = must not appear. "
     "Every item also names change_kind, the change that repairing that excerpt would make: "
     + ", ".join(kind.value for kind in ChangeKind)
-    + ". Choose it from the prompt's own words for that excerpt; a negative item's "
-    "change_kind is ignored. "
+    + ". Choose it from the prompt's own words for that excerpt. A negative item is by "
+    "default a description of what must be absent (no X, without X, never X): leave "
+    "requested_edit out and its change_kind is ignored. Only when the user's own words order "
+    "an existing thing taken away or swapped (remove, delete, erase, take out, replace X, in "
+    "any language) set requested_edit true on that negative item and choose object_remove, "
+    "object_replace or text for it; never for plain absence, a request to keep something, an "
+    "exception (do not remove X) or a double negation. "
     "Coverage: every word of every segment must lie inside an excerpt of at most "
     "{max_units} words; longer excerpts and non_visual cover nothing. Split longer phrases "
     "at word boundaries into consecutive short excerpts, attaching articles and coordinators "

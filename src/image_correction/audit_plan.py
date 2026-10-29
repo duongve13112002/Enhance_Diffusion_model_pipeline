@@ -823,6 +823,7 @@ class _PlanData(AuditModel):
                         else ChangeScope.TARGET
                     ),
                     requirement_ids=edit.requirement_ids,
+                    operation=edit.operation.value,
                 )
                 if not kind_decision.allowed:
                     raise ValueError(f"{kind_decision.code}: {kind_decision.detail}")

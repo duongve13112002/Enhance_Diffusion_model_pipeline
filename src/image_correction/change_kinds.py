@@ -6,10 +6,13 @@ requirement ledger) and is capped by the deployment ceiling. Everything here is 
 configuration, no I/O, no import of the plan or contract modules, so every layer can use it.
 
 Fail-closed invariant (``authorize_change``): an edit is authorised only if every requirement
-bound to it is a known, non-negative, tagged requirement of exactly the edit's kind, and the
-pair (kind, scope) is in the requested grants and in the deployment ceiling. Every other input
-(unknown id, untagged requirement, mixed kinds, negative requirement, scope outside the kind's
-table, empty grants) is refused with a stable reason code and never grants.
+bound to it is a known, tagged requirement of exactly the edit's kind, and the pair (kind,
+scope) is in the requested grants and in the deployment ceiling. A negative requirement is bound
+only when the planner flagged it as an instruction to edit (``requested_edit``), its kind is in
+``ALLOWED_NEGATIVE_CHANGE_KINDS`` and the edit operation is remove or replace; every bound
+negative must satisfy that. Every other input (unknown id, untagged requirement, mixed kinds, an
+unflagged negative, scope outside the kind's table, empty grants) is refused with a stable
+reason code and never grants.
 """
 
 from __future__ import annotations
@@ -194,12 +197,27 @@ def flags_from_pairs(
     )
 
 
+# Protocol/safety-bound (F-REMOVAL, decision 514): the only kinds a flagged negation may lift,
+# and the only edit operations it may drive. Whether a kind runs at all stays the deployment
+# ceiling and the request grants; this set only bounds what an explicit removal instruction can
+# mean (never an add, an identity change or a whole-image change).
+ALLOWED_NEGATIVE_CHANGE_KINDS: Final = frozenset(
+    {ChangeKind.OBJECT_REMOVE, ChangeKind.OBJECT_REPLACE, ChangeKind.TEXT}
+)
+NEGATIVE_LIFT_OPERATIONS: Final = frozenset({"remove", "replace"})
+
+
 @dataclass(frozen=True, slots=True)
 class RequirementTag:
-    """The trusted ledger fact about one requirement an edit is bound to."""
+    """The trusted ledger fact about one requirement an edit is bound to.
+
+    ``requested_edit`` is the planner's flag that a negative item is an instruction to edit the
+    image (remove, erase, replace) rather than a description of what must be absent.
+    """
 
     change_kind: ChangeKind | None
     negative: bool = False
+    requested_edit: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,16 +241,33 @@ def authorize_change(
     edit_kind: ChangeKind | None,
     scope: ChangeScope,
     bound: Sequence[RequirementTag | None],
+    operation: str | None = None,
 ) -> ChangeDecision:
-    """Decide one edit. ``bound`` holds one entry per bound requirement; None is unknown."""
+    """Decide one edit. ``bound`` holds one entry per bound requirement; None is unknown.
+
+    ``operation`` is the edit's operation value. It matters only when a negative requirement is
+    bound: that needs every negative flagged ``requested_edit`` with a kind in
+    ``ALLOWED_NEGATIVE_CHANGE_KINDS``, and a remove or replace operation. None is refused.
+    """
 
     if not bound or any(item is None for item in bound):
         return _refuse(CHANGE_KIND_UNTAGGED, "an edit needs known ledger requirements")
     tags: list[RequirementTag] = [item for item in bound if item is not None]
-    if any(item.negative for item in tags):
-        return _refuse(
-            CHANGE_KIND_NOT_PERMITTED, "a negative requirement authorises no change kind"
-        )
+    negatives = [item for item in tags if item.negative]
+    if negatives:
+        if any(
+            not item.requested_edit or item.change_kind not in ALLOWED_NEGATIVE_CHANGE_KINDS
+            for item in negatives
+        ):
+            return _refuse(
+                CHANGE_KIND_NOT_PERMITTED,
+                "a negative requirement authorises an edit only when flagged as a removal request",
+            )
+        if operation not in NEGATIVE_LIFT_OPERATIONS:
+            return _refuse(
+                CHANGE_KIND_NOT_PERMITTED,
+                "a negative requirement drives only a remove or replace operation",
+            )
     kinds = {item.change_kind for item in tags if item.change_kind is not None}
     if any(item.change_kind is None for item in tags):
         return _refuse(CHANGE_KIND_UNTAGGED, "a bound requirement carries no change kind")
@@ -281,12 +316,23 @@ class ChangeKindGate(BaseModel):
         ),
     ]
     negative_requirement_ids: frozenset[str] = frozenset()
+    # Negative ids the planner flagged as an instruction to edit (F-REMOVAL); a subset of the above.
+    requested_edit_requirement_ids: frozenset[str] = frozenset()
 
     def decide(
-        self, *, edit_kind: ChangeKind | None, scope: ChangeScope, requirement_ids: Sequence[str]
+        self,
+        *,
+        edit_kind: ChangeKind | None,
+        scope: ChangeScope,
+        requirement_ids: Sequence[str],
+        operation: str | None = None,
     ) -> ChangeDecision:
         bound = [
-            RequirementTag(self.requirement_kinds[item], item in self.negative_requirement_ids)
+            RequirementTag(
+                self.requirement_kinds[item],
+                item in self.negative_requirement_ids,
+                item in self.requested_edit_requirement_ids,
+            )
             if item in self.requirement_kinds
             else None
             for item in requirement_ids
@@ -297,4 +343,5 @@ class ChangeKindGate(BaseModel):
             edit_kind=edit_kind,
             scope=scope,
             bound=bound,
+            operation=operation,
         )

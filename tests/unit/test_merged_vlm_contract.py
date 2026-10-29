@@ -115,7 +115,7 @@ def test_request_render_with_plan_adds_segments_and_the_planner_rules() -> None:
     assert rendered.system_text.startswith(contract._SYSTEM_WITH_PLAN)
     assert contract._PLANNER_RULES_HEAD in rendered.system_text
     assert "Extract every visual requirement" in rendered.system_text
-    assert payload["output_schema_revision"].endswith("requirement-planner-wire-v5")
+    assert payload["output_schema_revision"].endswith("requirement-planner-wire-v6")
     assert payload["output_schema"] == rendered.response_schema
 
 

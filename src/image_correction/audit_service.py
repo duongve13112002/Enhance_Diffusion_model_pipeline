@@ -240,6 +240,9 @@ class AuditInvocation:
             negative_requirement_ids=frozenset(
                 item.id for item in items if item.kind is RequirementKind.NEGATIVE
             ),
+            requested_edit_requirement_ids=frozenset(
+                item.id for item in items if item.requested_edit
+            ),
         )
 
     def validation_context(self) -> AuditPlanValidationContext:

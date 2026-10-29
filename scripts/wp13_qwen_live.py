@@ -320,6 +320,9 @@ def _record(
                     if requirement.binding_evidence is not None
                     else {}
                 ),
+                # F-REMOVAL: recorded only when the planner flagged the negative item, so runs
+                # that never flag keep their rows unchanged.
+                **({"requested_edit": True} if requirement.requested_edit else {}),
             }
         )
     attempts = [attempt.model_dump(mode="json") for attempt in ledger.planner_attempts]

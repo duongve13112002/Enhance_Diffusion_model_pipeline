@@ -1,0 +1,55 @@
+{
+  "schema": "planner-gold-wp13-v2",
+  "probe": {
+    "name": "removal-flag-probe-v1",
+    "purpose": "Pre-registered planner probe for the requested_edit flag (F-REMOVAL, wire-v6, REQUIREMENT_LEDGER_V16). Each case lists the prompt substrings that are an instruction to remove, erase or replace an existing thing (flag_spans). A negative item must be flagged exactly when it overlaps a flag span; every other negative item must stay unflagged.",
+    "pass_rule": {
+      "max_false_flags": 0,
+      "min_recall_per_language": 0.8
+    },
+    "languages": ["en", "vi", "ja"],
+    "categories": {
+      "imperative_removal": "An order to take away an existing thing: flag expected.",
+      "imperative_replace": "An order to swap an existing thing: flag expected.",
+      "plain_absence": "A description of what must be absent (no X, without X): never flagged (decision 514).",
+      "prohibition": "A request to keep something (do not remove X): never flagged.",
+      "double_negation": "A presence asserted through two negations: never flagged.",
+      "removal_with_constraint": "An order plus a plain no-X constraint: only the order is flagged.",
+      "exception": "Keep everything except X: only the excepted thing may be flagged."
+    },
+    "language_review": "English and Vietnamese written by the agent; Japanese written by the agent and not reviewed by a native speaker (not_run).",
+    "expected_result": "not_run: the PM schedules the live run on the local 2B planner; no result exists yet."
+  },
+  "cases": [
+    {"id": "en-01", "language": "en", "category": "imperative_removal", "format": "natural_language", "prompt": "A cat wearing a red hat, remove the hat", "flag_spans": ["remove the hat"]},
+    {"id": "en-02", "language": "en", "category": "imperative_removal", "format": "natural_language", "prompt": "A beach photo with a watermark, erase the watermark", "flag_spans": ["erase the watermark"]},
+    {"id": "en-03", "language": "en", "category": "imperative_removal", "format": "natural_language", "prompt": "A quiet street with a parked car, take out the parked car", "flag_spans": ["take out the parked car"]},
+    {"id": "en-04", "language": "en", "category": "imperative_replace", "format": "natural_language", "prompt": "A woman holding a bag, replace the bag with a basket", "flag_spans": ["replace the bag with a basket"]},
+    {"id": "en-05", "language": "en", "category": "plain_absence", "format": "natural_language", "prompt": "A cat in a garden, no hat", "flag_spans": []},
+    {"id": "en-06", "language": "en", "category": "plain_absence", "format": "natural_language", "prompt": "A kitchen without any people", "flag_spans": []},
+    {"id": "en-07", "language": "en", "category": "prohibition", "format": "natural_language", "prompt": "A cat in a hat, do not remove the hat", "flag_spans": []},
+    {"id": "en-08", "language": "en", "category": "double_negation", "format": "natural_language", "prompt": "A man standing outside, not without his hat", "flag_spans": []},
+    {"id": "en-09", "language": "en", "category": "removal_with_constraint", "format": "natural_language", "prompt": "A cat in a hat, remove the hat, no new hat or cap", "flag_spans": ["remove the hat"]},
+    {"id": "en-10", "language": "en", "category": "exception", "format": "natural_language", "prompt": "Keep everything in the picture except the hat", "flag_spans": ["except the hat"]},
+    {"id": "vi-01", "language": "vi", "category": "imperative_removal", "format": "natural_language", "prompt": "Một con mèo đội mũ đỏ, xóa cái mũ", "flag_spans": ["xóa cái mũ"]},
+    {"id": "vi-02", "language": "vi", "category": "imperative_removal", "format": "natural_language", "prompt": "Bãi biển có hình mờ, xóa hình mờ", "flag_spans": ["xóa hình mờ"]},
+    {"id": "vi-03", "language": "vi", "category": "imperative_removal", "format": "natural_language", "prompt": "Con phố yên tĩnh có chiếc xe đỗ, bỏ chiếc xe ra", "flag_spans": ["bỏ chiếc xe ra"]},
+    {"id": "vi-04", "language": "vi", "category": "imperative_replace", "format": "natural_language", "prompt": "Người phụ nữ cầm túi, thay cái túi bằng giỏ", "flag_spans": ["thay cái túi bằng giỏ"]},
+    {"id": "vi-05", "language": "vi", "category": "plain_absence", "format": "natural_language", "prompt": "Một con mèo trong vườn, không có mũ", "flag_spans": []},
+    {"id": "vi-06", "language": "vi", "category": "plain_absence", "format": "natural_language", "prompt": "Căn bếp không có người", "flag_spans": []},
+    {"id": "vi-07", "language": "vi", "category": "prohibition", "format": "natural_language", "prompt": "Con mèo đội mũ, đừng xóa cái mũ", "flag_spans": []},
+    {"id": "vi-08", "language": "vi", "category": "double_negation", "format": "natural_language", "prompt": "Người đàn ông đứng ngoài trời, không phải là không có mũ", "flag_spans": []},
+    {"id": "vi-09", "language": "vi", "category": "removal_with_constraint", "format": "natural_language", "prompt": "Con mèo đội mũ, xóa cái mũ, không thêm mũ mới", "flag_spans": ["xóa cái mũ"]},
+    {"id": "vi-10", "language": "vi", "category": "exception", "format": "natural_language", "prompt": "Giữ nguyên mọi thứ trong ảnh trừ cái mũ", "flag_spans": ["trừ cái mũ"]},
+    {"id": "ja-01", "language": "ja", "category": "imperative_removal", "format": "natural_language", "prompt": "帽子をかぶった猫、帽子を消して", "flag_spans": ["帽子を消して"]},
+    {"id": "ja-02", "language": "ja", "category": "imperative_removal", "format": "natural_language", "prompt": "海辺の写真、透かしを削除して", "flag_spans": ["透かしを削除して"]},
+    {"id": "ja-03", "language": "ja", "category": "imperative_removal", "format": "natural_language", "prompt": "静かな通り、駐車中の車を取り除いて", "flag_spans": ["駐車中の車を取り除いて"]},
+    {"id": "ja-04", "language": "ja", "category": "imperative_replace", "format": "natural_language", "prompt": "バッグを持つ女性、バッグをかごに替えて", "flag_spans": ["バッグをかごに替えて"]},
+    {"id": "ja-05", "language": "ja", "category": "plain_absence", "format": "natural_language", "prompt": "庭にいる猫、帽子なし", "flag_spans": []},
+    {"id": "ja-06", "language": "ja", "category": "plain_absence", "format": "natural_language", "prompt": "人のいない台所", "flag_spans": []},
+    {"id": "ja-07", "language": "ja", "category": "prohibition", "format": "natural_language", "prompt": "帽子をかぶった猫、帽子を消さないで", "flag_spans": []},
+    {"id": "ja-08", "language": "ja", "category": "double_negation", "format": "natural_language", "prompt": "外に立つ男性、帽子なしではない", "flag_spans": []},
+    {"id": "ja-09", "language": "ja", "category": "removal_with_constraint", "format": "natural_language", "prompt": "帽子をかぶった猫、帽子を消して、新しい帽子は不要", "flag_spans": ["帽子を消して"]},
+    {"id": "ja-10", "language": "ja", "category": "exception", "format": "natural_language", "prompt": "帽子以外はすべてそのまま", "flag_spans": ["帽子以外"]}
+  ]
+}

@@ -1,8 +1,10 @@
 """R-259 change-kind permission model: the pure authorisation function and its invariants.
 
 Fail-closed allowlist invariant under test: an edit is authorised only if every bound
-requirement is known, non-negative and tagged with exactly the edit's kind, and (kind, scope) is
-in both the requested grants and the deployment ceiling. Each refusal carries a stable code.
+requirement is known and tagged with exactly the edit's kind, every bound negative is flagged
+``requested_edit`` with a kind in ``ALLOWED_NEGATIVE_CHANGE_KINDS`` and the edit's operation is a
+remove or replace (F-REMOVAL), and (kind, scope) is in both the requested grants and the
+deployment ceiling. Each refusal carries a stable code.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.change_kinds import (
+    ALLOWED_NEGATIVE_CHANGE_KINDS,
     CHANGE_KIND_ABOVE_CEILING,
     CHANGE_KIND_BINDING_AMBIGUOUS,
     CHANGE_KIND_MISMATCH,
@@ -23,6 +26,7 @@ from image_correction.change_kinds import (
     CHANGE_KIND_REASON_CODES,
     CHANGE_KIND_SCOPE_NOT_PERMITTED,
     CHANGE_KIND_UNTAGGED,
+    NEGATIVE_LIFT_OPERATIONS,
     SCOPES_BY_KIND,
     ChangeKind,
     ChangeKindGate,
@@ -48,11 +52,17 @@ def decide(
     edit_kind: ChangeKind | None = ChangeKind.ATTRIBUTE,
     scope: ChangeScope = T,
     bound: Any = None,
+    operation: str | None = None,
 ) -> Any:
     if bound is None:
         bound = (RequirementTag(ChangeKind.ATTRIBUTE),)
     return authorize_change(
-        requested=requested, ceiling=ceiling, edit_kind=edit_kind, scope=scope, bound=bound
+        requested=requested,
+        ceiling=ceiling,
+        edit_kind=edit_kind,
+        scope=scope,
+        bound=bound,
+        operation=operation,
     )
 
 
@@ -244,6 +254,99 @@ def test_a_negative_requirement_never_authorises_whatever_its_tag() -> None:
         assert not result.allowed and result.code == CHANGE_KIND_NOT_PERMITTED
 
 
+def flagged(kind: ChangeKind) -> RequirementTag:
+    return RequirementTag(kind, negative=True, requested_edit=True)
+
+
+@pytest.mark.parametrize("kind", sorted(ALLOWED_NEGATIVE_CHANGE_KINDS, key=lambda k: k.value))
+@pytest.mark.parametrize("operation", sorted(NEGATIVE_LIFT_OPERATIONS))
+def test_a_flagged_negative_of_an_allowed_kind_authorises_a_remove_or_replace(
+    kind: ChangeKind, operation: str
+) -> None:
+    result = decide(edit_kind=kind, bound=(flagged(kind),), operation=operation)
+    assert result.allowed and result.code is None
+
+
+def test_the_negative_allowlist_is_exactly_the_removal_type_kinds() -> None:
+    allowed = {ChangeKind.OBJECT_REMOVE, ChangeKind.OBJECT_REPLACE, ChangeKind.TEXT}
+    assert set(ALLOWED_NEGATIVE_CHANGE_KINDS) == allowed
+    assert set(NEGATIVE_LIFT_OPERATIONS) == {"remove", "replace"}
+
+
+@pytest.mark.parametrize(
+    "kind", [kind for kind in ChangeKind if kind not in ALLOWED_NEGATIVE_CHANGE_KINDS]
+)
+def test_a_flagged_negative_of_any_other_kind_is_refused(kind: ChangeKind) -> None:
+    # Adversarial prompt wording cannot grant identity, background, style ...: the allowlist holds.
+    result = decide(
+        edit_kind=kind,
+        scope=next(iter(SCOPES_BY_KIND[kind])),
+        bound=(flagged(kind),),
+        operation="replace",
+    )
+    assert not result.allowed and result.code == CHANGE_KIND_NOT_PERMITTED
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [None, "", "add", "attribute", "reshape_pose", "interaction", "relation", "global", "REMOVE"],
+)
+def test_a_flagged_negative_refuses_every_other_operation(operation: str | None) -> None:
+    result = decide(
+        edit_kind=ChangeKind.OBJECT_REMOVE,
+        bound=(flagged(ChangeKind.OBJECT_REMOVE),),
+        operation=operation,
+    )
+    assert not result.allowed and result.code == CHANGE_KIND_NOT_PERMITTED
+
+
+@pytest.mark.parametrize("kind", sorted(ALLOWED_NEGATIVE_CHANGE_KINDS, key=lambda k: k.value))
+def test_an_unflagged_negative_refuses_even_with_a_removal_operation(kind: ChangeKind) -> None:
+    result = decide(
+        edit_kind=kind,
+        bound=(RequirementTag(kind, negative=True),),
+        operation="remove",
+    )
+    assert not result.allowed and result.code == CHANGE_KIND_NOT_PERMITTED
+
+
+def test_one_unflagged_negative_beside_a_flagged_one_refuses_the_whole_edit() -> None:
+    kind = ChangeKind.OBJECT_REMOVE
+    for bound in (
+        (flagged(kind), RequirementTag(kind, negative=True)),
+        (RequirementTag(kind, negative=True), flagged(kind)),
+    ):
+        result = decide(edit_kind=kind, bound=bound, operation="remove")
+        assert not result.allowed and result.code == CHANGE_KIND_NOT_PERMITTED
+
+
+def test_a_flagged_negative_beside_a_positive_of_the_same_kind_still_needs_the_grants() -> None:
+    kind = ChangeKind.OBJECT_REMOVE
+    bound = (flagged(kind), RequirementTag(kind))
+    assert decide(edit_kind=kind, bound=bound, operation="remove").allowed
+    above = decide(edit_kind=kind, bound=bound, operation="remove", ceiling=frozenset())
+    assert not above.allowed and above.code == CHANGE_KIND_ABOVE_CEILING
+    unasked = decide(edit_kind=kind, bound=bound, operation="remove", requested=frozenset())
+    assert not unasked.allowed and unasked.code == CHANGE_KIND_NOT_PERMITTED
+    mixed = decide(
+        edit_kind=kind, bound=(flagged(kind), RequirementTag(ChangeKind.TEXT)), operation="remove"
+    )
+    assert not mixed.allowed and mixed.code == CHANGE_KIND_BINDING_AMBIGUOUS
+
+
+def test_a_flagged_negative_still_obeys_the_scope_table() -> None:
+    # Whole-image removal or text stays impossible: those kinds are target-only.
+    for kind in ALLOWED_NEGATIVE_CHANGE_KINDS:
+        result = decide(edit_kind=kind, scope=W, bound=(flagged(kind),), operation="remove")
+        assert not result.allowed and result.code == CHANGE_KIND_SCOPE_NOT_PERMITTED
+
+
+def test_a_flagged_negative_without_a_kind_is_refused() -> None:
+    bound = (RequirementTag(None, negative=True, requested_edit=True),)
+    result = decide(edit_kind=ChangeKind.OBJECT_REMOVE, bound=bound, operation="remove")
+    assert not result.allowed and result.code == CHANGE_KIND_NOT_PERMITTED
+
+
 def test_one_negative_among_positive_requirements_refuses_the_edit() -> None:
     result = decide(
         bound=(RequirementTag(ChangeKind.ATTRIBUTE), RequirementTag(ChangeKind.ATTRIBUTE, True))
@@ -290,25 +393,39 @@ def test_the_gate_serialises_to_plain_json_values() -> None:
 KINDS = st.sampled_from(list(ChangeKind))
 SCOPES = st.sampled_from(list(ChangeScope))
 PAIRS = st.frozensets(st.tuples(KINDS, SCOPES))
-TAGS = st.builds(RequirementTag, st.one_of(st.none(), KINDS), st.booleans())
+TAGS = st.builds(RequirementTag, st.one_of(st.none(), KINDS), st.booleans(), st.booleans())
 BOUND = st.lists(st.one_of(st.none(), TAGS), max_size=4)
+OPERATIONS = st.one_of(
+    st.none(),
+    st.sampled_from(
+        ["attribute", "add", "remove", "replace", "reshape_pose", "interaction", "relation"]
+    ),
+    st.text(max_size=8),
+)
 
 
-@given(PAIRS, PAIRS, st.one_of(st.none(), KINDS), SCOPES, BOUND)
+@given(PAIRS, PAIRS, st.one_of(st.none(), KINDS), SCOPES, BOUND, OPERATIONS)
 def test_property_authorised_implies_every_condition(
-    requested: Any, ceiling: Any, edit_kind: Any, scope: Any, bound: Any
+    requested: Any, ceiling: Any, edit_kind: Any, scope: Any, bound: Any, operation: Any
 ) -> None:
     result = authorize_change(
-        requested=requested, ceiling=ceiling, edit_kind=edit_kind, scope=scope, bound=bound
+        requested=requested,
+        ceiling=ceiling,
+        edit_kind=edit_kind,
+        scope=scope,
+        bound=bound,
+        operation=operation,
     )
     if result.allowed:
         assert edit_kind is not None
         assert (edit_kind, scope) in requested and (edit_kind, scope) in ceiling
         assert scope in SCOPES_BY_KIND[edit_kind]
-        assert bound and all(
-            item is not None and not item.negative and item.change_kind is edit_kind
-            for item in bound
-        )
+        assert bound and all(item is not None and item.change_kind is edit_kind for item in bound)
+        # F-REMOVAL: no ledger that binds an unflagged negative to an edit is ever authorised.
+        negatives = [item for item in bound if item.negative]
+        assert all(item.requested_edit for item in negatives)
+        assert all(item.change_kind in ALLOWED_NEGATIVE_CHANGE_KINDS for item in negatives)
+        assert not negatives or operation in NEGATIVE_LIFT_OPERATIONS
     else:
         assert result.code in CHANGE_KIND_REASON_CODES
 

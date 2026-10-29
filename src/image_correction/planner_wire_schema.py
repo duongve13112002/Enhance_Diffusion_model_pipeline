@@ -23,7 +23,9 @@ from image_correction.requirement_ledger import (
 )
 
 # v5 (R-259) adds the required closed ``change_kind`` enum to every requirement item.
-PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v5"
+# v6 (F-REMOVAL) adds the optional boolean ``requested_edit`` on the dependent branch, which is
+# the only one that admits a negative item; a reply that omits it means false.
+PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v6"
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -90,6 +92,9 @@ def project_planner_requirement_item_schema(
             "change_kind": {"type": "string", "enum": [kind.value for kind in ChangeKind]},
         }
         if dependent:
+            # Optional on purpose: omitted means false, so a model that never removes anything
+            # cannot be forced to emit it; the local ledger refuses it on any kind but negative.
+            properties["requested_edit"] = {"type": "boolean"}
             properties["depends_on"] = {
                 "type": "array",
                 "maxItems": MAX_LEDGER_REQUIREMENTS,
