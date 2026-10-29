@@ -166,7 +166,11 @@ from .sam3_contracts import SAM_REQUEST_MAX_QUERIES, SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .service_signals import Replication, StoreInterface, check_replicas
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
-from .verifier_attestation import configured_verifier_rule, verifier_provider_rule
+from .verifier_attestation import (
+    VERIFIER_PROVIDER_RULES,
+    configured_verifier_rule,
+    verifier_provider_rule,
+)
 from .vlm_evidence import (
     EvidenceWriteFailurePolicy,
 )
@@ -11352,18 +11356,22 @@ class RuntimeSettings(FrozenConfigModel):
                         "resolve to it through the vlm descriptors of the vision connection"
                     )
             return self
-        if selection.provider_id != PROVIDER_CLAUDE:
-            # Allowlist (R3-VLM-NEUTRAL R0/R1): only the providers this build has a verifier for
-            # (``local``, ``claude``); ``gemini`` is in the vocabulary but has no verifier adapter
-            # yet. Never the Claude rules by elimination.
+        rule = configured_verifier_rule(selection.provider_id)
+        if rule is None or not rule.cloud or selection.provider_id != PROVIDER_CLAUDE:
+            # Allowlist (R3-VLM-NEUTRAL R0/R1): only the providers the rule table lists can verify
+            # (``gemini`` is in the vocabulary but has no verifier adapter yet), and the cloud
+            # validation below is the Claude one. Never the Claude rules by elimination.
             raise ValueError(
                 "verification.provider_id has no verifier adapter in this build "
-                f"(local and claude only): {selection.provider_id}"
+                f"({', '.join(sorted(VERIFIER_PROVIDER_RULES))} only): {selection.provider_id}"
             )
         if not self.policy.allow_cloud:
             raise ValueError("verification.provider_id claude requires policy.allow_cloud")
-        # Generation verifies through the primary arm's window (decision 412), which needs no
-        # evaluation role; correction still verifies through ``claude.roles.verification``.
+        # Verification inside the primary arm's window (decision 412) needs no evaluation role:
+        # generation books it as ``verification_primary`` through its arm verifier, and an edit
+        # books the same role through the edit verifier binding (decisions 526, 527) when the
+        # profile itself grants it (a legacy window never does). The correction verifier on the
+        # evaluation budget (``claude.roles.verification``) is the only other route.
         pipeline = self.generation_pipeline
         arm_verifier = (
             pipeline is not None
@@ -11371,18 +11379,31 @@ class RuntimeSettings(FrozenConfigModel):
             and claude is not None
             and claude.escalation.allows("merged_vlm_primary")
         )
-        if claude is None or not claude.enabled or not (claude_role or arm_verifier):
+        edit_arm_verifier = (
+            claude is not None
+            and not (pipeline is not None and pipeline.enabled)
+            and self.correction is not None
+            and claude.escalation.allows("verification_primary")
+            and claude.escalation.primary_vlm_arm.grants_explicitly("verification_primary")
+        )
+        if (
+            claude is None
+            or not claude.enabled
+            or not (claude_role or arm_verifier or edit_arm_verifier)
+        ):
             raise ValueError(
                 "verification.provider_id claude requires claude.enabled and "
                 "claude.roles.verification.enabled (or an enabled generation_pipeline with "
-                "the primary Haiku VLM arm)"
+                "the primary VLM arm, or a correction profile whose arm window grants "
+                "verification_primary in its own granted_roles)"
             )
         if claude_role and claude.escalation.primary_vlm_arm.declared:
             # The correction verifier (``claude.roles.verification``) is not counted in the arm
             # window, so one profile could spend outside the decision's grant through it while
-            # the arm verifies generation inside it. One Claude verification route per profile.
+            # the arm verifies inside it. One Claude verification route per profile: the
+            # evaluation role stays refused whenever an arm window is declared.
             raise ValueError(
-                f"{CLAUDE_VERIFIER_BESIDE_ARM_CODE}: a profile that declares the primary Haiku "
+                f"{CLAUDE_VERIFIER_BESIDE_ARM_CODE}: a profile that declares the primary VLM "
                 "arm cannot also enable claude.roles.verification beside "
                 "verification.provider_id claude (correction would verify outside the arm "
                 "window)"
@@ -11687,14 +11708,28 @@ class RuntimeSettings(FrozenConfigModel):
         The planner role makes the placement call, so a list entry equal to its model could
         never attest; naming it is a profile mistake, refused at load. A profile without a
         configured planner role cannot place and skips the check.
+
+        Under a declared primary VLM arm the merged call is the placement call and it goes to the
+        arm's model (``claude.model_id``), not to the local planner role the arm switches off, so
+        the arm model is the placer a listed verifier must differ from (decisions 502, 526). The
+        four byte-pinned legacy windows (412, 429, 439, 451) keep the shipped stacks that list
+        the Haiku verifier beside their frozen overlays: at run time the placement judgement
+        refuses a verifier that is a placing model, so that pairing never attests.
         """
 
-        if self.vlm is None or not block.verifiers:
+        if not block.verifiers:
             return
-        try:
-            planner_model = self.vlm.descriptor("planner").model_id
-        except ValueError:
+        claude = self.claude
+        arm = None if claude is None else claude.escalation.primary_vlm_arm
+        if claude is not None and arm is not None and arm.declared and not arm.legacy_window:
+            planner_model = claude.model_id
+        elif self.vlm is None:
             return
+        else:
+            try:
+                planner_model = self.vlm.descriptor("planner").model_id
+            except ValueError:
+                return
         placing = normalized_model_id(planner_model)
         for entry in block.verifiers:
             # NFKC, case and spacing variants of the planner id name the same model.

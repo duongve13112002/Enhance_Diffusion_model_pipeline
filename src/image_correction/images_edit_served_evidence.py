@@ -537,6 +537,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "claude_settings.py",
     "claude_usd_budget.py",
     "claude_visual_transport.py",
+    "edit_arm_verifier.py",
     # R3-VLMN-R3: the neutral job manifest and window store and the Gemini VLM settings.
     "arm_window_store.py",
     "gemini_vlm_manifest.py",

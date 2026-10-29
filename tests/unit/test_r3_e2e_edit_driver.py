@@ -1014,7 +1014,6 @@ def test_the_double_profile_passes_and_a_disabled_hosted_surface_is_ignored() ->
         ("editor.services.local", _route(enabled=False, protocol="gemini_interactions")),
         ("editor.gemini", SimpleNamespace(enabled=False)),
         ("vlm_diagnostic", SimpleNamespace(enabled=False)),
-        ("verification.provider_id", "claude"),
         ("editor.route_data_boundary", lambda _id: "self_hosted"),
         (
             "requirement_planner.chain",
@@ -1032,6 +1031,37 @@ def test_every_broken_rung_refuses_the_cloud_permission(name: str) -> None:
     with pytest.raises(drv.E2EError) as caught:
         drv.require_edit_cloud_permission(profile, drv.parse_plan(_edit_plan(policy=CLOUD_POLICY)))
     assert caught.value.code == REFUSED
+
+
+def _main_argv(tmp_path: Path) -> list[str]:
+    return [
+        "--project-root",
+        str(tmp_path),
+        "--config",
+        str(tmp_path / "p.yaml"),
+        "--plan",
+        str(tmp_path / "plan.json"),
+        "--preflight-profile",
+        "pf",
+        "--confirm-live",
+    ]
+
+
+@pytest.mark.parametrize("reason", ["no_window", "edit_provider_unsupported", None])
+def test_main_prints_the_refusal_rung_beside_the_code(
+    reason: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise drv.E2EError(REFUSED, reason=reason)
+
+    monkeypatch.setattr(drv, "_preflight_refusal", refuse)
+    assert drv.main(_main_argv(tmp_path)) == 2
+    printed = json.loads(capsys.readouterr().out)
+    expected = {"status": "failed", "reason": REFUSED}
+    assert printed == (expected if reason is None else {**expected, "detail": reason})
 
 
 def test_a_plan_without_cloud_permission_never_reads_the_profile() -> None:

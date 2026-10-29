@@ -376,6 +376,12 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
     (
+        "provider_windows",
+        "provider-neutral edit-cloud permission gate (decisions 526-528), read-only view of the "
+        "profile's call windows, imported only by scripts/r3_e2e (run_generation_e2e); no served "
+        "path",
+    ),
+    (
         "ocr_worker_core",
         "frame loop of the OCR reader child process; the worker scripts load it by path inside "
         "the reader venv (no package import), so no served module imports it",

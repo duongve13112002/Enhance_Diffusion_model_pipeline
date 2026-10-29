@@ -1,0 +1,18 @@
+# T-VLM-EDIT-NEUTRAL local overlay example (decisions 526, 528): require a DIFFERENT model to attest
+# an ordinary edit. Apply it after the profile (and after any primary-arm overlay). It only changes
+# the trust rule; it is not a runtime profile (no schema_version or profile key), is never loaded by
+# itself, and no committed profile uses it.
+#
+# What it changes: the shipped profiles keep verification.independence_scope: trust_all, so the
+# VLM that planned an ordinary edit may also attest it, and the result is labelled "same model"
+# (relation same_model, trusted by the profile's choice, never reported as independent). With
+# `model`, a verifier that is the same model as the planner is untrusted: its report cannot attest,
+# so the edit ends unverified (needs_review) instead of passed. `provider` is stricter still (the
+# verifier must also be another provider). Automatic placement is not affected by this key: it
+# always refuses the placing model as its own verifier (decision 502).
+#
+# To get a different attester, also point verification.provider_id / model_id at another served
+# model (for example the local qwen35-2b verifier beside a Claude planner) and list that provider in
+# verification.attesting_providers; this overlay does not choose it for you.
+verification:
+  independence_scope: model

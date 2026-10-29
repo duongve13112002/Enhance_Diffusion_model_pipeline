@@ -33,6 +33,9 @@ PROVIDER_CLAUDE: Final = "claude"
 PROVIDER_GEMINI: Final = "gemini"
 # Protocol-bound closed vocabulary (the registry keys); exact match, no normalisation.
 PROVIDER_IDS: Final = (PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI)
+# Artifact-bound stored label of a call made inside a primary VLM window, whatever the provider
+# (decisions 412, 526): ledger rows, receipts and run evidence already carry it byte for byte.
+PRIMARY_VLM_ROUTE_TRIGGER: Final = "primary_vlm_route"
 
 # Protocol-bound read-side alias table: a retired spelling in a *stored* record means the id on the
 # right. ``openai-compatible`` was the registry family name of the plan and never shipped.
