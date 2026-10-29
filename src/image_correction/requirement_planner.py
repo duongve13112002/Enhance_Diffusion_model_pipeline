@@ -43,6 +43,7 @@ from image_correction.qwen_client import (
 )
 from image_correction.requirement_ledger import (
     LEDGER_CONTRACT_VERSION,
+    BoundRequirement,
     CoverageVerdict,
     ExtractionMethod,
     LedgerDiagnostic,
@@ -1278,16 +1279,21 @@ class RequirementPlannerService:
         if attempt is PlannerAttemptKind.REPAIR:
             # Decision 276: every provider's repair is held to the first reply here, not at
             # a call site, so no repair path (Claude, Qwen or a later provider) can skip it.
-            ledger = _hold_repair_to_first_reply(
-                ledger,
+            bindings = FirstReplyBindings(
                 _reply_obligations(
                     invocation.original_prompt,
                     previous_content,
                     max_response_bytes=self._max_response_bytes,
                     max_atomic_excerpt_units=self._max_atomic_excerpt_units,
                 ),
-                tuple(attempts),
+                _reply_entity_kinds(
+                    invocation.original_prompt,
+                    previous_content,
+                    max_response_bytes=self._max_response_bytes,
+                    max_atomic_excerpt_units=self._max_atomic_excerpt_units,
+                ),
             )
+            ledger = _hold_repair_to_first_reply(ledger, bindings, tuple(attempts))
         return outcome, ledger, completion.content, issues
 
 
@@ -1343,55 +1349,126 @@ class ReplyObligation(NamedTuple):
     item (a long negative, relation, event, identity or property) may be legitimately
     split into smaller items, so it must come back as at least one item of the same
     kind inside its span.
+
+    R-259: ``change_kind`` is the first reply's change kind of the item (None when the reply
+    gave none or the item is negative). When set, the kept item must carry the same change kind,
+    and no same-kind item inside the span may carry another, so a repair cannot move an excerpt
+    from a gated change kind to an ungated one.
     """
 
     start: int
     end: int
     kind: RequirementKind
     atomic: bool
+    change_kind: ChangeKind | None
+
+
+class EntityKindBinding(NamedTuple):
+    """The change kind the first reply gave an entity item (R-259).
+
+    Entities are left out of ``ReplyObligation`` because a repair may re-split them, but the kind
+    of every entity item overlapping this span must stay the one the first reply bound to it.
+    """
+
+    start: int
+    end: int
+    change_kind: ChangeKind
+
+
+class FirstReplyBindings(NamedTuple):
+    """Everything a repair is held to: kept items and the change kinds bound to excerpts."""
+
+    obligations: frozenset[ReplyObligation]
+    entity_kinds: frozenset[EntityKindBinding]
 
 
 def _unmet_obligations(
     obligations: frozenset[ReplyObligation], requirements: Iterable[LedgerRequirement]
 ) -> frozenset[ReplyObligation]:
-    kept = {
-        (item.source.start, item.source.end, item.kind)
+    kept = [
+        (item.source.start, item.source.end, item.kind, item.change_kind)
         for item in requirements
         if item.source.start is not None and item.source.end is not None
-    }
-    return frozenset(
-        obligation
-        for obligation in obligations
-        if not (
-            (obligation.start, obligation.end, obligation.kind) in kept
-            if obligation.atomic
-            else any(
-                kind is obligation.kind and obligation.start <= start and end <= obligation.end
-                for start, end, kind in kept
-                if start is not None and end is not None
+    ]
+
+    def tag_ok(obligation: ReplyObligation, tag: ChangeKind | None) -> bool:
+        return obligation.change_kind is None or tag is obligation.change_kind
+
+    def met(obligation: ReplyObligation) -> bool:
+        if obligation.atomic:
+            return any(
+                (start, end, kind) == (obligation.start, obligation.end, obligation.kind)
+                and tag_ok(obligation, tag)
+                for start, end, kind, tag in kept
             )
+        inside = [
+            tag
+            for start, end, kind, tag in kept
+            if kind is obligation.kind
+            and start is not None
+            and end is not None
+            and obligation.start <= start
+            and end <= obligation.end
+        ]
+        return bool(inside) and all(tag_ok(obligation, tag) for tag in inside)
+
+    return frozenset(obligation for obligation in obligations if not met(obligation))
+
+
+def _retagged_entities(
+    bindings: frozenset[EntityKindBinding], requirements: Iterable[LedgerRequirement]
+) -> frozenset[EntityKindBinding]:
+    """Bindings that a repaired entity item overlapping their span contradicts.
+
+    An untagged entity (for example one the application synthesised) authorises nothing, so only
+    a different tag counts as a re-tag.
+    """
+
+    entities = [
+        (item.source.start, item.source.end, item.change_kind)
+        for item in requirements
+        if item.kind is RequirementKind.ENTITY
+        and item.source.start is not None
+        and item.source.end is not None
+    ]
+    return frozenset(
+        binding
+        for binding in bindings
+        if any(
+            start < binding.end
+            and binding.start < end
+            and tag is not None
+            and tag is not binding.change_kind
+            for start, end, tag in entities
         )
     )
 
 
 def _hold_repair_to_first_reply(
     repaired: RequirementLedger,
-    obligations: frozenset[ReplyObligation],
+    bindings: FirstReplyBindings,
     attempts: tuple[PlannerAttemptEvidence, ...],
 ) -> RequirementLedger:
     """Trust a repaired ledger only if it keeps every obligation of the first reply.
 
     The one check every REPAIR attempt of every provider goes through (``_attempt``),
-    so a repair can never launder a dropped or re-typed requirement into a trusted ledger.
+    so a repair can never launder a dropped, re-typed or re-tagged (R-259) requirement into a
+    trusted ledger.
     """
 
-    if not _trusted(repaired) or not _unmet_obligations(obligations, repaired.requirements):
+    if not _trusted(repaired) or not (
+        _unmet_obligations(bindings.obligations, repaired.requirements)
+        or _retagged_entities(bindings.entity_kinds, repaired.requirements)
+    ):
         return repaired
     return _review_ledger(
         repaired,
         attempts=attempts,
         code=REPAIR_DROPPED_REQUIREMENT_CODE,
-        message="The repair reply dropped or re-typed a requirement of the first reply.",
+        message=(
+            "The repair reply dropped, re-typed or re-tagged (change kind) a requirement of the "
+            "first reply."
+        ),
         coverage_verdict=CoverageVerdict.NEEDS_REVIEW,
     )
 
@@ -1412,26 +1489,66 @@ def _reply_obligations(
     to split.
     """
 
+    raw = original.raw_content
+    obligations: set[ReplyObligation] = set()
+    for item in _provider_items(
+        original,
+        content,
+        max_response_bytes=max_response_bytes,
+        max_atomic_excerpt_units=max_atomic_excerpt_units,
+    ):
+        if item.kind is RequirementKind.ENTITY:
+            continue
+        atomic = excerpt_units(raw[item.start : item.end]) <= max_atomic_excerpt_units
+        if atomic or item.kind is not RequirementKind.GLOBAL:
+            obligations.add(
+                ReplyObligation(item.start, item.end, item.kind, atomic, item.change_kind)
+            )
+    return frozenset(obligations)
+
+
+def _reply_entity_kinds(
+    original: PromptEnvelope,
+    content: str | None,
+    *,
+    max_response_bytes: int,
+    max_atomic_excerpt_units: int,
+) -> frozenset[EntityKindBinding]:
+    """Return the change kind the readable reply bound to each of its tagged entity items."""
+
+    return frozenset(
+        EntityKindBinding(item.start, item.end, item.change_kind)
+        for item in _provider_items(
+            original,
+            content,
+            max_response_bytes=max_response_bytes,
+            max_atomic_excerpt_units=max_atomic_excerpt_units,
+        )
+        if item.kind is RequirementKind.ENTITY and item.change_kind is not None
+    )
+
+
+def _provider_items(
+    original: PromptEnvelope,
+    content: str | None,
+    *,
+    max_response_bytes: int,
+    max_atomic_excerpt_units: int,
+) -> list[BoundRequirement]:
+    """The provider-authored items a readable reply bound to the prompt (none when unreadable)."""
+
     if content is None:
-        return frozenset()
+        return []
     try:
         payload = RequirementPlannerPayload.model_validate(
             parse_single_json_object(content, max_response_bytes)
         )
     except (JsonStructureError, ValidationError, QwenClientError):
-        return frozenset()
+        return []
     bound, _ = resolve_planner_payload(
         original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
-    raw = original.raw_content
-    obligations: set[ReplyObligation] = set()
-    for item in bound:
-        if not item.provider_authored or item.kind is RequirementKind.ENTITY:
-            continue
-        atomic = excerpt_units(raw[item.start : item.end]) <= max_atomic_excerpt_units
-        if atomic or item.kind is not RequirementKind.GLOBAL:
-            obligations.add(ReplyObligation(item.start, item.end, item.kind, atomic))
-    return frozenset(obligations)
+    return [item for item in bound if item.provider_authored]
 
 
 def _with_attempts(

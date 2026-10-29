@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from image_correction.audit_service import AuditInvocation
+from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.automatic_review import AUTOMATIC_DISPOSITION_SCHEMA
 from image_correction.config import GenerationCorrectionSettings
@@ -821,7 +821,9 @@ def invocation_for(root: Path, submission: Any, source: bytes) -> CorrectionGate
     return CorrectionGateInvocation(
         request=request,
         planning=planning,
-        audit=AuditInvocation(request=request, source_image=attachment),
+        audit=AuditInvocation(
+            request=request, source_image=attachment, change_kind_ceiling=UNGATED_CHANGE_KINDS
+        ),
     )
 
 

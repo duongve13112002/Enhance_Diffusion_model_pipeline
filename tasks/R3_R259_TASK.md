@@ -160,3 +160,80 @@ Retained literals in the changed path: `ChangeKind` members, `ChangeScope`, `SCO
 See the progress log; mypy, ruff, flake8 and the sweeps are listed there with results.
 
 Open choices to report: (a) a NEGATIVE requirement authorises no kind (PM ruling), so a violated "no X" requirement is refused `change_kind_not_permitted`; (b) legacy full-plan audits without a ledger are refused `change_kind_untagged` when the ceiling is set; (c) mixed-kind global requirements are refused `change_kind_binding_ambiguous` (the assembler does not split).
+
+## Review 1 (reviewer 2 of 2, single pass, decision 112)
+
+**Verdict: no P0/P1 found; no wrong authorization reproduced. 1 P2 (reasoned), 4 P3.**
+
+| # | Sev | Where | Finding | Evidence |
+|---|---|---|---|---|
+| 1 | P2 | `requirement_planner.py:1357-1389` (`_unmet_obligations`, `_hold_repair_to_first_reply`) | The repair hold keys on `(start, end, RequirementKind)` only. A repair reply that keeps an excerpt and re-tags its `change_kind` (first reply `age_or_gender` or `identity`, repair `attribute`) is trusted as is. `merged_vlm_equivalence` and the duplicate-in-one-reply `change_kind_conflict` do compare kinds; the repair path does not. Impact: a repair can move a gated excerpt to an ungated kind with no diagnostic. It cannot beat the ceiling, but it weakens the rule that a kind is bound to the excerpt. Fix: add `change_kind` to `ReplyObligation` and to the `kept` tuple (atomic: equal kind; non-atomic: equal kind inside the span); a mismatch gives `REPAIR_DROPPED_REQUIREMENT_CODE`. | reasoned (full path read; not run) |
+| 2 | P3 | `audit_service.py:140-146`, `audit_service.py:209-220` | `AuditInvocation.change_kind_ceiling` defaults to `None`, which switches the whole gate off. The rule says the ceiling is required with no default. The AST test covers `correction_production.py` only. `evaluation_cases.py:447` and `qwen_smoke.py:576` build gate-less invocations (audit harnesses, no edit executed). A new production builder that forgets the argument silently disables R-259. Fix: make the field required (explicit `None` for harnesses), or extend the AST test to all `src` sites. | reasoned |
+| 3 | P3 | `audit_plan.py:449-456` | `EditOperation.change_kind` is optional and omitted when None (open choice e). In production it is effectively required (gate: `change_kind_untagged`), but any gate-less context validates an untagged edit. 11 stored-plan revalidation sites use such contexts. They re-bind by plan hash and by `config_sha256`, which dumps the whole policy block including the ceiling, so a ceiling change invalidates stored items. I accept (e) as fail-closed, but it is a documented deviation from "required". | reasoned; `test_reviewed_authorization_bindings` comment `change_kind_gate` |
+| 4 | P3 | `tests/unit/test_change_kind_plan.py:386-399` | Mutant: `change_kind_gate()` with `requested=self.change_kind_ceiling` (ignores the request grants) survives `test_change_kind_plan`, `test_change_kinds` and `test_correction_runtime` (173 passed). The only invocation test uses a request set equal to the ceiling. Fix: one invocation test with a request narrower than the ceiling, asserting `change_kind_not_permitted`. | reproduced (scratch mutant) |
+| 5 | P3 | `config.py:7597`, `7653-7659` | The R-028 calibration record is only a shape check (`run_id`, `sha256`). Nothing ties it to an existing calibration report. Matches the wording "named record"; nonblocking. | reasoned |
+
+**Open choices (3):**
+- (a) Accept as fail-closed. A violated "no X" can never be repaired by edit, even when `object_remove` is in the ceiling, so all negation-driven edits go to review. The planner grammar still requires `change_kind` on negative items, which is then ignored. The PM should confirm the product cost.
+- (b) Accept.
+- (c) Accept. A placement group that mixes an entity (`object_add`) with its dependent attribute (`attribute`) is refused; the V15 prompt must keep them aligned.
+- (d) Accept. `change_kinds` is the request-side refinement, not the ceiling, and the ceiling is required in every deployment profile.
+- (e) Deviation, see finding 3.
+
+**Coverage.**
+
+| Dimension | Result |
+|---|---|
+| Missing/null kind, enum look-alikes (case, Cyrillic/fullwidth, whitespace, zero-width, `0`, `False`) on edit and ledger kinds | clean: 11 edit variants and 3 ledger variants refused (probe, 18 passed) |
+| Kind on only one of requirement or operation | clean: `change_kind_untagged` or `change_kind_mismatch` |
+| Multi-edit plan with one bad edit | clean: whole plan refused |
+| Unknown or empty `requirement_ids` | clean: untagged |
+| Duplicate ids | clean (same kind) |
+| Retries and repair | finding 1 |
+| Legacy audits without a ledger, `AuditInvocation` gate, runtime admission | clean in production; findings 2 and 3 |
+| Excerpt binding, mixed kinds, negatives, one requirement in two operations | clean; each edit is checked on its own ids; negatives never authorise |
+| Flags vs ceiling | clean: pose, layout and the whole-image flag checks run before the gate; flag/ceiling agreement is enforced in `CorrectionPolicy`, `PolicySettings` and the generation permissions |
+| Configuration audit | clean: all 12 deployment/handoff blocks I counted carry the ceiling, flags equal the translation, no identity/age/expression/viewpoint/text kind in any committed ceiling; the 15 request-side `policy` blocks in `sprint4-cases.yaml` and `wp8.example.yaml` are request policies and correctly omit it |
+| Pins | clean: `policy_sha256` pins untouched; moved pins are config digests (ceiling keys) and planner digests; pin suites (8 files) 1006 passed, 1 skipped |
+| `observation_audit` `"change_kind": null` fix | clean: the key is spread in only when set |
+| R-028, V15/wire-v5 docs | clean (finding 5 aside) |
+
+**Runs.**
+- New tests with `--hypothesis-profile=explore`: 131 passed.
+- Pin and runtime files: 1006 passed, 1 skipped.
+- Mutants (3, scratch copy): scope forced to TARGET killed; planner duplicate-tag conflict disabled killed; request grants replaced by the ceiling SURVIVED (finding 4).
+- Scratch removed.
+
+## Fix round 1 (QA feedback on 45e2866c; uncommitted)
+
+Status: findings 1-4 fixed, documented and checked (results below).
+
+| # | Finding | Fix | Test | Sibling sweep |
+|---|---|---|---|---|
+| 1 | P2 repair re-tag | `ReplyObligation.change_kind`; `_unmet_obligations` needs the same tag on an atomic match and on every same-kind item inside an over-limit span; new `EntityKindBinding` / `FirstReplyBindings` and `_retagged_entities` hold a tagged entity's tag on every repaired entity overlapping its span; stable code stays `planner_repair_dropped_requirement` (message names the re-tag). A first-reply item with no tag imposes nothing (a schema repair may add tags); a repaired item that lost its tag is unmet. | `test_planner_binding_invariants.py`: `test_a_repair_that_moves_an_atomic_item_to_another_change_kind_is_not_trusted` (both providers, 3 flips), `..._drops_the_change_kind_of_a_tagged_item...`, `..._moves_an_over_limit_item...`, `..._re_tags_an_entity...`, `..._re_splits_a_tagged_entity...`, plus keep/add-tag controls | Every REPAIR attempt of every provider (Qwen, Claude, Gemini) funnels through `_attempt` -> `_hold_repair_to_first_reply`; no other planner retry carries obligations. Merged-VLM paths pass `previous_content=None` and `merged_vlm_equivalence` already compares kinds. Entities, atomic, over-limit non-atomic, `global` catch-all (exempt as before) and lost-tag forms are covered. |
+| 2 | P3 gate default | `AuditInvocation.change_kind_ceiling` is required (no default); `UngatedChangeKinds` enum + `UNGATED_CHANGE_KINDS` is the one named opt-out; `None` or any non-grant value raises `TypeError`. `qwen_smoke.py` and `scripts/wp10_vlm_live_requalification.py` pass the profile ceiling; `evaluation_cases.py` passes the opt-out; all tests that built invocations pass it explicitly. | `test_change_kind_plan.py`: `test_an_invocation_refuses_a_ceiling_that_is_neither_grants_nor_the_opt_out`, `test_an_invocation_cannot_be_built_without_naming_the_ceiling`, `test_an_invocation_with_the_named_opt_out_builds_no_gate`, AST guards `test_every_audit_invocation_builder_names_its_deployment_ceiling` (all of `src` and `scripts`: keyword present, not `None`, no `**`) and `test_the_named_opt_out_is_used_only_by_the_allowed_builders` | Builders found by grep: `correction_production.py` (3), `evaluation_cases.py`, `qwen_smoke.py`, `scripts/wp10_vlm_live_requalification.py`, 10 test modules; `dataclasses.replace` copies keep the field. |
+| 3 | P3 mutant | none in source (test gap) | `test_a_request_narrower_than_the_ceiling_refuses_what_it_did_not_ask_for` | The mutant `requested=self.change_kind_ceiling` is re-run below. |
+| 4 | P3 R-028 | No calibration report location exists in config or `runs/`, so no sha256 can be checked against a file; the shape check stays. Residual recorded in `configs/README.md`, the R-259 note and `implementation-notes.md`. | unchanged (C tests) | n/a |
+| 5, 6 | accepted | `EditOperation.change_kind` stays optional (choice e); negatives stay fail-closed (choice a). No code change. | n/a | n/a |
+
+**Commands** (PYTHONPATH unset, `-n 2`, through `test_slot.py`, `.venv` only, scratch under `.tmp/t-r259-fix1/`):
+- `pytest tests/unit/test_planner_binding_invariants.py`: 67 passed (first run, before the last refactor of the call site).
+- Targeted sweep: `pytest @run2.txt` = 158 importers of `requirement_planner`, `audit_plan`, `change_kinds`, `AuditInvocation`, `evaluation_cases`, `qwen_smoke`, `wp10_vlm_live_requalification` plus `test_auto_reference_off_golden`, `test_object_fit_config`, `test_vlm_provider_neutral`, `test_call_limit_null`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`: **14908 passed, 3 skipped, 1 failed** in 34m14s. The one failure is `test_auto_reference_revocation::test_revocation_coordinates_another_process`, the known environmental editable-install origin assertion (also failing before this round). No digest pin moved this round (the four pin suites are green without recomputation), so the deletion proof of the build still stands unchanged. The 340-file sweep and the full suite were not rerun (per the brief).
+- `ruff format --check src tests scripts`: `1479 files already formatted`. `ruff check src tests scripts`: `All checks passed!`. `flake8 src tests`: no output. `mypy` (project config, `src/image_correction`): `Success: no issues found in 436 source files`.
+- The sweep started before the final syntactic refactor of the `_attempt` call site (explicit keyword arguments instead of a `**dict`, needed for mypy); the planner file was not re-run after it. `not_run`: re-running `test_planner_binding_invariants.py` on the final bytes is covered by the mutant baseline below (`none`: 67 passed, run on the final source).
+
+**Mutants** (scratch copy, focused files only; baseline `none` = 67 passed):
+
+| Mutant | Result |
+|---|---|
+| `tag_ok` always True (tag check off) | killed (`..._moves_an_atomic_item_...`) |
+| `_retagged_entities` call removed from the hold | killed (`..._re_tags_an_entity_...`) |
+| over-limit `all(tag_ok)` -> `any(tag_ok)` | killed (`..._moves_an_over_limit_item_...`) |
+| `requested=self.change_kind_ceiling` (review mutant 4) | killed (`test_a_request_narrower_than_the_ceiling_...`) |
+| ceiling type check removed from `AuditInvocation.__post_init__` | killed (`test_an_invocation_refuses_a_ceiling_...[None]`, `[bad2]`) |
+
+**Audit-row delta.** Row "Plan gate decision per edit": the ceiling is now a required field (no default); the opt-out is the named `UNGATED_CHANGE_KINDS` (class `harness-only`, `configurable` as a call argument, never a source default). Override test: `test_a_request_narrower_than_the_ceiling_...` and the existing ceiling tests; refusal tests: `test_an_invocation_refuses_a_ceiling_that_is_neither_grants_nor_the_opt_out`, `test_an_invocation_cannot_be_built_without_naming_the_ceiling`, the two AST guards. Row "R-028": residual added (shape check only; no calibration report location exists to verify `report_sha256` against). New retained literal: the enum value `harness_without_deployment` (`protocol-bound`, a named sentinel, not a deployment choice). No other row changed. No new model, path, process, call, device or lifecycle.
+
+**Decision 514 addition (obeyed "no X").** Added `test_change_kind_plan.py::test_an_obeyed_negative_requirement_does_not_block_a_positive_attribute_edit` and `test_change_kinds.py::test_an_edit_bound_only_to_positive_requirements_passes_beside_a_negative_one`; the gate allowed the edit (no defect; my first fixture marked the negative `SAT`, which the plan validator rejects as "a satisfied negative must be not_observed", so I used `ABSENT`). Both files: all passed, flake8 clean, ruff format clean.
+
+**Not done / residual.** R-028 sha256-to-file binding (no report location exists). Nothing live was run; the effect of the kind hold on a 2B planner reply is `not_run`.

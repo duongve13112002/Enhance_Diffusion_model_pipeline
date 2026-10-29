@@ -251,6 +251,19 @@ def test_one_negative_among_positive_requirements_refuses_the_edit() -> None:
     assert not result.allowed and result.code == CHANGE_KIND_NOT_PERMITTED
 
 
+def test_an_edit_bound_only_to_positive_requirements_passes_beside_a_negative_one() -> None:
+    # Decision 514, the obeyed "no X": the job's ledger holds a negative, the edit binds none.
+    gate = ChangeKindGate(
+        requested=grants_from_pairs(ALL_PAIRS),
+        ceiling=grants_from_pairs(ALL_PAIRS),
+        requirement_kinds={"r1": ChangeKind.ATTRIBUTE, "r2": None},
+        negative_requirement_ids=frozenset({"r2"}),
+    )
+    assert gate.decide(edit_kind=ChangeKind.ATTRIBUTE, scope=T, requirement_ids=("r1",)).allowed
+    result = gate.decide(edit_kind=ChangeKind.ATTRIBUTE, scope=T, requirement_ids=("r1", "r2"))
+    assert not result.allowed and result.code == CHANGE_KIND_NOT_PERMITTED
+
+
 def test_the_gate_treats_an_unknown_requirement_id_as_untagged() -> None:
     gate = ChangeKindGate(
         requested=grants_from_pairs(ALL_PAIRS),

@@ -573,7 +573,13 @@ def run_qwen_audit_smoke(
                 protocol="full_audit_plan_v06",
             )
             samples.append(_resource_sample(session.supervisor.owned_pid, execution.gpu_ids))
-            result = audit.audit(AuditInvocation(request=request, source_image=source))
+            result = audit.audit(
+                AuditInvocation(
+                    request=request,
+                    source_image=source,
+                    change_kind_ceiling=config_policy.change_kind_ceiling,
+                )
+            )
             samples.append(_resource_sample(session.supervisor.owned_pid, execution.gpu_ids))
     except AuditExecutionError as error:
         _stop_qwen_pool(pool)

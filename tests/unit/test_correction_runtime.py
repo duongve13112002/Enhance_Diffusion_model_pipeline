@@ -19,7 +19,7 @@ from test_correction_gate import ScriptedAuditor, UnusedQwenProvider
 from test_reference_pipeline import NOW, _bundle
 from test_reference_pipeline import _request as reference_request
 
-from image_correction.audit_service import AuditInvocation
+from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation
 from image_correction.candidate_coordinator import (
     CandidateCoordinator,
     CandidateCoordinatorSettings,
@@ -154,7 +154,11 @@ def gate_invocation(project_tmp: Path, correction_request: CorrectionRequest, so
     return CorrectionGateInvocation(
         request=correction_request,
         planning=planning,
-        audit=AuditInvocation(request=correction_request, source_image=attachment),
+        audit=AuditInvocation(
+            request=correction_request,
+            source_image=attachment,
+            change_kind_ceiling=UNGATED_CHANGE_KINDS,
+        ),
     )
 
 

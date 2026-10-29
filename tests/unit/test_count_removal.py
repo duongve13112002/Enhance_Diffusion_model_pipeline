@@ -26,7 +26,7 @@ from image_correction.audit_plan import (
     EditOperationKind,
     RequirementStatus,
 )
-from image_correction.audit_service import AuditInvocation, QwenAuditService
+from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation, QwenAuditService
 from image_correction.count_observation import (
     CountBound,
     CountDirection,
@@ -859,7 +859,10 @@ def _invocation(root: Path, name: str, extra_calls: int = 1) -> AuditInvocation:
         }
     )
     return AuditInvocation(
-        request=request, source_image=source, trusted_requirement_ledger=t1_ledger()
+        request=request,
+        source_image=source,
+        change_kind_ceiling=UNGATED_CHANGE_KINDS,
+        trusted_requirement_ledger=t1_ledger(),
     )
 
 

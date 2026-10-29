@@ -192,7 +192,9 @@ def _rebind_request_id(value: Any, old: str, new: str) -> Any:
     return value
 
 
-def _gate_invocation(job_dir: Path, run_token: str) -> tuple[Any, str, str]:
+def _gate_invocation(
+    job_dir: Path, run_token: str, change_kind_ceiling: Any
+) -> tuple[Any, str, str]:
     from typing import cast
 
     from image_correction.audit_service import AuditInvocation
@@ -256,7 +258,9 @@ def _gate_invocation(job_dir: Path, run_token: str) -> tuple[Any, str, str]:
         request=request,
         planning=planning,
         audit=AuditInvocation(
-            request=request, source_image=LocalImageAttachment(manifest, source_path)
+            request=request,
+            source_image=LocalImageAttachment(manifest, source_path),
+            change_kind_ceiling=change_kind_ceiling,
         ),
     )
     return invocation, stored_request_id, run_request_id
@@ -437,7 +441,9 @@ def command_stages(args: argparse.Namespace) -> int:
     )
     evidence_root = resolved.component_paths["vision_reasoning_evidence"]
     run_token = uuid4().hex[:12]
-    invocation, stored_request_id, run_request_id = _gate_invocation(job_dir, run_token)
+    invocation, stored_request_id, run_request_id = _gate_invocation(
+        job_dir, run_token, resolved.settings.policy.change_kind_ceiling
+    )
     (
         context,
         edit_request,

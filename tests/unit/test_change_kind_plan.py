@@ -23,7 +23,7 @@ from image_correction.audit_plan import (
     ObservationType,
     RequirementStatus,
 )
-from image_correction.audit_service import AuditInvocation
+from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation
 from image_correction.change_kinds import (
     SCOPES_BY_KIND,
     ChangeKind,
@@ -351,6 +351,16 @@ def test_a_violated_negative_requirement_authorises_no_kind() -> None:
         validate(plan, gate_for(trusted))
 
 
+def test_an_obeyed_negative_requirement_does_not_block_a_positive_attribute_edit() -> None:
+    # Decision 514, the obeyed "no X": "no hat" is satisfied (nothing to edit), the fox edit
+    # binds only the positive requirement, so the gate and the validator allow it.
+    trusted = ledger()
+    plan = make_plan(trusted, fox_edit(), (WRONG, SAT, ABSENT, SAT, SAT))
+    assert [edit["change_kind"] for edit in plan["edits"]] == ["attribute"]
+    validated = validate(plan, gate_for(trusted))
+    assert [edit.change_kind for edit in validated.edits] == [ChangeKind.ATTRIBUTE]
+
+
 def test_without_a_gate_the_validator_keeps_its_flag_only_behaviour() -> None:
     trusted = ledger(fox=None)
     plan = make_plan(trusted, fox_edit(), (WRONG, SAT, ABSENT, SAT, SAT))
@@ -399,10 +409,51 @@ def test_the_invocation_builds_the_gate_from_ledger_policy_and_ceiling(project_t
     assert invocation.validation_context().change_kind_gate == gate
 
 
-def test_an_invocation_without_a_ceiling_builds_no_gate(project_tmp: Path) -> None:
-    invocation = _invocation(project_tmp, ledger(), None)
+def test_an_invocation_with_the_named_opt_out_builds_no_gate(project_tmp: Path) -> None:
+    invocation = _invocation(project_tmp, ledger(), UNGATED_CHANGE_KINDS)
     assert invocation.change_kind_gate() is None
     assert invocation.validation_context().change_kind_gate is None
+
+
+@pytest.mark.parametrize("bad", [None, (), [], "pose", ("pose",), 5, frozenset(), object()])
+def test_an_invocation_refuses_a_ceiling_that_is_neither_grants_nor_the_opt_out(
+    project_tmp: Path, bad: Any
+) -> None:
+    # Finding 2: the gate cannot be switched off by passing None or anything that is not a
+    # tuple of grants; an empty tuple is a ceiling that permits nothing, not an opt-out.
+    if bad == ():
+        invocation = _invocation(project_tmp, ledger(), bad)
+        gate = invocation.change_kind_gate()
+        assert gate is not None and gate.ceiling == ()
+        return
+    with pytest.raises(TypeError, match="change_kind_ceiling"):
+        _invocation(project_tmp, ledger(), bad)
+
+
+def test_an_invocation_cannot_be_built_without_naming_the_ceiling(project_tmp: Path) -> None:
+    request, source = request_and_source(project_tmp, "change-kind")
+    with pytest.raises(TypeError, match="change_kind_ceiling"):
+        AuditInvocation(request=request, source_image=source)  # type: ignore[call-arg]
+
+
+def test_a_request_narrower_than_the_ceiling_refuses_what_it_did_not_ask_for(
+    project_tmp: Path,
+) -> None:
+    # Finding 3: the gate's "requested" side is the request policy, never the ceiling. The
+    # ceiling allows an age or gender change; this request (flags off, no kinds) did not ask.
+    trusted = ledger(fox="age_or_gender")
+    invocation = _invocation(project_tmp, trusted, grants_from_pairs(EVERYTHING))
+    gate = invocation.change_kind_gate()
+    assert gate is not None
+    assert {item.pair for item in gate.requested} < {item.pair for item in gate.ceiling}
+    plan = make_plan(trusted, fox_edit(), (WRONG, SAT, ABSENT, SAT, SAT))
+    with pytest.raises(ValidationError, match="change_kind_not_permitted"):
+        AuditPlan.validate_payload(plan, context=invocation.validation_context())
+    # The same ceiling lets an edit the request did ask for through.
+    allowed = ledger()
+    permitted = make_plan(allowed, fox_edit(), (WRONG, SAT, ABSENT, SAT, SAT))
+    invocation = _invocation(project_tmp, allowed, grants_from_pairs(EVERYTHING))
+    assert AuditPlan.validate_payload(permitted, context=invocation.validation_context()).edits
 
 
 def test_a_gated_invocation_without_a_ledger_authorises_no_edit(project_tmp: Path) -> None:
@@ -420,17 +471,47 @@ def test_a_gated_invocation_without_a_ledger_authorises_no_edit(project_tmp: Pat
     ).allowed
 
 
-def test_every_production_audit_invocation_sets_the_deployment_ceiling() -> None:
-    source = (ROOT / "src" / "image_correction" / "correction_production.py").read_text(
-        encoding="utf-8"
-    )
-    calls = [
+def _audit_invocation_calls(path: Path) -> list[ast.Call]:
+    return [
         node
-        for node in ast.walk(ast.parse(source))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "AuditInvocation"
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id == "AuditInvocation")
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == "AuditInvocation")
+        )
     ]
-    assert len(calls) >= 3
-    for call in calls:
-        assert "change_kind_ceiling" in {keyword.arg for keyword in call.keywords}, call.lineno
+
+
+# The only module outside tests that may build an invocation without a deployment profile.
+UNGATED_BUILDERS = {"evaluation_cases.py"}
+
+
+def test_every_audit_invocation_builder_names_its_deployment_ceiling() -> None:
+    # Finding 2: every module that builds an invocation (all of src and scripts) passes the
+    # ceiling by keyword, never None and never through ``**``; only the Sprint 4 evaluation
+    # harness may pass the named opt-out.
+    sources = [*(ROOT / "src").rglob("*.py"), *(ROOT / "scripts").rglob("*.py")]
+    built = 0
+    for path in sources:
+        calls = _audit_invocation_calls(path)
+        built += len(calls)
+        for call in calls:
+            where = f"{path.name}:{call.lineno}"
+            keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+            assert None not in keywords, where
+            assert "change_kind_ceiling" in keywords, where
+            value = keywords["change_kind_ceiling"]
+            assert not (isinstance(value, ast.Constant) and value.value is None), where
+            opt_out = isinstance(value, ast.Name) and value.id == "UNGATED_CHANGE_KINDS"
+            assert not opt_out or path.name in UNGATED_BUILDERS, where
+    assert built >= 6
+
+
+def test_the_named_opt_out_is_used_only_by_the_allowed_builders() -> None:
+    users = {
+        path.name
+        for path in [*(ROOT / "src").rglob("*.py"), *(ROOT / "scripts").rglob("*.py")]
+        if "UNGATED_CHANGE_KINDS" in path.read_text(encoding="utf-8")
+    }
+    assert users == {"audit_service.py", *UNGATED_BUILDERS}
