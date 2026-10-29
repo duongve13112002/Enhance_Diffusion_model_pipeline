@@ -450,6 +450,23 @@ The client of every Gemini call (planner, editor, generator, smokes, probes, the
 
 Details and sources: [note](../docs/note/R3-gemini-vlm-provider.md).
 
+## Text verification keys (R3-FEATURES-E2, decisions 346-348)
+
+Optional top-level block, off wherever it is absent: no committed profile declares `text_verification`, and an absent block changes no serialized profile or digest. Apply [`overlays/text-verification.example.yaml`](overlays/text-verification.example.yaml) to an untracked copy of a profile; the numbers there are examples. Every field of the block and of each reader is required (decision 315). Design and behaviour: [R3 text check](../docs/note/R3-text-check.md). **Status:** the keys load and register their credentials, but no generation path calls the readers yet (the coordinator stage is E2e), so a request that names `text_check` is still refused `text_check_unsupported`.
+
+| Key | Effect |
+|---|---|
+| `default_mode` | `lenient`, `strict` or `off` ("text not checked"); the mode of a job whose request names none. |
+| `min_agreeing_readers` | Quorum of complete, matching readers, 1 to the reader count; `null` only without readers. Fewer complete readers is `unverified`, never a pass. |
+| `readers[].reader_id` | The reader the OCR service must report (`surya`, `paddleocr_vl`, `vlm`; cloud readers wait for VLMN S6). Distinct per reader; a reply from another reader makes this reader unavailable. |
+| `readers[].model` | The served model name the OCR service checks. |
+| `readers[].endpoints`, `dispatch` | Replicas and dispatch of the DINO client (several replicas need `dispatch.readings: service_signals`); no two readers share an endpoint. |
+| `readers[].allow_remote_endpoint`, `tls_ca_bundle_file` | Loopback IP literals may use plain HTTP; any other host needs HTTPS and the approval; a private CA bundle is a project-local file. |
+| `readers[].api_key_file` | The reader's service key, a direct child of `.secrets/`; one credential role per listener, never another role's key. |
+| `readers[].connect_timeout_seconds`, `read_timeout_seconds`, `total_deadline_seconds`, `retry_backoff_seconds`, `max_response_bytes` | Per-call bounds; the deadline must cover the retries. |
+
+A profile without readers must say `default_mode: off`, `min_agreeing_readers: null` and `readers: []`.
+
 ## VLM image transfer keys (R3-VLM-IMAGE-TRANSFER, run 439)
 
 Required block `claude.image_transfer` (Claude) and `vision.image_transfer` (local OpenAI-compatible VLM); a missing, unknown or invalid key is refused (decision 315). Every image sent to the Claude and local OpenAI-compatible VLM routes is passed through unchanged when it fits; otherwise it is re-encoded as a PNG scaled uniformly (Lanczos, never an upscale, never a crop; alpha kept; 16-bit samples rescaled by range) until it fits. No check on the original byte count precedes the fit. A set over the total bound is scaled jointly. Each transfer records the original (oriented frame) and transfer sha256 and sizes; an image that cannot fit at or above `min_edge_px` is refused (`image_transfer_unfittable`, `_total_unfittable`, `_multiframe`, `_unsupported_mode`, `_oversized`), never dropped, never cut to a first frame, and never escalated to a paid call. Guarded automatic references are sent as stored and recorded. The entry names a 16-bit rescale (`tone_transform`). `image_transfer` is part of the count-route identity of both readers, so a count report qualified at one bound does not carry over to another. Not wired (residual): the Gemini diagnostic, editor and Flash-Lite planner (`gemini_flash_lite_planner.py:232`). Limits and design: [note](../docs/note/R3-vlm-image-transfer-limits.md).

@@ -363,6 +363,11 @@ _RETRIEVAL = "R3-CONCEPT-RETRIEVAL evaluation, driven by scripts/retrieval_eval;
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
     ("concept_cards", _RETRIEVAL),
+    (
+        "ocr_client",
+        "R3 text-check OCR reader client (decisions 347, 348), built from text_verification; "
+        "the coordinator stage that calls it lands in E2e, so no served module imports it yet",
+    ),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
     (
         "ocr_worker_core",
@@ -1048,6 +1053,22 @@ _ROOT_MARKER_REASON = MARKER_REASON + "; the cited loader model_validates the ro
 
 
 EXEMPTIONS: tuple[Exemption, ...] = (
+    *_exempt(
+        DEFECT_PREFIX + "R3-FEATURES-E2E",
+        (
+            "text_verification keys (E2c): validated and credential-registered at load, read by "
+            "the OCR reader client and the text-check stage that no served module calls until "
+            "the coordinator stage lands (E2e); the row goes stale, and fails, when it does"
+        ),
+        "",
+        (
+            "config.RuntimeSettings.text_verification",
+            "config.TextReaderSettings.reader_id",
+            "config.TextVerificationSettings.default_mode",
+            "config.TextVerificationSettings.min_agreeing_readers",
+            "config.TextVerificationSettings.readers",
+        ),
+    ),
     *_exempt(
         "evidence-identity",
         (

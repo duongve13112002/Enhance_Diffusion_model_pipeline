@@ -412,6 +412,18 @@ Batch M1 added the `merged_vlm` block and its contract (`merged_vlm_contract.py`
 | `config.MergedVlmSettings.max_concepts_per_call`, `description_max_characters`, `max_reason_characters` | `MergedVlmLimits.from_settings` in the contract; also stored in each evidence record |
 | `config.RuntimeSettings.merged_vlm` | the assembly and `RuntimeSettings.validate_merged_vlm` (cross-field refusals) |
 
+## R3-FEATURES-E2E (text_verification, added by E2c)
+
+E2c added the optional `text_verification` block (decisions 346-348). Its five keys are validated, credential-registered and covered by tests, but their readers (`ocr_client.py`, the quorum and judge in `text_check.py`) are called by no served module until the coordinator stage lands in E2e, so each is a `known-defect:R3-FEATURES-E2E` row that the detector fails as stale once E2e reads it. Request admission keeps refusing `text_check` until then, so no accepted field is ignored.
+
+| Key | Location | Reader after E2e |
+|---|---|---|
+| `config.RuntimeSettings.text_verification` | `config.py:10546` | the coordinator text-check stage (block present = text checking configured) |
+| `config.TextVerificationSettings.default_mode` | `config.py:8720` | request admission (mode of a request that names none) |
+| `config.TextVerificationSettings.min_agreeing_readers` | `config.py:8721` | `text_check.verify_text` quorum |
+| `config.TextVerificationSettings.readers` | `config.py:8722` | `ocr_client.text_readers_from_settings` |
+| `config.TextReaderSettings.reader_id` | `config.py:8705` | `OcrReaderClient` (reply `reader` must equal it) and the verdict's reader id |
+
 ## Scanner limits
 
 * A read whose receiver the tracker cannot type is `unresolved` and never counted (1431 such attribute reads, mostly generic names such as `name`, `size`, `path`, `status`). A key whose only reads are unresolved shows up as ignored and needs a reviewed consumer row; the 43 rows exist for such chains.

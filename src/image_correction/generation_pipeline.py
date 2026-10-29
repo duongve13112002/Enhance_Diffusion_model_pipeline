@@ -267,6 +267,7 @@ from image_correction.reference_downscale import (
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
+from image_correction.text_check import TEXT_CHECK_MODES
 from image_correction.user_supplied_references import UserReferenceError, UserSuppliedReference
 from image_correction.variant_selection import decisions_document
 from image_correction.wait_limits import bounded_offset, bounded_wait
@@ -455,8 +456,6 @@ SUPPORTED_REQUEST_FIELDS: Final[frozenset[str]] = frozenset(
 # references, and the request-level code the job record names it by when the user sent some.
 _EDITOR_REFERENCES_UNSUPPORTED: Final = "references_unsupported"
 USER_REFERENCES_WITH_INPUT_IMAGE_UNSUPPORTED: Final = "user_references_with_input_image_unsupported"
-# Protocol-bound: the text-check modes a request may name (exact lowercase ASCII).
-TEXT_CHECK_MODES: Final = frozenset({"lenient", "strict", "off"})
 # Protocol-bound: media types of a declared request image.
 REQUEST_IMAGE_MEDIA_TYPES: Final = frozenset({"image/png", "image/jpeg", "image/webp"})
 _ASPECT_RATIO = re.compile(ASPECT_RATIO_PATTERN, re.ASCII)

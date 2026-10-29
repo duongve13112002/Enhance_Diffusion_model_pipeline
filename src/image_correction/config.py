@@ -8691,6 +8691,67 @@ class GenerationDinoClientSettings(FrozenConfigModel):
         return self
 
 
+class TextReaderSettings(GenerationDinoClientSettings):
+    """One OCR reader of the text check: an outbound client of an ``ocr-v1`` service.
+
+    Same endpoint, dispatch, key and timeout rules as the DINO client (an OCR read is a
+    deterministic pure-compute call). ``model`` is the served model name the OCR service checks;
+    ``reader_id`` names the reader the service must report (``surya``, ``paddleocr_vl``, ``vlm``
+    today; cloud readers arrive with VLMN S6), and a service that reports another reader is
+    treated as an unavailable reader. No reader id is pinned in source (decisions 457, 458).
+    """
+
+    # Protocol-bound: the identifier grammar of the OCR ``reader`` field.
+    reader_id: str = Field(pattern=r"^[a-z][a-z0-9_]{1,63}$")
+
+    _label: ClassVar[str] = "text reader client"
+
+
+class TextVerificationSettings(FrozenConfigModel):
+    """Text checking of rendered text (decisions 346, 347, 348; R-262 case 6).
+
+    Absent from a profile means text checking is not configured: a request that asks for
+    ``lenient`` or ``strict`` is refused and none is checked. ``default_mode`` is the mode a job
+    gets when its request names none (``off`` reports the text "not checked", decision 348).
+    ``min_agreeing_readers`` is the quorum of complete readers that must match, never above the
+    number of configured readers; a profile without readers is ``off`` with a null quorum.
+    """
+
+    default_mode: Literal["lenient", "strict", "off"]
+    min_agreeing_readers: StrictInt | None = Field(ge=1)
+    readers: tuple[TextReaderSettings, ...]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("text_verification must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_readers(self) -> Self:
+        if not self.readers:
+            if self.default_mode != "off" or self.min_agreeing_readers is not None:
+                raise ValueError(
+                    "text_verification without readers must set default_mode off and "
+                    "min_agreeing_readers null"
+                )
+            return self
+        if self.min_agreeing_readers is None:
+            raise ValueError("text_verification with readers requires min_agreeing_readers")
+        if self.min_agreeing_readers > len(self.readers):
+            raise ValueError(
+                "text_verification.min_agreeing_readers exceeds the number of configured readers"
+            )
+        ids = [reader.reader_id for reader in self.readers]
+        if len(set(ids)) != len(ids):
+            raise ValueError("text_verification reader_id values must be distinct")
+        urls = [url for reader in self.readers for url in endpoint_urls(reader.endpoints)]
+        if len(set(urls)) != len(urls):
+            raise ValueError("text_verification readers must not share an endpoint")
+        return self
+
+
 class GenerationAcceptanceSettings(FrozenConfigModel):
     """Candidate selection and acceptance (GEN-SELECT-ACCEPT, R-221, R-222, R-218).
 
@@ -8956,6 +9017,7 @@ STANDALONE_OPTIONAL_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
                 "claude",
                 "gemini",
                 "generation_pipeline",
+                "text_verification",
             }
         ),
         # The editor service hosts the Gemini editor, whose model must be approved.
@@ -10478,6 +10540,12 @@ class RuntimeSettings(FrozenConfigModel):
         default=None, exclude_if=lambda value: value is None
     )
     ocr: OcrSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    # R3-FEATURES E2 (decisions 346-348): the OCR readers of the text check. Absent means text
+    # checking is not configured; omitted from dumps while absent so undeclared profile hashes
+    # stay put.
+    text_verification: TextVerificationSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     policy: PolicySettings = PolicySettings(
         preservation_mode="semantic", allow_global_edit=False, allow_partial_result=False
     )
@@ -12483,6 +12551,13 @@ class RuntimeSettings(FrozenConfigModel):
                 (dino_client.api_key_file, ("outbound", *_outbound_listener(url)))
                 for url in endpoint_urls(dino_client.endpoints)
             )
+        if self.text_verification is not None:
+            # Each OCR reader sends the key of the listener it targets (decision 347).
+            owned.extend(
+                (reader.api_key_file, ("outbound", *_outbound_listener(url)))
+                for reader in self.text_verification.readers
+                for url in endpoint_urls(reader.endpoints)
+            )
         if self.editor.gemini is not None:
             owned.append((self.editor.gemini.api_key_file, ("provider", "gemini")))
         for generator in self.enabled_gemini_generators().values():
@@ -13863,6 +13938,11 @@ def resolve_runtime_settings(
         credentials["generation_dino_service"] = _resolve_direct_secret(
             service_paths, dino_client.api_key_file
         )
+    if settings.text_verification is not None:
+        for reader in settings.text_verification.readers:
+            credentials[f"text_reader:{reader.reader_id}"] = _resolve_direct_secret(
+                service_paths, reader.api_key_file
+            )
     if (
         settings.knowledge is not None
         and settings.knowledge.embedding.provider == "openai_embeddings"
