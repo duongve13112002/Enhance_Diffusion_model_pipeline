@@ -115,6 +115,7 @@ _RECORD_CLASSES = (
     "correction_api.ReviewedCorrectionExecutionEnvelope",
     "correction_gate.CorrectionReviewBundle",
     "correction_gate.PreEditorOutcome",
+    "correction_jobs_api.CorrectionClarificationDocument",
     "correction_jobs_api.CorrectionDeliverableDocument",
     "correction_jobs_api.CorrectionJobReceipt",
     "correction_jobs_api.CorrectionJobSubmissionEnvelope",

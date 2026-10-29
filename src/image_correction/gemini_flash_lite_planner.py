@@ -384,6 +384,9 @@ def _provider_response_json_schema() -> dict[str, Any]:
     # New calls advertise only v3; local validation still accepts historical v2.
     schema["properties"]["contract_version"] = {"type": "string", "const": "3"}
     schema["required"] = ["contract_version", "stage", "requirements", "non_visual"]
+    # R-260 (wire v6): an optional property, not a nullable one, so the projection carries no
+    # null alternative; absent means the prompt is clear.
+    schema["properties"]["clarification"] = {"$ref": "#/$defs/PlannerClarification"}
     definitions = schema.get("$defs", {})
     if not isinstance(definitions, dict):
         raise ValueError("Gemini planner schema definitions must be an object")

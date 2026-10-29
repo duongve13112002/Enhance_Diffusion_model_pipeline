@@ -675,6 +675,11 @@ correction:
   # Declared in every profile; takes effect with R3-ALWAYS-IMAGE B3b-2.
   best_effort_edit:
     enabled: true
+  # R-260 (R-070): the planner's optional question; a usable reading continues unverified,
+  # none ends failed as request_ambiguous. Declared in every profile.
+  clarification:
+    enabled: true
+    max_question_characters: 200
   # Decision 378, example E6: how many times the planning gate asks for a plan inside the
   # user's mask when every edit lies outside it; 0 turns the re-plan off.
   region_replan_max_attempts: 1

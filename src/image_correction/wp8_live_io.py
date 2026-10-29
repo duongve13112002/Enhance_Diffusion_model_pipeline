@@ -336,8 +336,10 @@ _RECEIPT_OPTIONAL_VALUES: dict[str, frozenset[str]] = {
 # false. The diagnostic suite never asks for one, so the parser only checks that shape.
 # ``deliverable`` (decisions 375 and 382) is checked field by field in ``_check_deliverable``.
 _RECEIPT_OPTIONAL_OBJECTS = frozenset(
-    {"partial_result", "deliverable", "licence", "licence_unreadable"}
+    {"partial_result", "deliverable", "licence", "licence_unreadable", "clarification"}
 )
+# R-260: the planner's advisory question (wire version "1"); the vocabulary is the server's.
+_CLARIFICATION_INTERPRETATIONS = frozenset({"usable", "none"})
 # Parity copies of ``CorrectionDeliverableDocument``; tests compare them with the server model.
 _DELIVERABLE_KEYS = frozenset({"kind", "sha256", "label", "reason_codes", "unmet_requirement_ids"})
 _DELIVERABLE_KINDS = frozenset({"source", "raw_candidate", "composite_candidate"})
@@ -406,6 +408,17 @@ def parse_job_receipt(data: bytes, *, expected_job_id: str, max_bytes: int) -> J
         raise WP8LiveError("job receipt partial result is invalid")
     if "deliverable" in value:
         _check_deliverable(value["deliverable"])
+    clarification = value.get("clarification")
+    if "clarification" in value and (
+        not isinstance(clarification, dict)
+        or set(clarification) != {"schema_version", "interpretation", "question"}
+        or clarification["schema_version"] != "1"
+        or not isinstance(clarification["interpretation"], str)
+        or clarification["interpretation"] not in _CLARIFICATION_INTERPRETATIONS
+        or not isinstance(clarification["question"], str)
+        or not clarification["question"]
+    ):
+        raise WP8LiveError("job receipt clarification is invalid")
     # R-238: the delivered edit's licence entries (a list of objects) and the flag that a
     # stored report could not be read; the server omits both while empty.
     licence = value.get("licence")

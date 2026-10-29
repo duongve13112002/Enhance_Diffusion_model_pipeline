@@ -22,8 +22,9 @@ from image_correction.requirement_ledger import (
     PLANNER_PAYLOAD_CONTRACT_VERSION,
 )
 
-# v5 (R-259) adds the required closed ``change_kind`` enum to every requirement item.
-PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v5"
+# v5 (R-259) adds the required closed ``change_kind`` enum to every requirement item. v6 (R-260)
+# adds the optional root ``clarification`` object (absent = the prompt is clear).
+PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v6"
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -152,6 +153,16 @@ def project_requirement_planner_wire_schema(
                     "additionalProperties": False,
                     "required": ["segment", "excerpt"],
                     "properties": {"segment": segment, "excerpt": excerpt},
+                },
+            },
+            "clarification": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["interpretation", "question"],
+                "properties": {
+                    "interpretation": {"type": "string", "enum": ["usable", "none"]},
+                    # Length and character classes stay enforced locally, like the excerpt.
+                    "question": {"type": "string"},
                 },
             },
         },

@@ -48,6 +48,9 @@ _SAFE_FIELDS = frozenset(
         "excerpt",
         "non_visual",
         "depends_on",
+        "clarification",
+        "interpretation",
+        "question",
     }
 )
 _ROOT_CODES: dict[str, PlannerSchemaCode] = {

@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -318,6 +319,55 @@ class LedgerRequirement(LedgerModel):
         return value
 
 
+# Protocol-bound wire vocabulary of ``PlannerClarification.interpretation`` (planner wire v6).
+CLARIFICATION_USABLE: Final = "usable"
+CLARIFICATION_NONE: Final = "none"
+# Safety-bound: invisible or direction-changing characters would hide or reorder the question a
+# person reads (bidi embedding, override and isolate controls; the Unicode tag block).
+_QUESTION_REFUSED_RANGES: Final = (
+    range(0x202A, 0x202F),
+    range(0x2066, 0x206A),
+    range(0xE0000, 0xE0080),
+)
+
+
+def question_text_is_safe(text: str) -> bool:
+    """One visible line a person can read: encodable, no control, separator or hidden character."""
+
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    visible = False
+    for character in text:
+        category = unicodedata.category(character)
+        if category in {"Cc", "Zl", "Zp"} or any(
+            ord(character) in span for span in _QUESTION_REFUSED_RANGES
+        ):
+            return False
+        visible = visible or category not in {"Cf", "Zs"}
+    return visible
+
+
+class PlannerClarification(LedgerModel):
+    """The planner's question about an unclear prompt (R-260, planner wire v6).
+
+    ``usable``: the prompt can be carried out on a best reading and the question would still
+    help. ``none``: no reading can be carried out. The text is advisory model output shown to
+    a person: it is bounded here and again by ``correction.clarification.max_question_characters``.
+    """
+
+    interpretation: Literal["usable", "none"]
+    question: Annotated[str, Field(min_length=1, max_length=MAX_LEDGER_TEXT, repr=False)]
+
+    @field_validator("question")
+    @classmethod
+    def question_is_one_visible_line(cls, value: str) -> str:
+        if not question_text_is_safe(value):
+            raise ValueError("clarification question must be one visible line")
+        return value
+
+
 class RequirementLedger(LedgerModel):
     """Canonical mandatory obligations whose IDs are application-owned and stable."""
 
@@ -348,6 +398,11 @@ class RequirementLedger(LedgerModel):
     planner_attempts: Annotated[
         tuple[PlannerAttemptEvidence, ...], Field(default=(), max_length=MAX_PLANNER_ATTEMPTS)
     ]
+    # R-260: the accepted payload's question, omitted while absent so every stored ledger
+    # digest keeps its bytes. It never changes status, coverage or any requirement.
+    clarification: PlannerClarification | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -370,6 +425,7 @@ class RequirementLedger(LedgerModel):
                 "upgraded_from_version",
                 "planner_payload_version",
                 "reviewed_proposal_sha256",
+                "clarification",
             }
             if set(value) - v1_fields:
                 raise ValueError("v1 ledger contains fields outside the v1 schema")
@@ -532,9 +588,17 @@ class RequirementPlannerPayload(LedgerModel):
     non_visual: Annotated[
         tuple[PlannerNonVisualItem, ...], Field(default=(), max_length=MAX_LEDGER_REQUIREMENTS)
     ]
+    # R-260 (wire v6): optional and omitted while absent; a v2 reply cannot carry it.
+    clarification: PlannerClarification | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_bindings(self) -> Self:
+        if self.contract_version == "2" and self.clarification is not None:
+            raise PydanticCustomError(
+                "planner_binding_version", "clarification requires payload v3"
+            )
         if self.contract_version == "2" and any(
             "depends_on" in item.model_fields_set for item in self.requirements
         ):
@@ -1008,6 +1072,7 @@ def ledger_from_planner_payload(
         extraction_method=extraction_method,
         coverage_verdict=coverage_verdict,
         planner_payload_version="3" if payload.contract_version == "3" else None,
+        clarification=payload.clarification,
     )
 
 
@@ -1102,6 +1167,7 @@ def _ledger(
     extraction_method: ExtractionMethod,
     coverage_verdict: CoverageVerdict,
     planner_payload_version: Literal["3"] | None = None,
+    clarification: PlannerClarification | None = None,
 ) -> RequirementLedger:
     raw = original.raw_content
     minted: list[tuple[BoundRequirement, str, str]] = []
@@ -1162,6 +1228,7 @@ def _ledger(
         requirements=tuple(ledger_requirements),
         diagnostics=tuple(diagnostics),
         planner_attempts=attempts,
+        clarification=clarification,
     )
 
 

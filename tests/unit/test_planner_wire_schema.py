@@ -1,4 +1,4 @@
-"""Offline contracts for the per-request planner wire schema (requirement-planner-wire-v5)."""
+"""Offline contracts for the per-request planner wire schema (requirement-planner-wire-v6)."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _schema(indices: list[int] | None = None, texts: list[str] | None = None) ->
 def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
     schema = _schema()
     independent, item = schema["properties"]["requirements"]["items"]["anyOf"]
-    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v5"
+    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v6"
     assert schema["required"] == ["contract_version", "stage", "requirements", "non_visual"]
     assert schema["additionalProperties"] is False
     assert item["properties"]["segment"]["enum"] == [0, 2]
