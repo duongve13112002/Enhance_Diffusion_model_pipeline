@@ -398,6 +398,7 @@ HTTP_IMPLEMENTATION_FILES = (
     # reference binding, verification, gate and VLM request modules, which WP12-B2d had
     # excluded. Only other CLI commands, services and route types stay unhashed.
     "audit_plan.py",
+    "change_kinds.py",
     "audit_service.py",
     # R3-AUTO-ADD: the automatic ADD selection record and its offline review page.
     "automatic_add_review_page.py",

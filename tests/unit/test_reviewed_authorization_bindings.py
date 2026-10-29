@@ -790,6 +790,10 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         # Decision 289a: a validation permission derived from the deployment's configured
         # placement mode at each validation; never read from stored authorization bytes.
         "editor_placed_permitted",
+        # R-259: the change-kind gate is built from the request grants, the deployment ceiling
+        # and the trusted ledger by each audit invocation; never read from stored bytes (a
+        # stored plan is re-bound by its hash, not re-gated).
+        "change_kind_gate",
         "approved_standard_sources",
         "system_default_sources",
         "knowledge_candidate_ids",

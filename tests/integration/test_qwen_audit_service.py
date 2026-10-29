@@ -15,6 +15,7 @@ from uuid import uuid4
 import pytest
 
 from image_correction.audit_service import (
+    UNGATED_CHANGE_KINDS,
     AuditExecution,
     AuditExecutionError,
     AuditInvocation,
@@ -166,7 +167,9 @@ def test_audit_service_validates_persists_and_stops(project_tmp: Path) -> None:
     events: list[str] = []
 
     result = service(root, transport, events).audit(
-        AuditInvocation(request=request, source_image=source)
+        AuditInvocation(
+            request=request, source_image=source, change_kind_ceiling=UNGATED_CHANGE_KINDS
+        )
     )
 
     assert result.plan.recommendation == "unchanged"
@@ -194,7 +197,9 @@ def test_invalid_plan_is_retained_and_service_stops(project_tmp: Path) -> None:
 
     with pytest.raises(AuditExecutionError) as captured:
         service(root, transport, events).audit(
-            AuditInvocation(request=request, source_image=source)
+            AuditInvocation(
+                request=request, source_image=source, change_kind_ceiling=UNGATED_CHANGE_KINDS
+            )
         )
 
     assert captured.value.code == "response_validation_failed"
@@ -220,7 +225,9 @@ def test_invocation_binds_source_identity_and_reference_allowlist(
         source.path,
     )
     with pytest.raises(ValueError, match="does not match"):
-        AuditInvocation(request=request, source_image=wrong)
+        AuditInvocation(
+            request=request, source_image=wrong, change_kind_ceiling=UNGATED_CHANGE_KINDS
+        )
 
 
 def test_invocation_rejects_untrusted_reference_and_candidate_bindings(
@@ -240,7 +247,11 @@ def test_invocation_rejects_untrusted_reference_and_candidate_bindings(
         source.path,
     )
     with pytest.raises(ValueError, match="SOURCE label"):
-        AuditInvocation(request=request, source_image=wrongly_labeled_source)
+        AuditInvocation(
+            request=request,
+            source_image=wrongly_labeled_source,
+            change_kind_ceiling=UNGATED_CHANGE_KINDS,
+        )
 
     reference = LocalImageAttachment(
         ImageManifestEntry(
@@ -256,18 +267,21 @@ def test_invocation_rejects_untrusted_reference_and_candidate_bindings(
         AuditInvocation(
             request=request,
             source_image=source,
+            change_kind_ceiling=UNGATED_CHANGE_KINDS,
             reference_images=(reference, reference),
         )
     with pytest.raises(ValueError, match="allowlist"):
         AuditInvocation(
             request=request,
             source_image=source,
+            change_kind_ceiling=UNGATED_CHANGE_KINDS,
             reference_images=(reference,),
         )
     with pytest.raises(ValueError, match="candidate"):
         AuditInvocation(
             request=request,
             source_image=source,
+            change_kind_ceiling=UNGATED_CHANGE_KINDS,
             knowledge_candidates=({"record_id": "candidate-1"},),
             knowledge_candidate_ids=frozenset({"candidate-2"}),
         )
@@ -289,7 +303,11 @@ def test_response_persistence_io_failure_is_redacted(
 
     monkeypatch.setattr(audit, "_write_private_file_once", fail_write)
     with pytest.raises(AuditExecutionError) as captured:
-        audit.audit(AuditInvocation(request=request, source_image=source))
+        audit.audit(
+            AuditInvocation(
+                request=request, source_image=source, change_kind_ceiling=UNGATED_CHANGE_KINDS
+            )
+        )
 
     assert captured.value.code == "raw-response-persistence-failed"
     assert private_marker not in str(captured.value)
@@ -408,7 +426,11 @@ def test_concurrent_audits_overlap_share_lease_and_isolate_raw_artifacts(
 
     def invoke(name: str, request: CorrectionRequest, source: LocalImageAttachment) -> None:
         try:
-            outcomes[name] = audit.audit(AuditInvocation(request=request, source_image=source))
+            outcomes[name] = audit.audit(
+                AuditInvocation(
+                    request=request, source_image=source, change_kind_ceiling=UNGATED_CHANGE_KINDS
+                )
+            )
         except BaseException as error:
             errors.append(error)
 

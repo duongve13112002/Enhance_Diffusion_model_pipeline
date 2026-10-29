@@ -20,7 +20,7 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import ObservationType, RequirementKind, RequirementStatus
-from image_correction.audit_service import AuditInvocation
+from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation
 from image_correction.call_limits import CallLimit, CallLimitOrZero, fits_within
 from image_correction.contracts import (
     CorrectionPolicy,
@@ -447,6 +447,8 @@ def build_audit_invocation(
     return AuditInvocation(
         request=request,
         source_image=source,
+        # The Sprint 4 evaluation cases run no deployment profile, so they carry no ceiling.
+        change_kind_ceiling=UNGATED_CHANGE_KINDS,
         reference_images=references,
         user_selection_sources=selection_sources,
         reference_requirement_allowlist={

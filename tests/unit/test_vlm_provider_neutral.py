@@ -623,19 +623,25 @@ POST_R1_DIGESTS = {
 # removes with the block. Digests before this merge: dev+bare 23268879..., arm412 7c5679e1...,
 # base439 f4650a9a..., pc_r1 73adb790..., pc_r2 82510b9b..., local 39f9df7c...,
 # linux-h200+bare eac80215..., arm412 6f530012...; deleting that one key reproduces each of them.
+# T-R259 (R-259, decision 512): all eight below also carry the required
+# ``policy.change_kind_ceiling`` and ``generation_pipeline.correction.permissions.
+# change_kind_ceiling``; the test deletes both before the POST_R1 comparison and all eight still
+# reproduce POST_R1_DIGESTS. Digests before: dev+bare 023de00a..., arm412 75d584b8..., base439
+# 93dfc4a1..., pc_r1 7d162e62..., pc_r2 92041b8f..., local 7fe376a9..., linux-h200+bare
+# d7b6d994..., arm412 dda29c09....
 MERGED_DIGESTS = {
-    "dev+bare": "023de00aed87846959aa77c3f0d40237519576c2a1016edb50793f3fea4b4912",
-    "dev+arm412": "75d584b80fcef1d218ad07b0acd9db5ae977a8f859a0de4856c838ab766c298a",
-    "dev+base439": "93dfc4a14d12ed8699c53dcab091a6a71ffcc815c2fd74efe8dd6917a229bed9",
-    "dev+pc_r1": "7d162e62e494da04a8ca00f2f51f27890f003e9dd745d878fc22e1c6695c04cc",
-    "dev+pc_r2": "92041b8f78f0dd627dbff9963ff232aa27deb8c68cbc26f39328d29b3d189800",
-    "dev+local": "7fe376a976da932838945e599006499e61e8190f5a58e90d986f1b0ffe286855",
+    "dev+bare": "d3ba898f94b48fb87c140a3ce2d0ea0a3258c6dbb317a14c9a867e576841aba2",
+    "dev+arm412": "cecb97ef1c2bc8786e36ce90bd9ac6eba4ca47145d94f6e33e8f4e57f52a9582",
+    "dev+base439": "12ce03ddf63644cfed176572b86eabd0260a368d4b276664494646225bbbd6c5",
+    "dev+pc_r1": "7a8365efdc15eb70c3b6995db457783e814fa1f9ced1eb4c861e6c9f9ca7a588",
+    "dev+pc_r2": "cf33d24074219c56027b761daa187bab9c3a90fc7ea3dd0e1e94b0ae8d2d7c77",
+    "dev+local": "7470fcbff97f0e4ddf8e1280b6467d6ed4e2e103accbbb59daa605889125ff75",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "d7b6d9943f3b712156b79bc2a6ec886afc326ef27b055a3d89dd18180088e647",
-    "linux-h200+arm412": "dda29c097bb18f862cbbf8de0c1954ef74100d027bf5a3961539911984e1ae2e",
+    "linux-h200+bare": "702a694f95c086a8b0d61fcb3926dab702f67f20aef95da9477ef9198ff32825",
+    "linux-h200+arm412": "8acdc71964b566f636075ef3677c53f2453a0828a06573e79a6880e9f66ab3f8",
 }
 
 
@@ -757,6 +763,11 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
         pipeline["correction"]["permissions"]["partial_result"] = False
     # R3-PLACE-502 (decision 502): the required post-edit verification block is the last key.
     del payload["correction"]["review"]["automatic_add"]["post_edit_verification"]
+    # T-R259 (decision 512): the required change-kind ceilings (deployment policy and, with a
+    # generation pipeline, the correction handoff) are the other keys on top of the R1 digests.
+    del payload["policy"]["change_kind_ceiling"]
+    if pipeline is not None:
+        del pipeline["correction"]["permissions"]["change_kind_ceiling"]
     # R3-FEATURES-E1: the reference long sides and the three declared-off request blocks.
     if pipeline is not None:
         del pipeline["reference_send"]["reference_long_side"]

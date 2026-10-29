@@ -115,6 +115,14 @@ policy:
   preservation_mode: semantic
   allow_global_edit: false
   allow_partial_result: false
+  # R-259: the three flags above translated into change kinds (decision 512). Identity, age or
+  # gender, expression, viewpoint and text stay off until a measured round.
+  change_kind_ceiling:
+    - {kind: attribute, scope: target}
+    - {kind: object_add, scope: target}
+    - {kind: object_remove, scope: target}
+    - {kind: object_replace, scope: target}
+    - {kind: count, scope: target}
 # R-255: execution topology declared explicitly (formerly a source default).
 execution:
   gpu_ids: [0]

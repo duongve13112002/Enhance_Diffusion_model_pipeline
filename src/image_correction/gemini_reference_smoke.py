@@ -191,6 +191,7 @@ IMPLEMENTATION_FILES = (
     "reference_generation.py",
     "__init__.py",
     "audit_plan.py",
+    "change_kinds.py",
     "audit_service.py",
     # R3-AUTO-ADD: the automatic ADD selection record and its offline review page.
     "automatic_add_review_page.py",

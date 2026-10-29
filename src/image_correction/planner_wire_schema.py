@@ -15,13 +15,15 @@ from collections.abc import Sequence
 from typing import Any
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.change_kinds import ChangeKind
 from image_correction.requirement_ledger import (
     _DEPENDENT_KINDS,
     MAX_LEDGER_REQUIREMENTS,
     PLANNER_PAYLOAD_CONTRACT_VERSION,
 )
 
-PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v4"
+# v5 (R-259) adds the required closed ``change_kind`` enum to every requirement item.
+PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v5"
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -83,6 +85,9 @@ def project_planner_requirement_item_schema(
                     if (kind in _DEPENDENT_KINDS) == dependent
                 ],
             },
+            # R-259: the change a repair of this excerpt would make, a closed enum so a small
+            # model cannot invent a kind; the local ledger stays the authority on its use.
+            "change_kind": {"type": "string", "enum": [kind.value for kind in ChangeKind]},
         }
         if dependent:
             properties["depends_on"] = {
@@ -98,7 +103,7 @@ def project_planner_requirement_item_schema(
             {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["segment", "excerpt", "kind"],
+                "required": ["segment", "excerpt", "kind", "change_kind"],
                 "properties": properties,
             }
         )

@@ -1408,6 +1408,24 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "329",
     ),
+    # Decision 512 (R-028): the calibration record only names which qualification run produced
+    # the structure thresholds. The validator refuses structure_verified without it (test
+    # test_structure_verified_needs_a_named_calibration_record); no runtime path reads the
+    # identity itself, so the record fields are provenance, not behaviour.
+    *_exempt(
+        "documented-unused-with-decision",
+        (
+            "R-028 calibration record (run id and report sha256) that structure_verified must "
+            "name; validated for shape and required exactly with structure_verified, read by no "
+            "runtime path (provenance only)"
+        ),
+        "512",
+        (
+            "config.CorrectionReviewSettings.structure_calibration",
+            "config.StructureCalibrationRecord.run_id",
+            "config.StructureCalibrationRecord.report_sha256",
+        ),
+    ),
     *_gates(
         "gpu_preflight_profile.PreflightProfile",
         "schema_id",

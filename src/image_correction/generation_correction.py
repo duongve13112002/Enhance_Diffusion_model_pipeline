@@ -239,6 +239,7 @@ class InProcessGenerationCorrector:
                 allow_layout_change=settings.permissions.layout_change,
                 allow_global_edit=settings.permissions.global_edit,
                 allow_partial_result=settings.permissions.partial_result,
+                change_kinds=settings.permissions.change_kind_ceiling,
                 preservation_mode=settings.preservation_mode,
                 max_edit_rounds=settings.max_edit_rounds,
                 max_reference_images=settings.max_reference_images,

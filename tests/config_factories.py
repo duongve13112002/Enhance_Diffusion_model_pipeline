@@ -12,6 +12,7 @@ from typing import Any, cast
 import yaml
 from fastapi import FastAPI
 
+from image_correction.change_kinds import grants_from_pairs, legacy_pairs
 from image_correction.config import (
     FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256,
     FLUX2_KLEIN_REVISION,
@@ -790,10 +791,72 @@ def generation_correction_payload(**overrides: object) -> dict[str, object]:
             "layout_change": False,
             "global_edit": False,
             "partial_result": False,
+            "change_kind_ceiling": change_kind_ceiling_payload(),
         },
     }
     block.update(overrides)
     return block
+
+
+def change_kind_ceiling_payload(
+    *, pose: bool = False, layout: bool = False, global_edit: bool = False
+) -> list[dict[str, str]]:
+    """The R-259 ceiling that today's three flags translate to (profile list form)."""
+
+    return [
+        {"kind": grant.kind.value, "scope": grant.scope.value}
+        for grant in grants_from_pairs(
+            legacy_pairs(pose=pose, layout=layout, global_edit=global_edit)
+        )
+    ]
+
+
+def with_permission_flags(
+    permissions: dict[str, Any],
+    *,
+    pose_change: bool | None = None,
+    layout_change: bool | None = None,
+    global_edit: bool | None = None,
+) -> dict[str, Any]:
+    """Set generation permission flags and keep ``change_kind_ceiling`` in agreement."""
+
+    for key, value in (
+        ("pose_change", pose_change),
+        ("layout_change", layout_change),
+        ("global_edit", global_edit),
+    ):
+        if value is not None:
+            permissions[key] = value
+    permissions["change_kind_ceiling"] = change_kind_ceiling_payload(
+        pose=permissions["pose_change"],
+        layout=permissions["layout_change"],
+        global_edit=permissions["global_edit"],
+    )
+    return permissions
+
+
+def with_policy_flags(
+    policy: dict[str, Any],
+    *,
+    allow_pose_change: bool | None = None,
+    allow_layout_change: bool | None = None,
+    allow_global_edit: bool | None = None,
+) -> dict[str, Any]:
+    """Set deployment policy flags and keep ``change_kind_ceiling`` in agreement."""
+
+    for key, value in (
+        ("allow_pose_change", allow_pose_change),
+        ("allow_layout_change", allow_layout_change),
+        ("allow_global_edit", allow_global_edit),
+    ):
+        if value is not None:
+            policy[key] = value
+    policy["change_kind_ceiling"] = change_kind_ceiling_payload(
+        pose=policy.get("allow_pose_change", False),
+        layout=policy.get("allow_layout_change", False),
+        global_edit=policy["allow_global_edit"],
+    )
+    return policy
 
 
 def generation_pipeline_payload(

@@ -38,6 +38,7 @@ from image_correction.audit_plan import (
     RequirementStatus,
 )
 from image_correction.audit_service import (
+    UNGATED_CHANGE_KINDS,
     AuditExecution,
     AuditExecutionError,
     AuditInvocation,
@@ -2150,7 +2151,10 @@ def _invocation(root: Path, policy: CorrectionPolicy, name: str = "placement-aud
     request, source = request_and_source(root, name)
     request = request.model_copy(update={"original_prompt": CAT_PROMPT, "policy": policy})
     return AuditInvocation(
-        request=request, source_image=source, trusted_requirement_ledger=cat_ledger()
+        request=request,
+        source_image=source,
+        change_kind_ceiling=UNGATED_CHANGE_KINDS,
+        trusted_requirement_ledger=cat_ledger(),
     )
 
 

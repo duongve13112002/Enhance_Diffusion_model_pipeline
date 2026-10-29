@@ -332,8 +332,10 @@ class SuiteSettings(_Strict):
         policy = self.supplement_policy
         # The shared request contract has defaults; this strict profile names every
         # permission so an omitted field never takes one silently. The explicit-unlimited flag
-        # is admission's marker (omitted from the wire while false), not a permission.
-        required = set(type(policy).model_fields) - {"extra_vlm_calls_unlimited"}
+        # is admission's marker (omitted from the wire while false), not a permission. The
+        # optional R-259 ``change_kinds`` list only refines the flags named here (empty means
+        # exactly those flags), so it may stay omitted.
+        required = set(type(policy).model_fields) - {"extra_vlm_calls_unlimited", "change_kinds"}
         if required - policy.model_fields_set:
             raise ValueError("supplement_policy must name every policy field")
         if (

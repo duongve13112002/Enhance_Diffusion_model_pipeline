@@ -656,7 +656,9 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
     }
     assert _schema_wire_field_names(schema) <= _JSON_SCHEMA_FIELDS
     assert schema["required"] == ["contract_version", "stage", "requirements", "non_visual"]
-    assert all(branch["required"] == ["segment", "excerpt", "kind"] for branch in branches)
+    assert all(
+        branch["required"] == ["segment", "excerpt", "kind", "change_kind"] for branch in branches
+    )
     assert branches[0]["properties"]["kind"]["enum"] == ["entity", "global"]
     assert "depends_on" not in branches[0]["properties"]
     assert "depends_on" in branches[1]["properties"]
