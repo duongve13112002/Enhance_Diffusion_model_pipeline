@@ -249,3 +249,68 @@ Checks: standing, deciding, precedence, detail and merged tests, both ratchets, 
 Mutants (scratch copy, focused: standing, deciding, precedence tests): MA authored guard always true KILLED; M1 standing ignores authorship KILLED; M2 provider = ledger label KILLED; M3 provider = deciding attempt KILLED; M4 COMPLETE clause dropped SURVIVED at first, then KILLED by `test_a_complete_standing_ledger_keeps_its_coverage_reason_without_requirements`; M5 no-detail fallback returns `None` KILLED; M6 attempt code instead of blocking code KILLED; M7 `default=0` restored KILLED. 8 of 8 killed (M4 after a test was added).
 
 `not_run`: full suite and `tests/integration` (CI), files of set A that do not import a changed module (unchanged bytes), GPU, paid calls, docs (at acceptance, decision 113).
+
+## T-PLANNER-OBS re-review 1 (reviewer 2, Claude Sonnet 5.5; `git diff 0e98c189..21a29259`; decision 112 step 4, delta only)
+
+Setup: HEAD `21a29259`, project `.venv`, `PYTHONPATH` = worktree `src`, `ANTHROPIC_BASE_URL` unset, CPU, no paid call, no Git write. Probes in `.tmp/planner-obs-rev2/`; mutants on a scratch copy (removed).
+
+**Verdict: PASS.** No P0-P2 finding. Two P3 notes.
+
+| Finding | Status | Evidence |
+|---|---|---|
+| F1 (P1) ratchets | fixed | `PlannerDetailTruncation` counts are required (`requirement_ledger.py:301-303`); one `protocol-bound` row for `PlannerDetailItem.excerpt_length` (303 rows, protocol-bound 239); `tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md` regenerated (the ratchet compares it byte for byte). `test_le_cap_ratchet` and `test_bound_scope_ratchet` green in my run. |
+| F2 (P2) merged `standing_ledger` | fixed | `probe_merged.py` replayed: `standing_ledger={"provider":"local","reason":"planner_segment_not_atomic","cause":"model"}`; `untrusted_reason=planner_segment_uncovered` unchanged; Haiku-only still `standing_ledger: null`. Code: `_standing_reason` and `_attempt_provider_label` (`planner_attribution.py`): provider bound to the last local attempt, reason from its detail unless the ledger is authored by it or COMPLETE (planner-service route unchanged; its tests unchanged and green). |
+| F3 (P3) bound row | fixed | comment at `DETAIL_MAX_*` restated; `probe_bounds.py` replayed: unchanged behaviour (2100 sentences -> `truncation` + `domain_failure`), now documented. |
+| F4 (P3) | fixed as ruled | `planner_only.py` docstring only; `unlocated` items show `text: None`. |
+| F5 (P3) guard | fixed | new `test_diagnostics_decide_when_the_escalation_authored_the_returned_ledger`; mutant MA now KILLED. |
+| F6 | accepted | n/a |
+
+No regression in the changed lines: delta + ratchets + `test_config_key_effect` + `test_evidence_hash_scopes` + `test_json_depth` + `test_r3_a0_scripts` + the five planner test files (`--hypothesis-profile=explore`, `-n 2`): **552 passed**. `git diff 0e98c189..21a29259 -- configs contracts prompts`: empty. No pin file moved.
+
+Mutants (scratch copy, focused: standing, deciding, precedence tests): MA killed; NB (`_standing_reason` drops the blocking-code branch) killed; **L0** (`_standing_reason` reads `local[0]` instead of `local[-1]`) **SURVIVED** (94 passed).
+
+**P3-a (test gap, non-blocking):** no test has two local attempts with different blocking codes before an escalation, so reading the first local attempt instead of the last (L0) goes unnoticed. The merged route allows a 2B normal attempt plus a repair/reevaluation. Fix: one test, 2B `segment_not_atomic` then 2B repair `segment_uncovered`, then Haiku; expect standing reason from the repair.
+
+**P3-b (the implementer's open note; judgement: acceptable, P3, not a P0-P2):** `merged_vlm_unavailable` is not in `WRAPPER_DIAGNOSTICS`, so on the merged route a *local* last attempt decides through the ledger diagnostics. `probe_merged_local.py`: 2B-only merged failure with blocking detail -> `untrusted_reason=merged_vlm_unavailable`, `untrusted_cause=unclassified` (also for a 2B schema failure, where `local_schema_failure` is more specific). Why it is not a blocking wrong result for this task: (1) identical to the base behaviour (not a regression of the fix); (2) the paid diagnostic (`planner_only.py`) runs `RequirementPlannerService`, whose wrapper `trusted_ledger_incomplete` is already excluded, so it never produces this reason; (3) the attempt list still carries the 2B's blocking code in `detail`, and the escalation cases (the smoke 517 shape) are correct. It does leave `untrusted_cause=unclassified` instead of `model` for merged 2B-only failures in job records, so fix it before a merged-route smoke is read by cause: either add `merged_vlm_unavailable` to `WRAPPER_DIAGNOSTICS` and let a local last attempt with a non-authored ledger use its first blocking code (as `_standing_reason` does), with a precedence test for the merged shape.
+
+Not run: full suite, `tests/integration`, ruff/mypy (author's), GPU, paid calls.
+
+## Fix 2 (round 2: the two P3 items of re-review 1; implementer, 2026-10-30)
+
+Setup: project `.venv`, `PYTHONPATH` = worktree `src` (origin asserted), `ANTHROPIC_BASE_URL` unset, CPU, no paid call, no Git write.
+
+| Item | Change | Test (`test_planner_attribution_standing.py`) |
+|---|---|---|
+| P3-a (L0) | No source change; one test with two local attempts (2B `segment_not_atomic`, 2B repair `segment_uncovered`) then a Haiku budget refusal: standing reason is the repair's. | `test_the_standing_reason_is_the_last_local_attempts_not_the_first` |
+| P3-b | `planner_attribution._reason_of`: a local last attempt with an incomplete reply and a blocking detail now decides with its own first blocking code when the returned ledger is not authored by it **and** carries the merged review marker (`MERGED_REVIEW_DIAGNOSTIC` = `merged_vlm_unavailable`); shared helper `_unowned_blocking_reason` (also used by `_standing_reason`). `merged_vlm_unavailable` stays the reason only where no local attempt names a blocking code (schema failure) and is now in `LEDGER_CAUSE_TABLE` as `prompt_or_system`. Trust and pass/fail are untouched (only the reason/cause strings of an untrusted ledger change). | reviewer probe `probe_merged_local.py` as `test_merged_route_local_attempt_with_a_blocking_detail_decides_with_its_code` (`planner_segment_not_atomic`, `model`, no standing) and `test_merged_route_local_schema_failure_keeps_the_review_marker_with_an_explicit_cause`; also `test_the_last_local_attempt_decides_on_the_merged_route`, `test_the_merged_review_marker_is_the_services_wire_name_and_is_in_the_table`, `test_the_attribution_never_changes_the_trust_of_a_merged_ledger` |
+
+Decisions to confirm (PM): (1) the marker gate. The re-review suggested adding the marker to `WRAPPER_DIAGNOSTICS`; the brief keeps it as the reason for the schema-failure shape, so it is not added. The blocking-code reading is gated on the marker because the planner-service route pins the other behaviour (`test_a_deadline_after_a_local_attempt_keeps_that_attempts_cause`: local incomplete plus a deadline diagnostic gives `local_incomplete_coverage`); my first, ungated version failed that test and was narrowed. (2) The explicit cause of `merged_vlm_unavailable` is `prompt_or_system` ("the planning step was unavailable"): it blames neither the model nor a prompt, but a 2B schema failure behind it is a model-side event whose own code `local_schema_failure` stays visible in `attempt_sequence`. A one-line change to `_UNCLASSIFIED` or `_MODEL` in the table if the PM prefers.
+
+Configuration audit delta: none (no key, profile or contract; `git diff -- configs contracts prompts` empty). New literal: `MERGED_REVIEW_DIAGNOSTIC = "merged_vlm_unavailable"`, `protocol-bound` (wire name of the merged service's review marker; a test pins equality with `MERGED_VLM_UNAVAILABLE`).
+
+Sibling sweep: planner-service local-only incomplete plus deadline (unchanged, `precedence` test), planner-service escalation shapes (`deciding` tests, unchanged), merged 2B-only (new), merged 2B repair (new), merged schema failure (new), merged 2B then Haiku and refusal (fix 1 tests, unchanged).
+
+Checks: standing, deciding, precedence, detail, merged tests, ratchets, config/digest/depth suites, pin suites and the importers of the changed modules (24 files): 1492 passed. `ruff format --check src scripts tests`: `1510 files already formatted`; `ruff check`: `All checks passed!`; mypy (`planner_attribution.py`): `Success: no issues found in 1 source file`; `eol_check`: clean.
+
+Mutants (scratch copy, focused: standing, deciding, precedence tests): L0 first local attempt KILLED; N1 marker gate removed KILLED (by the planner-service deadline test); N2 local attempts not read on the merged route KILLED; N3 marker classed `model` KILLED; N4 local decider reported as non-local (spurious standing) KILLED; N5 authorship guard dropped KILLED. 6 of 6 killed.
+
+`not_run`: full suite and `tests/integration` (CI), files that do not import a changed module (unchanged bytes), GPU, paid calls, docs (at acceptance).
+
+## Fix 3 (PM round 3: merged-route parity with the standalone route, pre-mortem 1.5; implementer, 2026-10-30)
+
+Setup: project `.venv`, `PYTHONPATH` = worktree `src`, `ANTHROPIC_BASE_URL` unset, CPU, no paid call, no Git write.
+
+Change (`planner_attribution._reason_of`): behind the merged review marker, a local last attempt that did not succeed no longer reads the marker as its reason; the marker is skipped in the diagnostics reading, so the existing precedence falls to the attempt (`local_<failure code or outcome>`), exactly what the standalone route's wrapper-free reading gives. The marker (cause `prompt_or_system`, round 2) stays the reason only with no attempt, a succeeded local attempt, or an escalation that left no blocking code. A local attempt with a blocking detail still reports its first blocking code (fix 2). Trust and pass/fail untouched: only the reason and cause strings of an already untrusted ledger change.
+
+Tests (`test_planner_attribution_standing.py`): `test_merged_route_local_failure_reads_like_the_standalone_route` for 10 local outcomes (schema, domain/identity_mismatch, response with no code, response `service_unavailable`, response `truncated_response`, provider failure, deadline, rate limited, safety blocked, incomplete without detail), each comparing code, cause, scope and standing against the same attempts behind the standalone wrapper `trusted_ledger_incomplete` and against `LEDGER_CAUSE_TABLE` (schema and domain are `model`); `test_the_merged_marker_stays_the_reason_with_no_local_attempt`, `..._when_the_local_attempt_succeeded`, `..._when_an_escalation_left_no_blocking_code`. The fix-2 schema-failure test (which pinned the marker) was replaced by the parity cases.
+
+Configuration audit delta: none (no key, profile or contract; no new literal).
+
+Sibling sweep: planner-service local-only and deadline shapes (`precedence` tests, unchanged and green), escalation shapes (`deciding` tests), merged 2B-only with blocking detail, 2B repair, 2B then Haiku and refusal (fix 1 and 2 tests), standing reasons (`_standing_reason` unchanged).
+
+Checks: standing, deciding, precedence, detail and merged tests, ratchets, config/digest/depth suites, pin suites and the importers of the changed modules (24 files): 1504 passed. `ruff format --check src scripts tests`: `1510 files already formatted`; `ruff check`: `All checks passed!`; mypy (`planner_attribution.py`): `Success: no issues found in 1 source file`; `eol_check`: clean.
+
+Mutants (scratch copy, focused: standing, deciding, precedence tests): P1 marker always a reason KILLED (parity case `local_rate_limited`); P2 succeeded local attempt skips the marker KILLED; P3 escalation read through the marker SURVIVED at first (the test used a succeeded escalation), then KILLED after the test used an incomplete escalation without detail; P4 marker always skipped KILLED (no-attempt case). 4 of 4 killed.
+
+`not_run`: full suite and `tests/integration` (CI), files that do not import a changed module (unchanged bytes), GPU, paid calls, docs (at acceptance).
+
