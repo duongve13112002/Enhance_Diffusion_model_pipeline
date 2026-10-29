@@ -1014,7 +1014,6 @@ def test_the_double_profile_passes_and_a_disabled_hosted_surface_is_ignored() ->
         ("editor.services.local", _route(enabled=False, protocol="gemini_interactions")),
         ("editor.gemini", SimpleNamespace(enabled=False)),
         ("vlm_diagnostic", SimpleNamespace(enabled=False)),
-        ("verification.provider_id", "claude"),
         ("editor.route_data_boundary", lambda _id: "self_hosted"),
         (
             "requirement_planner.chain",

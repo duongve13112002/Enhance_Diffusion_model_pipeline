@@ -11,9 +11,12 @@ from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
+from image_correction.claude_call_ledger import ClaudeLedgerError
+from image_correction.claude_capabilities import ClaudeWindowRefusedError
 from image_correction.claude_client import (
     ClaudeImage,
     ClaudeStageClient,
+    ClaudeStageCompletion,
     ClaudeStageRequest,
     transfer_entries,
 )
@@ -21,6 +24,8 @@ from image_correction.claude_escalation import ClaudeEscalationController, escal
 from image_correction.claude_settings import ClaudeEscalationTrigger, ClaudeFallbackTrigger
 from image_correction.image_transfer import ImageTransferLog
 from image_correction.qwen_client import InlineImageAttachment, OwnedRawResponse
+from image_correction.requirement_ledger import PlannerEscalationFailureCode
+from image_correction.requirement_planner import PlannerProviderError
 from image_correction.visual_verifier import (
     VisualVerificationRequest,
     VisualVerifier,
@@ -35,6 +40,15 @@ if TYPE_CHECKING:
     from image_correction.visual_composition import VisualEvidenceStore
     from image_correction.visual_verifier import GenerationVerificationReport
 
+
+# Protocol-bound: the escalation failure codes that mean the ledger refused the reservation.
+_RESERVATION_REFUSALS: Final = frozenset(
+    {
+        PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED,
+        PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+        PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+    }
+)
 
 # Protocol-bound ledger call-id prefixes: a count reading and an escalated verification of
 # the same request never share a call id.
@@ -62,6 +76,10 @@ class ClaudeVisualEscalationBinding:
     trigger: ClaudeEscalationTrigger
     role: Literal["verification", "count", "verification_primary"]
     role_cap: int | None = None
+    # Decision 527: an edit verification whose reservation the arm window or a budget refuses
+    # ends as the closed ``window_exhausted`` refusal (the result stays unverified), not as a
+    # generic outage. Generation keeps its own failure vocabulary and leaves this off.
+    window_refusal_is_unverified: bool = False
 
 
 def claude_stage_request(
@@ -151,13 +169,7 @@ class ClaudeVisualVerifierTransport:
             completed = (
                 await self._client.complete(request, dict)
                 if escalation is None
-                else await escalation.controller.complete(
-                    request,
-                    dict,
-                    job_id=escalation.job_id,
-                    trigger=escalation.trigger,
-                    role_cap=escalation.role_cap,
-                )
+                else await self._complete_escalated(request, escalation)
             )
             if self._transfers is not None:
                 self._transfers.add(
@@ -189,6 +201,36 @@ class ClaudeVisualVerifierTransport:
         finally:
             with self._lock:
                 self._active.pop(task, None)
+
+    async def _complete_escalated(
+        self, request: ClaudeStageRequest, escalation: ClaudeVisualEscalationBinding
+    ) -> ClaudeStageCompletion[dict[str, Any]]:
+        """One call booked through the controller; a refused reservation maps when asked to.
+
+        Only an escalation whose binding sets ``window_refusal_is_unverified`` (the edit
+        verifier) turns the ledger's refusals into the closed ``window_exhausted`` code; the
+        original error is never chained, so no ledger text can reach a record.
+        """
+
+        try:
+            return await escalation.controller.complete(
+                request,
+                dict,
+                job_id=escalation.job_id,
+                trigger=escalation.trigger,
+                role_cap=escalation.role_cap,
+            )
+        except PlannerProviderError as error:
+            if (
+                escalation.window_refusal_is_unverified
+                and error.escalation_failure_code in _RESERVATION_REFUSALS
+            ):
+                raise ClaudeWindowRefusedError() from None
+            raise
+        except ClaudeLedgerError:
+            if escalation.window_refusal_is_unverified:
+                raise ClaudeWindowRefusedError() from None
+            raise
 
     def complete_inline(
         self,

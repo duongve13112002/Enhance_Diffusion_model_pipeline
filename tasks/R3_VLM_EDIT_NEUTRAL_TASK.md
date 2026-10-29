@@ -83,3 +83,69 @@ Waiting for the PM to read this plan. No source, test or config file was changed
 - **Q2 (verifier in the same window):** yes, booked as `verification_primary` in the same window, no new number.
 - **Q3 (smoke "same model"):** yes, `independence_scope: trust_all`, labelled "same model" (decision 528); the "different model for every job" profile is `independence_scope: model` with an example overlay and a refusal test.
 - **Plan accepted** (S1-S5, invariant, compatibility proof). Next: a Gemini pre-mortem on this Step 0, then the PM's build go. Do not start code before that go.
+
+## Attempt 1 (build; PM rulings 1-8 of the build go applied)
+
+Progress log (updated as I go). Helper scripts: `.tmp/vlm-neutral/pt.sh` (pytest through the slot limiter) and `ruff.sh`.
+
+### Steps done (source)
+- S1/S2: new `src/image_correction/provider_windows.py` (neutral edit roles, `EDIT_ADAPTER_ROLES` with claude rows only and an empty gemini row = `edit_provider_unsupported`, `PLANNER_MEMBER_PROVIDERS`, `edit_cloud_refusal` with closed reasons, `ClaudeWindow`/`GeminiWindow` views). `run_generation_e2e.py` `edit_cloud_permitted` is a thin wrapper; `E2EError` gains `reason`; the Claude literals (`_EDIT_CLOUD_PLANNER_MEMBERS`, the `CLAUDE_PRIMARY_VLM_ROLE` import) left the driver. A purely local profile has no window, so it is refused `no_window` (ruling 6; no `all([])`).
+- `ClaudePrimaryVlmArm.legacy_window` / `grants_explicitly` (claude_settings.py): a legacy fill (412/429/439/451) never grants the edit verifier (ruling 2). The edit planner under a legacy window is unchanged (decision 429 already allowed it; not widened or narrowed).
+- S3 rewiring (ruling 1): `edit_arm_verifier.py` builds the edit verifier transport with `ClaudeVisualEscalationBinding(role verification_primary, trigger primary_vlm_route, window_refusal_is_unverified=True)`, so every call goes through `reserve_escalation` in the arm window; the manifest must admit `mode="edit"` (else `UnregisteredEditTransport` refuses before the ledger). `visual_composition.visual_pipeline_verifier_from_settings`: evaluation role enabled keeps the old path; otherwise only the arm binding or a `ClaudeSetupError` (never an evaluation-purpose edit spend). `config.py`: `claude_verifier_beside_primary_arm` stays for `claude.roles.verification` beside a declared arm; the new accepted route is `edit_arm_verifier` (correction profile, the arm grants `verification_primary` explicitly, no enabled generation pipeline). The non-Claude cloud verifier branch reads the rule table (`configured_verifier_rule`; the message lists `VERIFIER_PROVIDER_RULES`).
+- Ruling 5: `ClaudeWindowRefusedError` (codes `window_exhausted`, `arm_job_not_registered`), mapped in `ClaudeVisualVerifierTransport._complete_escalated` only when the binding sets `window_refusal_is_unverified` (generation keeps its own codes); `VisualVerifier._send` maps it to `VisualVerifierError(claude_request_refused, reason=...)`; `PipelineVisualVerifier._verify` raises `VisualVerificationUnverifiedError`; `correction_pipeline` catches it, sets `visual=None` and appends the reason to the gate decision's codes (needs_review: `visual_verification_missing` + `window_exhausted`).
+- S4: neutral label constant `PRIMARY_VLM_ROUTE_TRIGGER` (`vlm_provider_ids.py`, value byte-identical); `CLAUDE_PRIMARY_VLM_TRIGGER` aliases it; `merged_vlm_service.py` no longer spells the literal. `route == "claude"` stays `protocol-bound` (the only merged-route adapter).
+
+### Decision for the PM (conservative choice made, reversible)
+- **Ruling 3 (finding 1) cannot apply to the four byte-pinned shipped stacks.** The strict check (arm declared -> compare listed verifiers with `claude.model_id`) made the committed `dev` profile + the frozen overlays 412/429/439/451 unloadable (83 failures: `test_call_limit_null` shipped-stack resolution, `test_claude_arm_config`, `test_claude_arm_report`, `test_route_a_config`, `test_pcr2_measure`), because `configs/dev.yaml` lists `claude-haiku-5-5` as the placement verifier while the frozen overlays make Haiku the placer; the overlays cannot be edited. Choice: the arm-model comparison applies to every arm window except the four legacy decisions (`legacy_window`); for those the runtime placement judgement (`placement_verification.py:291-299`) already refuses a verifier that is a placing model, so the shipped pairing never attests (named residual). New windows (525 and any non-legacy decision) are checked at load. If the PM wants the legacy stacks refused too, `configs/dev.yaml` and the example profiles must first stop listing Haiku (changes the shipped recipe; the user's call). One shipped fixture changed: `test_route_a_config` decision 999 now lists a local verifier.
+
+### Tests per slice (all CPU, no network, no paid call)
+- S1/S2: `tests/unit/test_provider_windows.py` (36: refusal matrix per surface, Gemini = `edit_provider_unsupported`, no window = `no_window`, str subclass/None/spelling, unreadable field = `profile_unreadable`); `test_r3_e2e_edit_driver.py` (100, Claude results unchanged; one line removed: the claude-verifier no longer counts as a "disabled hosted surface").
+- S3: `tests/unit/test_edit_window_profiles.py` (load rules A01/A06/A16/A18, finding 1, legacy windows never grant the edit verifier, same-model label A08, `independence_scope: model` overlay, unknown/missing scope refused) and `tests/unit/test_edit_arm_verifier.py` (28: books `verification_primary`/`escalation` in the arm window never `evaluation`; exhausted window -> `window_exhausted`, no extra call; two jobs racing for the last slot = one call, one row; generation binding keeps its own code; unregistered/mode-mismatch job refused before the ledger; no evaluation fallback; pipeline gives NEEDS_REVIEW `visual_verification_missing` + `window_exhausted`, a generic error is still FAILED; base-sha pins of `claude_call_ledger/arm_window_store/claude_arm_manifest/call_limits`; plan+edit+verify cycle on a ledger with old rows leaves them byte-identical, witness `admitted` +2, same arm_id).
+- S4: no new test; `test_claude_arm_route/service/labels`, `test_merged_vlm_*` unchanged and green. Overlay `configs/overlays/edit-attest-different-model.example.yaml` (`verification.independence_scope: model`) is loaded by a test. Non-Haiku explicit edit-window example overlay: `not_run` (needs a v2 job manifest with its sha and a new authorizing decision; docs-only at acceptance, PM's call).
+- Fixes to existing tests/registries caused by the new modules: `tests/support/config_effect_allowlist.py` (`provider_windows` reviewed unreachable: scripts-only), `edit_arm_verifier.py` added to the four evidence module manifests (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`; `test_evidence_hash_scopes` demands the full import closure), `test_automatic_add_config` stub gets `claude=None`.
+- Regression runs: set 1 (claude_arm_*, call_limit_null, config_key_effect, correction_pipeline*, evidence_hash_scopes, gemini_client_pin, generation_verif*, haiku_escalation, json_depth, knowledge_digest_v2, pcr2_measure, placement_verification*, requirement_pins, route_a_config, runtime_pins, verifier_attestation/select, vlm_provider_neutral, edit driver + 3 new files): 3208 passed, 20 failed = the three causes above, fixed. Set 2 (the manifest/qualification suites + the failed files rerun): 1619 passed, 3 skipped (Linux procfs, canonical `.venv`, ignored diagnostics). Earlier: merged_vlm_* 230 passed. `not_run`: the configs sweep beyond these files and the other 357-file importers (Ubuntu CI is canonical, rule 111), `test_r3_e2e_generation_driver`/`preflight*`, Windows+Linux dispatch.
+- ruff check: "All checks passed!" on the 23 changed `.py` files; `ruff format --check`: "23 files already formatted"; mypy on the 11 changed source files: "Success: no issues found in 11 source files" (once, after the last source edit; the manifest-only edits after it touch tuples of strings).
+
+### Mutants (8, scratch copy, focused files `test_provider_windows`, `test_edit_window_profiles`, `test_edit_arm_verifier`, `test_r3_e2e_edit_driver`, `-x`, one worker; unmutated copy passes 92 tests, so kills are real)
+M1 verifier grant not required (`provider_windows.py:114`), M2 edit job admitted under mode `generate` (`edit_arm_verifier.py:101`), M3 unverified mapping without the binding flag (`claude_visual_transport.py:225`), M4 config accepts the Claude verifier without the explicit grant (`config.py:11387`), M5 pipeline drops the unverified reason (`correction_pipeline.py:1771`), M6 `arm_job_not_registered` removed from the refusal codes (`claude_capabilities.py:33`), M7 gate ignores hosted surfaces (`provider_windows.py` `_surface_reason` call), M8 any verifier error code mapped (`visual_composition.py`): all killed. Replays of old mutants: none (no earlier attempt).
+
+### Configuration audit (value -> validated key, example/profile, override test, refusal test)
+| Value | Key | Profile / example | Non-default override | Refusal |
+|---|---|---|---|---|
+| window size | `claude.escalation.primary_vlm_arm.max_window_calls` | dev + arm overlay (60), smoke profile (4) | `edit_window_raw` uses 4, `window_controller(limit=1)` | `test_call_limit_null` (null/missing) |
+| roles the window grants | `...primary_vlm_arm.granted_roles` | profile/overlay lists | `WITH_VERIFIER` vs `PLANNER_ONLY` | planner-only + claude verifier refused (A01); legacy fill never grants verifier |
+| window identity | `authorizing_decision`, `arm_id`, `job_manifest_*` | overlays | decision `525` vs `412` | other-decision manifest refused; unregistered/mode-mismatch job refused |
+| attesting verifier | `verification.provider_id/model_id/protocol/timeout_seconds` | dev, overlay | claude vs local | misspelt/retired/adapterless id refused (A06/A16) |
+| attest trust | `verification.independence_scope` | overlay `edit-attest-different-model` | `model` | unknown or missing refused |
+| attesting providers | `verification.attesting_providers` | profiles | unchanged meaning | not re-tested here (unchanged code; `test_verifier_attestation` green) |
+| cloud permission | `policy.allow_cloud`, `merged_vlm.mode` | profiles | `test_provider_windows` flips each | off = `cloud_policy_off`/`merged_step_off` |
+| listed placement verifiers | `post_edit_verification.verifiers` | local verifier in tests | independent id loads | arm model (and case/NFKC variants) refused for non-legacy windows |
+
+Retained literals in the changed path: stored roles `merged_vlm_primary`/`verification_primary`, trigger `primary_vlm_route`, `claude-api`, schema ids = `artifact-bound`; provider vocabulary, `EDIT_ADAPTER_ROLES`, `PLANNER_MEMBER_PROVIDERS`, `EDIT_ROUTE_BOUNDARIES`, `route == "claude"`, `ARM_EDIT_MODE`, refusal-code vocabulary, `edit_planner`/`edit_verifier` = `protocol-bound`; `ARM_WINDOW_REFUSAL_CODES` = `protocol-bound`; nothing `defect`. No new profile key, no model, count, route or provider hard-wired in logic.
+
+### Not done / for the PM
+- Docs once at acceptance (this slice is not final while the legacy-window decision is open): driver README, `docs/note/R3-haiku-primary-arm.md`, a new note + index row, `implementation-notes.md`, config docs.
+- Gemini edit planner/verifier adapters: T-GEMINI-EDIT-VLM (unsupported, closed reason today).
+- Legacy-window decision above; edit planner under legacy windows unchanged.
+
+## AUTO PROGRESS 2026-10-30T03:16:50+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-neutral):
+  - `## r3-vlm-neutral-20261030`
+  - `M scripts/r3_e2e/run_generation_e2e.py`
+  - `M src/image_correction/claude_capabilities.py`
+  - `M src/image_correction/claude_settings.py`
+  - `M src/image_correction/claude_visual_transport.py`
+  - `M src/image_correction/config.py`
+  - `M src/image_correction/correction_pipeline.py`
+  - `M src/image_correction/merged_vlm_service.py`
+  - `M src/image_correction/visual_composition.py`
+  - `M src/image_correction/visual_verifier.py`
+  - `M src/image_correction/vlm_provider_ids.py`
+  - `M tasks/R3_VLM_EDIT_NEUTRAL_TASK.md`
+  - `M tests/unit/test_r3_e2e_edit_driver.py`
+  - `M tests/unit/test_route_a_config.py`
+  - `?? src/image_correction/edit_arm_verifier.py`
+  - `... 4 more lines`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-neutral/tests/unit/test_edit_arm_verifier.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-neutral/tests/unit/test_edit_window_profiles.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-neutral/tests/unit/test_provider_windows.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-neutral/src/image_correction/provider_windows.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-neutral/tasks/R3_VLM_EDIT_NEUTRAL_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-neutral/src/image_correction/merged_vlm_service.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-neutral/src/image_correction/claude_settings.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-neutral/src/image_correction/vlm_provider_ids.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-neutral/tests/unit/test_route_a_config.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-neutral/tests/unit/test_claude_arm_config.py`
+- last assistant text: Using Edit to append instead.

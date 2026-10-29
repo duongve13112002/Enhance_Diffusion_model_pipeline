@@ -85,6 +85,7 @@ from image_correction.requirement_planner import (
     bind_merged_plan,
     merged_review_ledger,
 )
+from image_correction.vlm_provider_ids import PRIMARY_VLM_ROUTE_TRIGGER
 
 if TYPE_CHECKING:
     from image_correction.config import MergedVlmSettings, RequirementPlannerSettings
@@ -903,7 +904,7 @@ class MergedVlmService:
             refusal = CLAUDE_JOB_NOT_REGISTERED
         if refusal is not None:
             descriptor = route.descriptor
-            state.trigger = "primary_vlm_route"
+            state.trigger = PRIMARY_VLM_ROUTE_TRIGGER
             state.attempts.append(
                 PlannerAttemptEvidence(
                     provider_id=descriptor.provider_id,
@@ -911,13 +912,20 @@ class MergedVlmService:
                     runtime_revision=descriptor.runtime_revision,
                     attempt=PlannerAttemptKind.NORMAL,
                     outcome=PlannerAttemptOutcome.PROVIDER_FAILURE,
-                    escalation_trigger="primary_vlm_route",
+                    escalation_trigger=PRIMARY_VLM_ROUTE_TRIGGER,
                 )
             )
             state.claude_failure = state.failure = refusal
             return
         await self._escalate(
-            step, rendered, structured, plan_required, state, route, "primary_vlm_route", work_end
+            step,
+            rendered,
+            structured,
+            plan_required,
+            state,
+            route,
+            PRIMARY_VLM_ROUTE_TRIGGER,
+            work_end,
         )
 
     async def _local(
@@ -1071,7 +1079,7 @@ class MergedVlmService:
                 # per-request trigger and only when the profile allows it.
                 if (
                     previous is None
-                    or trigger not in {"per_request", "primary_vlm_route"}
+                    or trigger not in {"per_request", PRIMARY_VLM_ROUTE_TRIGGER}
                     or route.repair_attempts < 1
                     or state.claude_failure in UNREPAIRABLE_CODES
                 ):
@@ -1102,7 +1110,7 @@ class MergedVlmService:
             # The arm's call is its first attempt, not a fallback after a local one (decision 412).
             first_kind = (
                 PlannerAttemptKind.NORMAL
-                if trigger == "primary_vlm_route"
+                if trigger == PRIMARY_VLM_ROUTE_TRIGGER
                 else PlannerAttemptKind.FALLBACK
             )
             kind = PlannerAttemptKind.REPAIR if repair else first_kind
@@ -1399,7 +1407,7 @@ class MergedVlmService:
                 else PlannerServiceDecision.NEEDS_REVIEW
             ),
             fallback_used=(
-                accepted and state.route == "claude" and state.trigger != "primary_vlm_route"
+                accepted and state.route == "claude" and state.trigger != PRIMARY_VLM_ROUTE_TRIGGER
             ),
         )
         trusted = (

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
@@ -25,6 +25,22 @@ class ClaudeSetupError(ValueError):
     """
 
     code: str = "claude_setup_refused"
+
+
+WINDOW_EXHAUSTED_CODE: Final = "window_exhausted"
+# Protocol-bound: why an arm-window call (an edit verification) was not made; every one of them
+# leaves the result unverified, never a pass and never a local fallback (decisions 412, 527).
+ARM_WINDOW_REFUSAL_CODES: Final = frozenset({WINDOW_EXHAUSTED_CODE, "arm_job_not_registered"})
+
+
+class ClaudeWindowRefusedError(ClaudeSetupError):
+    """The arm window did not admit the call (spent, refused or unregistered); nothing was sent."""
+
+    def __init__(self, code: str = WINDOW_EXHAUSTED_CODE) -> None:
+        if code not in ARM_WINDOW_REFUSAL_CODES:
+            raise ValueError("unknown arm window refusal code")
+        super().__init__("The primary VLM arm window did not admit the call.")
+        self.code = code
 
 
 class ClaudeImageTransferError(ClaudeSetupError):

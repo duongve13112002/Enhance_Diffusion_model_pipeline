@@ -63,7 +63,6 @@ from typing import Any, ClassVar, Final, Protocol, TypedDict, runtime_checkable
 
 from pydantic import TypeAdapter, ValidationError
 
-from image_correction.claude_settings import CLAUDE_PRIMARY_VLM_ROLE
 from image_correction.config import (
     ConfigurationError,
     ResolvedRuntimeSettings,
@@ -108,6 +107,7 @@ from image_correction.method_comparison import method_labels
 from image_correction.outbound_tls import OutboundTlsError
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.planner_attribution import summarize_attributions
+from image_correction.provider_windows import edit_cloud_refusal
 from image_correction.vlm_arm import (
     ARM_UNLABELLED,
     VlmArm,
@@ -199,9 +199,11 @@ _GPU_PROBE_TIMEOUT_SECONDS: Final = 15.0
 class E2EError(RuntimeError):
     """A setup or input refusal of the driver, with a fixed ``code``."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, reason: str | None = None) -> None:
         super().__init__(code)
         self.code = code
+        # The closed cause behind a generic code (for example a cloud-permission rung); never text.
+        self.reason = reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -1896,94 +1898,27 @@ def _claude_counter(resolved: ResolvedRuntimeSettings) -> CallCounter | None:
     )
 
 
-# Protocol-bound: the planner chain members and editor data boundaries that cannot reach a
-# non-Claude hosted provider. Anything else (a new member kind, a new boundary) is refused.
-_EDIT_CLOUD_PLANNER_MEMBERS: Final = frozenset({"local_vlm", "claude", "claude_escalation"})
-_EDIT_CLOUD_ROUTE_BOUNDARIES: Final = frozenset({"project_operated", "self_hosted"})
-
-
-def _enabled(block: Any) -> bool:
-    """Whether an optional settings block is present and switched on; a missing field is on."""
-
-    return block is not None and getattr(block, "enabled", True) is not False
-
-
-def _edit_cloud_surfaces_are_claude_only(settings: Any) -> bool:
-    """Whether every hosted surface ``policy.allow_cloud`` could open is a budgeted Claude one.
-
-    Each Claude call reserves from the Claude ledger (price and count) before any network I/O
-    (``claude_client`` reserve), so the Claude roles the profile enables are budgeted; a Gemini
-    editor route, ``editor.gemini``, the Gemini planner, the Gemini diagnostic and a third-party
-    Images route are not, and refuse.
-    """
-
-    if _enabled(getattr(settings, "vlm_diagnostic", None)):
-        # Its provider is ``gemini_developer_api`` only (``VlmDiagnosticSettings.provider``).
-        return False
-    pipeline = getattr(settings, "generation_pipeline", None)
-    if pipeline is not None and getattr(pipeline, "enabled", True) is not False:
-        return False
-    editor = settings.editor
-    if _enabled(getattr(editor, "gemini", None)):
-        return False
-    for route_id, route in editor.services.items():
-        if getattr(route, "enabled", True) is False:
-            continue
-        if route.protocol == "gemini_interactions" or route.backend == "gemini":
-            return False
-        if editor.route_data_boundary(route_id) not in _EDIT_CLOUD_ROUTE_BOUNDARIES:
-            return False
-    planner = getattr(settings, "requirement_planner", None)
-    if planner is not None:
-        if _enabled(planner.gemini_fallback):
-            return False
-        members = {member.member for member in planner.chain}
-        if not members <= _EDIT_CLOUD_PLANNER_MEMBERS:
-            return False
-    # The verifier is the local deployment or the budgeted Claude API (decision 429); no other id.
-    return bool(settings.verification.provider_id in {"local", "claude"})
-
-
 def edit_cloud_permitted(settings: Any) -> bool:
     """Fail-closed allowlist: may an edit plan carry ``allow_cloud: true`` on this profile?
 
-    True only when ALL hold, and an unreadable or unknown field counts as a failure:
-    (a) the decision-412 primary Haiku arm is on (``claude`` enabled, escalation enabled, role
-    ``merged_vlm_primary`` on with a declared window; its trigger label ``primary_vlm_route`` is
-    bound to that role by ``claude_settings``) with the merged step on; (b) ``policy.allow_cloud``
-    is true, so the runtime's own request-policy check (``correction_runtime``
-    ``_validate_request_policy``) never sees a wider request than the deployment; (c) every
-    other hosted surface is a ledgered Claude one (``_edit_cloud_surfaces_are_claude_only``).
+    The rules live in ``provider_windows.edit_cloud_refusal`` (decisions 526, 527): a provider
+    window the profile declares, ledgers and grants the edit planner to, and every other hosted
+    surface owned by a provider whose adapter and window grant its role. Any provider (Claude
+    today; Gemini is the closed ``edit_provider_unsupported`` refusal until it has an adapter) opens
+    it by profile values; nothing here names one.
     """
 
-    try:
-        claude = settings.claude
-        escalation = claude.escalation
-        merged = settings.merged_vlm
-        return bool(
-            settings.policy.allow_cloud is True
-            and claude.enabled is True
-            and claude.ledger is not None
-            and escalation.enabled is True
-            and escalation.allows(CLAUDE_PRIMARY_VLM_ROLE) is True
-            and escalation.primary_vlm_arm.declared is True
-            and merged.mode == "on"
-            and _edit_cloud_surfaces_are_claude_only(settings)
-        )
-    except (AttributeError, TypeError, KeyError, ValueError):
-        # Includes ConfigurationError (a ValueError): an unreadable surface is never permitted.
-        return False
+    return edit_cloud_refusal(settings) is None
 
 
 def require_edit_cloud_permission(settings: Any, plan: RunPlan) -> None:
     """Authorize an edit plan's ``allow_cloud`` against the loaded profile, or refuse the run."""
 
-    if (
-        plan.edit is not None
-        and plan.edit.policy.allow_cloud
-        and not edit_cloud_permitted(settings)
-    ):
-        raise E2EError("plan_cloud_edit_unsupported")
+    if plan.edit is None or not plan.edit.policy.allow_cloud:
+        return
+    reason = edit_cloud_refusal(settings)
+    if reason is not None:
+        raise E2EError("plan_cloud_edit_unsupported", reason=reason)
 
 
 def _require_edit_profile(

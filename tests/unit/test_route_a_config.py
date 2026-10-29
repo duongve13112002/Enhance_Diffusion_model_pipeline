@@ -487,6 +487,13 @@ def test_route_a_books_into_the_window_the_profile_declares(decision: str) -> No
         # 456), so a new window writes the current id (MERGE-VLMN).
         raw = edited("verification.provider_id", "claude", raw)
         raw = edited("generation_pipeline.retrieval.concept_selection.provider_id", "claude", raw)
+        # A new window places with the arm model, so the listed placement verifier must be another
+        # one (decisions 502, 526); only the four pinned windows keep the shipped Haiku listing.
+        raw = edited(
+            "correction.review.automatic_add.post_edit_verification.verifiers",
+            [{"provider_id": "local", "model_id": "qwen35-2b"}],
+            raw,
+        )
 
     configured = RuntimeSettings.model_validate(raw)
 

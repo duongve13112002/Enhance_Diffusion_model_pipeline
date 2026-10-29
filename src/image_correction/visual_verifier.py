@@ -131,6 +131,19 @@ class VisualVerifierError(RuntimeError):
         self.reason = reason
 
 
+class VisualVerificationUnverifiedError(RuntimeError):
+    """The verification was not made and the result stays unverified (decision 527).
+
+    Raised for a closed refusal of the verifier's arm window (``reason`` is its code, for example
+    ``window_exhausted``); the pipeline records the reason and continues without a visual report.
+    It is never a pass and never a fallback to another verifier.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__("Visual verification was not made; the result stays unverified.")
+        self.reason = reason
+
+
 def failure_reason(error: BaseException) -> str:
     """The closed reason of a transport exception: an allowlisted code, else a generic label."""
 

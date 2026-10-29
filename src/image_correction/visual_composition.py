@@ -25,6 +25,7 @@ from pydantic import (
 from image_correction.admitted_threads import OperationGroup, run_admitted_thread
 from image_correction.audit_plan import RequirementKind, RequirementStatus
 from image_correction.auto_reference_audit import inline_judgement
+from image_correction.claude_capabilities import ARM_WINDOW_REFUSAL_CODES
 from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.count_removal import CountBinding, count_bindings
@@ -60,6 +61,7 @@ from image_correction.visual_verifier import (
     VerificationReference,
     VerificationRequirementInput,
     VisualVerificationRequest,
+    VisualVerificationUnverifiedError,
     VisualVerifier,
     VisualVerifierCall,
     VisualVerifierError,
@@ -610,7 +612,16 @@ class PipelineVisualVerifier:
         escalation = self._escalation
         job_id = self._escalation_job_id
         if escalation is None or job_id is None:
-            return await self._verifier.verify_live(request, **deadline)
+            try:
+                return await self._verifier.verify_live(request, **deadline)
+            except VisualVerifierError as refused:
+                # An arm window that did not admit the call leaves the result unverified; the
+                # code is the closed one only the arm-bound transport raises (decision 527).
+                if refused.code == "claude_request_refused" and refused.reason in (
+                    ARM_WINDOW_REFUSAL_CODES
+                ):
+                    raise VisualVerificationUnverifiedError(refused.reason) from None
+                raise
         from image_correction.claude_visual_transport import local_verification_failed
 
         window_routed = await escalation.window_route(job_id) is not None
@@ -997,10 +1008,40 @@ def visual_pipeline_verifier_from_settings(
 
         if allow_cloud is not True:
             raise ValueError("Request policy forbids cloud verification")
-        cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
-        cloud_transport = ClaudeVisualVerifierTransport(
-            claude_stage_client_from_settings(resolved), evidence_store, allow_cloud=allow_cloud
-        )
+        claude = resolved.settings.claude
+        cloud_transport: VisualProviderTransport
+        if claude is not None and claude.roles.verification.enabled:
+            # The correction verifier on the evaluation budget; the loader refuses it beside a
+            # declared arm window, where the edit verifier below books inside the window.
+            cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
+            cloud_transport = ClaudeVisualVerifierTransport(
+                claude_stage_client_from_settings(resolved), evidence_store, allow_cloud=allow_cloud
+            )
+        else:
+            # Decisions 526, 527: inside the arm's window only, never an evaluation-purpose spend.
+            from image_correction.claude_runtime import verified_claude_runtime_revision
+            from image_correction.edit_arm_verifier import edit_arm_transport
+
+            if claude is None or escalation_job_id is None:
+                raise ValueError("the arm edit verifier needs the Claude profile and a job id")
+            cloud_transport = edit_arm_transport(
+                resolved,
+                job_id=escalation_job_id,
+                original_prompt_sha256=context.original_prompt_sha256,
+                evidence_store=evidence_store,
+            )
+            selection = resolved.settings.verification
+            cloud_settings = VisualVerifierSettings(
+                independence_scope=selection.independence_scope,
+                verifier_provider_id=PROVIDER_CLAUDE,
+                verifier_model_id=selection.model_id,
+                verifier_runtime_revision=verified_claude_runtime_revision(),
+                protocol=selection.protocol,
+                timeout_seconds=selection.timeout_seconds,
+                max_response_bytes=claude.max_response_bytes,
+                max_prompt_bytes=claude.max_prompt_bytes,
+                max_images=claude.max_images,
+            )
         verifier = VisualVerifier(resolved.project_paths.root, cloud_settings, cloud_transport)
         return PipelineVisualVerifier(
             context=context,
