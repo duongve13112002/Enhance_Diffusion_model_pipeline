@@ -49,6 +49,7 @@ from image_correction.correction_jobs import (
     CorrectionJobStoreError,
     DurableCorrectionJob,
 )
+from image_correction.correction_licence import delivered_licence
 from image_correction.correction_runtime import (
     CorrectionPlanningAlreadyActiveError,
     CorrectionRuntimeAdmissionError,
@@ -57,6 +58,7 @@ from image_correction.correction_runtime import (
     DurableCorrectionRuntime,
 )
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, require_json_depth
+from image_correction.licence_provenance import LicenceEntry, LicenceProvenanceError
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.service_demand import PROCESS_DEMAND
@@ -193,6 +195,11 @@ class CorrectionJobReceipt(CorrectionJobsApiModel):
     deliverable: CorrectionDeliverableDocument | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # R-238: the licence and attribution or ShareAlike duty of every duty-carrying reference the
+    # delivered image's chain sent to the editor; absent when it sent none, and
+    # ``licence_unreadable`` (never an empty list) when the stored report could not be read.
+    licence: tuple[LicenceEntry, ...] = Field(default=(), exclude_if=lambda value: not value)
+    licence_unreadable: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class CorrectionAuthorizationReceipt(CorrectionJobsApiModel):
@@ -1194,7 +1201,11 @@ def create_correction_jobs_app(
                 run_non_abandonable_thread(_deliverable_document, runtime.store, job),
                 deadline_monotonic=deadline,
             )
-            return _job_response(job, 200, limits, partial, deliverable)
+            licence, unreadable = await operations.run(
+                run_non_abandonable_thread(_licence_entries, runtime.store, job, deliverable),
+                deadline_monotonic=deadline,
+            )
+            return _job_response(job, 200, limits, partial, deliverable, licence, unreadable)
         except CorrectionAuthenticationError as error:
             return _error(error.status_code, error.code, limits)
         except TimeoutError:
@@ -1914,6 +1925,22 @@ def _deliverable_document(
         return None
 
 
+def _licence_entries(
+    store: CorrectionJobStore,
+    job: DurableCorrectionJob,
+    deliverable: CorrectionDeliverableDocument | None,
+) -> tuple[tuple[LicenceEntry, ...], bool]:
+    """The delivered image's licence entries and whether its stored report was unreadable."""
+
+    if deliverable is None:
+        return (), False
+    try:
+        entries = delivered_licence(store, job.job_id)
+    except LicenceProvenanceError:
+        return (), True
+    return tuple(LicenceEntry.model_validate(item) for item in entries), False
+
+
 def _owned_job_or_none(
     runtime: DurableCorrectionRuntime, job_id: str, actor_id: str
 ) -> DurableCorrectionJob | None:
@@ -1998,6 +2025,8 @@ def _job_response(
     limits: CorrectionJobsApiLimits,
     partial: CorrectionPartialResult | None = None,
     deliverable: CorrectionDeliverableDocument | None = None,
+    licence: tuple[LicenceEntry, ...] = (),
+    licence_unreadable: bool = False,
 ) -> Response:
     content = CorrectionJobReceipt(
         job_id=job.job_id,
@@ -2012,6 +2041,8 @@ def _job_response(
         candidate_review_mode=job.candidate_review_mode,
         partial_result=partial,
         deliverable=deliverable,
+        licence=licence,
+        licence_unreadable=licence_unreadable,
     ).model_dump(mode="json")
     encoded = json.dumps(content, separators=(",", ":")).encode()
     if len(encoded) > limits.max_response_bytes:

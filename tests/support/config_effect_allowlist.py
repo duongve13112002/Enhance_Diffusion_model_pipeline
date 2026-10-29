@@ -192,6 +192,12 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "reference_bundles.FrozenReferenceBundle",
+        "a stored caller bundle read back by the licence provenance check (evidence data frozen "
+        "at submission), not profile settings; its limits arrive through the scanned "
+        "ReferenceBundleSettings",
+    ),
+    (
         "judging_report.JudgingProfile",
         "the R-261 report script's own profile (thresholds and latency limits of one offline "
         "report), not a runtime or served profile; every key is required",
@@ -225,6 +231,11 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "knowledge_concept_labels.ConceptLabelApproval",
         "the user's recorded approval (decision ids and verbatim quotes) bound by sha256 to a "
         "label table; evidence data read by set-concept-labels, not operator profile settings",
+    ),
+    (
+        "licence_provenance.LicenceEntry",
+        "an R-238 licence entry (evidence data copied from a frozen rights policy) validated "
+        "from stored records and receipts; not profile settings",
     ),
     ("reference_bundles.ReferenceBundleSettings", _INJECTED),
     ("knowledge_import.KnowledgeImportLimits", _INJECTED),

@@ -170,6 +170,15 @@ def license_class_permits(
     return name is None or use in uses.get(name, frozenset())
 
 
+def is_rights_class_license(license_id: str | None) -> bool:
+    """Whether a frozen licence id is an exact ``rights-class:`` marker.
+
+    Provenance uses this, not :func:`license_class_permits`: a look-alike marker is refused as a
+    permission but is not a user-declared class, so a duty it carries is still recorded."""
+
+    return license_id is not None and license_id.startswith(RIGHTS_CLASS_PREFIX)
+
+
 def rights_class_license_id(name: str) -> str:
     return RIGHTS_CLASS_PREFIX + validate_rights_class_name(name)
 
@@ -182,6 +191,7 @@ __all__ = [
     "RightsClassUses",
     "canonical_rights_class_uses",
     "class_permits",
+    "is_rights_class_license",
     "license_class_permits",
     "parse_rights_class_uses",
     "rights_class_license_id",
