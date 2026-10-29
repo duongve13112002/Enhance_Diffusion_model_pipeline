@@ -629,24 +629,35 @@ POST_R1_DIGESTS = {
 # reproduce POST_R1_DIGESTS. Digests before: dev+bare 023de00a..., arm412 75d584b8..., base439
 # 93dfc4a1..., pc_r1 7d162e62..., pc_r2 92041b8f..., local 7fe376a9..., linux-h200+bare
 # d7b6d994..., arm412 dda29c09....
+# R3-AUTO-B1 (R-028, decision 512): all eight below also carry the required
+# ``correction.global_structure`` block; the test deletes it before the POST_R1 comparison and all
+# eight still reproduce POST_R1_DIGESTS. Digests before: dev+bare d3ba898f..., arm412 cecb97ef...,
+# base439 12ce03dd..., pc_r1 7a8365ef..., pc_r2 cf33d240..., local 7470fcbf..., linux-h200+bare
+# 702a694f..., arm412 8acdc719....
 # T-AUTO-GAPS D1 (R-260): all eight below also carry the required ``correction.clarification``
 # block; the test deletes it before the POST_R1 comparison and all eight still reproduce
 # POST_R1_DIGESTS. Digests before: dev+bare d3ba898f..., arm412 cecb97ef..., base439 12ce03dd...,
 # pc_r1 7a8365ef..., pc_r2 cf33d240..., local 7470fcbf..., linux-h200+bare 702a694f...,
 # arm412 8acdc719...; deleting that one block reproduces each of them (checked).
+# MERGE-1029d: every merged pin carries both required blocks, ``correction.clarification``
+# (D1+D2) and ``correction.global_structure`` (B1). Deleting both reproduces the common-base pin
+# (the previous digests named in these comments), deleting only ``global_structure`` the D1+D2
+# pin and deleting only ``clarification`` the B1 pin; checked for all 24 pinned keys of this suite,
+# test_call_limit_null and test_vlm_provider_neutral (tasks/R3_AUTO_GAPS_TASK.md).
+# The test below deletes both blocks before the POST_R1 comparison.
 MERGED_DIGESTS = {
-    "dev+bare": "8a7890aaf50c2c94a39764144d3342d66b1e2d91cf538f78241c39fbbe2df8c7",
-    "dev+arm412": "d5bcd3fcab8db1ec4ce7c1f766fb2ece93bd41ef4d1a5f7e25299499b8ad1081",
-    "dev+base439": "1ac0eec75c28b35fc8b83c1516a9c130cf26194a1aee0c7c9fe3c2f8f3ff30d0",
-    "dev+pc_r1": "1c245fb49342b48232dee5d9653958af21786cb35897edd7dc56ee2bce4d5ee6",
-    "dev+pc_r2": "cddb2a3d216fdabb760396fb607363e8b540d1824ca0664f828a8c7311bd208d",
-    "dev+local": "10131921d4c1f674f3397d2f70b15204e512c913d32cb9a9e3c7bcf653128ff9",
+    "dev+bare": "b694449e2547b778da738962fe0b4607037f46ff278b00100d73612fe57c7700",
+    "dev+arm412": "e043644159184a4730e1ae12ee76bb1e106a38f61b80b31352b8fd32e40a10dd",
+    "dev+base439": "e8b3b2a46d7bbe4fa32e35d58589669dba8272d98fdcc6579d69ba1bde5d293d",
+    "dev+pc_r1": "6fa27eba07cdaecc20a890cff952b7ab6d7ac351b38f79c269f894daa310f450",
+    "dev+pc_r2": "ec81ada1c00b2695b6f94fd53a22fbe56edca486c193cd1a68eaac964594e9c7",
+    "dev+local": "9e8dab1747944c402045898b931a361ccd9db1c54fb5ce2aa73fdd9057170cea",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "107111cece43fa39891a55a9d1df6c1620f63144add69f831e58d990312933bd",
-    "linux-h200+arm412": "4a61ddecc41b5e06cb71080df7c282146a8b6b614fe7da6bea417523aeba459c",
+    "linux-h200+bare": "f89e0dbda91ee89082e81341adb5115fefb28aedd32fb1c25d84dfb8f437160b",
+    "linux-h200+arm412": "0843669fde595d9adf5c8b168b642b19e2005f4d4fa5fd2dbca551a9c16e708e",
 }
 
 
@@ -775,6 +786,8 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
         del pipeline["correction"]["permissions"]["change_kind_ceiling"]
     # T-AUTO-GAPS D1 (R-260): the required clarification block is the last correction key.
     del payload["correction"]["clarification"]
+    # R3-AUTO-B1 (R-028, decision 512): the required pixel-metric parameters block.
+    del payload["correction"]["global_structure"]
     # R3-FEATURES-E1: the reference long sides and the three declared-off request blocks.
     if pipeline is not None:
         del pipeline["reference_send"]["reference_long_side"]

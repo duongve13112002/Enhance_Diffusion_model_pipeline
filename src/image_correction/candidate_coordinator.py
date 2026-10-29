@@ -71,6 +71,10 @@ from image_correction.deterministic_composite import (
     verify_composite_outcome,
 )
 from image_correction.editor_contracts import EditorResultStatus, EditorSupportCode
+from image_correction.global_structure_metrics import (
+    GlobalStructureParameters,
+    measure_global_structure,
+)
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
     JsonDepthError,
@@ -386,10 +390,17 @@ class CandidateCoordinatorSettings:
     # Decision 502. Safety-bound: absent means an automatic ADD placement never passes (it ends
     # at G17 unverified); production wiring passes ``automatic_add.post_edit_verification``.
     placement_verification: PlacementVerificationPolicy | None = None
+    # R-028 (decision 512). Safety-bound: absent means no pixel evidence can be re-gated, so a
+    # global edit never auto-passes; production wiring passes ``correction.global_structure``.
+    global_structure: GlobalStructureParameters | None = None
 
     def __post_init__(self) -> None:
         if type(self.allow_global_edit) is not bool:
             raise ValueError("deployment global permission must be boolean")
+        if self.global_structure is not None and not isinstance(
+            self.global_structure, GlobalStructureParameters
+        ):
+            raise TypeError("global structure parameters are invalid")
         if self.placement_verification is not None:
             from image_correction.placement_verification import PlacementVerificationPolicy
 
@@ -3449,10 +3460,41 @@ class CandidateCoordinator:
                 ResultGateInput,
                 apply_result_gate,
             )
+            from image_correction.structural_verification import GlobalStructurePixelInput
             from image_correction.support_assembly import _preservation_bindings
             from image_correction.verification_contracts import FrozenRequirement
 
             _, goals, _ = _preservation_bindings(plan.plan)
+            # R-028 (decision 512): the recorded pixel report is measured again from the stored
+            # source and the stored raw candidate (a record is never trusted for its numbers) and
+            # re-gated against the thresholds of THIS deployment, never against any carried by the
+            # record. ``structure_verified`` passes nothing without a report; the unverified-only
+            # policy replays one if present.
+            recorded = decision.structural_verification
+            pixel_report = None if recorded is None else recorded.pixel
+            pixels = None
+            if pixel_report is not None:
+                if self._settings.global_structure is None:
+                    return False
+                sources = self._artifact_bytes(result.job_id, CorrectionArtifactKind.SOURCE_IMAGE)
+                if (
+                    len(sources) != 1
+                    or sources[0][0] != technical.source_sha256
+                    or measure_global_structure(
+                        sources[0][1], candidate.data, self._settings.global_structure
+                    )
+                    != pixel_report
+                ):
+                    return False
+                pixels = GlobalStructurePixelInput(
+                    parameters=self._settings.global_structure,
+                    report=pixel_report,
+                    # The pipeline gated with the same profile mode; a different mode re-gates to
+                    # a different decision and the replay refuses it.
+                    decides=self._settings.automatic_global_pass == "structure_verified",
+                )
+            elif self._settings.automatic_global_pass == "structure_verified":
+                return False
             fresh = apply_result_gate(
                 ResultGateInput(
                     execution_status=CandidateExecutionStatus.READY,
@@ -3466,6 +3508,7 @@ class CandidateCoordinator:
                     # re-gate; an advisory pass therefore never re-gates equal (fail closed).
                     optional_policy=BLOCK_OPTIONAL_CHECKS,
                     require_global_structure=True,
+                    global_structure_pixels=pixels,
                     technical_report=technical,
                     visual_report=visual,
                 )
@@ -3811,6 +3854,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         allow_global_edit=resolved.settings.policy.allow_global_edit,
         best_effort_edit=correction.best_effort_edit.enabled,
         automatic_global_pass=correction.review.automatic_global_pass,
+        global_structure=correction.global_structure,
         automatic_count_pass="count_verified" if attest else None,
         count_route=block.route,
         editor_placed_count=block.enforcement.editor_placed_add,

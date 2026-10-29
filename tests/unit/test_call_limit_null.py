@@ -1349,25 +1349,36 @@ STACKS: dict[str, Callable[[], Any]] = {
 # paths to the ``exclude`` below reproduces the previous pins for all seven stacks (f52be584 412,
 # a752f7a8 429, 19bbf4d5 439, 708cf444 451, 9763c6a6 claude-escalation, 067bc088 dev, 50d04d21
 # linux-h200).
+# R3-AUTO-B1 (R-028, decision 512): every stack moved by exactly the required
+# ``correction.global_structure`` block of the base profile (the 412/429/439/451 overlays are
+# byte-identical and carry no such key). Proof: adding ``correction.global_structure`` to the
+# ``exclude`` below reproduces the previous pins for all seven stacks (f805ee71 412, 149292a4 429,
+# 5cb535bd 439, f4754387 451, 6620aeb0 claude-escalation, 4f494c14 dev, 52800410 linux-h200).
 # T-AUTO-GAPS D1 (R-260): every stack moved by exactly the required ``correction.clarification``
 # block (``enabled: true``, ``max_question_characters: 200``). Proof: adding ``correction.
 # clarification`` to the ``exclude`` below reproduces the previous pins for all seven stacks
 # (f805ee71 412, 149292a4 429, 5cb535bd 439, f4754387 451, 6620aeb0 claude-escalation, 4f494c14
 # dev, 52800410 linux-h200; checked). The run-439 overlays and the 412/429/451 manifests are
 # untouched.
+# MERGE-1029d: every merged pin carries both required blocks, ``correction.clarification``
+# (D1+D2) and ``correction.global_structure`` (B1). Deleting both reproduces the common-base pin
+# (the previous digests named in these comments), deleting only ``global_structure`` the D1+D2
+# pin and deleting only ``clarification`` the B1 pin; checked for all 24 pinned keys of this suite,
+# test_call_limit_null and test_vlm_provider_neutral (tasks/R3_AUTO_GAPS_TASK.md).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "4e4398505a4535ed4275987a239f7127505ff617576c757ddeab9aefecd542ab",
-    "429": "e6e8c9abeb5f53d3c4835c484a713ca29bc3144c50b3763e716d73479b8fce9d",
-    "439": "ead0536c103e7f13a5e617d7fa39bc3565ee3feee937f7a04eb253be0b12497c",
-    "451": "ead4a8eca559cd73bc5681dd1ab85f9b5f6210afa2a5f14efcfdabae8ec963b9",
-    "claude-escalation": "93597ed27abcea0f0f79702feae72e2e14fcd38c0495262aad1589fd4fca8792",
-    "dev": "12fef062f0135e713c0f10e72df847a611fbb6ba5ffa1e6e08c0526f2b415da7",
+    "412": "89537c92a3f8ca65dd12b529d9f30f63d858894612d0317a7ad37a3de7b2ede9",
+    "429": "7295cc293d254b0280bc0b2b36a96511d2c8e4ad55e0491d706b26e306ab94a7",
+    "439": "0cf68ba1e5eb7e5c90f6866b6e9adc4a38d4775a7fa704fa6441cda5e2ce7390",
+    "451": "698fcc891e39ad7a50781cfebbd03cded87118bfe7629404fbdc5244924cf68d",
+    "claude-escalation": "bf62bf5f659a3f517e7976bf482de785cdeb07d293908cfa391debad31fccc34",
+    "dev": "8f7468d33a8d6763976fbd133f838af77deab818988a7a4d3792addf6d372f50",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
     # (19a488ad... is the r3-merge pin). Proof: the stack dump with
     # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
     # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
-    "linux-h200": "acc5bc6681cb0a278e56ee27f8a2dbac2aa191d7f7043b60076941112ec8fd41",
+    # R3-AUTO-B1: the global_structure and clarification blocks (52800410... is the previous pin).
+    "linux-h200": "97707f5cff95e0e5a5ce47a845c214db402472bf65a22480fe22bdd8287ab64f",
 }
 
 

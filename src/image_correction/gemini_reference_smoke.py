@@ -357,6 +357,7 @@ IMPLEMENTATION_FILES = (
     "gemini_smoke.py",
     "generation_registry.py",
     "global_edits.py",
+    "global_structure_metrics.py",
     "gpu_lease.py",
     "gpu_ledger.py",
     "host_service_set.py",

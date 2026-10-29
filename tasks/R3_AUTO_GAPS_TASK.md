@@ -228,7 +228,7 @@ Method: the exits come from three code scans, not from memory. (1) Every non-PRO
 
 **Held for the PM (not changed).** (a) G34 route refusal (`route_refusal` in `_run_admitted`) ends `failed` even when an earlier route kept a candidate; the A1 table makes G34 a hard refusal by decision, so I left it. (b) G15/G21 raw delivery exists only where the composite names the attempt.
 
-## Handoff
+## Handoff (D1+D2)
 
 - **Current status (D1+D2, attempt 1, uncommitted, pending PM review):** D1 and D2 built; B1, C1, C2 not started.
 - **D1+D2 checks (each run once).** Targeted set 568 test files (importers of every changed module, every test reading `configs/`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, the four digest-pin suites, the planner and wire contract tests, `test_automatic_mode`, `test_automatic_gate_sweep`, the 4 new files) via `test_slot.py` at `-n 2`: 39,221 passed, 105 skipped (Linux-only/symlink/missing-artifact skips), 2 failed. Both failures fixed and rerun green: (1) `test_automatic_dispatch.py::test_add_parent_fails_with_the_placement_reason` used an outcome double without `reason_codes` (double extended); (2) `test_wp8_live_io.py::test_parity_constants_equal_the_server_code` caught a real hole: the WP8 live receipt parser (`wp8_live_io.py`) refused any receipt that carried `clarification`; fixed (key allowed and validated: schema `"1"`, interpretation vocabulary, non-empty question) with a new accept/refuse test. Rerun after the fixes: `test_wp8_live*`, `test_wp8_review_classes`, `test_json_depth`, `test_support_preview_wp8`, `test_deliverable_label`, `test_config_key_effect`, `test_automatic_dispatch`, `test_failure_exit_audit`, `test_clarification_flow`: all green. flake8 `src tests`, `ruff check`, `ruff format --check`, mypy `--platform win32` and `--platform linux`: clean (440 files each).
@@ -237,7 +237,151 @@ Method: the exits come from three code scans, not from memory. (1) Every non-PRO
 - **`not_run`:** full suite (CI canonical); live planner behaviour of `usable`/`none` on a real 2B model (no model call); generation-side passthrough of the question (decision 3 in the progress log); Hypothesis property for the question grammar (a 18-form table plus the character-range table cover it; none added); Windows+Ubuntu dispatch.
 - **Questions for the PM.** (1) G34 `route_refusal` after an earlier route kept a candidate ends `failed` (hard-refusal rule); should that deliver the earlier candidate? (2) Ignored `*.local.yaml` profiles (`configs/claude-vlm.local.yaml`, `configs/evaluation/*.local.yaml`) were not touched; any that carry a `correction` block need `clarification` or they are refused at load. (3) Wire v6 / prompt V16 change the planner prompt hash: the next live round re-baselines.
 - **What was already done (A1):** the sweep test `tests/unit/test_automatic_gate_sweep.py` (new, untracked until the PM commits), the legacy-branch finding (no production path creates a None-mode job; no code change), two mutants killed, the R-074 register correction text above. No runtime file changed. Scratch under `.tmp/t-auto-gaps-a1/` removed.
+
+## B1 build (R-028 pixel structure metrics; high-risk, decision 130; dark by default, decision 512)
+
+Rulings applied: R9, R10, R12 (metric parts), R13 (gap 3.5) of `t-auto-gaps-rulings.md`; pre-mortem Class 1, 7.4, 8.1, 8.4, 8.5, 9.3, 9.4, gap 3.5.
+
+### Fail-closed allowlist invariant (stated before code)
+
+A global edit is `UNCHANGED` (structure may auto-pass) **only if all of these hold**, each evidenced affirmatively; every other state is `CHANGED` or `UNVERIFIED`, never a pass:
+
+1. the VLM `StructuralComparison` is complete, non-empty, no object lost or added, identity and layout `passed` (existing rule, unchanged);
+2. AND a `GlobalStructureReport` is present, `measured`, bound to the technical report's source and candidate sha256, computed by the implementation version and the parameter digest of the **configured** `correction.global_structure` block (thresholds are never read from the record);
+3. AND the source has at least the texture floor of edge pixels (else `UNVERIFIED`), the candidate has at least the floor (else `CHANGED`), edge agreement (`min` of edge precision and recall) is at least `edge_agreement_min`, and the largest changed component fraction is at most `largest_changed_component_max_fraction`, both compared in exact rational arithmetic on integer counts.
+
+Anything else maps as: no report, invalid or mis-typed report, unmeasurable image (undecodable, canvas mismatch, too small, computation error), digest or version mismatch, mis-bound hashes, untrusted verifier: `UNVERIFIED`; a threshold breach or a lost texture: `CHANGED`. `CHANGED` beats `UNVERIFIED` beats `UNCHANGED` when the VLM and pixel parts disagree. No resize on a size mismatch; EXIF transposed and alpha composited on one matte for both images; no module state; deterministic integer maths; tie-break by scan order. `structure_verified` additionally needs `correction.global_structure` (a required block of every profile, no source default), the existing calibration record, and a coordinator whose configured parameters equal the recorded digest. Committed profiles keep `completed_unverified_only`.
+
+### Configuration impact
+
+New required block `correction.global_structure` (class `GlobalStructureParameters`, `src/image_correction/global_structure_metrics.py`), in every committed profile and example, no source default, no source ceiling: `edge_agreement_min`, `largest_changed_component_max_fraction`, `edge_min_gradient`, `edge_density_fraction`, `edge_match_tolerance_px`, `changed_dilation_px`, `min_changed_area_fraction`, `min_edge_pixel_fraction` (texture floor), `min_dimension_px`, `analysis_max_side_px`, `max_image_pixels`. Consumers: the pipeline (`CorrectionPipeline(global_structure=...)` via both routes and the composer) and the coordinator (`CandidateCoordinatorSettings.global_structure`). Digest pins of every profile move (a required block is in the identity payload); recomputed with each test's own procedure.
+
+### Research evidence
+
+| Question | Primary source | Result |
+|---|---|---|
+| Decode, EXIF transpose, alpha composite, RGB to luma APIs | Pillow 12.3.0 `Image.open`, `ImageOps.exif_transpose`, `convert("RGBA")`; the matte composite and luma are integer numpy (installed source; same decode calls as `preservation_metric.py` and `technical_verifier._decode_full_image`) | exists; used unchanged |
+| Array maths, run-length union-find, no scipy | numpy 2.5.3 (installed); `scipy` absent from `.venv` and `requirements*.txt` | integer-only numpy; no new dependency |
+| Luma weights | ITU-R BT.709 (0.2126 / 0.7152 / 0.0722) as integers 2126 / 7152 / 722 over 10000 | `protocol-bound` |
+| Hypothesis profile | hypothesis 6.168.3, `ci` profile derandomized | three properties in `test_global_structure_metrics.py` |
+
+Note: `docs/note/R3-global-structure.md` (indexed in `docs/note/README.md`) holds the method; code inspection and CPU unit tests only, no live inference.
+
+### Configuration audit (B1)
+
+Consumers: `CorrectionPipeline(global_structure=)` via `ReviewedCorrectionComposer`, `gemini_correction_route`, `openai_images_correction_route`; `CandidateCoordinatorSettings.global_structure` (replay). All rows: validated config `GlobalStructureParameters` (frozen, `extra=forbid`, no default); profile entry in all 12 committed profiles/examples with the same placeholder number; override test `test_each_value_can_be_overridden_and_changes_the_profile_and_the_pipeline_input`; refusal tests `test_a_missing_value_is_refused`, `test_an_invalid_value_is_refused`, `test_a_profile_without_the_block_is_refused` (all in `test_global_structure_config.py`); no-ceiling proof `test_the_block_has_no_source_default_and_no_source_ceiling`.
+
+| Key | Class | Committed value | Note |
+|---|---|---|---|
+| `edge_agreement_min` | configurable | 0.8 | float in (0,1]; exact-rational compare |
+| `largest_changed_component_max_fraction` | configurable | 0.1 | float in (0,1] |
+| `min_changed_area_fraction` | configurable | 0.005 | noise floor; float in (0,1] |
+| `min_edge_pixel_fraction` | configurable | 0.01 | texture floor; float in (0,1) |
+| `edge_min_gradient` | configurable | 48 | int >= 1 |
+| `edge_density_fraction` | configurable | 0.15 | float in (0,1) |
+| `edge_match_tolerance_px` | configurable | 2 | int >= 0 |
+| `changed_dilation_px` | configurable | 3 | int >= 0 |
+| `min_dimension_px` | configurable | 64 | int >= 3 |
+| `analysis_max_side_px` | configurable | 512 | int >= 3 |
+| `max_image_pixels` | configurable | 67108864 | int >= 1 |
+
+All eleven committed numbers are uncalibrated placeholders (decision 512); `structure_verified` stays off in every profile (`completed_unverified_only`) and also needs the existing `structure_calibration` record.
+
+Retained literals in the changed path: `GLOBAL_STRUCTURE_IMPLEMENTATION_VERSION = "1"` artifact-bound; `_ALPHA_MATTE = 128`, `_LUMA_WEIGHTS` / `_LUMA_SCALE` protocol-bound (fixed decode contract, bound into the report by the version); `SOBEL_MINIMUM_SIDE = 3` safety-bound (the 3x3 kernel needs it); the open/closed range bounds of the parameters safety-bound (a fraction outside them is meaningless); `GlobalStructureParameters | None = None` of the pipeline and coordinator safety-bound (no parameters means no pixel evidence, the gate returns unverified and the replay refuses `structure_verified`); reason-code strings protocol-bound; fixtures `test-only`. Defects: none.
+
+Moved pins (a required block is in every identity payload), each recomputed with the test's own procedure; deleting `correction.global_structure` from the resolved payload reproduces every previous pin: `test_auto_reference_off_golden` (9), `test_object_fit_config.PRE_BLOCK_DIGESTS` (9), `test_vlm_provider_neutral.MERGED_DIGESTS` (8, test also deletes the block before the POST_R1 comparison), `test_call_limit_null.RESOLVED_STACK_SHA256` (7, base profile only; the 412/429/439/451 overlays and manifests are byte-identical). Evidence-hash manifests of `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence` and `qwen21_qualification` list `global_structure_metrics.py` (closure test). `tests/support/config_effect_allowlist.py` lists `GlobalStructurePixelInput` as an injected pairing, not a profile root.
+
+### B1 build log
+
+Done (all under `<worktree>`; scratch in `.tmp/b1/`, remove before handoff):
+- `src/image_correction/global_structure_metrics.py` (new): `GlobalStructureParameters`, `GlobalStructureMeasurement` (integer counts, derived properties, exact `Fraction(repr(float))` threshold tests), `GlobalStructureReport`, `measure_global_structure` (EXIF transpose, alpha on matte 128, BT.709 integer luma, integer block mean, Sobel L1, top-density edge map with gradient floor, Chebyshev tolerance match, run-length union-find component, scan-order tie-break), `parameters_digest`. Versions: Pillow 12.3.0, numpy 2.5.3, Python 3.12.10, no scipy.
+- `structural_verification.py`: `StructuralDecision.pixel` (omitted when None), `GlobalStructurePixelInput`, `evaluate_global_structure(evidence, pixels=None, *, source_sha256, candidate_sha256)`; verdict severity changed > unverified > unchanged.
+- `result_gate.py`: `ResultGateInput.global_structure_pixels`; `correction_pipeline.py`: ctor `global_structure`, `_global_structure_pixels` at both gate sites; `correction_composition.py` (`global_structure_parameters_from`, composer arg) and both routes pass it; `config.py`: required `CorrectionSettings.global_structure`; 12 profiles/examples carry the block (`completed_unverified_only` unchanged); `candidate_coordinator.py`: `CandidateCoordinatorSettings.global_structure`, replay re-measures from the stored source and raw candidate and re-gates with this deployment's parameters.
+- Tests written and green: `test_global_structure_metrics.py` (112), `test_global_structure_pixel_gate.py` (37), `test_global_structure_replay.py` (11).
+
+Also done: `tests/unit/test_global_structure_config.py` (63), docs note `docs/note/R3-global-structure.md` + index line + `configs/README.md` row (`implementation-notes.md` left to the PM at acceptance, 113).
+
+### Checks (each run once on the final bytes, through `test_slot.py` at `-n 2`)
+
+| Check | Result |
+|---|---|
+| 418 files: importers of `structural_verification`, `result_gate`, `candidate_coordinator`, every test reading `configs/`, replay validators | 30620 passed, 93 skipped, 29 failed; all 29 were route tests (fake composers without the new `global_structure` keyword, settings stubs for the strict accessor); fixed in the tests, the three files plus `test_config_key_effect` rerun: 129 passed |
+| `test_auto_reference_off_golden`, `test_object_fit_config`, `test_vlm_provider_neutral`, `test_call_limit_null`, `test_evidence_hash_scopes`, `test_json_depth`, `test_config_key_effect` | 1015 passed after the re-pins; the single `test_config_key_effect` failure (`GlobalStructurePixelInput` unlisted) fixed and passed in the rerun above |
+| `flake8 src tests`, `ruff check`, `ruff format --check src tests` | clean |
+| `mypy --platform win32` and `--platform linux` (441 files) | no issues |
+| `test_global_structure_metrics.py` after the M5 test | 113 passed |
+
+### Targeted mutants (decision 110; scratch copy, three new test files, `-x`)
+
+| Mutant | Result |
+|---|---|
+| M1 edge agreement `>=` to `>` | killed |
+| M2 noise floor ignored | killed |
+| M3 candidate hash binding dropped | killed |
+| M4 weaker verdict loses (`min` for `max`) | killed |
+| M5 right-hand diagonal touch `<=` to `<` | **survived** at first (only the down-right diagonal was tested); added `test_components_join_along_both_diagonals`; killed on replay |
+| M6 replay trusts the recorded report | killed |
+| M7 EXIF transpose removed | killed |
+| M8 source texture floor ignored | killed |
+
+### not_run
+
+- Live effect: no real round 504 edit was measured; the committed thresholds are placeholders and the feature stays dark (`completed_unverified_only`).
+- Full suite (the Ubuntu CI of the push is canonical), Windows/Linux CI.
+- Chained multipass whole verification pairs a different source sha and ends `global_structure_pixel_misbound` (fail closed); binding that pairing is a follow-up.
+- Second reviewer (high-risk, decision 130) and the pre-mortem sibling sweep by another agent: PM.
+
+## B1 fix 1 (review rev-b1-sonnet PASS, five P3; PM rulings below; scratch `.tmp/b1fix1/`)
+
+Source: `.tmp/reviews/rev-b1-sonnet.md` (F1-F5). Base `81a0d89f`. Targeted tests only, no wide run (the Ubuntu CI is canonical).
+
+**PM decision pending user review (F1):** decision 512 says B1 is dark by default, so under `completed_unverified_only` a CHANGED pixel verdict must not change delivery (no `NOT_COMPLETED`, no route fallback, no reject); it is recorded in the receipt only. Pixel verdicts change outcomes only when a profile selects `structure_verified`.
+- Design: `GlobalStructurePixelInput.decides` (required bool, no default). `evaluate_global_structure` joins the pixel verdict only when `decides`; otherwise the verdict is the inventory's alone. `StructuralDecision` gains `pixel_verdict` and `pixel_reason_code` (omitted when None, so old dumps and digests stay valid) so the finding is always in the receipt. An unreadable or forged pixel input always decides (fail closed). `CorrectionPipeline(global_structure_decides=)` and `ReviewedCorrectionComposer(global_structure_decides=)` take `global_structure_decides_from(settings)` (true only for `structure_verified`) from both routes; the coordinator replay builds its pixel input with the same mode, so a decision recorded in one mode never replays as a structure-mode pass.
+- Pre-B1 behaviour kept: a VLM-inventory CHANGED still ends `NOT_COMPLETED` in every mode (it did before B1); only the pixel part is dark.
+- Profile comment in the 12 profiles rewritten (it said "bind nothing"; now says: measured and recorded only unless `structure_verified`).
+
+**F3 fixed:** `_decode_rgb` no longer uses `warnings.catch_warnings` (process-wide, not thread-safe). It applies Pillow's own ceiling (`Image.MAX_IMAGE_PIXELS`, the warn threshold) and `max_image_pixels` to the header size after `Image.open`; Pillow's hard error band is still caught. Tests: 8 threads x 200 decodes leave `warnings.filters` untouched; AST guard against `catch_warnings`/`simplefilter`/`MAX_IMAGE_PIXELS` assignment; the warn band (between the ceiling and twice it) is refused `image_too_large`.
+
+**F4 fixed:** `GlobalStructureParameters` refuses `min_changed_area_fraction` > `largest_changed_component_max_fraction` (exact decimals). Effect, for the PM: with the refusal the component test reduces to `area > max` (the floor can no longer exceed the maximum), so `min_changed_area_fraction` is now a validated lower bound with no separate effect on the verdict. Question for the PM: keep the key (no profile change, no pin change) or remove it in the calibration round (touches all 12 profiles and the pins).
+
+**F2 (no code change):** the 11 committed values must be calibrated on real edits (textured scenes) before any profile selects the structure mode. New `tests/unit/test_global_structure_textured.py` documents the current separation on one synthetic textured scene (smooth colour field plus four discs, committed dev values): a lost disc, an added disc and a pure hue shift (+30, +90, +180) all fail the edge test alike, a darkening passes it, brightening 1.6 fails, and the component bound never fires. Documenting, not a target; the reviewer's scene saw small losses pass, so the result is scene-dependent.
+
+**F5:** no change (16-bit and chained multipass stay fail closed, already tracked).
+
+Changed: `structural_verification.py`, `result_gate.py`, `correction_pipeline.py`, `correction_composition.py` (+ `global_structure_decides_from`), both routes, `candidate_coordinator.py` (replay mode), `global_structure_metrics.py` (F3, F4); the 12 profile comments; `docs/note/R3-global-structure.md`; the `configs/README.md` row. Tests: new `test_global_structure_pipeline.py` (8) and `test_global_structure_textured.py` (10); additions to `_pixel_gate`, `_replay`, `_metrics`, `_config`; route-test fakes take the new keyword.
+
+### Checks (each run once on the final bytes, via `test_slot.py`, `-n 2`; no wide or full-suite run)
+
+| Check | Result |
+|---|---|
+| 34 files: the 32 tests that name `global_structure`, `structural_verification` or `apply_result_gate` (incl. all pin suites `test_auto_reference_off_golden`, `test_object_fit_config`, `test_vlm_provider_neutral`, `test_call_limit_null`, the route tests, `test_candidate_coordinator`, `test_correction_pipeline`, `test_result_gate`), `test_composite_pipeline`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth` | 2605 passed. No pin moved (a new field is omitted when None, comments do not parse), so no re-pin and no manifest change |
+| `test_global_structure_pipeline.py` (gained the composer test after the run above) | 8 passed |
+| `ruff format --check`, `ruff check`, `flake8 src tests` | clean (`1413 files already formatted`, `All checks passed!`, flake8 exit 0) |
+| `mypy --platform win32` and `--platform linux` | `Success: no issues found in 441 source files` each |
+| configs sweep (`rg -l "configs/" tests`, 355 files) and every test importing a changed module (143 files) | `not applicable`: a wide run is barred in a worktree; the YAML change is comments only (parsed values and digests unchanged, proven by the four pin suites and `test_config_key_effect`). Left to the Ubuntu CI |
+
+### Targeted mutants (decision 110; scratch copy; the five global-structure test files, `-x`)
+
+X1 pixel verdict always decides: killed. X2 pixel verdict never decides: killed. X3 replay mode forced to deciding: killed. X4 floor equal to maximum refused (`>` to `>=`): killed. X5 Pillow ceiling not applied: killed. X6 composer drops the mode: killed. X7 mode read from the wrong selection: killed. 7 of 7.
+
+### Configuration audit delta (no new profile key)
+
+- `GlobalStructurePixelInput.decides`: `configurable`-derived (true only when `correction.review.automatic_global_pass` is `structure_verified`, via `global_structure_decides_from`); required, no default; non-bool refused (`test_the_deciding_flag_has_no_default_and_must_be_a_real_bool`); override and selection test `test_the_deciding_mode_is_the_structure_verified_selection_and_nothing_else`; no committed profile selects it (`test_no_committed_profile_lets_the_pixel_verdict_decide`).
+- `global_structure_decides=False` default of `CorrectionPipeline` and `ReviewedCorrectionComposer`: `safety-bound` (no mode means record only, never a pass); a deciding pipeline without parameters is refused (`ValueError`, tested).
+- F4 cross-field rule: refusal tests `test_a_floor_above_the_component_maximum_is_refused` (config, 4 cases) and `test_a_floor_above_the_maximum_is_refused_not_a_silent_off_switch`; equal values accepted.
+- F3 literals: none added; the Pillow ceiling is read from `Image.MAX_IMAGE_PIXELS` (library-bound), never written.
+- Retained literals unchanged from the B1 audit; `defect`: none.
+
+### not_run
+
+Live effect and calibration on real edits (F2); the configs sweep and the 143 importer files (wide, CI); second reviewer of this delta (PM); Gemini review findings that may follow.
+
+## Handoff (B1)
+
+- **Current status:** A1 done; Step 0 answers recorded above. B1 built (`81a0d89f`), reviewed PASS (rev-b1-sonnet), and B1 fix 1 applied in the worktree (F1-F4, section "B1 fix 1"), awaiting the PM's commit and any Gemini findings; dark by default, now also recorded-only outside `structure_verified`. C1, C2, D1, D2 not started.
+- **What was already done:** the sweep test `tests/unit/test_automatic_gate_sweep.py` (new, untracked until the PM commits), the legacy-branch finding (no production path creates a None-mode job; no code change), two mutants killed, the R-074 register correction text above. No runtime file changed. Scratch under `.tmp/t-auto-gaps-a1/` removed.
 - **What the next agent must do:** the PM updates the register rows once at acceptance (R-074 `done`, plus R-028/R-260/R-262 corrections from section 2). After the T-CFG, T-PLACE and E1 merges and a pre-mortem, B1, then C1, C2, D1, D2 in the Q5 order. After T-PLACE merges, rerun `test_automatic_gate_sweep.py`; a new site there must be guarded or added to `_EXCEPTIONS` with a reason.
+- **B1 for the next agent:** calibrate the eleven `correction.global_structure` numbers on the round 504 edits before any profile selects `structure_verified`; bind the chained-multipass source pairing; do not repeat the pin recomputation (done, proof in the audit).
 - **What must not be repeated:** the sweep and legacy-branch trace; the E1 work (`input_image`, `user_references`); the T-CFG flip of `allow_partial_result`; per-language keyword rules for marks.
 
 ## Integration merge 2026-10-29c (MERGE-1029c; R-260, R-070, R-028, R-259)
@@ -332,3 +476,85 @@ Full suite (CI is canonical); live behaviour of the combined V17 prompt on the l
 - **What was already done:** everything above.
 - **What the next agent must do:** the PM stages the seven resolved files plus `tests/unit/test_planner_v7_interactions.py` and commits; then B1 gets its own Step 0.
 - **What must not be repeated:** the 34k-test focused run, the pin proof, the literal sweep.
+
+## Integration merge 2026-10-29d (MERGE-1029d; R-028, R-260, R-070)
+
+### Step 0 (decision 336; written before any edit; waits for PM approval)
+
+**Unknowns and failure modes.**
+- Seven conflicted files: `docs/note/README.md` (1 hunk), `src/image_correction/config.py:8891` (two required `CorrectionSettings` fields, `clarification` and `global_structure`: both are simply kept), `tasks/R3_AUTO_GAPS_TASK.md:165` (D1+D2 sections vs B1 sections, with the common Handoff tail interleaved at lines 380-387: the same bullets belong to two handoffs), and the four digest-pin suites: `test_auto_reference_off_golden` (9 hunks), `test_vlm_provider_neutral` (3), `test_call_limit_null` (2), `test_object_fit_config` (1).
+- The 12 tracked profiles auto-merged with both blocks (`rg "^  clarification:"` and `rg "^  global_structure:"` each find 12); a mistake there (a duplicate key, a lost block) would fail at load and is caught by the config sweep.
+- Pins: every digest of every profile/stack now carries both required blocks, so none equals either parent. Each pin test has its own procedure (the golden suite hashes `runtime_config_sha256`, `test_call_limit_null` and `test_object_fit_config` dump with an `exclude`, `test_vlm_provider_neutral` deletes keys before the POST_R1 comparison). Their comments each explain the parent's move by one block; the merged comment must explain two. Digest-affecting side effects beyond the two blocks (e.g. B1's `config.py` default handling or the `config_effect_allowlist` entries both sides edited) would show as a digest that is not reproduced by deleting exactly the two blocks: that is a defect to report, not to re-pin.
+- Overlays and manifests: the run-439 overlays and the 412/429/439/451 manifests must stay byte-identical (hashed before and after, as in MERGE-1029c). B1 changes only profile YAMLs, no overlay, per its diff.
+- B1 touches `candidate_coordinator.py`, `correction_pipeline.py`, `correction_composition.py`, `structural_verification.py`, `result_gate.py`, several route modules and `tests/support/config_effect_allowlist.py`; D1+D2 changed `candidate_coordinator.py`, `config.py`, `automatic_review.py`, `correction_gate.py`. Git merged `candidate_coordinator.py` and the allowlist without a conflict, but a semantic clash (two new terminal paths, an allowlist row for `clarification` and `global_structure`) is possible and needs a read, not only a test run.
+- Runtime budget: the MERGE-1029c focused set took 56 minutes at `-n 2` (34.6k tests). The same set is needed, plus B1's new `test_global_structure_*` files; I will run it once in the background with a private basetemp and no ad-hoc run sharing it (the lesson from the last mishap).
+
+**Questions (ranked; each with the answer I will use unless told otherwise).**
+1. Task-file resolution. Proposed: keep every section of both sides in the order D1+D2 build, D1+D2 Handoff, B1 build, B1 fix 1, B1 Handoff, each Handoff renamed with its task ("Handoff (D1+D2)", "Handoff (B1)"); the interleaved common tail bullets stay once, under the B1 Handoff, with the D1+D2 pair kept as its own bullets. Nothing dropped; no PM-owned file touched.
+2. Pin values. Proposed: the merged pin is whatever the test's own procedure computes on the merged tree, accepted only if (a) deleting exactly `correction.clarification` and `correction.global_structure` reproduces the common base pin, (b) deleting only `global_structure` reproduces parent A's (D1+D2, `92565f23` side) pin, and (c) deleting only `clarification` reproduces parent B's (B1) pin. Any other mismatch is reported, not re-pinned.
+3. Interaction tests. Proposed: add one test only if the read finds an untested interaction. My expectation: a `clarification: none` outcome ends the job before the audit call and so never reaches B1's structure gate, and a `usable` question must not turn a `structure_verified` global pass into `passed`. Both are checked by reading the gate order; a test is added for whichever is unpinned.
+4. Mutants. Proposed: 4-6 on the scratch copy: drop `global_structure` from one resolved pin file's exclude, drop `clarification` from another, the `config.py` field order/duplicate (a field removed), the task-file-independent literal in the docs index is not mutable; plus one on the structure gate / question order if a new test is added.
+5. Scope boundary. Proposed: no calibration, no profile switching to `structure_verified`, no register edits; PM-owned files untouched.
+
+**Plan.**
+1. Hash the 64 overlay/manifest files (before-state); read both sides' pin comments and the three parents' pin literals (`git show` of `964b23b8`-lineage parent A = current `HEAD`, parent B = `669ec428`, base `2b2c4e90`).
+2. Resolve `config.py`, `docs/note/README.md` and the task file (Q1); resolve the four pin suites by merging both sides' comments and recomputing every pin with the test's own procedure.
+3. Prove key by key (script like `pinproof.py`): merged digest, merged minus both blocks = base, minus one block = each parent.
+4. Read the gate order and the allowlist for semantic clashes; add the interaction test if one is untested.
+5. Focused tests through `test_slot.py` at `-n 2` (the listed sets plus B1's `test_global_structure_*` and the new test), flake8, Ruff check and format, mypy win32 and linux once; 4-6 mutants.
+6. Re-hash overlays/manifests; write the full record here; clean scratch (keep small cited scripts); reply in at most 8 lines.
+
+**Finish line (checkable).** No conflict marker in the seven files; the 16+ pins of the four suites pass with the proof table all `True`; overlay and manifest hashes identical; listed sets pass; lint and mypy clean; mutants killed or reported; the task file holds all sections of both sides.
+
+**Configuration impact.** None new: the merge adds no operational value (`correction.clarification.*` and `correction.global_structure.*` come from the parents and were audited there). Their override and refusal tests (`test_clarification_config.py`, `test_global_structure_config.py`) run in the focused set and must pass together.
+
+### Steps (PM go received: plan approved, answers 1-5 as proposed; progress log)
+
+1. Hashed the 64 overlay/manifest files (`.tmp/merge-1029d/hash_before.txt`); resolved `docs/note/README.md` (B1 entry plus HEAD's richer R-259/F-REMOVAL entry; B1's older R-259 line is superseded), `config.py` (both required fields kept), the task file (both sections kept, Handoffs renamed).
+2. Resolved the four pin suites with parent A's literals and both sides' comments, then `repin.py` computed every merged pin with each test's own procedure: 24 rows, all `True` in the three-way proof; applied 22 distinct pins; comments updated to say both blocks.
+3. Read the gate order (G18-G20 global structure before the G22 `usable` question) and added `tests/unit/test_global_structure_clarification.py` (4 tests, passing). Next: focused run (private basetemp, background), lint, mypy, mutants, re-hash, record.
+4. Focused run, lint, mypy, mutants, re-hash done (below); the run found a B1 ratchet defect, fixed by classification rows (below).
+
+### Conflicts and resolutions (nothing of either side dropped)
+
+| File | Resolution |
+|---|---|
+| `src/image_correction/config.py` | `CorrectionSettings` keeps both required fields, `clarification` (D1+D2) and `global_structure` (B1), each with its own comment; no default for either. |
+| `docs/note/README.md` | B1's `R3 global structure` entry plus HEAD's R-259 entry (which already carries the F-REMOVAL addition); B1's older R-259 line is superseded by HEAD's, nothing else differed. |
+| `tasks/R3_AUTO_GAPS_TASK.md` | All sections of both sides in order: D1+D2 build, `Handoff (D1+D2)`, B1 build, B1 fix 1, `Handoff (B1)` (the common tail bullets once, under the B1 handoff), then the two merge records. |
+| `test_auto_reference_off_golden.py` (9 hunks), `test_object_fit_config.py`, `test_call_limit_null.py` (2), `test_vlm_provider_neutral.py` (3) | Both sides' comments kept; every pin is the digest the test's own procedure computes on the merged tree (table below); comments say both blocks are in every pin; the VLM-neutral POST_R1 walk deletes both `correction.clarification` and `correction.global_structure`. |
+
+### Pins moved, key by key (`repin.py`, output `repin_out.txt`)
+
+Every pin of all four suites moves, because the merged profiles carry both required blocks and no pin equals either parent. Per key, with each suite's own procedure (golden: `runtime_config_sha256` and the identity payload; call-limit: `model_dump_json(exclude=...)`; VLM-neutral: `runtime_config_sha256` of the composition), the proof requires all four of: (a) the digest minus both blocks equals the common-base pin (`2b2c4e90`), (b) minus `global_structure` equals parent A's pin (D1+D2, HEAD `499259da`), (c) minus `clarification` equals parent B's pin (B1, `669ec428`), (d) the merged pin differs from A and B. Result: **24 rows, 24 pass all four** (9 golden profiles, 7 call-limit stacks 412/429/439/451/claude-escalation/dev/linux-h200, 8 VLM-neutral compositions). `test_object_fit_config` pins equal the golden ones (its test also asserts them against the disabled-block payload). 22 distinct digests were written (the `dev+bare` and `linux-h200+bare` VLM rows reuse the golden digests). No other key moved: no defect to report in the pins. `--apply` refuses to write unless all rows pass.
+
+Overlays and manifests: sha256 of the 64 files in `configs/overlays/*` and `configs/evaluation/*.json` (run-439 overlays, 412/429/439/451 manifests) identical before and after (`diff` empty), and `git diff` against both parents is empty for them.
+
+### Interaction read and test
+
+Gate order in `candidate_coordinator.py`: the global-structure exits (G18 failed/unqualified evidence, G19 unbound, G20 `global_structure_check_unqualified`) precede the G22 `interpretation_unconfirmed` branch, so a stored `usable` question downgrades even a structure-verified pass, and an earlier unverified gate keeps its own reason. A `none` question never reaches the coordinator (the gate ends the job before the audit, D1). Untested before, so `tests/unit/test_global_structure_clarification.py` (4 tests) pins: structure_verified without a question passes; with `usable` it ends `completed_unverified` at G22 with the unverified label; with `completed_unverified_only` it still ends at G20; with unbound evidence it stays `failed`. `config_effect_allowlist.py` merged without conflict and holds B1's row.
+
+### Defect found by the ratchets (B1 side; fixed here, review it)
+
+The focused run failed three ratchet tests (`test_le_cap_ratchet::test_every_cap_is_classified`, `::test_counts_match`, `test_bound_scope_ratchet::test_every_bound_is_classified`): B1's new `global_structure_metrics.py` declares `UnitFraction` (`gt=0.0, le=1.0`) and `OpenUnitFraction` (`gt=0.0, lt=1.0`) with no inventory row. It is a B1 defect, not a merge effect (the B1 branch lacks the rows too; B1's own test list did not include the ratchets). Fix: two rows classified `protocol-bound` with the existing wording for the unit-interval domain (`le_cap_inventory.json`: total 302, protocol-bound 238; `bound_scope_inventory.json`: `unit-domain`), and the two generated tables `tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md` and `tasks/R3_CONFIG_CLEANUP_BOUND_SCOPE.md` regenerated with `render_markdown` (row numbers shift, hence the long diff). The values are fractions of an image: the thresholds themselves stay required profile values (`correction.global_structure.*`, no source default). Reclassify them if you disagree. Rerun after the fix: the five ratchet and scan suites, 164 passed.
+
+### Checks (each run once on the final bytes, except as noted)
+
+- Focused set: 516 test files (every file reading `configs/`, every importer of the changed modules `global_structure_metrics`, `structural_verification`, `candidate_coordinator`, `correction_pipeline`, `correction_composition`, `config`, `result_gate`, the route modules B1 touched, the named suites, `test_planner_v7_interactions`, the `le`-cap and bound-scope ratchets, B1's `test_global_structure_*`, the D1+D2 `test_clarification_*`/`test_failure_exit_audit`) at `-n 2` through `test_slot.py`, private basetemp: **36617 passed, 115 skipped, 3 failed** in 1 h 15 min. The 3 failures are the ratchet defect above, fixed afterwards and rerun (164 passed); the rest of the set was not repeated. After the run only comments in two pin suites were re-wrapped (line length), and the two JSON inventories and two generated tables changed.
+- flake8 `src tests`: clean (after the comment re-wrap). Ruff check `src tests scripts`: "All checks passed!". `ruff format --check`: "1506 files already formatted". mypy `--platform win32` and `--platform linux`: "Success: no issues found in 441 source files" each (run before the comment re-wrap; no source file changed after).
+- Mutants on the scratch copy `.tmp/merge-1029d/mut` (7, all killed; baseline of the selection passed except two scratch-only artefacts: tests that list profiles with `git ls-files` find none in a copy without `.git`): M1 drop the `clarification` field from `config.py` (golden and VLM-neutral fail), M2 drop `global_structure` (same), M3 keep parent B's pin for one profile (golden fails), M4 flip one linux-h200 call-limit pin, M5 remove the `global_structure` delete from the POST_R1 walk (VLM-neutral fails), M6 exempt `structure_verified` from the G22 question downgrade (new interaction test fails), M7 flip one object-fit pin.
+
+### Configuration audit
+
+No operational value added or changed: both blocks and their override and refusal tests come from the parents and pass together (`test_clarification_config.py`, `test_global_structure_config.py` in the focused set). Retained literals in the changed path: the two unit-fraction types are `protocol-bound` (unit-interval domain, newly classified), reason tokens as in the parents' rows, new test literals `test-only`.
+
+### not_run
+
+Full suite (CI canonical); live effect of `structure_verified` on real edits and the calibration of the eleven numbers (B1's open item, round 504); Windows plus Ubuntu dispatch; a second full pass of the focused set after the ratchet fix (only the affected suites were rerun).
+
+### Handoff (MERGE-1029d)
+
+- **Current status:** conflicts resolved in the working tree; nothing staged or committed by me; `git status` still shows seven unmerged files until the PM stages them (plus the new test file, two inventories and two regenerated tables).
+- **What was already done:** everything above.
+- **What the next agent must do:** the PM stages and commits; review the ratchet classification of `UnitFraction` / `OpenUnitFraction`; calibrate the B1 numbers before any profile selects `structure_verified`.
+- **What must not be repeated:** the pin proof (`repin.py`), the focused run.

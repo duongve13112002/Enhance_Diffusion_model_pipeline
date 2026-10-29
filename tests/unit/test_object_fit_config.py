@@ -67,33 +67,37 @@ PROFILES = sorted(
 # Integration T-R259 (decision 512): equal to the current golden pins again; the required
 # ``policy.change_kind_ceiling`` (and the dev and linux-h200 handoff ``permissions.
 # change_kind_ceiling``) moved all nine alone (proof in test_auto_reference_off_golden).
+# Integration R3-AUTO-B1 (R-028, decision 512): equal to the current golden pins again; the
+# required ``correction.global_structure`` block moved all nine (with
+# ``clarification``, below; proof in test_auto_reference_off_golden).
 # T-AUTO-GAPS D1 (R-260): equal to the current golden pins again; the required
-# ``correction.clarification`` block moved all nine alone (proof in test_auto_reference_off_golden).
+# ``correction.clarification`` block moved all nine (with ``global_structure``, above; proof in
+# test_auto_reference_off_golden, MERGE-1029d).
 PRE_BLOCK_DIGESTS = {
-    "configs/dev.yaml": "8a7890aaf50c2c94a39764144d3342d66b1e2d91cf538f78241c39fbbe2df8c7",
+    "configs/dev.yaml": "b694449e2547b778da738962fe0b4607037f46ff278b00100d73612fe57c7700",
     # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
     # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
-    "configs/linux-h200.yaml": "107111cece43fa39891a55a9d1df6c1620f63144add69f831e58d990312933bd",
+    "configs/linux-h200.yaml": "f89e0dbda91ee89082e81341adb5115fefb28aedd32fb1c25d84dfb8f437160b",
     "configs/services/correction.example.yaml": (
-        "1a21c502f3d6ddd755757108e36cd7d96c638c219dc6ce77d850618c1253017b"
+        "479beab1cdc96c7cdf659183052184c8278f7457fc50a77d95709968c52e8ad1"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "85c8742eef02c8346306ec54b50b83a0cccf7a2d54b3f552be0767faf954fd28"
+        "f4181676030c409cc7ca018e2d320a00b5464d260b0ad2aefa4199e688e03443"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "0cdfcdaff6ba09f6a8c6290f6daf296b9d624c2a4e169501e96de7bbfbe97526"
+        "fdc3cc6154a2d16a34b1c145efb3512e80f73e1d7f0fb6d65570e2346eba68e3"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "af1ec2bdb135c2d65627f557ad540726ff6de410d70e2b574079aaf88f59d1ac"
+        "c1935e26c22d5ec4b5051a55da72763886e31c5d08b7e04a8096dee58b5f808c"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "8f51d3a09ce95b1515aabe7838c55f471e04659e16f6b054a339fe7109b1c12d"
+        "843d200eb94d037bbdf668bfc0c06a00d4c4424300963428dbda867232f5bbeb"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "34d11180c4eb103cad267bb9093891a40028ab2c92c880974f1f829a9a67545a"
+        "80d6cc6a2c2a1e755520c9e9fa37e6529d2f361c4eee8d82ff2be26cd68457a1"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "5ae0e83eb2297a857964c1f40e8b5eaa9ad1b5ff212543696ac3bad18e1e176a"
+        "1fa66335f719e9a50d47cac7fe703044bd1ef656f0ffc3d7e3c104fc778d4770"
     ),
 }
 OFF = {"enabled": False, "factor": None, "per_side_cap_px": None, "keep_aspect": None}

@@ -41,6 +41,7 @@
     {"key": "src-lt::image_correction/editor_contracts.py::EditRequest::strength::lt=1", "class": "protocol-bound", "reason": "edit-strength"},
     {"key": "src-lt::image_correction/editor_contracts.py::ReferenceInputProvenance::order_index::lt=MAX_REFERENCES", "class": "protocol-bound", "reason": "record-index"},
     {"key": "src-lt::image_correction/entailment_check.py::FloorFitSettings::floor_margin::lt=1", "class": "protocol-bound", "reason": "unit-domain"},
+    {"key": "src-lt::image_correction/global_structure_metrics.py::<module>::OpenUnitFraction::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
     {"key": "src-lt::image_correction/image_transfer.py::ImageTransferSettings::max_aspect_error::lt=1", "class": "protocol-bound", "reason": "relative-error"},
     {"key": "src-lt::image_correction/preservation_label_kit.py::RouteRound::evaluation_fraction::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
     {"key": "src-lt::image_correction/preservation_label_kit.py::LabelRoundConfig::confidence::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},

@@ -238,6 +238,11 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "an R-238 licence entry (evidence data copied from a frozen rights policy) validated "
         "from stored records and receipts; not profile settings",
     ),
+    (
+        "structural_verification.GlobalStructurePixelInput",
+        "the pairing of one measured pixel report (evidence) with the deployment's scanned "
+        "correction.global_structure parameters, built per gate call; not loaded from a profile",
+    ),
     ("reference_bundles.ReferenceBundleSettings", _INJECTED),
     ("knowledge_import.KnowledgeImportLimits", _INJECTED),
     ("openai_embeddings.OpenAIEmbeddingConfig", _INJECTED),
