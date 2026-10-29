@@ -1413,3 +1413,103 @@ Handoff labels. Current status: attempt 2 built and tested, uncommitted in `r3-f
 **Checks (final bytes).** `ruff format --check src/image_correction tests/unit/test_text_e2d_review.py tests/unit/test_planner_v7_interactions.py`: `447 files already formatted`; `ruff check`: `All checks passed!`; mypy on `requirement_planner.py`, `text_check.py`: `Success: no issues found in 2 source files`; flake8 `text_check.py`: clean. Affected set (718 files: every test that mentions a changed module, planner, prompt revision, wp13, digest, config-effect, evidence-hash, json-depth or `configs/`), `-n 2`: `53848 passed, 114 skipped, 3 warnings in 5374.00s (1:29:33)`, no failure (this includes `test_configured_planner_token_budget_upper_bound`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, the digest-pin suites). `not_run`: live planner effect of the condensed wording on the pre-registered set (no GPU, no paid call; the merged-VLM prompt shares this text, so its live effect is also unmeasured); GitHub Actions (PM).
 
 Handoff labels. Current status: attempt 2 plus the PM round built and tested, uncommitted. Already done: items 1 and 2, flake note. Next agent must do: review the delta (prompt wording, `_occurrences`); decide at acceptance whether the removed change_kind enumeration needs a live check. Must not repeat: the 718-file run and the four `_occurrences` mutants.
+
+## T-E2d review 2 (delta re-review of attempt 2; decision 112 step 4; Sonnet 5.5), 2026-10-30
+
+Scope: `git diff 6b94db35..abe61ed6` in `r3-features-e1`, read-only. `ANTHROPIC_BASE_URL` unset, no GPU, no paid call, slot limiter. Probes (kept, small): `.tmp/e2dr/test_probe1..7.py`, runner `run.sh`; the mutant copy and `tmp/` contents are removed.
+
+### Verdict: attempt 2 fixes all 10 round-1 items; one new P2 in the PM ambiguity ruling (below). Fix it in one small round.
+
+### Finding (P2, reproduced; the ruling is met only when the text item has no `depends_on`)
+
+1. **P2 reproduced, over-refusal against PM ruling: a present text that stays ambiguous AND carries `depends_on` still distrusts the whole ledger.** `requirement_ledger.py:933-943` (present-ambiguous branch ends in `continue`, so the item never enters `reply_spans`) then `requirement_ledger.py:1000-1012`: `index not in reply_spans` with `targets is not None` emits the blocking `binding_unbound`. The prompt lets an identity item carry `depends_on` ("the other kinds add it", `requirement_planner.py:1710-1713`), so the realistic shape "sign" + `identity/text "cafe"` with `depends_on=[sign]` is the one that hits it. Probe `.tmp/e2dr/test_probe5.py::test_ambiguous_present_with_and_without_depends_on` (tight coverage limits, prompt `Sign reading cafe beside a cafe wall`): G0 unique `OPEN` control: complete, trusted, plan `expectations`. G2 ambiguous, no `depends_on`: complete, trusted, `unbound 1`, plan `problems (text_planner_unbound)` (ruled). **G3 ambiguous, `depends_on=[0]`: `needs_review`, diagnostic `planner_binding_unbound`, plan `planner_unavailable`.** Expected by the ruling: only the text result `unverified`, the other requirements keep trust. G4 absent ambiguous: `needs_review` `planner_binding_ambiguous` (ruled, correct). Direction is fail-closed (no wrong pass), so this is quality/over-refusal against R-261, not a safety defect; same cost as round-1 finding 3 for the `depends_on` shape. Tests `test_r1_3_a_present_text_still_ambiguous_distrusts_only_the_text_result` and the other `test_r1_3_*` use `entry(...)` without `depends_on`, so they pass. Bug class: a skip branch that leaves the item out of `reply_spans` while a later pass treats "not in `reply_spans`" as "binding lost". Sibling forms probed: an unfound (translated) text with `depends_on` also gives `binding_unbound` (kept blocking on purpose: the item never bound, as in attempt 1; the ruling covers ambiguity only; state that in the test). Minimal fix: collect the indexes skipped in the present-ambiguous branch (`deferred_text`), and in the `depends_on` loop `continue` for `index in deferred_text` before the `binding_unbound` check (its `text_unbound` is already counted); a dependent whose target is a deferred text stays refused (a text is not an entity target). Add a tracked test: same prompt as `test_r1_3_a_present_text_still_ambiguous_*` with `depends_on` on the text item: trusted, `unbound_text_items == 1`, no `binding_unbound`.
+
+P3 (non-blocking): 2. `test_text_e2d_review.py:391` `assert present.status == (...) or present.status` is always true (the right side is the status string); the test still checks time and `absent.status`, but the `present` line asserts nothing. Replace with `assert present.status in {"matched", "mismatch"}` or the exact status per mode. 3. The `generation_pipeline` request check (`expected_text_invalid`) and the plan (`text_invalid_expected`) share `occurs_on_unit_boundary`; a request text whose only boundary occurrence is a different (lower-case) prompt spelling than the quoted one is judged by the text's own spelling (`strict_key`, NFC); consistent, no finding.
+
+### Round-1 items: fixed and tested (test names in `tests/unit/test_text_e2d_review.py` unless stated)
+
+| Item | Result | Test(s) | Probe on new bytes |
+|---|---|---|---|
+| R1-1 repair drops unbound text | fixed: `TextBaseline`, `carry_unbound_text` in the planner hold (every provider) and `repair_text_carry` in the merged route | `test_r1_1_*` (8 tests: claude and qwen, merged, carried count is the first reply's, clean first reply adds none) | `test_probe1` B2: claude and qwen trusted, `unbound 1`, plan `problems (text_planner_unbound)` |
+| R1-2 text tag on a wrong kind, excerpt not found | fixed (`tagged` counting) | `test_r1_2_*` (per kind, plain negative stays uncounted, conflicting duplicate) | probe A: `unbound 1`, plan `problems`; A2 bound wrong kind `text_carrier_kind_invalid` |
+| R1-3 ambiguity over-refusal | fixed: other carriers, unique exact case, unique quoted occurrence | `test_r1_3_*` (6) | probe C: `cafe/CAFE`, `open/OPEN`, `cà phê/CÀ PHÊ` now trusted, `expectations` with the sign text |
+| R1-4 strict time | fixed: non-empty start/end, separator in the bound, prefix/suffix test | `test_r1_4_*` (800 blank lines, 4000 short lines, 40000 blank lines with edge whitespace, brute-force property) | probe4 n=1600: 0.0 s strict and lenient; probe7 (200-char text, 3000 one-letter lines): 0.04 s; probe6 exhaustive (8 expected texts incl. double space and tab, up to 5 lines from 7 pieces, both modes): 0 differences from the exhaustive search |
+| R1-5 config-effect set | fixed | `tests/unit/test_config_key_effect.py`, `test_text_verification_config.py` | run once with probes 1, 2: 161 passed (`-n 2`) |
+| R1-6a straddling excuse, R1-6b upgraded ledger | fixed | `test_r1_6a_*` (both modes), `test_r1_6b_*` | probe3 F1-F9 unchanged (F2, F3, F5, F6, F9 `text_unexpected`; F1, F4 matched) |
+| R1-7 request text cuts a word | fixed: shared `occurs_on_unit_boundary` | `test_r1_7_*`, `test_expected_text_request.py` (`akery`, `bak`) | probe E: `REOPENED` and `OPEN`-in-word refused `text_invalid_expected` |
+| R1-8 containment both ways | fixed (docstring/comment, `_conflicts` comment) | `test_r1_8_*` | probe E2: planner absent `OPEN NOW` + request `OPEN` no conflict, request `OPEN NOW` is the conflict |
+| Gemini F-01 pieces grouped by segment | fixed: sort `(segment, start, end, ...)` | `tests/unit/test_text_carriers.py::test_gemini_f01_pieces_are_grouped_by_segment_before_they_are_joined` (both input orders) | n/a |
+| Gemini F-02 lenient-key merge | fixed: `_merge` keys `(polarity, lenient_key)`, request spelling kept, provenance `both` | `test_gemini_f02_*` (3: case, two planner spellings, opposite polarity still a conflict); `test_text_expectations.py::test_a_request_text_that_differs_only_by_case_from_a_planner_text_is_merged` | n/a |
+
+### Check 2: regressions in the changed lines
+
+No regression found beyond finding 1. The other half of the ruling holds: an ambiguous absent text keeps the ledger untrusted (`binding_ambiguous` plus `text_unbound`, G4, `test_r1_3_an_absent_text_still_ambiguous_leaves_the_ledger_untrusted`); a unique exact-case or quoted occurrence places the text (mutant M1 below). A present text whose repeat is not placed still gets coverage credit (`credited`), so other requirements keep their words covered (mutant M3). `resolve_planner_credit` now returns a third value; every caller was updated (the author's 718-file run and my delta runs pass). `_merge` cannot merge opposite polarities (the key holds the polarity); the same text with both polarities still reaches `_conflicts`.
+
+### Check 3: PM budget round (V18 condensed to 3423 bytes)
+
+No rule is lost on either route. (a) The removed list of the 15 `change_kind` names: both routes put `output_schema` with the `change_kind` enum (`planner_wire_schema.py:94`) in the same user payload and pass it as `response_schema`, so the allowed values are in the same message and enforced by structured output; the sentence now says "one of its allowed values". The old list named the same 15 values as the enum (nothing extra). The residual risk is live-model behaviour (a model choosing `text` less often without the prose cue): unmeasured, already `not_run` by the author; the prompt still says when to use `text` (identity for text to show, requested_edit negative for text an order removes or swaps; plain absence never gets the text tag). (b) The condensed `depends_on` rule keeps all four constraints (omit for entity and global, even an empty array; the other kinds add indexes of entities; targets exist, occur once, name entities; no cycle). (c) "optional" dropped from the clarification sentence while the object stays out of `required`: no behavioural change. (d) The merged route reuses the text (`merged_vlm_contract._merged_planner_rules` strips the two byte-exact sentences): `test_merged_vlm_contract.py`, `test_planner_binding_live_fix.py` (128 passed) and `test_planner_binding.py -k token_budget` (2 passed) on the delivered bytes. Digest effect: none committed (the per-call prompt digest is computed at run time; the revision string V18 is unchanged), so a live record made before and after the condensation carries different prompt digests under one revision name; acceptance should note that in the V18 history line, as the author wrote. Verdict: acceptable; the live effect is the author's `not_run`.
+
+### Check 4: `_occurrences` and `_run_spans`
+
+Equivalent. Reasoning: a `\s` pattern piece is always followed by a non-space literal or the pattern end (the expected text is split on `\s+`), so the possessive `\s++` can never give back characters that a match would need, and `str.isspace()` and regex `\s` use the same Unicode whitespace set. A match starting inside a whitespace run is a suffix of the match from the run start when the pattern begins with whitespace, so the `(?<!\s)` lookbehind keeps only the longest occurrence of each run; any excuse (inside a verified whole-line run) of the shorter occurrence holds for the longer one only if the longer one lies inside the run too, and when it does not, the old search also reported the longer one unexcused, so the "any unexcused occurrence" verdict is the same. Evidence: `test_r1_4_the_run_bounded_occurrences_keep_the_old_verdict` and `test_r1_4_the_bounded_search_finds_what_the_exhaustive_search_finds` under `--hypothesis-profile=explore` (with `test_text_carriers.py`, `test_text_expectations.py`): 196 passed; my exhaustive probe6 added double-space and tab expected texts the author's samples lack: 0 differences. The bounded-time tests are meaningful: the old code measured 1.8-2.0 s at 32000 blank lines, the test uses 40000 with a 1 s limit over 12 cases (a revert of both changes was killed by the author's mutants; I replayed none). Weak spot: finding 2 (P3, always-true assertion).
+
+### Check 5: multilingual (S27)
+
+No per-language word list or spelling rule in the delta: `occurs_on_unit_boundary` reuses `on_unit_boundary` (character-class based), `_merge` uses `lenient_key` (NFC/case folding), sorting is by indexes. Probes on the new bytes: Vietnamese (`CÀ PHÊ` sign that is also a word of the prompt: now placed), Thai (`เปิดร้าน` whole accepted, a cut inside the unspaced compound `text_carrier_span_invalid`, fail-closed; E2e note stands), Chinese (`正在`+`营业` pieces; replace `营业` -> `正在营业`), English replace.
+
+### Mutants (3 sampled on a scratch copy, focused tests: `test_text_e2d_review.py`, `test_text_binding.py`, `test_requirement_ledger.py`)
+
+| Mutant | Result |
+|---|---|
+| `_carrier_places`: drop `inside` from `(left, exact, inside)` (quoted-occurrence rule) | KILLED (`test_r1_3_without_an_exact_case_match_the_one_quoted_occurrence_is_the_text`) |
+| `resolve_planner_credit`: `tagged` without `or requirement.requested_edit` | KILLED (`test_r1_3_an_absent_text_still_ambiguous_leaves_the_ledger_untrusted`) |
+| present-ambiguous branch: `credited.append(...)` removed | KILLED (`test_r1_3_a_present_text_still_ambiguous_distrusts_only_the_text_result`) |
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| Round-1 findings fixed and tested | all 10 mapped above |
+| Fail-closed invariant / evidence binding | clean (repair carry, wrong kinds, absent ambiguity stay blocking) |
+| PM ruling on ambiguity | one gap: finding 1 (`depends_on`) |
+| Edge, failure, performance | clean (probes 3, 4, 6, 7) |
+| Security | clean (unchanged bidi/quote paths; boundary check stricter) |
+| Config / Configuration audit | clean (no key added; `test_config_key_effect` set passes) |
+| Prompt budget | acceptable; live effect `not_run` |
+| Multilingual | clean |
+| Tests | finding 2 (P3) |
+| Docs | deferred to acceptance (decision 113); no contradiction found in the delta docs |
+| Lifecycle / cleanup | no process left; mutant copy removed |
+
+Checks I ran (once each, on the delivered bytes): the five changed/new text test files (297 passed), Hypothesis explore on three text suites (196 passed), `test_config_key_effect` + `test_text_verification_config` + probes 1, 2 (161 passed, `-n 2`), `test_merged_vlm_contract` + `test_planner_binding_live_fix` (128 passed), `test_planner_binding -k token_budget` (2 passed), probes 3-7, 3 mutants. `not_run`: the 718-file run (the author's run stands, no concrete suspicion), the digest-pin suites, `test_evidence_hash_scopes`, `test_json_depth` (no changed hashed file in the delta except as the author recorded), live planner effect of the shortened prompt.
+
+Handoff labels. Current status: review 2 done, one P2 (`depends_on` on an ambiguous present text) and one P3 open. Already done: delta read, round-1 mapping, probes, 3 mutants. Next agent must do: fix finding 1 with its tracked test (and the P3 line), then PM integrates; no third review needed unless that fix touches more than the `depends_on` loop. Must not repeat: Hypothesis sweep, the three mutants, probe6 (replay only if `_run_spans` or `_occurrences` change).
+
+## AUTO PROGRESS 2026-10-30T04:14:00+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-features-e1):
+  - `## r3-features-e1-20261023`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-features-e1/.tmp/e2dr/test_probe5.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-features-e1/tasks/R3_FEATURES_E_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-features-e1/.tmp/e2dr/mut/src/image_correction/text_expectations.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-features-e1/.tmp/e2dr/mut/src/image_correction/requirement_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-features-e1/.tmp/e2dr/mut/src/image_correction/text_check.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-features-e1/.tmp/e2dr/mut.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-features-e1/.tmp/e2dr/test_probe4.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-features-e1/.tmp/e2dr/test_probe3.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-features-e1/.tmp/e2dr/test_probe2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-features-e1/.tmp/e2dr/test_probe1.py`
+- last assistant text: Status: round 1 fixes are mapped to tests. I'm now checking how the schema reaches the planner on both routes, then probing the present-ambiguous fix with 'depends_on'.
+
+## T-E2d fix 3 (review 2 delta: one P2, one P3), 2026-10-30
+
+**P2 fixed** (`requirement_ledger.resolve_planner_credit`): a present text left unbound for ambiguity is recorded in `skipped_text` (reply index) and `text_spans` (every place it could be). The `depends_on` loop skips an index in `skipped_text` first, so its own `depends_on` no longer reads as `binding_unbound`; the job's other requirements keep their trust and only that text is `unverified` (`unbound_text_items == 1`, plan `problems: text_planner_unbound`). An ambiguous absent text still takes the `binding_ambiguous` branch (blocking), with or without `depends_on`. Bug class: a skip in one pass read as a lost binding in a later pass.
+
+Sweep of every later pass over reply items (what each reads, result):
+- `depends_on` loop: the bug; fixed. Targets: the payload validator already refuses a target that is not an entity (`planner_binding_target_kind`) and a text is an identity or negative, so no item can point at a skipped text; the case is pinned by a validation test, no unreachable code added.
+- Entity-inside-identity pass (`binding_entity_in_identity`): **sibling found and fixed**. It iterated `bound` only, so an entity extracted from inside an ambiguous text would have slipped through (before E3 the ambiguity itself blocked). It now also checks every place in `text_spans`.
+- Coverage and credited spans: already credited in E3 (`credited` into `assess_coverage`); unaffected.
+- Duplicate/`change_kind_conflict` pass and `declared_bindings` dedup: they only see items that reached `reply_spans`/`bound`; a skipped item is in neither, and two equal ambiguous excerpts both skip. No change.
+- `binding_endpoints` (computed before the loop): only applies to non-carriers; no change.
+- Attribution/`ledger_from_planner_payload` (the `binding_*` => empty requirements rule), `text_baseline`, `_carrier_places`, `plan_text_expectations`, repair hold: read issue codes or the ledger, and `binding_unbound` no longer appears for this case. Other callers of `resolve_planner_payload` (enhancement, vlm_diagnostic, reviewed_ledger, planner) only read the issue list.
+
+Tests (`test_text_e2d_review.py`, `fix3`): ambiguous present text with and without `depends_on` from it (strict coverage, trusted, no diagnostics, only entity/event/relation bound, plan `text_planner_unbound`); the bindings of the others are equal with and without it; a target that is a text is refused at validation; ambiguous absent text with `depends_on` still blocks (`binding_ambiguous`, plan `planner_unavailable`); entity inside an ambiguous text is still refused as identity text (with the unique-text baseline).
+
+**P3 fixed:** `test_r1_4_many_blank_and_short_lines_stay_linear` asserted `... or present.status`. The reading holds only "A" lines, so "A B C D" is `mismatch` in both modes; the assertion is now `present.status == "mismatch"`.
+
+Mutants (scratch copy, `-k fix3`): skip not honoured in the loop KILLED; `text_spans` dropped from the identity pass KILLED; absent ambiguity also skipped KILLED; `skipped_text.add` removed KILLED.
+
+Checks: `ruff format --check src/image_correction tests/unit/test_text_e2d_review.py`: `446 files already formatted`; `ruff check`: `All checks passed!`; mypy `requirement_ledger.py`: `Success: no issues found in 1 source file`. Focused run (649 files: every test mentioning `requirement_ledger`, `configs/`, config-effect, evidence-hash, json-depth or digest), `-n 2`: `47682 passed, 114 skipped, 3 warnings in 5020.66s (1:23:40)`, no failure. `not_run`: flake8 (no text-module change this round); GitHub Actions (PM); live planner effect.
+
+Handoff labels. Current status: fix 3 built and tested, uncommitted. Already done: the P2 with its sibling, the P3, 4 mutants. Next agent must do: re-review the delta (`requirement_ledger.py` skip sets and identity pass, new `fix3` tests). Must not repeat: the 649-file run and the 4 mutants.

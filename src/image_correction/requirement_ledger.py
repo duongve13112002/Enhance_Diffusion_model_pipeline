@@ -893,6 +893,11 @@ def resolve_planner_credit(
             atomic[segment.index].append((segment.start, segment.end))
             covering[segment.index].append((segment.start, segment.end))
     reply_spans: dict[int, tuple[int, int, RequirementKind]] = {}
+    # Reply items left out on purpose (a present text that matched several places) and the
+    # places they could be: later passes over the reply must read a skip as a skip, never as a
+    # binding the planner lost (bug class: a skip in one pass read as missing in the next).
+    skipped_text: set[int] = set()
+    text_spans: list[tuple[int, int, int]] = []
     binding_endpoints = {
         endpoint
         for index, requirement in enumerate(payload.requirements)
@@ -935,7 +940,9 @@ def resolve_planner_credit(
             # requirements keep their trust, and the words the planner accounted for stay
             # covered. An absent text authorises an edit, so that one stays blocking below.
             issues.append(_text_unbound(requirement.segment))
+            skipped_text.add(index)
             for found_start, found_end in excerpt_occurrences(raw, segment, requirement.excerpt):
+                text_spans.append((segment.index, found_start, found_end))
                 covering[segment.index].append((found_start, found_end))
                 if excerpt_units(raw[found_start:found_end]) <= max_atomic_excerpt_units:
                     atomic[segment.index].append((found_start, found_end))
@@ -999,6 +1006,10 @@ def resolve_planner_credit(
     ] = {}
     for index, requirement in enumerate(payload.requirements):
         targets = requirement.depends_on
+        if index in skipped_text:
+            # Its own binding goes with it; no payload names it as a target (targets must be
+            # entities, and a text is an identity or a negative).
+            continue
         if targets is not None and (
             index not in reply_spans or any(target not in reply_spans for target in targets)
         ):
@@ -1068,24 +1079,28 @@ def resolve_planner_credit(
         )
     # Identity text (a name, a quoted sign) is not a scene: an object extracted from
     # inside it would become a physical requirement the prompt never made.
+    # A text left unbound for ambiguity is identity text at each of its places.
     refused_identity: set[tuple[int, int]] = set()
-    for identity in bound.values():
-        if identity.kind is not RequirementKind.IDENTITY:
-            continue
+    identities = [
+        (identity.segment.index, identity.start, identity.end)
+        for identity in bound.values()
+        if identity.kind is RequirementKind.IDENTITY
+    ] + text_spans
+    for identity_segment, identity_start, identity_end in identities:
         for other in bound.values():
             if (
                 other.kind is RequirementKind.ENTITY
-                and other.segment.index == identity.segment.index
-                and identity.start <= other.start
-                and other.end <= identity.end
-                and (other.start, other.end) != (identity.start, identity.end)
-                and (identity.start, identity.end) not in refused_identity
+                and other.segment.index == identity_segment
+                and identity_start <= other.start
+                and other.end <= identity_end
+                and (other.start, other.end) != (identity_start, identity_end)
+                and (identity_start, identity_end) not in refused_identity
             ):
-                refused_identity.add((identity.start, identity.end))
+                refused_identity.add((identity_start, identity_end))
                 issues.append(
                     PlannerIssue(
                         "binding_entity_in_identity",
-                        identity.segment.index,
+                        identity_segment,
                         "An entity lies inside identity text.",
                     )
                 )

@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.requirement_ledger import (
@@ -358,6 +359,103 @@ def test_r1_3_two_exact_case_unquoted_occurrences_stay_ambiguous_and_never_pick_
     assert {issue.code for issue in issues} >= {"text_unbound"}
 
 
+# --- T-E2d fix 3: a skipped ambiguous text is a skip in every later pass
+
+AMBIGUOUS_CAFE = "Sign reading cafe beside a cafe wall"
+
+
+def cafe_items(*extra: Any) -> list[Any]:
+    return [
+        entry("Sign", "entity"),
+        entry("reading", "event", depends_on=[0]),
+        entry("beside", "relation", depends_on=[0, 3]),
+        entry("a cafe wall", "entity"),
+        *extra,
+    ]
+
+
+@pytest.mark.parametrize("depends_on", [None, [0]])
+def test_fix3_an_ambiguous_present_text_with_or_without_depends_on_distrusts_only_itself(
+    depends_on: list[int] | None,
+) -> None:
+    extra = {} if depends_on is None else {"depends_on": depends_on}
+    items = cafe_items(entry("cafe", "identity", TEXT, **extra))
+    value = tight_ledger(AMBIGUOUS_CAFE, items)
+    assert value.unbound_text_items == 1
+    assert trusted(value) and not value.diagnostics
+    assert "binding_unbound" not in codes(AMBIGUOUS_CAFE, items)
+    assert {found.kind for found in value.requirements} == {
+        RequirementKind.ENTITY,
+        RequirementKind.EVENT,
+        RequirementKind.RELATION,
+    }
+    outcome = plan(AMBIGUOUS_CAFE, value)
+    assert outcome.status == "problems" and outcome.problems == ("text_planner_unbound",)
+
+
+def test_fix3_the_binding_of_a_skipped_text_leaves_the_other_bindings_intact() -> None:
+    with_dependency = tight_ledger(
+        AMBIGUOUS_CAFE, cafe_items(entry("cafe", "identity", TEXT, depends_on=[0]))
+    )
+    without = tight_ledger(AMBIGUOUS_CAFE, cafe_items(entry("cafe", "identity", TEXT)))
+    assert with_dependency.requirements == without.requirements
+    assert with_dependency.coverage_verdict == without.coverage_verdict
+
+
+def test_fix3_no_item_can_point_at_a_text_so_no_binding_target_is_ever_skipped() -> None:
+    # A target must be an entity and a text is an identity or a negative: the payload is refused
+    # before the resolver runs, so "a dependency on a skipped item" cannot reach the later passes.
+    with pytest.raises(ValidationError, match="binding target must be an entity"):
+        payload(
+            [
+                entry("Sign", "entity"),
+                entry("cafe", "identity", TEXT),
+                entry("beside", "relation", depends_on=[0, 1]),
+            ]
+        )
+
+
+def test_fix3_an_ambiguous_absent_text_with_depends_on_still_blocks() -> None:
+    prompt = "Remove cafe from the sign beside a cafe wall"
+    items = [
+        entry("the sign", "entity"),
+        entry("Remove", "event", depends_on=[0]),
+        entry("beside", "relation", depends_on=[0, 3]),
+        entry("a cafe wall", "entity"),
+        entry("cafe", "negative", TEXT, requested_edit=True, depends_on=[0]),
+    ]
+    found = codes(prompt, items)
+    assert "binding_ambiguous" in found and "text_unbound" in found
+    value = tight_ledger(prompt, items)
+    assert not trusted(value) and value.unbound_text_items == 1
+    assert not any(found.requested_edit for found in value.requirements)
+    assert plan(prompt, value).status == "planner_unavailable"
+
+
+def test_fix3_an_entity_inside_an_ambiguous_text_is_still_refused_as_identity_text() -> None:
+    # Sibling pass: "an object extracted from inside a text is no scene". Skipping the text must
+    # not let the rule go blind.
+    prompt = "Sign reading Cafe Roma beside a Cafe Roma wall"
+    items = [
+        entry("Sign", "entity"),
+        entry("Cafe", "entity"),
+        entry("Cafe Roma", "identity", TEXT),
+        entry("a Cafe Roma wall", "entity"),
+    ]
+    assert "binding_entity_in_identity" in codes(prompt, items)
+    assert not trusted(ledger(prompt, items))
+    unique = "Sign reading Cafe Roma beside a wall"
+    assert "binding_entity_in_identity" in codes(
+        unique,
+        [
+            entry("Sign", "entity"),
+            entry("Cafe", "entity"),
+            entry("Cafe Roma", "identity", TEXT),
+            entry("a wall", "entity"),
+        ],
+    )
+
+
 # --- R1-4: strict judging is bounded in time
 
 
@@ -388,7 +486,9 @@ def test_r1_4_many_blank_and_short_lines_stay_linear(mode: str) -> None:
     present = judged([TextExpectation("present", "A B C D")], lines, mode)
     absent = judged([TextExpectation("absent", "HELLO")], ["\n"] * 3000 + ["HELLO"], mode)
     assert time.perf_counter() - started < 2.0
-    assert present.status == ("mismatch" if mode == "strict" else "matched") or present.status
+    # The reading holds only "A" lines, so "A B C D" is missing in both modes (it was an
+    # always-true assertion before): the point is that the verdict is reached in linear time.
+    assert present.status == "mismatch"
     assert absent.status == "mismatch"
 
 
