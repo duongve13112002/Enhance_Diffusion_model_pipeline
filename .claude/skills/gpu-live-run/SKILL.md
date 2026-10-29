@@ -14,6 +14,7 @@ The authoritative rules are sections 4, 6, 7 and 8 of `CLAUDE.md`. A live run is
 3. Run `python -m image_correction doctor --project-root . --config <profile>` and the matching `*-bootstrap` verifier listed by `python -m image_correction --help`, without `--download`. Download only when the task brief explicitly authorizes it, and only into the configured project-local path.
 4. Never open, print, hash or copy anything under `.secrets/`. Only project Python code loads credentials.
 5. No paid cloud call unless the task brief states the exact call cap confirmed by the user.
+6. Before every live run, `python tools/agent-workflow/run_approval_gate.py check` must pass: it refuses a resolved profile that differs from the one the user approved (`record`, then `approve` each listed difference).
 
 ## Input fidelity (user rule, 2026-10-23)
 

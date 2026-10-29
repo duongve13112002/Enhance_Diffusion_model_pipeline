@@ -18,6 +18,12 @@ cw = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cw)
 
 
+@pytest.fixture(autouse=True)
+def no_brief_lint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests start workers with one-word briefs; the lint gate has its own tests."""
+    monkeypatch.setattr(cw, "lint_gate", lambda *args, **kwargs: None)
+
+
 def commands(settings: dict[str, Any], event: str) -> list[tuple[str, list[str]]]:
     return [
         (entry.get("matcher", ""), hook["args"])
@@ -43,10 +49,14 @@ def test_example_registers_every_guard_hook() -> None:
         "pm_invariants.py",
     ]
     assert scripts(EXAMPLE, "PostToolUseFailure") == ["tool_monitor.py"]
-    assert scripts(EXAMPLE, "SessionStart") == ["session_context.py", "tool_health.py"]
+    assert scripts(EXAMPLE, "SessionStart") == [
+        "standing_rules.py",
+        "session_context.py",
+        "tool_health.py",
+    ]
     matcher, args = commands(EXAMPLE, "PreToolUse")[1]
     assert matcher == "Bash|PowerShell|Monitor" and tg.parse_args(args[3:]).git_mode == "pm"
-    assert commands(EXAMPLE, "SessionStart")[1][1][3:] == ["session-start"]
+    assert commands(EXAMPLE, "SessionStart")[2][1][3:] == ["session-start"]
 
 
 def test_example_hooks_exist_and_run_isolated() -> None:

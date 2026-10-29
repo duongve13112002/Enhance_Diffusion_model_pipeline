@@ -6,6 +6,7 @@ Each test builds a throw-away project tree holding copies of the supervisor and 
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -149,9 +150,21 @@ def test_an_unusable_interpreter_is_reported_once_and_the_supervisor_still_ends_
     assert proc.returncode == 0
 
 
-def test_a_dead_launcher_with_a_live_worker_process_says_send_refuses(tree: Path) -> None:
+def dead_launcher_output(tree: Path, with_created: bool) -> tuple[str, int]:
+    """Supervisor output for a busy worker whose launcher is gone and whose worker process (a child this test
+    started) runs; `with_created` records the creation time `cli_worker.py send` needs to prove its identity."""
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
     try:
+        extra: dict[str, object] = {}
+        if with_created:
+            spec = importlib.util.spec_from_file_location(
+                "cli_worker_sup", tree / "tools" / "agent-workflow" / "cli_worker.py"
+            )
+            assert spec is not None and spec.loader is not None
+            module = importlib.util.module_from_spec(spec)
+            sys.modules["cli_worker_sup"] = module
+            spec.loader.exec_module(module)
+            extra["worker_created"] = module.process_start(child.pid)
         write_registry(
             tree,
             {
@@ -160,15 +173,29 @@ def test_a_dead_launcher_with_a_live_worker_process_says_send_refuses(tree: Path
                     launcher_pid=dead_pid(),
                     worker_pid=child.pid,
                     current_log="001.jsonl",
+                    **extra,
                 )
             },
         )
-        out = finish(start(tree, "-ExitOnEvent"))
+        return finish(start(tree, "-ExitOnEvent")), child.pid
     finally:
         child.kill()  # the process this test started, by its own handle
         child.wait()
+
+
+def test_a_dead_launcher_with_a_live_worker_process_says_send_refuses(tree: Path) -> None:
+    out, pid = dead_launcher_output(tree, with_created=True)
     assert "EVENT dead_launcher cli w1 [T1]" in out
-    assert f"worker pid {child.pid} still runs; send refuses until it ends" in out
+    assert f"worker pid {pid} still runs; send refuses until it ends" in out
+    assert "send resumes it" not in out
+
+
+def test_a_dead_launcher_with_an_unverifiable_worker_pid_does_not_say_send_resumes(
+    tree: Path,
+) -> None:
+    out, pid = dead_launcher_output(tree, with_created=False)
+    assert "EVENT dead_launcher cli w1 [T1]" in out
+    assert f"worker pid {pid} cannot be verified; send refuses until --pid-checked" in out
     assert "send resumes it" not in out
 
 
@@ -192,3 +219,57 @@ def test_a_gemini_result_with_non_ascii_text_is_read_as_utf8(tree: Path) -> None
     out = finish(start(tree, "-ExitOnEvent"))
     assert "EVENT completed gemini g1 [G] denied=1" in out
     assert "result_unreadable" not in out and "empty_response" not in out
+
+
+def wait_for(path: Path, seconds: int = 60) -> bool:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if path.is_file():
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def test_the_running_supervisor_writes_a_heartbeat_the_hook_accepts(tree: Path) -> None:
+    """pid and creation time of the supervisor process, in this project's state directory only."""
+    import pm_invariants as pi
+
+    state = tree / ".tmp" / "pm-state"
+    proc = start(tree)
+    try:
+        assert wait_for(state / "pm-supervisor.json"), "no heartbeat written"
+        body = json.loads((state / "pm-supervisor.json").read_text(encoding="utf-8-sig"))
+        assert body["pid"] == proc.pid and Path(body["root"]) == tree.resolve()
+        started = pi.load_cli_worker().process_start(proc.pid)
+        assert started is not None and abs(body["created"] - started) <= 2.0
+        assert pi.supervisor_alive(state, "pm-supervisor.json") is True
+    finally:
+        proc.kill()  # the supervisor started by this test, by its own handle
+        proc.communicate()
+    assert (
+        pi.supervisor_alive(state, "pm-supervisor.json") is False
+    )  # killed: the stale file is no liveness
+
+
+def test_the_heartbeat_is_removed_when_the_supervisor_exits(tree: Path) -> None:
+    write_registry(
+        tree, {"w1": worker(status="busy", launcher_pid=dead_pid(), current_log="1.jsonl")}
+    )
+    out = finish(start(tree, "-ExitOnEvent"))
+    assert "EVENT dead_launcher" in out
+    assert not (tree / ".tmp" / "pm-state" / "pm-supervisor.json").exists()
+
+
+def test_the_heartbeat_file_name_is_a_parameter_and_stays_in_the_state_directory(
+    tree: Path,
+) -> None:
+    write_registry(tree, {})
+    proc = start(tree, "-HeartbeatFile", "..\\..\\escape.json")
+    try:
+        assert wait_for(tree / ".tmp" / "pm-state" / "escape.json"), (
+            "name must be reduced to a file name"
+        )
+    finally:
+        proc.kill()
+        proc.communicate()
+    assert not (tree / "escape.json").exists() and not (tree / ".tmp" / "escape.json").exists()
