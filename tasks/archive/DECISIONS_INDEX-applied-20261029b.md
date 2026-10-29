@@ -1,0 +1,9 @@
+# Decisions index rows archived verbatim 2026-10-29
+
+| # | Date | Decision | Applied | Where |
+|---|---|---|---|---|
+| 501 | 2026-10-28 | User "1A 2B": `cli_worker.py retire --purge-transcript` deletes only a retired worker's `<session_id>.jsonl`; the PM deletes files outside `.tmp` only after asking the user or a written garbage analysis (never `models/`, `.venv*/`, `.secrets/`, `runs/` evidence, ledgers or app data). Full row: [archive](archive/DECISIONS_INDEX-applied-20261029.md). | applied: tools/agent-workflow/cli_worker.py | `cli_worker.py` |
+| 509 | 2026-10-28 | User "5. Ok": the two print-only PM hooks (state check, board question check) are active; the push guard follows once the pre-push lint writes the marker (merge 7188224b; question_guard mode warn). Full row: [archive](archive/DECISIONS_INDEX-applied-20261029.md). | applied: tools/agent-workflow/hooks/question_guard.py, tools/agent-workflow/guard_config.json, tools/agent-workflow/prepush_mark.py | T-GUARD |
+| 510 | 2026-10-28 | User "1. Tui nghĩ ko cần nha ... 2. ... hợp lý": no per-turn cost or time cap for CLI workers (use agents sensibly, avoid prompt-cache misses); review and scout workers keep WebSearch/WebFetch. Full row: [archive](archive/DECISIONS_INDEX-applied-20261029.md). | applied: tools/agent-workflow/cli_worker.py | cli_worker profiles |
+| 512 | 2026-10-29 | User "OK cả 5 nha": PM choices for T-PROV, T-R259, T-AUTO-GAPS, T-PLACE-NA, E2 approved ([text](archive/STATUS_PM_APPROVED_20261029.md)). | applied: tasks/STATUS.md | build tasks |
+| 513 | 2026-10-29 | User "Ok nha nhớ dynamic cho từng task là hợp lý nhất nha": worker effort is chosen per task (`cli_worker send --effort`): high for builds, P2+ fixes and high-risk reviews; medium for lint, merge resolution, pin recompute and P3 fixes. Model, context profile and TTL are named in each assignment report. | applied: tools/agent-workflow/cli_worker.py | every assignment (`send --effort`) |
