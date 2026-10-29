@@ -25,6 +25,7 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.change_kinds import ChangeKind
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryId, Sha256Digest
 from image_correction.planner_schema_diagnostics import classify_failed_planner_text
 from image_correction.planner_wire_schema import (
@@ -71,7 +72,7 @@ from image_correction.vlm_provider_ids import (
 )
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
-PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V14"
+PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V15"
 # Protocol-bound diagnostic code of a repair that dropped or re-typed a first-reply item.
 REPAIR_DROPPED_REQUIREMENT_CODE = "planner_repair_dropped_requirement"
 
@@ -1509,6 +1510,10 @@ _PLANNER_SYSTEM_TEXT = (
     "entity, same excerpt); relation = spatial/physical relation; "
     "event = action; global = whole-image lighting/time/season/weather/style/"
     "view/composition; negative = must not appear. "
+    "Every item also names change_kind, the change that repairing that excerpt would make: "
+    + ", ".join(kind.value for kind in ChangeKind)
+    + ". Choose it from the prompt's own words for that excerpt; a negative item's "
+    "change_kind is ignored. "
     "Coverage: every word of every segment must lie inside an excerpt of at most "
     "{max_units} words; longer excerpts and non_visual cover nothing. Split longer phrases "
     "at word boundaries into consecutive short excerpts, attaching articles and coordinators "

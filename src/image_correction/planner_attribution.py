@@ -70,6 +70,8 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     "planner_binding_unbound": _MODEL,
     "planner_binding_ambiguous": _MODEL,
     "planner_binding_duplicate_conflict": _MODEL,
+    # R-259: two replies for one excerpt and kind disagree on the change kind (model).
+    "planner_change_kind_conflict": _MODEL,
     "planner_binding_inference_conflict": _MODEL,
     "planner_binding_fan_out": _MODEL,
     "planner_binding_entity_in_identity": _MODEL,

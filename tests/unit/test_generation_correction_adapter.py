@@ -60,7 +60,11 @@ from image_correction.user_supplied_references import (
     declared_user_references,
 )
 from image_correction.vlm_prompts import ImageManifestEntry
-from tests.config_factories import generation_correction_payload, make_requirement_planner_service
+from tests.config_factories import (
+    change_kind_ceiling_payload,
+    generation_correction_payload,
+    make_requirement_planner_service,
+)
 from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle
 from tests.unit.test_auto_reference_client import Service
 from tests.unit.test_auto_reference_client import _client as knowledge_client
@@ -353,6 +357,7 @@ async def test_the_request_asks_only_for_the_permissions_the_profile_states() ->
             "layout_change": True,
             "global_edit": False,
             "partial_result": False,
+            "change_kind_ceiling": change_kind_ceiling_payload(pose=True, layout=True),
         },
     )
     await corrector.correct(handoff())
@@ -373,6 +378,7 @@ async def test_the_request_asks_for_a_partial_result_only_when_the_profile_state
             "layout_change": False,
             "global_edit": False,
             "partial_result": True,
+            "change_kind_ceiling": change_kind_ceiling_payload(),
         },
     )
     await corrector.correct(handoff())

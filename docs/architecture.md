@@ -159,6 +159,7 @@ Windows and Linux are global supported platforms, not a Sprint-specific option. 
 | R23 | Remote microservice endpoints are explicit HTTPS deployments with credentials and no localhost-only protocol assumption. |
 | R24 | Every offline GPU service uses every explicitly selected compatible GPU through per-device workers or an actually supported sharding topology; a selected device cannot be ignored silently. |
 | R25 | A schema-valid VLM plan is not executable until semantic coverage and provenance pass application review and the plan is frozen. |
+| R26 | (R-259) An edit is authorised only by its change kind: every bound ledger requirement is non-negative and tagged with the edit's one kind, and (kind, scope) is in both the request grants and the required deployment `change_kind_ceiling`; otherwise the plan is refused with a stable `change_kind_*` code. The planner tags kinds from the excerpt in any language (no keyword table); the three legacy flags stay and must agree with the ceiling. See [configs](../configs/README.md), [audit plan](../contracts/AUDIT_PLAN.md), [note](note/R3-R259-change-kind-plan.md). |
 
 ## Module boundaries
 

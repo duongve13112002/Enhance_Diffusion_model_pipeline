@@ -40,6 +40,12 @@ from image_correction.candidate_coordinator import (
     CandidateReviewDecision,
     RelationCandidateAttestation,
 )
+from image_correction.change_kinds import (
+    CHANGE_KIND_ABOVE_CEILING,
+    ChangeKindGrant,
+    grant_pairs,
+    validate_grants,
+)
 from image_correction.contracts import (
     EXTRA_VLM_CALLS_UNRESOLVED,
     CorrectionRequest,
@@ -168,6 +174,8 @@ class CorrectionRuntimeSettings:
     allow_approved_placement: bool
     require_same_size: bool
     config_sha256: str
+    # R-259: the deployment ceiling (profile ``policy.change_kind_ceiling``), no default.
+    change_kind_ceiling: tuple[ChangeKindGrant, ...]
 
     def __post_init__(self) -> None:
         if type(self.max_concurrent_jobs) is not int or self.max_concurrent_jobs < 2:
@@ -222,6 +230,11 @@ class CorrectionRuntimeSettings:
                 raise TypeError(f"{label} must be a boolean")
         if self.preservation_mode not in ("semantic", "pixel_exact"):
             raise ValueError("correction preservation mode is invalid")
+        if not isinstance(self.change_kind_ceiling, tuple) or not all(
+            isinstance(item, ChangeKindGrant) for item in self.change_kind_ceiling
+        ):
+            raise TypeError("change_kind_ceiling must be a tuple of ChangeKindGrant")
+        validate_grants(self.change_kind_ceiling)
         if (
             not isinstance(self.config_sha256, str)
             or len(self.config_sha256) != 64
@@ -288,6 +301,8 @@ class DurableCorrectionRuntime:
         self._requirements = requirement_runtime
         self._candidates = candidates
         self._settings = settings
+        # R-259: the audit invocations the production builders create carry this ceiling.
+        self.change_kind_ceiling: tuple[ChangeKindGrant, ...] = settings.change_kind_ceiling
         self._placement_publisher = placement_publisher
         self._automatic_authorizer = automatic_authorizer
         self._automatic_placement_acceptor = automatic_placement_acceptor
@@ -2140,6 +2155,15 @@ class DurableCorrectionRuntime:
                 raise CorrectionRuntimeError(
                     f"request {label} permission exceeds deployment policy"
                 )
+        # R-259: explicitly requested kinds may never exceed the ceiling. Kinds a wire 0.5
+        # client implies through its flags are intersected with the ceiling at the plan gate.
+        above = grant_pairs(policy.change_kinds) - grant_pairs(self._settings.change_kind_ceiling)
+        if above:
+            kind, scope = min(above, key=lambda pair: (pair[0].value, pair[1].value))
+            raise CorrectionRuntimeError(
+                f"request change kind permission exceeds deployment policy "
+                f"({CHANGE_KIND_ABOVE_CEILING}: {kind.value} at {scope.value})"
+            )
         if (
             policy.placement_approval == "approved_scope"
             and not self._settings.allow_approved_placement
@@ -2266,6 +2290,7 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         preservation_mode=resolved.settings.policy.preservation_mode,
         allow_approved_placement=(resolved.settings.policy.placement_approval == "approved_scope"),
         require_same_size=resolved.settings.policy.require_same_size,
+        change_kind_ceiling=resolved.settings.policy.change_kind_ceiling,
         config_sha256=hashlib.sha256(
             json.dumps(
                 runtime_settings_identity_payload(resolved.settings),

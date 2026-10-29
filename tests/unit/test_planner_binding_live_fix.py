@@ -48,9 +48,15 @@ def _reply(failure: str) -> dict[str, Any]:
         "contract_version": "3",
         "stage": "requirement_planning",
         "requirements": [
-            {"segment": 0, "excerpt": "cup", "kind": "entity"},
-            {"segment": 0, "excerpt": "red", "kind": "attribute", "depends_on": [0]},
-            {"segment": 0, "excerpt": "table", "kind": "entity"},
+            {"segment": 0, "excerpt": "cup", "kind": "entity", "change_kind": "object_add"},
+            {
+                "segment": 0,
+                "excerpt": "red",
+                "kind": "attribute",
+                "change_kind": "attribute",
+                "depends_on": [0],
+            },
+            {"segment": 0, "excerpt": "table", "kind": "entity", "change_kind": "object_add"},
         ],
         "non_visual": [],
     }
@@ -206,6 +212,7 @@ def test_every_generated_schema_shaped_payload_excludes_kind_and_version_failure
             "segment": data.draw(st.sampled_from([0, 1])),
             "excerpt": data.draw(st.sampled_from(["cup", "red", "table"])),
             "kind": data.draw(st.sampled_from(properties["kind"]["enum"])),
+            "change_kind": data.draw(st.sampled_from(properties["change_kind"]["enum"])),
         }
         if "depends_on" in properties and data.draw(st.booleans()):
             item["depends_on"] = data.draw(

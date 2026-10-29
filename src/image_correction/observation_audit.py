@@ -277,6 +277,21 @@ def observation_schema(ledger: RequirementLedger) -> dict[str, Any]:
     }
 
 
+def _edit_change_kind(ledger: RequirementLedger, indices: Iterable[int]) -> dict[str, str]:
+    """The ``change_kind`` payload entry: the one kind every bound requirement shares, else {}.
+
+    The empty mapping is the fail-closed value (the key is left out, as an untagged plan always
+    was, so payload bytes and digests stay unchanged): the plan validator refuses an edit whose
+    requirements name zero or several kinds (change_kind_untagged / change_kind_binding_ambiguous).
+    Never infer a kind here; it comes from the ledger the planner bound to verbatim prompt
+    excerpts.
+    """
+
+    kinds = {ledger.requirements[index].change_kind for index in indices}
+    only = next(iter(kinds)) if len(kinds) == 1 else None
+    return {} if only is None else {"change_kind": only.value}
+
+
 def remove_count_offered(ledger: RequirementLedger, index: int, *, count_removal: bool) -> bool:
     """Whether the edit call asks ``remove_count`` for this requirement (F2).
 
@@ -829,6 +844,7 @@ def assemble_audit_plan(
                     proposals[index].instruction for index in global_indices
                 ),
                 "preserve_content": list(preserve),
+                **_edit_change_kind(ledger, global_indices),
             }
         )
     targets: dict[str, int] = {}
@@ -886,6 +902,7 @@ def assemble_audit_plan(
                 "reference_ids": [],
                 "change_instruction": proposal.instruction,
                 "preserve_content": list(preserve),
+                **_edit_change_kind(ledger, (index,)),
             }
         )
     placed = () if placements is None else placements.accepted()
@@ -1029,6 +1046,7 @@ def _append_count_removal(
             "reference_ids": [],
             "change_instruction": " ".join(proposals[item].instruction for item in members),
             "preserve_content": list(preserve),
+            **_edit_change_kind(ledger, members),
         }
     )
 
@@ -1122,6 +1140,7 @@ def _append_placement_edit(
                 dict.fromkeys(proposals[index].instruction for index in group.indices)
             ),
             "preserve_content": list(preserve),
+            **_edit_change_kind(ledger, group.indices),
         }
     )
 
@@ -1213,6 +1232,7 @@ def _assemble_editor_placed(
                     dict.fromkeys(proposals[index].instruction for index in indices)
                 ),
                 "preserve_content": list(preserve),
+                **_edit_change_kind(ledger, indices),
             }
         )
     base.update(

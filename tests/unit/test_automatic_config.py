@@ -99,6 +99,9 @@ def test_every_valid_value_loads_and_reaches_the_coordinator_settings(
     review = payload["correction"]["review"]
     review["automatic_protected_evidence"] = evidence
     review["automatic_global_pass"] = global_pass
+    if global_pass == "structure_verified":
+        # R-028: the profile names the calibration that qualified the thresholds.
+        review["structure_calibration"] = {"run_id": "calib-run-1", "report_sha256": "a" * 64}
     resolved = replace(
         load_runtime_settings("configs/dev.yaml", ROOT),
         settings=RuntimeSettings.model_validate(payload),

@@ -23,7 +23,9 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     EditOperationKind,
     Recommendation,
+    RequirementKind,
 )
+from image_correction.change_kinds import ChangeKindGate, ChangeKindGrant, grants_from_pairs
 from image_correction.contracts import (
     EXTRA_VLM_CALLS_UNRESOLVED,
     CorrectionPolicy,
@@ -138,6 +140,10 @@ class AuditInvocation:
     system_default_sources: Mapping[str, str] = MappingProxyType({})
     reference_requirement_allowlist: Mapping[str, frozenset[str]] = MappingProxyType({})
     trusted_requirement_ledger: RequirementLedger | None = None
+    # R-259: the deployment ceiling. The production builders always set it (from the profile's
+    # ``policy.change_kind_ceiling``); None builds a context without the change-kind gate and is
+    # for harnesses that never run a deployment.
+    change_kind_ceiling: tuple[ChangeKindGrant, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.source_image.manifest.label != "SOURCE":
@@ -200,6 +206,22 @@ class AuditInvocation:
     def images(self) -> tuple[LocalImageAttachment, ...]:
         return (self.source_image, *self.reference_images)
 
+    def change_kind_gate(self) -> ChangeKindGate | None:
+        """The R-259 gate: request grants and ceiling over the trusted ledger's tags."""
+
+        if self.change_kind_ceiling is None:
+            return None
+        ledger = self.trusted_requirement_ledger
+        items = () if ledger is None else ledger.requirements
+        return ChangeKindGate(
+            requested=grants_from_pairs(self.request.policy.effective_change_kinds()),
+            ceiling=self.change_kind_ceiling,
+            requirement_kinds={item.id: item.change_kind for item in items},
+            negative_requirement_ids=frozenset(
+                item.id for item in items if item.kind is RequirementKind.NEGATIVE
+            ),
+        )
+
     def validation_context(self) -> AuditPlanValidationContext:
         return AuditPlanValidationContext(
             original_prompt=self.request.original_prompt,
@@ -210,6 +232,7 @@ class AuditInvocation:
             reference_ids=frozenset(item.manifest.image_id for item in self.reference_images),
             reference_requirement_allowlist=self.reference_requirement_allowlist,
             policy=self.request.policy,
+            change_kind_gate=self.change_kind_gate(),
         )
 
 

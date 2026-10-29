@@ -1895,6 +1895,13 @@ generation_pipeline:
       layout_change: false
       global_edit: false
       partial_result: true
+      # R-259: the handoff asks for these kinds; the flags above must agree (decision 512).
+      change_kind_ceiling:
+        - {kind: attribute, scope: target}
+        - {kind: object_add, scope: target}
+        - {kind: object_remove, scope: target}
+        - {kind: object_replace, scope: target}
+        - {kind: count, scope: target}
   generators:
     flux2-klein:
       kind: openai_images
@@ -2167,6 +2174,19 @@ policy:
   allow_global_edit: true
   # Decision 499(2): a request may ask for a labelled partial result; it is never a pass.
   allow_partial_result: true
+  # R-259: the three flags above translated into change kinds (decision 512). Identity, age or
+  # gender, expression, viewpoint and text stay off until a measured round.
+  change_kind_ceiling:
+    - {kind: attribute, scope: target}
+    - {kind: object_add, scope: target}
+    - {kind: object_remove, scope: target}
+    - {kind: object_replace, scope: target}
+    - {kind: count, scope: target}
+    - {kind: pose, scope: target}
+    - {kind: layout, scope: target}
+    - {kind: background, scope: whole_image}
+    - {kind: lighting_or_time, scope: whole_image}
+    - {kind: style, scope: whole_image}
   placement_approval: review_required
   # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
   # Missing structural evidence completes unverified; these invariants have no threshold.

@@ -398,6 +398,7 @@ def test_the_policy_refuses_pixel_integrity_bypass(owner: type[BaseModel]) -> No
             "preservation_mode": "semantic",
             "allow_global_edit": False,
             "allow_partial_result": False,
+            "change_kind_ceiling": [],
         }
     owner.model_validate(base)
     for name in ("reference_asset_paste", "generated_region_reinsert"):

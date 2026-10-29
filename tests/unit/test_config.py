@@ -46,6 +46,7 @@ from tests.config_factories import (
     managed_segmentation_settings,
     managed_vision_payload,
     verification_settings,
+    with_policy_flags,
 )
 from tests.support.resource_profiles import gpu_resource_overrides
 from tests.support.tracked_configs import tracked_configs
@@ -1510,7 +1511,7 @@ def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> 
     assert configured.requirement_planner.gemini_fallback.response_format_mode == "prompt_only"
     assert configured.policy.allow_global_edit is True
 
-    payload["policy"]["allow_global_edit"] = False
+    with_policy_flags(payload["policy"], allow_global_edit=False)
     restricted = RuntimeSettings.model_validate(payload)
     assert restricted.policy.allow_global_edit is False
 

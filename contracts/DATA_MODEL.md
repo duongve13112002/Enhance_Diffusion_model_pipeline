@@ -18,6 +18,7 @@ Normalize EXIF orientation into the canonical image space, retain the original u
 | `allow_pose_change` | false until approved. |
 | `allow_layout_change` | false; approved placement in free space is distinct from rearranging the scene. |
 | `allow_global_edit` | false; a full-frame proposal cannot grant permission. |
+| `change_kinds` (R-259) | Optional list of `{kind, scope}` grants; default empty and omitted from the dump (so `policy_sha256` is unchanged). Empty means the kinds the three flags above imply. Kinds are the closed 15-value `ChangeKind` enum; `scope` is `target` or `whole_image` and must suit the kind (`SCOPES_BY_KIND`). A request kind above the deployment `policy.change_kind_ceiling` is refused at admission (`change_kind_above_ceiling`); an explicit list must agree with the flags. |
 | `placement_approval` | `review_required`; automatic approval needs a user-configured scope. |
 | `preservation_mode` | `semantic` (request default) or `pixel_exact`; runtime profiles declare it explicitly. These are different requirements. |
 | `require_same_size` | true in the baseline profile. |
