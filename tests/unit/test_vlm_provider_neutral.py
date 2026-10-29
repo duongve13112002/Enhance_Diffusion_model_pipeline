@@ -629,19 +629,24 @@ POST_R1_DIGESTS = {
 # reproduce POST_R1_DIGESTS. Digests before: dev+bare 023de00a..., arm412 75d584b8..., base439
 # 93dfc4a1..., pc_r1 7d162e62..., pc_r2 92041b8f..., local 7fe376a9..., linux-h200+bare
 # d7b6d994..., arm412 dda29c09....
+# R3-AUTO-B1 (R-028, decision 512): all eight below also carry the required
+# ``correction.global_structure`` block; the test deletes it before the POST_R1 comparison and all
+# eight still reproduce POST_R1_DIGESTS. Digests before: dev+bare d3ba898f..., arm412 cecb97ef...,
+# base439 12ce03dd..., pc_r1 7a8365ef..., pc_r2 cf33d240..., local 7470fcbf..., linux-h200+bare
+# 702a694f..., arm412 8acdc719....
 MERGED_DIGESTS = {
-    "dev+bare": "d3ba898f94b48fb87c140a3ce2d0ea0a3258c6dbb317a14c9a867e576841aba2",
-    "dev+arm412": "cecb97ef1c2bc8786e36ce90bd9ac6eba4ca47145d94f6e33e8f4e57f52a9582",
-    "dev+base439": "12ce03ddf63644cfed176572b86eabd0260a368d4b276664494646225bbbd6c5",
-    "dev+pc_r1": "7a8365efdc15eb70c3b6995db457783e814fa1f9ced1eb4c861e6c9f9ca7a588",
-    "dev+pc_r2": "cf33d24074219c56027b761daa187bab9c3a90fc7ea3dd0e1e94b0ae8d2d7c77",
-    "dev+local": "7470fcbff97f0e4ddf8e1280b6467d6ed4e2e103accbbb59daa605889125ff75",
+    "dev+bare": "60af1838e103030577084f73af52ad577131e592c3eb8b0d4e6134b411fd9f75",
+    "dev+arm412": "b45719ffb9e39ccb66c39349398542f41fdec27f2ad35a82e7bf4091c1ee39cd",
+    "dev+base439": "b17c52e86b3017037a8e31b2a91c395a2991485c70308eccd716bb6bb3ad446f",
+    "dev+pc_r1": "4e2e1f4c4e042ff1d29749a19ed59c24ae4acfe0594f8706be246ac29e1bffbf",
+    "dev+pc_r2": "c72298a5dee02c014518dff80ca163ea825ed61c3cb5d71b16900100e895e8c4",
+    "dev+local": "91688521d24fb6a87c8af53f9acea95afc6f9b1d6b343cda570787ed5d292f8c",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "702a694f95c086a8b0d61fcb3926dab702f67f20aef95da9477ef9198ff32825",
-    "linux-h200+arm412": "8acdc71964b566f636075ef3677c53f2453a0828a06573e79a6880e9f66ab3f8",
+    "linux-h200+bare": "e2b72bbbc635104a59ddca02120c7f09ba10339c60bb9ccd41e8a8c752cc1c15",
+    "linux-h200+arm412": "26ba90c21fd658a6686eaf9da9b58af68331e7eecebff2f17bfb27f8e72b1786",
 }
 
 
@@ -768,6 +773,8 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     del payload["policy"]["change_kind_ceiling"]
     if pipeline is not None:
         del pipeline["correction"]["permissions"]["change_kind_ceiling"]
+    # R3-AUTO-B1 (R-028, decision 512): the required pixel-metric parameters block.
+    del payload["correction"]["global_structure"]
     # R3-FEATURES-E1: the reference long sides and the three declared-off request blocks.
     if pipeline is not None:
         del pipeline["reference_send"]["reference_long_side"]

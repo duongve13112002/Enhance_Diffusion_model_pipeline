@@ -67,31 +67,34 @@ PROFILES = sorted(
 # Integration T-R259 (decision 512): equal to the current golden pins again; the required
 # ``policy.change_kind_ceiling`` (and the dev and linux-h200 handoff ``permissions.
 # change_kind_ceiling``) moved all nine alone (proof in test_auto_reference_off_golden).
+# Integration R3-AUTO-B1 (R-028, decision 512): equal to the current golden pins again; the
+# required ``correction.global_structure`` block moved all nine alone (proof in
+# test_auto_reference_off_golden).
 PRE_BLOCK_DIGESTS = {
-    "configs/dev.yaml": "d3ba898f94b48fb87c140a3ce2d0ea0a3258c6dbb317a14c9a867e576841aba2",
+    "configs/dev.yaml": "60af1838e103030577084f73af52ad577131e592c3eb8b0d4e6134b411fd9f75",
     # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
     # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
-    "configs/linux-h200.yaml": "702a694f95c086a8b0d61fcb3926dab702f67f20aef95da9477ef9198ff32825",
+    "configs/linux-h200.yaml": "e2b72bbbc635104a59ddca02120c7f09ba10339c60bb9ccd41e8a8c752cc1c15",
     "configs/services/correction.example.yaml": (
-        "45a1d69aa24404599c7cec7bee32e6ce13c8dc5e28576ab28b6b38ea4f04c242"
+        "93ce68fff96ce2e2138e4e2e8854ae669d3e66f7b38611d1e9662d89049e3a29"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "97d5a959cf19968c4c798fba247e7a7128f8b3a05d3e5196ccba24e4bf32287b"
+        "5ddfd0d282b7427601ca81102bb6ae0158bc7bef32c84fdf0b48facb190eac01"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "5fbd5f56c5d86119f5043f5cf265bc888b0bba06eff30efbb5e3d8131fb8d968"
+        "f924c52edb6bf0f77f539997fdff640158746aa7380aae0ce29db04a5d1c2094"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "19c47965a465c800a5dc5657b33e763a24b8d45b7867ed1cfc82b10e7723b77d"
+        "dc9b37bb7d39527893b28ded0c1b8a4c073a0b2c82a99be06b135f7a19e6fb47"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "aa3433f916f6f317996f808f6f7117afa601323120876b9e7e200f03f1e105d4"
+        "9f9e122382d21728da340eddfbeb1969b363defe20ca51a9b3c1d7946b47befb"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "a093483ea59a857a88a44f2664af25bc1f3e5764f251ade04f087334de8ab1b8"
+        "772e77f0299e42bce48f7dfd2882a1b159f6a5b2462e2613d090f1d2eaac65cd"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "92cc9863fe7cc82d923ff8c3e27acf87964efd482c0bd8a67b16e5b5de6feb47"
+        "749eba688925ca9a92967eb98f380c6d042afbdd2d993679e0d4b007c1a1a643"
     ),
 }
 OFF = {"enabled": False, "factor": None, "per_side_cap_px": None, "keep_aspect": None}

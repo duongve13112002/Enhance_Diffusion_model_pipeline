@@ -469,6 +469,7 @@ IMPLEMENTATION_FILES = (
     "gemini_reference_smoke.py",
     "gemini_smoke.py",
     "generation_registry.py",
+    "global_structure_metrics.py",
     "knowledge_api.py",
     "knowledge_auto_bundles.py",
     "knowledge_contracts.py",

@@ -85,6 +85,10 @@ from image_correction.editor_placed_exterior import (
     judge_exterior,
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay
+from image_correction.global_structure_metrics import (
+    GlobalStructureParameters,
+    measure_global_structure,
+)
 from image_correction.masking import combine_masks
 from image_correction.object_fit import ObjectFitEvidence
 from image_correction.reference_downscale import (
@@ -115,6 +119,7 @@ from image_correction.result_gate import (
     ResultGateInput,
     apply_result_gate,
 )
+from image_correction.structural_verification import GlobalStructurePixelInput
 from image_correction.support_preview import EnvelopeSupportEvidence, RelationEnvelopeEvidence
 from image_correction.technical_verifier import (
     TechnicalOutcome,
@@ -1057,6 +1062,7 @@ class CorrectionPipeline:
         auto_reference_store: CorrectionJobStore | None = None,
         editor_placed: EditorPlacedVerification | None = None,
         optional_policy: OptionalCheckPolicy = BLOCK_OPTIONAL_CHECKS,
+        global_structure: GlobalStructureParameters | None = None,
         timing_clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not isinstance(preservation, PreservationStrategy):
@@ -1065,6 +1071,8 @@ class CorrectionPipeline:
             raise TypeError("editor-placed verification must be an EditorPlacedVerification")
         if type(optional_policy) is not OptionalCheckPolicy:
             raise TypeError("optional check policy must be an OptionalCheckPolicy")
+        if global_structure is not None and type(global_structure) is not GlobalStructureParameters:
+            raise TypeError("global structure parameters must be GlobalStructureParameters")
         if type(size_multiple) is not int or size_multiple < 1:
             raise ValueError("route size multiple must be a positive integer")
         if reference_cap is not None and not isinstance(reference_cap, ReferenceCap):
@@ -1092,6 +1100,9 @@ class CorrectionPipeline:
         self._editor_placed = editor_placed
         # Decision 319(3): how an optional check that did not come out clean weighs.
         self._optional_policy = optional_policy
+        # R-028 (decision 512): the profile's pixel structure thresholds. Absent means a global
+        # edit gathers no pixel evidence, so the coordinator can never auto-pass it.
+        self._global_structure = global_structure
         # Decision 305.1: stage durations only; separate from the deadline clock above.
         self._timing_clock = timing_clock
 
@@ -1806,6 +1817,11 @@ class CorrectionPipeline:
                     optional_policy=self._optional_policy,
                     exact_pixel_evidence=exact_evidence,
                     require_global_structure=_is_global_edit(request),
+                    global_structure_pixels=self._global_structure_pixels(
+                        _is_global_edit(request),
+                        request.source,
+                        composite.final if composite is not None else editor_result.candidate,
+                    ),
                     technical_report=technical,
                     visual_report=visual,
                     editor_placed=self._editor_placed_gate(technical),
@@ -1997,6 +2013,16 @@ class CorrectionPipeline:
                         if work._reference_pass is None
                         else work._reference_pass.whole_regions,
                     ),
+                    global_structure_pixels=self._global_structure_pixels(
+                        _requires_global_structure(
+                            request,
+                            None
+                            if work._reference_pass is None
+                            else work._reference_pass.whole_regions,
+                        ),
+                        request.source,
+                        result.final_candidate,
+                    ),
                     technical_report=technical,
                     visual_report=visual,
                     editor_placed=self._editor_placed_gate(technical),
@@ -2124,6 +2150,20 @@ class CorrectionPipeline:
             return None
         assert self._editor_placed is not None
         return EditorPlacedGateInput(policy=self._editor_placed.policy, exterior=exterior)
+
+    def _global_structure_pixels(
+        self, required: bool, source: ImagePayload, candidate: ImagePayload | None
+    ) -> GlobalStructurePixelInput | None:
+        """R-028: measure the verified pair of a global edit; None without a configured block."""
+
+        if not required or self._global_structure is None:
+            return None
+        report = (
+            None
+            if candidate is None
+            else measure_global_structure(source.data, candidate.data, self._global_structure)
+        )
+        return GlobalStructurePixelInput(parameters=self._global_structure, report=report)
 
     def _gate(
         self,

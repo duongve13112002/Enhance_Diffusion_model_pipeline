@@ -16,6 +16,8 @@ from image_correction.editor_placed_exterior import (
     ExteriorVerdict,
 )
 from image_correction.structural_verification import (
+    GlobalStructurePixelInput,
+    StructuralDecision,
     StructuralVerdict,
     StructuralVerificationRecord,
     evaluate_global_structure,
@@ -118,6 +120,12 @@ class ResultGateInput(VerificationModel):
     preservation_mode: Literal["semantic", "pixel_exact"]
     optional_policy: OptionalCheckPolicy
     require_global_structure: StrictBool = False
+    # R-028 (decision 512): the configured pixel thresholds and the measured report. Absent means
+    # no pixel evidence was gathered; the decision then carries no pixel report and the
+    # coordinator never auto-passes on it.
+    global_structure_pixels: GlobalStructurePixelInput | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     exact_pixel_evidence: StrictBool = False
     technical_report: TechnicalVerificationReport | None = None
     visual_report: VerificationReport | None = None
@@ -217,7 +225,12 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
     evidence = None if visual is None else visual.payload.structural_comparison
     if not gate_input.require_global_structure and evidence is None:
         return decision
-    verdict = evaluate_global_structure(evidence)
+    verdict = evaluate_global_structure(
+        evidence,
+        gate_input.global_structure_pixels,
+        source_sha256=technical.source_sha256,
+        candidate_sha256=technical.candidate_sha256,
+    )
     comparison = None
     if type(evidence) is StructuralComparison:
         with suppress(ValueError, TypeError):
@@ -230,9 +243,10 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
         or not visual.provenance.is_trusted_verifier
     ):
         # Reuse configured trust; never infer a new planner/verifier relation.
-        verdict = type(verdict)(
+        verdict = StructuralDecision(
             verdict=StructuralVerdict.UNVERIFIED,
             reason_code="global_structure_evidence_untrusted_or_misbound",
+            pixel=verdict.pixel,
         )
     if not gate_input.require_global_structure and verdict.verdict is not StructuralVerdict.CHANGED:
         return decision

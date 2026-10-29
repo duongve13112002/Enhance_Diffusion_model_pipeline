@@ -446,7 +446,13 @@ def test_durable_route_changes_edit_id_and_owns_async_call(  # type: ignore[no-u
 
     class Composer:
         def __init__(  # type: ignore[no-untyped-def]
-            self, *, route_resolver, sam_executor, min_host_contact_fraction, optional_policy
+            self,
+            *,
+            route_resolver,
+            sam_executor,
+            min_host_contact_fraction,
+            optional_policy,
+            global_structure,
         ):
             self.route_resolver = route_resolver
             contacts.append(min_host_contact_fraction)
@@ -623,7 +629,13 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
 
     class Composer:
         def __init__(  # type: ignore[no-untyped-def]
-            self, *, route_resolver, sam_executor, min_host_contact_fraction, optional_policy
+            self,
+            *,
+            route_resolver,
+            sam_executor,
+            min_host_contact_fraction,
+            optional_policy,
+            global_structure,
         ):
             self.route_resolver = route_resolver
 
@@ -712,7 +724,13 @@ def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monk
 
     class Composer:
         def __init__(  # type: ignore[no-untyped-def]
-            self, *, route_resolver, sam_executor, min_host_contact_fraction, optional_policy
+            self,
+            *,
+            route_resolver,
+            sam_executor,
+            min_host_contact_fraction,
+            optional_policy,
+            global_structure,
         ):
             self.route_resolver = route_resolver
 

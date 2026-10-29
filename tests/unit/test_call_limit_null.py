@@ -1349,19 +1349,25 @@ STACKS: dict[str, Callable[[], Any]] = {
 # paths to the ``exclude`` below reproduces the previous pins for all seven stacks (f52be584 412,
 # a752f7a8 429, 19bbf4d5 439, 708cf444 451, 9763c6a6 claude-escalation, 067bc088 dev, 50d04d21
 # linux-h200).
+# R3-AUTO-B1 (R-028, decision 512): every stack moved by exactly the required
+# ``correction.global_structure`` block of the base profile (the 412/429/439/451 overlays are
+# byte-identical and carry no such key). Proof: adding ``correction.global_structure`` to the
+# ``exclude`` below reproduces the previous pins for all seven stacks (f805ee71 412, 149292a4 429,
+# 5cb535bd 439, f4754387 451, 6620aeb0 claude-escalation, 4f494c14 dev, 52800410 linux-h200).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "f805ee71f2a66abc7f116bda584bcbf9cfcee45e57205e509a5370249302cb16",
-    "429": "149292a4be0c56b93e379055818122be398ba18bd0cc8ee3f7d041666fc6bee8",
-    "439": "5cb535bdf7e7c7b9a931e35e1e20bf26b7361e8882364ab06c3e3a744dc8b220",
-    "451": "f47543874f64424948b8be49c9d6b52a2432c13cc0c0ee5404f5b0e010e00781",
-    "claude-escalation": "6620aeb00202a534095cf21aae28903a55938e937e9ff763aa8d029deeb19214",
-    "dev": "4f494c14b158e619755327c94ba9634ece33d833fab91892a33ef6aaf01e646c",
+    "412": "13c21e2d1403d43e0b1443b48c3702d4c92b1b77afc2555a6f580033c0644c5e",
+    "429": "26adc4e56aaa339f775a2221b4c4a484cc3dbc62199d0a23c203a4a3aca2e80d",
+    "439": "438d5aa8b77ad2d56321583a30206ad1cb78c189e5f9b33be055436185b012b6",
+    "451": "4b89843a403f93a6c5ceb3db92aa3d746d04a08fda1a1090e5423fec2e141209",
+    "claude-escalation": "fc78692923a49d8629842d3f9b57952a9545f27bde4a2ce8885fc707f7f3ee92",
+    "dev": "7453528f8d17866d148c40936959b9faaf14d762886f8cabad244e16f79319da",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
     # (19a488ad... is the r3-merge pin). Proof: the stack dump with
     # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
     # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
-    "linux-h200": "5280041074ea98db6429e5b59b7e00d470e8e5d46fdaf1ed5d511dacb2532fff",
+    # R3-AUTO-B1: the global_structure block alone (52800410... is the previous pin).
+    "linux-h200": "fbcc6f0625281b118d9dbbd78a16114cfb35b338f5c93e53411cfa03eb24f9b1",
 }
 
 

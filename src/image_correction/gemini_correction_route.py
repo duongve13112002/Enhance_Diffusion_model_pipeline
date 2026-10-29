@@ -29,6 +29,7 @@ from image_correction.correction_composition import (
     ReviewedCorrectionComposer,
     TechnicalVerificationProfile,
     adapt_external_sam_executor,
+    global_structure_parameters_from,
     optional_check_policy_from,
 )
 from image_correction.correction_pipeline import (
@@ -496,6 +497,7 @@ class GeminiCorrectionRouteExecutor:
                 sam_executor=adapt_external_sam_executor(sam.segment),
                 min_host_contact_fraction=placement_host_contact_fraction(self._resolved.settings),
                 optional_policy=optional_check_policy_from(self._resolved.settings),
+                global_structure=global_structure_parameters_from(self._resolved.settings),
             )
             support = replace(
                 authorization.support_request,

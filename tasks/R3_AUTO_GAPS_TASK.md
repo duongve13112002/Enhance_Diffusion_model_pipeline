@@ -162,9 +162,103 @@ Configuration impact: **None** for A1. Concrete reason: a test file only; no run
 - Windows and Linux differ only in path separators; the test uses `pathlib` and `ast`, so no platform-specific run was made.
 - Second reviewer and CI: PM.
 
+## B1 build (R-028 pixel structure metrics; high-risk, decision 130; dark by default, decision 512)
+
+Rulings applied: R9, R10, R12 (metric parts), R13 (gap 3.5) of `t-auto-gaps-rulings.md`; pre-mortem Class 1, 7.4, 8.1, 8.4, 8.5, 9.3, 9.4, gap 3.5.
+
+### Fail-closed allowlist invariant (stated before code)
+
+A global edit is `UNCHANGED` (structure may auto-pass) **only if all of these hold**, each evidenced affirmatively; every other state is `CHANGED` or `UNVERIFIED`, never a pass:
+
+1. the VLM `StructuralComparison` is complete, non-empty, no object lost or added, identity and layout `passed` (existing rule, unchanged);
+2. AND a `GlobalStructureReport` is present, `measured`, bound to the technical report's source and candidate sha256, computed by the implementation version and the parameter digest of the **configured** `correction.global_structure` block (thresholds are never read from the record);
+3. AND the source has at least the texture floor of edge pixels (else `UNVERIFIED`), the candidate has at least the floor (else `CHANGED`), edge agreement (`min` of edge precision and recall) is at least `edge_agreement_min`, and the largest changed component fraction is at most `largest_changed_component_max_fraction`, both compared in exact rational arithmetic on integer counts.
+
+Anything else maps as: no report, invalid or mis-typed report, unmeasurable image (undecodable, canvas mismatch, too small, computation error), digest or version mismatch, mis-bound hashes, untrusted verifier: `UNVERIFIED`; a threshold breach or a lost texture: `CHANGED`. `CHANGED` beats `UNVERIFIED` beats `UNCHANGED` when the VLM and pixel parts disagree. No resize on a size mismatch; EXIF transposed and alpha composited on one matte for both images; no module state; deterministic integer maths; tie-break by scan order. `structure_verified` additionally needs `correction.global_structure` (a required block of every profile, no source default), the existing calibration record, and a coordinator whose configured parameters equal the recorded digest. Committed profiles keep `completed_unverified_only`.
+
+### Configuration impact
+
+New required block `correction.global_structure` (class `GlobalStructureParameters`, `src/image_correction/global_structure_metrics.py`), in every committed profile and example, no source default, no source ceiling: `edge_agreement_min`, `largest_changed_component_max_fraction`, `edge_min_gradient`, `edge_density_fraction`, `edge_match_tolerance_px`, `changed_dilation_px`, `min_changed_area_fraction`, `min_edge_pixel_fraction` (texture floor), `min_dimension_px`, `analysis_max_side_px`, `max_image_pixels`. Consumers: the pipeline (`CorrectionPipeline(global_structure=...)` via both routes and the composer) and the coordinator (`CandidateCoordinatorSettings.global_structure`). Digest pins of every profile move (a required block is in the identity payload); recomputed with each test's own procedure.
+
+### Research evidence
+
+| Question | Primary source | Result |
+|---|---|---|
+| Decode, EXIF transpose, alpha composite, RGB to luma APIs | Pillow 12.3.0 `Image.open`, `ImageOps.exif_transpose`, `convert("RGBA")`; the matte composite and luma are integer numpy (installed source; same decode calls as `preservation_metric.py` and `technical_verifier._decode_full_image`) | exists; used unchanged |
+| Array maths, run-length union-find, no scipy | numpy 2.5.3 (installed); `scipy` absent from `.venv` and `requirements*.txt` | integer-only numpy; no new dependency |
+| Luma weights | ITU-R BT.709 (0.2126 / 0.7152 / 0.0722) as integers 2126 / 7152 / 722 over 10000 | `protocol-bound` |
+| Hypothesis profile | hypothesis 6.168.3, `ci` profile derandomized | three properties in `test_global_structure_metrics.py` |
+
+Note: `docs/note/R3-global-structure.md` (indexed in `docs/note/README.md`) holds the method; code inspection and CPU unit tests only, no live inference.
+
+### Configuration audit (B1)
+
+Consumers: `CorrectionPipeline(global_structure=)` via `ReviewedCorrectionComposer`, `gemini_correction_route`, `openai_images_correction_route`; `CandidateCoordinatorSettings.global_structure` (replay). All rows: validated config `GlobalStructureParameters` (frozen, `extra=forbid`, no default); profile entry in all 12 committed profiles/examples with the same placeholder number; override test `test_each_value_can_be_overridden_and_changes_the_profile_and_the_pipeline_input`; refusal tests `test_a_missing_value_is_refused`, `test_an_invalid_value_is_refused`, `test_a_profile_without_the_block_is_refused` (all in `test_global_structure_config.py`); no-ceiling proof `test_the_block_has_no_source_default_and_no_source_ceiling`.
+
+| Key | Class | Committed value | Note |
+|---|---|---|---|
+| `edge_agreement_min` | configurable | 0.8 | float in (0,1]; exact-rational compare |
+| `largest_changed_component_max_fraction` | configurable | 0.1 | float in (0,1] |
+| `min_changed_area_fraction` | configurable | 0.005 | noise floor; float in (0,1] |
+| `min_edge_pixel_fraction` | configurable | 0.01 | texture floor; float in (0,1) |
+| `edge_min_gradient` | configurable | 48 | int >= 1 |
+| `edge_density_fraction` | configurable | 0.15 | float in (0,1) |
+| `edge_match_tolerance_px` | configurable | 2 | int >= 0 |
+| `changed_dilation_px` | configurable | 3 | int >= 0 |
+| `min_dimension_px` | configurable | 64 | int >= 3 |
+| `analysis_max_side_px` | configurable | 512 | int >= 3 |
+| `max_image_pixels` | configurable | 67108864 | int >= 1 |
+
+All eleven committed numbers are uncalibrated placeholders (decision 512); `structure_verified` stays off in every profile (`completed_unverified_only`) and also needs the existing `structure_calibration` record.
+
+Retained literals in the changed path: `GLOBAL_STRUCTURE_IMPLEMENTATION_VERSION = "1"` artifact-bound; `_ALPHA_MATTE = 128`, `_LUMA_WEIGHTS` / `_LUMA_SCALE` protocol-bound (fixed decode contract, bound into the report by the version); `SOBEL_MINIMUM_SIDE = 3` safety-bound (the 3x3 kernel needs it); the open/closed range bounds of the parameters safety-bound (a fraction outside them is meaningless); `GlobalStructureParameters | None = None` of the pipeline and coordinator safety-bound (no parameters means no pixel evidence, the gate returns unverified and the replay refuses `structure_verified`); reason-code strings protocol-bound; fixtures `test-only`. Defects: none.
+
+Moved pins (a required block is in every identity payload), each recomputed with the test's own procedure; deleting `correction.global_structure` from the resolved payload reproduces every previous pin: `test_auto_reference_off_golden` (9), `test_object_fit_config.PRE_BLOCK_DIGESTS` (9), `test_vlm_provider_neutral.MERGED_DIGESTS` (8, test also deletes the block before the POST_R1 comparison), `test_call_limit_null.RESOLVED_STACK_SHA256` (7, base profile only; the 412/429/439/451 overlays and manifests are byte-identical). Evidence-hash manifests of `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence` and `qwen21_qualification` list `global_structure_metrics.py` (closure test). `tests/support/config_effect_allowlist.py` lists `GlobalStructurePixelInput` as an injected pairing, not a profile root.
+
+### B1 build log
+
+Done (all under `<worktree>`; scratch in `.tmp/b1/`, remove before handoff):
+- `src/image_correction/global_structure_metrics.py` (new): `GlobalStructureParameters`, `GlobalStructureMeasurement` (integer counts, derived properties, exact `Fraction(repr(float))` threshold tests), `GlobalStructureReport`, `measure_global_structure` (EXIF transpose, alpha on matte 128, BT.709 integer luma, integer block mean, Sobel L1, top-density edge map with gradient floor, Chebyshev tolerance match, run-length union-find component, scan-order tie-break), `parameters_digest`. Versions: Pillow 12.3.0, numpy 2.5.3, Python 3.12.10, no scipy.
+- `structural_verification.py`: `StructuralDecision.pixel` (omitted when None), `GlobalStructurePixelInput`, `evaluate_global_structure(evidence, pixels=None, *, source_sha256, candidate_sha256)`; verdict severity changed > unverified > unchanged.
+- `result_gate.py`: `ResultGateInput.global_structure_pixels`; `correction_pipeline.py`: ctor `global_structure`, `_global_structure_pixels` at both gate sites; `correction_composition.py` (`global_structure_parameters_from`, composer arg) and both routes pass it; `config.py`: required `CorrectionSettings.global_structure`; 12 profiles/examples carry the block (`completed_unverified_only` unchanged); `candidate_coordinator.py`: `CandidateCoordinatorSettings.global_structure`, replay re-measures from the stored source and raw candidate and re-gates with this deployment's parameters.
+- Tests written and green: `test_global_structure_metrics.py` (112), `test_global_structure_pixel_gate.py` (37), `test_global_structure_replay.py` (11).
+
+Also done: `tests/unit/test_global_structure_config.py` (63), docs note `docs/note/R3-global-structure.md` + index line + `configs/README.md` row (`implementation-notes.md` left to the PM at acceptance, 113).
+
+### Checks (each run once on the final bytes, through `test_slot.py` at `-n 2`)
+
+| Check | Result |
+|---|---|
+| 418 files: importers of `structural_verification`, `result_gate`, `candidate_coordinator`, every test reading `configs/`, replay validators | 30620 passed, 93 skipped, 29 failed; all 29 were route tests (fake composers without the new `global_structure` keyword, settings stubs for the strict accessor); fixed in the tests, the three files plus `test_config_key_effect` rerun: 129 passed |
+| `test_auto_reference_off_golden`, `test_object_fit_config`, `test_vlm_provider_neutral`, `test_call_limit_null`, `test_evidence_hash_scopes`, `test_json_depth`, `test_config_key_effect` | 1015 passed after the re-pins; the single `test_config_key_effect` failure (`GlobalStructurePixelInput` unlisted) fixed and passed in the rerun above |
+| `flake8 src tests`, `ruff check`, `ruff format --check src tests` | clean |
+| `mypy --platform win32` and `--platform linux` (441 files) | no issues |
+| `test_global_structure_metrics.py` after the M5 test | 113 passed |
+
+### Targeted mutants (decision 110; scratch copy, three new test files, `-x`)
+
+| Mutant | Result |
+|---|---|
+| M1 edge agreement `>=` to `>` | killed |
+| M2 noise floor ignored | killed |
+| M3 candidate hash binding dropped | killed |
+| M4 weaker verdict loses (`min` for `max`) | killed |
+| M5 right-hand diagonal touch `<=` to `<` | **survived** at first (only the down-right diagonal was tested); added `test_components_join_along_both_diagonals`; killed on replay |
+| M6 replay trusts the recorded report | killed |
+| M7 EXIF transpose removed | killed |
+| M8 source texture floor ignored | killed |
+
+### not_run
+
+- Live effect: no real round 504 edit was measured; the committed thresholds are placeholders and the feature stays dark (`completed_unverified_only`).
+- Full suite (the Ubuntu CI of the push is canonical), Windows/Linux CI.
+- Chained multipass whole verification pairs a different source sha and ends `global_structure_pixel_misbound` (fail closed); binding that pairing is a follow-up.
+- Second reviewer (high-risk, decision 130) and the pre-mortem sibling sweep by another agent: PM.
+
 ## Handoff
 
-- **Current status:** A1 done; Step 0 answers recorded above. B1, C1, C2, D1, D2 not started.
+- **Current status:** A1 done; Step 0 answers recorded above. B1 built and self-checked (section "B1 build"), awaiting the PM's second review (decision 130) and commit; dark by default. C1, C2, D1, D2 not started.
 - **What was already done:** the sweep test `tests/unit/test_automatic_gate_sweep.py` (new, untracked until the PM commits), the legacy-branch finding (no production path creates a None-mode job; no code change), two mutants killed, the R-074 register correction text above. No runtime file changed. Scratch under `.tmp/t-auto-gaps-a1/` removed.
 - **What the next agent must do:** the PM updates the register rows once at acceptance (R-074 `done`, plus R-028/R-260/R-262 corrections from section 2). After the T-CFG, T-PLACE and E1 merges and a pre-mortem, B1, then C1, C2, D1, D2 in the Q5 order. After T-PLACE merges, rerun `test_automatic_gate_sweep.py`; a new site there must be guarded or added to `_EXCEPTIONS` with a reason.
+- **B1 for the next agent:** calibrate the eleven `correction.global_structure` numbers on the round 504 edits before any profile selects `structure_verified`; bind the chained-multipass source pairing; do not repeat the pin recomputation (done, proof in the audit).
 - **What must not be repeated:** the sweep and legacy-branch trace; the E1 work (`input_image`, `user_references`); the T-CFG flip of `allow_partial_result`; per-language keyword rules for marks.

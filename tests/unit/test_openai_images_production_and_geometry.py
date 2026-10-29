@@ -401,6 +401,7 @@ def _probe_edit(
             sam_executor: Any,
             min_host_contact_fraction: Any,
             optional_policy: Any,
+            global_structure: Any,
         ) -> None:
             self.route_resolver = route_resolver
             # The route hands support assembly its configured placement host contact.
@@ -418,6 +419,7 @@ def _probe_edit(
     # The probe's runner returns the probe's own value, not a pipeline result, so the
     # decision-282c rounds (tested in test_fix282_edit_rounds) pass it through unread.
     monkeypatch.setattr(route_module, "run_edit_rounds", lambda **kwargs: kwargs["first"])
+    monkeypatch.setattr(route_module, "global_structure_parameters_from", lambda _settings: None)
     monkeypatch.setattr(
         route_module,
         "placement_host_contact_fraction",

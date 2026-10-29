@@ -38,6 +38,7 @@ from image_correction.editor_contracts import (
     RegionSupportKind,
 )
 from image_correction.editor_placed_exterior import EditorPlacedVerification
+from image_correction.global_structure_metrics import GlobalStructureParameters
 from image_correction.preservation_metric import PreservationMetricBinding
 from image_correction.reference_downscale import ReferenceCap
 from image_correction.reference_multipass import ReferencePassExecution, retarget_pass_source
@@ -290,6 +291,16 @@ def optional_check_policy_from(settings: object) -> OptionalCheckPolicy:
     )
 
 
+def global_structure_parameters_from(settings: object) -> GlobalStructureParameters:
+    """The profile's ``correction.global_structure`` block, exactly (R-028, decision 512)."""
+
+    from image_correction.config import RuntimeSettings
+
+    if not isinstance(settings, RuntimeSettings) or settings.correction is None:
+        raise TypeError("global structure parameters need correction runtime settings")
+    return settings.correction.global_structure
+
+
 def technical_profiles_from_runtime(
     resolved: object,
 ) -> dict[str, TechnicalVerificationProfile]:
@@ -445,10 +456,13 @@ class ReviewedCorrectionComposer:
         sam_executor: SamSupportExecutor | None = None,
         min_host_contact_fraction: float | None = None,
         optional_policy: OptionalCheckPolicy = BLOCK_OPTIONAL_CHECKS,
+        global_structure: GlobalStructureParameters | None = None,
     ) -> None:
         """``min_host_contact_fraction`` is the configured placement host contact
         (``placement_host_contact_fraction``); None routes hosted placements to review.
         ``optional_policy`` is ``optional_check_policy_from(settings)`` in production.
+        ``global_structure`` is ``global_structure_parameters_from(settings)`` in production;
+        None gathers no pixel structure evidence, so a global edit can never auto-pass.
         """
 
         if not callable(route_resolver):
@@ -457,6 +471,7 @@ class ReviewedCorrectionComposer:
         self._sam_executor = sam_executor
         self._min_host_contact_fraction = min_host_contact_fraction
         self._optional_policy = optional_policy
+        self._global_structure = global_structure
 
     def region_drop(
         self,
@@ -618,6 +633,7 @@ class ReviewedCorrectionComposer:
             reference_cap=route.reference_cap,
             editor_placed=route.editor_placed,
             optional_policy=self._optional_policy,
+            global_structure=self._global_structure,
         )
         return ReviewedCorrectionBinding(
             execution_id,

@@ -515,6 +515,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "gemini_models.py",
     "gemini_requirement_provider.py",
     "generation_registry.py",
+    "global_structure_metrics.py",
     "immutables.py",
     "object_fit.py",
     "observation_audit.py",

@@ -99,6 +99,7 @@ from .generation_registry import (
     GeneratorSettings,
 )
 from .generation_registry import GenerationPipelineSettings as GeneratorRegistrySettings
+from .global_structure_metrics import GlobalStructureParameters
 from .image_generation import (
     GEOMETRY_MULTIPLE,
     MAX_CANDIDATES_PER_JOB,
@@ -8871,6 +8872,12 @@ class CorrectionSettings(FrozenConfigModel):
     object_fit: ObjectFitSettings
     # R3-ALWAYS-IMAGE (decision 315): required, never defaulted; a missing block is refused.
     best_effort_edit: CorrectionBestEffortEditSettings
+    # R-028 (decision 512): the pixel structure thresholds a global edit must meet next to the VLM
+    # inventory (edge agreement, largest changed component). Required, never defaulted, no
+    # source ceiling; a missing block is refused. They stay uncalibrated until the laptop round
+    # 504 edits qualify them, so tracked profiles keep ``automatic_global_pass:
+    # completed_unverified_only``.
+    global_structure: GlobalStructureParameters
     # R3-ALWAYS-IMAGE B4b (decisions 315, 378; example E6): how many times the planning gate asks
     # for a plan inside the user's mask when every edit lies outside it. A deployment choice with
     # no source ceiling and no default; 0 turns the re-plan off. Required, never defaulted.
