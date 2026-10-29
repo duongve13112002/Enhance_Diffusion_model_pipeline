@@ -108,6 +108,8 @@ def test_an_equal_entry_twice_is_admitted_and_left_to_the_plan_to_merge(tmp_path
         ("PHO BO",),  # unaccented: not the prompt's bytes
         ("pho bo",),
         ("BAKERY",),  # a case change is not verbatim
+        ("akery",),  # inside a word: the judge would match it only by luck (R1-7)
+        ("bak",),
         ("NOODLE SOUP",),  # translated or invented
         ("PHỞ BÒ", "CÀ PHÊ"),  # one good entry never covers a bad one
         ("",),

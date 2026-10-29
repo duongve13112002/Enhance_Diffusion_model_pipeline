@@ -25,10 +25,11 @@ from image_correction.merged_vlm_contract import (
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import (
     RequirementLedger,
+    carry_unbound_text,
     flagged_negative_spans,
     repair_changes_text,
     repair_raises_edit_flag,
-    text_carrier_spans,
+    text_baseline,
 )
 
 # Artifact-bound: the repair template id and its digest are recorded with the repaired call.
@@ -182,7 +183,7 @@ def repair_text_refusal(
     shared with R-259 (a ledger diagnostic would make every such repair untrusted).
     """
 
-    baseline = text_carrier_spans(
+    baseline = text_baseline(
         original,
         None if first is None else first.plan,
         max_atomic_excerpt_units=max_atomic_excerpt_units,
@@ -190,6 +191,29 @@ def repair_text_refusal(
     if repair_changes_text(baseline, original, repaired.requirements):
         return REPAIR_CHANGED_TEXT
     return None
+
+
+def repair_text_carry(
+    original: PromptEnvelope,
+    first: MergedReply | None,
+    repaired: RequirementLedger,
+    *,
+    max_atomic_excerpt_units: int,
+) -> RequirementLedger:
+    """The repaired plan with at least the first reply's unbound text count.
+
+    A repair that leaves out a text item the first reply could not bind must not read as "no text
+    was asked" (the same carry as the planner service's repair, ``carry_unbound_text``).
+    """
+
+    return carry_unbound_text(
+        repaired,
+        text_baseline(
+            original,
+            None if first is None else first.plan,
+            max_atomic_excerpt_units=max_atomic_excerpt_units,
+        ),
+    )
 
 
 __all__ = [
@@ -204,6 +228,7 @@ __all__ = [
     "RenderedMergedRepair",
     "render_merged_repair",
     "repair_flag_refusal",
+    "repair_text_carry",
     "repair_text_refusal",
     "repair_verdict_refusal",
 ]

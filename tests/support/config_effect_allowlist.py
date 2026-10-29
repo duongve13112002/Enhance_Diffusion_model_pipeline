@@ -374,6 +374,12 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
         "R3 text-check OCR reader client (decisions 347, 348), built from text_verification; "
         "the coordinator stage that calls it lands in E2e, so no served module imports it yet",
     ),
+    (
+        "text_expectations",
+        "R3 expected-text plan (T-E2d, decision 524), a pure function of the ledger, the prompt "
+        "and the two text_verification limits; the coordinator stage that calls it lands in E2e "
+        "(owner R3-FEATURES-E2E), so no served module imports it yet",
+    ),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
     (
         "ocr_worker_core",

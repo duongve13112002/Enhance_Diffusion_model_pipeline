@@ -22,7 +22,7 @@ from typing import Final, Literal
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ChangeKind
-from image_correction.text_check import QUOTE_CHARACTERS, QUOTE_PAIRS
+from image_correction.text_check import QUOTE_CHARACTERS, QUOTE_PAIRS, strict_key
 
 Polarity = Literal["present", "absent"]
 CarrierRole = Literal["present", "absent", "invalid", "not_text"]
@@ -100,6 +100,22 @@ def on_unit_boundary(raw: str, start: int, end: int) -> bool:
     return not (end < len(raw) and _splits_word(raw[end - 1], raw[end]))
 
 
+def occurs_on_unit_boundary(prompt: str, text: str) -> bool:
+    """True when ``text`` occurs in ``prompt`` (compared in NFC) at a place that cuts no word.
+
+    The request field's check: ``OPEN`` is not a text of ``The shop REOPENED today``, as the
+    planner path refuses a span that cuts a word (``text_carrier_span_invalid``).
+    """
+
+    raw = strict_key(prompt)
+    start = raw.find(text) if text else -1
+    while start >= 0:
+        if on_unit_boundary(raw, start, start + len(text)):
+            return True
+        start = raw.find(text, start + 1)
+    return False
+
+
 def _is_word_apostrophe(raw: str, index: int) -> bool:
     return (
         raw[index] in _APOSTROPHES
@@ -152,16 +168,17 @@ def _gap_joins(
 def join_carriers(raw: str, pieces: Iterable[CarrierPiece]) -> tuple[JoinedCarrier, ...]:
     """Join adjacent pieces of one segment and one polarity into prompt substrings.
 
-    Pieces are sorted by position first, so the result never depends on the order of the planner's
-    items. Identical spans merge their requirement ids; overlapping spans stay apart.
+    Pieces are sorted by ``(segment, start, end)`` first, so the result never depends on the order
+    of the planner's items and the pieces of one segment are always next to each other, however
+    segments interleave. Identical spans merge their requirement ids; overlapping spans stay apart.
     """
 
     ordered = sorted(
         set(pieces),
         key=lambda item: (
+            item.segment,
             item.start,
             item.end,
-            item.segment,
             item.polarity,
             item.requirement_id or "",
         ),

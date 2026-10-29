@@ -359,14 +359,18 @@ def test_a_request_text_contained_in_a_planner_text_is_a_conflict() -> None:
     assert result.problems == ("text_expectation_conflict",)
 
 
-def test_a_request_text_that_differs_only_by_case_from_a_planner_text_is_a_conflict() -> None:
+def test_a_request_text_that_differs_only_by_case_from_a_planner_text_is_merged() -> None:
+    # Gemini F-02: two present texts with one lenient key are one expectation, so the cap and the
+    # judge see it once; the request spelling is kept and the provenance says both asked for it.
     prompt = 'The sign says "open".\nA tag says OPEN.'
     result = plan(
         prompt,
         [written("open", segment=0), entry("tag", "entity", segment=1)],
         request=("OPEN",),
     )
-    assert result.problems == ("text_expectation_conflict",)
+    assert result.status == "expectations" and result.problems == ()
+    (only,) = result.expectations
+    assert only.provenance == "both" and only.expectation.text == "OPEN"
 
 
 def test_opposite_polarities_with_the_same_lenient_key_are_a_conflict() -> None:

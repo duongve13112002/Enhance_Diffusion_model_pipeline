@@ -284,6 +284,7 @@ from image_correction.reference_downscale import (
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
+from image_correction.text_carriers import occurs_on_unit_boundary
 from image_correction.text_check import TEXT_CHECK_MODES, extract_prompt_excerpt
 from image_correction.user_supplied_references import UserReferenceError, UserSuppliedReference
 from image_correction.variant_selection import decisions_document
@@ -700,8 +701,9 @@ def _expected_text_refusal(value: object, prompt: str) -> tuple[str, ...] | None
     """The request's ``expected_text``: a non-empty tuple of verbatim excerpts of the prompt.
 
     Each entry passes the text check's own excerpt rule (not blank, no bidi control, a whole
-    quote pair at most, found in the prompt after NFC), so a translated or invented text is
-    refused here and never reaches the judge. Equal entries are allowed: the plan merges them.
+    quote pair at most, found in the prompt after NFC, at a place that cuts no word), so a
+    translated or invented text is refused here and never reaches the judge. Equal entries are
+    allowed: the plan merges them.
     The count and size limits are the profile's ``text_verification`` keys, applied by the
     plan (``text_expectations``), which has the profile.
     """
@@ -711,7 +713,10 @@ def _expected_text_refusal(value: object, prompt: str) -> tuple[str, ...] | None
     if type(value) is not tuple or not value:
         raise GenerationPipelineError("expected_text_invalid")
     for item in value:
-        if type(item) is not str or extract_prompt_excerpt(prompt, item).excerpt is None:
+        if type(item) is not str:
+            raise GenerationPipelineError("expected_text_invalid")
+        excerpt = extract_prompt_excerpt(prompt, item).excerpt
+        if excerpt is None or not occurs_on_unit_boundary(prompt, excerpt.text):
             raise GenerationPipelineError("expected_text_invalid")
     return value
 

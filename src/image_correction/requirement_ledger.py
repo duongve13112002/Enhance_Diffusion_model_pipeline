@@ -6,10 +6,10 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Annotated, Any, Final, Literal, Self
+from typing import Annotated, Any, Final, Literal, NamedTuple, Self
 
 from pydantic import (
     BaseModel,
@@ -35,7 +35,13 @@ from image_correction.prompt_segments import (
     uncovered_alnum_runs,
 )
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, PromptRole
-from image_correction.text_carriers import CarrierPiece, Polarity, carrier_role, join_carriers
+from image_correction.text_carriers import (
+    CarrierPiece,
+    Polarity,
+    carrier_role,
+    join_carriers,
+    quoted_spans,
+)
 from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
@@ -830,6 +836,10 @@ def untyped_planner_segments(
     )
 
 
+CreditedSpan = tuple[int, int, int]
+"""A prompt segment index and the source span of an ambiguous text the planner accounted for."""
+
+
 def resolve_planner_payload(
     original: PromptEnvelope,
     payload: RequirementPlannerPayload,
@@ -838,19 +848,39 @@ def resolve_planner_payload(
 ) -> tuple[tuple[BoundRequirement, ...], tuple[PlannerIssue, ...]]:
     """Bind a planner reply to exact source spans and check language-neutral coverage.
 
+    See ``resolve_planner_credit`` for the full contract; the credit is not returned here.
+    """
+
+    bound, issues, _credited = resolve_planner_credit(
+        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
+    )
+    return bound, issues
+
+
+def resolve_planner_credit(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload,
+    *,
+    max_atomic_excerpt_units: int,
+) -> tuple[tuple[BoundRequirement, ...], tuple[PlannerIssue, ...], tuple[CreditedSpan, ...]]:
+    """Bind a planner reply to exact source spans and check language-neutral coverage.
+
     Every untyped segment must contain at least one atomic requirement, meaning an
     excerpt of at most ``max_atomic_excerpt_units`` script-neutral units (see
     ``excerpt_units``); otherwise the segment was omitted or collapsed into one
     catch-all and the issue blocks the ledger. Excerpts that do not occur in their
     segment are never bound, and words outside every atomic or non-visual excerpt
     are reported; both are advisory. Explicitly typed segments are bound by the
-    application and never re-labelled.
+    application and never re-labelled. The third value lists the spans of a present text that
+    matched several places and so bound no requirement: the words stay accounted for in the
+    coverage verdict (``assess_coverage``), and only the text result is unverified.
     """
 
     _require_atomic_limit(max_atomic_excerpt_units)
     raw = original.raw_content
     segments = planner_segments(original, max_atomic_excerpt_units=max_atomic_excerpt_units)
     by_index = {item.index: item for item in segments}
+    credited: list[CreditedSpan] = []
     issues: list[PlannerIssue] = []
     bound: dict[tuple[int, int, RequirementKind], BoundRequirement] = {}
     atomic: dict[int, list[tuple[int, int]]] = {item.index: [] for item in segments}
@@ -874,18 +904,20 @@ def resolve_planner_payload(
         # T-E2d: an identity or flagged negative the planner tagged ``text`` carries the text the
         # image must show or lose. It must bind to exactly one place of the prompt: an item that
         # cannot is counted on the ledger (never silently dropped) and one that matches several
-        # places is not guessed.
-        carrier = (
-            carrier_role(
-                kind=requirement.kind,
-                change_kind=requirement.change_kind,
-                requested_edit=requirement.requested_edit,
-            )
-            in _CARRIER_ROLES
+        # places is not guessed. A ``text`` tag on any other kind (a plain negative apart) is a
+        # text the planner meant, so it is counted when it does not bind either.
+        role = carrier_role(
+            kind=requirement.kind,
+            change_kind=requirement.change_kind,
+            requested_edit=requirement.requested_edit,
+        )
+        carrier = role in _CARRIER_ROLES
+        tagged = role != "not_text" and (
+            requirement.kind is not RequirementKind.NEGATIVE or requirement.requested_edit
         )
         located = _locate(raw, by_index, requirement.segment, requirement.excerpt, issues)
         if located is None:
-            if carrier:
+            if tagged:
                 issues.append(_text_unbound(requirement.segment))
             continue
         segment, start, end = located
@@ -898,6 +930,17 @@ def resolve_planner_payload(
             ambiguous = False
         elif not carrier:
             ambiguous = index in binding_endpoints and ambiguous
+        if ambiguous and role == "present":
+            # Only the text result is in doubt: no requirement is bound, the other
+            # requirements keep their trust, and the words the planner accounted for stay
+            # covered. An absent text authorises an edit, so that one stays blocking below.
+            issues.append(_text_unbound(requirement.segment))
+            for found_start, found_end in excerpt_occurrences(raw, segment, requirement.excerpt):
+                covering[segment.index].append((found_start, found_end))
+                if excerpt_units(raw[found_start:found_end]) <= max_atomic_excerpt_units:
+                    atomic[segment.index].append((found_start, found_end))
+                    credited.append((segment.index, found_start, found_end))
+            continue
         if ambiguous:
             issues.append(
                 PlannerIssue(
@@ -906,7 +949,7 @@ def resolve_planner_payload(
                     "Explicit binding endpoint matches multiple source occurrences.",
                 )
             )
-            if carrier:
+            if tagged:
                 issues.append(_text_unbound(requirement.segment))
             continue
         # A negative requirement authorises no change kind (R-259) unless the planner flagged it
@@ -931,7 +974,7 @@ def resolve_planner_payload(
                     "Duplicate obligation names two different change kinds or edit flags.",
                 )
             )
-            if carrier:
+            if tagged:
                 issues.append(_text_unbound(requirement.segment))
             continue
         reply_spans[index] = (start, end, requirement.kind)
@@ -1063,7 +1106,7 @@ def resolve_planner_payload(
     ordered = tuple(
         sorted(bound.values(), key=lambda item: (item.start, item.end, item.kind.value))
     )
-    return ordered, tuple(issues)
+    return ordered, tuple(issues), tuple(credited)
 
 
 def _locate(
@@ -1096,7 +1139,9 @@ def _carrier_places(
 
     A text that occurs inside a longer text of the same reply (``OPEN`` inside the new
     ``OPEN NOW``) is not ambiguous: the occurrences inside another, uniquely placed carrier
-    are the other text's. Two equal texts at two places, or any doubt, stay ambiguous.
+    are the other text's. Of what is left, the one occurrence spelled exactly as the excerpt
+    is the text (``CAFE`` the sign, not the plain word ``cafe``), else the one occurrence
+    inside a quoted span. Two equal texts at two places, or any doubt, stay ambiguous.
     """
 
     places: dict[int, tuple[tuple[int, int], ...]] = {}
@@ -1110,6 +1155,7 @@ def _carrier_places(
         if segment is not None and segment.declared_kind is None and role in _CARRIER_ROLES:
             places[index] = excerpt_occurrences(raw, segment, requirement.excerpt)
     anchors = {index: spans[0] for index, spans in places.items() if len(spans) == 1}
+    quoted = quoted_spans(raw)
     chosen: dict[int, tuple[int, int] | None] = {}
     for index, spans in places.items():
         if len(spans) < 2:
@@ -1122,7 +1168,15 @@ def _carrier_places(
                 for other, anchor in anchors.items()
             )
         ]
-        chosen[index] = left[0] if len(left) == 1 else None
+        exact = [
+            span for span in left if raw[span[0] : span[1]] == payload.requirements[index].excerpt
+        ]
+        inside = [
+            span
+            for span in left
+            if any(open_ <= span[0] and span[1] <= close for open_, close in quoted)
+        ]
+        chosen[index] = next((found[0] for found in (left, exact, inside) if len(found) == 1), None)
     return chosen
 
 
@@ -1150,13 +1204,25 @@ def _carrier_keys(
     )
 
 
-def text_carrier_spans(
+class TextBaseline(NamedTuple):
+    """What a repair is held to about text: the first reply's carriers and its unbound texts.
+
+    ``unbound`` counts the first reply's text items that did not bind (``text_unbound``): a repair
+    that drops such an item must not turn "unverified" into "no text was asked", so the repaired
+    ledger keeps at least this count (``carry_unbound_text``).
+    """
+
+    carriers: frozenset[CarrierKey]
+    unbound: int
+
+
+def text_baseline(
     original: PromptEnvelope,
     payload: RequirementPlannerPayload | None,
     *,
     max_atomic_excerpt_units: int,
-) -> frozenset[CarrierKey] | None:
-    """The joined text carrier spans of a reply, read through the ledger's own binding.
+) -> TextBaseline | None:
+    """The text baseline of a reply, read through the ledger's own binding.
 
     None (no readable reply or no plan) has no baseline: a repair after it is held to nothing
     (a recorded residual shared with R-259), while an empty set is a readable reply without text.
@@ -1164,10 +1230,10 @@ def text_carrier_spans(
 
     if payload is None:
         return None
-    bound, _ = resolve_planner_payload(
+    bound, issues = resolve_planner_payload(
         original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
-    return _carrier_keys(
+    carriers = _carrier_keys(
         original.raw_content,
         (
             (
@@ -1183,10 +1249,37 @@ def text_carrier_spans(
             if item.provider_authored
         ),
     )
+    return TextBaseline(carriers, sum(issue.code == "text_unbound" for issue in issues))
+
+
+def text_carrier_spans(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload | None,
+    *,
+    max_atomic_excerpt_units: int,
+) -> frozenset[CarrierKey] | None:
+    """The joined text carrier spans of a reply (``text_baseline`` without the unbound count)."""
+
+    baseline = text_baseline(original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units)
+    return None if baseline is None else baseline.carriers
+
+
+def carry_unbound_text(
+    ledger: RequirementLedger, baseline: TextBaseline | None
+) -> RequirementLedger:
+    """The repaired ledger with at least the first reply's unbound text count.
+
+    The count is a negative fact about the job's text: a repair reply that leaves out the item
+    the first reply could not bind must still read "a text was asked and could not be bound".
+    """
+
+    if baseline is None or ledger.unbound_text_items >= baseline.unbound:
+        return ledger
+    return ledger.model_copy(update={"unbound_text_items": baseline.unbound})
 
 
 def repair_changes_text(
-    first: frozenset[CarrierKey] | None,
+    first: TextBaseline | None,
     original: PromptEnvelope,
     requirements: Iterable[LedgerRequirement],
 ) -> bool:
@@ -1214,7 +1307,7 @@ def repair_changes_text(
             if item.source.start is not None and item.source.end is not None
         ),
     )
-    return repaired != first
+    return repaired != first.carriers
 
 
 def flagged_negative_spans(
@@ -1282,12 +1375,13 @@ def ledger_from_planner_payload(
     _validate_prompt_roles(original, enhanced)
     if extraction_method is ExtractionMethod.STRUCTURED:
         raise ValueError("provider payloads require a provider extraction method")
-    requirements, issues = resolve_planner_payload(
+    requirements, issues, credited = resolve_planner_credit(
         original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
     coverage_verdict = assess_coverage(
         original,
         requirements,
+        credited=credited,
         max_atomic_excerpt_units=max_atomic_excerpt_units,
         min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
         max_uncovered_unit_fraction=max_uncovered_unit_fraction,
@@ -1331,6 +1425,7 @@ def assess_coverage(
     original: PromptEnvelope,
     requirements: tuple[BoundRequirement, ...],
     *,
+    credited: Sequence[CreditedSpan] = (),
     max_atomic_excerpt_units: int,
     min_blocking_uncovered_run_units: int,
     max_uncovered_unit_fraction: float,
@@ -1339,7 +1434,9 @@ def assess_coverage(
 
     Only application-typed segments and planner excerpts of at most
     ``max_atomic_excerpt_units`` units cover words; a long span would otherwise
-    excuse every word it contains, which is the hole this measure closes.
+    excuse every word it contains, which is the hole this measure closes. ``credited``
+    adds the already-atomic spans of an ambiguous present text (it binds no requirement,
+    so its words must not distrust the rest of the ledger).
     """
 
     _require_atomic_limit(max_atomic_excerpt_units)
@@ -1362,7 +1459,8 @@ def assess_coverage(
                 not item.provider_authored
                 or excerpt_units(raw[item.start : item.end]) <= max_atomic_excerpt_units
             )
-        )
+        ) + sorted((start, end) for index, start, end in credited if index == segment.index)
+        spans.sort()
         for start, end in spans:
             if start > cursor:
                 units = excerpt_units(raw[cursor:start])

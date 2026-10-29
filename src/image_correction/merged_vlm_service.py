@@ -49,6 +49,7 @@ from image_correction.merged_vlm_repair import (
     UNREPAIRABLE_CODES,
     render_merged_repair,
     repair_flag_refusal,
+    repair_text_carry,
     repair_text_refusal,
     repair_verdict_refusal,
 )
@@ -1313,7 +1314,16 @@ class MergedVlmService:
             state.attempts.append(binding.attempt)
             if not binding.trusted or binding.ledger is None:
                 return PLAN_UNTRUSTED
-            state.ledger = binding.ledger
+            state.ledger = (
+                repair_text_carry(
+                    step.original,
+                    first,
+                    binding.ledger,
+                    max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
+                )
+                if hold
+                else binding.ledger
+            )
         else:
             state.attempts.append(
                 PlannerAttemptEvidence(

@@ -315,14 +315,21 @@ def _run_spans(expected: str, keys: Sequence[str], mode: str) -> list[tuple[int,
     for key in keys:
         offsets.append(position)
         position += len(key) + len(joiner)
+    # A run starts and ends on a line with text (blank lines inside it only separate), and every
+    # line break of a strict run needs one whitespace character of the expected text, so the work
+    # is bounded by the expected text's length, not by the number of blank lines a reader returns.
+    separator = len(joiner)
+    filled = [index for index, key in enumerate(keys) if key]
     spans: list[tuple[int, int]] = []
-    for start in range(len(keys)):
+    for position, start in enumerate(filled):
+        if not expected.startswith(keys[start]):
+            continue
         total = 0
-        for end in range(start, len(keys)):
+        for end in filled[position:]:
             total += len(keys[end])
-            if total > len(expected):
+            if total + (end - start) * separator > len(expected):
                 break
-            if _run_matches(expected, keys[start : end + 1], mode):
+            if expected.endswith(keys[end]) and _run_matches(expected, keys[start : end + 1], mode):
                 spans.append((offsets[start], offsets[end] + len(keys[end])))
     return spans
 
@@ -335,7 +342,10 @@ def _occurrences(expected: str, joined: str, mode: str) -> list[tuple[int, int]]
     """Every (overlapping) place ``expected`` occurs in the joined reading.
 
     Strict mode reads a whitespace run of the expected text as any whitespace run of the reading,
-    so a removed text is also seen across a line break.
+    so a removed text is also seen across a line break. The whitespace is matched possessively and
+    a leading one only from the start of a run, so a reading of thousands of blank lines costs one
+    pass over each run, not one per character of it; the occurrence kept for a run is its longest,
+    and a shorter one inside it is excused (or not) with it, so the verdict is the same.
     """
 
     if mode == "lenient":
@@ -345,11 +355,11 @@ def _occurrences(expected: str, joined: str, mode: str) -> list[tuple[int, int]]
             found.append((at, at + len(expected)))
             at = joined.find(expected, at + 1)
         return found
-    pattern = re.compile(
-        "".join(
-            r"\s+" if part.isspace() else re.escape(part) for part in re.split(r"(\s+)", expected)
-        )
-    )
+    parts = [part for part in re.split(r"(\s+)", expected) if part]
+    pieces = [r"\s++" if part.isspace() else re.escape(part) for part in parts]
+    if parts and parts[0].isspace():
+        pieces.insert(0, r"(?<!\s)")
+    pattern = re.compile("".join(pieces))
     matches: list[tuple[int, int]] = []
     match = pattern.search(joined)
     while match is not None:

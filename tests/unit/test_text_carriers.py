@@ -211,6 +211,21 @@ def test_pre_mortem_21_pieces_in_different_segments_never_join() -> None:
     assert joined(raw, first, second) == ["KHU VỰC CẤM", "ĐỖ XE"]
 
 
+def test_gemini_f01_pieces_are_grouped_by_segment_before_they_are_joined() -> None:
+    # A piece of another segment whose offsets fall between two pieces of one segment must not
+    # keep them apart: the sort is (segment, start, end), not position alone (PM rulings #18, #19).
+    raw = "sign OPEN NOW today"
+    first, second = piece(raw, "OPEN", segment="s0"), piece(raw, "NOW", segment="s0")
+    between = CarrierPiece("s1", first.end, second.start, "present", "id:between")
+    assert first.end < second.start
+    result = join_carriers(raw, [first, between, second])
+    assert [(item.segment, raw[item.start : item.end]) for item in result] == [
+        ("s0", "OPEN NOW"),
+        ("s1", " "),
+    ]
+    assert join_carriers(raw, [second, between, first]) == result
+
+
 def test_pieces_of_different_polarity_never_join() -> None:
     raw = "Change OPEN CLOSED sign"
     old = piece(raw, "OPEN", polarity="absent")

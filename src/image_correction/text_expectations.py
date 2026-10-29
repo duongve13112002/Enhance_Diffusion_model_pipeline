@@ -8,13 +8,17 @@ The plan reads two sources and never trusts a string a model typed:
 * the request's ``expected_text`` entries: present texts, each a verbatim excerpt of the prompt.
 
 Fail-closed allowlist invariant: an expectation is produced only if its text is a verbatim prompt
-excerpt (``extract_prompt_excerpt``), on a word boundary, from a carrier of a known kind and
-polarity, with no unbound text item on the ledger, no contradiction or overlap between texts (one
-exception: the new text of a replacement may contain the old one, because the judge reads the old
-text only outside the verified new text) and within the profile's count and size limits. Anything
-else is ``problems``, and the job's text result is ``unverified``. A missing or untrusted ledger
-is ``planner_unavailable`` (never "no text was asked"); only a trusted ledger with no carrier and
-no request text is ``none``. Equal texts merge, never one preferred over another.
+excerpt (``extract_prompt_excerpt``), on a word boundary (a planner span and a request text
+alike), from a carrier of a known kind and polarity, with no unbound text item on the ledger,
+no contradiction or overlap between texts (one exception, in either direction: a present and
+an absent text may contain one another, as in a replacement "OPEN" -> "OPEN NOW", because the
+judge reads an absent text only outside the whole-line runs of the verified present texts)
+and within the profile's count and size limits. Anything else is ``problems``, and the job's
+text result is ``unverified``. A missing or untrusted ledger is ``planner_unavailable`` (never
+"no text was asked"); only a trusted ledger with no carrier and no request text is ``none``.
+Texts of one polarity that agree under the lenient key merge into one expectation; when a
+request text and a planner text merge, the request's spelling is kept (it is the user's own
+statement) and the provenance says ``both``.
 
 The plan is pure: no I/O, no configuration, no language table.
 """
@@ -32,6 +36,7 @@ from image_correction.text_carriers import (
     CarrierPiece,
     carrier_role,
     join_carriers,
+    occurs_on_unit_boundary,
     on_unit_boundary,
 )
 from image_correction.text_check import (
@@ -187,6 +192,10 @@ def _request_items(prompt: str, request_texts: Sequence[Any], problems: set[str]
         if check.excerpt is None:
             problems.add(check.reason_code or TEXT_INVALID_EXPECTED)
             continue
+        if not occurs_on_unit_boundary(prompt, check.excerpt.text):
+            # The text is in the prompt, but only inside a longer word (OPEN in REOPENED).
+            problems.add(TEXT_INVALID_EXPECTED)
+            continue
         items.append(
             _Item(
                 check.excerpt.text,
@@ -201,21 +210,28 @@ def _request_items(prompt: str, request_texts: Sequence[Any], problems: set[str]
     return items
 
 
-def _merge(items: list[_Item], problems: set[str]) -> list[_Item]:
-    """Equal texts of one polarity merge; one text with both polarities is a conflict."""
+def _merge(items: list[_Item]) -> list[_Item]:
+    """Texts of one polarity with the same lenient key merge (Gemini F-02, step 0 rule Q5).
 
-    merged: dict[str, _Item] = {}
+    The same text with both polarities is not merged: ``_conflicts`` refuses it. A request text
+    keeps its spelling over a planner text it merges with.
+    """
+
+    merged: dict[tuple[str, str], _Item] = {}
     for item in items:
-        kept = merged.get(item.text)
+        key = (item.polarity, lenient_key(item.text) or item.text)
+        kept = merged.get(key)
         if kept is None:
-            merged[item.text] = item
-        elif kept.polarity != item.polarity:
-            problems.add(TEXT_EXPECTATION_CONFLICT)
-        else:
-            kept.ids = (*kept.ids, *(i for i in item.ids if i not in kept.ids))
-            if kept.provenance != item.provenance:
-                kept.provenance = "both"
-            kept.span = kept.span or item.span
+            merged[key] = item
+            continue
+        kept.ids = (*kept.ids, *(i for i in item.ids if i not in kept.ids))
+        if kept.provenance != item.provenance:
+            kept.provenance = "both"
+            if item.provenance == "request":
+                kept.text = item.text
+                kept.quotes_stripped = item.quotes_stripped
+                kept.inner_quotes = item.inner_quotes
+        kept.span = kept.span or item.span
     return list(merged.values())
 
 
@@ -238,8 +254,10 @@ def _conflicts(items: list[_Item]) -> bool:
                 return True
             if (left in right or right in left) and first.polarity == second.polarity:
                 return True
-            # Opposite polarities with one text inside the other are a replacement ("OPEN" ->
-            # "OPEN NOW"): the judge reads the old text only outside the verified new text.
+            # Opposite polarities with one text inside the other, in either direction, are no
+            # conflict: for a replacement ("OPEN" -> "OPEN NOW") the judge reads the old text only
+            # outside the verified new text, and an old text that is longer than the new one
+            # ("OPEN NOW" gone, "OPEN" shown) is never excused by the shorter run.
     return False
 
 
@@ -274,9 +292,7 @@ def plan_text_expectations(
     items.extend(_request_items(prompt, request_texts, problems))
     if problems:
         return _problem(problems, state)
-    items = _merge(items, problems)
-    if problems:
-        return _problem(problems, state)
+    items = _merge(items)
     if len(items) > most or any(len(item.text) > longest for item in items):
         return _problem({TEXT_EXPECTATION_LIMIT}, state)
     if _conflicts(items):
