@@ -134,3 +134,11 @@ No `defect` literals remain. No model, GPU, path-outside-root or secret handling
 - **What the next agent must do:** PM reviews and commits; restart the supervisor from `.tmp/pm-scripts/pm-supervisor.ps1` (edited, never run) so the heartbeat appears; a fresh reviewer checks the delta; investigate the pre-existing `test_a_dead_launcher_with_a_live_worker_process_says_send_refuses` failure and the `WinDLL` linux mypy error as separate tasks.
 - **What must not be repeated:** do not rerun the four test files or ruff/mypy on these bytes; do not replay M1-M6 unless the target changes; do not match processes by marker alone.
 - **Lessons learned:** (1) writing a test file through Python `read_text`/`write_text` on Windows turned LF into CRLF (symptom: eol warning) - use Edit, or `newline="\n"`. (2) An escaped fullwidth character in an Edit call was normalized back to the literal character (symptom: "No changes to make") - use `# noqa: RUF001` for intentional ambiguous test strings.
+
+## T-INV-FIX2
+
+- **Root cause:** the supervisor was wrong, the test fixture was legacy. `pm-supervisor.ps1` printed "send resumes it" for every dead launcher unless `worker_alive` was true. `cli_worker.py send` refuses on a worker that is ALIVE and also on one it cannot verify (UNKNOWN, a PID recorded without `worker_created`, no `last_used`), unless `--pid-checked`. The old test recorded `worker_pid` with no `worker_created`, so `entry_process_state` gave UNKNOWN, `worker_alive` was null, and the wrong "resumes" text appeared.
+- **Fix:** `pm-supervisor.ps1` line 96 gains a `worker_state -eq 'unknown'` branch: "...worker pid N cannot be verified; send refuses until --pid-checked or retire --force". `.tmp/pm-scripts/pm-supervisor.ps1` has no dead-launcher code (older script), so no change there.
+- **Tests:** the existing test now records `worker_created` (ALIVE path: "still runs; send refuses"); a new test keeps the legacy record (UNKNOWN path). `test_pm_supervisor.py` + `test_cli_worker.py` + `_identity` + `_live`: 176 passed (`test_slot.py`, `-n 2`, `ANTHROPIC_BASE_URL` removed). `ruff format --check`: `1 file already formatted`.
+- **Mutant (1, scratch copy):** `worker_state -eq 'unknown'` changed to `'zzz'`: killed (the new test fails). Linux/CI `not_run`.
+- Scratch removed; no Git writes; nothing left running.
