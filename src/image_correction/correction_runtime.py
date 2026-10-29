@@ -32,6 +32,7 @@ from image_correction.automatic_review import (
     AutomaticRefusal,
     GateOutcome,
     settle_automatic_exit,
+    write_clarification,
 )
 from image_correction.call_limits import fits_within, limit_label
 from image_correction.candidate_coordinator import (
@@ -70,6 +71,7 @@ from image_correction.correction_jobs import (
     DurableCorrectionJob,
     correction_request_digest,
 )
+from image_correction.deliverable_label import REASON_REQUEST_AMBIGUOUS
 from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
@@ -1344,6 +1346,15 @@ class DurableCorrectionRuntime:
             "application/json",
             payload,
         )
+        if outcome.clarification is not None:
+            # R-260: the question is stored before the job settles, so a ``request_ambiguous``
+            # job never ends without the question that is its result.
+            write_clarification(
+                self._store,
+                job_id,
+                interpretation=outcome.clarification.interpretation,
+                question=outcome.clarification.question,
+            )
         try:
             settled = self._settle_planning_outcome(job_id, outcome)
             if (
@@ -1394,6 +1405,15 @@ class DurableCorrectionRuntime:
             )
         if outcome.status is PreEditorStatus.NEEDS_REVIEW:
             if current.candidate_review_mode == "automatic":
+                if REASON_REQUEST_AMBIGUOUS in outcome.reason_codes:
+                    # R-260: no usable reading; the stored question is the result. No plan-less
+                    # best-effort edit answers a request that has no reading to edit.
+                    return settle_automatic_exit(
+                        self._store,
+                        job_id,
+                        gate_id="G04",
+                        reason_code=REASON_REQUEST_AMBIGUOUS,
+                    )
                 # The ADD parent needs a human F4 placement attestation that automatic
                 # mode never mints (decision 148), and its publisher needs a resting
                 # NEEDS_REVIEW parent; both would be a human exit, so it ends failed.

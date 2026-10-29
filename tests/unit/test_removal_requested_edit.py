@@ -480,8 +480,8 @@ def wire_item_properties(schema: dict[str, Any]) -> list[dict[str, Any]]:
     return [branch["properties"] for branch in branches]
 
 
-def test_pre_mortem_4_1_wire_v6_offers_the_optional_flag_on_the_dependent_branch_only() -> None:
-    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v6"
+def test_pre_mortem_4_1_wire_v7_offers_the_optional_flag_on_the_dependent_branch_only() -> None:
+    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v7"
     pattern = excerpt_character_pattern(["A cat, no hat"])
     schema = project_requirement_planner_wire_schema([0], pattern)
     plain, dependent = wire_item_properties(schema)

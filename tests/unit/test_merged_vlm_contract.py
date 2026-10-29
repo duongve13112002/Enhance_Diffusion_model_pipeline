@@ -115,7 +115,7 @@ def test_request_render_with_plan_adds_segments_and_the_planner_rules() -> None:
     assert rendered.system_text.startswith(contract._SYSTEM_WITH_PLAN)
     assert contract._PLANNER_RULES_HEAD in rendered.system_text
     assert "Extract every visual requirement" in rendered.system_text
-    assert payload["output_schema_revision"].endswith("requirement-planner-wire-v6")
+    assert payload["output_schema_revision"].endswith("requirement-planner-wire-v7")
     assert payload["output_schema"] == rendered.response_schema
 
 
@@ -128,7 +128,8 @@ def test_reply_schema_is_projected_per_request() -> None:
     assert with_plan["required"] == list(with_plan["properties"])
     plan = with_plan["properties"]["plan"]
     assert plan["required"] == ["requirements", "non_visual"]
-    assert set(plan["properties"]) == {"requirements", "non_visual"}
+    # R-260 (wire v7): the optional clarification object is part of the plan, never required.
+    assert set(plan["properties"]) == {"requirements", "non_visual", "clarification"}
     item = with_plan["properties"]["concepts"]["items"]
     assert list(item["properties"]) == ["concept_id", "reason", "verdict"]
     assert item["properties"]["concept_id"]["enum"] == ["ao_ngu_than_nam", "khan_dong"]

@@ -275,6 +275,9 @@ class CorrectionArtifactKind(StrEnum):
     # E1c: the route's record that an editor was NOT sent the generation job's user references
     # (a small JSON document with the reason); evidence only, it grants nothing.
     USER_REFERENCE_DISPOSITION = "user_reference_disposition"
+    # R-260: the planner's advisory question (usable reading) or the result of a prompt with no
+    # usable reading, written once when planning settles. Evidence only; it grants nothing.
+    CLARIFICATION = "clarification"
 
 
 # Protocol-bound DELIVERABLE artifact identity and the three image roles it may name.

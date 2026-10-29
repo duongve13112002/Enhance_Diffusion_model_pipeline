@@ -8230,6 +8230,22 @@ class CorrectionBestEffortEditSettings(FrozenConfigModel):
     enabled: StrictBool
 
 
+class CorrectionClarificationSettings(FrozenConfigModel):
+    """Whether a planner question is carried next to the result (R-260, R-070).
+
+    Automatic mode never stops to ask a person. With ``enabled`` the planner's optional
+    ``clarification`` is honoured: a usable reading continues on the best interpretation (the
+    result is delivered ``unverified`` with the question as an advisory field), and a prompt
+    with no usable reading ends ``failed`` as ``request_ambiguous`` with the question as the
+    result. A question longer than ``max_question_characters`` is ignored, never cut. Both
+    values are deployment choices: every tracked profile declares them, there is no source
+    default and no source ceiling, and a missing, non-boolean or non-positive value is refused.
+    """
+
+    enabled: StrictBool
+    max_question_characters: StrictInt = Field(ge=1)
+
+
 class CorrectionEditBatchingSettings(FrozenConfigModel):
     """Bounded plan edits per editor request (decision 301d, R-252).
 
@@ -8871,6 +8887,8 @@ class CorrectionSettings(FrozenConfigModel):
     object_fit: ObjectFitSettings
     # R3-ALWAYS-IMAGE (decision 315): required, never defaulted; a missing block is refused.
     best_effort_edit: CorrectionBestEffortEditSettings
+    # R-260 (R-070): the planner question; required, never defaulted, a missing block is refused.
+    clarification: CorrectionClarificationSettings
     # R3-ALWAYS-IMAGE B4b (decisions 315, 378; example E6): how many times the planning gate asks
     # for a plan inside the user's mask when every edit lies outside it. A deployment choice with
     # no source ceiling and no default; 0 turns the re-plan off. Required, never defaulted.

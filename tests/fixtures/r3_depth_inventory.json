@@ -219,6 +219,16 @@
     "reason": "Bounded by loads_bounded(max_depth=MAX_STORED_JSON_DEPTH); the stored partial-result decision artifact of the job's own record (R3-POLICY-CHOICES)."
   },
   {
+    "file": "automatic_review.py",
+    "function": "read_clarification",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Bounded by loads_bounded(max_depth=MAX_STORED_JSON_DEPTH) after a 32 KiB byte cap; the stored planner-question artifact of the job's own record (R-260)."
+  },
+  {
     "file": "b3_cluster_smoke.py",
     "function": "request",
     "parser": "response.json",

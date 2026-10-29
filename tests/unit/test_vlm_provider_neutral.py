@@ -629,19 +629,24 @@ POST_R1_DIGESTS = {
 # reproduce POST_R1_DIGESTS. Digests before: dev+bare 023de00a..., arm412 75d584b8..., base439
 # 93dfc4a1..., pc_r1 7d162e62..., pc_r2 92041b8f..., local 7fe376a9..., linux-h200+bare
 # d7b6d994..., arm412 dda29c09....
+# T-AUTO-GAPS D1 (R-260): all eight below also carry the required ``correction.clarification``
+# block; the test deletes it before the POST_R1 comparison and all eight still reproduce
+# POST_R1_DIGESTS. Digests before: dev+bare d3ba898f..., arm412 cecb97ef..., base439 12ce03dd...,
+# pc_r1 7a8365ef..., pc_r2 cf33d240..., local 7470fcbf..., linux-h200+bare 702a694f...,
+# arm412 8acdc719...; deleting that one block reproduces each of them (checked).
 MERGED_DIGESTS = {
-    "dev+bare": "d3ba898f94b48fb87c140a3ce2d0ea0a3258c6dbb317a14c9a867e576841aba2",
-    "dev+arm412": "cecb97ef1c2bc8786e36ce90bd9ac6eba4ca47145d94f6e33e8f4e57f52a9582",
-    "dev+base439": "12ce03ddf63644cfed176572b86eabd0260a368d4b276664494646225bbbd6c5",
-    "dev+pc_r1": "7a8365efdc15eb70c3b6995db457783e814fa1f9ced1eb4c861e6c9f9ca7a588",
-    "dev+pc_r2": "cf33d24074219c56027b761daa187bab9c3a90fc7ea3dd0e1e94b0ae8d2d7c77",
-    "dev+local": "7470fcbff97f0e4ddf8e1280b6467d6ed4e2e103accbbb59daa605889125ff75",
+    "dev+bare": "8a7890aaf50c2c94a39764144d3342d66b1e2d91cf538f78241c39fbbe2df8c7",
+    "dev+arm412": "d5bcd3fcab8db1ec4ce7c1f766fb2ece93bd41ef4d1a5f7e25299499b8ad1081",
+    "dev+base439": "1ac0eec75c28b35fc8b83c1516a9c130cf26194a1aee0c7c9fe3c2f8f3ff30d0",
+    "dev+pc_r1": "1c245fb49342b48232dee5d9653958af21786cb35897edd7dc56ee2bce4d5ee6",
+    "dev+pc_r2": "cddb2a3d216fdabb760396fb607363e8b540d1824ca0664f828a8c7311bd208d",
+    "dev+local": "10131921d4c1f674f3397d2f70b15204e512c913d32cb9a9e3c7bcf653128ff9",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "702a694f95c086a8b0d61fcb3926dab702f67f20aef95da9477ef9198ff32825",
-    "linux-h200+arm412": "8acdc71964b566f636075ef3677c53f2453a0828a06573e79a6880e9f66ab3f8",
+    "linux-h200+bare": "107111cece43fa39891a55a9d1df6c1620f63144add69f831e58d990312933bd",
+    "linux-h200+arm412": "4a61ddecc41b5e06cb71080df7c282146a8b6b614fe7da6bea417523aeba459c",
 }
 
 
@@ -768,6 +773,8 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     del payload["policy"]["change_kind_ceiling"]
     if pipeline is not None:
         del pipeline["correction"]["permissions"]["change_kind_ceiling"]
+    # T-AUTO-GAPS D1 (R-260): the required clarification block is the last correction key.
+    del payload["correction"]["clarification"]
     # R3-FEATURES-E1: the reference long sides and the three declared-off request blocks.
     if pipeline is not None:
         del pipeline["reference_send"]["reference_long_side"]

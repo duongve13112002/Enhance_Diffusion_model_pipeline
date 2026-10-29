@@ -75,7 +75,7 @@ from image_correction.vlm_provider_ids import (
 )
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
-PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V16"
+PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V17"
 # Protocol-bound diagnostic code of a repair that dropped or re-typed a first-reply item.
 REPAIR_DROPPED_REQUIREMENT_CODE = "planner_repair_dropped_requirement"
 
@@ -1674,6 +1674,11 @@ _PLANNER_SYSTEM_TEXT = (
     "any language) set requested_edit true on that negative item and choose object_remove, "
     "object_replace or text for it; never for plain absence, a request to keep something, an "
     "exception (do not remove X) or a double negation. "
+    "Add the optional clarification object only when the prompt is truly unclear: "
+    "interpretation usable (one best reading can be carried out, and a short question in the "
+    "prompt's language would still help) or none (no reading can be carried out, for example "
+    "a reference such as 'it' or 'there' that nothing in the prompt resolves); question is one "
+    "short line. Omit clarification for a clear prompt, and never ask out of caution. "
     "Coverage: every word of every segment must lie inside an excerpt of at most "
     "{max_units} words; longer excerpts and non_visual cover nothing. Split longer phrases "
     "at word boundaries into consecutive short excerpts, attaching articles and coordinators "

@@ -381,6 +381,8 @@ Both live under `correction:` and are required in every committed profile (a mis
 | Key | Type | Committed | Effect |
 |---|---|---|---|
 | `correction.region_replan_max_attempts` | integer >= 0, no source ceiling | `1` | How many times the planning gate asks for a plan inside the user's region when every edit lies outside it (`out_of_region_dropped`); `0` turns the re-plan off; when attempts run out the source is returned (`not_edited`) |
+| `correction.clarification.enabled` | boolean | `true` | Honours the planner's optional question (R-260, R-070): `usable` continues on the best reading (result `unverified`, `interpretation_unconfirmed`, question next to the image); `none` ends the job `failed` as `request_ambiguous` with the question as the result. `false` ignores every question. No job ever waits for an answer |
+| `correction.clarification.max_question_characters` | integer >= 1, no source ceiling | `200` | A longer planner question is ignored, never cut. Required with `enabled`; a missing, non-positive or non-integer value is refused |
 | `correction.best_effort_edit.enabled` | boolean | `true` | Lets a job with no trusted plan try one best-effort editor call (automatic job, production route, no reference); its result is never `passed`. Cloud routes still need `allow_cloud` and budget |
 
 Behaviour, labels and reason tokens: [R3-always-image](../docs/note/R3-always-image.md). The header list limit (8000 bytes) is a protocol-bound wire limit, not a setting.

@@ -2,7 +2,7 @@
   "schema": "planner-gold-wp13-v2",
   "probe": {
     "name": "removal-flag-probe-v1",
-    "purpose": "Pre-registered planner probe for the requested_edit flag (F-REMOVAL, wire-v6, REQUIREMENT_LEDGER_V16). Each case lists the prompt substrings that are an instruction to remove, erase or replace an existing thing (flag_spans). A negative item must be flagged exactly when it overlaps a flag span; every other negative item must stay unflagged.",
+    "purpose": "Pre-registered planner probe for the requested_edit flag (F-REMOVAL, wire-v7, REQUIREMENT_LEDGER_V17). Each case lists the prompt substrings that are an instruction to remove, erase or replace an existing thing (flag_spans). A negative item must be flagged exactly when it overlaps a flag span; every other negative item must stay unflagged.",
     "pass_rule": {
       "max_false_flags": 0,
       "min_recall_per_language": 0.8

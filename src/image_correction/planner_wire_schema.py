@@ -23,9 +23,11 @@ from image_correction.requirement_ledger import (
 )
 
 # v5 (R-259) adds the required closed ``change_kind`` enum to every requirement item.
-# v6 (F-REMOVAL) adds the optional boolean ``requested_edit`` on the dependent branch, which is
-# the only one that admits a negative item; a reply that omits it means false.
-PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v6"
+# v7 carries the two parallel v6 drafts: (F-REMOVAL) the optional boolean ``requested_edit`` on
+# the dependent branch, which is the only one that admits a negative item (a reply that omits it
+# means false), and (R-260) the optional root ``clarification`` object (absent = the prompt is
+# clear).
+PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v7"
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -157,6 +159,16 @@ def project_requirement_planner_wire_schema(
                     "additionalProperties": False,
                     "required": ["segment", "excerpt"],
                     "properties": {"segment": segment, "excerpt": excerpt},
+                },
+            },
+            "clarification": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["interpretation", "question"],
+                "properties": {
+                    "interpretation": {"type": "string", "enum": ["usable", "none"]},
+                    # Length and character classes stay enforced locally, like the excerpt.
+                    "question": {"type": "string"},
                 },
             },
         },

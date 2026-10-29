@@ -26,7 +26,7 @@ from image_correction.auto_reference_artifacts import (
     purge_and_report,
     sweep_auto_reference_retention,
 )
-from image_correction.automatic_review import read_partial_result
+from image_correction.automatic_review import read_clarification, read_partial_result
 from image_correction.best_effort_edit import BEST_EFFORT_QUEUED
 from image_correction.candidate_coordinator import (
     CandidateReviewDecision,
@@ -57,9 +57,15 @@ from image_correction.correction_runtime import (
     CorrectionSubmission,
     DurableCorrectionRuntime,
 )
+from image_correction.deliverable_label import REASON_REQUEST_AMBIGUOUS
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, require_json_depth
 from image_correction.licence_provenance import LicenceEntry, LicenceProvenanceError
 from image_correction.reference_bundles import FrozenReferenceBundle
+from image_correction.requirement_ledger import (
+    CLARIFICATION_NONE,
+    CLARIFICATION_USABLE,
+    MAX_LEDGER_TEXT,
+)
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.service_demand import PROCESS_DEMAND
 from image_correction.service_drain import DrainHooks
@@ -157,6 +163,20 @@ class CorrectionPartialResult(CorrectionJobsApiModel):
     reason_codes: tuple[str, ...]
 
 
+class CorrectionClarificationDocument(CorrectionJobsApiModel):
+    """The planner's advisory question next to the job's result (R-260, R-070).
+
+    ``usable``: the job continued on its best reading and the labelled image is delivered
+    unverified next to this question. ``none``: no reading was usable, the job is ``failed``
+    with ``request_ambiguous`` and the question is the result. It never asks a person to act
+    for the job to finish: no job state waits for the answer.
+    """
+
+    schema_version: Literal["1"]
+    interpretation: Literal["usable", "none"]
+    question: str = Field(min_length=1, max_length=MAX_LEDGER_TEXT)
+
+
 class CorrectionDeliverableDocument(CorrectionJobsApiModel):
     """The image a job delivers, its digest and its one label (R3-ALWAYS-IMAGE).
 
@@ -193,6 +213,9 @@ class CorrectionJobReceipt(CorrectionJobsApiModel):
         default=None, exclude_if=lambda value: value is None
     )
     deliverable: CorrectionDeliverableDocument | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    clarification: CorrectionClarificationDocument | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     # R-238: the licence and attribution or ShareAlike duty of every duty-carrying reference the
@@ -1205,7 +1228,13 @@ def create_correction_jobs_app(
                 run_non_abandonable_thread(_licence_entries, runtime.store, job, deliverable),
                 deadline_monotonic=deadline,
             )
-            return _job_response(job, 200, limits, partial, deliverable, licence, unreadable)
+            clarification = await operations.run(
+                run_non_abandonable_thread(_clarification_document, runtime.store, job),
+                deadline_monotonic=deadline,
+            )
+            return _job_response(
+                job, 200, limits, partial, deliverable, licence, unreadable, clarification
+            )
         except CorrectionAuthenticationError as error:
             return _error(error.status_code, error.code, limits)
         except TimeoutError:
@@ -1907,6 +1936,32 @@ def _partial_result(
         return None
 
 
+def _clarification_document(
+    store: CorrectionJobStore, job: DurableCorrectionJob
+) -> CorrectionClarificationDocument | None:
+    """The stored question, only where R-260 allows one; anything else reads as absent.
+
+    Exactly two shapes: ``none`` on a job failed as ``request_ambiguous``, and ``usable`` on
+    a job delivered unverified. A stored question on any other job is never shown.
+    """
+
+    if job.state is CorrectionJobState.FAILED:
+        wanted = CLARIFICATION_NONE if job.reason_code == REASON_REQUEST_AMBIGUOUS else None
+    elif job.state is CorrectionJobState.COMPLETED_UNVERIFIED:
+        wanted = CLARIFICATION_USABLE
+    else:
+        wanted = None
+    if wanted is None:
+        return None
+    record = read_clarification(store, job.job_id)
+    if record is None or record["interpretation"] != wanted:
+        return None
+    try:
+        return CorrectionClarificationDocument.model_validate(record)
+    except ValueError:
+        return None
+
+
 def _deliverable_document(
     store: CorrectionJobStore, job: DurableCorrectionJob
 ) -> CorrectionDeliverableDocument | None:
@@ -2027,6 +2082,7 @@ def _job_response(
     deliverable: CorrectionDeliverableDocument | None = None,
     licence: tuple[LicenceEntry, ...] = (),
     licence_unreadable: bool = False,
+    clarification: CorrectionClarificationDocument | None = None,
 ) -> Response:
     content = CorrectionJobReceipt(
         job_id=job.job_id,
@@ -2041,6 +2097,7 @@ def _job_response(
         candidate_review_mode=job.candidate_review_mode,
         partial_result=partial,
         deliverable=deliverable,
+        clarification=clarification,
         licence=licence,
         licence_unreadable=licence_unreadable,
     ).model_dump(mode="json")

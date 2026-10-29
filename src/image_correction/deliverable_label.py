@@ -55,6 +55,11 @@ REASON_PASS_GATE_NOT_MET: Final = "pass_gate_not_met"
 REASON_PASS_NOT_BOUND: Final = "pass_not_bound"
 REASON_AWAITING_SELECTION: Final = "awaiting_selection"
 REASON_REASONS_TRUNCATED: Final = "reason_codes_truncated"
+# R-260: the planner found no usable reading of the prompt (terminal ``failed``, the question is
+# the result), and a usable reading the job continued on without a person's confirmation (the
+# image is delivered ``unverified``, the question rides beside it).
+REASON_REQUEST_AMBIGUOUS: Final = "request_ambiguous"
+REASON_INTERPRETATION_UNCONFIRMED: Final = "interpretation_unconfirmed"
 # Recorded beside the deliverable (never in a label) when generation and correction tie.
 SELECTION_TIE_GENERATION_WINS: Final = "tie_generation_wins"
 
@@ -450,12 +455,14 @@ __all__ = [
     "REASON_COMPLETED_WITH_DEFECTS",
     "REASON_COMPOSITE_NOT_CERTIFIED",
     "REASON_EDITOR_MASK_REQUIRED",
+    "REASON_INTERPRETATION_UNCONFIRMED",
     "REASON_MASK_FREE_BEST_EFFORT",
     "REASON_OUT_OF_REGION_DROPPED",
     "REASON_PASS_GATE_NOT_MET",
     "REASON_PASS_NOT_BOUND",
     "REASON_REASONS_TRUNCATED",
     "REASON_REASON_NOT_RECORDED",
+    "REASON_REQUEST_AMBIGUOUS",
     "REASON_TOKEN",
     "REASON_UNMET_LIST_TRUNCATED",
     "REASON_UNMET_LIST_UNAVAILABLE",

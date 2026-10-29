@@ -1,4 +1,4 @@
-"""Pre-registered live probe of the planner's ``requested_edit`` flag (F-REMOVAL, prompt V16).
+"""Pre-registered live probe of the planner's ``requested_edit`` flag (F-REMOVAL, prompt V17).
 
 The prompt list and the expected flag of every case are fixed in
 ``tests/fixtures/removal_flag_probe_v1.json`` before any run. Three subcommands:

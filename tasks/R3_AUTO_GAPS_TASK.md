@@ -162,9 +162,173 @@ Configuration impact: **None** for A1. Concrete reason: a test file only; no run
 - Windows and Linux differ only in path separators; the test uses `pathlib` and `ast`, so no platform-specific run was made.
 - Second reviewer and CI: PM.
 
+## D1+D2 build (decision 512; PM go for D1 and D2 only)
+
+### Design (D1, R-260 clarification, R-070)
+
+"The planner" is the requirement planner (`requirement_planner.py`, payload v3, wire v5), the stage that reads the prompt; the observation audit never sees the prompt's intent as a plan (`observation_audit.py` assembles the plan). Precedent for the bump: T-R259 (wire v4 to v5).
+
+- **Planner wire v6** (`requirement-planner-wire-v6`): the root gets an optional `clarification` object `{interpretation: "usable" | "none", question}`; absent means the prompt is clear. The planner prompt (`REQUIREMENT_LEDGER_V16`) says when to use it: `usable` = the prompt can be carried out on a best reading and one short question would still help; `none` = no reading can be carried out. The merged-VLM `plan` field carries the same object. `contract_version` stays `"3"` (additive, optional); the ledger contract stays `"3"` (the field is omitted from dumps while absent, so every stored ledger digest is unchanged).
+- **Ledger:** `RequirementLedger.clarification` (omitted while absent), set only from the accepted payload. The gate honours it only on a COMPLETE, TRUSTED ledger (an untrusted ledger keeps the existing `planner_incomplete` path, so a model claim never ends a job by itself).
+- **Gate:** `correction.clarification.enabled` false: the field is ignored (today's behaviour). A question longer than `max_question_characters` is ignored as well (no cut question is shown). `none`: `PreEditorOutcome` NEEDS_REVIEW with reason `request_ambiguous` before the audit call, carrying the question. `usable`: the job continues; the question rides on the outcome.
+- **Runtime:** a stored `CLARIFICATION` artifact (`correction-clarification-v1`, written once at planning persist). Automatic `none`: `settle_automatic_exit` gate G04 (table unchanged, G04 already means "planning outcome ambiguous"), terminal FAILED with reason `request_ambiguous`; the best-effort plan-less edit never runs for it (the reason is not in `PLANNING_TRIGGERS`). Automatic `usable`: a pass is turned into G22 `interpretation_unconfirmed` (delivered `unverified`, never `passed`). No new human state; the A1 sweep stays green.
+- **Wire:** the correction job receipt gets `clarification` (`schema_version`, `interpretation`, `question`), omitted while absent; the status route reads the artifact.
+- **Labels:** `deliverable_label.py` names `request_ambiguous` and `interpretation_unconfirmed` (protocol-bound tokens).
+
+### Configuration impact (before the first runtime edit)
+
+| Value | Kind | Where | Tests |
+|---|---|---|---|
+| `correction.clarification.enabled` | boolean, required, no source default | `config.py` (`CorrectionClarificationSettings`), all tracked profiles | override (true/false), missing refused, non-boolean refused |
+| `correction.clarification.max_question_characters` | integer >= 1, no source ceiling, required | same | override, missing refused, 0/negative/bool/str refused |
+
+Today's values: `enabled: true`, `max_question_characters: 200`. Literals to classify at handoff: the two interpretation values and the artifact schema name (`protocol-bound`), the two reason tokens (`protocol-bound`), the wire revision string (`protocol-bound`), the planner prompt text (`configurable` prompt template, revision-pinned). Nothing deployment-specific is hard-coded.
+
+### Progress log (implementer; update as steps finish)
+
+- **D1 source: DONE** (ledger, wire v6, prompt V16, merged plan, Gemini projection, schema diagnostics, `config.py` block + 12 YAMLs, gate, runtime G04 and artifact write, coordinator G22 demotion, `automatic_review.write_clarification/read_clarification`, `CLARIFICATION` artifact kind, receipt `clarification` + `_clarification_document`, label tokens).
+- **D1 tests: DONE and green** (`test_clarification_config.py`, `test_clarification_contract.py`, `test_clarification_flow.py`: 81 tests incl. HTTP receipt, dispatcher no-stop, G04/G22). Stale-string tests updated (V16, wire-v6, merged plan properties). `r3_depth_inventory.json` got the `read_clarification` row; `config_effect_allowlist._RECORD_CLASSES` got `CorrectionClarificationDocument`.
+- **D1 docs: DONE** (`prompts/vlm/requirement-planner.md`, `prompts/vlm/merged-vlm.md`, `prompts/README.md`, `contracts/REQUIREMENT_PLANNER.md`, `contracts/README.md`, `configs/README.md`). Still to do at the end: `implementation-notes.md` entry.
+- **Digest pins:** recomputed with each test's own procedure by `.tmp/d1d2/digests.py`; for all 9 + 8 + 7 pins deleting `correction.clarification` from the resolved payload reproduces the OLD pin (move = the block alone). New pins to write: golden (9), object_fit PRE_BLOCK (9, equal to golden), provider_neutral MERGED_DIGESTS (8; the test must `del payload["correction"]["clarification"]` before the POST_R1 compare), call_limit_null (7). Tracked-test edit status: see "Pins written" below.
+- **Env lesson:** the shell must export PYTHONPATH with Windows paths (`D:\...;D:\...`); `$PWD` (`/d/...`) breaks `source_root()` and the config-key-effect and hash-scope tests. Use `.tmp/d1d2/run_tests.sh` (pytest through the slot limiter) and `.tmp/d1d2/run_py.sh` (scripts).
+- **Progress 2 (after pin tables):** 4 pin tables written; D2 done (section below, `test_failure_exit_audit.py` 55 tests green, hole fixed in `candidate_coordinator.py` G14); ruff check, ruff format, flake8, mypy win32 and linux all clean; `implementation-notes.md` entry written. REMAINING: (1) full targeted set `bash .tmp/d1d2/run_all.sh > .tmp/d1d2/run_all.log` (568 files, ~2 h at -n 2; needs a 2 h background timeout; delete `.tmp/d1d2/bt` first, a killed run leaves worker processes holding it: stop by literal PID only); (2) mutants M1-M7 via `.tmp/d1d2/run_mut.sh <id> <tests>` on the scratch copy `.tmp/d1d2/mut` (`mutate.py list`); (3) Handoff section; (4) delete `.tmp/d1d2/`; (5) 10-line report. Ignored local profiles lacking the block (PM to update by hand): `configs/claude-vlm.local.yaml`, `configs/evaluation/*.local.yaml` (r1-private-flux-multiref, r3-concept-*, r3-e2e-*, ...) where they carry a `correction` block.
+- **Next (in order, old):** write the 4 pin tables; D2 enumeration + one test per exit; flake8/ruff/format/mypy (win32+linux); full targeted test sets; 3-6 mutants on a scratch copy; config audit rows + literal classification; `implementation-notes.md`; handoff; delete `.tmp/d1d2/`.
+- Decisions to show the PM: (1) an over-limit question is ignored (never cut); (2) the gate honours the field only on a COMPLETE and TRUSTED ledger; (3) generation-side passthrough (`CorrectionOutcome` into the generation record) is NOT built unless cheap, listed under not_run; (4) wire v6 makes `clarification` optional in the grammar (absent = clear prompt).
+- Pitfalls found: stdin/heredoc python is blocked by `tool_guard` (use Write + `python -B -I file`); the audit is observation-first, so the audit-plan prompt is not the planner.
+
+### D2 failure audit (R-260 failure part; `tests/unit/test_failure_exit_audit.py`)
+
+Method: the exits come from three code scans, not from memory. (1) Every non-PROCEED row of `AUTOMATIC_GATES` (the file is the table: a gate without a class here fails `test_every_gate_has_exactly_one_exit_class_here`). (2) An AST scan of `candidate_coordinator.py`, `correction_runtime.py` and `correction_jobs.py` for direct `transition(..., FAILED|TIMED_OUT)` writes (`test_every_direct_failure_write_is_classified_with_an_exact_count`: one more write fails it). (3) The `FAILED` decisions of `_verdict_gate` and `_incident_terminal` in `generation_pipeline.py`.
+
+**Edit, gate exits (one parametrised test case each).**
+
+| Class | Gates | Result with a retained candidate and `allow_partial_result: true` |
+|---|---|---|
+| Delivers the ranked best candidate | G05-G14, G16-G20, G22-G26, G37, G38 (22 gates) | `completed_unverified`, `passed_automated_checks: false`, `partial_result` (`passed: false`, `partial` label, unmet ids listed), the served label is `unverified` |
+| Delivers the named attempt | G15, G21 (raw composite candidate), G39 (best-effort candidate) | same disposition; raw delivery in `test_composite_raw_delivery.py`, G39 in the new G39 test; unnamed they are a refusal (tested) |
+| Ends `failed` by design, no delivery | G01, G02, G04, G28-G32, G35, G36 (TERMINAL, before any candidate exists, decision D-A2) and G34 (permission, capability, rights refusal) | `failed`, no `partial_result`, no deliverable (tested for all, with a candidate planted to prove nothing is leaked) |
+
+**Edit, direct writes (classified with exact counts).** Safety-bound: `auto_reference_authority_revoked` (5 sites; revoked authority purges the attempt, delivering it would undo the revocation). Non-automatic branches that sit after an `automatic_exits` return (identity mismatch, exhausted chain, ineligible-route chain, three deadline writes, background failure). Pre-candidate: begin-planning timeout, planning bundle missing, three reviewed-fork writes, recovery of a SUBMITTED or placement-fork job. Store default `restart_after_ambiguous_work` when no settler is passed (the service always passes the G08 settler).
+
+**Hole found and fixed.** `candidate_coordinator.py` (`_run_admitted`, the result-bound-to-another-job check): an automatic job wrote `FAILED candidate_job_identity_mismatch` directly, so an earlier route's retained candidate was dropped. It now returns through `_automatic_exit(G14, ...)` (`UNVERIFIED_ELSE_TERMINAL`; with nothing retained it still ends `failed` with the same reason). Tests: retained attempt is delivered with a partial result, and the empty case fails with its reason. Mutant M6 reverts it.
+
+**Generation (one test per exit, pure decision functions plus the label writer).** `_verdict_gate`: stage failure, selection missing (no verdict; unknown selection status), binding mismatch (other job; other bytes), cap mismatch (verdict differs; a pass that carries a cap). `_incident_terminal`: shutdown (`interrupted`), stage failure, unverifiable end with candidates, unknown end (`internal_error`), unverifiable end and deadline end with no candidate (imageless by design, tested). `correction_interrupted`. Each exit with a held candidate delivers it as `unverified` with the failure reason and never a pass, an unmet list or a correction image. The generation flow delivers regardless of `allow_partial_result` (that flag only reaches the correction handoff, `generation_correction.py:241`). Covered by existing tests and cited, not duplicated: the persist-failed fallback (`test_generation_pipeline_attempt2.py:387,409`) and the restored-wait paths (`test_generation_deliverable.py`, restored tests).
+
+### D1+D2 Configuration audit (rows; tests in `tests/unit/test_clarification_config.py` unless named)
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Whether the planner's clarification outcome is honoured | `correction.clarification.enabled` | `StrictBool`, required, no source default | all 12 correction-capable tracked YAMLs (`true`), `configs/README.md` row | override: `test_dev_profile_declares_today_s_values_and_accepts_other_ones` (false); effect: `test_the_values_reach_the_gate_limit` and `test_clarification_flow.py` (switched off keeps today's path); refusal: `test_a_non_boolean_switch_is_refused`, `test_a_profile_without_the_block_is_refused`, `test_a_missing_key_in_the_block_is_refused` | configurable |
+| Longest question that is shown | `correction.clarification.max_question_characters` | `StrictInt`, `>= 1`, required, no source ceiling | same 12 YAMLs (`200`) | override: same test (37, 5, 1); boundary: `test_clarification_flow.py` over-limit test (ignored, never cut); refusal: `test_an_invalid_question_limit_is_refused` (0, negative, bool, str, float) | configurable |
+| Gate switch and limit reach the planner outcome | `requirement_runtime._clarification_limit` (derives the gate argument from the two values) | `None` when off; a non-positive int refused in the gate | n/a | `test_the_values_reach_the_gate_limit`; invalid limit: `test_clarification_flow.py` gate test | configurable (derived) |
+| Planner may ask a question (prompt text) | `REQUIREMENT_LEDGER_V16` prompt, wire `requirement-planner-wire-v6` | revision-pinned prompt and schema; the wire grammar refuses a malformed object | `prompts/vlm/requirement-planner.md` | `test_clarification_contract.py` (18 malformed forms refused, accepted forms, v2 refusal) | protocol-bound |
+| Best-candidate delivery on a failure exit (D2) | `policy.allow_partial_result` request flag under the existing deployment permission (not new) | unchanged | unchanged | `test_failure_exit_audit.py` (request flag true; the false and absent case is `test_partial_result.py`) | n/a, no new value |
+
+**Literal classification (changed path).** `protocol-bound`: interpretation values `usable` / `none` (`requirement_ledger.py`), reason tokens `request_ambiguous` and `interpretation_unconfirmed` (`deliverable_label.py`), artifact schema `correction-clarification-v1`, media type, wire version `"1"`, wire revision `requirement-planner-wire-v6`, prompt revision `REQUIREMENT_LEDGER_V16`, receipt `schema_version` `"1"`, the parity copy `_CLARIFICATION_INTERPRETATIONS` in `wp8_live_io.py`. `safety-bound`: `_MAX_CLARIFICATION_BYTES = 32 KiB` (stored record read bound), the refused character ranges of `question_text_is_safe` (control, bidi, tag-block, surrogate, line separators), `MAX_LEDGER_TEXT` as the receipt's outer length bound, gate ids `G04` / `G14` / `G22` (existing allowlist rows reused). `test-only`: fixtures, questions and limits in the new tests. `configurable`: the two values above. `artifact-bound`: none. `defect`: none found.
+
+**Held for the PM (not changed).** (a) G34 route refusal (`route_refusal` in `_run_admitted`) ends `failed` even when an earlier route kept a candidate; the A1 table makes G34 a hard refusal by decision, so I left it. (b) G15/G21 raw delivery exists only where the composite names the attempt.
+
 ## Handoff
 
-- **Current status:** A1 done; Step 0 answers recorded above. B1, C1, C2, D1, D2 not started.
-- **What was already done:** the sweep test `tests/unit/test_automatic_gate_sweep.py` (new, untracked until the PM commits), the legacy-branch finding (no production path creates a None-mode job; no code change), two mutants killed, the R-074 register correction text above. No runtime file changed. Scratch under `.tmp/t-auto-gaps-a1/` removed.
+- **Current status (D1+D2, attempt 1, uncommitted, pending PM review):** D1 and D2 built; B1, C1, C2 not started.
+- **D1+D2 checks (each run once).** Targeted set 568 test files (importers of every changed module, every test reading `configs/`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, the four digest-pin suites, the planner and wire contract tests, `test_automatic_mode`, `test_automatic_gate_sweep`, the 4 new files) via `test_slot.py` at `-n 2`: 39,221 passed, 105 skipped (Linux-only/symlink/missing-artifact skips), 2 failed. Both failures fixed and rerun green: (1) `test_automatic_dispatch.py::test_add_parent_fails_with_the_placement_reason` used an outcome double without `reason_codes` (double extended); (2) `test_wp8_live_io.py::test_parity_constants_equal_the_server_code` caught a real hole: the WP8 live receipt parser (`wp8_live_io.py`) refused any receipt that carried `clarification`; fixed (key allowed and validated: schema `"1"`, interpretation vocabulary, non-empty question) with a new accept/refuse test. Rerun after the fixes: `test_wp8_live*`, `test_wp8_review_classes`, `test_json_depth`, `test_support_preview_wp8`, `test_deliverable_label`, `test_config_key_effect`, `test_automatic_dispatch`, `test_failure_exit_audit`, `test_clarification_flow`: all green. flake8 `src tests`, `ruff check`, `ruff format --check`, mypy `--platform win32` and `--platform linux`: clean (440 files each).
+- **Digest pins (reason).** The required `correction.clarification` block moved every config digest; recomputed with each test's own procedure in `test_auto_reference_off_golden` (9), `test_object_fit_config` (9), `test_vlm_provider_neutral` (8, plus `del payload["correction"]["clarification"]` before the POST_R1 compare), `test_call_limit_null` (7). Proof: deleting the block from each resolved payload reproduces the old pin. Run-439 overlays and the 412/429/439/451 manifests are byte-identical (no overlay or manifest path in `git status`).
+- **Mutants (scratch copy `.tmp/d1d2/mut`, never in place; all killed):** M1 gate `none` check inverted (2 tests fail); M2 length limit dropped (2); M3 trusted-ledger condition dropped (1); M4 G22 demotion never fires (2); M5 receipt shows no `usable` question (2); M6 D2 fix reverted, identity mismatch drops the retained candidate (1, `test_an_identity_mismatch_after_a_retained_attempt_still_returns_that_attempt`); M7 `request_ambiguous` G04 branch removed (2).
+- **`not_run`:** full suite (CI canonical); live planner behaviour of `usable`/`none` on a real 2B model (no model call); generation-side passthrough of the question (decision 3 in the progress log); Hypothesis property for the question grammar (a 18-form table plus the character-range table cover it; none added); Windows+Ubuntu dispatch.
+- **Questions for the PM.** (1) G34 `route_refusal` after an earlier route kept a candidate ends `failed` (hard-refusal rule); should that deliver the earlier candidate? (2) Ignored `*.local.yaml` profiles (`configs/claude-vlm.local.yaml`, `configs/evaluation/*.local.yaml`) were not touched; any that carry a `correction` block need `clarification` or they are refused at load. (3) Wire v6 / prompt V16 change the planner prompt hash: the next live round re-baselines.
+- **What was already done (A1):** the sweep test `tests/unit/test_automatic_gate_sweep.py` (new, untracked until the PM commits), the legacy-branch finding (no production path creates a None-mode job; no code change), two mutants killed, the R-074 register correction text above. No runtime file changed. Scratch under `.tmp/t-auto-gaps-a1/` removed.
 - **What the next agent must do:** the PM updates the register rows once at acceptance (R-074 `done`, plus R-028/R-260/R-262 corrections from section 2). After the T-CFG, T-PLACE and E1 merges and a pre-mortem, B1, then C1, C2, D1, D2 in the Q5 order. After T-PLACE merges, rerun `test_automatic_gate_sweep.py`; a new site there must be guarded or added to `_EXCEPTIONS` with a reason.
 - **What must not be repeated:** the sweep and legacy-branch trace; the E1 work (`input_image`, `user_references`); the T-CFG flip of `allow_partial_result`; per-language keyword rules for marks.
+
+## Integration merge 2026-10-29c (MERGE-1029c; R-260, R-070, R-028, R-259)
+
+### Step 0 (decision 336; written before any edit; waits for PM approval)
+
+**Unknowns and failure modes.**
+- Seven textual conflicts (one hunk each): `planner_wire_schema.py:25`, `requirement_ledger.py:8` (imports: `Iterable` vs `unicodedata`), `requirement_planner.py:1670` (prompt text), `contracts/REQUIREMENT_PLANNER.md`, `prompts/vlm/requirement-planner.md`, `prompts/README.md`, `implementation-notes.md:3958`. Auto-merged files may still hold semantic clashes: `merged_vlm_contract.py` is changed on both sides and names wire-v6 at lines 165, 447, 625; `requirement_ledger.py` and the planner gate outside the hunks.
+- Revision strings `V16` / `wire-v6` also live in tests, `tests/fixtures/removal_flag_probe_v1.json`, `scripts/removal_flag_probe.py`, `docs/note/R3-R259-change-kind-plan.md`, `contracts/README.md`, `prompts/vlm/merged-vlm.md` and both earlier task files. A missed literal leaves a wire/prompt mismatch that only some tests catch.
+- Pins: the prompt text, the wire schema and (likely) the merged-VLM prompt change, so prompt/schema digests move. Config digests were already moved by D1+D2 (`correction.clarification`) and may move again. Each pin test has its own procedure; a moved key not explained by the two declared changes is a defect to report, not to re-pin.
+- Run-439 overlays and the 412/429/439/451 manifests must stay byte-identical. I do not yet know whether any of them hash the planner prompt or schema (a grep of `configs/` finds no revision literal, so they are probably untouched); I will verify by hash before and after.
+- Interaction risk: a clarification reply on a repair must not set or keep `requested_edit` (F-REMOVAL repair hold), and a flagged negative must not bypass `request_ambiguous`. Each lives in code written by a different side.
+- No Git write command is allowed, so conflict markers are removed by editing only; `git diff` and `git status` stay read-only. `ANTHROPIC_BASE_URL` is already unset.
+
+**Questions (ranked; each with the answer I will use unless told otherwise).**
+1. The brief names B1 as a second step after the PM commits. Proposed: this task covers the merge only. I stop after the merge report and wait for a new message for B1, which needs its own Step 0, research gate and Configuration impact.
+2. Where do `requested_edit` and `clarification` sit in wire-v7? Proposed: both optional members stay as written on their sides (`requested_edit` on the dependent negative branch, `clarification` at the root). The literals become `requirement-planner-wire-v7` and `REQUIREMENT_LEDGER_V17`; payload contract version stays "3".
+3. Decision numbers: the combined record cites 512, 515 (D1+D2) and 516, 522 (F-REMOVAL) and adds no new number. Proposed: yes.
+4. Prompt text order in `requirement_planner.py`: the F-REMOVAL `change_kind`/`requested_edit` sentences first, then the clarification sentences, as one passage. Proposed: yes.
+
+**Plan.**
+1. Hash the run-439 overlays and the 412/429/439/451 manifests (before-state). Record each pin's parent values (digests at `964b23b8` and at `456c5abc`) with a script under `.tmp/merge-1029c/`.
+2. Resolve the seven conflicts keeping both sides. Renumber to V17 / wire-v7 in source, tests, fixtures, scripts, docs, contracts and prompts (grep by literal, then by meaning).
+3. Run the digest-pin suites. Re-pin only keys whose change the two declared changes explain; produce a key-by-key table against both parents; report any other moved key.
+4. Read the interaction paths (repair hold, `request_ambiguous` gate); add one test per untested interaction.
+5. Focused tests through `test_slot.py` at `-n 2` (the listed sets), then flake8, Ruff check and format, mypy win32 and linux once; 3-6 mutants on the resolutions and re-pins in a scratch copy.
+6. Re-hash the overlays and manifests, write the full record here, delete `.tmp/merge-1029c/`, reply in at most 12 lines.
+
+**Finish line (checkable).** No conflict marker in the seven files (`rg "^(<<<<<<<|=======|>>>>>>>)"` empty). `rg "REQUIREMENT_LEDGER_V16|requirement-planner-wire-v6"` finds only historical notes. The listed test sets pass. Overlay and manifest hashes equal the before-state. Both interaction tests pass. Lint and mypy are clean. Every mutant is killed or reported.
+
+**Configuration impact.** None new: the merge adds no operational value (`correction.clarification.*` and `requested_edit` come from the parents and were audited there). The revision literals are `protocol-bound`. The parents' audit rows stay valid and are re-checked by the pin and config suites in step 3.
+
+### Steps (PM go received: plan approved as written, answers 1-4 as proposed)
+
+1. Hashed the 64 files of `configs/overlays/*` and `configs/evaluation/*.json` (this includes the run-439 overlays and the 412/429/439/451 jobs manifests) before any edit.
+2. Resolved the seven conflicts (below), renumbered to V17 / wire-v7, swept every literal.
+3. Pin proof (below); interaction tests; focused run; lint; mutants; re-hash.
+
+### Conflicts and resolutions (nothing of either side dropped)
+
+| File | Resolution |
+|---|---|
+| `src/image_correction/planner_wire_schema.py` | One comment naming both parallel drafts (F-REMOVAL `requested_edit` on the dependent branch, R-260 root `clarification`); `PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v7"`. The grammar for both was already auto-merged (`requested_edit` at the dependent branch, `clarification` at the root). |
+| `src/image_correction/requirement_ledger.py` | Imports: `unicodedata` (clarification question check) and `Iterable` (flag hold). |
+| `src/image_correction/requirement_planner.py` | Prompt text: the F-REMOVAL `change_kind` / `requested_edit` sentences first, then the clarification sentences, one passage; the clarification side's older "a negative item's change_kind is ignored" line is superseded by the F-REMOVAL wording (default negative ignores the tag; flagged negative keeps it). `PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V17"`. |
+| `contracts/REQUIREMENT_PLANNER.md` | Title and intro say payload v3 / wire v7 (prompt V17); the F-REMOVAL paragraph is kept whole; the clarification paragraph is kept whole; the clarification side's repeat of the v2/v5 sentences (an older form without the flag) is kept once, in the F-REMOVAL form. One new sentence states the interaction rule. |
+| `prompts/vlm/requirement-planner.md` | Revision history: one V17 entry naming both changes and keeping the probe reference; title and "rendered with wire v7". |
+| `prompts/README.md` | One `REQUIREMENT_LEDGER_V17` row naming both changes. |
+| `implementation-notes.md` | Both entries side by side; a new MERGE-1029c entry after them. |
+
+Literal sweep (V16 / wire-v6 to V17 / wire-v7): `requirement_planner.py`, `planner_wire_schema.py`, `merged_vlm_contract.py` (3), `requirement_ledger.py` (4 comments), `gemini_flash_lite_planner.py` (comment), `scripts/removal_flag_probe.py`, `tests/fixtures/removal_flag_probe_v1.json` (purpose text only; cases unchanged, no test hashes the fixture), tests `test_clarification_contract`, `test_merged_vlm_contract`, `test_planner_wire_schema`, `test_planner_contract_v3`, `test_requirement_planner`, `test_removal_requested_edit` (one test renamed `..._wire_v7_...`), `prompts/README.md`, `prompts/vlm/merged-vlm.md` (3), `prompts/vlm/requirement-planner.md`, `contracts/README.md`, `docs/note/README.md`, `docs/note/R3-R259-change-kind-plan.md`. Left as history: `tasks/R3_R259_TASK.md`, the D1+D2 sections of this file, the two older `implementation-notes.md` entries (the new entry says so). Final check: `rg "REQUIREMENT_LEDGER_V16|requirement-planner-wire-v6" src tests scripts prompts contracts docs configs` finds nothing. The application wire "0.5/0.6" is a different identity and is unchanged.
+
+### Pins moved, key by key
+
+No pin needed re-pinning: the four digest-pin suites passed unchanged on the merged tree. Reason: the wire/prompt revision strings are in no committed digest pin (no test pins a planner prompt or schema hash), and F-REMOVAL changed no config key, so the merged digests equal D1+D2's.
+
+- Literal comparison (`pins.py`, `git show` of each parent): in `test_auto_reference_off_golden` (12 literals), `test_object_fit_config` (9), `test_vlm_provider_neutral` (30), `test_call_limit_null` (16) the merged literals equal parent B (`456c5abc`, D1+D2) exactly, and parent A (`964b23b8`, F-REMOVAL) equals the common base `2b2c4e90` exactly. So F-REMOVAL moved no pin and the merge moved none beyond D1+D2.
+- Procedure proof (`pinproof.py`, each test's own procedure): `test_call_limit_null` seven stacks (412, 429, 439, 451, claude-escalation, dev, linux-h200) and `test_auto_reference_off_golden` nine profiles: the computed digest equals the merged pin, the merged pin equals parent B, and the digest with the one declared key `correction.clarification` removed equals parent A's pin; all 16 rows `True True True True`. `test_object_fit_config` (its `exclude`) and `test_vlm_provider_neutral` (`del payload["correction"]["clarification"]` before the POST_R1 comparison) encode the same proof and pass. No other moved key exists; none to report as a defect.
+- Run-439 pinned overlays, the 412/429/451 manifests and every other file of `configs/overlays` and `configs/evaluation/*.json`: sha256 of all 64 files identical before and after (`diff` empty), and `git diff HEAD` on them is empty.
+
+### Interaction invariants
+
+Read: `_hold_repair_to_first_reply` / `repair_raises_edit_flag` look only at requirements, never at `clarification`; the merged-VLM `_accept(hold=True)` uses the same helper; the gate's `request_ambiguous` check (`correction_gate.py:548`) runs on the ledger before the audit, whatever the items are. Both held; three of the four combinations were untested, so `tests/unit/test_planner_v7_interactions.py` (new, 45 tests) adds:
+
+1. A repair cannot turn the flag on whatever either reply asked (clear, `none`, `usable`; both planner providers): not trusted, `planner_repair_dropped_requirement`, NEEDS_REVIEW (18 cases). Note: the untrusted ledger still lists the repaired flag, as before; it cannot reach an edit because only trusted ledgers do.
+2. A clarifying repair after an unreadable first reply cannot flag (6 cases).
+3. A flag the first reply set survives a repair that carries its own question; a repair that drops the flag is not rescued by a question (4 cases).
+4. The same on the merged-VLM Claude route, both triggers (`per_request`, `arm`): refusal `REPAIR_RAISED_EDIT_FLAG` for 12 combinations, plus the keep case.
+5. Gate: a ledger of flagged removal negatives with an honoured `none` question ends `request_ambiguous`, no audit call (`auditor.calls == 0`); with `usable` the audit runs, the flag is untouched, no `request_ambiguous`.
+6. Prompt: the one V17 system text holds the `requested_edit` instruction before the clarification instruction, both schema members are offered.
+
+Wording note for the PM: "a clarification reply can never set or keep `requested_edit` on a repair" is implemented as the existing F-REMOVAL hold, which still lets a repair keep a flag the first reply set inside the same span; the question changes nothing about that. If "never keep" was meant literally, that is a new rule, not a merge.
+
+### Checks (each run once on the final bytes)
+
+- Focused set: 433 test files (every file under `tests/` that reads `configs/` or imports a planner wire schema, requirement ledger, requirement planner or merged VLM contract module, plus the named suites and the new file): **34608 passed, 97 skipped (Windows or missing local artifacts, same reasons as in parent runs), 0 failed**, 56 min at `-n 2` through `test_slot.py`. Four ratchet and gate suites that were not in that set (`test_bound_scope_ratchet`, `test_bound_scope_ties`, `test_le_cap_ratchet`, `test_le_cap_scan`) plus `test_r3_audit_nonhook` ran with the new file after the docs edits: 156 passed. The new test file was reformatted after the big run (lint only) and rerun: 45 passed.
+- flake8 `src tests`: clean. Ruff check `src tests scripts`: all checks passed. `ruff format --check`: "1498 files already formatted". mypy `--platform win32` and `--platform linux`: "Success: no issues found in 440 source files" each.
+- Mutants on the scratch copy `.tmp/merge-1029c/mut` (8, all killed): M1 drop the `requested_edit` sentence from the prompt and M2 drop the clarification sentence (both survived the existing suites; killed by the new prompt-order test), M3 wire revision back to v6, M4 prompt revision back to V16, M5 gate skips `request_ambiguous` when a flagged negative exists, M6 planner hold stops checking the flag, M7 merged plan validator refuses `clarification`, M8 `unicodedata` import broken. Baseline of that selection before mutating: 406 passed, 1 skipped.
+- Mishap: a second ad-hoc pytest run shared the long run's basetemp and its cleanup failed with a PermissionError on some of the long run's temp files; the long run still ended with 0 failures. Ad-hoc runs then used their own basetemp.
+
+### Configuration audit
+
+No operational value added or changed (merge). Retained literals in the changed path: the revision strings `requirement-planner-wire-v7` and `REQUIREMENT_LEDGER_V17` are `protocol-bound`; `usable` / `none`, `request_ambiguous`, `interpretation_unconfirmed` are `protocol-bound` (D1+D2 rows); `ALLOWED_NEGATIVE_CHANGE_KINDS` and `NEGATIVE_LIFT_OPERATIONS` are `safety-bound` (F-REMOVAL rows); the new test file's literals are `test-only`. The parents' rows are re-verified by the config suites above (override and refusal tests for `correction.clarification.*` pass in `test_clarification_config.py`).
+
+### not_run
+
+Full suite (CI is canonical); live behaviour of the combined V17 prompt on the local 2B planner and the pre-registered 30-prompt probe (no model call); Windows plus Ubuntu dispatch; B1 (waits for the PM commit and its own Step 0).
+
+### Handoff
+
+- **Current status:** conflicts resolved in the working tree, nothing staged or committed by me; `git status` still shows the seven files as unmerged (UU) until the PM stages them.
+- **What was already done:** everything above.
+- **What the next agent must do:** the PM stages the seven resolved files plus `tests/unit/test_planner_v7_interactions.py` and commits; then B1 gets its own Step 0.
+- **What must not be repeated:** the 34k-test focused run, the pin proof, the literal sweep.

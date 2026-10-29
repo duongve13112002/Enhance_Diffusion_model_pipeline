@@ -20,6 +20,7 @@ from image_correction import best_effort_edit as effort
 from image_correction.audit_plan import RegionKind, RequirementStatus
 from image_correction.automatic_review import (
     GLOBAL_STRUCTURE_CHECK_UNQUALIFIED,
+    read_clarification,
     record_automatic_pass,
     settle_automatic_exit,
     write_disposition,
@@ -47,7 +48,10 @@ from image_correction.correction_pipeline import (
     attempt_stage_timings,
     editor_placed_settled,
 )
-from image_correction.deliverable_label import REASON_EDITOR_MASK_REQUIRED
+from image_correction.deliverable_label import (
+    REASON_EDITOR_MASK_REQUIRED,
+    REASON_INTERPRETATION_UNCONFIRMED,
+)
 from image_correction.deterministic_composite import (
     CANDIDATE_ROUTE_UNSUPPORTED,
     COMPOSITE_PRECALL_REFUSALS,
@@ -76,6 +80,7 @@ from image_correction.json_depth import (
 from image_correction.masking import MaskValidationError, combine_masks
 from image_correction.placement_verification import PLACEMENT_INDEPENDENTLY_VERIFIED
 from image_correction.reference_prompt_compiler import editor_prompt_record
+from image_correction.requirement_ledger import CLARIFICATION_USABLE
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.result_gate import EDITOR_PLACED_UNVERIFIED_REASON, FinalResultStatus
 from image_correction.technical_verifier import (
@@ -980,6 +985,15 @@ class CandidateCoordinator:
                     reason_code="candidate_outcome_ambiguous",
                 )
             if result.job_id != job_id:
+                if automatic_exits:
+                    # R-260: this attempt's result is untrusted, but an earlier route's
+                    # retained candidate is still returned unverified (else FAILED).
+                    return self._automatic_exit(
+                        job_id,
+                        "G14",
+                        "candidate_job_identity_mismatch",
+                        expected_etag=current.etag,
+                    )
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.FAILED,
@@ -1325,6 +1339,21 @@ class CandidateCoordinator:
                     # stays in the verification list (it normally reads violated first).
                     return self._automatic_exit(
                         job_id, "G22", OUT_OF_REGION_DROPPED, expected_etag=current.etag
+                    )
+                if (
+                    automatic_exits
+                    and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+                    and (stored := read_clarification(self._store, job_id)) is not None
+                    and stored["interpretation"] == CLARIFICATION_USABLE
+                ):
+                    # R-260: the planner chose a best reading of an unclear prompt, so even a
+                    # clean result confirms only that reading; it is delivered unverified,
+                    # next to the advisory question, never passed.
+                    return self._automatic_exit(
+                        job_id,
+                        "G22",
+                        REASON_INTERPRETATION_UNCONFIRMED,
+                        expected_etag=current.etag,
                     )
                 if (
                     review_mode is CandidateReviewMode.AUTOMATIC

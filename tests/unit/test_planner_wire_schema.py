@@ -1,4 +1,4 @@
-"""Offline contracts for the per-request planner wire schema (requirement-planner-wire-v6)."""
+"""Offline contracts for the per-request planner wire schema (requirement-planner-wire-v7)."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _schema(indices: list[int] | None = None, texts: list[str] | None = None) ->
 def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
     schema = _schema()
     independent, item = schema["properties"]["requirements"]["items"]["anyOf"]
-    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v6"
+    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v7"
     assert schema["required"] == ["contract_version", "stage", "requirements", "non_visual"]
     assert schema["additionalProperties"] is False
     assert item["properties"]["segment"]["enum"] == [0, 2]
@@ -49,7 +49,7 @@ def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
     ]
     assert item["required"] == ["segment", "excerpt", "kind", "change_kind"]
     assert independent["required"] == ["segment", "excerpt", "kind", "change_kind"]
-    # wire-v6: the optional requested_edit boolean is on the dependent branch only, not required.
+    # wire-v7: the optional requested_edit boolean is on the dependent branch only, not required.
     assert list(item["properties"]) == [
         "segment",
         "excerpt",
