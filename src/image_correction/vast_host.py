@@ -62,6 +62,11 @@ IMAGE_FIELD_NAMES = ("image", "image[]")
 # safety-bound: a reference-count probe never sends more input images than this in one request.
 MAX_PROBE_INPUT_IMAGES = 16
 MAX_PROBE_IMAGE_SIDE = 2048
+# test-only fixture: the solid colours the VLM image probe can send; the profile names one and
+# the probe checks the answer for that name (a vision-less server cannot guess it twice).
+PROBE_COLOURS = {"red": (255, 0, 0), "green": (0, 160, 0), "blue": (0, 0, 255)}
+# safety-bound: a VLM probe reply larger than this is refused unread.
+MAX_VLM_PROBE_RESPONSE_BYTES = 1 * MIB
 # protocol-bound: poll tick of the bounded wait between SIGTERM and SIGKILL.
 STOP_POLL_SECONDS = 0.2
 # protocol-bound: process groups a serve script stops one after the other (the key proxy, then
@@ -270,6 +275,17 @@ def _positive_float(value: object, label: str, *, maximum: float | None = None) 
     return float(value)
 
 
+def _non_negative_float(value: object, label: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise VastHostError(f"{label} must be a non-negative finite number")
+    return float(value)
+
+
 def _fraction(value: object, label: str) -> float:
     number = _positive_float(value, label, maximum=1.0)
     if number < 0.5:
@@ -384,6 +400,9 @@ class StepSpec:
     blocking: bool
     fallback: str
     parallel_group: str | None = None
+    # User approvals (source images) the step needs; a missing one is not_run:
+    # source_approval_missing, never a generic missing input (PM ruling on decision 485).
+    requires_source_approvals: tuple[str, ...] = ()
 
 
 SGLANG_PERFORMANCE_MODES = ("manual", "auto", "speed", "memory")
@@ -416,13 +435,26 @@ class RuntimeFlags:
     probe_prompt: str
     probe_edit_prompt: str
     probe_inference_steps: int
+    vlm_fp8_served_name: str
+    vlm_gguf_served_name: str
+    vlm_probe_requests: int
+    vlm_probe_max_tokens: int
+    vlm_probe_prompt: str
+    vlm_probe_image_prompt: str
+    vlm_probe_image_colour: str
 
 
 @dataclass(frozen=True, slots=True)
 class SessionPlan:
-    """The rental session budget: wall-clock deadline and the order in which work is cut."""
+    """The rental session budget: wall-clock deadline and the order in which work is cut.
+
+    ``deadline_minutes`` is the whole rental (decision 505: setup, downloads, runs, evidence
+    transfer, teardown); ``finish_reserve_minutes`` of it is kept for the transfer and the
+    teardown, so no step is started that would eat into it.
+    """
 
     deadline_minutes: float
+    finish_reserve_minutes: float
     cut_order: tuple[str, ...]
 
 
@@ -448,6 +480,12 @@ ARTIFACT_KEYS = (
     "flux_transformer_gguf",
     "sdxl_manifest",
     "embedding_manifest",
+    "vlm_fp8_snapshot_manifest",
+    "vlm_fp8_snapshot_dir",
+    "restorer_manifest",
+    "reranker_manifest",
+    "concept_embedder_manifest",
+    "dino_manifest",
 )
 EMBEDDING_DTYPES = ("float32", "float16", "bfloat16")
 
@@ -539,7 +577,10 @@ def _parse_step(raw: object, index: int) -> StepSpec:
             "blocking",
             "fallback",
         },
-        {"parallel_group"},
+        {"parallel_group", "requires_source_approvals"},
+    )
+    approvals = _text_list(
+        data.get("requires_source_approvals", []), f"{label}.requires_source_approvals"
     )
     group = data.get("parallel_group")
     if group is not None:
@@ -577,6 +618,7 @@ def _parse_step(raw: object, index: int) -> StepSpec:
         blocking=data["blocking"],
         fallback=_text(data["fallback"], f"{label}.fallback"),
         parallel_group=group,
+        requires_source_approvals=approvals,
     )
 
 
@@ -691,9 +733,18 @@ def parse_host_profile(raw: object) -> HostProfile:
             "probe_prompt",
             "probe_edit_prompt",
             "probe_inference_steps",
+            "vlm_fp8_served_name",
+            "vlm_gguf_served_name",
+            "vlm_probe_requests",
+            "vlm_probe_max_tokens",
+            "vlm_probe_prompt",
+            "vlm_probe_image_prompt",
+            "vlm_probe_image_colour",
         },
     )
-    session = _mapping(top["session"], "session", {"deadline_minutes", "cut_order"})
+    session = _mapping(
+        top["session"], "session", {"deadline_minutes", "finish_reserve_minutes", "cut_order"}
+    )
     artifacts = _mapping(top["artifacts"], "artifacts", set(ARTIFACT_KEYS))
     derived = _mapping(
         top["derived_profile"],
@@ -755,6 +806,12 @@ def parse_host_profile(raw: object) -> HostProfile:
             if dependency not in ids[:position]:
                 raise VastHostError("a step may only depend on an earlier step")
     _check_parallel_groups(steps)
+    deadline_minutes = _positive_float(session["deadline_minutes"], "session.deadline_minutes")
+    finish_reserve_minutes = _non_negative_float(
+        session["finish_reserve_minutes"], "session.finish_reserve_minutes"
+    )
+    if finish_reserve_minutes >= deadline_minutes:
+        raise VastHostError("session.finish_reserve_minutes must be below session.deadline_minutes")
     cut_order = _text_list(session["cut_order"], "session.cut_order")
     if len(set(cut_order)) != len(cut_order) or not set(cut_order) <= set(ids):
         raise VastHostError("session.cut_order must list distinct known step ids")
@@ -915,13 +972,35 @@ def parse_host_profile(raw: object) -> HostProfile:
             probe_inference_steps=_positive_int(
                 flags["probe_inference_steps"], "runtime_flags.probe_inference_steps"
             ),
+            vlm_fp8_served_name=_text(
+                flags["vlm_fp8_served_name"],
+                "runtime_flags.vlm_fp8_served_name",
+                r"[A-Za-z0-9._-]+",
+            ),
+            vlm_gguf_served_name=_text(
+                flags["vlm_gguf_served_name"],
+                "runtime_flags.vlm_gguf_served_name",
+                r"[A-Za-z0-9._-]+",
+            ),
+            vlm_probe_requests=_positive_int(
+                flags["vlm_probe_requests"], "runtime_flags.vlm_probe_requests"
+            ),
+            vlm_probe_max_tokens=_positive_int(
+                flags["vlm_probe_max_tokens"], "runtime_flags.vlm_probe_max_tokens"
+            ),
+            vlm_probe_prompt=_text(flags["vlm_probe_prompt"], "runtime_flags.vlm_probe_prompt"),
+            vlm_probe_image_prompt=_text(
+                flags["vlm_probe_image_prompt"], "runtime_flags.vlm_probe_image_prompt"
+            ),
+            vlm_probe_image_colour=_choice(
+                flags["vlm_probe_image_colour"],
+                "runtime_flags.vlm_probe_image_colour",
+                tuple(PROBE_COLOURS),
+            ),
         ),
         # The deadline is the rental's wall-clock budget: required, positive, enforced by
         # ``DeadlineGuard`` on every step and by the command-line override (no source ceiling).
-        session=SessionPlan(
-            _positive_float(session["deadline_minutes"], "session.deadline_minutes"),
-            cut_order,
-        ),
+        session=SessionPlan(deadline_minutes, finish_reserve_minutes, cut_order),
         artifacts=artifact_paths,
         embedding_dtype=embedding_dtype,
         embedding_gpu_id=embedding_gpu_id,
@@ -1948,11 +2027,16 @@ def total_minutes(steps: Sequence[StepSpec]) -> float:
 
 @dataclass(frozen=True, slots=True)
 class DeadlineGuard:
-    """Wall-clock budget of the rental: a step whose estimate no longer fits is not started."""
+    """Wall-clock budget of the rental: a step whose estimate no longer fits is not started.
+
+    ``reserve_minutes`` of the deadline stay free for the evidence transfer and the teardown
+    (decision 505: the deadline is all-in), so a step must fit before ``deadline - reserve``.
+    """
 
     started_at_epoch: float
     deadline_minutes: float
     clock: Callable[[], float] = time.time
+    reserve_minutes: float = 0.0
 
     def elapsed_minutes(self) -> float:
         return (self.clock() - self.started_at_epoch) / 60.0
@@ -1961,10 +2045,10 @@ class DeadlineGuard:
         """Return the ``not_run`` reason when the step estimate exceeds the remaining time."""
 
         elapsed = self.elapsed_minutes()
-        if elapsed + step.minutes > self.deadline_minutes:
+        limit = self.deadline_minutes - self.reserve_minutes
+        if elapsed + step.minutes > limit:
             return (
-                f"deadline:elapsed={elapsed:.1f}m+estimate={step.minutes:.1f}m"
-                f">limit={self.deadline_minutes:.1f}m"
+                f"deadline:elapsed={elapsed:.1f}m+estimate={step.minutes:.1f}m>limit={limit:.1f}m"
             )
         return None
 
@@ -2048,17 +2132,26 @@ def run_plan(
             missing = [
                 relative for relative in required if not resolve_in_root(root, relative).exists()
             ]
+            approvals = format_command(step.requires_source_approvals, context)
+            unapproved = [
+                relative for relative in approvals if not resolve_in_root(root, relative).exists()
+            ]
         except VastHostError as error:
             finish("failed", f"invalid_step_definition:{error}")
             continue
         if dry_run:
             note = f" [missing_input:{','.join(sorted(missing))}]" if missing else ""
+            if unapproved:
+                note += f" [source_approval_missing:{','.join(sorted(unapproved))}]"
             finish("not_run", "dry_run:" + " ".join(argv) + note)
             # A dry run lists every later step's command too instead of cascading dependency skips.
             outcome_by_id[step.step_id] = "passed"
             continue
         if missing:
             finish("not_run", "missing_input:" + ",".join(sorted(missing)))
+            continue
+        if unapproved:
+            finish("not_run", "source_approval_missing:" + ",".join(sorted(unapproved)))
             continue
         log_path = run_dir / f"{step.step_id}.log"
         started = datetime.now(UTC).isoformat()
@@ -2275,6 +2368,7 @@ def _cmd_steps(args: argparse.Namespace) -> int:
             {
                 "total_minutes": total,
                 "deadline_minutes": profile.session.deadline_minutes,
+                "finish_reserve_minutes": profile.session.finish_reserve_minutes,
                 "cut_order": list(profile.session.cut_order),
                 "steps": rows,
             }
@@ -2286,7 +2380,10 @@ def _cmd_steps(args: argparse.Namespace) -> int:
             f"t+{row['start_minute']:>6}..{row['end_minute']:>6} min  {row['phase']:9} "
             f"{row['id']:30} {row['title']}{group}  [fallback: {row['fallback']}]"
         )
-    print(f"total estimate: {total:.0f} min (deadline {profile.session.deadline_minutes:.0f} min)")
+    print(
+        f"total estimate: {total:.0f} min (deadline {profile.session.deadline_minutes:.0f} min, "
+        f"{profile.session.finish_reserve_minutes:.0f} min kept for transfer and teardown)"
+    )
     print("cut order (first cut first): " + ", ".join(profile.session.cut_order))
     return 0
 
@@ -2337,6 +2434,31 @@ def select_cut_ids(profile: HostProfile, count: int) -> frozenset[str]:
     return frozenset(profile.session.cut_order[:count])
 
 
+def measured_rows(steps: Sequence[StepSpec], results: Sequence[StepResult]) -> list[dict[str, Any]]:
+    """What the rental measured per step run: wall time against the estimate, peak VRAM.
+
+    The next rental takes its step minutes and VRAM budgets from these rows, not from the
+    estimates (PM ruling: unmeasured values are measured on the rental).
+    """
+
+    by_id = {step.step_id: step for step in steps}
+    rows: list[dict[str, Any]] = []
+    for item in results:
+        if item.started_at is None:
+            continue
+        step = by_id[item.step_id]
+        rows.append(
+            {
+                "step": item.step_id,
+                "outcome": item.outcome,
+                "estimate_minutes": step.minutes,
+                "elapsed_minutes": round(item.elapsed_seconds / 60.0, 2),
+                "peak_vram_mib": item.peak_vram_mib,
+            }
+        )
+    return rows
+
+
 def _cmd_run_plan(args: argparse.Namespace) -> int:
     profile = load_host_profile(Path(args.host_profile))
     root = Path(args.project_root).resolve()
@@ -2358,6 +2480,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             if args.deadline_minutes is not None
             else profile.session.deadline_minutes
         ),
+        reserve_minutes=profile.session.finish_reserve_minutes,
     )
     cut_ids = select_cut_ids(profile, int(args.cut))
     # --only names the steps to (re)run: dependencies outside the selection ran earlier.
@@ -2383,10 +2506,12 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         "host_id": profile.host_id,
         "dry_run": bool(args.dry_run),
         "deadline_minutes": deadline.deadline_minutes,
+        "finish_reserve_minutes": deadline.reserve_minutes,
         "elapsed_minutes_at_end": round(deadline.elapsed_minutes(), 1),
         "cut_ids": sorted(cut_ids),
         "ignored_dependencies": {key: list(value) for key, value in sorted(ignored.items())},
         "results": [{key: getattr(item, key) for key in item.__slots__} for item in results],
+        "measured": measured_rows(steps, results),
     }
     for step_id, dependencies in sorted(ignored.items()):
         print(
@@ -2808,6 +2933,186 @@ def synthetic_png(width: int, height: int, index: int) -> bytes:
         + chunk(b"IDAT", zlib.compress(bytes(rows), 6))
         + chunk(b"IEND", b"")
     )
+
+
+def solid_png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
+    """A single-colour RGB PNG used by the VLM image probe."""
+
+    import struct
+    import zlib
+
+    for side in (width, height):
+        if (
+            isinstance(side, bool)
+            or not isinstance(side, int)
+            or not 1 <= side <= MAX_PROBE_IMAGE_SIDE
+        ):
+            raise VastHostError(f"a synthetic image side must be 1..{MAX_PROBE_IMAGE_SIDE}")
+    row = b"\x00" + bytes(rgb) * width
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(row * height, 6))
+        + chunk(b"IEND", b"")
+    )
+
+
+def parse_json_reply(content: object) -> dict[str, Any] | None:
+    """The first JSON object in a model reply (code fences and prose around it are tolerated).
+
+    A reply that nests deeper than ``MAX_JSON_DEPTH`` reads as no object, before any parse."""
+
+    if not isinstance(content, str):
+        return None
+    start = content.find("{")
+    if start < 0:
+        return None
+    tail = content[start:]
+    if _nesting_exceeds(tail, MAX_JSON_DEPTH):
+        return None
+    try:
+        value, _ = json.JSONDecoder().raw_decode(tail)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _chat_once(
+    opener: Any,
+    *,
+    base_url: str,
+    model: str,
+    content: object,
+    max_tokens: int,
+    api_key: str | None,
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    """POST one chat completion; the result carries a status, a reason and the reply text."""
+
+    import urllib.error
+    import urllib.request
+
+    body = json.dumps(
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": content}],
+            "max_tokens": max_tokens,
+            "temperature": 0,
+        }
+    ).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = urllib.request.Request(
+        base_url.rstrip("/") + "/v1/chat/completions", data=body, headers=headers, method="POST"
+    )
+    started = time.monotonic()
+    try:
+        with opener.open(request, timeout=timeout_seconds) as response:
+            raw = response.read(MAX_VLM_PROBE_RESPONSE_BYTES + 1)
+    except urllib.error.HTTPError as error:
+        return {"status": "failed", "reason": "http_error", "http_status": error.code}
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return {"status": "failed", "reason": "transport_error", "http_status": None}
+    if len(raw) > MAX_VLM_PROBE_RESPONSE_BYTES:
+        return {"status": "failed", "reason": "response_too_large", "http_status": 200}
+    try:
+        text = _loads_guarded(raw)["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return {"status": "failed", "reason": "no_message_content", "http_status": 200}
+    return {
+        "status": "ok",
+        "reason": "ok",
+        "http_status": 200,
+        "elapsed_seconds": round(time.monotonic() - started, 2),
+        "text": text if isinstance(text, str) else "",
+    }
+
+
+def probe_vlm(
+    *,
+    base_url: str,
+    model: str,
+    prompt: str,
+    requests: int,
+    max_tokens: int,
+    api_key: str | None,
+    timeout_seconds: float,
+    image_prompt: str | None = None,
+    image_colour: str | None = None,
+) -> dict[str, Any]:
+    """Call a loopback chat endpoint ``requests`` times and parse each reply as a JSON object.
+
+    This is the decision-408 call-and-parse check: it proves the served model answers and its
+    reply parses, nothing about answer quality. With ``image_prompt`` one more request carries a
+    solid-colour PNG as an ``image_url`` part; ``image_seen`` is true only when the reply parses
+    and names the colour. A server that rejects or ignores the image yields ``image_seen`` false,
+    which is a recorded finding, not a failure of the call-and-parse check.
+    """
+
+    import base64
+    import urllib.parse
+    import urllib.request
+
+    parsed = urllib.parse.urlsplit(base_url)
+    if parsed.scheme != "http" or not _is_loopback(parsed.hostname) or parsed.username:
+        raise VastHostError("probe endpoint must be a plain loopback http URL")
+    if image_prompt is not None and image_colour not in PROBE_COLOURS:
+        raise VastHostError("the image probe needs a known colour name")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    calls: list[dict[str, Any]] = []
+    for _ in range(requests):
+        reply = _chat_once(
+            opener,
+            base_url=base_url,
+            model=model,
+            content=prompt,
+            max_tokens=max_tokens,
+            api_key=api_key,
+            timeout_seconds=timeout_seconds,
+        )
+        text = reply.pop("text", None)
+        reply["parsed"] = reply["status"] == "ok" and parse_json_reply(text) is not None
+        calls.append(reply)
+    result: dict[str, Any] = {
+        "requests": requests,
+        "calls": calls,
+        "parsed_count": sum(1 for call in calls if call["parsed"]),
+        "image_probe": None,
+    }
+    if image_prompt is not None and image_colour is not None:
+        png = solid_png(64, 64, PROBE_COLOURS[image_colour])
+        content = [
+            {"type": "text", "text": image_prompt},
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()},
+            },
+        ]
+        reply = _chat_once(
+            opener,
+            base_url=base_url,
+            model=model,
+            content=content,
+            max_tokens=max_tokens,
+            api_key=api_key,
+            timeout_seconds=timeout_seconds,
+        )
+        answer = parse_json_reply(reply.pop("text", "")) if reply["status"] == "ok" else None
+        seen = answer is not None and any(
+            isinstance(value, str) and image_colour in value.casefold() for value in answer.values()
+        )
+        reply["parsed"] = answer is not None
+        reply["expected_colour"] = image_colour
+        reply["image_seen"] = bool(seen)
+        result["image_probe"] = reply
+    result["status"] = "ok" if result["parsed_count"] == requests else "failed"
+    return result
 
 
 def check_auth_enforced(
@@ -3232,7 +3537,9 @@ def _cmd_deadline_check(args: argparse.Namespace) -> int:
             "--deadline-minutes must be positive and within session.deadline_minutes"
         )
     guard = DeadlineGuard(
-        read_session_start(resolve_in_root(root, args.session_start_file), now=time.time()), limit
+        read_session_start(resolve_in_root(root, args.session_start_file), now=time.time()),
+        limit,
+        reserve_minutes=profile.session.finish_reserve_minutes,
     )
     refusal = guard.refusal(step)
     print(
@@ -3242,6 +3549,7 @@ def _cmd_deadline_check(args: argparse.Namespace) -> int:
                 "elapsed_minutes": round(guard.elapsed_minutes(), 1),
                 "estimate_minutes": step.minutes,
                 "deadline_minutes": limit,
+                "finish_reserve_minutes": guard.reserve_minutes,
                 "status": "ok" if refusal is None else "refused",
                 "reason": refusal or "ok",
             },
@@ -3550,6 +3858,41 @@ def _cmd_probe_references(args: argparse.Namespace) -> int:
         handle.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
     print(json.dumps(result, sort_keys=True))
     return 0 if result["status"] == "ok" else 3
+
+
+def _cmd_probe_vlm(args: argparse.Namespace) -> int:
+    """Call-and-parse check of a loopback chat endpoint; an optional one-image check (408)."""
+
+    root = Path(args.project_root).resolve()
+    profile = load_host_profile(Path(args.host_profile))
+    output_dir = resolve_in_root(root, args.output_dir)
+    if not output_dir.is_relative_to(resolve_in_root(root, "runs")):
+        raise VastHostError("probe output must stay under runs/")
+    if re.fullmatch(r"[a-z][a-z0-9-]{0,47}\.json", args.record_name) is None:
+        raise VastHostError("the record name is not a plain slug")
+    flags = profile.runtime_flags
+    result = probe_vlm(
+        base_url=args.base_url,
+        model=args.model,
+        prompt=flags.vlm_probe_prompt,
+        requests=flags.vlm_probe_requests,
+        max_tokens=flags.vlm_probe_max_tokens,
+        api_key=_read_key_file(root, args.api_key_file) if args.api_key_file else None,
+        timeout_seconds=flags.probe_timeout_seconds,
+        image_prompt=flags.vlm_probe_image_prompt if args.image else None,
+        image_colour=flags.vlm_probe_image_colour if args.image else None,
+    )
+    result["model"] = args.model
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with (output_dir / args.record_name).open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    print(json.dumps(result, sort_keys=True))
+    if result["status"] != "ok":
+        return 3
+    image = result["image_probe"]
+    if args.require_image_seen and (image is None or not image["image_seen"]):
+        return 3
+    return 0
 
 
 def _cmd_gpu_used(args: argparse.Namespace) -> int:
@@ -3995,6 +4338,12 @@ def _cmd_vlm_command(args: argparse.Namespace) -> int:
         print(server.port)
     elif args.field == "alias":
         print(server.model_alias)
+    elif args.field == "model":
+        print(server.model_path)
+    elif args.field == "mmproj":
+        print(server.mmproj_path)
+    elif args.field == "context":
+        print(server.context_size)
     else:
         for token in server.command():
             if "\n" in token:
@@ -4145,6 +4494,18 @@ def build_parser() -> argparse.ArgumentParser:
     refs.add_argument("--timeout-seconds", type=float, required=True)
     refs.add_argument("--output-dir", required=True)
     refs.set_defaults(func=_cmd_probe_references)
+    vlm_probe = sub.add_parser(
+        "probe-vlm", help="Call-and-parse check of a loopback chat endpoint (decision 408)"
+    )
+    common(vlm_probe, gpu_inputs=False)
+    vlm_probe.add_argument("--base-url", required=True)
+    vlm_probe.add_argument("--model", required=True)
+    vlm_probe.add_argument("--api-key-file", default=None)
+    vlm_probe.add_argument("--image", action="store_true", help="also send one solid-colour image")
+    vlm_probe.add_argument("--require-image-seen", action="store_true")
+    vlm_probe.add_argument("--record-name", default="probe-vlm.json")
+    vlm_probe.add_argument("--output-dir", required=True)
+    vlm_probe.set_defaults(func=_cmd_probe_vlm)
     bind = sub.add_parser("verify-bind", help="Fail unless every port listens on loopback only")
     bind.add_argument("--port", action="append", type=int, required=True)
     bind.add_argument("--pgid", type=int, default=None)
@@ -4212,7 +4573,9 @@ def build_parser() -> argparse.ArgumentParser:
     vlm = sub.add_parser("vlm-command", help="Print the managed VLM server command")
     vlm.add_argument("--project-root", default=".")
     vlm.add_argument("--config", default="configs/evaluation/vast-l40s.local.yaml")
-    vlm.add_argument("--field", choices=("argv", "port", "alias"), default="argv")
+    vlm.add_argument(
+        "--field", choices=("argv", "port", "alias", "model", "mmproj", "context"), default="argv"
+    )
     vlm.set_defaults(func=_cmd_vlm_command)
     return parser
 

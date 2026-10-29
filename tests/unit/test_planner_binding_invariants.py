@@ -617,6 +617,130 @@ def test_repair_that_splits_a_long_negative_keeps_it_and_is_trusted() -> None:
     assert _trusted(result.ledger) and not dropped_code(result)
 
 
+def tagged(items: list[Item], tags: dict[int, str]) -> dict[str, Any]:
+    """The wire reply for ``items`` with a change kind on the listed item indexes (R-259)."""
+
+    body = wire(items)
+    for index, tag in tags.items():
+        body["requirements"][index]["change_kind"] = tag
+    return body
+
+
+def plan_with_tagged_repair(
+    text: str, first: dict[str, Any], second: dict[str, Any], *, provider: str = "claude"
+) -> Any:
+    scripted = PROVIDERS[provider]([json.dumps(first), json.dumps(second)])
+    work = invocation(raw=text, allow_cloud=True).model_copy(update={"enhanced_prompt": None})
+    repair = 1 if provider == "claude" else 0
+    result = asyncio.run(planner_service(scripted, repair=repair).plan(work))
+    assert scripted.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    return result
+
+
+FAN_ITEMS: list[Item] = [
+    *GREEN_BOWL_ITEMS,
+    ("red", "attribute", [0]),
+    ("green", "attribute", [0, 1]),
+]
+FIXED_ITEMS: list[Item] = [
+    *GREEN_BOWL_ITEMS,
+    ("red", "attribute", [0]),
+    ("green", "attribute", [1]),
+]
+# Item 2 is the relation "beside"; the first reply gates it as a layout change.
+RETAG_FIRST_TAGS = {2: "layout", 3: "attribute"}
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+@pytest.mark.parametrize("flipped", ["attribute", "text", "pose"])
+def test_a_repair_that_moves_an_atomic_item_to_another_change_kind_is_not_trusted(
+    provider: str, flipped: str
+) -> None:
+    # R-259: same kind, same span, different change kind: the kind the ceiling gates is gone.
+    first = tagged(FAN_ITEMS, RETAG_FIRST_TAGS)
+    repaired = tagged(FIXED_ITEMS, {2: flipped, 3: "attribute"})
+    result = plan_with_tagged_repair(GREEN_BOWL, first, repaired, provider=provider)
+    assert not _trusted(result.ledger) and dropped_code(result)
+    assert result.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+def test_a_repair_that_keeps_the_change_kinds_is_trusted(provider: str) -> None:
+    first = tagged(FAN_ITEMS, RETAG_FIRST_TAGS)
+    repaired = tagged(FIXED_ITEMS, RETAG_FIRST_TAGS)
+    result = plan_with_tagged_repair(GREEN_BOWL, first, repaired, provider=provider)
+    assert _trusted(result.ledger) and not dropped_code(result)
+    assert {item.change_kind.value for item in result.ledger.requirements if item.change_kind} == {
+        "layout",
+        "attribute",
+    }
+
+
+def test_a_repair_that_drops_the_change_kind_of_a_tagged_item_is_not_trusted() -> None:
+    first = tagged(FAN_ITEMS, RETAG_FIRST_TAGS)
+    untagged = tagged(FIXED_ITEMS, {3: "attribute"})
+    result = plan_with_tagged_repair(GREEN_BOWL, first, untagged)
+    assert not _trusted(result.ledger) and dropped_code(result)
+
+
+def test_a_repair_may_add_tags_the_first_reply_left_out() -> None:
+    # An untagged item of the first reply binds nothing, so a schema repair that supplies the
+    # tags is not a re-tag.
+    first = tagged(FAN_ITEMS, {})
+    repaired = tagged(FIXED_ITEMS, RETAG_FIRST_TAGS)
+    result = plan_with_tagged_repair(GREEN_BOWL, first, repaired)
+    assert _trusted(result.ledger) and not dropped_code(result)
+
+
+@pytest.mark.parametrize("flipped", ["attribute", "background"])
+def test_a_repair_that_moves_an_over_limit_item_to_another_change_kind_is_not_trusted(
+    flipped: str,
+) -> None:
+    # The over-limit relation is held as a same-kind item inside its span; each split part
+    # must carry the first reply's change kind.
+    first = tagged([*LONG_ENTITIES, (LONG_PHRASE, "relation", [0, 1])], {2: "layout"})
+    parts: list[Item] = [
+        *LONG_ENTITIES,
+        ("is lying down", "relation", [0, 1]),
+        ("quietly on", "relation", [0, 1]),
+    ]
+    kept = plan_with_tagged_repair(LONG_SENTENCE, first, tagged(parts, {2: "layout", 3: "layout"}))
+    assert _trusted(kept.ledger) and not dropped_code(kept)
+    mixed = plan_with_tagged_repair(LONG_SENTENCE, first, tagged(parts, {2: "layout", 3: flipped}))
+    assert not _trusted(mixed.ledger) and dropped_code(mixed)
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+def test_a_repair_that_re_tags_an_entity_is_not_trusted(provider: str) -> None:
+    # Entities carry no obligation, but the change kind of the excerpt a first-reply entity
+    # bound stays bound: "a green bowl" gated as an object add cannot come back as a colour edit.
+    first = tagged(FAN_ITEMS, {1: "object_add", 2: "layout"})
+    for flipped in ("attribute", "object_replace"):
+        repaired = tagged(FIXED_ITEMS, {1: flipped, 2: "layout"})
+        result = plan_with_tagged_repair(GREEN_BOWL, first, repaired, provider=provider)
+        assert not _trusted(result.ledger) and dropped_code(result), flipped
+    kept = plan_with_tagged_repair(
+        GREEN_BOWL, first, tagged(FIXED_ITEMS, {1: "object_add", 2: "layout"}), provider=provider
+    )
+    assert _trusted(kept.ledger) and not dropped_code(kept)
+
+
+def test_a_repair_that_re_splits_a_tagged_entity_keeps_its_change_kind_binding() -> None:
+    first = tagged(FAN_ITEMS, {0: "object_add"})
+    split: list[Item] = [
+        ("A red", "entity", None),
+        ("cup", "entity", None),
+        ("a green bowl", "entity", None),
+        ("beside", "relation", [1, 2]),
+        ("red", "attribute", [1]),
+        ("green", "attribute", [2]),
+    ]
+    same = plan_with_tagged_repair(GREEN_BOWL, first, tagged(split, {1: "object_add"}))
+    other = plan_with_tagged_repair(GREEN_BOWL, first, tagged(split, {1: "style"}))
+    assert not _trusted(other.ledger) and dropped_code(other)
+    assert not dropped_code(same)
+
+
 @pytest.mark.parametrize("kind", sorted(LONG_KINDS))
 def test_long_non_global_item_must_survive_a_repair_as_the_same_kind(kind: str) -> None:
     # N2 siblings: a long relation, event, identity, count or attribute is held like the negative.

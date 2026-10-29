@@ -78,10 +78,12 @@ from image_correction.editor_contracts import (
 )
 from image_correction.knowledge_auto_bundles import (
     AutoBundleEntry,
+    AutoBundleRights,
     AutoProjectionEntry,
     AutoReferenceBundle,
     bundle_lapse,
 )
+from image_correction.licence_provenance import LicenceEntry, licence_entry
 from image_correction.qwen_client import InlineImageAttachment, QwenClientError
 from image_correction.reference_prompt_compiler import reference_subject
 from image_correction.references import (
@@ -342,6 +344,8 @@ class PreparedAutoReferences:
     use: AutoReferenceUse | None = None
     # Separate from immutable planning evidence; None preserves the single-route contract.
     selected_edit_ids: frozenset[str] | None = None
+    # R-238: the duty-carrying references this attempt sends, from the frozen bundle's rights.
+    licence: tuple[LicenceEntry, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -382,6 +386,7 @@ class _Sent:
     subject: str
     bindings: list[ReferenceBinding]
     blob_id: str
+    rights: AutoBundleRights
 
 
 def allocate_references(
@@ -397,8 +402,12 @@ def allocate_references(
     horizon: datetime,
     selected_edit_ids: frozenset[str] | None = None,
     selected_reference_ids: frozenset[str] | None = None,
+    reserved_slots: int = 0,
 ) -> PreparedAutoReferences:
-    """Allocate the frozen bundle to one route attempt (decision D14)."""
+    """Allocate the frozen bundle to one route attempt (decision D14).
+
+    ``reserved_slots`` are the route's reference slots already taken by the job's user-supplied
+    references (E1c): they go first, so the automatic allocation gets what is left."""
 
     evidence = material.evidence
     bundle = material.bundle
@@ -407,7 +416,7 @@ def allocate_references(
         if capabilities.reference_support is ReferenceSupport.NONE
         else capabilities.max_reference_images
     )
-    cap = min(policy.reference_budget(route_max), total_reference_limit)
+    cap = max(0, min(policy.reference_budget(route_max), total_reference_limit) - reserved_slots)
     edited = [
         item
         for item in evidence.keywords
@@ -534,6 +543,7 @@ def allocate_references(
             subject=subject,
             bindings=[binding],
             blob_id=entry.blob.blob_id,
+            rights=entry.rights,
         )
         keyword_assets[outcome.keyword_id].append(asset_id)
         return "sent"
@@ -629,7 +639,27 @@ def allocate_references(
         images=images,
         identity_items=tuple(identity_items),
         selected_edit_ids=selected_edit_ids,
+        licence=_sent_licence(sent),
     )
+
+
+def _sent_licence(sent: Mapping[str, _Sent]) -> tuple[LicenceEntry, ...]:
+    """The duty-carrying references among the ones this attempt sends (R-238), once each."""
+
+    entries = (
+        licence_entry(
+            reference_asset_id=asset_id,
+            use="editor",
+            license_id=item.rights.license_id,
+            rights_holder=item.rights.rights_holder,
+            attribution_duties=item.rights.attribution_duties,
+            rights_policy_id=item.rights.policy_id,
+            rights_version_id=item.rights.version_id,
+            rights_payload_sha256=item.rights.payload_sha256,
+        )
+        for asset_id, item in sent.items()
+    )
+    return tuple(LicenceEntry.model_validate(item) for item in entries if item is not None)
 
 
 def finalize_result(
@@ -713,6 +743,7 @@ def finalize_result(
         identity_response_sha256s=digests,
         identity=identity,
         cap_reasons=tuple(sorted(caps)),
+        licence=prepared.licence,
     )
     fields = {name: getattr(result, name) for name in CorrectionPipelineResult.model_fields}
     fields["auto_references"] = record

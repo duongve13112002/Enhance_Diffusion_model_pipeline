@@ -19,7 +19,7 @@ from test_correction_gate import ScriptedAuditor, UnusedQwenProvider
 from test_reference_pipeline import NOW, _bundle
 from test_reference_pipeline import _request as reference_request
 
-from image_correction.audit_service import AuditInvocation
+from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation
 from image_correction.candidate_coordinator import (
     CandidateCoordinator,
     CandidateCoordinatorSettings,
@@ -30,6 +30,7 @@ from image_correction.candidate_coordinator import (
     candidate_routes_from_runtime,
     candidate_settings_from_runtime,
 )
+from image_correction.change_kinds import ChangeKind, ChangeKindGrant, ChangeScope
 from image_correction.config import (
     ExecutionSettings,
     RuntimeSettings,
@@ -153,7 +154,11 @@ def gate_invocation(project_tmp: Path, correction_request: CorrectionRequest, so
     return CorrectionGateInvocation(
         request=correction_request,
         planning=planning,
-        audit=AuditInvocation(request=correction_request, source_image=attachment),
+        audit=AuditInvocation(
+            request=correction_request,
+            source_image=attachment,
+            change_kind_ceiling=UNGATED_CHANGE_KINDS,
+        ),
     )
 
 
@@ -216,6 +221,7 @@ def runtime_settings() -> CorrectionRuntimeSettings:
         preservation_mode="semantic",
         allow_approved_placement=False,
         require_same_size=True,
+        change_kind_ceiling=(),
         config_sha256="c" * 64,
     )
 
@@ -243,6 +249,7 @@ def composed_runtime(
     allow_cloud: bool = False,
     allow_partial_result: bool = False,
     max_extra_vlm_calls: int | None = 1,
+    change_kind_ceiling: tuple[ChangeKindGrant, ...] = (),
 ) -> DurableCorrectionRuntime:
     store = durable_store(project_tmp)
     planner = make_requirement_planner_service(
@@ -297,6 +304,7 @@ def composed_runtime(
             allow_cloud=allow_cloud,
             allow_partial_result=allow_partial_result,
             max_extra_vlm_calls=max_extra_vlm_calls,
+            change_kind_ceiling=change_kind_ceiling,
         ),
     )
 
@@ -351,6 +359,77 @@ async def test_profile_without_cloud_permission_rejects_cloud_request(project_tm
             idempotency_key="cloud-policy-rejected",
             evaluated_at=datetime.now(UTC),
         )
+    await runtime.close()
+
+
+def _submit_with_kinds(runtime: DurableCorrectionRuntime, grants: tuple[ChangeKindGrant, ...]):
+    source = png_bytes()
+    policy = CorrectionPolicy(
+        allow_pose_change=any(item.kind is ChangeKind.POSE for item in grants),
+        max_extra_vlm_calls=0,
+        change_kinds=grants,
+    )
+    return runtime.submit(
+        request(source).model_copy(update={"policy": policy}),
+        actor_id="actor-1",
+        source_bytes=source,
+        source_media_type="image/png",
+        reference_bundle=None,
+        idempotency_key="change-kind-admission",
+        evaluated_at=datetime.now(UTC),
+    )
+
+
+@pytest.mark.asyncio
+async def test_request_change_kind_above_the_deployment_ceiling_is_rejected(
+    project_tmp: Path,
+) -> None:
+    # object_add has no legacy flag, so only the ceiling can refuse it.
+    ceiling = (ChangeKindGrant(kind=ChangeKind.ATTRIBUTE, scope=ChangeScope.TARGET),)
+    runtime = composed_runtime(project_tmp, change_kind_ceiling=ceiling)
+    added = (ChangeKindGrant(kind=ChangeKind.OBJECT_ADD, scope=ChangeScope.TARGET),)
+
+    with pytest.raises(
+        CorrectionRuntimeError, match="change_kind_above_ceiling: object_add at target"
+    ):
+        _submit_with_kinds(runtime, added)
+    await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_request_change_kind_within_the_deployment_ceiling_is_admitted(
+    project_tmp: Path,
+) -> None:
+    added = (ChangeKindGrant(kind=ChangeKind.OBJECT_ADD, scope=ChangeScope.TARGET),)
+    runtime = composed_runtime(project_tmp, change_kind_ceiling=added)
+
+    submission = _submit_with_kinds(runtime, added)
+
+    assert submission.created and submission.job.state is CorrectionJobState.QUEUED
+    await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_flag_kind_is_still_refused_by_the_existing_flag_check_first(
+    project_tmp: Path,
+) -> None:
+    # The deployment flag stays authoritative: a pose request is refused by name even when the
+    # ceiling lists pose, because the runtime's own allow_pose_change is false.
+    pose = (ChangeKindGrant(kind=ChangeKind.POSE, scope=ChangeScope.TARGET),)
+    runtime = composed_runtime(project_tmp, change_kind_ceiling=pose)
+
+    with pytest.raises(CorrectionRuntimeError, match="pose permission exceeds deployment policy"):
+        _submit_with_kinds(runtime, pose)
+    await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_an_empty_ceiling_rejects_every_explicit_request_kind(project_tmp: Path) -> None:
+    runtime = composed_runtime(project_tmp)
+    attribute = (ChangeKindGrant(kind=ChangeKind.ATTRIBUTE, scope=ChangeScope.TARGET),)
+
+    with pytest.raises(CorrectionRuntimeError, match="change_kind_above_ceiling"):
+        _submit_with_kinds(runtime, attribute)
     await runtime.close()
 
 

@@ -130,6 +130,8 @@ Observed on 2026-10-09, unpinned: repository `DogukanUrker/Qwen-Image-2.1-Turbo-
 
 ## Ordered run plan (L40S, serial estimate; times are estimates, not measurements)
 
+Decision 505 (2026-10-28) replaced the schedule in the table below: the live L40S profile now has 51 steps, no serve phase, a 430-minute estimate and `session.deadline_minutes` 480 with `session.finish_reserve_minutes` 20 (the deadline guard keeps the reserve for the evidence transfer and teardown). The table is the earlier serial plan, kept for the SGLang/vLLM-Omni scripts that stay in the repository; the current plan is in [R3-vast-round-plan](R3-vast-round-plan.md) section 10.
+
 Source of truth: `configs/vast/l40s-host.json`; print it with `bash scripts/vast/run_plan.sh --list`. `--list --phase <p>` and `--only <id>` narrow the listing. `run_plan.sh --only <id>` reruns exactly that step in any phase: its `depends_on` entries outside the named steps are not checked (they ran earlier), and the run says so (`NOTE` lines, `ignored_dependencies` in `plan-report.json`); a named dependency that fails still blocks its dependent. Teardown: a step's process group gets SIGTERM, then SIGKILL for every member still alive after the grace period (a leader that exits early does not end the wait); the runner waits `2 x terminate_grace_seconds + watch_interval_seconds + 10 s` so that it never kills a serve script in the middle of its own cleanup.
 
 | Window (min) | Steps | What | If it fails or an input is missing |
@@ -138,7 +140,8 @@ Source of truth: `configs/vast/l40s-host.json`; print it with `bash scripts/vast
 | 32-58 | fetch group, verify | VLM pair and llama.cpp build overlap with the SAM 3, embedding, SDXL, FLUX.2, Qwen-Image-2.1, SGLang and vLLM downloads and both runtime installs; evidence and CUDA matmul | no VLM: stop; soft steps `not_run` |
 | 58-102 | plan-doctor, plan-qwen-verify, plan-vlm-*, plan-sam3-*, plan-embedding-* | 27B planner schema and concurrency, SAM 3, embedding | record failure, continue |
 | 102-190 | plan-flux-*, plan-qwen-*, plan-sdxl-* | FLUX.2 Klein, Qwen-Image-2.1 with two references, SDXL inpainting: base qualification then coalescing | service step `not_run` if live failed |
-| 190-256 | serve-sglang, serve-vllm-flux, serve-vllm-qwen | probe generation and edit, stop, verify VRAM release | `not_run`, keep the log |
+| 190-354 | requal-{flux,qwen,qwen-2048,sdxl}-images-edit, flow-generation, flow-edit, flow-generate-edit | Batch C (decisions 459-461, 483): the images-edit qualifier per route (`scripts/vast/with_source_digest.sh` appends the SHA-256 of the staged source) and the three 30-job flow runs through `scripts/r3_e2e/run_generation_e2e.py` | `not_run: missing_input` until the operator supplies the registered plans, the flow profiles (`vast-flow-*.local.yaml`, preflight, client) and the source image; the flow steps start no listener ([round plan](R3-vast-round-plan.md) G12) |
+| 354-420 | serve-sglang, serve-vllm-flux, serve-vllm-qwen | probe generation and edit, stop, verify VRAM release | `not_run`, keep the log; the 360 min `session.deadline_minutes` falls inside this window, so the guard cuts the serve steps (PM decision pending user review) |
 
 Steps that need input files (`runs/vast-inputs/...`) are `not_run` with `missing_input:` until the files are copied. A failed blocking step, an expired deadline, or a heavy runtime that does not free VRAM (idle limit 600 MiB, wait 90 s) makes later steps `not_run` instead of continuing on a dirty GPU. Results on a 45 GB L40S are not 8 GB evidence and must be labelled so in the run report. The Images Edit qualifier now has a Linux owner path (`LinuxOwnedProcess`, tested with doubles); the live Linux qualification is `not_run`.
 

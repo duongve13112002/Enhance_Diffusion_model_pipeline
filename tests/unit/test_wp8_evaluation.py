@@ -119,6 +119,7 @@ from image_correction.wp8_evaluation import (
     write_review_request,
     write_unit_plan,
 )
+from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import copy_tracked_tree
 
 WORKTREE = Path(__file__).resolve().parents[2]
@@ -203,6 +204,7 @@ def single_route(
     review.pop("automatic_global_pass", None)
     review.pop("automatic_add", None)
     review.pop("automatic_count_removal", None)
+    without_partial_results(raw)  # a partial result needs the automatic review mode
     # Without automatic count reading one object kind is placed (I1, decision 282b), so
     # the frozen WP8 deadlines keep the single-kind 240 s planning stage.
     raw["placement_planning"]["max_placements_per_audit"] = 1

@@ -1,0 +1,24 @@
+# The Vast L40S rental's declared GPU service set (host-resources/1; R3 batch F, decisions
+# 399, 400, 455): one GPU shared, by lease, by the 27B VLM and the concept-retrieval pool
+# (restorer and reranker, in process; configs/services/concept-models.l40s.example.yaml).
+# The VLM member is the rendered qwen38-27b service profile (45 GB time-shared claim); a
+# pool request waits for or yields to it through the lease directory, so the pool never
+# holds the card while the VLM waits (decision 383).
+# vram_total_bytes: 46068 MiB x 1048576, the L40S board figure of configs/vast/l40s-host.json
+# (gpu.physical_vram_mib); unmeasured until the rental (replace it with the measured
+# nvidia-smi memory.total in bytes; a service refuses a total above its device's).
+schema_version: host-resources/1
+lease_directory: ./.tmp/gpu-leases
+gpus:
+- id: 0
+  vram_total_bytes: 48305799168
+members:
+- profile: ./configs/services/vlm-l40s.example.yaml
+  kind: vlm
+  service_id: null
+- profile: ./configs/services/diacritics-restorer.example.yaml
+  kind: restorer
+  service_id: null
+- profile: ./configs/services/reranker.example.yaml
+  kind: reranker
+  service_id: null

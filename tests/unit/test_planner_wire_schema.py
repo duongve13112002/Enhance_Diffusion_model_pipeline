@@ -1,4 +1,4 @@
-"""Offline contracts for the per-request planner wire schema (requirement-planner-wire-v4)."""
+"""Offline contracts for the per-request planner wire schema (requirement-planner-wire-v5)."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _schema(indices: list[int] | None = None, texts: list[str] | None = None) ->
 def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
     schema = _schema()
     independent, item = schema["properties"]["requirements"]["items"]["anyOf"]
-    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v4"
+    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v5"
     assert schema["required"] == ["contract_version", "stage", "requirements", "non_visual"]
     assert schema["additionalProperties"] is False
     assert item["properties"]["segment"]["enum"] == [0, 2]
@@ -47,8 +47,31 @@ def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
         "event",
         "negative",
     ]
-    assert item["required"] == ["segment", "excerpt", "kind"]
-    assert list(item["properties"]) == ["segment", "excerpt", "kind", "depends_on"]
+    assert item["required"] == ["segment", "excerpt", "kind", "change_kind"]
+    assert independent["required"] == ["segment", "excerpt", "kind", "change_kind"]
+    assert list(item["properties"]) == ["segment", "excerpt", "kind", "change_kind", "depends_on"]
+    # R-259: a closed enum on both branches, the 15 kinds of the requirement, nothing else.
+    for branch in (independent, item):
+        assert branch["properties"]["change_kind"] == {
+            "type": "string",
+            "enum": [
+                "attribute",
+                "object_add",
+                "object_remove",
+                "object_replace",
+                "count",
+                "identity",
+                "age_or_gender",
+                "expression",
+                "pose",
+                "viewpoint",
+                "background",
+                "lighting_or_time",
+                "style",
+                "text",
+                "layout",
+            ],
+        }
     assert schema["properties"]["requirements"]["minItems"] == 1
     assert "offset" not in json.dumps(schema)
     assert item["properties"]["depends_on"]["items"] == {

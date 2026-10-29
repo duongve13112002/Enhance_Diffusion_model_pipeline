@@ -12,7 +12,12 @@ from typing import Any, cast
 import pytest
 
 from image_correction.audit_plan import AuditPlan
-from image_correction.audit_service import AuditExecution, AuditExecutionError, AuditInvocation
+from image_correction.audit_service import (
+    UNGATED_CHANGE_KINDS,
+    AuditExecution,
+    AuditExecutionError,
+    AuditInvocation,
+)
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
@@ -329,7 +334,9 @@ def _gate_invocation(tmp_path: Path) -> CorrectionGateInvocation:
     return CorrectionGateInvocation(
         request=request,
         planning=planning,
-        audit=AuditInvocation(request=request, source_image=attachment),
+        audit=AuditInvocation(
+            request=request, source_image=attachment, change_kind_ceiling=UNGATED_CHANGE_KINDS
+        ),
     )
 
 

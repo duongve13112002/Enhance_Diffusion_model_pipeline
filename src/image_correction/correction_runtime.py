@@ -9,7 +9,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -40,6 +40,12 @@ from image_correction.candidate_coordinator import (
     CandidateReviewDecision,
     RelationCandidateAttestation,
 )
+from image_correction.change_kinds import (
+    CHANGE_KIND_ABOVE_CEILING,
+    ChangeKindGrant,
+    grant_pairs,
+    validate_grants,
+)
 from image_correction.contracts import (
     EXTRA_VLM_CALLS_UNRESOLVED,
     CorrectionRequest,
@@ -64,7 +70,7 @@ from image_correction.correction_jobs import (
     DurableCorrectionJob,
     correction_request_digest,
 )
-from image_correction.image_headers import validate_encoded_image_header
+from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
     JsonDepthError,
@@ -97,6 +103,10 @@ from image_correction.user_mask import (
     USER_MASK_INTEGRITY,
     USER_MASK_MEDIA_TYPE,
     validate_user_mask,
+)
+from image_correction.user_supplied_references import (
+    UserSuppliedReference,
+    read_user_references,
 )
 from image_correction.wait_limits import bounded_offset
 
@@ -164,6 +174,8 @@ class CorrectionRuntimeSettings:
     allow_approved_placement: bool
     require_same_size: bool
     config_sha256: str
+    # R-259: the deployment ceiling (profile ``policy.change_kind_ceiling``), no default.
+    change_kind_ceiling: tuple[ChangeKindGrant, ...]
 
     def __post_init__(self) -> None:
         if type(self.max_concurrent_jobs) is not int or self.max_concurrent_jobs < 2:
@@ -218,6 +230,11 @@ class CorrectionRuntimeSettings:
                 raise TypeError(f"{label} must be a boolean")
         if self.preservation_mode not in ("semantic", "pixel_exact"):
             raise ValueError("correction preservation mode is invalid")
+        if not isinstance(self.change_kind_ceiling, tuple) or not all(
+            isinstance(item, ChangeKindGrant) for item in self.change_kind_ceiling
+        ):
+            raise TypeError("change_kind_ceiling must be a tuple of ChangeKindGrant")
+        validate_grants(self.change_kind_ceiling)
         if (
             not isinstance(self.config_sha256, str)
             or len(self.config_sha256) != 64
@@ -248,6 +265,9 @@ class CorrectionRequestAssets:
     # none. Re-verified against the request digest on every load, so a dropped, added or
     # altered mask never reaches an editor.
     user_mask: bytes | None = None
+    # E1c: the job's user-supplied references, in declared order, each re-hashed against the
+    # request's own declaration (the request bytes are digest-bound). Empty when none declared.
+    user_references: tuple[UserSuppliedReference, ...] = ()
 
 
 class DurableCorrectionRuntime:
@@ -281,6 +301,8 @@ class DurableCorrectionRuntime:
         self._requirements = requirement_runtime
         self._candidates = candidates
         self._settings = settings
+        # R-259: the audit invocations the production builders create carry this ceiling.
+        self.change_kind_ceiling: tuple[ChangeKindGrant, ...] = settings.change_kind_ceiling
         self._placement_publisher = placement_publisher
         self._automatic_authorizer = automatic_authorizer
         self._automatic_placement_acceptor = automatic_placement_acceptor
@@ -426,6 +448,12 @@ class DurableCorrectionRuntime:
                 cloud_editor=cloud_editor,
                 evaluated_at=evaluated_at,
             )
+            user_references = read_user_references(
+                self._store,
+                job_id,
+                request.upstream_metadata,
+                max_image_pixels=self._settings.max_source_image_pixels,
+            )
         except JsonDepthError:
             raise CorrectionJobStoreError(
                 "correction recovery artifact nesting is invalid"
@@ -445,6 +473,7 @@ class DurableCorrectionRuntime:
             source_record=source_record,
             source_bytes=source_bytes,
             user_mask=user_mask,
+            user_references=user_references,
         )
 
     def submit(
@@ -590,6 +619,32 @@ class DurableCorrectionRuntime:
             planning_request=_planning_request(request),
             created=created,
         )
+
+    def store_user_references(
+        self, job_id: str, references: Sequence[UserSuppliedReference]
+    ) -> None:
+        """Store the user-supplied references of a queued in-process job (E1c, decision 497).
+
+        Each is a content-addressed artifact in its own role; their order and digests are bound
+        by the request metadata the digest covers, so a repeated call is idempotent. The total
+        stays inside the configured request byte bound and every image keeps its declared type."""
+
+        self._require_open()
+        if sum(len(item.data) for item in references) > self._settings.max_request_bytes:
+            raise ValueError("user reference images exceed the configured request byte bound")
+        for item in references:
+            header = read_encoded_image_header(
+                item.data, max_image_pixels=self._settings.max_source_image_pixels
+            )
+            if header.media_type != item.media_type:
+                raise ValueError("user reference media type does not match its bytes")
+        for item in references:
+            self._store.add_artifact(
+                job_id,
+                CorrectionArtifactKind.USER_REFERENCE_IMAGE,
+                item.media_type,
+                item.data,
+            )
 
     def submit_reviewed_fork(
         self,
@@ -2100,6 +2155,15 @@ class DurableCorrectionRuntime:
                 raise CorrectionRuntimeError(
                     f"request {label} permission exceeds deployment policy"
                 )
+        # R-259: explicitly requested kinds may never exceed the ceiling. Kinds a wire 0.5
+        # client implies through its flags are intersected with the ceiling at the plan gate.
+        above = grant_pairs(policy.change_kinds) - grant_pairs(self._settings.change_kind_ceiling)
+        if above:
+            kind, scope = min(above, key=lambda pair: (pair[0].value, pair[1].value))
+            raise CorrectionRuntimeError(
+                f"request change kind permission exceeds deployment policy "
+                f"({CHANGE_KIND_ABOVE_CEILING}: {kind.value} at {scope.value})"
+            )
         if (
             policy.placement_approval == "approved_scope"
             and not self._settings.allow_approved_placement
@@ -2226,6 +2290,7 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         preservation_mode=resolved.settings.policy.preservation_mode,
         allow_approved_placement=(resolved.settings.policy.placement_approval == "approved_scope"),
         require_same_size=resolved.settings.policy.require_same_size,
+        change_kind_ceiling=resolved.settings.policy.change_kind_ceiling,
         config_sha256=hashlib.sha256(
             json.dumps(
                 runtime_settings_identity_payload(resolved.settings),

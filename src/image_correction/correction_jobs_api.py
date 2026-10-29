@@ -49,6 +49,7 @@ from image_correction.correction_jobs import (
     CorrectionJobStoreError,
     DurableCorrectionJob,
 )
+from image_correction.correction_licence import delivered_licence
 from image_correction.correction_runtime import (
     CorrectionPlanningAlreadyActiveError,
     CorrectionRuntimeAdmissionError,
@@ -57,6 +58,7 @@ from image_correction.correction_runtime import (
     DurableCorrectionRuntime,
 )
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, require_json_depth
+from image_correction.licence_provenance import LicenceEntry, LicenceProvenanceError
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.service_demand import PROCESS_DEMAND
@@ -79,6 +81,11 @@ from image_correction.user_mask import (
     UserMaskError,
     user_mask_part_issue,
     validate_user_mask,
+)
+from image_correction.user_supplied_references import (
+    UserReferenceError,
+    UserSuppliedReference,
+    declared_user_references,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -188,6 +195,11 @@ class CorrectionJobReceipt(CorrectionJobsApiModel):
     deliverable: CorrectionDeliverableDocument | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # R-238: the licence and attribution or ShareAlike duty of every duty-carrying reference the
+    # delivered image's chain sent to the editor; absent when it sent none, and
+    # ``licence_unreadable`` (never an empty list) when the stored report could not be read.
+    licence: tuple[LicenceEntry, ...] = Field(default=(), exclude_if=lambda value: not value)
+    licence_unreadable: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class CorrectionAuthorizationReceipt(CorrectionJobsApiModel):
@@ -402,12 +414,16 @@ class DurableCorrectionDispatcher:
         actor_id: str,
         *,
         prior: PriorGenerationMaterial,
+        user_references: tuple[UserSuppliedReference, ...] = (),
     ) -> CorrectionSubmission:
         """Submit a generate-then-correct job (GEN-CORRECT): the generation job's trusted
         ledger and frozen bundle replace the planner call and the retrieval.
 
         Only a job in the reserved id namespace is admitted, and never together with a curator
-        bundle or explicit references (those keep the standalone path).
+        bundle or explicit references (those keep the standalone path). ``user_references``
+        (E1c, decision 497) are the user-supplied reference class: the request metadata must
+        declare exactly these digests, subjects and order, so the request digest binds them; the
+        bytes are stored as the job's own artifacts before planning starts.
         """
 
         if not isinstance(prior, PriorGenerationMaterial):
@@ -419,7 +435,14 @@ class DurableCorrectionDispatcher:
             or request.explicit_reference_ids
         ):
             raise ValueError("in-process correction submission is not admissible")
-        return await self._submit(envelope, source, actor_id, prior)
+        try:
+            declared = declared_user_references(request.upstream_metadata)
+        except UserReferenceError:
+            raise ValueError("in-process correction submission is not admissible") from None
+        if declared != tuple((item.sha256, item.subject) for item in user_references):
+            # The digest-bound declaration and the bytes must be the same set, in the same order.
+            raise ValueError("in-process correction submission is not admissible")
+        return await self._submit(envelope, source, actor_id, prior, None, user_references)
 
     async def _submit(
         self,
@@ -428,6 +451,7 @@ class DurableCorrectionDispatcher:
         actor_id: str,
         prior: PriorGenerationMaterial | None,
         user_mask: bytes | None = None,
+        user_references: tuple[UserSuppliedReference, ...] = (),
     ) -> CorrectionSubmission:
         # Decision 384: a declared mask without bytes, or bytes without a declaration, would
         # otherwise run unmasked or silently ignore the mask; refuse it by name before any write.
@@ -465,6 +489,20 @@ class DurableCorrectionDispatcher:
                 )
                 raise
             if submission.job.state is CorrectionJobState.QUEUED:
+                if user_references:
+                    # Before planning starts, so every route attempt finds the whole set.
+                    try:
+                        await run_non_abandonable_thread(
+                            self._runtime.store_user_references,
+                            submission.job.job_id,
+                            user_references,
+                        )
+                    except Exception:
+                        await run_non_abandonable_thread(
+                            self._runtime.record_background_failure,
+                            envelope.request.request_id,
+                        )
+                        raise
                 if prior is not None:
                     self._priors[submission.job.job_id] = prior
                 try:
@@ -1163,7 +1201,11 @@ def create_correction_jobs_app(
                 run_non_abandonable_thread(_deliverable_document, runtime.store, job),
                 deadline_monotonic=deadline,
             )
-            return _job_response(job, 200, limits, partial, deliverable)
+            licence, unreadable = await operations.run(
+                run_non_abandonable_thread(_licence_entries, runtime.store, job, deliverable),
+                deadline_monotonic=deadline,
+            )
+            return _job_response(job, 200, limits, partial, deliverable, licence, unreadable)
         except CorrectionAuthenticationError as error:
             return _error(error.status_code, error.code, limits)
         except TimeoutError:
@@ -1883,6 +1925,22 @@ def _deliverable_document(
         return None
 
 
+def _licence_entries(
+    store: CorrectionJobStore,
+    job: DurableCorrectionJob,
+    deliverable: CorrectionDeliverableDocument | None,
+) -> tuple[tuple[LicenceEntry, ...], bool]:
+    """The delivered image's licence entries and whether its stored report was unreadable."""
+
+    if deliverable is None:
+        return (), False
+    try:
+        entries = delivered_licence(store, job.job_id)
+    except LicenceProvenanceError:
+        return (), True
+    return tuple(LicenceEntry.model_validate(item) for item in entries), False
+
+
 def _owned_job_or_none(
     runtime: DurableCorrectionRuntime, job_id: str, actor_id: str
 ) -> DurableCorrectionJob | None:
@@ -1967,6 +2025,8 @@ def _job_response(
     limits: CorrectionJobsApiLimits,
     partial: CorrectionPartialResult | None = None,
     deliverable: CorrectionDeliverableDocument | None = None,
+    licence: tuple[LicenceEntry, ...] = (),
+    licence_unreadable: bool = False,
 ) -> Response:
     content = CorrectionJobReceipt(
         job_id=job.job_id,
@@ -1981,6 +2041,8 @@ def _job_response(
         candidate_review_mode=job.candidate_review_mode,
         partial_result=partial,
         deliverable=deliverable,
+        licence=licence,
+        licence_unreadable=licence_unreadable,
     ).model_dump(mode="json")
     encoded = json.dumps(content, separators=(",", ":")).encode()
     if len(encoded) > limits.max_response_bytes:

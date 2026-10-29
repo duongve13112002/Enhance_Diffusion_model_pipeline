@@ -1,0 +1,7 @@
+# Vast experiment arm (R3 batch F; decision 290(3)): reference verification off, so every retrieved
+# reference is used unchecked. Applied after vast-generation.yaml; compared with
+# vast-arm-refverify-on.yaml (comparison group `ref-verify`). Not a runtime profile.
+generation_pipeline:
+  retrieval:
+    reference_verification:
+      mode: "off"

@@ -145,6 +145,8 @@ class ShownRequirement:
     text: str
     depends_on: tuple[str, ...]
     has_binding_evidence: bool
+    # R-259: a rewrite that moves a requirement to another change kind is not equivalent.
+    change_kind: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,18 +245,22 @@ def _shown(prefix: str, ledger: RequirementLedger) -> tuple[ShownRequirement, ..
             text=item.text,
             depends_on=tuple(codes[target] for target in item.depends_on),
             has_binding_evidence=item.binding_evidence is not None,
+            change_kind=None if item.change_kind is None else item.change_kind.value,
         )
         for item in ledger.requirements
     )
 
 
-def _signature(shown: tuple[ShownRequirement, ...]) -> Counter[tuple[str, bool, tuple[str, ...]]]:
+def _signature(
+    shown: tuple[ShownRequirement, ...],
+) -> Counter[tuple[str, bool, tuple[str, ...], str | None]]:
     by_code = {item.code: item for item in shown}
     return Counter(
         (
             item.kind.value,
             item.has_binding_evidence,
             tuple(sorted(by_code[target].kind.value for target in item.depends_on)),
+            item.change_kind,
         )
         for item in shown
     )
@@ -507,6 +513,7 @@ def judge_equivalence(
         left, right = originals[pair.original_code], candidates[pair.candidate_code]
         if (
             left.kind is not right.kind
+            or left.change_kind != right.change_kind
             or left.has_binding_evidence != right.has_binding_evidence
             or {partner[target] for target in left.depends_on} != set(right.depends_on)
         ):

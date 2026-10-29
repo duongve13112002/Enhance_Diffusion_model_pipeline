@@ -18,6 +18,7 @@ from image_correction.config import (
 )
 from image_correction.gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from tests.config_factories import make_execution_settings, verification_settings
+from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_non_runtime
 
@@ -48,6 +49,7 @@ def enabled_payload(**overrides: Any) -> dict[str, Any]:
     payload["vlm_diagnostic"] = diagnostic_block(**values)
     payload["policy"]["allow_cloud"] = True
     payload["correction"] = None
+    without_partial_results(payload)
     return payload
 
 
@@ -105,11 +107,14 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
     # Tool documents name their own schema (a runtime profile declares none): the SAM 3
     # dump/recount settings (R3-SAM-COUNT-SWEEP) and the live-run preflight profiles
     # (R3-GPU-PREFLIGHT) and the negation-judgement spike profile (R3-NEGATION-VLM-SPIKE, which
-    # names its schema under ``schema_version``). Any other declared schema is still swept.
+    # names its schema under ``schema_version``) and the R-261 judging report profile
+    # (R3-FEATURES-E3, an offline report script's thresholds, not a runtime profile). Any other
+    # declared schema is still swept.
     tool_schemas = {
         "sam-count-sweep-profile/1",
         "gpu-preflight-profile/1",
         "negation-vlm-spike-profile/1",
+        "r3-judging-report-profile-v1",
     }
     profiles = [
         path
@@ -221,6 +226,7 @@ def test_enabled_block_requires_the_vision_profile() -> None:
             "allow_cloud": True,
             "allow_global_edit": False,
             "allow_partial_result": False,
+            "change_kind_ceiling": [],
             "preservation_mode": "semantic",
         },
         "vlm_diagnostic": enabled_payload()["vlm_diagnostic"],

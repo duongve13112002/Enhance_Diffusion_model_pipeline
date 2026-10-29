@@ -29,11 +29,13 @@ from pydantic import (
     StrictStr,
     StringConstraints,
     ValidationInfo,
+    field_serializer,
     field_validator,
     model_serializer,
     model_validator,
 )
 
+from image_correction.references import ConceptKind, ReferenceRole
 from image_correction.wait_limits import SQLITE_COUNT_LIMIT_MAX
 
 from .call_limits import (
@@ -45,6 +47,7 @@ from .call_limits import (
     admits,
     fits_within,
 )
+from .change_kinds import GrantList, flags_from_pairs, grant_pairs, validate_grants
 from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
@@ -55,6 +58,7 @@ from .claude_settings import (
 from .contracts import (
     CONCEPT_SELECTION_REPAIR_CALLS,
     PLANNER_ATTEMPT_PROTOCOL_LIMIT,
+    RegistryId,
     Sha256Digest,
 )
 from .deterministic_composite import (
@@ -123,6 +127,8 @@ from .language_tables import (
     language_data_root_configured,
 )
 from .language_tag import LanguageTag
+from .likeness_block import fold_text as likeness_fold_text
+from .likeness_block import name_problem as likeness_name_problem
 from .method_registry import DenseBackend, DiagnosticProvider, FusionAlgorithm, LexicalBackend
 from .model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
@@ -133,6 +139,7 @@ from .outbound_tls import (
     validate_ca_bundle_setting,
 )
 from .paths import APPROVED_PROJECT_DIRECTORIES, ProjectPathError, ProjectPaths
+from .placement_verification import normalized_model_id
 from .preservation_calibration import (
     CalibrationError,
     load_manifest,
@@ -149,12 +156,16 @@ from .reference_generation import REFERENCE_WIRE_MAX_IMAGES
 from .resource_admission import check_warm_binding
 from .resource_envelope import GIB_BYTES
 from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
-from .rights_classes import RightsClassUse, parse_rights_class_uses
+from .rights_classes import (
+    RightsClassUse,
+    canonical_rights_class_uses,
+    parse_rights_class_uses,
+)
 from .sam3_contracts import SAM_REQUEST_MAX_QUERIES, SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .service_signals import Replication, StoreInterface, check_replicas
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
-from .verifier_attestation import verifier_provider_rule
+from .verifier_attestation import configured_verifier_rule, verifier_provider_rule
 from .vlm_evidence import (
     EvidenceWriteFailurePolicy,
 )
@@ -3815,7 +3826,13 @@ ImagesEditPromptProjection = Literal[
 # ``reference_max_pixels`` (WP12-B2b) is required on every binding since WP12-B2c (QA
 # P3-3): a value on a FLUX.2 Klein reference route, null elsewhere.
 _OPENAI_IMAGES_OPTIONAL_KEYS = frozenset(
-    {"prompt_projection", "flux_prompt_contract", "qwen_prompt_contract", "reference_tag_style"}
+    {
+        "prompt_projection",
+        "flux_prompt_contract",
+        "qwen_prompt_contract",
+        "reference_tag_style",
+        "reference_long_side",
+    }
 )
 # Images Edit variants served by a FLUX.2 Klein pipeline (protocol-bound identity).
 FLUX_IMAGES_MODEL_VARIANTS = frozenset({"flux2-klein-4b", "flux2-klein-9b"})
@@ -3991,6 +4008,14 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     # Decision 447: whether the references this route sends may differ in size. Required
     # key with no default: a value exactly where ``reference_max_pixels`` is set, else null.
     reference_size_policy: ReferenceSizePolicy | None
+    # Decision 349 (batch E1b), the same value as ``generation_pipeline.reference_send``'s: the
+    # long side in pixels a reference is brought down to before transport (ratio kept, never
+    # enlarged), and on to ``reference_max_pixels`` when it still exceeds that. Absent (null) the
+    # job is refused for a reference above ``reference_max_pixels``
+    # (``reference_too_large_for_hardware``) instead of shrinking it on its own. Valid only where
+    # ``reference_max_pixels`` is set; omitted from dumps while absent, so a profile without it
+    # keeps its settings hash.
+    reference_long_side: StrictInt | None = Field(default=None, ge=1)
     # Required on each binding; used when a reference cap is active.
     reference_max_aspect_error: StrictFloat = Field(gt=0, lt=1)
     # R2 WP12-B2c decision 63: the largest raw reference the correction pipeline admits and
@@ -4066,6 +4091,8 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         data = handler(self)
         if isinstance(data, dict) and data.get("reference_tag_style", "") is None:
             del data["reference_tag_style"]
+        if isinstance(data, dict) and data.get("reference_long_side", "") is None:
+            del data["reference_long_side"]
         return data
 
     @field_validator("model", mode="before")
@@ -4185,6 +4212,14 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         if (self.reference_size_policy is None) != (self.reference_max_pixels is None):
             raise ValueError(
                 "reference_size_policy is required by, and only valid with, reference_max_pixels"
+            )
+        if self.reference_long_side is not None and (
+            self.reference_max_pixels is None
+            or self.reference_long_side < self.source_size_multiple
+        ):
+            raise ValueError(
+                "reference_long_side is valid only with reference_max_pixels and not below "
+                "source_size_multiple"
             )
         if (self.max_raw_reference_pixels is None) != (self.reference_max_pixels is None):
             raise ValueError(
@@ -5587,6 +5622,13 @@ class KnowledgeIndexSettings(FrozenConfigModel):
     def parse_class_uses(cls, value: object) -> object:
         return dict(parse_rights_class_uses(value))
 
+    @field_serializer("rights_class_uses")
+    def serialize_class_uses(self, value: dict[str, frozenset[RightsClassUse]]) -> object:
+        """Sorted lists: a frozenset dumps in hash-seed order, which would make the runtime
+        config digest differ between processes and a profile round trip unrepresentable."""
+
+        return canonical_rights_class_uses(value)
+
     @model_validator(mode="after")
     def validate_limits(self) -> KnowledgeIndexSettings:
         validate_lexical_column_weights(self.lexical_form, self.lexical_column_weights)
@@ -6768,15 +6810,41 @@ class PolicySettings(FrozenConfigModel):
     # refused by refuse_pixel_integrity_bypass, never silently ignored.
     reference_asset_paste: StrictBool = False
     generated_region_reinsert: StrictBool = False
+    # R-259: the deployment ceiling of edit permissions, a list of {kind, scope}. Required
+    # explicitly (decision 315, no source default): an edit whose change kind is not listed is
+    # refused (change_kind_above_ceiling). The three flags above stay real fields and must agree
+    # with it: allow_pose_change iff a pose entry, allow_layout_change iff a layout entry and
+    # allow_global_edit iff an entry at whole-image scope.
+    change_kind_ceiling: GrantList
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_preservation_permissions(cls, value: object) -> object:
         if isinstance(value, dict):
-            for key in ("preservation_mode", "allow_global_edit", "allow_partial_result"):
+            for key in (
+                "preservation_mode",
+                "allow_global_edit",
+                "allow_partial_result",
+                "change_kind_ceiling",
+            ):
                 if key not in value:
                     raise ValueError(f"policy.{key} is required explicitly")
         return value
+
+    @model_validator(mode="after")
+    def validate_change_kind_ceiling(self) -> PolicySettings:
+        validate_grants(self.change_kind_ceiling)
+        pose, layout, whole = flags_from_pairs(grant_pairs(self.change_kind_ceiling))
+        if (
+            pose != self.allow_pose_change
+            or layout != self.allow_layout_change
+            or whole != self.allow_global_edit
+        ):
+            raise ValueError(
+                "policy.change_kind_ceiling disagrees with allow_pose_change, "
+                "allow_layout_change or allow_global_edit"
+            )
+        return self
 
     @model_validator(mode="after")
     def refuse_pixel_integrity_bypass(self) -> PolicySettings:
@@ -7041,6 +7109,71 @@ class EditorPlacedSettings(FrozenConfigModel):
     timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
 
+class PostEditVerifier(FrozenConfigModel):
+    """Decision 502: one verifier (provider and model) that may attest an automatic placement."""
+
+    provider_id: str
+    # Same identity grammar as ``VerificationSettings.model_id`` (the registry's lowercase form).
+    model_id: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_known_provider(cls, value: object) -> str:
+        provider = profile_provider_id(
+            value, field="automatic_add.post_edit_verification.verifiers.provider_id"
+        )
+        if configured_verifier_rule(provider) is None:
+            raise ValueError(
+                f"post_edit_verification names provider {provider}, which has no verifier "
+                "adapter in this build"
+            )
+        return provider
+
+
+class PostEditVerificationSettings(FrozenConfigModel):
+    """Decision 502 (R-261): when an automatic placement may end as a pass.
+
+    ``unverified`` keeps every automatic placement ``completed_unverified`` (even with an
+    attested count). ``independent`` lets it pass only when the final image was verified by a
+    listed verifier that is not the placement model, bound to the placer's stored identity
+    (``placement_verification``); the count still needs the qualified route (decisions 309,
+    316). ``verifiers`` is the profile's list of who may attest; an empty list means nobody and
+    is only valid under ``unverified``. Declared by every profile (R-255).
+    """
+
+    pass_policy: Literal["unverified", "independent"]
+    verifiers: tuple[PostEditVerifier, ...]
+    # Requirement kinds whose placer-marked ``not_applicable`` row the independent verifier may
+    # itself judge ``not_applicable`` (a non-visual clause such as a mood). Empty keeps every
+    # such row required ``satisfied``. Declared by every profile (R-255).
+    not_applicable_kinds: tuple[str, ...]
+
+    @field_validator("not_applicable_kinds")
+    @classmethod
+    def validate_not_applicable_kinds(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        from image_correction.audit_plan import RequirementKind
+
+        known = {item.value for item in RequirementKind}
+        if len(set(value)) != len(value) or any(item not in known for item in value):
+            raise ValueError("not_applicable_kinds must be unique requirement kinds")
+        # Safety-bound: a negative clause is never exempted (F1) and a count is attested only
+        # by the qualified count route (decisions 309, 316), whatever a profile lists.
+        if {"negative", "count"} & set(value):
+            raise ValueError("not_applicable_kinds cannot list negative or count")
+        return value
+
+    @model_validator(mode="after")
+    def validate_list(self) -> PostEditVerificationSettings:
+        identities = [(item.provider_id, item.model_id) for item in self.verifiers]
+        if len(identities) != len(set(identities)):
+            raise ValueError("post_edit_verification verifiers must be unique")
+        if (self.pass_policy == "independent") != bool(self.verifiers):
+            raise ValueError(
+                "post_edit_verification lists verifiers exactly when pass_policy is independent"
+            )
+        return self
+
+
 class AutomaticAddSettings(FrozenConfigModel):
     """R-193..R-195: automatic ADD placement without a human attestation.
 
@@ -7103,6 +7236,9 @@ class AutomaticAddSettings(FrozenConfigModel):
     placement_mode_by_route: dict[str, AddPlacementMode]
     # Null exactly when no mode names ``editor_placed``.
     editor_placed: EditorPlacedSettings | None
+    # Decision 502: the independent post-edit verification an automatic ``boxes`` placement
+    # needs to pass. Not read in ``editor_placed`` mode (that mode has its own pass policy).
+    post_edit_verification: PostEditVerificationSettings
 
     @field_validator("placement_mode_by_route")
     @classmethod
@@ -7430,6 +7566,13 @@ class CountVerificationSettings(FrozenConfigModel):
 EDITOR_SEED_WIRE_MAX: Final = 0x7FFF_FFFF_FFFF_FFFF
 
 
+class StructureCalibrationRecord(FrozenConfigModel):
+    """The calibration run that qualified the structural-check thresholds (R-028)."""
+
+    run_id: RegistryId
+    report_sha256: Sha256Digest
+
+
 class CorrectionReviewSettings(FrozenConfigModel):
     mode: Literal["always_review", "policy_selectable", "automatic"]
     # Frozen before the human sees an F4 proposal; null explicitly delegates seed
@@ -7447,6 +7590,12 @@ class CorrectionReviewSettings(FrozenConfigModel):
     # (PM rule 5: no calibrated structural metric set is qualified yet).
     automatic_global_pass: Literal["completed_unverified_only", "structure_verified"] | None = (
         Field(default=None, exclude_if=lambda value: value is None)
+    )
+    # R-028 (decision 512): ``structure_verified`` is refused unless the profile names the
+    # calibration that qualified its thresholds (the run id and the sha256 of the calibration
+    # report); any other value must not carry one. Omitted from dumps while absent.
+    structure_calibration: StructureCalibrationRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
     # The final-count policy (decision 295 F4), the qualification (R-073) and the relative
     # method (decision 304) live in the top-level ``count_verification`` block (R-256).
@@ -7501,6 +7650,13 @@ class CorrectionReviewSettings(FrozenConfigModel):
                 )
         elif any(value is not None for value in automatic_keys):
             raise ValueError("automatic_* review settings require review mode automatic")
+        if (self.automatic_global_pass == "structure_verified") != (
+            self.structure_calibration is not None
+        ):
+            raise ValueError(
+                "structure_calibration is required by, and only valid with, "
+                "automatic_global_pass structure_verified"
+            )
         return self
 
 
@@ -8583,6 +8739,67 @@ class GenerationDinoClientSettings(FrozenConfigModel):
         return self
 
 
+class TextReaderSettings(GenerationDinoClientSettings):
+    """One OCR reader of the text check: an outbound client of an ``ocr-v1`` service.
+
+    Same endpoint, dispatch, key and timeout rules as the DINO client (an OCR read is a
+    deterministic pure-compute call). ``model`` is the served model name the OCR service checks;
+    ``reader_id`` names the reader the service must report (``surya``, ``paddleocr_vl``, ``vlm``
+    today; cloud readers arrive with VLMN S6), and a service that reports another reader is
+    treated as an unavailable reader. No reader id is pinned in source (decisions 457, 458).
+    """
+
+    # Protocol-bound: the identifier grammar of the OCR ``reader`` field.
+    reader_id: str = Field(pattern=r"^[a-z][a-z0-9_]{1,63}$")
+
+    _label: ClassVar[str] = "text reader client"
+
+
+class TextVerificationSettings(FrozenConfigModel):
+    """Text checking of rendered text (decisions 346, 347, 348; R-262 case 6).
+
+    Absent from a profile means text checking is not configured: a request that asks for
+    ``lenient`` or ``strict`` is refused and none is checked. ``default_mode`` is the mode a job
+    gets when its request names none (``off`` reports the text "not checked", decision 348).
+    ``min_agreeing_readers`` is the quorum of complete readers that must match, never above the
+    number of configured readers; a profile without readers is ``off`` with a null quorum.
+    """
+
+    default_mode: Literal["lenient", "strict", "off"]
+    min_agreeing_readers: StrictInt | None = Field(ge=1)
+    readers: tuple[TextReaderSettings, ...]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("text_verification must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_readers(self) -> Self:
+        if not self.readers:
+            if self.default_mode != "off" or self.min_agreeing_readers is not None:
+                raise ValueError(
+                    "text_verification without readers must set default_mode off and "
+                    "min_agreeing_readers null"
+                )
+            return self
+        if self.min_agreeing_readers is None:
+            raise ValueError("text_verification with readers requires min_agreeing_readers")
+        if self.min_agreeing_readers > len(self.readers):
+            raise ValueError(
+                "text_verification.min_agreeing_readers exceeds the number of configured readers"
+            )
+        ids = [reader.reader_id for reader in self.readers]
+        if len(set(ids)) != len(ids):
+            raise ValueError("text_verification reader_id values must be distinct")
+        urls = [url for reader in self.readers for url in endpoint_urls(reader.endpoints)]
+        if len(set(urls)) != len(urls):
+            raise ValueError("text_verification readers must not share an endpoint")
+        return self
+
+
 class GenerationAcceptanceSettings(FrozenConfigModel):
     """Candidate selection and acceptance (GEN-SELECT-ACCEPT, R-221, R-222, R-218).
 
@@ -8848,6 +9065,7 @@ STANDALONE_OPTIONAL_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
                 "claude",
                 "gemini",
                 "generation_pipeline",
+                "text_verification",
             }
         ),
         # The editor service hosts the Gemini editor, whose model must be approved.
@@ -9445,6 +9663,49 @@ class GenerationRosterStyleSettings(FrozenConfigModel):
         return value
 
 
+class GenerationLikenessSettings(FrozenConfigModel):
+    """The optional named-person block (decision 342; ``likeness_block``).
+
+    ``block_named_persons`` switches the block (committed ``false``: the pipeline serves every
+    prompt). With it on, a prompt or caller-supplied enhanced prompt that contains one of
+    ``named_person_names`` is refused at admission. Best effort by construction (a text match on
+    a deployment-owned list), not a safety control. Both fields are required; a block that is
+    on needs at least one name, so it can never silently block nothing.
+    """
+
+    block_named_persons: StrictBool
+    named_person_names: tuple[StrictStr, ...]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation likeness must declare every field explicitly")
+        return value
+
+    @field_validator("named_person_names")
+    @classmethod
+    def names_are_usable(cls, names: tuple[str, ...]) -> tuple[str, ...]:
+        seen: set[str] = set()
+        for name in names:
+            problem = likeness_name_problem(name)
+            if problem is not None:
+                raise ValueError(f"generation likeness named_person_names entry {problem}")
+            folded = likeness_fold_text(name)
+            if folded in seen:
+                raise ValueError("generation likeness named_person_names must be distinct")
+            seen.add(folded)
+        return names
+
+    @model_validator(mode="after")
+    def block_has_names(self) -> Self:
+        if self.block_named_persons and not self.named_person_names:
+            raise ValueError(
+                "generation likeness block needs at least one named_person_names entry"
+            )
+        return self
+
+
 # Safety-bound (PM ruling): decompression-bomb limit on a reference decoded once before downscaling.
 _REFERENCE_DECODE_PIXELS_LIMIT = 67_108_864
 
@@ -9465,6 +9726,14 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
     sent size equals the first sent one and drops the others (``reference_size_mismatch``);
     ``per_reference`` (the regular FLUX generation pipeline encodes each reference at its own
     size, decision 447) downscales each reference on its own and drops none for its size.
+
+    ``reference_long_side`` (decision 349, one value for knowledge-base and user-uploaded
+    references) is the user's chosen long side in pixels: a FLUX.2 reference is brought down
+    to it (ratio kept, never enlarged) and, when it still exceeds ``max_pixels``, on to that
+    hardware bound. Absent (``None``) the job is refused for a reference above ``max_pixels``
+    (``reference_too_large_for_hardware``) instead of shrinking it on its own; a reference
+    that fits is only rounded to ``size_multiple``. The field is omitted from dumps while
+    absent, so the settings hash of a profile that does not declare it stays put.
     """
 
     # No family constant here (decision 315): the cap is model-dependent, so the pipeline checks it
@@ -9474,11 +9743,16 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
     max_decode_pixels: StrictInt = Field(ge=1, le=_REFERENCE_DECODE_PIXELS_LIMIT)
     max_aspect_error: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
     size_policy: Literal["keep_first_size", "per_reference"]
+    reference_long_side: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+        if isinstance(value, Mapping) and (
+            set(cls.model_fields).difference(value) - {"reference_long_side"}
+        ):
             raise ValueError("generation reference_send must declare every setting explicitly")
         return value
 
@@ -9489,6 +9763,8 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
                 "generation reference_send needs size_multiple**2 <= max_pixels <= "
                 "max_decode_pixels"
             )
+        if self.reference_long_side is not None and self.reference_long_side < self.size_multiple:
+            raise ValueError("generation reference_send reference_long_side is below size_multiple")
         return self
 
 
@@ -9576,6 +9852,9 @@ class GenerationCorrectionPermissions(FrozenConfigModel):
     # Lets the handoff ask for the verified part of a correction that cannot meet every
     # requirement; it is delivered labelled partial and never as a pass.
     partial_result: StrictBool
+    # R-259: the change kinds the handoff may put into its correction request, bounded by the
+    # deployment ``policy.change_kind_ceiling``. The three flags above must agree with it.
+    change_kind_ceiling: GrantList
 
     @model_validator(mode="before")
     @classmethod
@@ -9588,6 +9867,17 @@ class GenerationCorrectionPermissions(FrozenConfigModel):
     def validate_permissions(self) -> Self:
         if self.pose_change and not self.layout_change:
             raise ValueError("generation correction pose_change requires layout_change")
+        if not self.change_kind_ceiling:
+            # An empty list would reach the request as "no explicit kinds" (the flag-implied
+            # set), which is wider than the empty list it was written as.
+            raise ValueError("generation correction change_kind_ceiling must list a kind")
+        validate_grants(self.change_kind_ceiling)
+        pose, layout, whole = flags_from_pairs(grant_pairs(self.change_kind_ceiling))
+        if pose != self.pose_change or layout != self.layout_change or whole != self.global_edit:
+            raise ValueError(
+                "generation correction change_kind_ceiling disagrees with pose_change, "
+                "layout_change or global_edit"
+            )
         return self
 
 
@@ -9706,6 +9996,108 @@ class GenerationCountReseedSettings(FrozenConfigModel):
         return value
 
 
+class GenerationRequestImagesSettings(FrozenConfigModel):
+    """How a request's ``input_image`` and a reference used as the canvas are brought to the
+    edit flow (decisions 346, 352; R3 batch E1).
+
+    ``edit_source_long_side`` is the user's edit-source size: ``None`` keeps the source bytes
+    untouched, a value resizes the long side to that many pixels with the ratio kept (down or
+    up; a transform that is recorded with both hashes). ``reference_as_canvas`` ``on`` lets a
+    retrieved reference whose frozen role is in ``canvas_roles`` stand in as the edit source
+    when the request names no image (labelled ``reference_used_as_canvas``); ``off`` never
+    does. The block is optional; absent it reads ``edit_source_long_side: None``,
+    ``reference_as_canvas: off``, and it is omitted from dumps so the settings hash of a
+    profile that does not declare it stays put.
+    """
+
+    edit_source_long_side: StrictInt | None = Field(ge=1)
+    reference_as_canvas: Literal["off", "on"]
+    canvas_roles: tuple[ReferenceRole, ...]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation request_images must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_canvas(self) -> Self:
+        if len(set(self.canvas_roles)) != len(self.canvas_roles):
+            raise ValueError("generation request_images canvas_roles must be unique")
+        if self.reference_as_canvas == "on" and not self.canvas_roles:
+            raise ValueError("generation request_images reference_as_canvas on needs canvas_roles")
+        return self
+
+
+class GenerationPlaceIdentitySettings(FrozenConfigModel):
+    """The place label of decision 351.
+
+    ``label``: a sent reference whose frozen role is in ``reference_roles`` (or whose
+    knowledge concept kind is in ``place_kinds``) is a place reference; unless the original
+    prompt names one of ``landmark_names`` (a distinctive landmark, matched on NFC case-folded
+    whole words, and not inside a text the prompt denies) or the place reference's concept kind
+    is in ``landmark_kinds`` (the reference itself names a distinctive place) the place is
+    verified only as ``consistent_with`` the reference and the record carries the label
+    ``place_identity_unverified``. A label never promotes a verdict. ``off`` records nothing.
+    The block is optional (absent reads ``off``) and omitted from dumps while absent;
+    ``place_kinds`` and ``landmark_kinds`` are optional and omitted while empty.
+    """
+
+    mode: Literal["off", "label"]
+    reference_roles: tuple[ReferenceRole, ...]
+    landmark_names: tuple[Annotated[str, StringConstraints(min_length=1, max_length=256)], ...]
+    place_kinds: tuple[ConceptKind, ...] = Field(default=(), exclude_if=lambda value: not value)
+    landmark_kinds: tuple[ConceptKind, ...] = Field(default=(), exclude_if=lambda value: not value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and (
+            set(cls.model_fields).difference(value) - {"place_kinds", "landmark_kinds"}
+        ):
+            raise ValueError("generation place_identity must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_lists(self) -> Self:
+        if len(set(self.reference_roles)) != len(self.reference_roles):
+            raise ValueError("generation place_identity reference_roles must be unique")
+        if self.mode == "label" and not (self.reference_roles or self.place_kinds):
+            raise ValueError("generation place_identity label needs reference_roles or place_kinds")
+        for kinds in (self.place_kinds, self.landmark_kinds):
+            if len(set(kinds)) != len(kinds):
+                raise ValueError("generation place_identity kinds must be unique")
+        folded = [unicodedata.normalize("NFC", name).casefold() for name in self.landmark_names]
+        if len(set(folded)) != len(folded) or any(
+            unicodedata.normalize("NFC", name) != name for name in self.landmark_names
+        ):
+            raise ValueError("generation place_identity landmark_names must be unique NFC text")
+        return self
+
+
+class GenerationVariantSelectionSettings(FrozenConfigModel):
+    """Which variant of a keyword's references is sent (decision 357).
+
+    ``on``: among a keyword's approved references that carry a variant tag, the variant the
+    prompt names wins, else the variant with the most approved references; a variant the
+    prompt negates is excluded. ``tie_rule`` decides equal counts: ``highest_ranked`` takes
+    the variant of the best-ranked reference, ``drop_keyword`` sends none for the keyword and
+    caps the job (``variant_ambiguous``). ``off`` keeps the allocator's rank order. The block
+    is optional (absent reads ``off``) and omitted from dumps while absent.
+    """
+
+    mode: Literal["off", "on"]
+    tie_rule: Literal["highest_ranked", "drop_keyword"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation variant_selection must declare every setting explicitly")
+        return value
+
+
 class GenerationPipelineSettings(GeneratorRegistrySettings):
     """The ``generation_pipeline`` block: GEN-CONFIG owns the generator registry and
     product ``n``; GEN-RETRIEVAL owns ``retrieval``; ENHANCE-WIRING owns ``enhancement``;
@@ -9719,6 +10111,8 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     store: GenerationStoreSettings
     admission: GenerationAdmissionSettings
     roster_style: GenerationRosterStyleSettings
+    # Decision 342: the optional named-person block (required; committed false).
+    likeness: GenerationLikenessSettings
     # R3-GEN-REF-DOWNSCALE: how a reference reaches a self-hosted generator (required).
     reference_send: GenerationReferenceSendSettings
     # R3-GEN-SIZE-REF (decisions 467, 470): the output size of a job that names none (required).
@@ -9733,15 +10127,46 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     count_reseed: GenerationCountReseedSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # R3 batch E1 (decisions 346, 351, 352, 357): optional blocks, absent reads "off"/"no
+    # transform"; omitted from dumps while absent so an undeclared profile's hash stays put.
+    request_images: GenerationRequestImagesSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    place_identity: GenerationPlaceIdentitySettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    variant_selection: GenerationVariantSelectionSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields) - set(value) - {"correction", "count_reseed"}:
+        optional = {
+            "correction",
+            "count_reseed",
+            "request_images",
+            "place_identity",
+            "variant_selection",
+        }
+        if set(cls.model_fields) - set(value) - optional:
             raise ValueError("generation pipeline must declare every section explicitly")
         return value
+
+    @model_validator(mode="after")
+    def validate_canvas_needs_correction(self) -> Self:
+        images = self.request_images
+        if images is None or images.reference_as_canvas != "on":
+            return self
+        if self.correction is None or self.correction.mode != "after_generation":
+            # The canvas is edited by the correction stage; without it nothing would change it.
+            raise ValueError(
+                "generation request_images reference_as_canvas on needs correction.mode "
+                "after_generation"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_count_reseed(self) -> Self:
@@ -10177,8 +10602,17 @@ class RuntimeSettings(FrozenConfigModel):
         default=None, exclude_if=lambda value: value is None
     )
     ocr: OcrSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    # R3-FEATURES E2 (decisions 346-348): the OCR readers of the text check. Absent means text
+    # checking is not configured; omitted from dumps while absent so undeclared profile hashes
+    # stay put.
+    text_verification: TextVerificationSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     policy: PolicySettings = PolicySettings(
-        preservation_mode="semantic", allow_global_edit=False, allow_partial_result=False
+        preservation_mode="semantic",
+        allow_global_edit=False,
+        allow_partial_result=False,
+        change_kind_ceiling=(),
     )
     # R-255: a full or correction profile declares it (``restrict_standalone_sections``); a
     # standalone service profile forbids the section and carries the inert placeholder.
@@ -10388,6 +10822,13 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError(
                     f"generation_pipeline.correction.permissions.{name} exceeds policy.allow_{name}"
                 )
+        if not grant_pairs(permissions.change_kind_ceiling) <= grant_pairs(
+            self.policy.change_kind_ceiling
+        ):
+            raise ValueError(
+                "generation_pipeline.correction.permissions.change_kind_ceiling "
+                "exceeds policy.change_kind_ceiling"
+            )
         return self
 
     @model_validator(mode="after")
@@ -11145,6 +11586,7 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError(
                     "automatic ADD editor_placed timeout cannot exceed the candidate timeout"
                 )
+            self._validate_post_edit_verifiers(automatic_add.post_edit_verification)
         editor_placed_mode = self.correction is not None and self.correction.editor_placed_mode
         if automatic_add is not None and editor_placed_mode:
             self._validate_editor_placed(automatic_add)
@@ -11213,6 +11655,29 @@ class RuntimeSettings(FrozenConfigModel):
                     "stage deadline"
                 )
         return self
+
+    def _validate_post_edit_verifiers(self, block: PostEditVerificationSettings) -> None:
+        """Decision 502: a listed verifier is never the placement (planner role) model.
+
+        The planner role makes the placement call, so a list entry equal to its model could
+        never attest; naming it is a profile mistake, refused at load. A profile without a
+        configured planner role cannot place and skips the check.
+        """
+
+        if self.vlm is None or not block.verifiers:
+            return
+        try:
+            planner_model = self.vlm.descriptor("planner").model_id
+        except ValueError:
+            return
+        placing = normalized_model_id(planner_model)
+        for entry in block.verifiers:
+            # NFKC, case and spacing variants of the planner id name the same model.
+            if normalized_model_id(entry.model_id) == placing:
+                raise ValueError(
+                    "automatic ADD post_edit_verification lists the placement (planner) model "
+                    f"{planner_model}: a verifier must differ from the model that placed"
+                )
 
     def _validate_editor_placed(self, automatic_add: AutomaticAddSettings) -> None:
         """Refuse the combinations an editor-placed ADD cannot honour (pre-mortem 7.1-7.3).
@@ -12157,6 +12622,13 @@ class RuntimeSettings(FrozenConfigModel):
             owned.extend(
                 (dino_client.api_key_file, ("outbound", *_outbound_listener(url)))
                 for url in endpoint_urls(dino_client.endpoints)
+            )
+        if self.text_verification is not None:
+            # Each OCR reader sends the key of the listener it targets (decision 347).
+            owned.extend(
+                (reader.api_key_file, ("outbound", *_outbound_listener(url)))
+                for reader in self.text_verification.readers
+                for url in endpoint_urls(reader.endpoints)
             )
         if self.editor.gemini is not None:
             owned.append((self.editor.gemini.api_key_file, ("provider", "gemini")))
@@ -13538,6 +14010,11 @@ def resolve_runtime_settings(
         credentials["generation_dino_service"] = _resolve_direct_secret(
             service_paths, dino_client.api_key_file
         )
+    if settings.text_verification is not None:
+        for reader in settings.text_verification.readers:
+            credentials[f"text_reader:{reader.reader_id}"] = _resolve_direct_secret(
+                service_paths, reader.api_key_file
+            )
     if (
         settings.knowledge is not None
         and settings.knowledge.embedding.provider == "openai_embeddings"
@@ -13606,7 +14083,12 @@ def load_runtime_settings(
     # Correction permissions and preservation may never be selected by omission.
     if "policy" in raw or raw.get("service_profile") in {None, "correction"}:
         policy_profile = raw.get("policy")
-        for key in ("preservation_mode", "allow_global_edit", "allow_partial_result"):
+        for key in (
+            "preservation_mode",
+            "allow_global_edit",
+            "allow_partial_result",
+            "change_kind_ceiling",
+        ):
             if not isinstance(policy_profile, dict) or key not in policy_profile:
                 raise ConfigurationError(
                     f"policy.{key} is required explicitly in every policy profile"

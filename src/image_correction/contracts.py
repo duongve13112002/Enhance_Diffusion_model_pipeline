@@ -23,6 +23,15 @@ from pydantic import (
 )
 
 from image_correction.call_limits import remaining
+from image_correction.change_kinds import (
+    ChangeKind,
+    ChangeScope,
+    GrantList,
+    flags_from_pairs,
+    grant_pairs,
+    legacy_pairs,
+    validate_grants,
+)
 from image_correction.immutables import deep_freeze, deep_thaw
 
 WIRE_SCHEMA_VERSION: Literal["0.5"] = "0.5"
@@ -150,6 +159,39 @@ class CorrectionPolicy(ContractModel):
     # (``max_extra_vlm_calls`` None, flag false) is never treated as unlimited: every consumer
     # refuses it with ``EXTRA_VLM_CALLS_UNRESOLVED``. Omitted from the wire form when false.
     extra_vlm_calls_unlimited: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    # R-259: the (kind, scope) pairs this request asks to be permitted, capped by the
+    # deployment ``policy.change_kind_ceiling``. Empty (a wire 0.5 client) means the kinds the
+    # three flags above permit (``effective_change_kinds``). Omitted from the wire form while
+    # empty so stored policy digests keep their bytes. A non-empty list must agree with the flags.
+    change_kinds: GrantList = Field(default=(), exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def validate_change_kinds(self) -> Self:
+        if not self.change_kinds:
+            return self
+        validate_grants(self.change_kinds)
+        pose, layout, whole = flags_from_pairs(grant_pairs(self.change_kinds))
+        if (
+            pose != self.allow_pose_change
+            or layout != self.allow_layout_change
+            or whole != self.allow_global_edit
+        ):
+            raise ValueError(
+                "change_kinds disagrees with allow_pose_change, allow_layout_change "
+                "or allow_global_edit"
+            )
+        return self
+
+    def effective_change_kinds(self) -> frozenset[tuple[ChangeKind, ChangeScope]]:
+        """The (kind, scope) pairs requested: the explicit list, else what the flags permit."""
+
+        if self.change_kinds:
+            return grant_pairs(self.change_kinds)
+        return legacy_pairs(
+            pose=self.allow_pose_change,
+            layout=self.allow_layout_change,
+            global_edit=self.allow_global_edit,
+        )
 
     @model_validator(mode="after")
     def refuse_pixel_integrity_bypass(self) -> Self:

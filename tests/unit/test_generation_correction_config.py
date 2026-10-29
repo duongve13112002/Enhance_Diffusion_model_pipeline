@@ -20,7 +20,12 @@ from image_correction.config import (
     load_runtime_settings,
     resolve_runtime_settings,
 )
-from tests.config_factories import generation_correction_payload
+from tests.config_factories import (
+    change_kind_ceiling_payload,
+    generation_correction_payload,
+    with_permission_flags,
+    with_policy_flags,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = (
@@ -179,6 +184,9 @@ def test_after_generation_needs_the_correction_service_block() -> None:
         mode="after_generation", provider_profile_id="profile-1"
     )
     assert _validate(raw).generation_pipeline is not None
+    # Without the correction block a partial result is unavailable too (decision 321(3)).
+    raw["policy"]["allow_partial_result"] = False
+    raw["generation_pipeline"]["correction"]["permissions"]["partial_result"] = False
     raw["correction"] = None
     with pytest.raises(ValidationError, match="after_generation needs correction"):
         _validate(raw)
@@ -234,21 +242,30 @@ def test_the_dev_artifact_root_accepts_after_generation() -> None:
 
 
 def _with_permissions(raw: dict[str, Any], **permissions: bool) -> dict[str, Any]:
-    raw["generation_pipeline"]["correction"]["permissions"].update(permissions)
+    block = raw["generation_pipeline"]["correction"]["permissions"]
+    block.update({key: value for key, value in permissions.items() if key == "partial_result"})
+    with_permission_flags(
+        block,
+        **{key: value for key, value in permissions.items() if key != "partial_result"},
+    )
     return raw
 
 
 @pytest.mark.parametrize("profile", PROFILES)
 def test_every_committed_profile_starts_the_generation_flow_closed(profile: str) -> None:
+    # Decision 499(2) supersedes 319(6) for partial_result only: the handoff may ask for a
+    # labelled partial result exactly where the deployment policy permits it.
     settings = load_runtime_settings(profile, ROOT).settings
     pipeline = settings.generation_pipeline
     assert pipeline is not None
     if pipeline.correction is not None:
-        assert pipeline.correction.permissions.model_dump() == {
+        assert pipeline.correction.permissions.model_dump(mode="json") == {
             "pose_change": False,
             "layout_change": False,
             "global_edit": False,
-            "partial_result": False,
+            "partial_result": settings.policy.allow_partial_result,
+            # R-259: the closed flow asks for the five kinds that never needed a flag.
+            "change_kind_ceiling": change_kind_ceiling_payload(),
         }
 
 
@@ -280,7 +297,7 @@ def test_a_widening_permission_takes_effect_only_inside_the_deployment_policy() 
         ("global_edit", "allow_global_edit"),
     ):
         wider = _with_permissions(_dev_raw(), **{key: True})
-        wider["policy"][policy_key] = False
+        with_policy_flags(wider["policy"], **{policy_key: False})
         with pytest.raises(ValidationError, match=f"permissions.{key} exceeds"):
             _validate(wider)
 
@@ -293,6 +310,7 @@ def test_pose_change_needs_layout_change() -> None:
 
 def test_a_partial_result_permission_stays_inside_the_deployment_policy() -> None:
     wider = _with_permissions(_dev_raw(), partial_result=True)
+    wider["policy"]["allow_partial_result"] = False
     assert not wider["policy"].get("allow_partial_result", False)
     with pytest.raises(ValidationError, match=r"permissions\.partial_result exceeds"):
         _validate(wider)

@@ -219,10 +219,13 @@ def assert_g17(store: Any, final: Any) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("placement", [False, True])
+@pytest.mark.parametrize("placement", [False])
 async def test_a_typed_match_on_a_count_verified_route_passes(
     project_tmp: Path, placement: bool
 ) -> None:
+    # Decision 502: an automatic box placement (an AUTOMATIC_PLACEMENT record) passes only after
+    # the independent post-edit verification, so that row moved to
+    # test_placement_verification_coordinator (E1 with real stored placement evidence).
     store, final = await run(
         project_tmp, f"f4-pass-{placement}", counted_result("j"), placement=placement
     )
@@ -232,6 +235,8 @@ async def test_a_typed_match_on_a_count_verified_route_passes(
     assert record["gate_id"] == "automatic_pass"
     assert record["passed_automated_checks"] is True
     assert FINAL_COUNT_VERIFIER_ATTESTED in record["reason_codes"]
+    # Decision 502: the key exists only on an automatic placement pass.
+    assert "placement_verification" not in record
 
 
 # ATK-AUTH-06 (R-256): the suite's vlm qualification under another configured route is not that

@@ -54,7 +54,12 @@ from image_correction.deterministic_composite import (
     canonical_rgba8,
     downscaled_png,
 )
-from image_correction.editor_contracts import EditorResult, EditorResultStatus, EditRequest
+from image_correction.editor_contracts import (
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+    ReferenceSupport,
+)
 from image_correction.openai_images_correction_route import (
     OpenAIImagesCorrectionRouteError,
     OpenAIImagesCorrectionRouteExecutor,
@@ -88,6 +93,11 @@ def qwen_dispatch(
     counter: QwenPromptCounter,
     *,
     verified_mask: bytes | None = None,
+    verified_references: tuple[Any, ...] = (),
+    reference_support: ReferenceSupport | None = None,
+    recorded_artifacts: list[Any] | None = None,
+    cloud_editor: bool = False,
+    allow_cloud: bool = False,
     compose_requests: list[Any] | None = None,
     merged_mode: str | None = None,
     rewrite_binding: Any = None,
@@ -108,6 +118,7 @@ def qwen_dispatch(
         sam_timeout_seconds: float = 60.0
         deadline_monotonic: float = 0.0
         user_mask: bytes | None = None
+        user_references: Any = None
         job_id: str = "test-qwen-job"
         evidence: Any = None
         auto_references: Any = None
@@ -120,7 +131,7 @@ def qwen_dispatch(
             plan=SimpleNamespace(edits=()),
         ),
         policy=SimpleNamespace(
-            allow_cloud=False, allow_pose_change=False, allow_layout_change=False
+            allow_cloud=allow_cloud, allow_pose_change=False, allow_layout_change=False
         ),
     )
     authorization = SimpleNamespace(
@@ -139,9 +150,25 @@ def qwen_dispatch(
         resolve_authority=lambda _: object(),
         resolve_placement=lambda *_a, **_kw: None,
         edit_rewrite=lambda _authorization: rewrite_binding,
+        # Labelled double of the job store: only the unsent-references record reaches it.
+        store=SimpleNamespace(
+            add_artifact=lambda *args: (
+                recorded_artifacts.append(args) if recorded_artifacts is not None else None
+            )
+        ),
     )
     executor._service_id = "test-qwen-route"
-    executor._capabilities = request.capabilities
+    executor._cloud_editor = cloud_editor
+    executor._capabilities = (
+        request.capabilities
+        if reference_support is None
+        else request.capabilities.model_copy(
+            update={
+                "reference_support": reference_support,
+                "max_reference_images": 0 if reference_support is ReferenceSupport.NONE else 4,
+            }
+        )
+    )
     executor._config = config().model_copy(
         update={
             "model_variant": "qwen-image-2.1",
@@ -177,10 +204,18 @@ def qwen_dispatch(
     )
     executor._source_geometry = executor._reference_cap = None
 
-    def revalidate(*_args: Any, user_mask_sink: list[bytes] | None = None, **_kwargs: Any) -> bytes:
-        # Labelled double of the digest-checked reload: a verified mask joins the sink.
+    def revalidate(
+        *_args: Any,
+        user_mask_sink: list[bytes] | None = None,
+        user_reference_sink: list[Any] | None = None,
+        **_kwargs: Any,
+    ) -> bytes:
+        # Labelled double of the digest-checked reload: a verified mask and the verified user
+        # references join their sinks.
         if verified_mask is not None and user_mask_sink is not None:
             user_mask_sink.append(verified_mask)
+        if user_reference_sink is not None:
+            user_reference_sink.extend(verified_references)
         return request.source.data
 
     executor._revalidate = revalidate
@@ -282,6 +317,103 @@ def test_executor_attaches_the_verified_user_mask_to_the_support_request(
         compose_requests=composed,
     )
     assert [item.user_mask for item in composed] == [mask]
+
+
+def _user_references(*, required: bool = True) -> tuple[Any, ...]:
+    from image_correction.user_supplied_references import UserSuppliedReference
+
+    data = b"verified-user-reference"
+    return (
+        UserSuppliedReference(
+            sha256=hashlib.sha256(data).hexdigest(),
+            media_type="image/png",
+            subject="red coat",
+            data=data,
+            required=required,
+        ),
+    )
+
+
+def _dispatch_with_references(monkeypatch: pytest.MonkeyPatch, **fields: Any) -> list[Any]:
+    from test_qwen_condition_size import FakeTokenizer, contract, request
+
+    from image_correction.edit_compiler import compile_edit_instruction
+
+    req = request("runtime_default")
+    composed: list[Any] = []
+    qwen_dispatch(
+        monkeypatch,
+        req,
+        compile_edit_instruction(req),
+        QwenPromptCounter(FakeTokenizer(), contract("runtime_default")),
+        compose_requests=composed,
+        **fields,
+    )
+    return composed
+
+
+def test_executor_attaches_the_verified_user_references_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E1c: the references re-verified at dispatch, and only they, reach assembly."""
+    items = _user_references()
+    composed = _dispatch_with_references(monkeypatch, verified_references=items)
+    assert [item.user_references for item in composed] == [items]
+
+
+def test_executor_attaches_nothing_for_a_job_without_user_references(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    composed = _dispatch_with_references(monkeypatch)
+    assert [item.user_references for item in composed] == [None]
+
+
+def test_an_editor_that_takes_no_references_is_not_sent_optional_ones_and_the_reason_is_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Decision 497 for a generation-flow job: the references went to the generator, so an editor
+    # without reference capability runs without them and the job records why (never silent).
+    recorded: list[Any] = []
+    composed = _dispatch_with_references(
+        monkeypatch,
+        verified_references=_user_references(required=False),
+        reference_support=ReferenceSupport.NONE,
+        recorded_artifacts=recorded,
+    )
+    assert [item.user_references for item in composed] == [None]
+    ((job_id, kind, media_type, data),) = recorded
+    assert job_id == "test-qwen-job" and kind is CorrectionArtifactKind.USER_REFERENCE_DISPOSITION
+    assert media_type == "application/json"
+    assert json.loads(data) == {"sent": False, "reason": "editor_takes_no_references"}
+
+
+def test_a_required_set_is_never_left_out_by_the_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The edit flow: the support stage refuses an editor that cannot take it, so the route passes
+    # the set on and records nothing.
+    items = _user_references()
+    recorded: list[Any] = []
+    composed = _dispatch_with_references(
+        monkeypatch,
+        verified_references=items,
+        reference_support=ReferenceSupport.NONE,
+        recorded_artifacts=recorded,
+    )
+    assert [item.user_references for item in composed] == [items] and recorded == []
+
+
+def test_a_cloud_editor_gets_user_references_only_under_allow_cloud(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # E1c examples C4 and C5.
+    items = _user_references()
+    composed = _dispatch_with_references(
+        monkeypatch, verified_references=items, cloud_editor=True, allow_cloud=True
+    )
+    assert [item.user_references for item in composed] == [items]
+    with pytest.raises(OpenAIImagesCorrectionRouteError, match="user_references_cloud_not_allowed"):
+        _dispatch_with_references(
+            monkeypatch, verified_references=items, cloud_editor=True, allow_cloud=False
+        )
 
 
 @pytest.mark.parametrize("policy", ["runtime_default", "match_output"])
@@ -473,6 +605,7 @@ def resolved_for(
     composite: bool = False,
     reference_max_pixels: int | None = None,
     max_raw_reference_pixels: int | None = None,
+    reference_long_side_unset: bool = False,
     reference_free: bool = False,
     max_prompt_characters: int | None = None,
 ) -> Any:
@@ -519,10 +652,14 @@ def resolved_for(
     if max_raw_reference_pixels is not None:
         # Decision 63: a non-default raw ceiling (the example declares 16777216).
         images["max_raw_reference_pixels"] = max_raw_reference_pixels
+    if reference_long_side_unset:
+        # Decision 349: the profile states no long side, so an over-bound reference is refused.
+        images["reference_long_side"] = None
     if reference_free:
         images.update(
             max_reference_images=0,
             reference_max_pixels=None,
+            reference_long_side=None,
             max_raw_reference_pixels=None,
             reference_size_policy=None,
             prompt_projection="flux_correction_compact_v1",
@@ -620,6 +757,7 @@ class Runtime:
             source_bytes=SOURCE,
             references=object(),
             user_mask=None,
+            user_references=(),
         )
 
 

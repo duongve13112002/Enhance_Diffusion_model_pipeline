@@ -855,6 +855,7 @@ def _count_selector(
                 store.artifact_path(sources[0].artifact_id),
             ),
             trusted_requirement_ledger=ledger,
+            change_kind_ceiling=runtime.change_kind_ceiling,
         )
         return auditor.select_count_removal(invocation, task, deadline_seconds=deadline_seconds)
 
@@ -1033,6 +1034,7 @@ def _replan_automatic_placement(
                 store.artifact_path(sources[0].artifact_id),
             ),
             trusted_requirement_ledger=ledger,
+            change_kind_ceiling=runtime.change_kind_ceiling,
         )
         try:
             execution = auditor.replan_placement(
@@ -1070,6 +1072,7 @@ def _replan_automatic_placement(
                 execution.placement_proposal
             ),
             placement_receipt=execution.qwen_live_receipt,
+            placement_answerers=execution.answerers,
             placement_prompt_sha256=hashlib.sha256(
                 (execution.prompt.system_text + "\0" + execution.prompt.user_text).encode()
             ).hexdigest(),
@@ -1574,7 +1577,11 @@ def _planning_invocation(
     return CorrectionGateInvocation(
         request=request,
         planning=planning,
-        audit=AuditInvocation(request=request, source_image=attachment),
+        audit=AuditInvocation(
+            request=request,
+            source_image=attachment,
+            change_kind_ceiling=runtime.change_kind_ceiling,
+        ),
         curator_reference_bundle=curator_bundle,
     )
 

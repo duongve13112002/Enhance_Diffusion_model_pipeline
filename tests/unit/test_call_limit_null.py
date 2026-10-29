@@ -1314,14 +1314,54 @@ STACKS: dict[str, Callable[[], Any]] = {
 # 951a263e claude-escalation, fce80b5b dev, d690e8d2 linux-h200).
 # Integration merge 2026-10-23 (decision 488), second round: the merged tree carries the vlmn keys
 # above on top of the first-round merge; recomputed with this test's own procedure.
+# Integration merge 2026-10-29 (R3-PLACE-502 on top of R3-CONFIG-499): every stack moved by four
+# changes. T-CFG: ``knowledge.index.rights_class_uses`` ({} -> the permissive class with all seven
+# uses), ``policy.allow_partial_result`` and ``generation_pipeline.correction.permissions.
+# partial_result`` (false -> true); T-PLACE: the required ``correction.review.automatic_add.
+# post_edit_verification`` block. T-CFG did not re-pin this table, so it was already stale at its
+# tip (digests there, after undoing T-PLACE only: 412 f46d4a5f, 429 c72c6dde, 439 4a4dbf3b, 451
+# 5c46e2be, claude-escalation 015f75cd, dev fa466eee, linux-h200 6d16623d). Proof: restoring the
+# three T-CFG values and deleting the T-PLACE key from each resolved dump reproduces the previous
+# pins for all seven stacks (2331d347 412, 25ab7942 429, 3e08ea22 439, 721bbb75 451, d038d4cd
+# claude-escalation, 9cf226c6 dev, c45ddead linux-h200).
+# Integration merge 2026-10-29 (R3-FEATURES-E1 on top of R3-CONFIG-499 and R3-PLACE-502): every
+# stack moved by exactly the E1 keys, ``generation_pipeline.reference_send.reference_long_side``,
+# the declared-off ``generation_pipeline.request_images``, ``place_identity`` and
+# ``variant_selection`` blocks and, in linux-h200, the Images Edit route's ``reference_long_side``;
+# nothing else. Proof: ``model_dump_json`` with those keys excluded (pydantic ``exclude`` built
+# from the paths found in the dump) reproduces the previous pins for all seven stacks (e5feb2cb
+# 412, 9d10ccfd 429, 40607408 439, c1178d50 451, 98ea5e88 claude-escalation, e77fd722 dev,
+# ff001844 linux-h200), which are the r3-merge pins (T-CFG and T-PLACE included).
+# Integration merge 2026-10-29 (R3-FEATURES-E3): every stack moved by exactly the required
+# ``generation_pipeline.likeness`` block (decision 342; block_named_persons false, no names) that
+# dev.yaml and linux-h200.yaml now declare, and nothing else. Proof: ``model_dump_json`` with
+# ``generation_pipeline.likeness`` added to the ``exclude`` below reproduces the previous pins for
+# all seven stacks (db385e8c 412, d75340df 429, 1995edde 439, 2ae615fd 451, 6a177b6d
+# claude-escalation, 8708f2d4 dev; linux-h200 is in the entry below).
+# Integration merge 2026-10-29 (T-PLACE-NA, decision 502): every stack moved by exactly the
+# required ``correction.review.automatic_add.post_edit_verification.not_applicable_kinds``
+# (["global"]). Proof: excluding that one key from each resolved dump (pydantic ``exclude``, with
+# the ``granted_roles`` exclusion above) reproduces the pre-merge pins (52e5d9f0 412, 44103be0
+# 429, 0584bf6e 439, ff11626a 451, c4e5e558 claude-escalation, faf285ec dev, 40a670ee linux-h200).
+# T-R259 (R-259, decision 512): every stack moved by exactly the required
+# ``policy.change_kind_ceiling`` and, in dev and linux-h200,
+# ``generation_pipeline.correction.permissions.change_kind_ceiling``. Proof: adding those two
+# paths to the ``exclude`` below reproduces the previous pins for all seven stacks (f52be584 412,
+# a752f7a8 429, 19bbf4d5 439, 708cf444 451, 9763c6a6 claude-escalation, 067bc088 dev, 50d04d21
+# linux-h200).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "2331d347f354e249cac50d4cbf38fe0e28914cdfb62598ae75c8b02973f77312",
-    "429": "25ab79420d7d6ac76ac236d2a06bd54992b1a29159a239d4ca67e6f14c1df1c9",
-    "439": "3e08ea220e91114ec0e7696adfb4184be3d7407aabb82dab6e07b3955a88dacb",
-    "451": "721bbb75652cf48d6ed577f8445c40df42d1af46487b9b234b56de9519220150",
-    "claude-escalation": "d038d4cdc2729e50156dacb75faf9886cffb05610b83a22c94239c4fc17b8d21",
-    "dev": "9cf226c60289b7be0f79e1573c286e3e12936d67ba032bbafb096ee1cbbf91aa",
-    "linux-h200": "c45ddead287432e803df5b13a76ad92e4734e89e25c860a18c54bde33bd2db22",
+    "412": "f805ee71f2a66abc7f116bda584bcbf9cfcee45e57205e509a5370249302cb16",
+    "429": "149292a4be0c56b93e379055818122be398ba18bd0cc8ee3f7d041666fc6bee8",
+    "439": "5cb535bdf7e7c7b9a931e35e1e20bf26b7361e8882364ab06c3e3a744dc8b220",
+    "451": "f47543874f64424948b8be49c9d6b52a2432c13cc0c0ee5404f5b0e010e00781",
+    "claude-escalation": "6620aeb00202a534095cf21aae28903a55938e937e9ff763aa8d029deeb19214",
+    "dev": "4f494c14b158e619755327c94ba9634ece33d833fab91892a33ef6aaf01e646c",
+    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
+    # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
+    # (19a488ad... is the r3-merge pin). Proof: the stack dump with
+    # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
+    # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
+    "linux-h200": "5280041074ea98db6429e5b59b7e00d470e8e5d46fdaf1ed5d511dacb2532fff",
 }
 
 

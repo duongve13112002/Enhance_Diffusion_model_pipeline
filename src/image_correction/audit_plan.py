@@ -21,8 +21,10 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from image_correction.add_counts import COUNT_VALUE_MAX
+from image_correction.change_kinds import ChangeKind, ChangeKindGate, ChangeScope
 from image_correction.contracts import CorrectionPolicy, RegistryId
 from image_correction.immutables import deep_freeze, deep_thaw
 
@@ -444,6 +446,14 @@ class EditOperation(AuditModel):
     preserve_content: Annotated[
         tuple[BoundedText, ...], Field(min_length=1, max_length=MAX_PLAN_ITEMS)
     ]
+    # R-259: must equal the change kind of every requirement the edit is bound to; checked
+    # against the trusted ledger when the validation context carries a ``change_kind_gate``
+    # (every production audit does). Omitted from dumps while None, so stored plans keep
+    # their bytes, and hidden from the model-facing JSON schema: the application stamps it from
+    # the ledger and the model never emits it.
+    change_kind: SkipJsonSchema[ChangeKind | None] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("change_instruction")
     @classmethod
@@ -504,6 +514,12 @@ class AuditPlanValidationContext(AuditModel):
     # False so stored authorization digests keep their bytes.
     editor_placed_permitted: StrictBool = Field(
         default=False, exclude_if=lambda value: value is False
+    )
+    # R-259: the trusted change-kind inputs (request grants, deployment ceiling and the ledger's
+    # requirement tags). None only for harnesses that predate the model; the production audit
+    # invocation always sets it from the deployment ceiling.
+    change_kind_gate: ChangeKindGate | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
     @field_validator("original_prompt")
@@ -798,6 +814,18 @@ class _PlanData(AuditModel):
             ):
                 raise ValueError("spatial edit requires trusted layout-change permission")
             uses_global = any(region.kind is RegionKind.GLOBAL for region in edit_regions)
+            if context.change_kind_gate is not None:
+                kind_decision = context.change_kind_gate.decide(
+                    edit_kind=edit.change_kind,
+                    scope=(
+                        ChangeScope.WHOLE_IMAGE
+                        if uses_global or edit.operation is EditOperationKind.GLOBAL
+                        else ChangeScope.TARGET
+                    ),
+                    requirement_ids=edit.requirement_ids,
+                )
+                if not kind_decision.allowed:
+                    raise ValueError(f"{kind_decision.code}: {kind_decision.detail}")
             if uses_global or edit.operation is EditOperationKind.GLOBAL:
                 if not context.policy.allow_global_edit:
                     raise ValueError("global edits require trusted global-edit permission")

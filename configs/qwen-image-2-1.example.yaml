@@ -480,6 +480,14 @@ policy:
   preservation_mode: semantic
   allow_global_edit: false
   allow_partial_result: false
+  # R-259: the three flags above translated into change kinds (decision 512). Identity, age or
+  # gender, expression, viewpoint and text stay off until a measured round.
+  change_kind_ceiling:
+    - {kind: attribute, scope: target}
+    - {kind: object_add, scope: target}
+    - {kind: object_remove, scope: target}
+    - {kind: object_replace, scope: target}
+    - {kind: count, scope: target}
 
 # D3 safetensors examples: merge ONE override below into editor.local.
 # Supply a separately reviewed ArtifactManifest and matching .artifact-manifest.json
@@ -643,6 +651,11 @@ generation_pipeline:
     flux2: image_n
     qwen_image: qwen_angle
     gemini: image_n
+  # Decision 342: optional named-person block (best effort, not a safety control). false serves
+  # every prompt; true refuses a prompt that contains a listed name (at least one name needed).
+  likeness:
+    block_named_persons: false
+    named_person_names: []
   # R3-GEN-REF-DOWNSCALE: a FLUX reference is downscaled as on the correction path; a Qwen-Image
   # reference above max_pixels is dropped (recorded), never resized or sent. max_pixels must not
   # exceed the generator listener's source_max_pixels (a test checks every committed profile).
@@ -658,6 +671,10 @@ generation_pipeline:
     pixel_budget: 1048576
     max_aspect_error: 0.005
     aspect_clamp: {enabled: false, min: "1:2", max: "2:1"}
+  # R3 batch E1 (decisions 346, 351, 352, 357), declared explicitly, all off (see dev.yaml).
+  request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
+  place_identity: {mode: "off", reference_roles: [], landmark_names: []}
+  variant_selection: {mode: "off", tie_rule: highest_ranked}
   generators:
     qwen-image-2.1:
       kind: openai_images

@@ -20,6 +20,7 @@ from image_correction.audit_plan import (
     RequirementStatus,
 )
 from image_correction.audit_service import (
+    UNGATED_CHANGE_KINDS,
     AuditExecutionError,
     AuditInvocation,
     QwenAuditService,
@@ -369,7 +370,12 @@ def _invocation(
     request = request.model_copy(
         update={"original_prompt": PROMPT, "policy": policy(max_extra_vlm_calls=0)}
     )
-    return AuditInvocation(request=request, source_image=source, trusted_requirement_ledger=trusted)
+    return AuditInvocation(
+        request=request,
+        source_image=source,
+        change_kind_ceiling=UNGATED_CHANGE_KINDS,
+        trusted_requirement_ledger=trusted,
+    )
 
 
 def test_service_runs_verdict_then_edit_call_and_binds_receipt(project_tmp: Path) -> None:

@@ -16,6 +16,7 @@ from typing import Any
 
 # Protocol-bound service names, as each service reports them in service-info.
 DINO_SCHEMA = "dino-v1"
+OCR_SCHEMA = "ocr-v1"
 EMBEDDING_SERVICE = "managed-embedding"
 SAM3_SERVICE = "sam3-segmentation"
 VLM_SERVICE = "qwen-vlm-gateway"
@@ -54,6 +55,10 @@ def _of(
 
 def dino_identity_of(document: Mapping[str, Any]) -> str | None:
     return _of(document, "schema", DINO_SCHEMA, ("identity_sha256", "model", "dimensions"))
+
+
+def ocr_identity_of(document: Mapping[str, Any]) -> str | None:
+    return _of(document, "schema", OCR_SCHEMA, ("identity_sha256", "model", "reader"))
 
 
 def embedding_identity_of(document: Mapping[str, Any]) -> str | None:

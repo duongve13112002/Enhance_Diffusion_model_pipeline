@@ -21,12 +21,14 @@ from image_correction.config import (
     load_runtime_settings,
 )
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import is_partial_overlay
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = sorted(
     path.relative_to(ROOT).as_posix()
     for path in tracked_configs(ROOT, "*.yaml")
-    if re.search(r"^correction:", path.read_text(encoding="utf-8"), re.MULTILINE)
+    if not is_partial_overlay(path.relative_to(ROOT).as_posix())
+    and re.search(r"^correction:", path.read_text(encoding="utf-8"), re.MULTILINE)
 )
 DEV_ROUTES = (
     "flux2-klein-global-images-edit",

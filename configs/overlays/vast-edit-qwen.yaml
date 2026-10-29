@@ -1,0 +1,14 @@
+# Vast edit flow, Qwen-Image-2.1 required extra arm (R3 batch F; decision 492; reported separately from
+# the FLUX.2 Klein main arm). Applied after vast-edit.yaml. Not a runtime profile. The edit candidate
+# comes from the Qwen-Image images-edit route (qwen-image-images-edit, listener qwen-image-editor on
+# port 8102) and nothing else: no fallback service, so a failed Qwen edit is reported as a Qwen failure.
+# candidate_timeout_seconds covers the 1536x1024 Qwen-Image edit under the host's measured speed;
+# scaling.drain_deadline_seconds must be >= candidate_timeout_seconds (the longest served step).
+scaling:
+  drain_deadline_seconds: 2500
+correction:
+  service:
+    candidate_timeout_seconds: 2500.0
+  candidate_policy:
+    ordered_service_ids: [qwen-image-images-edit]
+    fallback_service_ids: []

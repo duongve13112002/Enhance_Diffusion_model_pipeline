@@ -711,6 +711,58 @@ def test_pid_alive_on_posix_uses_signal_zero(
     assert cw.pid_alive(4321) is expected and calls == [(4321, 0)]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.wintypes declarations")
+@pytest.mark.parametrize(("exit_code", "expected"), [(259, True), (0, False)])
+def test_pid_alive_on_windows_declares_the_kernel32_types(
+    monkeypatch: pytest.MonkeyPatch, exit_code: int, expected: bool
+) -> None:
+    """A 64-bit HANDLE must round-trip through OpenProcess/CloseHandle: restype and argtypes are declared."""
+    import ctypes
+    from ctypes import wintypes
+
+    big_handle = 0x1_0000_0001
+    closed: list[int] = []
+
+    class Fn:
+        def __init__(self, impl: object) -> None:
+            self.impl = impl
+            self.restype: object = None
+            self.argtypes: object = None
+
+        def __call__(self, *args: object) -> object:
+            return self.impl(*args)  # type: ignore[operator]
+
+    def get_exit(_handle: int, ref: object) -> int:
+        ref._obj.value = exit_code  # type: ignore[attr-defined]
+        return 1
+
+    def close(handle: int) -> int:
+        closed.append(handle)
+        return 1
+
+    class FakeKernel32:
+        def __init__(self, *_a: object, **_k: object) -> None:
+            self.OpenProcess = Fn(lambda _acc, _inh, pid: big_handle if pid == 4321 else 0)
+            self.GetExitCodeProcess = Fn(get_exit)
+            self.CloseHandle = Fn(close)
+
+    made: list[FakeKernel32] = []
+
+    def factory(*a: object, **k: object) -> FakeKernel32:
+        made.append(FakeKernel32(*a, **k))
+        return made[-1]
+
+    monkeypatch.setattr(ctypes, "WinDLL", factory)
+    assert cw.pid_alive(4321) is expected
+    assert closed == [big_handle]
+    k32 = made[0]
+    assert k32.OpenProcess.restype is wintypes.HANDLE
+    assert k32.OpenProcess.argtypes == [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    assert k32.CloseHandle.argtypes == [wintypes.HANDLE]
+    assert k32.GetExitCodeProcess.argtypes[0] is wintypes.HANDLE  # type: ignore[index]
+    assert cw.pid_alive(9999) is False
+
+
 def test_a_posix_lock_of_a_live_owner_survives_even_when_rename_would_succeed(
     reg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

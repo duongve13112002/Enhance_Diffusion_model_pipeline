@@ -35,6 +35,7 @@ ENTRY_SCRIPTS = [
     "serve_sglang.sh",
     "serve_vllm.sh",
     "serve_vlm.sh",
+    "serve_vlm_runtime.sh",
     "make_bundle.sh",
     "unpack_bundle.sh",
 ]
@@ -87,7 +88,16 @@ def _profile_json(path: Path) -> dict[str, object]:
 
 def test_script_set_is_the_documented_kit() -> None:
     names = {path.name for path in SCRIPTS}
-    assert names == {*ENTRY_SCRIPTS, "common.sh", "serve_common.sh"}
+    # with_source_digest.sh is a command wrapper used by the requal-*-images-edit steps (Batch C);
+    # run_flow.sh starts the listeners of one flow around its driver (Batch F, tested in
+    # test_vast_flow_profile.py).
+    assert names == {
+        *ENTRY_SCRIPTS,
+        "common.sh",
+        "serve_common.sh",
+        "with_source_digest.sh",
+        "run_flow.sh",
+    }
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda path: path.name)
@@ -418,7 +428,9 @@ def test_run_plan_dry_run_lists_every_plan_command(tmp_path: Path) -> None:
             assert step["id"] in done.stdout, step["id"]
     assert "dependency_" not in done.stdout
     listed = _run_script(tmp_path, "run_plan.sh", "--list")
-    assert listed.returncode == 0 and "total estimate: 256 min" in listed.stdout
+    assert listed.returncode == 0 and "total estimate: 430 min" in listed.stdout
+    # Decision 505: the deadline is all-in and its last minutes are kept for transfer/teardown.
+    assert "(deadline 480 min, 20 min kept for transfer and teardown)" in listed.stdout
 
 
 @needs_bash
@@ -441,6 +453,46 @@ def test_serve_scripts_dry_run_install_and_run(tmp_path: Path, script: str) -> N
     assert out.index("gpu-free") < out.index("setsid") < out.rindex("gpu-free")
     assert "released=true" in out
     assert (ROOT / "runs/vast").exists() == runs_before
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("runtime", "mode", "kind", "server"),
+    [
+        ("sglang", "fp8", "vlm", ".venv-sglang"),
+        ("vllm", "fp8", "vlm", ".venv-vllm"),
+        ("sglang", "gguf", "vlm-image", ".venv-sglang"),
+    ],
+)
+def test_vlm_runtime_script_dry_run_probes_by_call_and_parse(
+    tmp_path: Path, runtime: str, mode: str, kind: str, server: str
+) -> None:
+    """Decision 408: the FP8 check and the A+ check use the chat probe, never the image probes."""
+
+    done = _run_script(
+        tmp_path, "serve_vlm_runtime.sh", "run", "--runtime", runtime, "--mode", mode, "--dry-run"
+    )
+    assert done.returncode == 0, done.stderr
+    out = done.stdout
+    assert "probe-vlm" in out and "probe-images" not in out
+    assert ("--image" in out) == (kind == "vlm-image")
+    assert "check-auth" in out and "verify-bind" in out and "--pgid" in out
+    assert "127.0.0.1" in out and "0.0.0.0" not in out
+    assert out.index("gpu-free") < out.index("setsid") < out.rindex("gpu-free")
+    assert "released=true" in out
+    assert "--load-format gguf" in out or mode == "fp8"
+
+
+@needs_bash
+def test_vlm_runtime_script_refuses_what_it_cannot_serve(tmp_path: Path) -> None:
+    for arguments, message in (
+        (("run", "--runtime", "vllm", "--mode", "gguf", "--dry-run"), "SGLang only"),
+        (("run", "--runtime", "tgi", "--mode", "fp8", "--dry-run"), "--runtime must be"),
+        (("run", "--runtime", "sglang", "--mode", "int4", "--dry-run"), "--mode must be"),
+        (("run", "--runtime", "sglang", "--dry-run"), "--mode must be"),
+    ):
+        done = _run_script(tmp_path, "serve_vlm_runtime.sh", *arguments)
+        assert done.returncode != 0 and message in done.stderr, arguments
 
 
 @needs_bash

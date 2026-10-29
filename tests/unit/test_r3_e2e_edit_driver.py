@@ -1099,6 +1099,7 @@ def test_the_runtime_refuses_a_request_that_asks_for_more_cloud_than_the_deploym
         allow_partial_result=False,
         allow_approved_placement=False,
         require_same_size=True,
+        change_kind_ceiling=(),
     )
     validate = DurableCorrectionRuntime._validate_request_policy
     request = SimpleNamespace(policy=CorrectionPolicy(allow_cloud=True, max_extra_vlm_calls=0))

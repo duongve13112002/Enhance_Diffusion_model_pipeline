@@ -423,8 +423,12 @@ def test_committed_profiles_keep_the_unload_choice_unless_a_decision_approves_a_
         assert warm_profile_problems(text) == [], path
         for block in _warm_blocks(yaml.safe_load(text)):
             chosen[path.name] = str(block["warm_pool"]["approval_decision"])
-    # The scan is not vacuous: the H200 concept pool is the one committed warm profile.
-    assert chosen == {"concept-models.h200.example.yaml": "399"}
+    # The scan is not vacuous: the H200 and the Vast L40S concept pools (same decision-399
+    # budget) are the committed warm profiles.
+    assert chosen == {
+        "concept-models.h200.example.yaml": "399",
+        "concept-models.l40s.example.yaml": "399",
+    }
 
 
 def _profile_files(root: Path) -> list[Path]:

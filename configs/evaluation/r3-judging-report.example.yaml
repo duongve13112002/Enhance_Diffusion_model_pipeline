@@ -1,0 +1,39 @@
+# R-261 three-verdict judging report profile (decisions 343, 344, 430, 459, 460, 461, 490, 493).
+# Read by scripts/r3_e2e/judging_report.py only; not a runtime profile. Every key is required
+# (a missing key refuses the report). The numbers are the R-261 values; the report holds none.
+#
+# What the page shows per flow (generation, edit, generate_edit): T1 intent met (user verdict),
+# T2 false passes (automatic pass, user fail) and reasons on every non-pass, T3 automatic-judge
+# agreement with the user, T4 preservation, T5 cultural accuracy, T6 messy-input drop, T7 leaks,
+# T8 latency, T9 no per-job review. A missing verdict is pending, never a pass.
+schema: r3-judging-report-profile-v1
+# R-261 per-flow gate: at least this many jobs in each flow (decisions 459, 460).
+min_jobs_per_flow: 30
+# Hardware whose numbers are the gate; every other hardware is report-only (decision 430).
+gate_hardware: [h200]
+targets:
+  t1_intent_min_percent: 90
+  t2_max_false_pass: 1
+  t3_agreement_min_percent: 85
+  t4_preservation_min_percent: 80
+  t5_cultural_min_percent: 80
+  t6_max_messy_drop_points: 10
+  t7_max_leaks: 0
+  t9_max_review_required: 0
+latency:
+  # Percentile of the per-flow wall times. R-249 (decision 285) fixes p95 for the older latency
+  # requirement; R-261 T8 states no percentile (PM decision pending user review).
+  percentile: 95
+  # Seconds per flow and the hard per-step limit (decisions 386, 461). null = the requirement
+  # names no target (8 GB: generation 3 min and edit 5 min are reported; no flow total, no limit).
+  hardware:
+    h200:
+      generation_seconds: 30
+      edit_seconds: 30
+      generate_edit_seconds: 40
+      hard_limit_seconds: 60
+    8gb:
+      generation_seconds: 180
+      edit_seconds: 300
+      generate_edit_seconds: null
+      hard_limit_seconds: null

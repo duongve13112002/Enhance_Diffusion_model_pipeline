@@ -49,6 +49,7 @@ from image_correction.reference_downscale import (
     downscale_reference_png,
 )
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import is_partial_overlay
 from tests.unit.auto_reference_doubles import Ref
 from tests.unit.generation_acceptance_doubles import count_ledger
 from tests.unit.generation_pipeline_doubles import GENERATOR, pipeline_settings
@@ -90,6 +91,12 @@ NO_LISTENER_PROFILES = {
     ),
 }
 PARTIAL_OVERLAYS = {
+    # Every other overlay below configs/ (the Vast arm and flow overlays) is found by directory.
+    **{
+        name: "overlay merged onto a full profile"
+        for name in _profiles_with_a_pipeline()
+        if is_partial_overlay(name)
+    },
     "configs/overlays/gemini-generator.example.yaml": "overlay merged onto a base profile",
     "configs/overlays/route-a-generation.example.yaml": "overlay merged onto a base profile",
     "configs/overlays/route-a-generation-context.example.yaml": (
@@ -110,6 +117,9 @@ SEND = GenerationReferenceSendSettings(
     max_decode_pixels=16_777_216,
     max_aspect_error=0.02,
     size_policy="keep_first_size",
+    # Decision 349: a long side is chosen (above every test image), so a reference above the
+    # hardware bound still shrinks to it; the unset case is tested on its own below.
+    reference_long_side=8192,
 )
 
 
@@ -444,7 +454,7 @@ def test_the_pipeline_requires_the_reference_send_block() -> None:
         GenerationPipelineSettings.model_validate(values)
 
 
-@pytest.mark.parametrize("name", sorted(_block()))
+@pytest.mark.parametrize("name", sorted(set(_block()) - {"reference_long_side"}))
 def test_every_reference_send_setting_must_be_declared(name: str) -> None:
     values = _block()
     del values[name]

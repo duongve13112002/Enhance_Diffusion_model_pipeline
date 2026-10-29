@@ -39,7 +39,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Final, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -70,6 +70,7 @@ MAX_SPEC_BYTES: Final = 1_048_576
 MAX_LABELS_BYTES: Final = 1_048_576
 MAX_RUN_DOCUMENT_BYTES: Final = 67_108_864
 MAX_RUNS: Final = 64
+MAX_RUN_CASES: Final = 10_000
 # Protocol-bound label values: a block that is missing, a field that is null.
 ABSENT: Final = "absent"
 UNSET: Final = "unset"
@@ -319,11 +320,20 @@ class _Strict(BaseModel):
 
 
 class ComparisonRunSpec(_Strict):
-    """One finished R3-E2E run folder (under ``runs/``) and its declared warm or cold state."""
+    """One finished R3-E2E run folder (under ``runs/``) and its declared warm or cold state.
+
+    ``case_ids`` (optional) selects the cases of a LARGER run that stands for a method in a
+    smaller comparison: a baseline arm whose configuration equals the main flow's reads the main
+    run's rows for the same cases instead of running again. The ids must name plan cases and
+    follow the plan's order; the report records them and the digest of the run summary.
+    """
 
     run_directory: str = Field(min_length=1, max_length=512)
     state: Literal["warm", "cold"]
     labels: str | None = Field(min_length=1, max_length=512)
+    case_ids: tuple[Annotated[str, Field(min_length=1, max_length=128)], ...] | None = Field(
+        default=None, min_length=1, max_length=MAX_RUN_CASES, strict=False
+    )
 
 
 class ComparisonSpec(_Strict):
@@ -387,6 +397,10 @@ class LoadedRun:
     cases: tuple[CaseIdentity, ...]
     jobs: tuple[JobRow, ...]
     labelled: bool
+    # The digest of the run summary the rows were read from, and the case ids a spec selected
+    # from a larger run (``None`` = the whole run): the record of a reused run.
+    summary_sha256: str = ""
+    selected_case_ids: tuple[str, ...] | None = None
 
 
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -402,7 +416,7 @@ def _no_constant(_name: str) -> Any:
     raise ValueError("non-finite number")
 
 
-def _read_document(path: Path, *, limit: int, code: str) -> Any:
+def _read_bytes(path: Path, *, limit: int, code: str) -> bytes:
     try:
         with path.open("rb") as handle:
             data = read_at_most(handle, limit + 1)
@@ -410,6 +424,14 @@ def _read_document(path: Path, *, limit: int, code: str) -> Any:
         raise ComparisonError(f"{code}_unreadable") from None
     if len(data) > limit:
         raise ComparisonError(f"{code}_too_large")
+    return data
+
+
+def _read_document(path: Path, *, limit: int, code: str) -> Any:
+    return _parse_document(_read_bytes(path, limit=limit, code=code), code=code)
+
+
+def _parse_document(data: bytes, *, code: str) -> Any:
     try:
         return loads_bounded(
             data,
@@ -648,12 +670,10 @@ def load_run(paths: ProjectPaths, spec: ComparisonRunSpec) -> LoadedRun:
     plan_sha, output_root, deadline, cases = _plan(
         _read_document(directory / "plan.json", limit=MAX_RUN_DOCUMENT_BYTES, code="plan")
     )
-    summary = _mapping(
-        _read_document(
-            directory / "run-summary.json", limit=MAX_RUN_DOCUMENT_BYTES, code="summary"
-        ),
-        "summary_invalid",
+    summary_bytes = _read_bytes(
+        directory / "run-summary.json", limit=MAX_RUN_DOCUMENT_BYTES, code="summary"
     )
+    summary = _mapping(_parse_document(summary_bytes, code="summary"), "summary_invalid")
     if "incomplete" in summary:
         # The run stopped on an unexpected error; its rows are not a measured run.
         raise ComparisonError("run_incomplete")
@@ -671,6 +691,17 @@ def load_run(paths: ProjectPaths, spec: ComparisonRunSpec) -> LoadedRun:
     if [job.case_id for job in jobs] != [item.case_id for item in cases]:
         # Every planned case has exactly one row, in plan order.
         raise ComparisonError("summary_cases_mismatch")
+    selected: tuple[str, ...] | None = None
+    if spec.case_ids is not None:
+        # A reused run stands in with the named cases only, in plan order, none invented.
+        wanted = set(spec.case_ids)
+        if len(wanted) != len(spec.case_ids) or not wanted <= case_ids:
+            raise ComparisonError("case_ids_unknown")
+        selected = tuple(item.case_id for item in cases if item.case_id in wanted)
+        if selected != spec.case_ids:
+            raise ComparisonError("case_ids_out_of_order")
+        cases = tuple(item for item in cases if item.case_id in wanted)
+        jobs = tuple(job for job in jobs if job.case_id in wanted)
     return LoadedRun(
         run_id=run_id,
         run_directory=directory.relative_to(paths.root).as_posix(),
@@ -683,6 +714,8 @@ def load_run(paths: ProjectPaths, spec: ComparisonRunSpec) -> LoadedRun:
         cases=cases,
         jobs=jobs,
         labelled=spec.labels is not None,
+        summary_sha256=hashlib.sha256(summary_bytes).hexdigest(),
+        selected_case_ids=selected,
     )
 
 
@@ -921,6 +954,11 @@ def _group_document(
                 "run_directory": run.run_directory,
                 "plan_sha256": run.plan_sha256,
                 "job_deadline_seconds": run.job_deadline_seconds,
+                "summary_sha256": run.summary_sha256,
+                # Not null = a larger run read for these cases only (a reused baseline).
+                "selected_case_ids": (
+                    None if run.selected_case_ids is None else list(run.selected_case_ids)
+                ),
             }
             for run in runs
         ],

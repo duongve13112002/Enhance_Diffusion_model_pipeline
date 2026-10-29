@@ -323,6 +323,7 @@ def _executor(  # type: ignore[no-untyped-def]
                 source_bytes=SOURCE,
                 references=object(),
                 user_mask=user_mask,
+                user_references=(),
             )
 
     registry = Registry()
@@ -1070,6 +1071,7 @@ def _assert_post_admission_boundary(project_tmp, monkeypatch, mode):
         source_bytes=SOURCE,
         references=bind_schema_05_request(durable_request),
         user_mask=None,
+        user_references=(),
     )
     executor._runtime_loader = lambda: SimpleNamespace(load_request_assets=lambda *a, **k: assets)
     now = time.monotonic()

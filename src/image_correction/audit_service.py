@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from threading import Lock
 from types import MappingProxyType
@@ -23,7 +24,9 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     EditOperationKind,
     Recommendation,
+    RequirementKind,
 )
+from image_correction.change_kinds import ChangeKindGate, ChangeKindGrant, grants_from_pairs
 from image_correction.contracts import (
     EXTRA_VLM_CALLS_UNRESOLVED,
     CorrectionPolicy,
@@ -124,12 +127,27 @@ class QwenAuditExecutionReceipt(BaseModel):
         return value
 
 
+class UngatedChangeKinds(Enum):
+    """The one named value that builds an invocation without the R-259 deployment ceiling."""
+
+    HARNESS_WITHOUT_DEPLOYMENT = "harness_without_deployment"
+
+
+# For a harness that runs no deployment profile (the Sprint 4 evaluation cases). Production
+# builders never pass it: they pass the profile's ``policy.change_kind_ceiling``.
+UNGATED_CHANGE_KINDS = UngatedChangeKinds.HARNESS_WITHOUT_DEPLOYMENT
+
+
 @dataclass(frozen=True, slots=True)
 class AuditInvocation:
     """Trusted application inputs for one audit without filesystem locations in prompts."""
 
     request: CorrectionRequest
     source_image: LocalImageAttachment
+    # R-259: the deployment ceiling, required so no caller gets the gate switched off by omission.
+    # The production builders pass the profile's ``policy.change_kind_ceiling``; a harness that
+    # never runs a deployment passes ``UNGATED_CHANGE_KINDS`` explicitly.
+    change_kind_ceiling: tuple[ChangeKindGrant, ...] | UngatedChangeKinds
     reference_images: tuple[LocalImageAttachment, ...] = ()
     knowledge_candidates: tuple[Mapping[str, Any], ...] = ()
     knowledge_candidate_ids: frozenset[str] = frozenset()
@@ -140,6 +158,14 @@ class AuditInvocation:
     trusted_requirement_ledger: RequirementLedger | None = None
 
     def __post_init__(self) -> None:
+        ceiling = self.change_kind_ceiling
+        if not isinstance(ceiling, UngatedChangeKinds) and (
+            not isinstance(ceiling, tuple)
+            or not all(isinstance(item, ChangeKindGrant) for item in ceiling)
+        ):
+            raise TypeError(
+                "change_kind_ceiling must be a tuple of ChangeKindGrant or UNGATED_CHANGE_KINDS"
+            )
         if self.source_image.manifest.label != "SOURCE":
             raise ValueError("audit source image must use the SOURCE label")
         generated = self.request.generated_image
@@ -200,6 +226,22 @@ class AuditInvocation:
     def images(self) -> tuple[LocalImageAttachment, ...]:
         return (self.source_image, *self.reference_images)
 
+    def change_kind_gate(self) -> ChangeKindGate | None:
+        """The R-259 gate: request grants and ceiling over the trusted ledger's tags."""
+
+        if isinstance(self.change_kind_ceiling, UngatedChangeKinds):
+            return None
+        ledger = self.trusted_requirement_ledger
+        items = () if ledger is None else ledger.requirements
+        return ChangeKindGate(
+            requested=grants_from_pairs(self.request.policy.effective_change_kinds()),
+            ceiling=self.change_kind_ceiling,
+            requirement_kinds={item.id: item.change_kind for item in items},
+            negative_requirement_ids=frozenset(
+                item.id for item in items if item.kind is RequirementKind.NEGATIVE
+            ),
+        )
+
     def validation_context(self) -> AuditPlanValidationContext:
         return AuditPlanValidationContext(
             original_prompt=self.request.original_prompt,
@@ -210,6 +252,7 @@ class AuditInvocation:
             reference_ids=frozenset(item.manifest.image_id for item in self.reference_images),
             reference_requirement_allowlist=self.reference_requirement_allowlist,
             policy=self.request.policy,
+            change_kind_gate=self.change_kind_gate(),
         )
 
 
@@ -229,6 +272,9 @@ class AuditExecution:
     # B4b: the observation verdicts of an observation-first audit, kept so a region re-plan can
     # re-run only the edit call on the same readings. None for any other protocol.
     observation: tuple[ObservationVerdict, ...] | None = None
+    # Decision 502: the model identity that answered each call of this audit (audit, placement
+    # and repair calls), in first-seen order without repeats. The receipt names only the last.
+    answerers: tuple[str, ...] = ()
 
 
 def _policy_limit(policy: CorrectionPolicy) -> int | None:
@@ -1040,6 +1086,9 @@ class QwenAuditService:
             review_reason_codes=review_reason_codes,
             placement_proposal=placement_proposal,
             observation=observation,
+            answerers=tuple(
+                dict.fromkeys(item.model_identity or item.model for item in raw_responses)
+            ),
         )
 
     def cancel(self, request_id: str) -> None:

@@ -46,6 +46,7 @@ from tests.config_factories import (
     managed_segmentation_settings,
     managed_vision_payload,
     verification_settings,
+    with_policy_flags,
 )
 from tests.support.resource_profiles import gpu_resource_overrides
 from tests.support.tracked_configs import tracked_configs
@@ -1510,7 +1511,7 @@ def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> 
     assert configured.requirement_planner.gemini_fallback.response_format_mode == "prompt_only"
     assert configured.policy.allow_global_edit is True
 
-    payload["policy"]["allow_global_edit"] = False
+    with_policy_flags(payload["policy"], allow_global_edit=False)
     restricted = RuntimeSettings.model_validate(payload)
     assert restricted.policy.allow_global_edit is False
 
@@ -1787,6 +1788,10 @@ def test_correction_profile_consumes_non_default_service_and_store_overrides(
     store["database_path"] = "./runs/test-correction/jobs.sqlite3"
     store["artifact_root"] = "./runs/test-correction/artifacts"
     review["mode"] = "always_review"
+    # A partial result needs the automatic review mode (decision 321(3)); the generation
+    # permission follows its deployment ceiling.
+    payload["policy"]["allow_partial_result"] = False
+    payload["generation_pipeline"]["correction"]["permissions"]["partial_result"] = False
     # The automatic_* keys are forbidden outside automatic mode (R3-AUTO-MODE).
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)

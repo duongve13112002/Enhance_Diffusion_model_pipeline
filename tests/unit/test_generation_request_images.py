@@ -46,7 +46,12 @@ from image_correction.generation_pipeline import (
 from image_correction.generation_resume import REQUEST_IMAGE_UNAVAILABLE
 from tests.config_factories import make_correction_api_limits
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
-from tests.unit.generation_pipeline_doubles import make_service
+from tests.unit.generation_pipeline_doubles import (
+    ScriptedStages,
+    make_service,
+    pipeline_settings,
+)
+from tests.unit.test_generation_correction_stage import StubCorrector, corrected
 from tests.unit.test_generation_http_client import adapter, real_app
 from tests.unit.test_generation_jobs_api import CONTRACT, KEY, build_app, client_for, limits, post
 from tests.unit.test_generation_resume_pipeline import crash, job_of, restart
@@ -182,6 +187,30 @@ def capture(service: GenerationPipelineService) -> list[tuple[bytes, ...]]:
     return seen
 
 
+def image_settings() -> Any:
+    """Correction on and one candidate by default: the shape an ``input_image`` edit needs."""
+
+    base = corrected()
+    return base.model_copy(update={"n": base.n.model_copy(update={"default": 1})})
+
+
+def reference_stages(settings: Any = None) -> ScriptedStages:
+    """A self-hosted generator that takes references (a hosted one refuses user references)."""
+
+    stages = ScriptedStages(settings or pipeline_settings())
+    stages.reference_family = "qwen_image"
+    return stages
+
+
+def images_service(root: Path, **kwargs: Any) -> Any:
+    """A service that admits either request-image kind on its own (never both in one request)."""
+
+    settings = image_settings()
+    stages = reference_stages(settings)
+    kwargs.setdefault("request_capabilities", ALL)
+    return make_service(root, stages, settings=settings, corrector=StubCorrector(), **kwargs)
+
+
 def full_submission(**fields: Any) -> GenerationSubmission:
     return GenerationSubmission(PROMPT_TAGS, **fields)
 
@@ -191,18 +220,21 @@ def full_submission(**fields: Any) -> GenerationSubmission:
 
 @pytest.mark.asyncio
 async def test_ac08_each_image_part_reaches_admission_in_declaration_order(tmp_path: Path) -> None:
-    service, _, _ = make_service(tmp_path, request_capabilities=ALL)
+    service, _, _ = images_service(tmp_path)
     seen = capture(service)
     fields = {
-        "input_image": declare(IMAGE_D, JPEG),
-        "user_references": [declare(IMAGE_A, label="hat"), declare(IMAGE_C, WEBP)],
+        "user_references": [
+            declare(IMAGE_D, JPEG),
+            declare(IMAGE_A, label="hat"),
+            declare(IMAGE_C, WEBP),
+        ],
     }
     # Parts arrive out of declaration order: the position comes from the part name.
     parts = [
-        ("user_reference-1", WEBP, IMAGE_C),
+        ("user_reference-2", WEBP, IMAGE_C),
         metadata(fields),
-        ("input_image", JPEG, IMAGE_D),
-        ("user_reference-0", PNG, IMAGE_A),
+        ("user_reference-0", JPEG, IMAGE_D),
+        ("user_reference-1", PNG, IMAGE_A),
     ]
     async with client_for(build_app(service)) as client:
         response = await send(client, parts)
@@ -210,8 +242,8 @@ async def test_ac08_each_image_part_reaches_admission_in_declaration_order(tmp_p
     assert seen == [(IMAGE_D, IMAGE_A, IMAGE_C)]
     expected = service._resolve(
         full_submission(
-            input_image=RequestImage(sha(IMAGE_D), JPEG),
             user_references=(
+                RequestImage(sha(IMAGE_D), JPEG),
                 RequestImage(sha(IMAGE_A), PNG, "hat"),
                 RequestImage(sha(IMAGE_C), WEBP),
             ),
@@ -258,7 +290,7 @@ async def test_a_multipart_submit_without_images_is_the_json_submit(tmp_path: Pa
 async def test_ac14_ac15_ac16_images_are_admitted_unconverted_under_their_raw_digest(
     tmp_path: Path, data: bytes, media_type: str, check: Callable[[Image.Image], bool]
 ) -> None:
-    service, _, _ = make_service(tmp_path, request_capabilities=ALL)
+    service, _, _ = images_service(tmp_path)
     seen = capture(service)
     async with client_for(build_app(service)) as client:
         response = await send(
@@ -430,7 +462,7 @@ async def test_ac09_ac13_ac18_a_part_outside_its_declaration_is_refused_by_name(
     tmp_path: Path, case: str
 ) -> None:
     parts, status, code = REFUSALS[case]()
-    service, stages, store = make_service(tmp_path, request_capabilities=ALL)
+    service, stages, store = images_service(tmp_path)
     async with client_for(build_app(service)) as client:
         response = await send(client, parts)
     assert (response.status_code, response.json()) == (status, {"error": code})
@@ -441,7 +473,7 @@ async def test_ac09_ac13_ac18_a_part_outside_its_declaration_is_refused_by_name(
 @pytest.mark.parametrize("name", UNKNOWN_NAMES)
 @pytest.mark.asyncio
 async def test_a_part_name_outside_the_protocol_is_refused(tmp_path: Path, name: str) -> None:
-    service, stages, store = make_service(tmp_path, request_capabilities=ALL)
+    service, stages, store = images_service(tmp_path)
     parts = [metadata({"user_references": [declare(IMAGE_A)]}), (name, PNG, IMAGE_A)]
     async with client_for(build_app(service)) as client:
         response = await send(client, parts)
@@ -482,7 +514,7 @@ LIMIT_CASES: dict[str, Callable[[], tuple[dict[str, int], list[tuple[str, str, b
 @pytest.mark.asyncio
 async def test_a_body_over_a_listener_multipart_bound_is_413(tmp_path: Path, case: str) -> None:
     update, parts = LIMIT_CASES[case]()
-    service, stages, store = make_service(tmp_path, request_capabilities=ALL)
+    service, stages, store = images_service(tmp_path)
     bounded = limits(multipart=make_correction_api_limits(**{"max_metadata_bytes": 4096, **update}))
     async with client_for(build_app(service, bounded)) as client:
         response = await send(client, parts)
@@ -496,7 +528,7 @@ async def test_a_body_over_a_listener_multipart_bound_is_413(tmp_path: Path, cas
 
 @pytest.mark.asyncio
 async def test_the_listener_pixel_bound_is_the_configured_value(tmp_path: Path) -> None:
-    service, _, store = make_service(tmp_path, request_capabilities=ALL)
+    service, _, store = images_service(tmp_path)
     bounded = limits(
         multipart=make_correction_api_limits(max_metadata_bytes=4096, max_image_pixels=63)
     )
@@ -521,7 +553,7 @@ async def test_the_listener_pixel_bound_is_the_configured_value(tmp_path: Path) 
 )
 @pytest.mark.asyncio
 async def test_an_invalid_multipart_envelope_is_422(tmp_path: Path, content_type: str) -> None:
-    service, stages, store = make_service(tmp_path, request_capabilities=ALL)
+    service, stages, store = images_service(tmp_path)
     async with client_for(build_app(service)) as client:
         response = await send(client, [metadata({})], content_type=content_type)
     assert (response.status_code, response.json()) == (
@@ -534,7 +566,7 @@ async def test_an_invalid_multipart_envelope_is_422(tmp_path: Path, content_type
 
 @pytest.mark.asyncio
 async def test_another_multipart_type_is_not_read_as_a_form(tmp_path: Path) -> None:
-    service, _, store = make_service(tmp_path, request_capabilities=ALL)
+    service, _, store = images_service(tmp_path)
     async with client_for(build_app(service)) as client:
         response = await send(
             client, one_input(IMAGE_A), content_type=f"multipart/mixed; boundary={BOUNDARY}"
@@ -556,7 +588,10 @@ async def test_the_production_gate_refuses_images_before_any_header_is_read(
     monkeypatch.setattr(
         generation_jobs_api, "read_encoded_image_header", lambda data, **_: reads.append(data)
     )
-    service, stages, store = make_service(tmp_path)
+    # A deployment that does not name the image fields refuses them before any header is read.
+    service, stages, store = images_service(
+        tmp_path, request_capabilities=frozenset({"aspect_ratio", "size"})
+    )
     bomb = declared_png(30_000, 30_000)
     if field == "input_image":
         parts = one_input(bomb)
@@ -571,7 +606,7 @@ async def test_the_production_gate_refuses_images_before_any_header_is_read(
 
 @pytest.mark.asyncio
 async def test_a_json_body_that_declares_images_is_refused_without_a_job(tmp_path: Path) -> None:
-    service, stages, store = make_service(tmp_path, request_capabilities=ALL)
+    service, stages, store = images_service(tmp_path)
     async with client_for(build_app(service)) as client:
         response = await post(client, {"prompt": PROMPT_TAGS, "input_image": declare(IMAGE_A)})
     assert (response.status_code, response.json()) == (
@@ -584,7 +619,7 @@ async def test_a_json_body_that_declares_images_is_refused_without_a_job(tmp_pat
 
 @pytest.mark.asyncio
 async def test_ac28_another_image_under_the_same_key_is_409(tmp_path: Path) -> None:
-    service, stages, _ = make_service(tmp_path, request_capabilities=ALL)
+    service, stages, _ = images_service(tmp_path)
     async with client_for(build_app(service)) as client:
         created = await send(client, one_input(IMAGE_A))
         changed = await send(client, one_input(IMAGE_B))
@@ -632,7 +667,7 @@ def raw_form(parts: list[tuple[str, str, bytes]], dispositions: dict[str, str]) 
 async def test_a_repeated_or_extended_disposition_parameter_is_refused_on_the_generation_route(
     tmp_path: Path, template: str, admitted: bool
 ) -> None:
-    service, stages, store = make_service(tmp_path, request_capabilities=ALL)
+    service, stages, store = images_service(tmp_path)
     parts = one_input(IMAGE_A)
     dispositions = {
         "metadata": 'name="metadata"; filename="part.bin"',
@@ -698,7 +733,10 @@ def test_property_parts_bind_by_name_and_return_in_declaration_order(
 ) -> None:
     head = ["input_image"] if has_input else []
     names = head + [f"user_reference-{index}" for index in range(references)]
-    service = make_service(tmp_path, request_capabilities=ALL)[0]
+    service = images_service(tmp_path)[0]
+    # Labelled double: admission of the input-plus-references combination is covered in
+    # test_generation_batch_e1_pipeline.py; this property is only the part binding.
+    service._check_request_images = lambda *_args: None  # type: ignore[method-assign]
     try:
         resolved = service._resolve(
             full_submission(
@@ -732,11 +770,14 @@ def test_property_parts_bind_by_name_and_return_in_declaration_order(
 
 @pytest.mark.asyncio
 async def test_the_http_client_submits_images_the_route_admits(tmp_path: Path) -> None:
-    service, _, _ = make_service(tmp_path, request_capabilities=ALL)
+    service, _, _ = images_service(tmp_path)
     seen = capture(service)
     submission = full_submission(
-        input_image=RequestImage(sha(IMAGE_D), JPEG),
-        user_references=(RequestImage(sha(IMAGE_A), PNG, "hat"), RequestImage(sha(IMAGE_C), WEBP)),
+        user_references=(
+            RequestImage(sha(IMAGE_D), JPEG),
+            RequestImage(sha(IMAGE_A), PNG, "hat"),
+            RequestImage(sha(IMAGE_C), WEBP),
+        ),
     )
     http = adapter(httpx.ASGITransport(app=real_app(service)))
     try:
@@ -803,7 +844,7 @@ async def test_the_client_refuses_an_unlisted_declared_media_type_before_any_req
     with pytest.raises(GenerationPipelineError) as refused:
         generation_http_client._encode_multipart(submission, b"{}", (IMAGE_A,))
     assert (refused.value.code, refused.value.status) == (code, 400)
-    service, _, _ = make_service(tmp_path, request_capabilities=ALL)
+    service, _, _ = images_service(tmp_path)
     seen = capture(service)
     http = adapter(httpx.ASGITransport(app=real_app(service)))
     try:
@@ -824,8 +865,11 @@ async def test_the_client_refuses_an_unlisted_declared_media_type_before_any_req
 V2_IMAGES = (IMAGE_D, IMAGE_A, IMAGE_C)
 V2_SUBMISSION = full_submission(
     n=2,
-    input_image=RequestImage(sha(IMAGE_D), JPEG),
-    user_references=(RequestImage(sha(IMAGE_A), PNG, "hat"), RequestImage(sha(IMAGE_C), WEBP)),
+    user_references=(
+        RequestImage(sha(IMAGE_D), JPEG),
+        RequestImage(sha(IMAGE_A), PNG, "hat"),
+        RequestImage(sha(IMAGE_C), WEBP),
+    ),
 )
 
 
@@ -835,6 +879,7 @@ async def crashed_v2(tmp_path: Path) -> Any:
         at="plan",
         submission=V2_SUBMISSION,
         images=V2_IMAGES,
+        stages=reference_stages(),
         service_kwargs={"request_capabilities": ALL},
     )
 
@@ -859,7 +904,9 @@ async def test_ac05_request_images_are_stored_and_restored_on_resume(
         return images
 
     monkeypatch.setattr(GenerationPipelineService, "_restore_request_images", spy)
-    service, second, _ = await restart(crashed, tmp_path, request_capabilities=ALL)
+    service, second, _ = await restart(
+        crashed, tmp_path, stages=reference_stages(), request_capabilities=ALL
+    )
     assert restored == [V2_IMAGES]
     assert second.names()[:2] == ["resume", "plan"]
     assert job_of(crashed).state is GenerationJobState.COMPLETED
@@ -905,7 +952,9 @@ async def test_a_request_image_that_no_longer_matches_refuses_the_resume(
 ) -> None:
     crashed = await crashed_v2(tmp_path)
     _rewrite(crashed, ordinal, data=data, row=row)
-    service, second, recovered = await restart(crashed, tmp_path, request_capabilities=ALL)
+    service, second, recovered = await restart(
+        crashed, tmp_path, stages=reference_stages(), request_capabilities=ALL
+    )
     assert recovered == ((crashed.job_id, GenerationJobState.FAILED, REQUEST_IMAGE_UNAVAILABLE),)
     assert second.names() == []
     assert job_of(crashed).record["failure"] == REQUEST_IMAGE_UNAVAILABLE
@@ -918,7 +967,11 @@ async def test_ac10_a_v2_job_with_images_under_another_configuration_ends_config
 ) -> None:
     crashed = await crashed_v2(tmp_path)
     service, second, recovered = await restart(
-        crashed, tmp_path, config_sha256="e" * 64, request_capabilities=ALL
+        crashed,
+        tmp_path,
+        stages=reference_stages(),
+        config_sha256="e" * 64,
+        request_capabilities=ALL,
     )
     assert recovered == ((crashed.job_id, GenerationJobState.FAILED, "config_changed"),)
     assert second.names() == []
@@ -927,7 +980,8 @@ async def test_ac10_a_v2_job_with_images_under_another_configuration_ends_config
 
 @pytest.mark.asyncio
 async def test_request_images_are_not_stored_under_the_fail_policy(tmp_path: Path) -> None:
-    service, _, store = make_service(tmp_path, request_capabilities=ALL)
+    stages = reference_stages()
+    service, _, store = make_service(tmp_path, stages, request_capabilities=ALL)
     job, created = await service.submit(
         actor_id="a", idempotency_key="k", submission=V2_SUBMISSION, images=V2_IMAGES
     )

@@ -13,7 +13,9 @@ import pytest
 import yaml
 
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import is_partial_overlay
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = (
@@ -34,6 +36,7 @@ FIELDS = (
     "max_placement_context_bytes",
     "review_page_enabled",
     "review_page_name",
+    "post_edit_verification",  # decision 502
 )
 # R-255: declared by every profile; ``editor_placed`` is an explicit null when unused.
 ADD_PLACEMENT_FIELDS = frozenset(
@@ -70,6 +73,11 @@ def test_committed_profiles_declare_every_automatic_add_value(path: str) -> None
     assert declared.max_placement_context_bytes == 4096
     assert declared.review_page_enabled is True
     assert declared.review_page_name == "add-review.html"
+    # Decision 502: every committed profile lists the independent verifier explicitly.
+    assert declared.post_edit_verification.pass_policy == "independent"
+    assert [(v.provider_id, v.model_id) for v in declared.post_edit_verification.verifiers] == [
+        ("claude", "claude-haiku-5-5")
+    ]
 
 
 def test_every_automatic_review_profile_adds_several_objects_through_the_reading_planner() -> None:
@@ -185,6 +193,7 @@ def test_automatic_add_requires_review_mode_automatic() -> None:
     data = payload()
     review = data["correction"]["review"]
     review["mode"] = "always_review"
+    without_partial_results(data)
     review.pop("automatic_protected_evidence")
     review.pop("automatic_global_pass")
     with pytest.raises(ValueError, match="require review mode automatic"):
@@ -335,3 +344,223 @@ def test_profiles_without_the_block_keep_automatic_add_off() -> None:
     data["placement_planning"]["max_placements_per_audit"] = 1
     loaded = RuntimeSettings.model_validate(data)
     assert loaded.correction is not None and loaded.correction.review.automatic_add is None
+
+
+# Decision 502 (R-261): the independent post-edit verifier list is a validated profile value.
+
+HAIKU_ENTRY = {"provider_id": "claude", "model_id": "claude-haiku-5-5"}
+ZERO_WIDTH = chr(0x200B)
+CYRILLIC_A = chr(0x430)
+FULLWIDTH_Q = chr(0xFF51)
+
+
+def post_edit(data: dict[str, Any]) -> dict[str, Any]:
+    block = automatic_add(data)["post_edit_verification"]
+    assert isinstance(block, dict)
+    return block
+
+
+@pytest.mark.parametrize("field", ["pass_policy", "verifiers", "not_applicable_kinds"])
+def test_a_missing_post_edit_verification_field_is_refused(field: str) -> None:
+    data = payload()
+    del post_edit(data)[field]
+    with pytest.raises(ValueError, match=field):
+        RuntimeSettings.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"pass_policy": "trusted"}, "pass_policy"),
+        ({"pass_policy": "Independent"}, "pass_policy"),
+        ({"pass_policy": None}, "pass_policy"),
+        ({"verifiers": None}, "verifiers"),
+        ({"verifiers": "claude"}, "verifiers"),
+        ({"verifiers": []}, "exactly when pass_policy is independent"),
+        ({"pass_policy": "unverified"}, "exactly when pass_policy is independent"),
+        ({"verifiers": [HAIKU_ENTRY, HAIKU_ENTRY]}, "must be unique"),
+        ({"verifiers": [{"provider_id": "claude"}]}, "model_id"),
+        ({"verifiers": [{"model_id": "claude-haiku-5-5"}]}, "provider_id"),
+        ({"verifiers": [{**HAIKU_ENTRY, "note": "x"}]}, "note"),
+        ({"verifiers": [{**HAIKU_ENTRY, "provider_id": "claude-api"}]}, "provider"),
+        ({"verifiers": [{**HAIKU_ENTRY, "provider_id": "Claude"}]}, "provider"),
+        ({"verifiers": [{**HAIKU_ENTRY, "provider_id": "openai"}]}, "provider"),
+        ({"verifiers": [{**HAIKU_ENTRY, "provider_id": "gemini"}]}, "no verifier adapter"),
+        ({"verifiers": [{**HAIKU_ENTRY, "model_id": "Claude-Haiku-5-5"}]}, "model_id"),
+        ({"verifiers": [{**HAIKU_ENTRY, "model_id": f"claude-haiku-5{ZERO_WIDTH}-5"}]}, "model_id"),
+        ({"verifiers": [{**HAIKU_ENTRY, "model_id": f"cl{CYRILLIC_A}ude-haiku-5-5"}]}, "model_id"),
+        ({"verifiers": [{**HAIKU_ENTRY, "model_id": f"{FULLWIDTH_Q}wen35-2b"}]}, "model_id"),
+        ({"verifiers": [{**HAIKU_ENTRY, "model_id": "ab"}]}, "model_id"),
+        ({"verifiers": [{**HAIKU_ENTRY, "model_id": ""}]}, "model_id"),
+        # T-PLACE-NA: the kinds the verifier may itself judge not_applicable.
+        ({"not_applicable_kinds": None}, "not_applicable_kinds"),
+        ({"not_applicable_kinds": "global"}, "not_applicable_kinds"),
+        ({"not_applicable_kinds": ["mood"]}, "unique requirement kinds"),
+        ({"not_applicable_kinds": ["Global"]}, "unique requirement kinds"),
+        ({"not_applicable_kinds": ["global", "global"]}, "unique requirement kinds"),
+        ({"not_applicable_kinds": ["negative"]}, "negative or count"),
+        ({"not_applicable_kinds": ["global", "count"]}, "negative or count"),
+        ({"not_applicable_kinds": [3]}, "not_applicable_kinds"),
+    ],
+)
+def test_an_invalid_post_edit_verification_value_is_refused(
+    changes: dict[str, Any], message: str
+) -> None:
+    data = payload()
+    post_edit(data).update(changes)
+    with pytest.raises(ValueError, match=message):
+        RuntimeSettings.model_validate(data)
+
+
+@pytest.mark.parametrize("padded", ["claude-haiku-5-5 ", " claude-haiku-5-5", "claude-haiku-5-5\n"])
+def test_a_padded_model_id_is_stored_as_the_exact_id(padded: str) -> None:
+    # The config model strips surrounding whitespace, so the stored id is the clean one and
+    # the judge's exact list match never sees the padding.
+    data = payload()
+    post_edit(data)["verifiers"] = [{**HAIKU_ENTRY, "model_id": padded}]
+    loaded = RuntimeSettings.model_validate(data)
+    declared = loaded.correction.review.automatic_add  # type: ignore[union-attr]
+    assert [item.model_id for item in declared.post_edit_verification.verifiers] == [
+        "claude-haiku-5-5"
+    ]
+
+
+def test_a_listed_verifier_equal_to_the_planner_model_is_refused_at_load() -> None:
+    data = payload()
+    loaded = RuntimeSettings.model_validate(data)
+    planner = loaded.vlm.descriptor("planner").model_id  # type: ignore[union-attr]
+    post_edit(data)["verifiers"] = [{"provider_id": "local", "model_id": planner}]
+    with pytest.raises(ValueError, match="differ from the model that placed"):
+        RuntimeSettings.model_validate(data)
+
+
+@pytest.mark.parametrize("planner_id", ["Qwen35-2B", "qwen35-2b", " qwen35-2b ", "QWEN35-2b"])
+def test_case_and_spacing_variants_of_the_planner_id_are_the_planner(planner_id: str) -> None:
+    # PM answer 3: the load-time check compares the normal form, so a list entry that spells
+    # the planner differently is still refused (the pattern only admits the lowercase form).
+    from types import SimpleNamespace
+
+    from image_correction.config import PostEditVerificationSettings
+
+    stub = SimpleNamespace(
+        vlm=SimpleNamespace(descriptor=lambda _role: SimpleNamespace(model_id=planner_id))
+    )
+    block = PostEditVerificationSettings.model_validate(
+        {
+            "pass_policy": "independent",
+            "verifiers": [{"provider_id": "local", "model_id": "qwen35-2b"}],
+            "not_applicable_kinds": [],
+        }
+    )
+    with pytest.raises(ValueError, match="differ from the model that placed"):
+        RuntimeSettings._validate_post_edit_verifiers(stub, block)  # type: ignore[arg-type]
+
+
+def test_non_default_post_edit_verification_reaches_the_coordinator_policy() -> None:
+    from image_correction.candidate_coordinator import _placement_verification_policy
+
+    data = payload()
+    post_edit(data).update(
+        verifiers=[HAIKU_ENTRY, {"provider_id": "local", "model_id": "other-verifier-7b"}]
+    )
+    loaded = RuntimeSettings.model_validate(data)
+    declared = loaded.correction.review.automatic_add  # type: ignore[union-attr]
+    policy = _placement_verification_policy(declared)
+    assert policy.pass_policy == "independent"
+    assert [(item.provider_id, item.model_id) for item in policy.verifiers] == [
+        ("claude", "claude-haiku-5-5"),
+        ("local", "other-verifier-7b"),
+    ]
+    off = payload()
+    post_edit(off).update(pass_policy="unverified", verifiers=[])
+    loaded_off = RuntimeSettings.model_validate(off)
+    declared = loaded_off.correction.review.automatic_add  # type: ignore[union-attr]
+    assert _placement_verification_policy(declared).pass_policy == "unverified"
+    assert _placement_verification_policy(declared).verifiers == ()
+
+
+@pytest.mark.parametrize(
+    ("kinds", "expected"),
+    [
+        ([], frozenset()),
+        (["global"], {"global"}),
+        (["global", "attribute"], {"global", "attribute"}),
+    ],
+)
+def test_non_default_not_applicable_kinds_reach_the_policy_and_the_verifier(
+    kinds: list[str], expected: set[str]
+) -> None:
+    # T-PLACE-NA override test: the profile list is the one source of both the judge's kinds and
+    # the kinds the verifier request offers the not_applicable answer on.
+    from image_correction.candidate_coordinator import _placement_verification_policy
+
+    data = payload()
+    post_edit(data)["not_applicable_kinds"] = kinds
+    loaded = RuntimeSettings.model_validate(data)
+    declared = loaded.correction.review.automatic_add  # type: ignore[union-attr]
+    assert _placement_verification_policy(declared).not_applicable_kinds == frozenset(expected)
+    assert frozenset(declared.post_edit_verification.not_applicable_kinds) == frozenset(expected)
+
+
+def test_every_committed_profile_with_automatic_add_lists_its_post_edit_verifiers() -> None:
+    swept = []
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
+        if is_partial_overlay(path.relative_to(ROOT).as_posix()):
+            continue
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        review = (raw.get("correction") or {}).get("review") if isinstance(raw, dict) else None
+        block = review.get("automatic_add") if isinstance(review, dict) else None
+        if not isinstance(block, dict):
+            continue
+        swept.append(path.name)
+        declared = block["post_edit_verification"]
+        assert declared["pass_policy"] in ("unverified", "independent"), path
+        assert bool(declared["verifiers"]) == (declared["pass_policy"] == "independent"), path
+        # T-PLACE-NA: every committed profile declares the list, today's value is [global].
+        assert declared["not_applicable_kinds"] == ["global"], path
+    assert len(swept) >= len(PROFILES)
+
+
+@pytest.mark.parametrize("path", PROFILES)
+def test_a_verification_block_outside_the_verifier_list_fails_closed_with_a_named_reason(
+    path: str,
+) -> None:
+    # F3 (QA round 1, PL-6/PL-18 refusal kept): no load-time relation between ``verification``
+    # and the list; the mismatch ends G17 at run time with one closed reason, never a pass.
+    from image_correction import placement_verification as pv
+    from image_correction.candidate_coordinator import _placement_verification_policy
+
+    loaded = RuntimeSettings.model_validate(payload(path))
+    declared = loaded.correction.review.automatic_add  # type: ignore[union-attr]
+    verification = loaded.verification
+    if declared is None or verification is None or loaded.vlm is None:
+        pytest.skip("profile has no automatic ADD block, verification block or planner role")
+    policy = _placement_verification_policy(declared)
+    planner = ("local", loaded.vlm.descriptor("planner").model_id)
+    verifier = (verification.provider_id, verification.model_id)
+    assert verifier not in {(item.provider_id, item.model_id) for item in policy.verifiers}
+    same = pv.normalized_model_id(verifier[1]) == pv.normalized_model_id(planner[1])
+    facts = pv.VerifierFacts(
+        planner=planner,
+        verifier=verifier,
+        members=(verifier,),
+        relation="same_model" if same else "same_provider_different_model",
+        independent=not same,
+        live=True,
+        candidate_sha256="c" * 64,
+    )
+    checks = pv.CheckFacts(
+        full_pass=True,
+        trusted=True,
+        decision_candidate_sha256="c" * 64,
+        requirements=(("q0", "satisfied"),),
+        preservation=("passed",),
+        required_ids=("q0",),
+        plan_bound=True,
+    )
+    judgement = pv.judge_placement_verification(
+        policy=policy, placers=frozenset({planner}), verifier=facts, checks=checks
+    )
+    assert judgement.reasons == (
+        pv.REASON_NOT_INDEPENDENT if same else pv.REASON_VERIFIER_NOT_LISTED,
+    )

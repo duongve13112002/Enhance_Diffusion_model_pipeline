@@ -311,6 +311,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "image_transfer.py",
     "call_limits.py",
     "language_tag.py",
+    "licence_provenance.py",
+    "likeness_block.py",
     "method_registry.py",
     "resource_envelope.py",
     # R3-SERVICE-RESOURCES B1: the shared resource block, its admission and the embedding
@@ -337,6 +339,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "paths.py",
     "safe_artifact_io.py",
     "wait_limits.py",
+    "word_boundaries.py",
     "correction_production.py",
     "correction_composition.py",
     "candidate_coordinator.py",
@@ -395,6 +398,7 @@ HTTP_IMPLEMENTATION_FILES = (
     # reference binding, verification, gate and VLM request modules, which WP12-B2d had
     # excluded. Only other CLI commands, services and route types stay unhashed.
     "audit_plan.py",
+    "change_kinds.py",
     "audit_service.py",
     # R3-AUTO-ADD: the automatic ADD selection record and its offline review page.
     "automatic_add_review_page.py",
@@ -502,6 +506,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "correction_gate.py",
     "correction_jobs.py",
     "correction_jobs_api.py",
+    "correction_licence.py",
     "correction_runtime.py",
     "evaluation_replay.py",
     "gemini_call_ledger.py",
@@ -536,6 +541,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "reviewed_ledger.py",
     "reviewed_placement.py",
     "placement_authority.py",
+    "placement_verification.py",
     "reviewed_plan_lineage.py",
     "rights_classes.py",
     "route_a_credential_shape.py",
@@ -550,6 +556,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "technical_verifier.py",
     "structural_verification.py",
     "user_mask.py",
+    "user_supplied_references.py",
+    "variant_selection.py",
     "verification_contracts.py",
     "verification_merge.py",
     "visual_composition.py",

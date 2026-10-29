@@ -361,7 +361,21 @@ policy:
   allow_pose_change: true
   allow_layout_change: true
   allow_global_edit: true
-  allow_partial_result: false
+  # Decision 499(2): a request may ask for a labelled partial result; it is never a pass.
+  allow_partial_result: true
+  # R-259: the three flags above translated into change kinds (decision 512). Identity, age or
+  # gender, expression, viewpoint and text stay off until a measured round.
+  change_kind_ceiling:
+    - {kind: attribute, scope: target}
+    - {kind: object_add, scope: target}
+    - {kind: object_remove, scope: target}
+    - {kind: object_replace, scope: target}
+    - {kind: count, scope: target}
+    - {kind: pose, scope: target}
+    - {kind: layout, scope: target}
+    - {kind: background, scope: whole_image}
+    - {kind: lighting_or_time, scope: whole_image}
+    - {kind: style, scope: whole_image}
   placement_approval: review_required
   preservation_mode: semantic
   require_same_size: true
@@ -583,6 +597,22 @@ correction:
       # editor_placed:
       #   pass_policy: unverified
       #   timeout_seconds: 60.0
+      # Decision 502 (R-261): who may attest a boxes-mode automatic placement. independent
+      # lets it pass only when the final image was verified by a listed model that is not
+      # the placement (planner) model, bound to the placer's stored identity; the count
+      # still needs the qualified route (decisions 309, 316) and the verifier in use is the
+      # verification block. Listing a model attests nothing by itself. unverified (with
+      # verifiers: []) keeps every automatic placement completed_unverified. Required;
+      # not read in editor_placed mode; a listed model equal to the planner model is refused.
+      post_edit_verification:
+        pass_policy: independent
+        verifiers:
+          - provider_id: claude
+            model_id: claude-haiku-5-5
+        # Requirement kinds whose placer-marked not_applicable row the independent verifier may
+        # itself judge not_applicable (a non-visual clause such as a mood). Required; [] keeps
+        # every such row required satisfied. negative and count are refused.
+        not_applicable_kinds: [global]
     # Decision 295 F2 (R-073, R-195): automatic REMOVE-k of a typed exact counted
     # surplus ("make it 5 apples" with 7 visible, "remove one of the cups"). The audit
     # VLM picks exactly k of the frozen SAM instances (at most

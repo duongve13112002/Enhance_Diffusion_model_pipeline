@@ -476,6 +476,92 @@ def test_read_plan_path_containment_and_hash(tmp_path: Path) -> None:
     assert digest == __import__("hashlib").sha256(data).hexdigest()
 
 
+_EVALUATION = _REPOSITORY / "configs" / "evaluation"
+_PROPOSALS = (
+    "r3-e2e-generation-plan.proposal-unfrozen.json",
+    "r3-e2e-edit-plan.proposal-unfrozen.json",
+    "r3-e2e-generate-edit-plan.proposal-unfrozen.json",
+)
+_CATEGORIES = {"obj", "attr", "cnt", "idn", "rel", "evt", "glb", "neg", "vn"}
+
+
+@pytest.mark.parametrize("name", _PROPOSALS)
+def test_a_proposal_unfrozen_job_set_is_refused_by_name_and_by_content(
+    tmp_path: Path, name: str
+) -> None:
+    """Decisions 459, 460, 483: an unapproved set can never be read as a registered plan."""
+
+    with pytest.raises(drv.E2EError) as by_name:
+        drv.read_plan(ProjectPaths(_REPOSITORY), Path("configs/evaluation") / name)
+    assert by_name.value.code == "plan_unfrozen_proposal"
+    document = _read(_EVALUATION / name)
+    with pytest.raises(drv.E2EError) as by_content:
+        drv.parse_plan(document)
+    assert by_content.value.code == "plan_unfrozen_proposal"
+    # The same bytes under an innocent file name are still refused (the content marker alone).
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "plan.json").write_bytes((_EVALUATION / name).read_bytes())
+    with pytest.raises(drv.E2EError) as renamed:
+        drv.read_plan(ProjectPaths(tmp_path), Path("configs/plan.json"))
+    assert renamed.value.code == "plan_unfrozen_proposal"
+
+
+def test_the_unfrozen_marker_in_a_file_name_alone_refuses_without_case_and_a_plain_name_reads(
+    tmp_path: Path,
+) -> None:
+    # Marker-free content: only the file name can refuse, so the name check is not masked.
+    (tmp_path / "configs").mkdir()
+    for name in ("plan.PROPOSAL-Unfrozen.json", "plan.proposal-unfrozen.json"):
+        (tmp_path / "configs" / name).write_bytes(_PLAN_EXAMPLE.read_bytes())
+        with pytest.raises(drv.E2EError) as caught:
+            drv.read_plan(ProjectPaths(tmp_path), Path("configs") / name)
+        assert caught.value.code == "plan_unfrozen_proposal"
+    (tmp_path / "configs" / "plan.json").write_bytes(_PLAN_EXAMPLE.read_bytes())
+    plan, digest = drv.read_plan(ProjectPaths(tmp_path), Path("configs/plan.json"))
+    assert plan.cases and len(digest) == 64
+
+
+@pytest.mark.parametrize("registered_set", ["Proposal-Unfrozen x", "  PROPOSAL-UNFROZEN"])
+def test_the_unfrozen_marker_is_matched_without_case_or_leading_blanks(
+    registered_set: str,
+) -> None:
+    with pytest.raises(drv.E2EError) as caught:
+        drv.parse_plan(_plan_dict(registered_set=registered_set))
+    assert caught.value.code == "plan_unfrozen_proposal"
+    assert drv.parse_plan(_plan_dict(registered_set="a set that names a proposal later"))
+
+
+def test_the_registered_marker_free_plans_still_parse() -> None:
+    """Non-default value: no marker, no refusal (the example plans parse above)."""
+
+    assert len(drv.parse_plan(_plan_dict()).cases) == 2
+
+
+def test_the_proposed_job_sets_have_thirty_jobs_spread_over_every_category() -> None:
+    """Decision 460: at least 30 jobs per flow; the drafts stay proposals, never registered."""
+
+    documents = {name: _read(_EVALUATION / name) for name in _PROPOSALS}
+    for name, document in documents.items():
+        assert document["registered_set"].startswith("PROPOSAL-UNFROZEN"), name
+        cases = document["cases"]
+        assert len(cases) >= 30, name
+        assert len({case["case_id"] for case in cases}) == len(cases), name
+        categories = {case["case_id"].split("-")[1] for case in cases}
+        assert categories == _CATEGORIES, name
+        assert all(case["prompt"].strip() for case in cases), name
+        # Without the marker the body is a valid plan (edit sources are not chosen yet, so only
+        # the parser is exercised, not the source check of read_plan).
+        unmarked = {**document, "registered_set": "approved copy of the draft"}
+        assert len(drv.parse_plan(unmarked).cases) == len(cases), name
+    assert not any(case["allow_cloud"] for case in documents[_PROPOSALS[0]]["cases"])
+    assert documents[_PROPOSALS[0]]["gemini_success_budget"] == 0
+    assert {case["source_sha256"] for case in documents[_PROPOSALS[1]]["cases"]} == {"0" * 64}
+    followups = _read(_EVALUATION / "r3-e2e-generate-edit-followups.proposal-unfrozen.json")
+    assert [row["case_id"] for row in followups["followups"]] == [
+        case["case_id"] for case in documents[_PROPOSALS[2]]["cases"]
+    ]
+
+
 def test_happy_path_writes_the_evidence_folder(tmp_path: Path) -> None:
     service = _completed_service("prompt a", "prompt b")
     counter = FakeCounter()

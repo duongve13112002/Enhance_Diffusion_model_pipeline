@@ -1,0 +1,22 @@
+# The Vast H200 rental's declared GPU service set (host-resources/1; R3 batch F, decisions
+# 399, 400, 455, 489): one H200 shared, by lease, by the 27B VLM and the concept-retrieval pool
+# (restorer and reranker, in process). The 4-GPU configs/hosts/gpu-host.example.yaml stays the
+# generic server example; this file is the single-GPU first rental.
+# vram_total_bytes: the NVIDIA H200 datasheet's 141 GB (decimal); unmeasured until the H200
+# round (replace it with the measured nvidia-smi memory.total in bytes; a service refuses a
+# total above its device's).
+schema_version: host-resources/1
+lease_directory: ./.tmp/gpu-leases
+gpus:
+- id: 0
+  vram_total_bytes: 141000000000
+members:
+- profile: ./configs/services/vlm-h200.example.yaml
+  kind: vlm
+  service_id: null
+- profile: ./configs/services/diacritics-restorer.example.yaml
+  kind: restorer
+  service_id: null
+- profile: ./configs/services/reranker.example.yaml
+  kind: reranker
+  service_id: null

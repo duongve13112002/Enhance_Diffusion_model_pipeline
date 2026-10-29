@@ -776,7 +776,10 @@ knowledge:
     lexical_form: unicode61_v1
     lexical_column_weights: {exact: 1.0}
     # Uses each user-declared rights class permits; a class absent here permits nothing.
-    rights_class_uses: {}
+    # Decision 498: one permissive class with every use; a record's own RightsPolicy and the
+    # request's allow_cloud still gate each use. A deployment may declare restrictive classes.
+    rights_class_uses:
+      rnd_noncommercial: [text_index, editor_reference, local_vlm, cloud_vlm, cloud_editor_reference, publish, training]
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
     lexical_weight: 0.45
@@ -873,6 +876,14 @@ policy:
   allow_layout_change: false
   allow_global_edit: false
   allow_partial_result: false
+  # R-259: the three flags above translated into change kinds (decision 512). Identity, age or
+  # gender, expression, viewpoint and text stay off until a measured round.
+  change_kind_ceiling:
+    - {kind: attribute, scope: target}
+    - {kind: object_add, scope: target}
+    - {kind: object_remove, scope: target}
+    - {kind: object_replace, scope: target}
+    - {kind: count, scope: target}
   placement_approval: review_required
   preservation_mode: semantic
   require_same_size: true

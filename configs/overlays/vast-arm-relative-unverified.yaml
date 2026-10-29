@@ -1,0 +1,8 @@
+# Vast experiment arm (R3 batch F; decisions 304, 305): relative counts end unverified (method A, no
+# extra call). Applied after vast-edit.yaml; compared with vast-arm-relative-cross-check.yaml
+# (comparison group `relative-count`). Not a runtime profile.
+count_verification:
+  relative_count:
+    method: unverified
+    source_counter: null
+  sam: null

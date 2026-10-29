@@ -69,6 +69,8 @@ Fields: `id`, `requirement_ids`, `operation`, `target_entity_ids`, `region_ids`,
 
 `operation`: `attribute|add|remove|replace|reshape_pose|interaction|relation|global`.
 
+`change_kind` (R-259, optional, omitted from the dump while absent so stored plan digests are unchanged): one of the 15 `ChangeKind` values. The application, never the model, stamps it from the ledger: it is the one kind shared by every requirement the edit binds, and stays empty when the bound requirements disagree or carry none. When the validation context carries a `change_kind_gate` (built by `AuditInvocation.change_kind_gate()` from the request grants, the deployment `policy.change_kind_ceiling` and the trusted ledger tags; built only from a required `AuditInvocation.change_kind_ceiling`; a harness without a deployment profile passes the named opt-out `UNGATED_CHANGE_KINDS` and gets no gate, and `None` or any non-grant value is refused), every edit must pass it or the plan is refused with `change_kind_untagged`, `change_kind_mismatch`, `change_kind_binding_ambiguous`, `change_kind_not_permitted`, `change_kind_above_ceiling` or `change_kind_scope_not_permitted`. The scope is `whole_image` for a `global` operation or region and `target` otherwise. A negative requirement authorises nothing. The gate runs in addition to the three flag checks above, which stay unchanged.
+
 Every edit must address a violated requirement or a justified dependency. Adding absent people may address a violated entity requirement and its currently unverifiable dependent event, but cannot claim to have observed their current pose. Reference IDs identify real supplied images with validated roles; no paths or URLs may be invented.
 
 ## QueryRequest

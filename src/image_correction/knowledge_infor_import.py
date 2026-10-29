@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
@@ -53,6 +53,7 @@ from image_correction.knowledge_curator_import import (
     PlannedImport,
     RightsClassRule,
     RightsGrant,
+    cloud_retention_for,
     concept_id_for,
     describe_validation_error,
     draft_record,
@@ -167,6 +168,61 @@ class InforFolder:
     infor_sha256: str
     text: InforText
     images: tuple[ImageInfo, ...]
+    # Decision 357: the sidecar's variant tag per image sha256 (empty without a sidecar) and the
+    # sidecar's own digest, kept in the provenance of the records it tags.
+    variants: Mapping[str, str] = field(default_factory=dict)
+    variants_sha256: str | None = None
+
+
+def parse_variants(
+    data: bytes,
+    *,
+    max_bytes: int,
+    description: str,
+    image_names: Mapping[str, str],
+) -> dict[str, str]:
+    """Split a ``variants.txt`` sidecar into a variant tag per image.
+
+    Each non-blank line is ``<image file name><TAB><tag>``. The file is strict UTF-8 (a leading
+    BOM is dropped), LF or CRLF, NFC. A tag is copied verbatim: it must be a substring of the
+    folder's description, single-spaced and free of hidden characters; an image is named at most
+    once and must exist in the folder. ``image_names`` maps each NFC image file name to its
+    sha256; the result maps sha256 to the tag. Anything else refuses the folder."""
+
+    if len(data) > max_bytes:
+        raise InforParseError("variants_too_large", "the variants file exceeds the byte bound")
+    if data.startswith(_UTF8_BOM):
+        data = data[len(_UTF8_BOM) :]
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise InforParseError("variants_encoding", "the variants file must be UTF-8") from None
+    text = unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n"))
+    tags: dict[str, str] = {}
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
+        name, separator, tag = line.partition("\t")
+        if not separator or "\t" in tag:
+            raise InforParseError(
+                "variants_line_malformed",
+                "a variants line is '<image file name><TAB><tag>' with exactly one tab",
+            )
+        _refuse_hidden_characters(name + tag)
+        sha256 = image_names.get(name)
+        if sha256 is None:
+            raise InforParseError(
+                "variants_unknown_image", "a variants line names an image the folder does not hold"
+            )
+        if sha256 in tags:
+            raise InforParseError("variants_duplicate_image", "an image has two variant tags")
+        if not tag or " ".join(tag.split()) != tag or tag not in description:
+            raise InforParseError(
+                "variants_tag_not_in_description",
+                "a variant tag must be a single-spaced, verbatim part of the description",
+            )
+        tags[sha256] = tag
+    return tags
 
 
 def plan_infor_import(
@@ -233,7 +289,7 @@ def _draft_summary(
 ) -> dict[str, Any]:
     """One dry-run row: what the curator will be asked to review for this folder."""
 
-    return {
+    row: dict[str, Any] = {
         "folder": folder.name,
         "keyword": folder.text.keyword,
         "concept_id": concept_id_of(folder.text.keyword),
@@ -243,6 +299,10 @@ def _draft_summary(
         "description_characters": len(folder.text.description),
         "infor_sha256": folder.infor_sha256,
     }
+    if folder.variants:
+        # Decision 357: the curator reviews the tags with the draft (the key is absent otherwise).
+        row["variant_tags"] = {sha: folder.variants[sha] for sha in sorted(folder.variants)}
+    return row
 
 
 def scan_infor_folders(
@@ -304,14 +364,17 @@ def _scan_folder(
 ) -> InforFolder | None:
     before = len(issues)
     resolved = folder.resolve(strict=True)
+    # The text file and, when the profile names one, the variants sidecar are not images.
+    side_files = 1 if rule.variants_filename is None else 2
     try:
         children = sorted(
-            islice(folder.iterdir(), bounded_ssize(rule.max_images_per_folder + 2)), key=_name
+            islice(folder.iterdir(), bounded_ssize(rule.max_images_per_folder + side_files + 1)),
+            key=_name,
         )
     except OSError:
         issues.append(_issue("folder_unreadable", "the folder could not be listed", folder))
         return None
-    if len(children) > rule.max_images_per_folder + 1:
+    if len(children) > rule.max_images_per_folder + side_files:
         issues.append(
             _issue(
                 "too_many_files",
@@ -321,6 +384,7 @@ def _scan_folder(
         )
         return None
     infor: Path | None = None
+    sidecar: Path | None = None
     images: list[ImageInfo] = []
     for child in children:
         label = f"{folder.name}/{child.name}"
@@ -332,6 +396,8 @@ def _scan_folder(
             )
         elif child.name == rule.infor_filename:
             infor = child
+        elif rule.variants_filename is not None and child.name == rule.variants_filename:
+            sidecar = child
         else:
             info, refusal = inspect_image_file(child, limits)
             if refusal is not None:
@@ -357,6 +423,27 @@ def _scan_folder(
         return None
     if not images and len(issues) == before:
         issues.append(_issue("no_images", "the folder holds no image", folder))
+    variants: dict[str, str] = {}
+    variants_sha256: str | None = None
+    if sidecar is not None and len(issues) == before:
+        try:
+            with sidecar.open("rb") as handle:
+                side_data = read_at_most(handle, rule.max_infor_bytes + 1)
+            variants = parse_variants(
+                side_data,
+                max_bytes=rule.max_infor_bytes,
+                description=text.description,
+                image_names={
+                    unicodedata.normalize("NFC", image.path.name): image.sha256 for image in images
+                },
+            )
+            variants_sha256 = hashlib.sha256(side_data).hexdigest()
+        except OSError:
+            issues.append(
+                _issue("variants_unreadable", "the variants file could not be read", folder)
+            )
+        except InforParseError as error:
+            issues.append(_issue(error.code, error.message, folder))
     if len(issues) != before:
         return None
     return InforFolder(
@@ -364,6 +451,8 @@ def _scan_folder(
         infor_sha256=hashlib.sha256(data).hexdigest(),
         text=text,
         images=tuple(sorted(images, key=lambda image: image.sha256)),
+        variants=variants,
+        variants_sha256=variants_sha256,
     )
 
 
@@ -425,11 +514,12 @@ def _build_records(
     issues: list[ImportIssue] = []
     publisher = class_rule.publisher
     grant = RightsGrant(
-        permissions=rights_permissions(class_rule),
+        permissions=rights_permissions(class_rule, profile.cloud_use),
         license_id=rights_class_license_id(rights_class),
         rights_holder=None,
         attribution_duties=(class_rule.duty,),
         commercial_use_allowed=class_rule.commercial_use_allowed,
+        cloud_retention_allowed=cloud_retention_for(profile.cloud_use),
     )
     for folder in folders:
         keyword = folder.text.keyword
@@ -464,9 +554,16 @@ def _build_records(
                     ),
                     method=(
                         f"infor folder import; folder {folder_ref}; infor sha256 "
-                        f"{folder.infor_sha256}; rights class {rights_class} declared by the "
+                        f"{folder.infor_sha256}; "
+                        + (
+                            ""
+                            if folder.variants_sha256 is None
+                            else f"variants sha256 {folder.variants_sha256}; "
+                        )
+                        + f"rights class {rights_class} declared by the "
                         "user; unreviewed, pending curator review"
                     ),
+                    variant_tag=folder.variants.get(image.sha256),
                 )
                 per_asset.extend(payloads)
                 asset = next(item for item in payloads if isinstance(item, AssetPayload))

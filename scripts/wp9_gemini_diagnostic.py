@@ -257,6 +257,16 @@ def build_profile_payload(
     policy["allow_cloud"] = True
     # No correction service may run next to the paid diagnostic arm.
     payload["correction"] = None
+    # A partial result is labelled by the correction service's automatic disposition record
+    # (decision 321(3)); the base profile's value (decision 499) is meaningless without that
+    # service, and the loader refuses it, so this evaluation-only profile closes it.
+    policy["allow_partial_result"] = False
+    pipeline = payload.get("generation_pipeline")
+    handoff = pipeline.get("correction") if isinstance(pipeline, dict) else None
+    permissions = handoff.get("permissions") if isinstance(handoff, dict) else None
+    if isinstance(permissions, dict) and "partial_result" in permissions:
+        # The generation handoff may not ask for more than the policy allows.
+        permissions["partial_result"] = False
     payload["profile"] = f"wp9-gemini-diagnostic-{label}"
     return payload
 

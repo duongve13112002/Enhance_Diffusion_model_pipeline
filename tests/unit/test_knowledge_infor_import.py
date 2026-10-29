@@ -297,7 +297,8 @@ def test_concept_description_contract_refuses_unsafe_text(description: str) -> N
 @pytest.fixture
 def profile(project_root: Path, project_tmp: Path) -> CuratorImportProfile:
     staging = (project_tmp / "staging").relative_to(project_root).as_posix()
-    return example_profile(project_root, staging_dir=staging)
+    # The committed example is opt-out of the cloud (decision 499(3)); this fixture opts in.
+    return example_profile(project_root, staging_dir=staging, cloud_use="granted")
 
 
 @pytest.fixture
@@ -382,7 +383,8 @@ def test_records_are_pending_drafts_with_the_class_licence_and_no_aliases(
         policy = item.rights_policy
         assert policy.license_id == f"rights-class:{CLASS}"
         assert policy.commercial_use_allowed is False
-        assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.DENIED
+        assert policy.permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.GRANTED
+        assert policy.cloud_retention_allowed is True
         assert policy.permissions[RightsAction.USE_AS_EDITOR_INPUT] is RightsDecision.GRANTED
         assert "declared by the user" in policy.attribution_duties[0]
     locators = {item.source_locator for item in _payloads(planned, SourceDocumentPayload)}
@@ -991,3 +993,84 @@ def test_too_many_rights_classes_are_refused(project_root: Path) -> None:
     payload["rights_classes"] = {f"class_{i}": rule for i in range(MAX_RIGHTS_CLASSES + 1)}
     with pytest.raises(ValidationError):
         CuratorImportProfile.model_validate(payload)
+
+
+# --- decision 357: the optional variants sidecar -------------------------------------------------
+
+
+def _with_variants(profile: CuratorImportProfile, name: str | None = "variants.txt") -> Any:
+    rule = profile.infor_import
+    assert rule is not None
+    # Validated (``model_copy`` would skip the filename and distinctness checks).
+    checked = type(rule).model_validate({**rule.model_dump(), "variants_filename": name})
+    return profile.model_copy(update={"infor_import": checked})
+
+
+def _write_variants(source: Path, text: str) -> None:
+    (source / "banh_bot_loc" / "variants.txt").write_text(text, encoding="utf-8")
+
+
+def test_a_variants_sidecar_tags_assets_and_is_listed_for_review(
+    profile: CuratorImportProfile, project_root: Path, source: Path
+) -> None:
+    _write_variants(source, "a.png\tgói lá chuối\nb.jpg\ttrần\n")
+    planned = _plan(_with_variants(profile), project_root, source)
+    assert planned.issues == ()
+    tags = sorted(
+        item.asset.variant_tag
+        for item in _payloads(planned, AssetPayload)
+        if item.asset.variant_tag is not None
+    )
+    assert tags == ["gói lá chuối", "trần"]
+    drafts = {draft["keyword"]: draft for draft in planned.origin["drafts"]}
+    assert sorted(drafts[BANH]["variant_tags"].values()) == tags
+    assert "variant_tags" not in drafts[HAU]
+
+
+def test_an_image_the_sidecar_does_not_name_stays_untagged(
+    profile: CuratorImportProfile, project_root: Path, source: Path
+) -> None:
+    _write_variants(source, "a.png\ttrần\n")
+    planned = _plan(_with_variants(profile), project_root, source)
+    assert planned.issues == ()
+    tagged = [item for item in _payloads(planned, AssetPayload) if item.asset.variant_tag]
+    assert len(tagged) == 1 and tagged[0].asset.variant_tag == "trần"
+
+
+def test_without_the_profile_value_a_sidecar_is_an_unknown_file_not_a_tag_source(
+    profile: CuratorImportProfile, project_root: Path, source: Path
+) -> None:
+    _write_variants(source, "a.png\ttrần\n")
+    assert _codes(_plan(profile, project_root, source)) == ["invalid_image"]
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("c.png\ttrần\n", "variants_unknown_image"),
+        ("a.png\tkhông có trong mô tả\n", "variants_tag_not_in_description"),
+        ("a.png\ttrần\na.png\ttrần\n", "variants_duplicate_image"),
+        ("a.png trần\n", "variants_line_malformed"),
+    ],
+)
+def test_a_bad_sidecar_refuses_the_import_by_name(
+    profile: CuratorImportProfile, project_root: Path, source: Path, text: str, code: str
+) -> None:
+    _write_variants(source, text)
+    assert _codes(_plan(_with_variants(profile), project_root, source)) == [code]
+
+
+def test_the_sidecar_is_not_counted_as_an_image_and_its_name_is_a_profile_value(
+    profile: CuratorImportProfile, project_root: Path, source: Path
+) -> None:
+    _write_variants(source, "a.png\ttrần\n")
+    rule = _with_variants(profile).infor_import
+    bounded = rule.model_copy(update={"max_images_per_folder": 2})
+    two = profile.model_copy(update={"infor_import": bounded})
+    assert _plan(two, project_root, source).issues == ()
+    (source / "banh_bot_loc" / "variants.txt").rename(source / "banh_bot_loc" / "tags.txt")
+    assert _plan(_with_variants(profile, "tags.txt"), project_root, source).issues == ()
+    with pytest.raises(ValidationError):
+        _with_variants(profile, "infor.txt")
+    with pytest.raises(ValidationError):
+        _with_variants(profile, "sub/variants.txt")

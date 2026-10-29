@@ -172,6 +172,7 @@ class RegistryResolvedPlacement:
         "_expires_monotonic",
         "_key",
         "actor_id",
+        "automatic",
         "capability_id",
         "config_sha256",
         "deadline_at",
@@ -186,6 +187,10 @@ class RegistryResolvedPlacement:
         "service_id",
     )
 
+    # Safety-bound: True only when the registry resolved an automatic boxes placement (decision
+    # 502); an F4 child resolution keeps False, so it never reaches the placer-not_applicable
+    # state. Minted with the rest of the authority, never decoded from the wire.
+    automatic: bool
     job_id: str
     actor_id: str
     proposal_id: str
@@ -219,10 +224,13 @@ class RegistryResolvedPlacement:
         service_id: str,
         capability_id: str,
         editor_seed: int | None,
+        automatic: bool = False,
         _key: object = None,
     ) -> None:
         if _key is not _PLACEMENT_RESOLUTION_KEY:
             raise TypeError("placement authority requires registry resolution")
+        if type(automatic) is not bool:
+            raise TypeError("placement authority automatic flag must be a bool")
         if deadline_at <= evaluated_at:
             raise ValueError("placement authority has expired")
         values = locals()

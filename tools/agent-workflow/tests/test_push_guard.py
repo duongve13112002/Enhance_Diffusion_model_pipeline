@@ -9,6 +9,7 @@ import argparse
 import copy
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,8 @@ import guard_config as gc
 import pytest
 import tool_guard as tg
 from conftest import git
+from hypothesis import given
+from hypothesis import strategies as st
 
 CFG = gc.load()
 MARKER_DIR = ".tmp/pm-state/prepush-ok"
@@ -72,6 +75,7 @@ def verdict(
 
 BLOCKED = [
     "git push",
+    "git-push origin main",
     "git push origin main",
     "git push -u origin main",
     "git -c core.quotepath=false push",
@@ -272,6 +276,11 @@ def test_a_real_dry_run_after_an_option_value_passes(proj: Path, command: str) -
         "git checkout HEAD -- a.txt && git push",
         "git reset -- a.txt && git push",
         "git reset HEAD -- a.txt; git push",
+        "git checkout main -- a.txt b.txt && git push",
+        "git checkout $BRANCH -- a.txt && git push",
+        "git checkout main -- $FILES a.txt && git push",
+        "git symbolic-ref HEAD && git push",
+        "git symbolic-ref --short HEAD; git push",
     ],
 )
 def test_path_only_checkout_and_reset_do_not_move_head(proj: Path, command: str) -> None:
@@ -286,8 +295,35 @@ def test_path_only_checkout_and_reset_do_not_move_head(proj: Path, command: str)
         "git checkout -b x -- && git push",
         "git reset --hard HEAD~1 && git push",
         "git reset --soft HEAD~1 -- && git push",
+        "git checkout main -- && git push",
+        "git reset HEAD~1 -- && git push",
+        "git checkout -- && git push",
+        'git checkout main -- "" && git push',
         "git checkout --detach -- && git push",
         "git switch main && git push",
+        # A word after `--` that may expand to nothing leaves a bare `--` (F1, review 1).
+        "git checkout other -- $EMPTY && git push",
+        'git checkout other -- "$EMPTY" && git push',
+        "git checkout other -- ${EMPTY} && git push",
+        "git checkout other -- $(true) && git push",
+        "git checkout other -- `true` && git push",
+        "git checkout other -- @() ; git push",
+        "git checkout other -- $env:EMPTY ; git push",
+        "git checkout other -- %EMPTY% && git push",
+        "git reset HEAD~1 -- $EMPTY && git push",
+        # Other ways to move HEAD, an alias for one, and a subcommand that is not a known built-in (F3).
+        "git update-ref HEAD other && git push",
+        "git symbolic-ref HEAD refs/heads/other && git push",
+        "git stash pop && git push",
+        "git bisect start && git push",
+        "git co other && git push",
+        "git co other -- a.txt && git push",
+        "git -c alias.co=checkout co other && git push",
+        "git -calias.co=checkout co other && git push",
+        "git -c alias.status=checkout status && git push",
+        "git --config-env=alias.status=ALIAS status && git push",
+        "git $SUB other && git push",
+        "git-co other && git push",
     ],
 )
 def test_head_moving_checkout_and_reset_still_block(proj: Path, command: str) -> None:
@@ -295,6 +331,60 @@ def test_head_moving_checkout_and_reset_still_block(proj: Path, command: str) ->
     got, messages = verdict(proj, command)
     assert got == "B", command
     assert "moves HEAD" in "\n".join(messages)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git fetch && git push",
+        "git log --oneline -3; git push",
+        "git add a.txt && git push",
+        "git diff --stat && git push",
+        "git branch -a && git push",
+        "git tag v1 && git push",
+        "git remote -v && git push",
+        "git rev-parse HEAD && git push",
+        "git -c core.quotepath=false status && git push",
+        "git-fetch && git push",
+        "git-status.exe; git push",
+    ],
+)
+def test_known_non_moving_builtins_do_not_block_a_following_push(proj: Path, command: str) -> None:
+    mark(proj, head(proj))
+    assert verdict(proj, command)[0] == "A", command
+
+
+def test_head_mover_and_non_moving_sets_are_disjoint_and_symbolic_ref_reads_are_safe() -> None:
+    assert not tg.HEAD_MOVERS & tg.NON_MOVING_GIT
+    assert not tg._moves_head("symbolic-ref", ["HEAD"])
+    assert tg._moves_head("symbolic-ref", ["HEAD", "refs/heads/x"])
+    assert tg._moves_head("symbolic-ref", ["-d", "HEAD"])
+
+
+@given(st.from_regex(r"[a-z][a-z0-9-]{0,12}", fullmatch=True))
+def test_property_a_subcommand_that_is_not_a_known_builtin_may_move_head(name: str) -> None:
+    known = tg.HEAD_MOVERS | tg.NON_MOVING_GIT
+    assert tg._moves_head(name, []) is (name not in tg.NON_MOVING_GIT)
+    if name in tg.NON_MOVING_GIT:
+        assert tg._moves_head(name, [], alias_cfg=True)  # `-c alias.*` on the command line
+    assert name in known or tg._moves_head(name, ["-x", "--", "a.txt"])
+
+
+WORD_PARTS = st.sampled_from(
+    ["a", "b.txt", "$", "`", "@(", ")", "%", "X", "{", "}", ":", "env", '"', "-", ""]
+)
+
+
+@given(st.lists(st.lists(WORD_PARTS, max_size=4).map("".join), max_size=4))
+def test_property_checkout_dash_dash_is_path_only_only_with_a_sure_nonempty_path(
+    words: list[str],
+) -> None:
+    def surely_a_path(w: str) -> bool:
+        return bool(w) and not re.search(r"[$`]|@[({]|@$|%[^%\s]+%", w)
+
+    assert tg._moves_head("checkout", ["main", "--", *words]) is (
+        not any(surely_a_path(w) for w in words)
+    )
 
 
 def test_commit_and_push_in_one_command_is_blocked_even_with_the_old_marker(proj: Path) -> None:

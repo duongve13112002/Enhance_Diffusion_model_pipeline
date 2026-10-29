@@ -21,6 +21,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.change_kinds import ChangeKind
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryId, Sha256Digest
 from image_correction.prompt_segments import (
     PromptSegment,
@@ -291,6 +292,16 @@ class LedgerRequirement(LedgerModel):
     binding_evidence: Literal["explicit_agrees", "explicit_no_inference"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # R-259: the change kind the planner bound to this requirement's verbatim excerpt. None
+    # (omitted from dumps, so old ledger digests keep their bytes) is untagged: no edit bound to
+    # it is ever authorised. A negative requirement never carries one.
+    change_kind: ChangeKind | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def negative_requirement_has_no_change_kind(self) -> Self:
+        if self.change_kind is not None and self.kind is RequirementKind.NEGATIVE:
+            raise ValueError("a negative requirement authorises no change kind")
+        return self
 
     @field_validator("text")
     @classmethod
@@ -364,7 +375,7 @@ class RequirementLedger(LedgerModel):
                 raise ValueError("v1 ledger contains fields outside the v1 schema")
             legacy_requirements = value.get("requirements")
             if isinstance(legacy_requirements, (list, tuple)) and any(
-                isinstance(item, dict) and "binding_evidence" in item
+                isinstance(item, dict) and ("binding_evidence" in item or "change_kind" in item)
                 for item in legacy_requirements
             ):
                 raise ValueError("v1 ledger requirement contains fields outside the v1 schema")
@@ -487,6 +498,9 @@ class PlannerRequirementItem(LedgerModel):
     depends_on: tuple[StrictInt, ...] | None = Field(
         default=None, max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
     )
+    # R-259: a closed enum chosen by the planner for this excerpt; the grammar requires it, the
+    # model leaves it optional so an old reply parses as untagged (and authorises nothing).
+    change_kind: ChangeKind | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("excerpt")
     @classmethod
@@ -571,6 +585,7 @@ PlannerIssueCode = Literal[
     "binding_inference_conflict",
     "binding_fan_out",
     "binding_entity_in_identity",
+    "change_kind_conflict",
 ]
 # Missing atomic coverage and explicit binding refusals block the ledger. Other
 # unmatched excerpts and uncovered words remain advisory and visible to review.
@@ -584,6 +599,7 @@ BLOCKING_PLANNER_ISSUES: frozenset[str] = frozenset(
         "binding_inference_conflict",
         "binding_fan_out",
         "binding_entity_in_identity",
+        "change_kind_conflict",
     }
 )
 
@@ -612,6 +628,7 @@ class BoundRequirement:
     provider_authored: bool
     explicit_dependencies: tuple[tuple[int, int, RequirementKind], ...] | None = None
     binding_evidence: Literal["explicit_agrees", "explicit_no_inference"] | None = None
+    change_kind: ChangeKind | None = None
 
 
 # Protocol-bound ceiling shared with RequirementPlannerSettings.max_atomic_excerpt_units.
@@ -774,11 +791,29 @@ def resolve_planner_payload(
                 )
             )
             continue
+        # A negative requirement authorises no change kind (R-259), whatever the reply says.
+        change_kind = (
+            None if requirement.kind is RequirementKind.NEGATIVE else requirement.change_kind
+        )
+        existing = bound.get((start, end, requirement.kind))
+        if (
+            existing is not None
+            and existing.provider_authored
+            and existing.change_kind != change_kind
+        ):
+            issues.append(
+                PlannerIssue(
+                    "change_kind_conflict",
+                    requirement.segment,
+                    "Duplicate obligation names two different change kinds.",
+                )
+            )
+            continue
         reply_spans[index] = (start, end, requirement.kind)
         # Identical duplicates describe the same obligation and are merged.
         bound.setdefault(
             (start, end, requirement.kind),
-            BoundRequirement(segment, requirement.kind, start, end, True),
+            BoundRequirement(segment, requirement.kind, start, end, True, change_kind=change_kind),
         )
         covering[segment.index].append((start, end))
         if excerpt_units(raw[start:end]) <= max_atomic_excerpt_units:
@@ -1110,6 +1145,7 @@ def _ledger(
                 ),
                 depends_on=depends_on,
                 binding_evidence=item.binding_evidence,
+                change_kind=item.change_kind,
             )
         )
     complete = bool(ledger_requirements) and not diagnostics

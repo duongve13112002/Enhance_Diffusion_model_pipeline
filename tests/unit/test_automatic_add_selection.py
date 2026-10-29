@@ -32,7 +32,11 @@ from image_correction.automatic_placement import (
     planning_inputs,
     protected_mask_pngs,
 )
-from image_correction.config import AutomaticAddSettings
+from image_correction.config import (
+    AutomaticAddSettings,
+    PostEditVerificationSettings,
+    PostEditVerifier,
+)
 from image_correction.contracts import ImageSize
 from tests.unit.reviewed_placement_fixtures import TEST_GUARD, PlacementFixture, placement_fixture
 
@@ -55,6 +59,12 @@ LIMITS = AutomaticAddSettings(
     placement_fallback="primary_only",
     placement_mode_by_route={},
     editor_placed=None,
+    # Decision 502: the independent post-edit verifier list (not read by selection).
+    post_edit_verification=PostEditVerificationSettings(
+        pass_policy="independent",
+        verifiers=(PostEditVerifier(provider_id="claude", model_id="claude-haiku-5-5"),),
+        not_applicable_kinds=("global",),
+    ),
 )
 Box = tuple[int, int, int, int]
 
