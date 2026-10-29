@@ -213,7 +213,9 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
 
     A structural comparison that reports a change is never ignored, even when the caller
     did not require global structure; absent or unverified evidence blocks a pass only when
-    structure is required.
+    structure is required. A pixel verdict joins the structural verdict only when the pixel
+    input decides (``structure_verified``); otherwise it is recorded in the receipt and changes
+    no status.
     """
     decision = _apply_result_gate(gate_input)
     if gate_input.editor_placed is not None:
@@ -247,6 +249,8 @@ def apply_result_gate(gate_input: ResultGateInput) -> FinalResultDecision:
             verdict=StructuralVerdict.UNVERIFIED,
             reason_code="global_structure_evidence_untrusted_or_misbound",
             pixel=verdict.pixel,
+            pixel_verdict=verdict.pixel_verdict,
+            pixel_reason_code=verdict.pixel_reason_code,
         )
     if not gate_input.require_global_structure and verdict.verdict is not StructuralVerdict.CHANGED:
         return decision

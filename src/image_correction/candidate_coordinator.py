@@ -3458,7 +3458,11 @@ class CandidateCoordinator:
                 ):
                     return False
                 pixels = GlobalStructurePixelInput(
-                    parameters=self._settings.global_structure, report=pixel_report
+                    parameters=self._settings.global_structure,
+                    report=pixel_report,
+                    # The pipeline gated with the same profile mode; a different mode re-gates to
+                    # a different decision and the replay refuses it.
+                    decides=self._settings.automatic_global_pass == "structure_verified",
                 )
             elif self._settings.automatic_global_pass == "structure_verified":
                 return False

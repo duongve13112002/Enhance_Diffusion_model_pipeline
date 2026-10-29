@@ -42,6 +42,7 @@ from image_correction.correction_composition import (
     ReviewedCorrectionComposer,
     TechnicalVerificationProfile,
     adapt_external_sam_executor,
+    global_structure_decides_from,
     global_structure_parameters_from,
     optional_check_policy_from,
 )
@@ -708,6 +709,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                 min_host_contact_fraction=placement_host_contact_fraction(self._resolved.settings),
                 optional_policy=optional_check_policy_from(self._resolved.settings),
                 global_structure=global_structure_parameters_from(self._resolved.settings),
+                global_structure_decides=global_structure_decides_from(self._resolved.settings),
             )
             support = replace(
                 authorization.support_request,

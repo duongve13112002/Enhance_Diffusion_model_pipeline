@@ -18,7 +18,6 @@ import hashlib
 import io
 import json
 import math
-import warnings
 from enum import StrEnum
 from fractions import Fraction
 from typing import TYPE_CHECKING, Annotated, Final, Self
@@ -78,8 +77,9 @@ class GlobalStructureParameters(BaseModel):
     # Thresholds the structural decision applies.
     edge_agreement_min: UnitFraction
     largest_changed_component_max_fraction: UnitFraction
-    # A changed component fails only if it also covers at least this share of the canvas, so the
-    # value doubles as the noise floor when it is larger than the maximum fraction.
+    # A changed component fails only if it also covers at least this share of the canvas. The
+    # profile is refused when this exceeds the maximum fraction (it would silently switch the
+    # maximum off), so the maximum always decides and this is a declared lower bound of it.
     min_changed_area_fraction: UnitFraction
     # Texture floor: share of the canvas that must be edge pixels before an edge map is evidence.
     min_edge_pixel_fraction: OpenUnitFraction
@@ -96,6 +96,18 @@ class GlobalStructureParameters(BaseModel):
     min_dimension_px: StrictInt = Field(ge=SOBEL_MINIMUM_SIDE)
     analysis_max_side_px: StrictInt = Field(ge=SOBEL_MINIMUM_SIDE)
     max_image_pixels: StrictInt = Field(ge=1)
+
+    @model_validator(mode="after")
+    def validate_component_bounds(self) -> Self:
+        # Exact decimals, as the thresholds are compared: a floor above the maximum would let a
+        # changed region of any size below the floor pass the component test.
+        if exact_ratio(self.min_changed_area_fraction) > exact_ratio(
+            self.largest_changed_component_max_fraction
+        ):
+            raise ValueError(
+                "min_changed_area_fraction must not exceed largest_changed_component_max_fraction"
+            )
+        return self
 
 
 def parameters_digest(parameters: GlobalStructureParameters) -> str:
@@ -317,15 +329,18 @@ def _decode_rgb(data: bytes, max_image_pixels: int) -> NDArray[np.uint8]:
     from PIL import Image, ImageOps
 
     try:
-        with warnings.catch_warnings():
-            # A decompression-bomb warning is a refusal, never a logged continuation.
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(data)) as opened:
-                if opened.width * opened.height > max_image_pixels:
-                    raise _UnmeasurableError(GlobalStructureReason.IMAGE_TOO_LARGE)
-                opened.load()
-                with ImageOps.exif_transpose(opened) as oriented:
-                    rgba = np.asarray(oriented.convert("RGBA"), dtype=np.int32)
+        with Image.open(io.BytesIO(data)) as opened:
+            # Pillow warns above ``Image.MAX_IMAGE_PIXELS`` and raises above twice that. A warning
+            # is a refusal here, so the same ceiling is applied to the header size directly:
+            # ``warnings.catch_warnings`` rewrites the process-wide filter list and is not
+            # thread-safe, which this function must be.
+            pixels = opened.width * opened.height
+            ceiling = Image.MAX_IMAGE_PIXELS
+            if pixels > max_image_pixels or (ceiling is not None and pixels > ceiling):
+                raise _UnmeasurableError(GlobalStructureReason.IMAGE_TOO_LARGE)
+            opened.load()
+            with ImageOps.exif_transpose(opened) as oriented:
+                rgba = np.asarray(oriented.convert("RGBA"), dtype=np.int32)
     except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
         raise _UnmeasurableError(GlobalStructureReason.IMAGE_TOO_LARGE) from error
     except (OSError, ValueError, SyntaxError, TypeError) as error:

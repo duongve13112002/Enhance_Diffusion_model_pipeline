@@ -255,9 +255,54 @@ Also done: `tests/unit/test_global_structure_config.py` (63), docs note `docs/no
 - Chained multipass whole verification pairs a different source sha and ends `global_structure_pixel_misbound` (fail closed); binding that pairing is a follow-up.
 - Second reviewer (high-risk, decision 130) and the pre-mortem sibling sweep by another agent: PM.
 
+## B1 fix 1 (review rev-b1-sonnet PASS, five P3; PM rulings below; scratch `.tmp/b1fix1/`)
+
+Source: `.tmp/reviews/rev-b1-sonnet.md` (F1-F5). Base `81a0d89f`. Targeted tests only, no wide run (the Ubuntu CI is canonical).
+
+**PM decision pending user review (F1):** decision 512 says B1 is dark by default, so under `completed_unverified_only` a CHANGED pixel verdict must not change delivery (no `NOT_COMPLETED`, no route fallback, no reject); it is recorded in the receipt only. Pixel verdicts change outcomes only when a profile selects `structure_verified`.
+- Design: `GlobalStructurePixelInput.decides` (required bool, no default). `evaluate_global_structure` joins the pixel verdict only when `decides`; otherwise the verdict is the inventory's alone. `StructuralDecision` gains `pixel_verdict` and `pixel_reason_code` (omitted when None, so old dumps and digests stay valid) so the finding is always in the receipt. An unreadable or forged pixel input always decides (fail closed). `CorrectionPipeline(global_structure_decides=)` and `ReviewedCorrectionComposer(global_structure_decides=)` take `global_structure_decides_from(settings)` (true only for `structure_verified`) from both routes; the coordinator replay builds its pixel input with the same mode, so a decision recorded in one mode never replays as a structure-mode pass.
+- Pre-B1 behaviour kept: a VLM-inventory CHANGED still ends `NOT_COMPLETED` in every mode (it did before B1); only the pixel part is dark.
+- Profile comment in the 12 profiles rewritten (it said "bind nothing"; now says: measured and recorded only unless `structure_verified`).
+
+**F3 fixed:** `_decode_rgb` no longer uses `warnings.catch_warnings` (process-wide, not thread-safe). It applies Pillow's own ceiling (`Image.MAX_IMAGE_PIXELS`, the warn threshold) and `max_image_pixels` to the header size after `Image.open`; Pillow's hard error band is still caught. Tests: 8 threads x 200 decodes leave `warnings.filters` untouched; AST guard against `catch_warnings`/`simplefilter`/`MAX_IMAGE_PIXELS` assignment; the warn band (between the ceiling and twice it) is refused `image_too_large`.
+
+**F4 fixed:** `GlobalStructureParameters` refuses `min_changed_area_fraction` > `largest_changed_component_max_fraction` (exact decimals). Effect, for the PM: with the refusal the component test reduces to `area > max` (the floor can no longer exceed the maximum), so `min_changed_area_fraction` is now a validated lower bound with no separate effect on the verdict. Question for the PM: keep the key (no profile change, no pin change) or remove it in the calibration round (touches all 12 profiles and the pins).
+
+**F2 (no code change):** the 11 committed values must be calibrated on real edits (textured scenes) before any profile selects the structure mode. New `tests/unit/test_global_structure_textured.py` documents the current separation on one synthetic textured scene (smooth colour field plus four discs, committed dev values): a lost disc, an added disc and a pure hue shift (+30, +90, +180) all fail the edge test alike, a darkening passes it, brightening 1.6 fails, and the component bound never fires. Documenting, not a target; the reviewer's scene saw small losses pass, so the result is scene-dependent.
+
+**F5:** no change (16-bit and chained multipass stay fail closed, already tracked).
+
+Changed: `structural_verification.py`, `result_gate.py`, `correction_pipeline.py`, `correction_composition.py` (+ `global_structure_decides_from`), both routes, `candidate_coordinator.py` (replay mode), `global_structure_metrics.py` (F3, F4); the 12 profile comments; `docs/note/R3-global-structure.md`; the `configs/README.md` row. Tests: new `test_global_structure_pipeline.py` (8) and `test_global_structure_textured.py` (10); additions to `_pixel_gate`, `_replay`, `_metrics`, `_config`; route-test fakes take the new keyword.
+
+### Checks (each run once on the final bytes, via `test_slot.py`, `-n 2`; no wide or full-suite run)
+
+| Check | Result |
+|---|---|
+| 34 files: the 32 tests that name `global_structure`, `structural_verification` or `apply_result_gate` (incl. all pin suites `test_auto_reference_off_golden`, `test_object_fit_config`, `test_vlm_provider_neutral`, `test_call_limit_null`, the route tests, `test_candidate_coordinator`, `test_correction_pipeline`, `test_result_gate`), `test_composite_pipeline`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth` | 2605 passed. No pin moved (a new field is omitted when None, comments do not parse), so no re-pin and no manifest change |
+| `test_global_structure_pipeline.py` (gained the composer test after the run above) | 8 passed |
+| `ruff format --check`, `ruff check`, `flake8 src tests` | clean (`1413 files already formatted`, `All checks passed!`, flake8 exit 0) |
+| `mypy --platform win32` and `--platform linux` | `Success: no issues found in 441 source files` each |
+| configs sweep (`rg -l "configs/" tests`, 355 files) and every test importing a changed module (143 files) | `not applicable`: a wide run is barred in a worktree; the YAML change is comments only (parsed values and digests unchanged, proven by the four pin suites and `test_config_key_effect`). Left to the Ubuntu CI |
+
+### Targeted mutants (decision 110; scratch copy; the five global-structure test files, `-x`)
+
+X1 pixel verdict always decides: killed. X2 pixel verdict never decides: killed. X3 replay mode forced to deciding: killed. X4 floor equal to maximum refused (`>` to `>=`): killed. X5 Pillow ceiling not applied: killed. X6 composer drops the mode: killed. X7 mode read from the wrong selection: killed. 7 of 7.
+
+### Configuration audit delta (no new profile key)
+
+- `GlobalStructurePixelInput.decides`: `configurable`-derived (true only when `correction.review.automatic_global_pass` is `structure_verified`, via `global_structure_decides_from`); required, no default; non-bool refused (`test_the_deciding_flag_has_no_default_and_must_be_a_real_bool`); override and selection test `test_the_deciding_mode_is_the_structure_verified_selection_and_nothing_else`; no committed profile selects it (`test_no_committed_profile_lets_the_pixel_verdict_decide`).
+- `global_structure_decides=False` default of `CorrectionPipeline` and `ReviewedCorrectionComposer`: `safety-bound` (no mode means record only, never a pass); a deciding pipeline without parameters is refused (`ValueError`, tested).
+- F4 cross-field rule: refusal tests `test_a_floor_above_the_component_maximum_is_refused` (config, 4 cases) and `test_a_floor_above_the_maximum_is_refused_not_a_silent_off_switch`; equal values accepted.
+- F3 literals: none added; the Pillow ceiling is read from `Image.MAX_IMAGE_PIXELS` (library-bound), never written.
+- Retained literals unchanged from the B1 audit; `defect`: none.
+
+### not_run
+
+Live effect and calibration on real edits (F2); the configs sweep and the 143 importer files (wide, CI); second reviewer of this delta (PM); Gemini review findings that may follow.
+
 ## Handoff
 
-- **Current status:** A1 done; Step 0 answers recorded above. B1 built and self-checked (section "B1 build"), awaiting the PM's second review (decision 130) and commit; dark by default. C1, C2, D1, D2 not started.
+- **Current status:** A1 done; Step 0 answers recorded above. B1 built (`81a0d89f`), reviewed PASS (rev-b1-sonnet), and B1 fix 1 applied in the worktree (F1-F4, section "B1 fix 1"), awaiting the PM's commit and any Gemini findings; dark by default, now also recorded-only outside `structure_verified`. C1, C2, D1, D2 not started.
 - **What was already done:** the sweep test `tests/unit/test_automatic_gate_sweep.py` (new, untracked until the PM commits), the legacy-branch finding (no production path creates a None-mode job; no code change), two mutants killed, the R-074 register correction text above. No runtime file changed. Scratch under `.tmp/t-auto-gaps-a1/` removed.
 - **What the next agent must do:** the PM updates the register rows once at acceptance (R-074 `done`, plus R-028/R-260/R-262 corrections from section 2). After the T-CFG, T-PLACE and E1 merges and a pre-mortem, B1, then C1, C2, D1, D2 in the Q5 order. After T-PLACE merges, rerun `test_automatic_gate_sweep.py`; a new site there must be guarded or added to `_EXCEPTIONS` with a reason.
 - **B1 for the next agent:** calibrate the eleven `correction.global_structure` numbers on the round 504 edits before any profile selects `structure_verified`; bind the chained-multipass source pairing; do not repeat the pin recomputation (done, proof in the audit).

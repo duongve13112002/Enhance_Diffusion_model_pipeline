@@ -1063,6 +1063,7 @@ class CorrectionPipeline:
         editor_placed: EditorPlacedVerification | None = None,
         optional_policy: OptionalCheckPolicy = BLOCK_OPTIONAL_CHECKS,
         global_structure: GlobalStructureParameters | None = None,
+        global_structure_decides: bool = False,
         timing_clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not isinstance(preservation, PreservationStrategy):
@@ -1073,6 +1074,10 @@ class CorrectionPipeline:
             raise TypeError("optional check policy must be an OptionalCheckPolicy")
         if global_structure is not None and type(global_structure) is not GlobalStructureParameters:
             raise TypeError("global structure parameters must be GlobalStructureParameters")
+        if type(global_structure_decides) is not bool:
+            raise TypeError("global structure decides flag must be a bool")
+        if global_structure_decides and global_structure is None:
+            raise ValueError("a deciding pixel check needs its global structure parameters")
         if type(size_multiple) is not int or size_multiple < 1:
             raise ValueError("route size multiple must be a positive integer")
         if reference_cap is not None and not isinstance(reference_cap, ReferenceCap):
@@ -1103,6 +1108,9 @@ class CorrectionPipeline:
         # R-028 (decision 512): the profile's pixel structure thresholds. Absent means a global
         # edit gathers no pixel evidence, so the coordinator can never auto-pass it.
         self._global_structure = global_structure
+        # True only when the profile selects ``structure_verified``: then a pixel verdict joins the
+        # structural verdict; otherwise it is recorded in the receipt and changes no outcome.
+        self._global_structure_decides = global_structure_decides
         # Decision 305.1: stage durations only; separate from the deadline clock above.
         self._timing_clock = timing_clock
 
@@ -2163,7 +2171,11 @@ class CorrectionPipeline:
             if candidate is None
             else measure_global_structure(source.data, candidate.data, self._global_structure)
         )
-        return GlobalStructurePixelInput(parameters=self._global_structure, report=report)
+        return GlobalStructurePixelInput(
+            parameters=self._global_structure,
+            report=report,
+            decides=self._global_structure_decides,
+        )
 
     def _gate(
         self,

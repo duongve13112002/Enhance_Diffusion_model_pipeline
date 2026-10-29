@@ -88,9 +88,11 @@ def decide(pixels: Any, **kwargs: Any) -> Any:
     return evaluate_global_structure(comparison(), pixels, **(defaults | kwargs))
 
 
-def pixel_input(**updates: Any) -> GlobalStructurePixelInput:
+def pixel_input(*, decides: bool = True, **updates: Any) -> GlobalStructurePixelInput:
     technical = technical_report()
-    return GlobalStructurePixelInput(parameters=PARAMS, report=report_for(technical, **updates))
+    return GlobalStructurePixelInput(
+        parameters=PARAMS, report=report_for(technical, **updates), decides=decides
+    )
 
 
 def pixel_gate(pixels: GlobalStructurePixelInput | None, **updates: Any) -> FinalResultDecision:
@@ -176,7 +178,7 @@ def test_each_threshold_is_applied_to_the_configured_parameters(
     )
     technical = technical_report()
     report = report_for(technical, parameters, measurement=measurement)
-    decision = decide(GlobalStructurePixelInput(parameters=parameters, report=report))
+    decision = decide(GlobalStructurePixelInput(parameters=parameters, report=report, decides=True))
     assert decision.verdict is StructuralVerdict(verdict)
     if reason is not None:
         assert decision.reason_code == reason
@@ -193,7 +195,7 @@ def test_an_unmeasurable_pair_is_unverified_with_its_own_reason(
 
 
 def test_a_missing_report_is_unverified() -> None:
-    decision = decide(GlobalStructurePixelInput(parameters=PARAMS, report=None))
+    decision = decide(GlobalStructurePixelInput(parameters=PARAMS, report=None, decides=True))
     assert decision.verdict is StructuralVerdict.UNVERIFIED
     assert decision.reason_code == "global_structure_pixel_evidence_missing"
     assert decision.pixel is None
@@ -205,7 +207,7 @@ def test_a_report_made_under_other_parameters_is_unverified() -> None:
     technical = technical_report()
     looser = PARAMS.model_copy(update={"edge_agreement_min": 0.1})
     report = report_for(technical, looser)
-    decision = decide(GlobalStructurePixelInput(parameters=PARAMS, report=report))
+    decision = decide(GlobalStructurePixelInput(parameters=PARAMS, report=report, decides=True))
     assert decision.verdict is StructuralVerdict.UNVERIFIED
     assert decision.reason_code == "global_structure_pixel_parameters_mismatch"
 
@@ -336,18 +338,133 @@ def test_an_unverifiable_measurement_never_passes_the_gate() -> None:
     assert "global_structure_canvas_mismatch" in decision.reason_codes
 
 
-def test_a_reported_pixel_change_is_never_ignored_when_structure_is_not_required() -> None:
+def test_a_deciding_pixel_change_is_never_ignored_when_structure_is_not_required() -> None:
     report = visual_report()
     report = report.model_copy(
         update={
             "payload": report.payload.model_copy(update={"structural_comparison": comparison()})
         }
     )
-    bad = pixel_input(measurement=counts(source_edge_matched=0))
+    bad = pixel_input(measurement=counts(source_edge_matched=0), decides=True)
     decision = apply_result_gate(
         gate(report, require_global_structure=False, global_structure_pixels=bad)
     )
     assert decision.status is FinalResultStatus.NOT_COMPLETED
+
+
+# B1 fix 1 (F1, decision 512): under completed_unverified_only the pixel verdict is evidence only
+
+RECORD_ONLY_CASES = [
+    counts(source_edge_matched=0),
+    counts(candidate_edge_matched=0),
+    counts(candidate_edge_pixels=0, candidate_edge_matched=0),
+    counts(changed_pixels=5000, largest_component_pixels=5000, largest_component_box=(0, 0, 1, 1)),
+    counts(source_edge_pixels=0, source_edge_matched=0),
+]
+
+
+@pytest.mark.parametrize("measurement", RECORD_ONLY_CASES)
+def test_a_recording_pixel_input_leaves_the_decision_as_it_was_before_the_pixel_check(
+    measurement: GlobalStructureMeasurement,
+) -> None:
+    baseline = pixel_gate(None)
+    recorded = pixel_gate(pixel_input(measurement=measurement, decides=False))
+    assert recorded.status is baseline.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    assert recorded.reason_codes == baseline.reason_codes
+    assert recorded.candidate_retained_sha256 == baseline.candidate_retained_sha256
+    evidence = recorded.structural_verification
+    assert evidence is not None and evidence.verdict is StructuralVerdict.UNCHANGED
+    assert evidence.reason_code == "global_structure_unchanged"
+    assert evidence.pixel is not None and evidence.pixel_verdict is not StructuralVerdict.UNCHANGED
+    assert evidence.pixel_reason_code is not None
+
+
+@pytest.mark.parametrize("measurement", RECORD_ONLY_CASES[:4])
+def test_the_same_changed_pixels_end_changed_when_the_input_decides(
+    measurement: GlobalStructureMeasurement,
+) -> None:
+    decision = pixel_gate(pixel_input(measurement=measurement, decides=True))
+    assert decision.status is FinalResultStatus.NOT_COMPLETED
+    recorded = pixel_gate(pixel_input(measurement=measurement, decides=False))
+    assert decision.structural_verification is not None
+    assert recorded.structural_verification is not None
+    # One finding, two modes: only the verdict differs, the evidence is the same.
+    assert (
+        decision.structural_verification.pixel_verdict
+        == recorded.structural_verification.pixel_verdict
+    )
+    assert decision.structural_verification.pixel == recorded.structural_verification.pixel
+
+
+def test_a_recording_pixel_input_keeps_the_inventorys_own_verdict() -> None:
+    lost = comparison(
+        objects=[
+            {
+                "object_id": "person-1",
+                "description": "Protected person",
+                "source_count": 2,
+                "candidate_count": 1,
+            }
+        ]
+    )
+    report = visual_report()
+    report = report.model_copy(
+        update={"payload": report.payload.model_copy(update={"structural_comparison": lost})}
+    )
+    decision = apply_result_gate(
+        gate(
+            report,
+            require_global_structure=True,
+            global_structure_pixels=pixel_input(decides=False),
+        )
+    )
+    assert decision.status is FinalResultStatus.NOT_COMPLETED
+    assert "global_structure_object_lost" in decision.reason_codes
+
+
+@pytest.mark.parametrize("decides", [False, True])
+def test_the_decision_always_records_what_the_pixel_part_found(decides: bool) -> None:
+    decision = pixel_gate(pixel_input(measurement=counts(source_edge_matched=0), decides=decides))
+    assert decision.structural_verification is not None
+    assert decision.structural_verification.pixel_verdict is StructuralVerdict.CHANGED
+    assert decision.structural_verification.pixel_reason_code == (
+        "global_structure_edge_agreement_low"
+    )
+
+
+def test_the_deciding_flag_has_no_default_and_must_be_a_real_bool() -> None:
+    technical = technical_report()
+    with pytest.raises(ValueError):
+        GlobalStructurePixelInput.model_validate(
+            {"parameters": PARAMS.model_dump(), "report": report_for(technical).model_dump()}
+        )
+    with pytest.raises(ValueError):
+        GlobalStructurePixelInput.model_validate(
+            {
+                "parameters": PARAMS.model_dump(),
+                "report": report_for(technical).model_dump(),
+                "decides": 0,
+            }
+        )
+
+
+def test_an_unreadable_pixel_input_decides_even_in_the_recording_mode() -> None:
+    """Fail closed: a forged or malformed input cannot hide behind the recording mode."""
+
+    decision = decide(object())
+    assert decision.verdict is StructuralVerdict.UNVERIFIED
+    assert decision.reason_code == "global_structure_pixel_evidence_invalid"
+    forged = GlobalStructurePixelInput.model_construct(parameters=PARAMS, report=None, decides="no")
+    assert decide(forged).verdict is StructuralVerdict.UNVERIFIED
+
+
+def test_an_old_decision_dump_without_pixel_fields_stays_valid_and_unchanged() -> None:
+    decision = pixel_gate(None)
+    assert decision.structural_verification is not None
+    dumped = decision.structural_verification.model_dump()
+    assert "pixel" not in dumped
+    assert "pixel_verdict" not in dumped and "pixel_reason_code" not in dumped
+    assert StructuralVerificationRecord.model_validate(dumped) == decision.structural_verification
 
 
 def test_the_gate_input_refuses_foreign_pixel_input() -> None:

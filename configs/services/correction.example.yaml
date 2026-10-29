@@ -455,9 +455,11 @@ correction:
     per_side_cap_px: null
     keep_aspect: null
   # R-028 (decision 512): pixel structure thresholds of a global edit (edge agreement between the
-  # source and candidate edge maps, largest connected changed component). Uncalibrated: they bind
-  # nothing until review.automatic_global_pass is structure_verified, which needs a calibration
-  # record from the round 504 edits. Gradient is the Sobel L1 value of the 8-bit luma plane.
+  # source and candidate edge maps, largest connected changed component). Uncalibrated: unless
+  # review.automatic_global_pass is structure_verified they are measured and recorded in the
+  # receipt only and change no status, route or delivery; only that mode (which needs a
+  # calibration record from the round 504 edits) lets them decide. Gradient is the Sobel L1 value
+  # of the 8-bit luma plane.
   global_structure:
     edge_agreement_min: 0.8
     largest_changed_component_max_fraction: 0.1

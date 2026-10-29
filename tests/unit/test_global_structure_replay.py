@@ -36,7 +36,7 @@ from image_correction.result_gate import (
     ResultGateInput,
     apply_result_gate,
 )
-from image_correction.structural_verification import GlobalStructurePixelInput
+from image_correction.structural_verification import GlobalStructurePixelInput, StructuralVerdict
 from image_correction.support_assembly import _preservation_bindings
 from image_correction.verification_contracts import FrozenRequirement
 
@@ -133,8 +133,11 @@ class Harness:
 
 def pixels_for(harness: Harness, **kwargs: Any) -> GlobalStructurePixelInput:
     parameters = kwargs.pop("parameters", PARAMS)
+    decides = kwargs.pop("decides", True)
     return GlobalStructurePixelInput(
-        parameters=parameters, report=report_for(harness.technical, parameters, **kwargs)
+        parameters=parameters,
+        report=report_for(harness.technical, parameters, **kwargs),
+        decides=decides,
     )
 
 
@@ -271,6 +274,35 @@ def test_an_unverified_or_changed_structure_never_replays_as_a_pass(
     assert harness.replay() is False
 
 
+def test_a_recording_decision_replays_when_unverified_only_and_never_as_a_structure_pass(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F1 (B1 fix 1): a changed pixel verdict recorded in the dark mode must not auto-pass later."""
+
+    pixels = pixels_for(harness, decides=False, measurement=counts(source_edge_matched=0))
+    decision = harness.record_pixels(pixels)
+    assert decision.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    assert decision.structural_verification is not None
+    assert decision.structural_verification.pixel_verdict is StructuralVerdict.CHANGED
+    stub_measure(monkeypatch, pixels.report)
+    harness.configure(automatic_global_pass="completed_unverified_only", global_structure=PARAMS)
+    assert harness.replay() is True
+    # The structure mode re-gates the same measurement as CHANGED, so the recorded pass differs.
+    harness.configure(**VERIFIED)
+    assert harness.replay() is False
+
+
+def test_a_deciding_decision_does_not_replay_in_a_mode_that_would_gate_it_differently(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pixels = pixels_for(harness, decides=True, measurement=counts(source_edge_matched=0))
+    decision = harness.record_pixels(pixels)
+    assert decision.status is FinalResultStatus.NOT_COMPLETED
+    stub_measure(monkeypatch, pixels.report)
+    harness.configure(**VERIFIED)
+    assert harness.replay() is False
+
+
 def test_the_real_measurement_of_a_tiny_stored_pair_replays_as_unverified_only(
     harness: Harness,
 ) -> None:
@@ -279,7 +311,9 @@ def test_the_real_measurement_of_a_tiny_stored_pair_replays_as_unverified_only(
     source = harness.store.payloads["source"]
     report = measure_global_structure(source, harness.candidate.data, PARAMS)
     assert report.reason is GlobalStructureReason.IMAGE_TOO_SMALL
-    decision = harness.record_pixels(GlobalStructurePixelInput(parameters=PARAMS, report=report))
+    decision = harness.record_pixels(
+        GlobalStructurePixelInput(parameters=PARAMS, report=report, decides=True)
+    )
     assert decision.status is FinalResultStatus.NEEDS_REVIEW
     harness.configure(**VERIFIED)
     assert harness.replay() is False

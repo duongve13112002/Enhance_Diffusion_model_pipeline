@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.global_structure_metrics import (
@@ -39,6 +39,15 @@ class StructuralDecision(VerificationModel):
     pixel: GlobalStructureReport | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # What the pixel part alone found. It is evidence in every mode; it enters ``verdict`` only
+    # when the pixel input decides (``structure_verified``), so the unverified-only mode records a
+    # changed pixel verdict without changing any outcome.
+    pixel_verdict: StructuralVerdict | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    pixel_reason_code: RegistryId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class StructuralVerificationRecord(StructuralDecision):
@@ -51,11 +60,14 @@ class GlobalStructurePixelInput(VerificationModel):
     """The configured pixel thresholds and the report measured for one source/candidate pair.
 
     The thresholds come from the deployment's ``correction.global_structure`` block, never from
-    the report: a record cannot carry its own pass bounds.
+    the report: a record cannot carry its own pass bounds. ``decides`` says whether the pixel
+    verdict takes part in the structural verdict (the deployment selected ``structure_verified``)
+    or is only recorded; it has no default so every caller states the mode.
     """
 
     parameters: GlobalStructureParameters
     report: GlobalStructureReport | None
+    decides: StrictBool
 
 
 _SEVERITY = {
@@ -75,37 +87,61 @@ def evaluate_global_structure(
     """No missing/incomplete/malformed observation can establish unchanged structure.
 
     Without ``pixels`` only the VLM inventory is judged (the decision carries no pixel report,
-    so no automatic pass can rest on it). With ``pixels`` the weaker verdict of the two parts
-    wins: changed beats unverified beats unchanged. ``source_sha256`` and ``candidate_sha256``
-    are the hashes of the verified pair the pixel report must be bound to.
+    so no automatic pass can rest on it). With ``pixels`` that decide, the weaker verdict of the
+    two parts wins: changed beats unverified beats unchanged. With ``pixels`` that only record
+    (``decides`` false), the verdict is the inventory's alone and the pixel verdict is kept as
+    evidence. An unreadable pixel input always decides (fail closed).
+    ``source_sha256`` and ``candidate_sha256`` are the hashes of the verified pair the pixel
+    report must be bound to.
     """
     inventory = _evaluate_inventory(evidence)
     if pixels is None:
         return inventory
-    measured = _evaluate_pixels(pixels, source_sha256, candidate_sha256)
-    chosen = max((inventory, measured), key=lambda item: _SEVERITY[item.verdict])
+    measured, decides = _evaluate_pixels(pixels, source_sha256, candidate_sha256)
+    chosen = (
+        max((inventory, measured), key=lambda item: _SEVERITY[item.verdict])
+        if decides
+        else inventory
+    )
     return StructuralDecision(
-        verdict=chosen.verdict, reason_code=chosen.reason_code, pixel=measured.pixel
+        verdict=chosen.verdict,
+        reason_code=chosen.reason_code,
+        pixel=measured.pixel,
+        pixel_verdict=measured.verdict,
+        pixel_reason_code=measured.reason_code,
     )
 
 
 def _evaluate_pixels(
     pixels: object, source_sha256: str | None, candidate_sha256: str | None
-) -> StructuralDecision:
-    def decide(
-        verdict: StructuralVerdict, reason: str, report: GlobalStructureReport | None = None
-    ) -> StructuralDecision:
-        return StructuralDecision(verdict=verdict, reason_code=reason, pixel=report)
+) -> tuple[StructuralDecision, bool]:
+    """The pixel part's own decision and whether it takes part in the verdict."""
 
+    invalid = _pixel_decision(
+        StructuralVerdict.UNVERIFIED, "global_structure_pixel_evidence_invalid"
+    )
     if type(pixels) is not GlobalStructurePixelInput:
-        return decide(StructuralVerdict.UNVERIFIED, "global_structure_pixel_evidence_invalid")
+        return invalid, True
     try:
         # Rebuild nested data too: model_copy/model_construct never grants a pass.
         checked = GlobalStructurePixelInput.model_validate(
             pixels.model_dump(mode="python", warnings=False)
         )
     except (ValueError, TypeError):
-        return decide(StructuralVerdict.UNVERIFIED, "global_structure_pixel_evidence_invalid")
+        return invalid, True
+    return _measured_decision(checked, source_sha256, candidate_sha256), checked.decides
+
+
+def _pixel_decision(
+    verdict: StructuralVerdict, reason: str, report: GlobalStructureReport | None = None
+) -> StructuralDecision:
+    return StructuralDecision(verdict=verdict, reason_code=reason, pixel=report)
+
+
+def _measured_decision(
+    checked: GlobalStructurePixelInput, source_sha256: str | None, candidate_sha256: str | None
+) -> StructuralDecision:
+    decide = _pixel_decision
     report = checked.report
     if report is None:
         return decide(StructuralVerdict.UNVERIFIED, "global_structure_pixel_evidence_missing")

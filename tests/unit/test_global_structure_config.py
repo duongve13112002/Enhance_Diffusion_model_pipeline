@@ -1,8 +1,9 @@
 """``correction.global_structure``: declared, overridable, refused if absent or bad (R-028).
 
 Decisions 512, 315 and pre-mortem 8.1, 8.4, 8.5. Every committed profile carries the block; the
-values are uncalibrated placeholders that bind nothing while ``automatic_global_pass`` is
-``completed_unverified_only``. The block has no source default and no source ceiling.
+values are uncalibrated placeholders that are measured and recorded but decide nothing while
+``automatic_global_pass`` is not ``structure_verified``. The block has no source default and no
+source ceiling.
 """
 
 from __future__ import annotations
@@ -19,7 +20,10 @@ from pydantic import ValidationError
 
 from image_correction.candidate_coordinator import candidate_settings_from_runtime
 from image_correction.config import CorrectionSettings, RuntimeSettings, load_runtime_settings
-from image_correction.correction_composition import global_structure_parameters_from
+from image_correction.correction_composition import (
+    global_structure_decides_from,
+    global_structure_parameters_from,
+)
 from image_correction.global_structure_metrics import GlobalStructureParameters
 from image_correction.reviewed_authorizations import runtime_config_sha256
 from tests.support.tracked_configs import tracked_configs
@@ -166,6 +170,51 @@ def test_an_invalid_value_is_refused(field: str, bad: Any) -> None:
     payload["correction"]["global_structure"][field] = bad
     with pytest.raises(ValueError, match="global_structure"):
         RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("floor", "maximum"), [(0.2, 0.1), (0.1000001, 0.1), (1.0, 0.99), (0.5, 0.0001)]
+)
+def test_a_floor_above_the_component_maximum_is_refused(floor: float, maximum: float) -> None:
+    """F4 (B1 fix 1): the floor would silently switch the maximum off."""
+
+    payload = dev_payload()
+    block = payload["correction"]["global_structure"]
+    block["min_changed_area_fraction"] = floor
+    block["largest_changed_component_max_fraction"] = maximum
+    with pytest.raises(ValueError, match="min_changed_area_fraction must not exceed"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_a_floor_equal_to_the_component_maximum_is_accepted() -> None:
+    payload = dev_payload()
+    block = payload["correction"]["global_structure"]
+    block["min_changed_area_fraction"] = block["largest_changed_component_max_fraction"] = 0.05
+    assert RuntimeSettings.model_validate(payload).correction is not None
+
+
+def test_the_deciding_mode_is_the_structure_verified_selection_and_nothing_else() -> None:
+    """F1 (B1 fix 1): the pixel verdict decides only when the profile selects the structure mode."""
+
+    settings = load_runtime_settings("configs/dev.yaml", ROOT).settings
+    assert global_structure_decides_from(settings) is False
+    payload = dev_payload()
+    review = payload["correction"]["review"]
+    calibration = {"run_id": "calib-run-1", "report_sha256": "b" * 64}
+    for mode, expected in (("completed_unverified_only", False), ("structure_verified", True)):
+        review["automatic_global_pass"] = mode
+        review.pop("structure_calibration", None)
+        if expected:
+            review["structure_calibration"] = calibration
+        assert global_structure_decides_from(RuntimeSettings.model_validate(payload)) is expected
+    with pytest.raises(TypeError):
+        global_structure_decides_from(object())
+
+
+@pytest.mark.parametrize("path", PROFILES, ids=lambda path: path.relative_to(ROOT).as_posix())
+def test_no_committed_profile_lets_the_pixel_verdict_decide(path: Path) -> None:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))["correction"]["review"]
+    assert raw.get("automatic_global_pass") != "structure_verified"
 
 
 @pytest.mark.parametrize("block", [None, {}, [], "on", {"edge_agreement_min": 0.8}])

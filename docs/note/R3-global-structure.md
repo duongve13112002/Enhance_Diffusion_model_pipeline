@@ -1,8 +1,13 @@
 # R3 global structure pixel metrics (R-028, decision 512)
 
-Date: 2026-10-29. Code inspection and CPU unit tests only; no GPU, model or provider call. Dark by
-default: every committed profile keeps `automatic_global_pass: completed_unverified_only`, so no
-global edit auto-passes until the round 504 edits calibrate the thresholds.
+Date: 2026-10-29 (fix 1 the same day). Code inspection and CPU unit tests only; no GPU, model or
+provider call. Dark by default: every committed profile keeps `automatic_global_pass:
+completed_unverified_only`, so no global edit auto-passes until the round 504 edits calibrate the
+thresholds. Dark also means **recorded only**: outside `structure_verified` the pixel verdict
+(`pixel_verdict`, `pixel_reason_code` and the report in the receipt) changes no status, route or
+delivery; a CHANGED pixel verdict there neither ends `NOT_COMPLETED` nor triggers a route
+fallback. The input carries the mode (`GlobalStructurePixelInput.decides`, true only for
+`structure_verified`), and the coordinator replay uses the same mode.
 
 ## What it is
 
@@ -37,9 +42,15 @@ the decimal the profile states (`0.8` is 4/5), so a boundary value gives the sam
 | source edge pixels below `min_edge_pixel_fraction` (flat canvas) | unverified | `global_structure_insufficient_texture` |
 | candidate edge pixels below the floor (blanked) | changed | `global_structure_candidate_texture_lost` |
 | edge agreement below `edge_agreement_min` | changed | `global_structure_edge_agreement_low` |
-| largest component above `largest_changed_component_max_fraction` and at least `min_changed_area_fraction` | changed | `global_structure_changed_component_large` |
+| largest component above `largest_changed_component_max_fraction` | changed | `global_structure_changed_component_large` |
 
-The weaker verdict of inventory and pixels wins (changed, then unverified, then unchanged). A decision
+`min_changed_area_fraction` must not exceed `largest_changed_component_max_fraction` (a floor above the
+maximum would switch the maximum off); with that rule the maximum alone decides the component test.
+
+When the input decides (`structure_verified`), the weaker verdict of inventory and pixels wins
+(changed, then unverified, then unchanged); when it only records, the verdict is the inventory's
+(an inventory CHANGED still ends `NOT_COMPLETED`, as before B1). An unreadable pixel input always
+decides (fail closed). A decision
 without a pixel report is the old inventory-only decision: it carries no `pixel` key, and the coordinator
 refuses `structure_verified` for it. The coordinator replay measures the stored source and raw candidate
 again, requires the result to equal the recorded report, and re-gates it against **this deployment's**
@@ -61,7 +72,13 @@ numbers are uncalibrated placeholders (0.8 / 0.1 / 0.005 / 0.01 / 48 / 0.15 / 2 
 - A flat source (night sky, blank canvas) is unverified by design.
 - A chained multipass whole verification pairs a source other than the job's stored original, so it ends
   `global_structure_pixel_misbound` (fail closed) until that pairing is bound.
-- The thresholds were never measured on real edits; live effect `not_run`.
+- The thresholds were never measured on real edits; live effect `not_run`. On a textured synthetic
+  scene the committed values fail a lost disc, an added disc and a pure hue shift alike, so the pixel
+  part is a gross-change guard until the 11 values are calibrated on real textured edits (documented in
+  `test_global_structure_textured.py`, no target asserted). Calibrate before any profile selects
+  `structure_verified`.
+- The decode takes no process-wide warning filter (thread-safe): Pillow's own pixel ceiling and
+  `max_image_pixels` are applied to the header size.
 
 Tests: `test_global_structure_metrics.py` (pre-mortem Class 1, 9.3, 9.4 and Hypothesis properties),
 `test_global_structure_pixel_gate.py`, `test_global_structure_replay.py`, `test_global_structure_config.py`.

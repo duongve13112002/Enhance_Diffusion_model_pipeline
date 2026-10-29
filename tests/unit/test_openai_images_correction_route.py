@@ -274,6 +274,7 @@ def qwen_dispatch(
         route_module, "optional_check_policy_from", lambda _settings: BLOCK_OPTIONAL_CHECKS
     )
     monkeypatch.setattr(route_module, "global_structure_parameters_from", lambda _settings: None)
+    monkeypatch.setattr(route_module, "global_structure_decides_from", lambda _settings: False)
     monkeypatch.setattr(
         route_module, "visual_pipeline_verifier_from_settings", lambda *_a, **_k: Visual()
     )

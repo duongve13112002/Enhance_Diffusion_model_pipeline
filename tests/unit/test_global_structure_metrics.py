@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import io
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -95,7 +96,7 @@ def judge(source: bytes, candidate: bytes, parameters: GlobalStructureParameters
     report = measure_global_structure(source, candidate, used)
     decision = evaluate_global_structure(
         _inventory(),
-        GlobalStructurePixelInput(parameters=used, report=report),
+        GlobalStructurePixelInput(parameters=used, report=report, decides=True),
         source_sha256=hashlib.sha256(source).hexdigest(),
         candidate_sha256=hashlib.sha256(candidate).hexdigest(),
     )
@@ -270,7 +271,7 @@ def test_a_colour_or_relight_change_keeps_the_structure(
 def test_a_pass_needs_the_inventory_and_both_pixel_metrics() -> None:
     source = png(scene())
     report = measure_global_structure(source, source, params())
-    pixels = GlobalStructurePixelInput(parameters=params(), report=report)
+    pixels = GlobalStructurePixelInput(parameters=params(), report=report, decides=True)
     kwargs = {
         "source_sha256": hashlib.sha256(source).hexdigest(),
         "candidate_sha256": hashlib.sha256(source).hexdigest(),
@@ -286,7 +287,7 @@ def test_a_pass_needs_the_inventory_and_both_pixel_metrics() -> None:
     bad = measure_global_structure(source, other, params())
     failing = evaluate_global_structure(
         _inventory(1),
-        GlobalStructurePixelInput(parameters=params(), report=bad),
+        GlobalStructurePixelInput(parameters=params(), report=bad, decides=True),
         source_sha256=hashlib.sha256(source).hexdigest(),
         candidate_sha256=hashlib.sha256(other).hexdigest(),
     )
@@ -314,7 +315,9 @@ def test_a_small_object_hidden_by_a_busy_background_is_left_to_the_inventory() -
         "candidate_sha256": report.candidate_sha256,
     }
     decision = evaluate_global_structure(
-        _inventory(0), GlobalStructurePixelInput(parameters=parameters, report=report), **kwargs
+        _inventory(0),
+        GlobalStructurePixelInput(parameters=parameters, report=report, decides=True),
+        **kwargs,
     )
     assert decision.verdict is StructuralVerdict.CHANGED
 
@@ -361,18 +364,23 @@ def test_the_component_bound_is_exact(area: int, expected: bool) -> None:
     assert sample.component_within_bound(bound) is expected
 
 
-def test_a_component_below_the_noise_floor_never_fails() -> None:
+def test_a_floor_above_the_maximum_is_refused_not_a_silent_off_switch() -> None:
+    # F4 (B1 fix 1): min 0.01 over max 0.001 used to let any region below 1 % of the canvas pass
+    # the component test, which switches the maximum off without saying so.
+    with pytest.raises(ValidationError, match="min_changed_area_fraction"):
+        params(largest_changed_component_max_fraction=0.001, min_changed_area_fraction=0.01)
+    with pytest.raises(ValidationError):
+        params(largest_changed_component_max_fraction=0.1, min_changed_area_fraction=0.1000001)
+
+
+def test_a_floor_equal_to_the_maximum_is_accepted_and_the_maximum_decides() -> None:
     sample = measurement(
         changed_pixels=50, largest_component_pixels=50, largest_component_box=(0, 0, 1, 1)
     )
-    floor_above = params(
-        largest_changed_component_max_fraction=0.001, min_changed_area_fraction=0.01
-    )
-    assert sample.component_within_bound(floor_above) is True
-    floor_below = params(
-        largest_changed_component_max_fraction=0.001, min_changed_area_fraction=0.001
-    )
-    assert sample.component_within_bound(floor_below) is False
+    equal = params(largest_changed_component_max_fraction=0.001, min_changed_area_fraction=0.001)
+    assert sample.component_within_bound(equal) is False
+    below = params(largest_changed_component_max_fraction=0.01, min_changed_area_fraction=0.001)
+    assert sample.component_within_bound(below) is True
 
 
 def test_exact_ratio_reads_the_written_decimal() -> None:
@@ -522,6 +530,57 @@ def test_concurrent_evaluations_do_not_interfere() -> None:
 
         got = list(pool.map(run, pairs * 3))
     assert got == expected * 3
+
+
+def test_concurrent_decodes_leave_the_process_warning_filters_untouched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F3 (B1 fix 1): ``warnings.catch_warnings`` in the decode leaked a filter under threads."""
+
+    # A ceiling that makes every image a refusal case, so the bomb branch runs in each thread.
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    good = png(scene())
+    before = list(warnings.filters)
+
+    def run(_: int) -> GlobalStructureReason | None:
+        return measure_global_structure(good, good, params()).reason
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        reasons = set(pool.map(run, range(200)))
+    assert reasons == {GlobalStructureReason.IMAGE_TOO_LARGE}
+    assert warnings.filters == before
+
+
+def test_the_decode_never_rewrites_the_process_warning_filters() -> None:
+    """Structural guard for the same defect: no filter edit and no Pillow ceiling edit."""
+
+    tree = ast.parse(MODULE.read_text(encoding="utf-8"))
+    names = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    names |= {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    assert not names & {"catch_warnings", "simplefilter", "filterwarnings", "resetwarnings"}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            assert not any(
+                isinstance(item, ast.Attribute) and item.attr == "MAX_IMAGE_PIXELS"
+                for item in targets
+            )
+
+
+def test_a_header_between_pillows_warning_and_error_ceilings_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pillow only warns between the ceiling and twice the ceiling; here that is a refusal."""
+
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    tiny = png(np.arange(144, dtype=np.uint8).reshape(12, 12))  # 144 pixels: warn band
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+        report = measure_global_structure(tiny, tiny, params(min_dimension_px=3))
+    assert report.reason is GlobalStructureReason.IMAGE_TOO_LARGE
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", None)
+    unbounded = measure_global_structure(tiny, tiny, params(min_dimension_px=3))
+    assert unbounded.reason is not GlobalStructureReason.IMAGE_TOO_LARGE
 
 
 def test_the_module_keeps_no_mutable_module_state() -> None:
