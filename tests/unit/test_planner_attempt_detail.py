@@ -120,7 +120,9 @@ def depth(value: Any) -> int:
 
 
 def test_the_import_origin_is_the_worktree() -> None:
-    assert "r3-planner-obs" in Path(image_correction.__file__).as_posix()
+    # The checkout under test, not an installed copy; holds in any worktree and in CI.
+    root = Path(__file__).resolve().parents[2]
+    assert Path(image_correction.__file__).resolve().parent == root / "src" / "image_correction"
 
 
 # Items: reply order, duplicates, declared values, unlocated excerpts (PM-3.1, 3.4, 3.5, 4.3).
