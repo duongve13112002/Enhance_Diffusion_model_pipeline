@@ -550,3 +550,38 @@ def test_purge_transcript_refuses_a_non_canonical_id(tmp_path: Path, bad: str) -
     with pytest.raises(SystemExit, match="not a canonical UUID"):
         cw.purge_transcript(bad, projects)
     assert victim.exists()
+
+
+def task_file_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path, Path, Path]:
+    root = tmp_path.resolve()
+    monkeypatch.setattr(cw, "ROOT", root)
+    worktrees = root / ".tmp" / "worktrees"
+    wt = worktrees / "a"
+    for folder in (root / "tasks", wt / "tasks"):
+        folder.mkdir(parents=True)
+    root_task, wt_task = root / "tasks" / "T.md", wt / "tasks" / "T.md"
+    root_task.write_text("x", encoding="utf-8")
+    wt_task.write_text("x", encoding="utf-8")
+    return worktrees, wt, root_task, wt_task
+
+
+def test_task_file_inside_the_workers_own_checkout_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worktrees, wt, root_task, wt_task = task_file_tree(tmp_path, monkeypatch)
+    assert cw.validate_task_file(str(wt_task), wt, worktrees) == wt_task.as_posix()
+    assert cw.validate_task_file(str(root_task), cw.ROOT, worktrees) == root_task.as_posix()
+    assert cw.validate_task_file(None, wt, worktrees) is None
+
+
+def test_task_file_of_another_checkout_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # PM mistake #30: a worktree worker given the root copy wrote progress into the root task file.
+    worktrees, wt, root_task, wt_task = task_file_tree(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit, match="inside the worker's checkout"):
+        cw.validate_task_file(str(root_task), wt, worktrees)
+    with pytest.raises(SystemExit, match="inside the worker's checkout"):
+        cw.validate_task_file(str(wt_task), cw.ROOT, worktrees)

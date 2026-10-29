@@ -177,14 +177,24 @@ def guard_config() -> dict[str, Any]:
         raise SystemExit(f"guard config: {exc}") from None
 
 
-def validate_task_file(text: str | None) -> str | None:
-    """`--task-file`: an existing .md file inside the project root (the PreCompact progress block goes there)."""
+def validate_task_file(text: str | None, cwd: Path, worktrees: Path) -> str | None:
+    """`--task-file`: an existing .md file inside the worker's own checkout (the PreCompact progress block goes there).
+
+    A worktree worker given the root copy of its task file wrote progress into the root (PM mistake #30), so the
+    file must sit under `cwd`, and a worker in the root may not point into a worktree.
+    """
     if not text:
         return None
     path = Path(text).resolve()
     if not path.is_relative_to(ROOT) or path.suffix.lower() != ".md" or not path.is_file():
         raise SystemExit(
             f"--task-file must be an existing .md file inside the project root: {text!r}"
+        )
+    if not path.is_relative_to(cwd) or (
+        not cwd.is_relative_to(worktrees) and path.is_relative_to(worktrees)
+    ):
+        raise SystemExit(
+            f"--task-file must be inside the worker's checkout {cwd.as_posix()}: {text!r}"
         )
     return path.as_posix()
 
@@ -1454,11 +1464,11 @@ def main() -> int:
             cwd = Path(a.cwd).resolve()
             if not cwd.is_relative_to(ROOT):
                 raise SystemExit("cwd must be inside the project root")
-            task_file = validate_task_file(a.task_file)
+            worktrees = (ROOT / guard_config()["git_guard"]["worktrees_dir"]).resolve()
+            task_file = validate_task_file(a.task_file, cwd, worktrees)
             if a.git_guard == "merge":
                 if a.tool_guard != "on":
                     raise SystemExit("--git-guard merge needs --tool-guard on")
-                worktrees = (ROOT / guard_config()["git_guard"]["worktrees_dir"]).resolve()
                 if not cwd.is_relative_to(worktrees) or cwd == worktrees:
                     raise SystemExit(
                         f"--git-guard merge needs --cwd inside a worktree under {worktrees}"

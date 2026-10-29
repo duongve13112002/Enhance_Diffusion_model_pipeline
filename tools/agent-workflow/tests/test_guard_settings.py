@@ -172,7 +172,10 @@ def test_start_merge_job_and_task_file(
     registry: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     wt = tmp_path / ".tmp" / "worktrees" / "m1"
-    task = tmp_path / "tasks" / "T.md"
+    # The worktree's own copy: a root task file is refused for a worktree worker (PM mistake #30).
+    task = wt / "tasks" / "T.md"
+    task.parent.mkdir(parents=True, exist_ok=True)
+    task.write_text("x", encoding="utf-8")
     args = ("--cwd", str(wt), "--git-guard", "merge", "--task-file", str(task))
     assert start(monkeypatch, tmp_path, registry, *args) == 0
     hooks = stored(tmp_path)
