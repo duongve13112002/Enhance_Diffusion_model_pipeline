@@ -49,6 +49,11 @@ None open. Next: the user's go for the L40S rental (417), asked in plain chat wh
   - The verdict is closed JSON (`recognised`, `not_recognised`, `unsure`). Anything unparseable counts as not confirming.
   - Any configured confirmer that dissents, answers `unsure`, errors or times out blocks the pass. `min_confirmers` is a profile value, at least 2 (decision 347: "two independent models"; safety-bound).
   - A pass lifts only the no-record cap, never another failed requirement.
+- **T-AUTO-GAPS pre-mortem rulings (2026-10-29), PM decisions pending user review.** Full list: `.tmp/pm-state/briefs/t-auto-gaps-rulings.md` (R1-R14).
+  - Text edits keep `text` at target scope only. A whole-image text request is refused, with the reason shown.
+  - The expected text must be a verbatim excerpt of the prompt and is never translated by a model. If it is missing from the prompt, the result is `unverified`. A replacement checks that the new text is present inside the edited region and the old text is absent everywhere.
+  - Candidate text that matches reference text counts as a leak, unless it sits in the region of a source mark with the same text.
+  - Open PM check: is an explicit removal request ("remove the hat", "xóa hình mờ") planned as an affirmative `object_remove` or `text` item, or as a negative item? If negative, the T-R259 gate would refuse every removal edit. Owner: the T-R259 developer, follow-up F-REMOVAL. Decision 514's "no X" refusal is unchanged.
 - **Warm pool (399):** H200 24 GiB RAM, 6 CPU, 12 GiB VRAM; a committed warm pool needs an approving decision and explicit budgets.
 - **Budgets and policy:** Claude `max_output_tokens` 8192 on 8 GB profiles, `MAX_PLANNER_ATTEMPTS` 4, a month without a credit row refuses escalation (from 2026-11-01), USD credit 8 GB = 100, H200 = 0 until split. 287/288a: automatic ADD has no fallback, human mode reaches `NEEDS_REVIEW`. 283-285: H200 fallback FLUX.2, Qwen-Image-2.1, SDXL; R3-REF-VERIFY on by default. 289-291a: pass policy `unverified` default, `visual` optional.
 - Earlier Step 0 choices (ALWAYS-IMAGE, MERGED-VLM, CONCEPT-WIRING/BUDGET/SRC-FIX, HAIKU-ARM, SKIP-CAPPED, GATE-*, NAME-IDENTITY, SERVICE-RESOURCES, REQUEST-V2): approved in decisions 413, 416, 418, 419 or merged; full text in [archive/STATUS_R3_2026-10-23.md](archive/STATUS_R3_2026-10-23.md).
