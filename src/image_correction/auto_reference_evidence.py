@@ -659,7 +659,7 @@ class AutoReferenceRecord(AutoEvidenceModel):
             item.uses != ("editor",) or item.reference_asset_id not in sent_assets
             for item in self.licence
         ):
-            raise ValueError("a licence entry must name a reference this attempt sent to the editor")
+            raise ValueError("a licence entry must name a reference sent to the editor")
         if self.overlay.evidence_sha256 != self.evidence.sha256:
             raise ValueError("the overlay belongs to another evidence record")
         if self.overlay.bundle_sha256 != self.evidence.bundle_sha256:

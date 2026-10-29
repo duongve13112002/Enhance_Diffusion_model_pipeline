@@ -192,6 +192,12 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "reference_bundles.FrozenReferenceBundle",
+        "a stored caller bundle read back by the licence provenance check (evidence data frozen "
+        "at submission), not profile settings; its limits arrive through the scanned "
+        "ReferenceBundleSettings",
+    ),
+    (
         "judging_report.JudgingProfile",
         "the R-261 report script's own profile (thresholds and latency limits of one offline "
         "report), not a runtime or served profile; every key is required",

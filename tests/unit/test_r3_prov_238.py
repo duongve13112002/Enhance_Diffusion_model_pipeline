@@ -22,6 +22,7 @@ from hypothesis import strategies as st
 from image_correction.audit_plan import EditOperationKind
 from image_correction.auto_reference_evidence import AutoReferenceRecord
 from image_correction.config import GenerationCorrectionSettings
+from image_correction.correction_jobs import CorrectionArtifactKind
 from image_correction.correction_licence import delivered_licence
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import licence_duties
@@ -35,6 +36,8 @@ from image_correction.licence_provenance import (
     licence_from_summary,
     merge_licence,
 )
+from image_correction.reference_bundles import build_frozen_reference_bundle
+from image_correction.references import BindingStrength, ReferenceRole
 from tests.config_factories import generation_correction_payload
 from tests.unit.auto_reference_doubles import (
     NOW,
@@ -61,6 +64,11 @@ from tests.unit.test_generation_pipeline_failures import (
     retrieval_setup,
 )
 from tests.unit.test_generation_retrieval import _client, _keyword_set
+from tests.unit.test_reference_bundles import NOW as BUNDLE_NOW
+from tests.unit.test_reference_bundles import bundle_settings
+from tests.unit.test_reference_bundles import ledger as bundle_ledger
+from tests.unit.test_reference_bundles import result as bundle_result
+from tests.unit.test_reference_bundles import retrieved as bundle_retrieved
 
 HEX = "0123456789abcdef" * 4
 BY_DUTY = (
@@ -529,6 +537,8 @@ class FakeStore:
         self.kind = kind
         self.hash = hashlib.sha256(self.report).hexdigest()
         self.deliverable: SimpleNamespace | None = SimpleNamespace(kind=kind, candidate_index=2)
+        self.artifacts: list[SimpleNamespace] = []
+        self.blobs: dict[str, bytes] = {}
         self.records = [
             SimpleNamespace(ordinal=1, result_artifact_id="r1", result_sha256="0" * 64),
             SimpleNamespace(ordinal=2, result_artifact_id="r2", result_sha256=self.hash),
@@ -540,7 +550,12 @@ class FakeStore:
     def candidates_for_job(self, _job_id: str) -> Any:
         return tuple(self.records)
 
+    def artifacts_for_job(self, _job_id: str) -> Any:
+        return tuple(self.artifacts)
+
     def read_artifact(self, artifact_id: str) -> bytes:
+        if artifact_id in self.blobs:
+            return self.blobs[artifact_id]
         return self.report if artifact_id == "r2" else b"{}"
 
 
@@ -676,3 +691,204 @@ async def test_clashing_edit_terms_for_one_version_are_flagged(tmp_path: Path) -
     job = await generate_and_edit(tmp_path, clashing_edit_entries)
     assert job.record["licence_unreadable"] is True
     assert [item["uses"] for item in job.record["licence"]] == [["generator"]]
+
+
+# --- fix round 1: malformed stored data raises the module's error, never TypeError ------------
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        {"auto_references": {"licence": [123]}},
+        {"auto_references": {"licence": [None]}},
+        {"auto_references": {"licence": ["credit"]}},
+        {"auto_references": {"licence": [[1, 2]]}},
+        {"auto_references": {"licence": 7}},
+        {"auto_references": {"licence": {"rights_version_id": "v"}}},
+        {"multipass": [{"auto_references": {"licence": [123]}}]},
+        {"multipass": [{"multipass": 5}]},
+        {"multipass": [None]},
+        {"multipass": "abc"},
+        {"multipass": 3},
+    ],
+)
+def test_any_malformed_stored_licence_data_is_the_modules_own_error(
+    summary: dict[str, Any],
+) -> None:
+    with pytest.raises(LicenceProvenanceError):
+        licence_from_summary(summary)
+
+
+@pytest.mark.parametrize("group", [123, "abc", {"a": 1}, None, 1.5, b"xy"])
+def test_a_licence_group_that_is_not_a_list_is_refused(group: Any) -> None:
+    with pytest.raises(LicenceProvenanceError):
+        merge_licence(group)
+    with pytest.raises(LicenceProvenanceError):
+        merge_licence([fields()], group)
+
+
+@pytest.mark.parametrize("summary", [None, 5, "x", [1], ["a"]])
+def test_a_summary_that_is_not_an_object_is_refused(summary: Any) -> None:
+    with pytest.raises(LicenceProvenanceError):
+        licence_from_summary(summary)
+
+
+JSON_LEAVES = (
+    st.none() | st.booleans() | st.integers(min_value=-5, max_value=5) | st.text(max_size=8)
+)
+ANY_JSON = st.recursive(
+    JSON_LEAVES,
+    lambda inner: (
+        st.lists(inner, max_size=3)
+        | st.dictionaries(st.sampled_from(["licence", "multipass", "auto_references", "a"]), inner)
+    ),
+    max_leaves=12,
+)
+
+
+@given(ANY_JSON)
+@settings(max_examples=150)
+def test_property_stored_summary_data_gives_a_valid_list_or_the_modules_error(
+    document: Any,
+) -> None:
+    """Whatever JSON sits in the stored summary (licence, pass or multipass fields included),
+    the reader returns a list of valid entries or raises ``LicenceProvenanceError``."""
+
+    for summary in (
+        document,
+        {"auto_references": {"licence": document}},
+        {"auto_references": document},
+        {"multipass": document},
+        {"multipass": [document], "auto_references": {"licence": [document]}},
+    ):
+        try:
+            found = licence_from_summary(summary)
+        except LicenceProvenanceError:
+            continue
+        assert isinstance(found, list)
+        for item in found:
+            LicenceEntry.model_validate(item)
+
+
+@given(st.lists(ANY_JSON, max_size=3))
+@settings(max_examples=100)
+def test_property_merge_takes_arbitrary_groups_or_raises_the_modules_error(
+    groups: list[Any],
+) -> None:
+    try:
+        found = merge_licence(*groups)
+    except LicenceProvenanceError:
+        return
+    assert isinstance(found, list)
+
+
+def test_a_chain_lists_the_passes_in_the_order_they_ran() -> None:
+    """Two different duty references first seen in pass 0 and pass 2; the chain's own copy is the
+    terminal pass, which must not reorder them."""
+
+    first = [edit_entry("a", "va")]
+    third = [edit_entry("b", "vb")]
+    summary = {
+        "multipass": [
+            {"auto_references": {"licence": first}},
+            {"auto_references": {}},
+            {"auto_references": {"licence": third}},
+        ],
+        "auto_references": {"licence": third},
+    }
+    found = licence_from_summary(summary)
+    assert [item["rights_version_id"] for item in found] == ["va", "vb"]
+    reverse = {**summary, "multipass": list(reversed(summary["multipass"]))}
+    assert [item["rights_version_id"] for item in licence_from_summary(reverse)] == ["vb", "va"]
+
+
+def test_an_edit_rounds_key_is_not_a_source_of_entries() -> None:
+    summary = {"edit_rounds": [{"auto_references": {"licence": [edit_entry("a", "va")]}}]}
+    assert licence_from_summary(summary) == []
+
+
+# --- fix round 1: a delivered pass without a stored edited deliverable ---------------------------
+
+
+@pytest.mark.parametrize("kind", ["source", None])
+def test_a_claimed_pass_without_an_edited_deliverable_raises(kind: str | None) -> None:
+    store = FakeStore(summary_with([edit_entry("a", "va")], chain=False), kind=kind or "source")
+    if kind is None:
+        store.deliverable = None
+    with pytest.raises(LicenceProvenanceError):
+        delivered_licence(store, "job-1", must_deliver=True)  # type: ignore[arg-type]
+    assert delivered_licence(store, "job-1") == []  # type: ignore[arg-type]
+
+
+def test_a_claimed_pass_with_an_edited_deliverable_reads_normally() -> None:
+    store = FakeStore(summary_with([edit_entry("a", "va")], chain=False))
+    found = delivered_licence(store, "job-1", must_deliver=True)  # type: ignore[arg-type]
+    assert [item["reference_asset_id"] for item in found] == ["a"]
+
+
+# --- fix round 1: the caller reference_bundle route carries rights ids, never terms --------------
+
+
+def stored_bundle(store: FakeStore, *, verifier_only: bool, copies: int = 1) -> None:
+    requirement_ledger = bundle_ledger()
+    first = requirement_ledger.requirements[0]
+    if verifier_only:
+        item = bundle_retrieved(
+            first.id,
+            "verify",
+            role=ReferenceRole.VERIFICATION_ONLY,
+            strength=BindingStrength.VERIFY_ONLY,
+        )
+    else:
+        item = bundle_retrieved(first.id, "edit")
+    bundle = build_frozen_reference_bundle(
+        bundle_settings(),
+        requirement_ledger,
+        (bundle_result(first.id, item),),
+        evaluated_at=BUNDLE_NOW,
+        rights_class_uses={},
+    )
+    assert bool(bundle.editor_projection) is not verifier_only
+    for number in range(copies):
+        artifact_id = f"bundle-{number}"
+        store.artifacts.append(
+            SimpleNamespace(artifact_id=artifact_id, kind=CorrectionArtifactKind.REFERENCE_BUNDLE)
+        )
+        store.blobs[artifact_id] = bundle.model_dump_json().encode()
+
+
+def test_an_edit_from_a_caller_bundle_that_offered_a_reference_is_unreadable() -> None:
+    store = FakeStore(summary_with([edit_entry("a", "va")], chain=False))
+    stored_bundle(store, verifier_only=False)
+    with pytest.raises(LicenceProvenanceError, match="rights ids"):
+        delivered_licence(store, "job-1")  # type: ignore[arg-type]
+
+
+def test_a_caller_bundle_that_only_verifies_offers_the_editor_nothing() -> None:
+    store = FakeStore(summary_with([edit_entry("a", "va")], chain=False))
+    stored_bundle(store, verifier_only=True)
+    assert len(delivered_licence(store, "job-1")) == 1  # type: ignore[arg-type]
+
+
+def test_a_caller_bundle_beside_an_unedited_source_has_no_licence() -> None:
+    store = FakeStore(summary_with([edit_entry("a", "va")], chain=False), kind="source")
+    stored_bundle(store, verifier_only=False)
+    assert delivered_licence(store, "job-1") == []  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("case", ["ambiguous", "corrupt"])
+def test_an_ambiguous_or_corrupt_stored_bundle_is_unreadable(case: str) -> None:
+    store = FakeStore(summary_with([edit_entry("a", "va")], chain=False))
+    stored_bundle(store, verifier_only=True, copies=2 if case == "ambiguous" else 1)
+    if case == "corrupt":
+        store.blobs["bundle-0"] = b'{"contract_version": "reference_bundle_v1"}'
+    with pytest.raises(LicenceProvenanceError):
+        delivered_licence(store, "job-1")  # type: ignore[arg-type]
+
+
+def test_a_job_with_an_automatic_bundle_only_is_read_as_before() -> None:
+    store = FakeStore(summary_with([edit_entry("a", "va")], chain=False))
+    store.artifacts.append(
+        SimpleNamespace(artifact_id="auto", kind=CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE)
+    )
+    assert len(delivered_licence(store, "job-1")) == 1  # type: ignore[arg-type]

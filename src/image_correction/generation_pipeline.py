@@ -3395,12 +3395,9 @@ class GenerationPipelineService:
                 "send_references": send,
                 "lineage": dict(prompt.lineage),
             }
-            # A user's own reference carries no knowledge-base rights policy, so no duty.
-            licence = licence_duties(
-                tuple(item for item in references if not is_user_reference(item)),
-                sent=send,
-                enhancer_saw=prompt.enhancer_saw,
-            )
+            # Every reference goes through the one classifier (fail-closed): a user's own
+            # reference carries no rights policy, so it adds nothing unless it states a duty.
+            licence = licence_duties(references, sent=send, enhancer_saw=prompt.enhancer_saw)
             if licence:
                 run.record["licence"] = licence
             if self._resume:

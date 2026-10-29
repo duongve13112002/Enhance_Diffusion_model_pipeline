@@ -382,9 +382,13 @@ class InProcessGenerationCorrector:
         offered_sha256, offered_label = self._offered_image(job_id, job, finals)
         licence: tuple[dict[str, Any], ...] = ()
         licence_unreadable = False
-        if offered_sha256 is not None:
+        # A bound pass can be accepted with nothing offered (no stored deliverable record), so a
+        # claimed pass reads the licence too and a record it cannot read is said, never omitted.
+        if offered_sha256 is not None or delivered is not None:
             try:
-                licence = tuple(delivered_licence(self._store, job_id))
+                licence = tuple(
+                    delivered_licence(self._store, job_id, must_deliver=delivered is not None)
+                )
             except LicenceProvenanceError:
                 licence_unreadable = True
         return CorrectionOutcome(

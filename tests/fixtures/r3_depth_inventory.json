@@ -680,6 +680,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "correction_licence.py",
+    "function": "_refuse_caller_bundle",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(bundles[0].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
     "file": "correction_production.py",
     "function": "_repairs_spent",
     "parser": "loads_bounded",

@@ -162,3 +162,103 @@ No retained literal in the changed path is `defect`.
 - **What was already done:** code, tests, docs once, sweeps, lint, mypy, mutants.
 - **What the next agent must do:** review the diff (high-risk: provenance), commit, and let the Ubuntu CI confirm `test_auto_reference_revocation` (a worktree-only failure).
 - **What must not be repeated:** the sweep and the mutants; `_has_duty` is gone, do not reintroduce a licence-id-or-holder test.
+
+## Review 1
+
+Reviewer 1 of 2 (Sonnet 5.5, read-only, single pass, decision 112). Subject: `git show 01af2f79` (21 files). **Verdict: FAIL (1 P2 blocks; 1 P2 needs a PM scope ruling).** Bug class for F1: a fail-open path beside a fail-closed one (a record that cannot be read says so, a record that is absent says nothing).
+
+### Findings
+
+| # | Sev | File:line | Probe | Observed vs expected | Impact | Minimal fix | Evidence |
+|---|---|---|---|---|---|---|---|
+| F1 | P2 | `generation_correction.py:383-388` (with `generation_pipeline.py:1232`, `:1458`) | Scratch test: store with no `current_deliverable` record, disposition = automatic pass, delivered candidate report holding a CC-BY `auto_references.licence` entry; `adapter(...).correct(handoff())` | `passed=True`, `delivered_sha256=None`, `licence=()`, `licence_unreadable=False`; expected the entry, or `licence_unreadable=True` | `licence` is read only when `offered_sha256 is not None`, but a bound pass is accepted with `offered_sha256 None` (`claim.offered_sha256 in {None, result_sha256}`) and the correction image is then delivered from the claim. A delivered generate+edit result with a CC-BY/ShareAlike reference gets no entry and no flag. The existing test `test_a_correction_without_a_stored_deliverable_offers_nothing` is exactly this state, and no test pins its licence | In `_outcome`, when `delivered` (the claimed pass) is not None and `offered_sha256 is None`, set `licence_unreadable = True` (or read the candidate whose digest equals `delivered`); add the test | adapter step reproduced; pipeline step reasoned from the two cited lines |
+| F2 | P2 (PM ruling) | `reference_bundles.py:64-81` (`FrozenReferenceEntry`), `correction_runtime.py:471` | Read only | A correction job may carry a caller `reference_bundle` (explicit references). Its entries hold `rights_policy_id`/version only, no licence id, holder or duties, and nothing builds an entry for them | A duty-carrying knowledge reference sent through this route reaches the delivered edit with no entry and no `licence_unreadable`; neither the task residuals nor the docs name the route | Either state it as a residual and refuse or flag `licence_unreadable` when the delivered chain sent an explicit-bundle reference, or freeze the terms into the entry | reasoned (route live: `correction_jobs_api.py:121`; not run) |
+| F3 | P3 | `licence_provenance.py:188-207` | `licence_from_summary` on a chain with pass 1 = `a`, pass 2 = `b` | Order `["b","a"]` (stack pop, reverse pass order); docs and `merge_licence` say first-seen order | Deterministic, so digests are stable, but a client reading the list sees the last pass first and the Step-0 example (A then B) does not hold | Iterate children in order (`reversed` push or an index queue); add an order assertion | reproduced |
+| F4 | P3 | `docs/generation-pipeline.md` (Rule bullet), `generation_pipeline.py:3398` | Read | Doc: "a user reference that itself carries a licence duty is recorded". Call site filters `is_user_reference` out before `licence_duties`; only the direct function call (test) records it | Docs vs code; a user reference has `license_id None` by construction, so no wrong result | Reword the doc to "the classifier would record it; the generation call site never offers user references" | reasoned |
+| F5 | P3 | `licence_provenance.py:188-207` | Mutant: drop `"edit_rounds"` from the key tuple | Survives (59 passed) | No wrong result today: `edit_rounds.py:161` refuses rounds on any automatic-reference route, so no round carries a record. The key is dead and untested | Remove the key or test it | reproduced |
+
+### Checked and clean
+
+- Dedup by `rights_version_id` keeps two versions apart (`test_two_versions_stay_two_entries_in_first_seen_order`); one version with different payload digest, holder, duties, policy or asset is refused (`LicenceProvenanceError`), killed by the mutant that drops `rights_payload_sha256` from `_identity`. Rights are minted one per image (`rights-<sha>`/`...-ref-v1`, `knowledge_curator_import.py:1106-1118`), so the asset-id term of `_identity` cannot raise for a real bundle.
+- Multi-pass and batched chains: every pass writes its own `auto_references` record (`reference_pass_execution.py:470`, `_result_summary` nested at `candidate_coordinator.py:4461,4476`); the terminal copy is merged once. A pass that ran but whose output was not kept is over-recorded (safe direction). Edit rounds never run with automatic references (`edit_rounds.py:161`).
+- The edit chain reads the deliverable's own candidate (`ordinal == candidate_index`, report hash verified, killed by the hash mutant), not an intermediate; `source` deliverable gives `[]`; `raw_candidate`/`composite_candidate` are the only edited kinds (`correction_jobs.py:283-288`).
+- Generate+edit: merged only when `delivery.kind == "correction"`; a clash keeps the generation list and sets `licence_unreadable`. User references and `rights-class:*`, CC0 add nothing; `is_rights_class_license` is an exact prefix test, so a look-alike marker keeps its duty (over-record). Classifier look-alike ids (`CC–BY`, full-width, zero-width) with a blank duty string yield no entry, but the importer only writes ASCII ids from the CC0/CC BY/CC BY-SA allowlist and always writes the duty string, so no reachable path.
+- No schema bump: `licence`, `licence_unreadable`, `AutoReferenceRecord.licence` are `exclude_if` falsy. `wp8_live_io` parity accepts the two keys.
+- Residual "sent = allocation outcome, not proof of receipt": acceptable. A delivered attempt's result was produced by the editor call that carried those bindings; a reference trimmed or failed after allocation can only over-record. State it as the safe direction; no live editor call ran (doubles only), which the task already says.
+
+### Run
+
+| Command | Result |
+|---|---|
+| `test_r3_prov_238.py` + `test_generation_correction_adapter.py` via `test_slot.py -n 2`, `PYTHONPATH` unset | 124 passed |
+| `test_r3_prov_238.py --hypothesis-profile=explore -k property` | 1 passed |
+| Probes (scratch copy, `tests/unit/test_probe_prov.py`) | F1 and F3 reproduced; look-alike ids as above |
+| Mutants (3, scratch copy, `test_r3_prov_238.py`) | M1 drop `edit_rounds` key: survived (F5); M2 drop `rights_payload_sha256` from `_identity`: killed by `test_one_version_with_two_different_terms_is_a_binding_error`; M3 skip report-hash check: killed by `test_an_unreadable_delivered_report_raises_never_an_empty_list[hash]` |
+| `not_run` | ruff, mypy, full suite (author ran them once); a live editor call; a real HTTP receipt test (no test drives `_licence_entries` through the app; only the pure pieces and parity are tested) |
+
+### Coverage
+
+| Dimension | Result |
+|---|---|
+| Missing attribution (multi-pass, batch, retry, re-added reference, variants) | F1, F2; the rest clean |
+| Entry for an unsent reference | Clean (record validator refuses it; mutant M4 of the author) |
+| Dedup collapse of two rights versions | Clean |
+| Intermediate vs delivered result | Clean |
+| Ordering and digest stability | F3 (order), digest clean |
+| Malformed rights metadata | Clean (missing holder records; unknown id with a duty records; look-alike class spellings keep the duty) |
+| Docs vs code | F4 |
+| Tests | F5; no HTTP-level test of the receipt |
+| Configuration audit | Clean (no deployment value; classes accurate) |
+| Secrets, lifecycle | Clean: nothing started; scratch removed |
+
+## Fix round 1
+
+Findings to fix in ONE attempt (decision 112): F1 a claimed pass with nothing offered skips the licence read (set `licence_unreadable`); G-F1 non-mapping or non-list stored licence data must raise `LicenceProvenanceError` (+ Hypothesis property, + API-level receipt test); R1-F2 caller `reference_bundle` route (PM ruling: record if the terms resolve, else `licence_unreadable: true`); F3 multi-pass order; F4 pass all references to `licence_duties`; F5 dead `edit_rounds` key.
+
+Plan and findings so far (code inspection):
+
+- `delivered_licence(store, job_id, *, must_deliver=False)` raises when a pass is claimed (the delivered digest is known) but no edited deliverable record exists; `_outcome` reads whenever `offered_sha256 is not None or delivered is not None`.
+- `merge_licence` validates group type (list or tuple) and item type (Mapping) and catches `(ValueError, TypeError)`; `_collect` becomes an ordered queue; `licence_from_summary` checks Mapping; the `edit_rounds` key is dropped (`edit_rounds.py:161` refuses rounds on automatic-reference routes, so no producer writes it).
+- R1-F2: `FrozenReferenceEntry` (`reference_bundles.py:64`) keeps only `rights_policy_id` and `rights_policy_version_id`; the correction service has no rights registry (the knowledge service is separate and reached only over its versioned protocol); `bind_schema_06_request` feeds `bundle.editor_projection` to the editor. Still to check: whether a sent explicit-bundle reference can be told apart in the delivered candidate summary (`sent_references`, `reference_pass`).
+### Per-finding table
+
+| Finding | Fix | Tests | Bug-class sweep |
+|---|---|---|---|
+| R1-F1 (P2): claimed pass, nothing offered, skips the read | `delivered_licence(..., must_deliver=True)` raises when no edited deliverable record exists; `_outcome` reads when `offered_sha256 is not None or delivered is not None` | adapter: `test_a_correction_without_a_stored_deliverable_offers_nothing` now asserts `licence_unreadable True`; `test_a_stored_deliverable_gives_the_outcome_its_licence_entries`; `test_a_corrupt_stored_licence_list_is_flagged_on_the_outcome`; prov: `test_a_claimed_pass_without_an_edited_deliverable_raises` (source kind, no record) | Sibling forms: deliverable kind `source` with a claimed pass (raises), no record (raises), unclaimed job (empty, as before), pass with edited kind (reads). Pipeline merge reads `CorrectionOutcome.licence_unreadable` unchanged. |
+| G-F1 (P2): `TypeError` on malformed stored data | `merge_licence` checks group type (list/tuple) and item type (Mapping), catches `(ValueError, TypeError)`; `licence_from_summary` checks Mapping; `_collect` checks `multipass` is a list of Mappings and `licence` a list. Every `dict(...)`/iteration over stored summary data in `licence_provenance.py` and `correction_licence.py` was reviewed (the only others are `loads_bounded` output, type-checked before use) | prov: 11 malformed-summary cases, 6 non-list groups, 5 non-object summaries; Hypothesis `test_property_stored_summary_data_gives_a_valid_list_or_the_modules_error` (arbitrary JSON in licence/multipass/auto_references) and `test_property_merge_takes_arbitrary_groups_or_raises_the_modules_error`; API: `test_a_corrupt_stored_licence_list_gives_200_with_the_unreadable_flag` (4 corruptions, 200, flag, no `licence`), plus a valid receipt and a no-duty receipt | Sibling forms probed: non-mapping entry, non-list `licence`, non-mapping pass, non-list/non-mapping `multipass`, non-object summary, arbitrary nesting. The status route's `except Exception` → 422 stays as the last resort. |
+| R1-F2 (P2, PM ruling): caller `reference_bundle` route | `_refuse_caller_bundle`: a stored `REFERENCE_BUNDLE` artifact with a non-empty `editor_projection` and an edited deliverable raises, so the result says `licence_unreadable: true`; an unreadable, ambiguous or corrupt stored bundle raises too. The bundle is read with `loads_bounded` (depth inventory row added) | prov: `test_an_edit_from_a_caller_bundle_that_offered_a_reference_is_unreadable`, `..._that_only_verifies_offers_the_editor_nothing`, `..._beside_an_unedited_source_has_no_licence`, ambiguous and corrupt bundle, automatic-bundle-only job unchanged | **Record branch not implemented, unreachable:** `FrozenReferenceEntry` holds only `rights_policy_id` and the policy version id; the correction service has no rights registry (the knowledge service owns the terms and is reached only over its own protocol, independent-deployment rule); adding terms to the entry changes the hashed `reference_bundle_v1` contract (schema bump, forbidden by decision 512). Over-flag: a bundle with a non-empty editor projection is flagged even if the route dropped every reference (the summary does not name the explicit-bundle references sent; safe direction). |
+| F3 (P3): multi-pass order | `_collect` visits `multipass` children in execution order first, then the node's own copy of the terminal pass | prov: `test_a_chain_lists_the_passes_in_the_order_they_ran` (refs first seen in pass 0 and pass 2, root copy = pass 2; the reversed chain flips the result) | Same-order rule for the batched chain (same `multipass` key). |
+| F4 (P3): user filter at the call site | `licence_duties(references, ...)` receives every reference; the edit path (`_sent_licence`) never had a user filter | prov: `test_a_user_reference_that_carries_a_duty_is_recorded` (existing) | Checked `auto_references.py`, `generation_pipeline.py`: no other user-role filter on the licence path. A user-supplied request image has `license_id None`, no duties, so nothing is added. |
+| F5 (P3): dead `edit_rounds` key | Removed. No producer: `edit_rounds.py` refuses rounds on an automatic-reference route, so no `edit_rounds` record carries `auto_references` | prov: `test_an_edit_rounds_key_is_not_a_source_of_entries` | `_MAX_SUMMARY_DEPTH` stays 4 (chain, pass). |
+
+Other fallout fixed: `auto_reference_evidence.py` error text shortened to one line (ruff E501/format); `SKIPPED_ROOTS` entry for `reference_bundles.FrozenReferenceBundle` (stored evidence data); depth-inventory row for the bundle read.
+
+### Checks (all through `test_slot.py`, `PYTHONPATH` unset, `-n 2`)
+
+- New and changed tests: `test_r3_prov_238.py` (94 tests, was 60), `test_r3_prov_238_api.py` (6), `test_generation_correction_adapter.py` (67): all passed (94 + 6 + 67 in three runs).
+- Importer sweep: 148 files (`rg -l` of the six modules in `tests/`, plus `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, `test_auto_reference_off_golden`, `test_object_fit_config`, `test_vlm_provider_neutral`, `test_call_limit_null`, `test_wp8_live_io`): 10 637 passed, 18 skipped, 4 failed. Fallout: `test_config_key_effect` (SKIPPED_ROOTS entry) and `test_json_depth` (inventory row) fixed, re-run green with the digest-pin suites (1 196 passed); `test_automatic_p3_lifecycle::test_a_window_that_closes_after_a_candidate_returns_it_unverified` is the known load-flaky test and passed alone; `test_auto_reference_revocation::test_revocation_coordinates_another_process` fails only in worktrees (environment: separate process cannot see the worktree; unchanged by this task).
+- After the last one-line message edit in `auto_reference_evidence.py`, the 14 test files naming it plus the digest-pin and evidence suites were re-run: 1 324 passed.
+- Lint on the final bytes: `ruff format --check src tests` → `1397 files already formatted`; `ruff check src tests` → `All checks passed!`; `flake8 src tests` → no output; `mypy` → `Success: no issues found in 437 source files`.
+
+### Mutants (scratch copy of `src`, forward-slash `pythonpath`, focused files, 8 run)
+
+| Mutant | Result |
+|---|---|
+| M1 drop the claimed-pass read (`or delivered is not None`) | killed (adapter test) |
+| M2 child objects unchecked | killed |
+| M3 passes in reverse order | killed (order test) |
+| M4 caller bundle not refused | killed (2 tests) |
+| M5 `must_deliver` ignored | killed |
+| M6 `multipass` type unchecked | killed |
+| M7 verifier-only bundle refused (condition inverted) | killed |
+| M8 `licence` list type unchecked in `_collect` | survived: equivalent mutant, `merge_licence` checks the group type itself (defence in depth) |
+
+### Configuration audit delta
+
+No deployment, model, path, device, worker or budget value was added. Literals: `_MAX_SUMMARY_DEPTH = 4` (safety-bound, unchanged), `_EDITED_KINDS` (protocol-bound: the deliverable roles that carry an edited image), the `REFERENCE_BUNDLE` / `editor_projection` check (safety-bound: never claim "no duty" for terms nobody could read). The retained residual list of the build stands, plus: the caller-bundle record branch is unreachable (reason above).
+
+### Residuals and `not_run`
+
+- Caller `reference_bundle`: flag only (over-flags when the editor projection is non-empty but nothing was sent).
+- "Sent" is the allocation outcome, not proof of provider receipt; doubles only, no live editor call (`not_run`: live GPU/provider runs).
+- Scratch `.tmp/r3-prov-238/` is deleted at handoff.

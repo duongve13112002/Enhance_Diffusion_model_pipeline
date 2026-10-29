@@ -71,6 +71,7 @@ from tests.unit.test_auto_reference_stage import (
 )
 from tests.unit.test_correction_gate import ScriptedAuditor, _coordinator
 from tests.unit.test_correction_gate_prior import FailingPlanner, generation_ledger
+from tests.unit.test_r3_prov_238 import edit_entry
 
 GEN_JOB = "gen-0123456789abcdef01234567"
 ACTOR = "actor-1"
@@ -103,6 +104,7 @@ class FakeStore:
         self.artifacts: dict[str, list[Any]] = {}
         self.blobs: dict[str, bytes] = {}
         self.deliverables: dict[str, Any] = {}
+        self.report = EMPTY_REPORT
 
     def current_deliverable(self, job_id: str) -> Any:
         return self.deliverables.get(job_id)
@@ -119,13 +121,13 @@ class FakeStore:
             SimpleNamespace(
                 ordinal=0,
                 result_artifact_id=EMPTY_REPORT_ID,
-                result_sha256=hashlib.sha256(EMPTY_REPORT).hexdigest(),
+                result_sha256=hashlib.sha256(self.report).hexdigest(),
             ),
         )
 
     def read_artifact(self, artifact_id: str) -> bytes:
         if artifact_id == EMPTY_REPORT_ID:
-            return EMPTY_REPORT
+            return self.report
         return self.blobs[artifact_id]
 
     def add(
@@ -619,6 +621,29 @@ async def test_a_correction_without_a_stored_deliverable_offers_nothing() -> Non
     dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
     outcome = await adapter(dispatcher, store).correct(handoff())
     assert outcome.passed is True and outcome.delivered_sha256 is None
+    # R-238: a claimed pass whose edited deliverable is not stored cannot say what it used.
+    assert outcome.licence == () and outcome.licence_unreadable is True
+
+
+@pytest.mark.asyncio
+async def test_a_stored_deliverable_gives_the_outcome_its_licence_entries() -> None:
+    store = FakeStore()
+    store.report = json.dumps({"auto_references": {"licence": [edit_entry("a", "va")]}}).encode()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    stored_deliverable(store, UNVERIFIED_LABEL)
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.licence_unreadable is False
+    assert [item["rights_version_id"] for item in outcome.licence] == ["va"]
+
+
+@pytest.mark.asyncio
+async def test_a_corrupt_stored_licence_list_is_flagged_on_the_outcome() -> None:
+    store = FakeStore()
+    store.report = json.dumps({"auto_references": {"licence": [123]}}).encode()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    stored_deliverable(store, UNVERIFIED_LABEL)
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.licence == () and outcome.licence_unreadable is True
 
 
 @pytest.mark.asyncio

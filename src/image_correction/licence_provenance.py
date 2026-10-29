@@ -142,10 +142,14 @@ def merge_licence(*groups: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
     merged: dict[str, LicenceEntry] = {}
     for group in groups:
+        if not isinstance(group, (list, tuple)):
+            raise LicenceProvenanceError("a licence list is not a list")
         for raw in group:
+            if not isinstance(raw, Mapping):
+                raise LicenceProvenanceError("a licence entry is not an object")
             try:
                 entry = LicenceEntry.model_validate(dict(raw))
-            except ValueError as error:
+            except (ValueError, TypeError) as error:
                 raise LicenceProvenanceError("a licence entry is malformed") from error
             prior = merged.get(entry.rights_version_id)
             if prior is None:
@@ -176,8 +180,10 @@ def licence_from_summary(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
     record plus that of every pass of a multi-pass or batched chain (a chain copies its
     terminal pass, so the merge sees it once)."""
 
+    if not isinstance(summary, Mapping):
+        raise LicenceProvenanceError("a candidate summary is not an object")
     groups: list[Sequence[Mapping[str, Any]]] = []
-    _collect(summary, groups)
+    _collect(summary, 0, groups)
     return merge_licence(*groups)
 
 
@@ -185,26 +191,27 @@ def licence_from_summary(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
 _MAX_SUMMARY_DEPTH: Final = 4
 
 
-def _collect(summary: Mapping[str, Any], groups: list[Sequence[Mapping[str, Any]]]) -> None:
-    pending: list[tuple[Mapping[str, Any], int]] = [(summary, 0)]
-    while pending:
-        node, depth = pending.pop()
-        if depth > _MAX_SUMMARY_DEPTH:
-            raise LicenceProvenanceError("a candidate summary nests too deeply")
-        auto = node.get("auto_references")
-        if isinstance(auto, Mapping):
-            entries = auto.get("licence", [])
-            if not isinstance(entries, list):
-                raise LicenceProvenanceError("a stored licence list is not a list")
-            groups.append(entries)
-        for key in ("multipass", "edit_rounds"):
-            children = node.get(key, [])
-            if not isinstance(children, list):
-                raise LicenceProvenanceError("a stored pass list is not a list")
-            for child in children:
-                if not isinstance(child, Mapping):
-                    raise LicenceProvenanceError("a stored pass is not an object")
-                pending.append((child, depth + 1))
+def _collect(node: Mapping[str, Any], depth: int, groups: list[Sequence[Any]]) -> None:
+    """Each pass in execution order, then the node's own record: a chain copies its terminal
+    pass, so the copy comes last and the first-seen order is the order the passes ran in. Only
+    ``multipass`` nests passes (a same-editor edit round never runs on an automatic-reference
+    route, ``edit_rounds.py``, so no ``edit_rounds`` record carries one)."""
+
+    if depth > _MAX_SUMMARY_DEPTH:
+        raise LicenceProvenanceError("a candidate summary nests too deeply")
+    children = node.get("multipass", [])
+    if not isinstance(children, list):
+        raise LicenceProvenanceError("a stored pass list is not a list")
+    for child in children:
+        if not isinstance(child, Mapping):
+            raise LicenceProvenanceError("a stored pass is not an object")
+        _collect(child, depth + 1, groups)
+    auto = node.get("auto_references")
+    if isinstance(auto, Mapping):
+        entries = auto.get("licence", [])
+        if not isinstance(entries, list):
+            raise LicenceProvenanceError("a stored licence list is not a list")
+        groups.append(entries)
 
 
 __all__ = [
