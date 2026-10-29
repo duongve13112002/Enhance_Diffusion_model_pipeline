@@ -15,7 +15,8 @@ Rules that run on every message (`full=False`):
 - base-url-empty / base-url-unset (mistake #27): the brief never makes `ANTHROPIC_BASE_URL` empty and, when it
   names the variable, says it is unset. Checked in code and quotes too.
 - gemini-absolute-path (#12, #18) and inline-python (#14).
-Rules of a complete brief (`full=True`, a start or a `[NEW TASK]` send):
+Rules of a complete brief (`full=True`: a start, or a send for which `is_brief_message` holds, i.e. a `[NEW TASK`
+line in any case or a `Kind:` header outside a fence):
 - kind: a `Kind:` header line with one of KINDS (feature, code, review, docs, scout, run, trivial);
 - footer: tasks/AGENT_BRIEF_FOOTER.md verbatim;
 - r-ids: `R-IDs:` with an R-<n> for a feature;
@@ -24,7 +25,8 @@ Rules of a complete brief (`full=True`, a start or a `[NEW TASK]` send):
   `Test sets: not applicable: <reason of at least 10 characters>`;
 - run-gates (#8, #9): a run brief names the one-job smoke, `run_approval_gate.py check` and `gpu_preflight`;
 - slices (#26): with a `Task file:` header, every id of that file's slice table (a table whose first header cell
-  starts with `Slice`) appears in the brief.
+  starts with `Slice`) appears in the brief;
+- task-file: the `Task file:` path stays inside the checkout (`read_task_file`); an outside path is not read.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ import argparse
 import bisect
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import NamedTuple
 
@@ -249,6 +252,53 @@ def header_fields(text: str) -> dict[str, tuple[int, str]]:
     return found
 
 
+def _fold(text: str) -> str:
+    """NFKC (fullwidth brackets and colons become ASCII), no format characters (BOM, zero-width space), LF lines."""
+    folded = unicodedata.normalize("NFKC", text)
+    folded = "".join(c for c in folded if unicodedata.category(c) != "Cf")
+    return folded.replace("\r\n", "\n").replace("\r", "\n")
+
+
+# A line that opens with the tag, after whitespace and the markup a heading, quote, list or comment adds.
+_TAG_LINE = re.compile(r"^(?:[\s#>*_`+|-]|<!--)*\[\s*new\s+task", re.IGNORECASE)
+
+
+def is_brief_message(text: str) -> bool:
+    """Whether a worker message is a task brief and gets the full lint. Allowlist invariant: a message is a brief iff,
+    after folding, some line opens with a `[NEW TASK` tag (any case, any line, a fence does not hide it) or a `Kind:`
+    header stands outside a fenced block. Feedback (`[QA FEEDBACK]`, `[RETEST]`, `[EVALUATE]`) without a `Kind:`
+    header is not one and keeps the always-rules. Fail closed: a doubtful message is linted, and a waiver is logged."""
+    folded = _fold(_strip_footer(text))
+    return any(_TAG_LINE.match(line) for line in folded.split("\n")) or "kind" in header_fields(
+        folded
+    )
+
+
+def read_task_file(root: Path, relative: str) -> tuple[str | None, str | None]:
+    """(text of the `Task file:` or None, problem or None). The path is resolved first and must stay inside `root`:
+    an absolute path or a `..` walk to another checkout is refused, never read."""
+    try:
+        base = root.resolve()
+        target = (base / relative).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None, f"`Task file:` path {relative!r} cannot be resolved"
+    if not target.is_relative_to(base):
+        return (
+            None,
+            f"`Task file:` {relative!r} is outside the checkout {base.name}; only project files are read",
+        )
+    return _read(target), None
+
+
+def task_file_findings(text: str, root: Path) -> tuple[str | None, list[Finding]]:
+    """(text of the brief's `Task file:`, findings): an outside path is a finding (rule `task-file`), not a read."""
+    row = header_fields(_strip_footer(text.replace("\r\n", "\n"))).get("task file")
+    if not row:
+        return None, []
+    content, problem = read_task_file(root, row[1])
+    return content, [Finding("task-file", row[0], problem)] if problem else []
+
+
 def _line_of(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
@@ -422,18 +472,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     failed = False
     for path in args.briefs:
-        text = path.read_text(encoding="utf-8")
-        task_text = None
-        if args.brief:
-            task_row = header_fields(_strip_footer(text)).get("task file")
-            if task_row:
-                task_text = _read(args.footer.parents[1] / task_row[1])
+        text = path.read_text(encoding="utf-8-sig")
+        task_text, extra = (
+            task_file_findings(text, args.footer.parents[1]) if args.brief else (None, [])
+        )
         findings = lint_message(
             text,
             full=args.brief,
             footer=_read(args.footer) if args.brief else None,
             task_file_text=task_text,
         )
+        findings = sorted([*findings, *extra], key=lambda f: (f.line, f.rule))
         for finding in findings:
             print(f"{path}:{finding.line}: [{finding.rule}] {finding.message}")
             failed = True

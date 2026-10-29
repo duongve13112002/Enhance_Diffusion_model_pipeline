@@ -71,7 +71,7 @@ Q1-Q4 as recommended. Q5 changed by the user ("gọi agent kiểm tra định k�
 
 ## Brief header for the PM (accepted `Kind:` values)
 
-Put these lines at the top of every brief (after the `[NEW TASK: X]` line). `cli_worker.py start` always lints; `send` lints fully only when the first line starts `[NEW TASK`, other messages get the always-rules.
+Put these lines at the top of every brief (after the `[NEW TASK: X]` line). `cli_worker.py start` always lints; `send` lints fully when a line opens with `[NEW TASK` (any case) or a `Kind:` header stands outside a fence (T-INV-FIX A1), other messages get the always-rules.
 
 | Kind | Use for | Extra requirement |
 |---|---|---|

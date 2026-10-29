@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -314,3 +315,183 @@ def test_task_file_slices_are_read_relative_to_the_root(cw: ModuleType, tmp_path
         cw.lint_gate("start", "w", text, None)
     assert "[slices]" in str(refused.value) and "E2f" in str(refused.value)
     cw.lint_gate("start", "w", brief("docs", "Task file: tasks/T.md\nE2a and E2f.\n"), None)
+
+
+# ---- A1 (review rev-mem-1): which `send` is a complete brief ----
+FEEDBACK_TAGS = ["[QA FEEDBACK]", "[RETEST]", "[EVALUATE]"]
+BRIEF_MESSAGES = {
+    "kind-first": "Kind: feature\nR-IDs: R-261\nGoal: run feature implementation",
+    "comment-then-tag": "<!-- task brief -->\n[NEW TASK: T-1]\nKind: code\n",
+    "lower-case-tag": "[new task: t-1]\nGoal: x",
+    "mixed-case-tag": "[New Task: T-1]\nGoal: x",
+    "heading-then-tag": "# Task\n\n[NEW TASK: T-1]\nGoal: x",
+    "markup-before-tag": "> **[NEW TASK: T-1]**\nGoal: x",
+    "blank-lines-first": "\n\n   \n[NEW TASK: T-1]\nGoal: x",
+    "bom": "﻿[NEW TASK: T-1]\nGoal: x",
+    "bom-then-kind": "﻿Kind: docs\nGoal: x",
+    "zero-width-space": "​[NEW TASK: T-1]\nGoal: x",
+    "fullwidth-brackets": "［NEW TASK: T-1］\nGoal: x",  # noqa: RUF001
+    "fullwidth-colon": "Kind： docs\nGoal: x",  # noqa: RUF001
+    "bold-kind": "**Kind:** code\nGoal: x",
+    "crlf": "[NEW TASK: T-1]\r\nKind: docs\r\n",
+    "tag-after-feedback-line": "[QA FEEDBACK]\n[NEW TASK: T-2]\nGoal: x",
+    "tag-inside-a-fence": "Notes\n```\n[NEW TASK: T-1]\n```\n",
+}
+NOT_BRIEFS = {
+    "qa-feedback": "[QA FEEDBACK]\nfix the null check",
+    "retest": "[RETEST]\nrun it again",
+    "evaluate": "[EVALUATE]\nplease judge the result",
+    "kind-only-inside-a-fence": "[QA FEEDBACK]\nthe header looks like\n```\nKind: feature\n```\n",
+    "prose-mention": "[QA FEEDBACK]\nthe new task list is long",
+    "tag-mid-line": "[QA FEEDBACK]\nsee the [NEW TASK: X] brief above",
+    "empty": "",
+    "whitespace": " \n\t\n",
+}
+
+
+@pytest.mark.parametrize("text", list(BRIEF_MESSAGES.values()), ids=list(BRIEF_MESSAGES))
+def test_a_message_with_a_tag_line_or_a_kind_header_is_a_brief(text: str) -> None:
+    assert bl.is_brief_message(text) is True
+
+
+@pytest.mark.parametrize("text", list(NOT_BRIEFS.values()), ids=list(NOT_BRIEFS))
+def test_feedback_without_a_kind_header_is_not_a_brief(text: str) -> None:
+    assert bl.is_brief_message(text) is False
+
+
+@pytest.mark.parametrize("text", list(BRIEF_MESSAGES.values()), ids=list(BRIEF_MESSAGES))
+def test_send_of_an_unchecked_brief_is_refused_not_skipped(
+    cw: ModuleType, tmp_path: Path, text: str
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        cw.lint_gate("send", "w", text, None)
+    assert "[footer]" in str(refused.value)
+    assert not (tmp_path / ".tmp" / "pm-state" / "lint-waivers.jsonl").exists()
+    cw.lint_gate(
+        "send", "w", text, "user-approved one-off"
+    )  # a waiver is the only way through, and it is logged
+    row = json.loads(
+        (tmp_path / ".tmp" / "pm-state" / "lint-waivers.jsonl").read_text().splitlines()[0]
+    )
+    assert row["command"] == "send" and "footer" in row["rules"]
+
+
+@pytest.mark.parametrize("text", list(NOT_BRIEFS.values()), ids=list(NOT_BRIEFS))
+def test_feedback_messages_pass_the_gate_but_keep_the_always_rules(
+    cw: ModuleType, text: str
+) -> None:
+    cw.lint_gate("send", "w", text, None)
+    with pytest.raises(SystemExit) as refused:
+        cw.lint_gate("send", "w", text + "\nset ANTHROPIC_BASE_URL= before the run\n", None)
+    assert "[base-url-" in str(refused.value)  # an always-rule still applies to feedback
+
+
+PREFIXES = [
+    "",
+    "\n",
+    "\n\n  ",
+    "<!-- c -->\n",
+    "# H\n",
+    "> ",
+    "* ",
+    "- ",
+    "﻿",
+    "​",
+    "\t",
+    "`",
+    "<!-- ",
+]
+TAGS = ["[NEW TASK: X]", "[new task]", "[New Task: Y]", "［NEW TASK］", "[NEW  TASK", "[ NEW TASK"]  # noqa: RUF001
+
+
+@given(
+    st.sampled_from(PREFIXES),
+    st.sampled_from(PREFIXES),
+    st.sampled_from(TAGS),
+    st.sampled_from(["\n", "\r\n"]),
+)
+def test_property_a_tag_line_is_a_brief_whatever_precedes_it(
+    first: str, second: str, tag: str, eol: str
+) -> None:
+    assert bl.is_brief_message(first + second + tag + eol + "Goal: x") is True
+
+
+@given(
+    st.sampled_from(FEEDBACK_TAGS),
+    st.text(alphabet="abcdfghjlmopqrsuvwxyz 0123456789\n.:", max_size=80),
+)
+def test_property_feedback_without_the_letter_k_can_never_be_a_brief(tag: str, body: str) -> None:
+    """`kind` and `task` both need a `k`: such a body has neither a header nor a tag."""
+    assert bl.is_brief_message(tag + "\n" + body) is False
+
+
+# ---- A3, A4 ----
+def test_the_cli_reads_a_brief_with_a_byte_order_mark(tmp_path: Path) -> None:
+    path = tmp_path / "bom.md"
+    path.write_bytes(b"\xef\xbb\xbf" + brief("docs").replace("[NEW TASK: X]\n", "").encode("utf-8"))
+    footer = REPO / "tasks" / "AGENT_BRIEF_FOOTER.md"
+    assert bl.main(["--brief", "--footer", str(footer), str(path)]) == 0
+
+
+def test_a_task_file_outside_the_checkout_is_refused_and_never_read(
+    cw: ModuleType, tmp_path: Path
+) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.md"
+    outside.write_text(TASK, encoding="utf-8")
+    absolute = outside.as_posix()
+    for row in (
+        absolute,
+        f"../{outside.name}",
+        "..\\" + outside.name,
+        f"tasks/../../{outside.name}",
+    ):
+        text = brief("docs", f"Task file: {row}\nE2a only.\n")
+        with pytest.raises(SystemExit) as refused:
+            cw.lint_gate("start", "w", text, None)
+        assert "[task-file]" in str(refused.value), row
+        assert "[slices]" not in str(refused.value), row  # the outside file was not read
+
+
+def test_a_link_inside_the_checkout_that_leaves_it_is_refused(
+    cw: ModuleType, tmp_path: Path
+) -> None:
+    outside_dir = tmp_path.parent / f"{tmp_path.name}-linked"
+    outside_dir.mkdir()
+    (outside_dir / "T.md").write_text(TASK, encoding="utf-8")
+    link = tmp_path / "tasks" / "linked"
+    try:
+        link.symlink_to(outside_dir, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        # Windows without the symlink privilege: a directory junction needs none and resolves the same way.
+        made = sys.platform == "win32" and subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(outside_dir)],
+            capture_output=True, check=False, timeout=60,
+        ).returncode == 0  # fmt: skip
+        if not made:
+            pytest.skip("this platform or account cannot create symbolic links")
+    with pytest.raises(SystemExit) as refused:
+        cw.lint_gate("start", "w", brief("docs", "Task file: tasks/linked/T.md\nE2a only.\n"), None)
+    assert "[task-file]" in str(refused.value)
+
+
+def test_the_cli_refuses_an_outside_task_file_too(tmp_path: Path, capsys) -> None:
+    (tmp_path / "tasks").mkdir()
+    footer = tmp_path / "tasks" / "AGENT_BRIEF_FOOTER.md"
+    footer.write_text(FOOTER, encoding="utf-8")
+    outside = tmp_path.parent / f"{tmp_path.name}-cli.md"
+    outside.write_text(TASK, encoding="utf-8")
+    path = tmp_path / "b.md"
+    path.write_text(
+        brief("docs", f"Task file: {outside.as_posix()}\nE2a only.\n"), encoding="utf-8"
+    )
+    assert bl.main(["--brief", "--footer", str(footer), str(path)]) == 1
+    out = capsys.readouterr().out
+    assert "[task-file]" in out and "[slices]" not in out
+
+
+def test_a_missing_task_file_inside_the_checkout_is_not_a_containment_problem(
+    tmp_path: Path,
+) -> None:
+    assert bl.read_task_file(tmp_path, "tasks/none.md") == (None, None)
+    text, problem = bl.read_task_file(tmp_path, "x\0y")
+    assert text is None and problem is not None

@@ -24,6 +24,7 @@ import datetime as dt
 import importlib
 import json
 import os
+import posixpath
 import re
 import sys
 import tempfile
@@ -114,6 +115,26 @@ def approvals_dir(root: Path, text: str | None) -> Path:
     return resolved
 
 
+def canonical_text(profile: str) -> str:
+    """Spelling-independent form of a profile path: `/` only, no `.` or `..` steps, case as the file system sees it
+    (folded on Windows only). `configs\\x.yaml`, `./configs/x.yaml` and `configs/x.yaml` are one profile."""
+    text = posixpath.normpath(profile.strip().replace("\\", "/"))
+    return os.path.normcase(text).replace("\\", "/")
+
+
+def normalize_profile(root: Path, profile: str) -> str:
+    """The profile as a canonical path relative to the project root; a path outside the root is an error (exit 2)."""
+    if not profile.strip():
+        raise GateError("--profile is empty")
+    base = root.resolve()
+    target = Path(os.path.normpath(base / profile.strip().replace("\\", "/")))
+    try:
+        relative = target.relative_to(base)
+    except ValueError:
+        raise GateError(f"profile {profile!r} is outside the project root") from None
+    return canonical_text(relative.as_posix())
+
+
 def resolve_values(root: Path, profile: str) -> dict[str, Any]:
     """The flattened resolved settings of one project profile (imports the project package lazily)."""
     src = str(root / "src")
@@ -172,8 +193,9 @@ def shown(value: Any) -> str:
 
 def check(manifest: dict[str, Any], profile: str, current: dict[str, Any]) -> tuple[int, list[str]]:
     """(exit code, report lines) for one resolved profile against its manifest."""
-    if manifest.get("profile") != profile:
-        return 1, [f"REFUSED: the manifest approves {manifest.get('profile')!r}, not {profile!r}"]
+    approved = manifest.get("profile")
+    if not isinstance(approved, str) or canonical_text(approved) != canonical_text(profile):
+        return 1, [f"REFUSED: the manifest approves {approved!r}, not {profile!r}"]
     rows = diff(manifest["values"], current)
     refused = unapproved(rows, manifest["approved_changes"])
     lines = [
@@ -224,20 +246,21 @@ def main(argv: list[str] | None = None) -> int:
                 raise GateError("--approved-by must name the approval")
             if path.exists() and not args.replace:
                 raise GateError(f"{path.name} exists; pass --replace to record a new approval")
-            values = resolve_values(root, args.profile)
+            profile = normalize_profile(root, args.profile)
+            values = resolve_values(root, profile)
             write_manifest(
                 path,
                 {
                     "schema": SCHEMA,
                     "run": args.run,
-                    "profile": args.profile,
+                    "profile": profile,
                     "recorded": dt.datetime.now().isoformat(timespec="seconds"),
                     "approved_by": args.approved_by.strip(),
                     "values": values,
                     "approved_changes": [],
                 },
             )
-            print(f"recorded {len(values)} keys of {args.profile} in {path}")
+            print(f"recorded {len(values)} keys of {profile} in {path}")
             return 0
         manifest = read_manifest(path)
         if args.cmd == "approve":
@@ -253,7 +276,8 @@ def main(argv: list[str] | None = None) -> int:
             write_manifest(path, manifest)
             print(f"approved {args.key} -> {shown(target)} ({len(changes)} listed)")
             return 0
-        code, lines = check(manifest, args.profile, resolve_values(root, args.profile))
+        profile = normalize_profile(root, args.profile)
+        code, lines = check(manifest, profile, resolve_values(root, profile))
         print("\n".join(lines))
         return code
     except GateError as exc:

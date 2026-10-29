@@ -145,6 +145,42 @@ def test_missing_wrong_or_broken_manifests_refuse(area: Path, values, capsys) ->
     assert cli(area, "check", "--run", "r1", "--profile", "p.yaml") == 1
 
 
+SPELLED = "configs/evaluation/x.yaml"
+
+
+def test_every_spelling_of_the_profile_path_is_one_profile(area: Path, values) -> None:
+    """A2 (review rev-mem-1): `/` versus `\\` (PowerShell tab completion) must not refuse a recorded profile."""
+    assert cli(area, "record", "--run", "r1", "--profile", SPELLED, "--approved-by", "ok") == 0
+    assert json.loads((area / "r1.json").read_text(encoding="utf-8"))["profile"] == SPELLED
+    absolute = REPO / "configs" / "evaluation" / "x.yaml"
+    for spelling in (
+        "configs\\evaluation\\x.yaml",
+        "./configs/evaluation/x.yaml",
+        "configs//evaluation/x.yaml",
+        "configs/evaluation/../evaluation/x.yaml",
+        " configs/evaluation/x.yaml ",
+        str(absolute),
+        absolute.as_posix(),
+    ):
+        assert cli(area, "check", "--run", "r1", "--profile", spelling) == 0, spelling
+    assert cli(area, "check", "--run", "r1", "--profile", "configs/evaluation/y.yaml") == 1
+
+
+def test_a_backslash_spelling_recorded_by_the_old_gate_still_matches() -> None:
+    manifest = {"profile": "configs\\evaluation\\x.yaml", "values": {}, "approved_changes": []}
+    assert gate.check(manifest, SPELLED, {})[0] == 0
+    assert gate.check({**manifest, "profile": SPELLED}, "configs\\evaluation\\x.yaml", {})[0] == 0
+    assert gate.check({**manifest, "profile": 5}, SPELLED, {})[0] == 1
+    assert gate.check({**manifest, "profile": None}, SPELLED, {})[0] == 1
+
+
+def test_a_profile_outside_the_project_root_is_a_gate_error(area: Path, values) -> None:
+    elsewhere = Path(REPO.anchor) / "elsewhere" / "x.yaml"
+    for profile in ("../x.yaml", "configs/../../x.yaml", str(elsewhere), elsewhere.as_posix(), " "):
+        code = cli(area, "record", "--run", "o", "--profile", profile, "--approved-by", "ok")
+        assert code == 2, profile
+
+
 def test_record_does_not_overwrite_without_replace(area: Path, values) -> None:
     assert record(area) == 0
     assert record(area) == 2
@@ -187,6 +223,24 @@ def test_a_real_profile_records_and_checks_clean(area: Path, capsys) -> None:
 
 
 # ---- property tests (decision 130) ----
+SEGMENT = st.text("abcXYZ09._-", min_size=1, max_size=6).filter(lambda s: s not in {".", ".."})
+
+
+@given(st.lists(SEGMENT, min_size=1, max_size=5))
+def test_property_slash_spelling_never_changes_the_canonical_profile(parts: list[str]) -> None:
+    forward, backward = "/".join(parts), "\\".join(parts)
+    assert gate.canonical_text(forward) == gate.canonical_text(backward)
+    assert gate.canonical_text(gate.canonical_text(forward)) == gate.canonical_text(forward)
+    assert gate.canonical_text("./" + forward) == gate.canonical_text(forward)
+
+
+@given(st.lists(SEGMENT, min_size=1, max_size=5), st.lists(SEGMENT, min_size=1, max_size=5))
+def test_property_different_profiles_stay_different(a: list[str], b: list[str]) -> None:
+    same = [s.lower() for s in a] == [s.lower() for s in b]
+    if gate.canonical_text("/".join(a)) == gate.canonical_text("/".join(b)):
+        assert a == b or (same and sys.platform == "win32")
+
+
 KEY = st.text(st.characters(blacklist_categories=("Cs",)), min_size=1, max_size=6)
 LEAF = st.one_of(
     st.none(),

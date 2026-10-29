@@ -396,8 +396,8 @@ def now() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
-# A `send` whose first line starts with this tag is a complete brief (full lint); feedback and retest messages are not.
-FULL_BRIEF_TAG = "[NEW TASK"
+# Which `send` is a complete brief (full lint) is decided by brief_lint.is_brief_message: a `[NEW TASK` line in any
+# case or a `Kind:` header. Feedback and retest messages without a `Kind:` header keep the always-rules only.
 LINT_WAIVE_HELP = (
     "launch although brief_lint reports findings; the reason is required and logged to "
     ".tmp/pm-state/lint-waivers.jsonl"
@@ -408,8 +408,6 @@ def lint_gate(command: str, name: str, message: str, waive: str | None) -> None:
     """Refuse to launch on a brief_lint finding (T-MEM); `--lint-waive "<reason>"` logs the override instead.
 
     A crash of the linter itself is shown loudly and logged, and does not block the PM."""
-    first = next((line.strip() for line in message.split("\n") if line.strip()), "")
-    full = command == "start" or first.startswith(FULL_BRIEF_TAG)
     try:
         spec = importlib.util.spec_from_file_location(
             "brief_lint", Path(__file__).resolve().parent / "brief_lint.py"
@@ -419,15 +417,13 @@ def lint_gate(command: str, name: str, message: str, waive: str | None) -> None:
         lint = importlib.util.module_from_spec(spec)
         sys.modules.setdefault("brief_lint", lint)
         spec.loader.exec_module(lint)
-        task_row = lint.header_fields(message.replace("\r\n", "\n")).get("task file")
-        task_text = None
-        if task_row and full:
-            with contextlib.suppress(OSError):
-                task_text = (ROOT / task_row[1]).read_text(encoding="utf-8-sig")
+        full = command == "start" or lint.is_brief_message(message)
+        task_text, extra = lint.task_file_findings(message, ROOT) if full else (None, [])
         footer = None
         with contextlib.suppress(OSError):
             footer = (ROOT / "tasks" / "AGENT_BRIEF_FOOTER.md").read_text(encoding="utf-8-sig")
         findings = lint.lint_message(message, full=full, footer=footer, task_file_text=task_text)
+        findings = sorted([*findings, *extra], key=lambda f: (f.line, f.rule))
     except Exception as exc:  # a broken linter must not stop the PM; the gap is visible and logged
         print(
             f"WARNING: brief lint crashed ({type(exc).__name__}); NOT applied to {name}",
