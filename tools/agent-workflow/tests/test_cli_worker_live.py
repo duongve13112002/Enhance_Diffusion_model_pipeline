@@ -18,6 +18,13 @@ assert spec is not None and spec.loader is not None
 cw = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cw)
 
+
+@pytest.fixture(autouse=True)
+def no_brief_lint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests start workers with one-word briefs; the lint gate has its own tests."""
+    monkeypatch.setattr(cw, "lint_gate", lambda *args, **kwargs: None)
+
+
 FAKE_CLAUDE = (
     "import json\n"
     "print(json.dumps({'type': 'assistant', 'message': {'usage': {'input_tokens': 5,"

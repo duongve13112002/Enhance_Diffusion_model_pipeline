@@ -396,6 +396,74 @@ def now() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
+# A `send` whose first line starts with this tag is a complete brief (full lint); feedback and retest messages are not.
+FULL_BRIEF_TAG = "[NEW TASK"
+LINT_WAIVE_HELP = (
+    "launch although brief_lint reports findings; the reason is required and logged to "
+    ".tmp/pm-state/lint-waivers.jsonl"
+)
+
+
+def lint_gate(command: str, name: str, message: str, waive: str | None) -> None:
+    """Refuse to launch on a brief_lint finding (T-MEM); `--lint-waive "<reason>"` logs the override instead.
+
+    A crash of the linter itself is shown loudly and logged, and does not block the PM."""
+    first = next((line.strip() for line in message.split("\n") if line.strip()), "")
+    full = command == "start" or first.startswith(FULL_BRIEF_TAG)
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "brief_lint", Path(__file__).resolve().parent / "brief_lint.py"
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError("brief_lint.py")
+        lint = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault("brief_lint", lint)
+        spec.loader.exec_module(lint)
+        task_row = lint.header_fields(message.replace("\r\n", "\n")).get("task file")
+        task_text = None
+        if task_row and full:
+            with contextlib.suppress(OSError):
+                task_text = (ROOT / task_row[1]).read_text(encoding="utf-8-sig")
+        footer = None
+        with contextlib.suppress(OSError):
+            footer = (ROOT / "tasks" / "AGENT_BRIEF_FOOTER.md").read_text(encoding="utf-8-sig")
+        findings = lint.lint_message(message, full=full, footer=footer, task_file_text=task_text)
+    except Exception as exc:  # a broken linter must not stop the PM; the gap is visible and logged
+        print(
+            f"WARNING: brief lint crashed ({type(exc).__name__}); NOT applied to {name}",
+            file=sys.stderr,
+        )
+        log_waiver({"command": command, "worker": name, "lint_error": type(exc).__name__})
+        return
+    if not findings:
+        return
+    lines = [f"  {f.line}: [{f.rule}] {f.message}" for f in findings]
+    if not (waive and waive.strip()):
+        raise SystemExit(
+            f"brief lint refused {command} {name} ({len(findings)} finding(s); fix the brief or pass "
+            '--lint-waive "<reason>"):\n' + "\n".join(lines)
+        )
+    log_waiver(
+        {
+            "command": command,
+            "worker": name,
+            "reason": waive.strip(),
+            "rules": sorted({f.rule for f in findings}),
+        }
+    )
+    print(
+        f"WARNING: brief lint WAIVED for {name} ({waive.strip()}):\n" + "\n".join(lines),
+        file=sys.stderr,
+    )
+
+
+def log_waiver(entry: dict[str, Any]) -> None:
+    path = ROOT / ".tmp" / "pm-state" / "lint-waivers.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"time": now(), **entry}, ensure_ascii=False) + "\n")
+
+
 def pid_alive(pid: int) -> bool:
     """Whether a process with this PID exists. Never `os.kill(pid, 0)` on Windows: there any signal value terminates it."""
     if sys.platform == "win32":
@@ -1215,6 +1283,7 @@ def main() -> int:
     s.add_argument("--effort", choices=EFFORTS)
     s.add_argument("--cwd", required=True)
     s.add_argument("--message-file", required=True)
+    s.add_argument("--lint-waive", help=LINT_WAIVE_HELP)
     s.add_argument("--label", default="")
     s.add_argument("--timeout-minutes", type=int, default=300)
     # Required so every start is a conscious cost choice: 1h for multi-turn chains or turns
@@ -1286,6 +1355,7 @@ def main() -> int:
     m.add_argument("--effort", choices=EFFORTS)
     m.add_argument("--label", default="")
     m.add_argument("--timeout-minutes", type=int, default=300)
+    m.add_argument("--lint-waive", help=LINT_WAIVE_HELP)
     m.add_argument(
         "--pid-checked",
         action="store_true",
@@ -1368,6 +1438,7 @@ def main() -> int:
         return notify(a.name, Path(a.message_file).read_text(encoding="utf-8-sig"))
 
     message = Path(a.message_file).read_text(encoding="utf-8-sig")
+    lint_gate(a.cmd, a.name, message, a.lint_waive)
     with RegistryLock():
         data = load()
         if a.cmd == "start":

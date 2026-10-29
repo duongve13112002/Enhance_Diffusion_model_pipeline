@@ -39,7 +39,7 @@ flowchart LR
 
 ## Tools
 
-Every tool, flag and rollback: [tools README](../tools/agent-workflow/README.md#tools). Also `scripts/agy-runner/` (Gemini runner), `.claude/agents/`, `.claude/skills/` (`config-audit`, `gpu-live-run`, `handoff-report`) and `doc_budgets.json` (character limits).
+Every tool, flag and rollback: [tools README](../tools/agent-workflow/README.md#tools). Also `scripts/agy-runner/` (Gemini runner), `.claude/agents/`, `.claude/skills/` (`config-audit`, `gpu-live-run`, `handoff-report`) and `doc_budgets.json`.
 
 ## Orchestration flow (decisions 500-510)
 
@@ -51,6 +51,8 @@ Full rules: [.agents/ORCHESTRATION.md](../.agents/ORCHESTRATION.md) (not copied 
 - **Push:** the PM push guard needs a clean `prepush_lint` marker for the HEAD ([`prepush_mark.py`](../tools/agent-workflow/README.md#tools)).
 - **After a reboot:** (1) CI visibility, (2) the supervisor, (3) `cli_worker.py status`, then `send` (a recorded PID counts only with the same creation time; `--pid-checked` after a manual check), (4) relaunch Gemini jobs.
 - **GPU peers:** other Claude sessions on this machine share the GPU. Run `nvidia-smi`, post a start and a free message, never kill another session's job ([PLATFORM_GPU_RULES](../tasks/PLATFORM_GPU_RULES.md)).
+
+- **Memory gates:** [rules, lint, gate, audit](../tools/agent-workflow/README.md#memory-gates-t-mem-2026-10-29).
 
 ## Guard hooks
 
