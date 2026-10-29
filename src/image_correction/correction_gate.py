@@ -49,6 +49,7 @@ from image_correction.concept_retrieval_client import IDENTITY_UNBOUND
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
+from image_correction.deliverable_label import REASON_REQUEST_AMBIGUOUS
 from image_correction.editor_contracts import RewrittenIntent
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.flux_prompt_tokens import FluxPromptTokenizerError
@@ -81,9 +82,11 @@ from image_correction.region_replan import (
     same_requirement_state,
 )
 from image_correction.requirement_ledger import (
+    CLARIFICATION_NONE,
     CoverageVerdict,
     LedgerStatus,
     PlannerAttemptEvidence,
+    PlannerClarification,
     RequirementLedger,
 )
 from image_correction.requirement_planner import (
@@ -208,6 +211,11 @@ class PreEditorOutcome(GateModel):
     merged_seconds: StrictFloat | None = Field(default=None, exclude=True, repr=False, ge=0)
     # B4b: the same record the review bundle carries (omitted when no re-plan was tried).
     region_replan: RegionReplanEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # R-260: the planner's question when the gate honoured it (profile on, within the length
+    # limit, trusted ledger); omitted while absent, so older outcome bytes stay unchanged.
+    clarification: PlannerClarification | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -367,7 +375,15 @@ class RequirementAuditCoordinator:
         region_replan: RegionReplanHook | None = None,
         rewrite_fit_check: Callable[[AuditPlan, CorrectionGateInvocation, RewrittenIntent], bool]
         | None = None,
+        clarification_max_characters: int | None = None,
     ) -> None:
+        # ``None`` is the off state (``correction.clarification.enabled`` false); otherwise the
+        # profile's ``max_question_characters``. Production always passes the profile value.
+        if clarification_max_characters is not None and (
+            type(clarification_max_characters) is not int or clarification_max_characters < 1
+        ):
+            raise ValueError("gate clarification limit must be a positive integer")
+        self._clarification_max_characters = clarification_max_characters
         if not isinstance(planner, RequirementPlannerService):
             raise TypeError("gate planner must be a RequirementPlannerService")
         if merged is not None and not isinstance(merged, MergedEditPlanner):
@@ -398,6 +414,9 @@ class RequirementAuditCoordinator:
         trace = _MergedTrace()
         outcome = await self._run(invocation, trace)
         update: dict[str, object] = {}
+        honoured = None if outcome.ledger is None else self._honoured_clarification(outcome.ledger)
+        if honoured is not None:
+            update["clarification"] = honoured
         result = trace.result
         if result is not None and result.pending is not None:
             # A path that ended before the rewrite tail (a blocked, no-op or review outcome) never
@@ -419,6 +438,27 @@ class RequirementAuditCoordinator:
         if trace.seconds is not None:
             update["merged_seconds"] = trace.seconds
         return outcome.model_copy(update=update) if update else outcome
+
+    def _honoured_clarification(self, ledger: RequirementLedger) -> PlannerClarification | None:
+        """The planner's question when the profile honours it, else ``None``.
+
+        Honoured only when ``correction.clarification`` is on, the ledger is complete and
+        trusted (an untrusted ledger never ends a job on a model claim), and the question
+        fits ``max_question_characters`` (a longer one is ignored, never cut).
+        """
+
+        limit = self._clarification_max_characters
+        found = ledger.clarification
+        if (
+            limit is None
+            or found is None
+            or ledger.status is not LedgerStatus.COMPLETE
+            or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+            or ledger.upgraded_from_version is not None
+            or len(found.question) > limit
+        ):
+            return None
+        return found
 
     async def _run(
         self, invocation: CorrectionGateInvocation, trace: _MergedTrace
@@ -505,6 +545,11 @@ class RequirementAuditCoordinator:
                         None,
                     )
 
+        ambiguous = self._honoured_clarification(ledger)
+        if ambiguous is not None and ambiguous.interpretation == CLARIFICATION_NONE:
+            # R-260: no usable reading, so no audit call is spent and no edit is attempted;
+            # the question is the result (the runtime settles it as ``request_ambiguous``).
+            return _blocked(invocation.request.request_id, REASON_REQUEST_AMBIGUOUS, ledger=ledger)
         bound_audit = replace(invocation.audit, trusted_requirement_ledger=ledger)
         try:
             execution = await run_non_abandonable_thread(self._auditor.audit, bound_audit)

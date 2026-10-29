@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from image_correction.audit_service import AuditInvocation
+from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.automatic_review import AUTOMATIC_DISPOSITION_SCHEMA
 from image_correction.config import GenerationCorrectionSettings
@@ -60,7 +60,11 @@ from image_correction.user_supplied_references import (
     declared_user_references,
 )
 from image_correction.vlm_prompts import ImageManifestEntry
-from tests.config_factories import generation_correction_payload, make_requirement_planner_service
+from tests.config_factories import (
+    change_kind_ceiling_payload,
+    generation_correction_payload,
+    make_requirement_planner_service,
+)
 from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle
 from tests.unit.test_auto_reference_client import Service
 from tests.unit.test_auto_reference_client import _client as knowledge_client
@@ -71,6 +75,7 @@ from tests.unit.test_auto_reference_stage import (
 )
 from tests.unit.test_correction_gate import ScriptedAuditor, _coordinator
 from tests.unit.test_correction_gate_prior import FailingPlanner, generation_ledger
+from tests.unit.test_r3_prov_238 import edit_entry
 
 GEN_JOB = "gen-0123456789abcdef01234567"
 ACTOR = "actor-1"
@@ -93,12 +98,17 @@ class Job:
     job_id: str = ""  # read only by the partial-result reader of a completed_unverified job
 
 
+EMPTY_REPORT_ID = "candidate-report"
+EMPTY_REPORT = b"{}"
+
+
 class FakeStore:
     def __init__(self) -> None:
         self.jobs: dict[str, Job] = {}
         self.artifacts: dict[str, list[Any]] = {}
         self.blobs: dict[str, bytes] = {}
         self.deliverables: dict[str, Any] = {}
+        self.report = EMPTY_REPORT
 
     def current_deliverable(self, job_id: str) -> Any:
         return self.deliverables.get(job_id)
@@ -109,7 +119,19 @@ class FakeStore:
     def artifacts_for_job(self, job_id: str) -> tuple[Any, ...]:
         return tuple(self.artifacts.get(job_id, ()))
 
+    def candidates_for_job(self, job_id: str) -> tuple[Any, ...]:
+        # R-238: the delivered candidate's stored report, an edit that sent no duty reference.
+        return (
+            SimpleNamespace(
+                ordinal=0,
+                result_artifact_id=EMPTY_REPORT_ID,
+                result_sha256=hashlib.sha256(self.report).hexdigest(),
+            ),
+        )
+
     def read_artifact(self, artifact_id: str) -> bytes:
+        if artifact_id == EMPTY_REPORT_ID:
+            return self.report
         return self.blobs[artifact_id]
 
     def add(
@@ -353,6 +375,7 @@ async def test_the_request_asks_only_for_the_permissions_the_profile_states() ->
             "layout_change": True,
             "global_edit": False,
             "partial_result": False,
+            "change_kind_ceiling": change_kind_ceiling_payload(pose=True, layout=True),
         },
     )
     await corrector.correct(handoff())
@@ -373,6 +396,7 @@ async def test_the_request_asks_for_a_partial_result_only_when_the_profile_state
             "layout_change": False,
             "global_edit": False,
             "partial_result": True,
+            "change_kind_ceiling": change_kind_ceiling_payload(),
         },
     )
     await corrector.correct(handoff())
@@ -554,7 +578,7 @@ def stored_deliverable(
 ) -> str:
     digest = sha or hashlib.sha256(b"corrected").hexdigest()
     store.deliverables[f"{GEN_JOB}-correction"] = SimpleNamespace(
-        kind=kind, sha256=digest, label=label
+        kind=kind, sha256=digest, label=label, candidate_index=0
     )
     return digest
 
@@ -603,6 +627,29 @@ async def test_a_correction_without_a_stored_deliverable_offers_nothing() -> Non
     dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
     outcome = await adapter(dispatcher, store).correct(handoff())
     assert outcome.passed is True and outcome.delivered_sha256 is None
+    # R-238: a claimed pass whose edited deliverable is not stored cannot say what it used.
+    assert outcome.licence == () and outcome.licence_unreadable is True
+
+
+@pytest.mark.asyncio
+async def test_a_stored_deliverable_gives_the_outcome_its_licence_entries() -> None:
+    store = FakeStore()
+    store.report = json.dumps({"auto_references": {"licence": [edit_entry("a", "va")]}}).encode()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    stored_deliverable(store, UNVERIFIED_LABEL)
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.licence_unreadable is False
+    assert [item["rights_version_id"] for item in outcome.licence] == ["va"]
+
+
+@pytest.mark.asyncio
+async def test_a_corrupt_stored_licence_list_is_flagged_on_the_outcome() -> None:
+    store = FakeStore()
+    store.report = json.dumps({"auto_references": {"licence": [123]}}).encode()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    stored_deliverable(store, UNVERIFIED_LABEL)
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.licence == () and outcome.licence_unreadable is True
 
 
 @pytest.mark.asyncio
@@ -815,7 +862,9 @@ def invocation_for(root: Path, submission: Any, source: bytes) -> CorrectionGate
     return CorrectionGateInvocation(
         request=request,
         planning=planning,
-        audit=AuditInvocation(request=request, source_image=attachment),
+        audit=AuditInvocation(
+            request=request, source_image=attachment, change_kind_ceiling=UNGATED_CHANGE_KINDS
+        ),
     )
 
 

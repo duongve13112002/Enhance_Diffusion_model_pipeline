@@ -115,6 +115,7 @@ _RECORD_CLASSES = (
     "correction_api.ReviewedCorrectionExecutionEnvelope",
     "correction_gate.CorrectionReviewBundle",
     "correction_gate.PreEditorOutcome",
+    "correction_jobs_api.CorrectionClarificationDocument",
     "correction_jobs_api.CorrectionDeliverableDocument",
     "correction_jobs_api.CorrectionJobReceipt",
     "correction_jobs_api.CorrectionJobSubmissionEnvelope",
@@ -192,6 +193,12 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "reference_bundles.FrozenReferenceBundle",
+        "a stored caller bundle read back by the licence provenance check (evidence data frozen "
+        "at submission), not profile settings; its limits arrive through the scanned "
+        "ReferenceBundleSettings",
+    ),
+    (
         "judging_report.JudgingProfile",
         "the R-261 report script's own profile (thresholds and latency limits of one offline "
         "report), not a runtime or served profile; every key is required",
@@ -225,6 +232,16 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "knowledge_concept_labels.ConceptLabelApproval",
         "the user's recorded approval (decision ids and verbatim quotes) bound by sha256 to a "
         "label table; evidence data read by set-concept-labels, not operator profile settings",
+    ),
+    (
+        "licence_provenance.LicenceEntry",
+        "an R-238 licence entry (evidence data copied from a frozen rights policy) validated "
+        "from stored records and receipts; not profile settings",
+    ),
+    (
+        "structural_verification.GlobalStructurePixelInput",
+        "the pairing of one measured pixel report (evidence) with the deployment's scanned "
+        "correction.global_structure parameters, built per gate call; not loaded from a profile",
     ),
     ("reference_bundles.ReferenceBundleSettings", _INJECTED),
     ("knowledge_import.KnowledgeImportLimits", _INJECTED),
@@ -1396,6 +1413,24 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "the validator only requires this switch to agree with the chain"
         ),
         "329",
+    ),
+    # Decision 512 (R-028): the calibration record only names which qualification run produced
+    # the structure thresholds. The validator refuses structure_verified without it (test
+    # test_structure_verified_needs_a_named_calibration_record); no runtime path reads the
+    # identity itself, so the record fields are provenance, not behaviour.
+    *_exempt(
+        "documented-unused-with-decision",
+        (
+            "R-028 calibration record (run id and report sha256) that structure_verified must "
+            "name; validated for shape and required exactly with structure_verified, read by no "
+            "runtime path (provenance only)"
+        ),
+        "512",
+        (
+            "config.CorrectionReviewSettings.structure_calibration",
+            "config.StructureCalibrationRecord.run_id",
+            "config.StructureCalibrationRecord.report_sha256",
+        ),
     ),
     *_gates(
         "gpu_preflight_profile.PreflightProfile",

@@ -1042,3 +1042,86 @@ Final bytes: `ruff check src tests` "All checks passed!"; `ruff format --check s
 
 Done: (1) retries test now has `max_calls_per_job: 20` and `match=` on the confirmer's own message; (2) swapped-bytes test (real image, wrong digest) for `_header`; (3) tests for `model_memory_stage_from_settings` (off, order and limits, missing local stage, unknown provider; Claude builder double records `role`, `call_prefix`, `candidate_image`) and `ClaudeReferenceVerifier(role=model_memory_confirm, candidate_image=True)` (ledger role, `claude-model-memory:` prefix, `IMAGE_LABEL: CANDIDATE`), plus a role refusal test; (4) call ids: the stage names each cell's image `candidate-<index>-item-<position>` (`_cell_attachment`), which the Claude call id digests, so two identical texts give two distinct deterministic calls; identical candidates (equal sha256) are now ineligible (they could never be confirmed: `judge`); a verifier-level test shows the image id alone separates two calls; (5) first dissent records `model_memory_not_recognised`; `confirm_model_memory` docstring and the note now say an unbound stored record returns `None`, never re-asks; (6) `@pytest.mark.asyncio` added; (7) citation: `rg -i "model.memory|model_memory|347" tasks/REQUIREMENTS.md` finds no row; R-262 is the source-text row. No requirement row owns the pass, only decision 347 (stated in the note, overlay, prompt doc, implementation-notes); not invented.
 Mutants (decision 110; scratch copy under `.tmp/`, focused files, `test_slot.py`, `-n 2`, `ANTHROPIC_BASE_URL` unset): M1 `_cell_attachment` id without the item position KILLED (1 failed); M2 identical-candidate ineligibility removed KILLED (1 failed); M3 first-dissent reason removed KILLED (1 failed); M4 role refusal removed KILLED (1 failed); M5 memory confirmer `sdk_max_retries` check removed KILLED (1 failed); M6 candidate digest check removed KILLED (2 failed). None survived. Rerun after the E501 whitespace edit: `test_model_memory_stage.py` 50 passed.
+
+## Integration merge E1-SYNC (MERGE-E1-SYNC; R-258, R-262, R-259, R-260, R-028)
+
+### Step 0 (decision 336; written before any edit; waits for PM approval)
+
+**State read (no edit yet).** `git merge --no-ff --no-commit r3-batch-20261011` (root `f613bcc7`) into `2922dd37`; merge-base `e5830134`. Root changed 200 files, this branch 41; 21 files changed on both sides. Unmerged: `implementation-notes.md` (1 hunk: E2f entry vs T-R259 entry, both kept), `test_auto_reference_off_golden.py` (2 hunks: dev, linux-h200), `test_call_limit_null.py` (2: six stacks, linux-h200), `test_object_fit_config.py` (1), `test_vlm_provider_neutral.py` (2). `ANTHROPIC_BASE_URL` is unset in my shell (checked).
+
+**Declared changes that combine into every pin.** This branch (e1): the required `generation_pipeline.model_memory_pass` block (T-E2f, dev and linux-h200; the overlays inherit it). Root: `policy.change_kind_ceiling` and, in dev and linux-h200, `generation_pipeline.correction.permissions.change_kind_ceiling` (T-R259), `correction.clarification` (D1+D2), `correction.global_structure` (B1). Root's `configs/` diff otherwise touches only example/service YAMLs (they carry the same new blocks).
+
+**Unknowns and failure modes.**
+- Pins: all conflicted pins carry both sides' blocks, so none equals either parent. Each suite has its own procedure (golden `runtime_config_sha256`; call-limit `model_dump_json(exclude=...)`; VLM-neutral key deletion before the POST_R1 comparison; object-fit equals golden). The merged comment must name both sides' key lists; the exclude/deletion lists must hold all of them, or the comment's proof is false.
+- Pins that git merged cleanly can still be stale: a pin edited by one side only (an example config or stack the other side's keys also reach, or a test file e1 touched without a conflict) is not flagged as a conflict. Only the pin suites run on the merged tree find these; any pin that does not reproduce is a defect to report unless the three-way proof explains it.
+- Auto-merged both-sided files need a read, not only a run: `config.py` (e1 `model_memory_pass` field vs root `change_kind_ceiling`, `clarification`, `global_structure`; field order, duplicate or missing required fields), `generation_pipeline.py` (e1 stage wiring vs root F-REMOVAL/V17 edits), `r3_depth_inventory.json` (both added entries; must stay valid JSON, sorted as the inventory test expects), the four evidence-scope manifests (e1 listed `model_memory_pass.py` because `config.py` imports it; root's new modules imported by `config.py`, e.g. the clarification and change-kind code, may be missing from a scope), `prompts/README.md`, `docs/note/README.md`, `configs/README.md`, `config_effect_allowlist.py` (rows for the new blocks on both sides).
+- Overlays and manifests: the 412/429/439/451 overlays and manifests, plus e1's new `model-memory-pass.example.yaml`, must be byte-identical before and after (hash the `configs/overlays/*` and `configs/evaluation/*.json` set first; `git diff` against each parent must be empty for them).
+- Ratchets: root and e1 each add literals and bounds (`le`-cap, bound-scope, depth inventory). A combined count could differ from either side's inventory total even when each side passes alone.
+- Runtime: the MERGE-1029d focused set (36k tests, 516 files) took 75 minutes at `-n 2`; this set is similar plus the model-memory suites. One background run on the final bytes, private basetemp, nothing else sharing it.
+
+**Questions (ranked; the answer I will use unless told otherwise).**
+1. Pin values. Proposed: each merged pin is what the test's own procedure computes on the merged tree, accepted only if all three proofs hold: (a) dropping both sides' declared blocks reproduces the merge-base pin (`e5830134`), (b) dropping only the root blocks reproduces this branch's pin at `2922dd37`, (c) dropping only `model_memory_pass` reproduces the root pin at `f613bcc7`. A mismatch is reported, not re-pinned.
+2. Notes and docs. Proposed: `implementation-notes.md` keeps both entries (E2f first, then T-R259, each complete); index files keep both sides' rows; no PM-owned file (`STATUS.md`, `IMPLEMENTATION_PLAN.md`, `DECISIONS_INDEX.md`) is edited.
+3. Stale-pin sweep. Proposed: run every digest-pin suite (not only the five conflicted ones) before editing anything else; if a cleanly merged pin fails, apply the same three-way proof, and edit it only if the proof holds.
+4. Mutants. Proposed: 3-6 on the scratch copy: drop `model_memory_pass` from one profile's exclude, drop `change_kind_ceiling` from another, drop `clarification` and `global_structure` from the VLM-neutral walk (one each), keep one parent's pin, remove one `config.py` required field.
+5. Scope. Proposed: merge resolution only; a defect found on either side (like the MERGE-1029d ratchet rows) is fixed here only when it is a missing classification or inventory row, otherwise reported for the owning task.
+
+**Plan.**
+1. Hash the overlay/manifest set (before-state, small file under `.tmp/merge-e1-sync/`); read the pin comments and literals of the three parents (`git show` of `2922dd37`, `f613bcc7`, `e5830134`).
+2. Resolve `implementation-notes.md` and the five pin suites (both sides' comments kept, exclude/deletion lists extended); recompute every pin with each test's own procedure in one script (`pinproof.py` style) and write them only if every row of the three-way proof is `True`.
+3. Read the auto-merged both-sided files listed above (config field set, `generation_pipeline.py` wiring, depth inventory, scope manifests, allowlist); fix only missing rows.
+4. Run the named sets once at `-n 2` through `test_slot.py` (configs sweep, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, the digest-pin suites, importers of every module changed on either side, `test_model_memory_*`, `test_claude_reference_verifier`, `test_planner_v7_interactions`, `test_global_structure_clarification`, the `le`-cap and bound-scope ratchets); flake8, Ruff check and format, mypy win32 and linux once.
+5. 3-6 mutants; re-hash overlays and manifests; record everything here; remove scratch (keep small cited scripts); reply in at most 8 lines.
+
+**Finish line (checkable).** No conflict marker in any file (`rg "^(<<<<<<<|=======|>>>>>>>)"` clean); every pin of the suites passes with the proof table all `True`; overlay and manifest hashes identical; the named sets pass; lint and mypy clean; mutants killed or reported; `git diff --name-only --diff-filter=U` lists only files left unstaged for the PM to stage (I write no Git state).
+
+**Configuration impact.** None new: the merge adds no operational value; `model_memory_pass.*`, `change_kind_ceiling`, `clarification.*` and `global_structure.*` come from the parents with their audits. Their override and refusal tests (`test_model_memory_*`, `test_clarification_config.py`, `test_global_structure_config.py`, the T-R259 permission tests) run in the focused set and must pass together.
+
+### Steps (PM go received: plan approved, answers 1-5 as proposed; progress log)
+
+1. Hashed the 65 overlay/manifest files (`.tmp/merge-e1-sync/hash_before.txt`); resolved `implementation-notes.md` (E2f entry, then the T-R259 entry, both complete) and the four pin suites (both sides' comments kept, a MERGE-E1-SYNC paragraph added to each; the pin literals were placeholders until step 2).
+2. `pinproof.py` computed every merged pin with each suite's own procedure and the three-way proof; all 33 rows passed and the pins were applied. The focused run then found five failures from one interaction (below), fixed in tests only.
+
+### Conflicts and resolutions (nothing of either side dropped)
+
+| File | Resolution |
+|---|---|
+| `implementation-notes.md` | One hunk: both entries kept in full (E2f first, T-R259 second). |
+| `test_auto_reference_off_golden.py` (2 hunks: dev, linux-h200), `test_object_fit_config.py` (1), `test_call_limit_null.py` (2), `test_vlm_provider_neutral.py` (2) | Both sides' comments kept, a MERGE-E1-SYNC paragraph states the three-way proof; the pins are the digests the suites' own procedures compute on the merged tree (table below). The VLM-neutral POST_R1 walk already deleted all root keys and `model_memory_pass` (the two sides' deletions merged cleanly). |
+
+### Pins, key by key (`pinproof.py`, output `pinproof_out.txt`)
+
+Merged digest by each suite's own procedure (golden and object-fit: `runtime_config_sha256` equals the canonical identity payload, asserted; call-limit: `model_dump_json(exclude=...)`; VLM-neutral: identity payload). Per key, all four held: (B) dropping every declared block (`generation_pipeline.model_memory_pass`; root: `policy.change_kind_ceiling`, the dev and linux-h200 `permissions.change_kind_ceiling`, `correction.clarification`, `correction.global_structure`) equals the merge-base pin (`e5830134`); (C) dropping only the root blocks equals this branch's pin (`2922dd37`); (D) dropping only `model_memory_pass` equals the root pin (`f613bcc7`); and the merged pin differs from the root pin exactly when `model_memory_pass` changes the payload. **33 rows, 33 pass**: golden 9, object-fit 9, call-limit 7 (412, 429, 439, 451, claude-escalation, dev, linux-h200), VLM-neutral 8. Only dev and linux-h200 (and their compositions and stacks) moved; the seven example profiles in the golden and object-fit tables carry no pipeline block, so they equal both parents' pins (they were already correct after the merge). No other key moved: no pin defect. `--apply` writes only when every row passes.
+
+### Cleanly merged files read
+
+- `config.py`: `GenerationPipelineSettings.model_memory_pass` (required), `CorrectionSettings.clarification` and `.global_structure` (required), `change_kind_ceiling` on `PolicySettings` and the handoff permissions (required; the `change_kind_ceiling=()` in the `RuntimeSettings.policy` default is root's inert standalone placeholder). No duplicate or missing field; all profiles load.
+- `generation_pipeline.py`: root's R-238 licence provenance (`licence_entry`, `merge_licence`, correction-report merge) and this branch's model-memory wiring touch different functions; no overlap; the model-memory pipeline, stage and licence suites pass together.
+- `r3_depth_inventory.json`: both sides' entries present, valid JSON, `test_json_depth` passes. Evidence-scope manifests and `config_effect_allowlist.py`: `test_evidence_hash_scopes` and `test_config_key_effect` pass. No inventory row was missing (the `le`-cap and bound-scope ratchets pass).
+
+### Defect found by the focused run (interaction; fixed in tests only, review it)
+
+Root narrowed `tests/support/tracked_profiles.is_partial_overlay` from "any file in `configs/overlays/`" to `vast-*.yaml` and made each sweep name its other overlays; E1's new `configs/overlays/model-memory-pass.example.yaml` (only a `generation_pipeline.model_memory_pass` fragment) was therefore swept as a full profile, and E1's `test_model_memory_config.py` walked `configs/` with `rglob`, which root's `test_tracked_config_sweep` now refuses. Five tests failed: `test_generation_output_size` and `test_generation_reference_send` (parametrized on the overlay), `test_generation_reference_send::test_the_exempt_profiles_are_exactly_the_ones_that_need_it`, `test_generation_registry::test_no_committed_profile_or_example_still_declares_the_root_block`, `test_tracked_config_sweep::test_no_test_reads_the_configs_directory_unregistered`. Fix: the overlay is named in the `OVERLAYS` set (output size), the `PARTIAL_OVERLAYS` dict (reference send, with its reason) and, in the registry sweep, a branch that asserts it carries no `enabled` key (the same rule as the route-A fragments); `test_model_memory_config.py` uses `tracked_configs`. No source or profile changed. Rerun of those five files plus `test_model_memory_config`: 381 passed.
+
+### Checks (each run once on the final bytes, except as noted)
+
+- Pin suites alone (before the full run): 747 passed.
+- Focused set: 672 test files (all 339 that read `configs/`, the 18 named suites, every importer of the 56 `src/image_correction` modules changed on either side (48 root, 14 here, 6 both), config included; `findtests.py`) at `-n 2` through `test_slot.py`, private basetemp: **45543 passed, 109 skipped, 5 failed** in 1 h 32 min. The 5 failures are the interaction above, fixed afterwards and rerun (381 passed); the rest of the set was not repeated. Skips are host-specific (symlink privilege, Linux-only, missing tokenizers or processors).
+- flake8 `src tests`: rc 0. Ruff check `src tests scripts`: "All checks passed!". `ruff format --check src tests scripts`: "1512 files already formatted" (run before the four test edits above; those four files rechecked: format, ruff and flake8 clean). mypy `--platform win32` and `--platform linux`: "Success: no issues found in 443 source files" each (before the test edits, which changed no types; not repeated).
+- Mutants on the scratch copy `.tmp/merge-e1-sync/mut` (6, all killed): M1 flip the golden dev pin (1 failed), M2 drop the `model_memory_pass` deletion from the VLM-neutral walk (5 failed), M3 drop the `change_kind_ceiling` deletion there (5 failed), M4 `model_memory_pass` optional in `config.py` (refusal test fails), M5 flip the call-limit linux-h200 pin (1 failed), M6 `clarification` optional (refusal test fails). The interaction fix is covered by the five tests that failed before it (reproduced failures), no extra mutant.
+- Overlays and manifests: sha256 of the 65 files in `configs/overlays/*` and `configs/evaluation/*.json` identical before and after (`fc`: no differences); against each parent the diff is only that side's own additions (E1: the model-memory overlay and two evaluation examples; root: none of these).
+
+### Configuration audit
+
+No operational value added or changed. The new blocks and their override and refusal tests come from the parents and pass together (`test_model_memory_config.py`, `test_clarification_config.py`, `test_global_structure_config.py`, `test_change_kind_config.py`). Retained literals in the changed path: the new test overlay names are `test-only`; nothing else.
+
+### not_run
+
+Full suite (CI canonical); Windows plus Ubuntu dispatch; a second full pass of the focused set after the test-only interaction fix (only the five affected files were rerun); mypy after the four test edits.
+
+### Handoff (MERGE-E1-SYNC)
+
+- **Current status:** conflicts resolved in the working tree; no Git state written by me; `git diff --name-only --diff-filter=U` still lists the five files until the PM stages them (plus the four edited tests above).
+- **What was already done:** everything above.
+- **What the next agent must do:** the PM stages and commits; E2d can start on this tree. Review the overlay exemptions in the three sweep tests.
+- **What must not be repeated:** the pin proof (`pinproof.py`), the focused run.

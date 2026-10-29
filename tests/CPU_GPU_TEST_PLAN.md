@@ -99,7 +99,7 @@ Cover configuration precedence/validation, model-path defaults/overrides and pro
 
 Exercise dynamic scheduling with one and multiple simulated workers, heterogeneous task duration, dependency blocking, failure recovery, safe retries and unique artifact promotion. These tests verify the scheduler implementation, not GPU kernels or multi-GPU model correctness.
 
-Tracked-profile sweeps list files with `tests/support/tracked_configs.py`; a file under `configs/overlays/` is a fragment merged over a full profile, never loaded alone, so a sweep skips it through `is_partial_overlay` in `tests/support/tracked_profiles.py` (the one shared exemption).
+Tracked-profile sweeps list files with `tests/support/tracked_configs.py`; a `configs/overlays/vast-*.yaml` file is a fragment merged over a full profile, never loaded alone, so a sweep skips it through `is_partial_overlay` in `tests/support/tracked_profiles.py` (the one shared exemption; the other overlay examples are swept).
 
 Use tiny images and in-memory fake model outputs for mask logic. Keep network off and use temporary directories within the test workspace. Verify that no test writes model data into the home-directory cache or installs packages outside the virtualenv.
 

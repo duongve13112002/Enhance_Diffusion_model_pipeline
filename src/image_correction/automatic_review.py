@@ -48,6 +48,11 @@ from image_correction.correction_jobs import (
 )
 from image_correction.deliverable_label import REASON_COMPOSITE_NOT_CERTIFIED
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+from image_correction.requirement_ledger import (
+    CLARIFICATION_NONE,
+    CLARIFICATION_USABLE,
+    question_text_is_safe,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,6 +90,13 @@ CANDIDATE_NOT_DELIVERABLE = "candidate_not_deliverable"
 PARTIAL_RESULT_DELIVERED = "partial_result_delivered"
 PARTIAL_RESULT_NOTHING_VERIFIED = "partial_result_nothing_verified"
 PARTIAL_RESULT_SCHEMA: Final = "correction-partial-result-v1"
+# Protocol-bound identity of the stored planner question (R-260) and its wire version.
+CLARIFICATION_SCHEMA: Final = "correction-clarification-v1"
+CLARIFICATION_MEDIA_TYPE: Final = "application/vnd.image-correction.clarification+json;version=1"
+CLARIFICATION_WIRE_VERSION: Final = "1"
+# Safety-bound: a stored question larger than this is unreadable (the configured limit is in
+# characters and far below it).
+_MAX_CLARIFICATION_BYTES: Final = 32 * 1024
 # Protocol-bound: the human path's own stop codes, reused so every mode reports them alike.
 CANCELLATION_ACKNOWLEDGED = "cancellation_acknowledged"
 JOB_DEADLINE_EXCEEDED = "job_deadline_exceeded"
@@ -807,6 +819,72 @@ def read_partial_result(
     ):
         return None
     return partial
+
+
+def write_clarification(
+    store: CorrectionJobStore, job_id: str, *, interpretation: str, question: str
+) -> None:
+    """Persist the planner's question once, before the job settles (R-260).
+
+    Unlike the disposition, a failure here is not swallowed: the question is the result of a
+    ``request_ambiguous`` job, so a job that cannot store it must not settle without it.
+    """
+    if interpretation not in {CLARIFICATION_USABLE, CLARIFICATION_NONE} or not (
+        question_text_is_safe(question)
+    ):
+        raise AutomaticReviewError("clarification is invalid")
+    store.add_artifact(
+        job_id,
+        CorrectionArtifactKind.CLARIFICATION,
+        CLARIFICATION_MEDIA_TYPE,
+        _canonical(
+            {
+                "schema": CLARIFICATION_SCHEMA,
+                "schema_version": CLARIFICATION_WIRE_VERSION,
+                "job_id": job_id,
+                "interpretation": interpretation,
+                "question": question,
+            }
+        ),
+    )
+
+
+def read_clarification(store: CorrectionJobStore, job_id: str) -> dict[str, str] | None:
+    """The stored question of a job as ``{schema_version, interpretation, question}``.
+
+    Fail closed: no record, an unreadable one, another job's, another schema, or a value
+    outside the vocabulary reads as no question (a question is advisory and never a pass).
+    """
+    try:
+        records = [
+            item
+            for item in store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.CLARIFICATION
+        ]
+        if not records:
+            return None
+        data = store.read_artifact(records[-1].artifact_id)
+        if len(data) > _MAX_CLARIFICATION_BYTES:
+            return None
+        document = _as_dict(loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH))
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return None
+    interpretation = document.get("interpretation")
+    question = document.get("question")
+    if (
+        document.get("schema") != CLARIFICATION_SCHEMA
+        or document.get("schema_version") != CLARIFICATION_WIRE_VERSION
+        or document.get("job_id") != job_id
+        or interpretation not in {CLARIFICATION_USABLE, CLARIFICATION_NONE}
+        or not isinstance(question, str)
+        or not question_text_is_safe(question)
+    ):
+        return None
+    return {
+        "schema_version": CLARIFICATION_WIRE_VERSION,
+        "interpretation": str(interpretation),
+        "question": question,
+    }
 
 
 def settle_automatic_exit(

@@ -108,6 +108,9 @@ PARTIAL_OVERLAYS = {
     "configs/overlays/route-a-measurement.example.yaml": (
         "overlay applied last to a copy of dev.yaml; declares no reference_send or listener"
     ),
+    "configs/overlays/model-memory-pass.example.yaml": (
+        "overlay merged onto a base profile; carries only the model_memory_pass block"
+    ),
 }
 PROFILES = tuple(name for name in _profiles_with_a_pipeline() if name not in PARTIAL_OVERLAYS)
 CAP = 1_048_576

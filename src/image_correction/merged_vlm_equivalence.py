@@ -145,6 +145,11 @@ class ShownRequirement:
     text: str
     depends_on: tuple[str, ...]
     has_binding_evidence: bool
+    # R-259: a rewrite that moves a requirement to another change kind is not equivalent.
+    change_kind: str | None = None
+    # F-REMOVAL: a rewrite that turns a plain "no X" into an edit instruction (or back) is not
+    # equivalent either.
+    requested_edit: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,18 +248,24 @@ def _shown(prefix: str, ledger: RequirementLedger) -> tuple[ShownRequirement, ..
             text=item.text,
             depends_on=tuple(codes[target] for target in item.depends_on),
             has_binding_evidence=item.binding_evidence is not None,
+            change_kind=None if item.change_kind is None else item.change_kind.value,
+            requested_edit=item.requested_edit,
         )
         for item in ledger.requirements
     )
 
 
-def _signature(shown: tuple[ShownRequirement, ...]) -> Counter[tuple[str, bool, tuple[str, ...]]]:
+def _signature(
+    shown: tuple[ShownRequirement, ...],
+) -> Counter[tuple[str, bool, tuple[str, ...], str | None, bool]]:
     by_code = {item.code: item for item in shown}
     return Counter(
         (
             item.kind.value,
             item.has_binding_evidence,
             tuple(sorted(by_code[target].kind.value for target in item.depends_on)),
+            item.change_kind,
+            item.requested_edit,
         )
         for item in shown
     )
@@ -273,8 +284,9 @@ def structure_refusal(original: RequirementLedger, candidate: RequirementLedger)
 
     Both ledgers must be complete and trusted; the candidate must have the same number of
     requirements, the same multiset of kinds and, per requirement, the same signature (kind,
-    whether it carries binding evidence, the sorted kinds of what it depends on). Anything else
-    is a requirement added, dropped or changed in kind, which no wording can repair.
+    whether it carries binding evidence, the sorted kinds of what it depends on, its change kind
+    and its requested-edit flag). Anything else is a requirement added, dropped, changed in kind
+    or turned between a plain "no X" and an edit instruction, which no wording can repair.
     """
 
     if not _trusted(original):
@@ -488,7 +500,8 @@ def judge_equivalence(
 ) -> tuple[str | None, tuple[EquivalencePairRecord, ...]]:
     """Apply the code rules to a validated reply: the refusal reason, or the admitted pairs.
 
-    Rules, in this order: every pair keeps the kind and the binding-evidence flag; the pairing
+    Rules, in this order: every pair keeps the kind, the change kind, the requested-edit flag
+    (F-REMOVAL) and the binding-evidence flag; the pairing
     preserves the dependency structure (the partners of an original's dependencies are exactly
     its partner's dependencies); then every direction of every pair is exactly ``yes``. One
     ``no`` or ``unclear`` refuses the whole rewrite, naming the kind of the first failing pair.
@@ -507,6 +520,8 @@ def judge_equivalence(
         left, right = originals[pair.original_code], candidates[pair.candidate_code]
         if (
             left.kind is not right.kind
+            or left.change_kind != right.change_kind
+            or left.requested_edit != right.requested_edit
             or left.has_binding_evidence != right.has_binding_evidence
             or {partner[target] for target in left.depends_on} != set(right.depends_on)
         ):

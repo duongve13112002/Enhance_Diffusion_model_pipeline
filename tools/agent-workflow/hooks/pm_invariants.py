@@ -1,11 +1,12 @@
 """PostToolUse hook for the PM session: prints one short line per broken PM invariant, nothing otherwise (decision 503).
 
 Rules (each line names the action):
-(a) work is running (a busy CLI worker, a running CI watcher, an agy job without `.done`) but no supervisor process
-    runs: "start the supervisor";
-(b) HEAD is ahead of its upstream, no CI watcher runs and the oldest unpushed commit is older than the configured
-    age: "push and run CI" (a CI watcher is a live `ci-watch-<run>.json` record, see `ci_watch_alive`, or a process
-    whose command line names a configured marker);
+(a) work is running (a busy CLI worker, a running CI watcher, an agy job without `.done`) but THIS project's
+    supervisor is not alive: "start the supervisor" (alive = a live heartbeat record, see `record_alive`, or a process
+    whose command line names a configured marker AND this project, see `names_project`);
+(b) HEAD has commits no remote has (ahead of its upstream, else not on any remote branch), no CI watcher runs and the
+    oldest of them is older than the configured age: "push and run CI" (a CI watcher is a live `ci-watch-<run>.json`
+    record or a process whose command line names a configured marker and this project);
 (c) a worker result file (`.tmp/cli-jobs/<name>/NNN.result.md`) is newer than the PM's last Read of it: "read <path>";
 (d) work is running and `.tmp/pm-state/pm-continuation.md` is older than the configured age: "update the
     continuation note".
@@ -15,8 +16,9 @@ Read of a `*.result.md` file is recorded on each call, as the modification time 
 
 Values: `pm_invariants_config.json` next to this file; a missing or invalid value prints one line
 "pm_invariants config invalid: <reason>" and nothing else runs. Fail-open policy: the hook never blocks, always exits
-0 and prints nothing on its own errors; a rule whose input cannot be read (no process list, no upstream) is skipped,
-never reported. Output is PostToolUse `additionalContext`. Standard library only (runs with `python -B -I`).
+0 and prints nothing on its own errors; a rule whose input cannot be read (no process list, no remote) is skipped,
+never reported. A process on this machine counts only when it is this project's: other projects run the same script
+names. Output is PostToolUse `additionalContext`. Standard library only (runs with `python -B -I`).
 
 Usage (hook command args): pm_invariants.py [--config FILE] [--root DIR] [--state-dir DIR]
 """
@@ -36,11 +38,13 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_CONFIG = HERE / "pm_invariants_config.json"
-SCHEMA_VERSION = 1  # protocol-bound: the layout this module reads
+SCHEMA_VERSION = (
+    2  # protocol-bound: the layout this module reads (2: supervisor_heartbeat_file added)
+)
 WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"  # set by cli_worker.py for workers: the PM-only hook stays silent
 # Artifact-bound locations written by cli_worker.py, pm-supervisor.ps1, the agy runner and the PM.
 CLI_REGISTRY = "cli-workers.json"
@@ -89,6 +93,20 @@ INT_FIELDS = (
     "process_list_timeout_seconds",
 )
 LIST_FIELDS = ("supervisor_markers", "ci_watcher_markers")
+STR_FIELDS = ("supervisor_heartbeat_file",)
+
+
+def _file_name(value: Any, where: str) -> str:
+    """A plain file name: the heartbeat is read from the state directory only, never from another place."""
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or value != value.strip()
+        or value in {".", ".."}
+        or any(c in value for c in "/\\:\0")
+    ):
+        raise ConfigError(f"{where} must be a plain file name without a path, got {value!r}")
+    return value
 
 
 def load_config(path: Path = DEFAULT_CONFIG) -> dict[str, Any]:
@@ -100,7 +118,7 @@ def load_config(path: Path = DEFAULT_CONFIG) -> dict[str, Any]:
         raise ConfigError(f"{path.name} is not valid JSON: {exc}") from None
     if not isinstance(data, dict):
         raise ConfigError(f"{path.name} must be an object")
-    expected = {"schema_version", *INT_FIELDS, *LIST_FIELDS}
+    expected = {"schema_version", *INT_FIELDS, *LIST_FIELDS, *STR_FIELDS}
     if sorted(set(data) - expected):
         raise ConfigError(
             f"{path.name} has unknown keys: {', '.join(sorted(set(data) - expected))}"
@@ -118,6 +136,8 @@ def load_config(path: Path = DEFAULT_CONFIG) -> dict[str, Any]:
         cfg[name] = _positive_int(data[name], name)
     for name in LIST_FIELDS:
         cfg[name] = _markers(data[name], name)
+    for name in STR_FIELDS:
+        cfg[name] = _file_name(data[name], name)
     return cfg
 
 
@@ -143,17 +163,16 @@ def launcher_gone(entry: dict[str, Any]) -> bool:
         return False
 
 
-def ci_watch_alive(state: Path) -> bool:
-    """Whether a CI watcher recorded its own identity and still runs. `ci_wait_private.ps1` writes
-    `ci-watch-<run id>.json` (`pid`, `created` = the process creation time, epoch seconds) at start and removes it at
-    the end. A watcher the PM starts through the Claude tool has no marker in any command line, so the record is the
-    signal. A file counts only while a process with that PID exists AND was created at the recorded time
-    (cli_worker's `process_state`): a killed watcher or a reused PID leaves a stale file that is ignored, never
-    deleted here. A damaged file (also one that makes the reader raise: deep nesting, a huge number) counts as no
-    record without hiding a live one beside it; a failure to load the identity code counts as no record at all."""
+def record_alive(find: Callable[[], list[Path]]) -> bool:
+    """Whether one of the identity records `find()` lists belongs to a process that still runs. A record has `pid` and
+    `created` (the process creation time, epoch seconds). It counts only while a process with that PID exists AND was
+    created at the recorded time (cli_worker's `process_state`): a killed process or a reused PID leaves a stale file
+    that is ignored, never deleted here. A damaged file (also one that makes the reader raise: deep nesting, a huge
+    number) counts as no record without hiding a live one beside it; a failure to load the identity code or to list
+    the records counts as no record at all."""
     try:
         module = load_cli_worker()
-        paths = sorted(state.glob(CI_WATCH_GLOB))
+        paths = find()
     except Exception:
         return False
     for path in paths:
@@ -171,6 +190,58 @@ def ci_watch_alive(state: Path) -> bool:
         except Exception:
             continue
     return False
+
+
+def ci_watch_alive(state: Path) -> bool:
+    """Whether a CI watcher recorded its own identity and still runs: `ci_wait_private.ps1` writes
+    `ci-watch-<run id>.json` at start and removes it at the end. A watcher the PM starts through the Claude tool has
+    no marker in any command line, so the record is the signal."""
+    return record_alive(lambda: sorted(state.glob(CI_WATCH_GLOB)))
+
+
+def supervisor_alive(state: Path, file_name: str) -> bool:
+    """Whether THIS project's supervisor is alive: `pm-supervisor.ps1` writes its heartbeat record (`pid`, `created`)
+    to `<state>/<file_name>` at start and removes it at the end. The supervisor is started with a relative path, so
+    its command line does not name the project; another project's supervisor has the same name and its own state
+    directory, which is why the record, not a machine-wide command-line match, is the signal."""
+    return record_alive(lambda: [state / file_name])
+
+
+class Identity(NamedTuple):
+    """How a command line names this project: its root path (both slash forms) or its GitHub `owner/repo`."""
+
+    patterns: tuple[re.Pattern[str], ...]
+
+
+REMOTE_URL = re.compile(
+    r"^(?:(?:https?|ssh|git)://(?:[^/@]+@)?[^/:]+(?::\d+)?/|[\w.-]+@[\w.-]+:)"
+    r"(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+?)(?:\.git)?/?$"
+)  # protocol-bound: the URL shapes git accepts for a remote; a local path names no owner/repo
+
+
+def project_identity(root: Path, timeout: int) -> Identity:
+    flags = re.I if sys.platform == "win32" else 0
+    forms: set[str] = set()
+    candidates = [root]
+    with contextlib.suppress(OSError, RuntimeError):
+        candidates.append(root.resolve())
+    for path in candidates:
+        text = str(path)
+        forms.update({text, text.replace("\\", "/"), text.replace("/", "\\")})
+    patterns = [
+        re.compile(rf"(?<![\w.~-]){re.escape(form)}(?=$|[\\/\s\"'])", flags)
+        for form in sorted(forms)
+    ]
+    url = git_lines(root, ["remote", "get-url", "origin"], timeout)
+    match = REMOTE_URL.match(url[0]) if url else None
+    if match:
+        slug = f"{match['owner']}/{match['repo']}"
+        patterns.append(re.compile(rf"(?<![\w.-]){re.escape(slug)}(?![\w.-])", re.I))
+    return Identity(tuple(patterns))
+
+
+def names_project(line: str, identity: Identity) -> bool:
+    return any(p.search(line) for p in identity.patterns)
 
 
 def _run_lines(argv: list[str], timeout: int) -> list[str] | None:
@@ -217,10 +288,14 @@ def process_command_lines(timeout: int) -> list[str] | None:
     return _run_lines(["ps", "-eo", "args="], timeout)
 
 
-def marker_running(lines: list[str], markers: list[str]) -> bool:
-    """Whether a command line names one of the markers as a whole file name (not `x-pm-supervisor.ps1.bak`)."""
-    patterns = [re.compile(rf"(?<![\w.-]){re.escape(m)}(?![\w.-])", re.I) for m in markers]
-    return any(p.search(line) for line in lines for p in patterns)
+def marker_running(lines: list[str], markers: list[str], identity: Identity) -> bool:
+    """Whether a command line names one of the markers as a whole file name (not `x-pm-supervisor.ps1.bak`) AND
+    names this project. The process list is machine-wide: a marker alone also matches another project's process."""
+    words = [r"\s+".join(re.escape(w) for w in m.split()) for m in markers]
+    patterns = [re.compile(rf"(?<![\w.-]){w}(?![\w.-])", re.I) for w in words]
+    return any(
+        names_project(line, identity) and any(p.search(line) for p in patterns) for line in lines
+    )
 
 
 def read_json(path: Path) -> Any:
@@ -284,8 +359,11 @@ def git_lines(root: Path, args: list[str], timeout: int) -> list[str] | None:
 
 
 def unpushed_age_minutes(root: Path, timeout: int, now: float) -> tuple[int, int] | None:
-    """(commits ahead of the upstream, age in minutes of the oldest of them), or None without an upstream."""
+    """(unpushed commits, age in minutes of the oldest of them). Unpushed = ahead of the upstream; a branch without one
+    (never pushed, or its upstream is gone) counts the commits no remote branch has. None without any remote."""
     stamps = git_lines(root, ["log", "@{u}..HEAD", "--format=%ct"], timeout)
+    if stamps is None and git_lines(root, ["remote"], timeout):
+        stamps = git_lines(root, ["log", "HEAD", "--not", "--remotes", "--format=%ct"], timeout)
     if not stamps:
         return None
     try:
@@ -330,20 +408,34 @@ def check(
             cached.append(processes(cfg["process_list_timeout_seconds"]))
         return cached[0]
 
+    identity: list[Identity] = []
+
     def running(markers: list[str]) -> bool | None:
         found = process_lines()
-        return None if found is None else marker_running(found, markers)
+        if found is None:
+            return None
+        if not identity:
+            identity.append(project_identity(root, cfg["git_timeout_seconds"]))
+        return marker_running(found, markers, identity[0])
 
     def watcher_running() -> bool | None:
         # The watcher's own record first; the command-line marker covers a watcher that wrote none.
         return True if ci_watch_alive(state) else running(cfg["ci_watcher_markers"])
+
+    def supervisor_running() -> bool | None:
+        # The heartbeat first; a command line counts only when it names this project (e.g. an absolute-path start).
+        return (
+            True
+            if supervisor_alive(state, cfg["supervisor_heartbeat_file"])
+            else running(cfg["supervisor_markers"])
+        )
 
     work = [f"cli worker {n}" for n in busy_cli_workers(state)]
     work += [f"agy job {j}" for j in pending_agy_jobs(root, state)]
     watcher = watcher_running() if not work else None
     if watcher:
         work.append("CI watcher")
-    supervisor = running(cfg["supervisor_markers"]) if work else None
+    supervisor = supervisor_running() if work else None
     if work and supervisor is False:
         lines.append(
             f"[pm-invariants] Work is running ({', '.join(work[:3])}) but no supervisor process: start the supervisor."

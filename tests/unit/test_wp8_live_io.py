@@ -649,6 +649,34 @@ def test_job_receipt_parser_accepts_the_optional_mode_fields() -> None:
     assert receipt.state == "queued"
 
 
+def test_job_receipt_parser_accepts_the_server_clarification_and_refuses_malformed_ones() -> None:
+    """R-260: the advisory question is part of the receipt protocol (wire version 1)."""
+
+    good = {"schema_version": "1", "interpretation": "usable", "question": "Which colour?"}
+    receipt = parse_job_receipt(
+        json.dumps(_receipt(clarification=good)).encode(), expected_job_id=JOB, max_bytes=4_096
+    )
+    assert receipt.state == "queued"
+    for bad in (
+        None,
+        "Which colour?",
+        {},
+        good | {"schema_version": "2"},
+        good | {"interpretation": "maybe"},
+        good | {"interpretation": ["usable"]},
+        good | {"question": ""},
+        good | {"question": 3},
+        good | {"extra": 1},
+        {key: value for key, value in good.items() if key != "question"},
+    ):
+        with pytest.raises(WP8LiveError, match="clarification"):
+            parse_job_receipt(
+                json.dumps(_receipt(clarification=bad)).encode(),
+                expected_job_id=JOB,
+                max_bytes=4_096,
+            )
+
+
 @pytest.mark.parametrize(
     "name", ["effective_preservation_mode", "preservation_mode_source", "candidate_review_mode"]
 )

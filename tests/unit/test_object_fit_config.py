@@ -67,31 +67,42 @@ PROFILES = sorted(
 # T-E2f QA fix (decisions 315, 514): dev and linux-h200 equal the current golden pins again; the
 # required ``generation_pipeline.model_memory_pass`` block (mode off) moved them alone (dev
 # 023de00a, linux-h200 d7b6d994 before).
+# Integration T-R259 (decision 512): equal to the current golden pins again; the required
+# ``policy.change_kind_ceiling`` (and the dev and linux-h200 handoff ``permissions.
+# change_kind_ceiling``) moved all nine alone (proof in test_auto_reference_off_golden).
+# Integration R3-AUTO-B1 (R-028, decision 512): equal to the current golden pins again; the
+# required ``correction.global_structure`` block moved all nine (with
+# ``clarification``, below; proof in test_auto_reference_off_golden).
+# T-AUTO-GAPS D1 (R-260): equal to the current golden pins again; the required
+# ``correction.clarification`` block moved all nine (with ``global_structure``, above; proof in
+# test_auto_reference_off_golden, MERGE-1029d).
+# MERGE-E1-SYNC: dev and linux-h200 carry the E2f block and all root blocks at once; they equal
+# the current golden pins (proof in test_auto_reference_off_golden).
 PRE_BLOCK_DIGESTS = {
-    "configs/dev.yaml": "7d16c9cc7cf4c44b916826fdb8c77b9e761601e49bee6761aa5e82c23ec7f3a2",
+    "configs/dev.yaml": "10eed5ead60c8b4c64077a1a3566f8dd97a96f474ccbfb4143e62550c385b51f",
     # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
     # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
-    "configs/linux-h200.yaml": "5bd9961357d7c94012174dfd76bd3c04a369f8a13142df077e652fbf09f38498",
+    "configs/linux-h200.yaml": "485334e347573ac10fd637564e1d0af505446cb453cb8bfc22f6b6a829286684",
     "configs/services/correction.example.yaml": (
-        "c369369b332b58fa3a21a916279f1e7053518d527eaf156cec740114def13bc3"
+        "479beab1cdc96c7cdf659183052184c8278f7457fc50a77d95709968c52e8ad1"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "33212e4f37989a169da2952d1dc43f5dc0d5d381b1df28d68442f2475cc40b52"
+        "f4181676030c409cc7ca018e2d320a00b5464d260b0ad2aefa4199e688e03443"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "f9a5d61289e44e7cab8a1c494a51f95074e77a9570c2c4e331afff172af841e8"
+        "fdc3cc6154a2d16a34b1c145efb3512e80f73e1d7f0fb6d65570e2346eba68e3"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "77115c55a59a4307f20655722d659f982807f99c2bfd6a1c77c51ff83371e911"
+        "c1935e26c22d5ec4b5051a55da72763886e31c5d08b7e04a8096dee58b5f808c"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "e6f9796296ff2ab8d97ca561f99c619f8d451be2ee8dab6b4e0f282918cc75a4"
+        "843d200eb94d037bbdf668bfc0c06a00d4c4424300963428dbda867232f5bbeb"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "13388a021d084615a7f1c8a596f3b57e50e69b6f27ef246272243abc77e06a53"
+        "80d6cc6a2c2a1e755520c9e9fa37e6529d2f361c4eee8d82ff2be26cd68457a1"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "47476dc8390eaa0a489e8552cccfa2f7280f7a52649a7fb91bb3af0c2e6b9e18"
+        "1fa66335f719e9a50d47cac7fe703044bd1ef656f0ffc3d7e3c104fc778d4770"
     ),
 }
 OFF = {"enabled": False, "factor": None, "per_side_cap_px": None, "keep_aspect": None}

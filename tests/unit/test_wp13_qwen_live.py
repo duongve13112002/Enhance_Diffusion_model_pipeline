@@ -137,6 +137,7 @@ def test_record_keeps_exact_segments_dependencies_and_one_repair() -> None:
         kind=SimpleNamespace(value="count"),
         depends_on=(),
         binding_evidence=None,
+        requested_edit=False,
         source=SimpleNamespace(start=0, end=8, excerpt="Two cups"),
     )
 
@@ -163,6 +164,9 @@ def test_record_keeps_exact_segments_dependencies_and_one_repair() -> None:
             "depends_on": [],
         }
     ]
+    # F-REMOVAL: the flag is recorded only when the planner set it.
+    requirement.requested_edit = True
+    assert runner._record(case, ledger, segments, 4)["requirements"][0]["requested_edit"] is True
     ledger.planner_attempts.append(attempt("repair"))
     with pytest.raises(runner.RunnerError, match="one-repair"):
         runner._record(case, ledger, segments, 4)

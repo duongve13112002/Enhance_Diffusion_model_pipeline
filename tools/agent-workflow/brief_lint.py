@@ -1,14 +1,32 @@
-"""Reject a worker brief that asks the worker to run Git writes (R3 audit F-10, P-10).
+"""Gate for worker briefs: Git writes (R3 audit F-10, P-10) and the PM's own repeated brief mistakes (T-MEM).
 
-Usage: python -B -I brief_lint.py [--require-footer] <brief.md>...
-Exit 0: clean. Exit 1: findings (one `file:line: text` per hit). Workers never commit, merge, stash,
-push or create branches (footer rule 2; the PM does). Only Git actions are flagged: `git <verb>`, a
-branch-creating phrase, or a bare verb followed by a Git object in the same clause ("merge the
-masks" or "commit the transaction" are plain English and pass). Checked per clause (split on commas
-and but/and/then/so/or/nor): a clause with a negation ("do not", "is forbidden", "is denied") or the
-PM before the verb is allowed, and that allowance carries to the next list item of a Git verb ("never
-merge, stash or push") but not across but/then/so. Not checked: the footer block, fenced code,
-blockquotes, inline code, double- and single-quoted text.
+Usage: python -B -I brief_lint.py [--require-footer] [--brief [--footer F]] <brief.md>...
+Exit 0: clean. Exit 1: findings (one `file:line: [rule] text` per hit). `cli_worker.py start` and `send` call
+`lint_message` and refuse to launch on a finding (`--lint-waive "<reason>"` logs an override).
+
+Rules that run on every message (`full=False`):
+- git-write: workers never commit, merge, stash, push or create branches (footer rule 2; the PM does). Only Git
+  actions are flagged: `git <verb>`, a branch-creating phrase, or a bare verb followed by a Git object in the same
+  clause ("merge the masks" or "commit the transaction" are plain English and pass). Checked per clause (split on
+  commas and but/and/then/so/or/nor): a clause with a negation ("do not", "is forbidden", "is denied") or the PM
+  before the verb is allowed, and that allowance carries to the next list item of a Git verb ("never merge,
+  stash or push") but not across but/then/so. Not checked: the footer block, fenced code, blockquotes, inline code,
+  double- and single-quoted text.
+- base-url-empty / base-url-unset (mistake #27): the brief never makes `ANTHROPIC_BASE_URL` empty and, when it
+  names the variable, says it is unset. Checked in code and quotes too.
+- gemini-absolute-path (#12, #18) and inline-python (#14).
+Rules of a complete brief (`full=True`: a start, or a send for which `is_brief_message` holds, i.e. a `[NEW TASK`
+line in any case or a `Kind:` header outside a fence):
+- kind: a `Kind:` header line with one of KINDS (feature, code, review, docs, scout, run, trivial);
+- footer: tasks/AGENT_BRIEF_FOOTER.md verbatim;
+- r-ids: `R-IDs:` with an R-<n> for a feature;
+- test-sets (#25): feature, code and review briefs name the configs sweep, `test_config_key_effect`,
+  `test_evidence_hash_scopes`, `test_json_depth`, the digest-pin suites and the importers, or carry a line
+  `Test sets: not applicable: <reason of at least 10 characters>`;
+- run-gates (#8, #9): a run brief names the one-job smoke, `run_approval_gate.py check` and `gpu_preflight`;
+- slices (#26): with a `Task file:` header, every id of that file's slice table (a table whose first header cell
+  starts with `Slice`) appears in the brief;
+- task-file: the `Task file:` path stays inside the checkout (`read_task_file`); an outside path is not read.
 """
 
 from __future__ import annotations
@@ -17,7 +35,9 @@ import argparse
 import bisect
 import re
 import sys
+import unicodedata
 from pathlib import Path
+from typing import NamedTuple
 
 FOOTER_HEADING = "# Agent brief footer"
 
@@ -152,18 +172,319 @@ def lint_brief(text: str) -> list[tuple[int, str]]:
     return findings
 
 
+class Finding(NamedTuple):
+    rule: str
+    line: int
+    message: str
+
+
+# Brief kinds (protocol-bound: the header vocabulary documented in tasks/R3_MEM_TASK.md and the footer).
+KINDS = ("feature", "code", "review", "docs", "scout", "run", "trivial")
+# Kinds whose diff or subject can change code, configs or contracts: they carry the class test sets (#25).
+SETS_KINDS = ("feature", "code", "review")
+BASE_URL = "ANTHROPIC_BASE_URL"
+_HEADER = re.compile(
+    r"^\s*(?:[-*]\s+)?\*{0,2}(Kind|R-IDs|Task file)\*{0,2}\s*:\s*\*{0,2}\s*(.*?)\s*$",
+    re.IGNORECASE,
+)
+_RID = re.compile(r"(?<![\w-])R-\d+[a-z]?(?![\w-])")
+_SETS_WAIVER = re.compile(
+    r"^\s*(?:[-*]\s+)?\*{0,2}Test sets\*{0,2}\s*:\s*\*{0,2}\s*not applicable\s*:\s*(\S.{9,})$",
+    re.IGNORECASE,
+)
+# Each class set a code brief must name (mistake #25): label -> pattern.
+_SET_PATTERNS = {
+    'the configs sweep (`rg -l "configs/" tests`)': re.compile(
+        r"rg\s+-l\s+[\"']configs/[\"']\s+tests|configs/?\s+sweeps?", re.IGNORECASE
+    ),
+    "`test_config_key_effect`": re.compile(r"test_config_key_effect"),
+    "`test_evidence_hash_scopes`": re.compile(r"test_evidence_hash_scopes"),
+    "`test_json_depth`": re.compile(r"test_json_depth"),
+    "the digest-pin suites": re.compile(r"digest[- ]pin", re.IGNORECASE),
+    "every test importing a changed module": re.compile(
+        r"tests?\s+import(?:ing|s)\b|\bimporters?\b", re.IGNORECASE
+    ),
+}
+_SMOKE = re.compile(
+    r"(?:one|1)[- ]job\s+smoke|smoke\s+(?:one|1)\s+job|smoke\s+test\s+of\s+(?:one|1)\s+job",
+    re.IGNORECASE,
+)
+_GATE_CHECK = re.compile(r"run_approval_gate\.py\s+check")
+_PREFLIGHT = re.compile(r"gpu_preflight")
+_GEMINI_ABS = re.compile(
+    r"-(?:PromptPath|Workspace|TaskPath)\s+[\"']?(?:[A-Za-z]:[\\/]|/)", re.IGNORECASE
+)
+_INLINE_PY = re.compile(r"python[\w.]*\s+(?:-\s*<<|-c\s+[\"'][^\"'\n]*$)", re.IGNORECASE)
+_FENCE = re.compile(r"^\s*```")
+_BASE_ASSIGN_EMPTY = re.compile(r"[`*]{0,2}\s*=\s*(?:\"\"|'')?\s*$")
+# "empty"/"blank" right after the name ("X empty", "X is blank", "X set it to empty"); a later sentence about
+# something else being empty ("X unset and the output directory empty") is not about the variable.
+_EMPTY_AFTER = re.compile(
+    r"^[`*\"'(:\s]{0,5}(?:(?:is|are|was|be|being|stays?|left|set|it|to|as|kept|keep|an?)\s+){0,4}"
+    r"(?:empty|blank)\b",
+    re.IGNORECASE,
+)
+_EMPTY_BEFORE = re.compile(r"\b(?:empty|blank)\s+(?:value\s+)?[`*(]*$", re.IGNORECASE)
+_BASE_NEGATION = re.compile(r"\b(?:never|not|no|don't|dont|instead|rather)\b", re.IGNORECASE)
+_BASE_UNSET = re.compile(
+    rf"{BASE_URL}[`*\s]{{0,4}}(?:(?:is|stays|stay|must\s+be|being|remains)\s+)?unset",
+    re.IGNORECASE,
+)
+# Layout of the wording check, not a deployment choice: how far before the name "empty" still refers to it.
+_BASE_BEFORE = 25
+
+
+def _clean(text: str) -> str:
+    return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").split("\n")).strip()
+
+
+def header_fields(text: str) -> dict[str, tuple[int, str]]:
+    """First `Kind:`, `R-IDs:` and `Task file:` header line outside fenced code: key -> (line, value)."""
+    found: dict[str, tuple[int, str]] = {}
+    in_fence = False
+    for number, line in enumerate(text.split("\n"), start=1):
+        if _FENCE.match(line):
+            in_fence = not in_fence
+            continue
+        match = None if in_fence else _HEADER.match(line)
+        if match:
+            found.setdefault(match[1].lower(), (number, match[2].strip("` *")))
+    return found
+
+
+def _fold(text: str) -> str:
+    """NFKC (fullwidth brackets and colons become ASCII), no format characters (BOM, zero-width space), LF lines."""
+    folded = unicodedata.normalize("NFKC", text)
+    folded = "".join(c for c in folded if unicodedata.category(c) != "Cf")
+    return folded.replace("\r\n", "\n").replace("\r", "\n")
+
+
+# A line that opens with the tag, after whitespace and the markup a heading, quote, list or comment adds.
+_TAG_LINE = re.compile(r"^(?:[\s#>*_`+|-]|<!--)*\[\s*new\s+task", re.IGNORECASE)
+
+
+def is_brief_message(text: str) -> bool:
+    """Whether a worker message is a task brief and gets the full lint. Allowlist invariant: a message is a brief iff,
+    after folding, some line opens with a `[NEW TASK` tag (any case, any line, a fence does not hide it) or a `Kind:`
+    header stands outside a fenced block. Feedback (`[QA FEEDBACK]`, `[RETEST]`, `[EVALUATE]`) without a `Kind:`
+    header is not one and keeps the always-rules. Fail closed: a doubtful message is linted, and a waiver is logged."""
+    folded = _fold(_strip_footer(text))
+    return any(_TAG_LINE.match(line) for line in folded.split("\n")) or "kind" in header_fields(
+        folded
+    )
+
+
+def read_task_file(root: Path, relative: str) -> tuple[str | None, str | None]:
+    """(text of the `Task file:` or None, problem or None). The path is resolved first and must stay inside `root`:
+    an absolute path or a `..` walk to another checkout is refused, never read."""
+    try:
+        base = root.resolve()
+        target = (base / relative).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None, f"`Task file:` path {relative!r} cannot be resolved"
+    if not target.is_relative_to(base):
+        return (
+            None,
+            f"`Task file:` {relative!r} is outside the checkout {base.name}; only project files are read",
+        )
+    return _read(target), None
+
+
+def task_file_findings(text: str, root: Path) -> tuple[str | None, list[Finding]]:
+    """(text of the brief's `Task file:`, findings): an outside path is a finding (rule `task-file`), not a read."""
+    row = header_fields(_strip_footer(text.replace("\r\n", "\n"))).get("task file")
+    if not row:
+        return None, []
+    content, problem = read_task_file(root, row[1])
+    return content, [Finding("task-file", row[0], problem)] if problem else []
+
+
+def _line_of(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def _base_url_findings(body: str) -> list[Finding]:
+    """Mistake #27: the variable is never "empty"; a brief that names it says `unset`."""
+    findings: list[Finding] = []
+    named = False
+    for match in re.finditer(BASE_URL, body):
+        named = True
+        start, end = match.span()
+        rest = body[end:].split("\n", 1)[0]
+        before = body[:start].rsplit("\n", 1)[-1][-_BASE_BEFORE:]
+        empty = (
+            _BASE_ASSIGN_EMPTY.match(rest) is not None
+            or _EMPTY_AFTER.match(rest) is not None
+            or (_EMPTY_BEFORE.search(before) is not None and not _BASE_NEGATION.search(before))
+        )
+        if empty:
+            message = f"{BASE_URL} is never empty: write `{BASE_URL}` unset (remove the variable)"
+            findings.append(Finding("base-url-empty", _line_of(body, start), message))
+    if named and not findings and not _BASE_UNSET.search(body):
+        findings.append(
+            Finding(
+                "base-url-unset",
+                1,
+                f"the brief names {BASE_URL} but never writes `{BASE_URL}` unset "
+                "(remove the variable, never set it to empty)",
+            )
+        )
+    return findings
+
+
+def _line_findings(body: str) -> list[Finding]:
+    findings: list[Finding] = []
+    for number, line in enumerate(body.split("\n"), start=1):
+        if _GEMINI_ABS.search(line):
+            message = "gemini script paths are relative to the repository (mistakes #12, #18)"
+            findings.append(Finding("gemini-absolute-path", number, message))
+        if _INLINE_PY.search(line):
+            message = "multi-line inline Python is blocked: use a script file (mistake #14)"
+            findings.append(Finding("inline-python", number, message))
+    return findings
+
+
+def _slice_ids(task_text: str) -> list[str]:
+    """First-column ids of the first Markdown table whose first header cell starts with `Slice`."""
+    ids: list[str] = []
+    in_table = False
+    for line in task_text.replace("\r\n", "\n").split("\n"):
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            if in_table:
+                break
+            continue
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        first = cells[0].strip("` *")
+        if not in_table:
+            in_table = first.lower().startswith("slice")
+            continue
+        token = re.match(r"[\w.-]+", first)
+        if token and not re.fullmatch(r":?-{2,}:?", first):
+            ids.append(token[0])
+    return ids
+
+
+def lint_message(
+    text: str,
+    *,
+    full: bool,
+    footer: str | None = None,
+    task_file_text: str | None = None,
+) -> list[Finding]:
+    """All findings of one worker message; `full` adds the rules of a complete brief (see the module doc).
+
+    `footer` is the text of tasks/AGENT_BRIEF_FOOTER.md (None = unreadable, itself a finding of a full lint);
+    `task_file_text` is the text of the brief's `Task file:` (None = no slice check)."""
+    text = text.replace("\r\n", "\n")
+    body = _strip_footer(text)
+    findings = [
+        Finding("git-write", n, f"worker Git write requested: {s}") for n, s in lint_brief(text)
+    ]
+    findings += _base_url_findings(body)
+    findings += _line_findings(body)
+    if full:
+        findings += _brief_findings(text, body, footer, task_file_text)
+    return sorted(findings, key=lambda f: (f.line, f.rule))
+
+
+def _brief_findings(
+    text: str, body: str, footer: str | None, task_file_text: str | None
+) -> list[Finding]:
+    findings: list[Finding] = []
+    if footer is None or not footer.strip():
+        message = "tasks/AGENT_BRIEF_FOOTER.md could not be read: the footer cannot be checked"
+        findings.append(Finding("footer", 1, message))
+    elif _clean(footer) not in _clean(text):
+        message = "the brief does not carry tasks/AGENT_BRIEF_FOOTER.md verbatim"
+        findings.append(Finding("footer", 1, message))
+    header = header_fields(body)
+    kind_row = header.get("kind")
+    kind = kind_row[1].lower() if kind_row else ""
+    if kind not in KINDS:
+        shown = f"`{kind_row[1]}`" if kind_row else "missing"
+        message = f"`Kind:` header {shown}; allowed: {', '.join(KINDS)}"
+        findings.append(Finding("kind", kind_row[0] if kind_row else 1, message))
+    if kind == "feature" and not _RID.search(header.get("r-ids", (0, ""))[1]):
+        message = "a feature brief needs an `R-IDs:` header line with at least one R-<n>"
+        findings.append(Finding("r-ids", 1, message))
+    if kind in SETS_KINDS and not any(_SETS_WAIVER.match(line) for line in body.split("\n")):
+        missing = [label for label, pattern in _SET_PATTERNS.items() if not pattern.search(body)]
+        if missing:
+            message = (
+                "name the class test sets (mistake #25) or add `Test sets: not applicable: "
+                f"<reason>`; missing: {'; '.join(missing)}"
+            )
+            findings.append(Finding("test-sets", 1, message))
+    if kind == "run":
+        needs = [
+            label
+            for label, pattern in (
+                ("the one-job smoke", _SMOKE),
+                ("`run_approval_gate.py check`", _GATE_CHECK),
+                ("`gpu_preflight`", _PREFLIGHT),
+            )
+            if not pattern.search(body)
+        ]
+        if needs:
+            message = f"a run brief names {', '.join(needs)} (mistakes #8, #9)"
+            findings.append(Finding("run-gates", 1, message))
+    if task_file_text is not None:
+        absent = [
+            ident
+            for ident in _slice_ids(task_file_text)
+            if not re.search(rf"(?<![\w.-]){re.escape(ident)}(?![\w-])", body)
+        ]
+        if absent:
+            message = (
+                f"slice ids of the task file missing from the brief: {', '.join(absent)} (#26)"
+            )
+            findings.append(Finding("slices", 1, message))
+    return findings
+
+
+def _read(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("briefs", nargs="+", type=Path)
     parser.add_argument(
         "--require-footer", action="store_true", help="also fail when the footer heading is absent"
     )
+    parser.add_argument(
+        "--brief",
+        action="store_true",
+        help="lint each file as a complete brief (Kind, footer, R-IDs, test sets, run gates, slices)",
+    )
+    parser.add_argument(
+        "--footer",
+        type=Path,
+        default=Path(__file__).resolve().parents[2] / "tasks" / "AGENT_BRIEF_FOOTER.md",
+        help="footer file compared with --brief (default: tasks/AGENT_BRIEF_FOOTER.md of this checkout)",
+    )
     args = parser.parse_args(argv)
     failed = False
     for path in args.briefs:
-        text = path.read_text(encoding="utf-8")
-        for number, sentence in lint_brief(text):
-            print(f"{path}:{number}: worker Git write requested: {sentence}")
+        text = path.read_text(encoding="utf-8-sig")
+        task_text, extra = (
+            task_file_findings(text, args.footer.parents[1]) if args.brief else (None, [])
+        )
+        findings = lint_message(
+            text,
+            full=args.brief,
+            footer=_read(args.footer) if args.brief else None,
+            task_file_text=task_text,
+        )
+        findings = sorted([*findings, *extra], key=lambda f: (f.line, f.rule))
+        for finding in findings:
+            print(f"{path}:{finding.line}: [{finding.rule}] {finding.message}")
             failed = True
         if args.require_footer and FOOTER_HEADING not in text:
             print(f"{path}: footer missing")

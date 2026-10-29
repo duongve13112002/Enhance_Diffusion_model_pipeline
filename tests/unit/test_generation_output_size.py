@@ -606,9 +606,17 @@ def _profiles_with_a_pipeline() -> dict[str, dict[str, Any]]:
 
 # Partial overlays merged onto a base profile: they carry no ``reference_send`` either. The three
 # route-a overlays after route-a-generation change only concept_selection values or a provider.
-# The Vast arm and flow overlays are partial the same way; every file below an overlays directory
-# is found by path, so the five named above and the Vast ones are all checked.
-OVERLAYS = {name for name in _profiles_with_a_pipeline() if is_partial_overlay(name)}
+# The Vast arm and flow overlays are partial the same way and are found by path; the five named
+# above stay listed, so a new overlay of another kind is swept as a profile until it is named.
+OVERLAYS = {
+    "configs/overlays/gemini-generator.example.yaml",
+    "configs/overlays/route-a-generation.example.yaml",
+    "configs/overlays/route-a-generation-context.example.yaml",
+    "configs/overlays/route-a-local-vlm.example.yaml",
+    "configs/overlays/route-a-measurement.example.yaml",
+    # T-E2f: the model-memory overlay carries only the ``model_memory_pass`` block.
+    "configs/overlays/model-memory-pass.example.yaml",
+} | {name for name in _profiles_with_a_pipeline() if is_partial_overlay(name)}
 PROFILES = tuple(name for name in _profiles_with_a_pipeline() if name not in OVERLAYS)
 
 

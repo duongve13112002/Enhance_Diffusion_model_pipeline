@@ -1898,6 +1898,13 @@ generation_pipeline:
       layout_change: false
       global_edit: false
       partial_result: true
+      # R-259: the handoff asks for these kinds; the flags above must agree (decision 512).
+      change_kind_ceiling:
+        - {kind: attribute, scope: target}
+        - {kind: object_add, scope: target}
+        - {kind: object_remove, scope: target}
+        - {kind: object_replace, scope: target}
+        - {kind: count, scope: target}
   generators:
     flux2-klein:
       kind: openai_images
@@ -2170,6 +2177,19 @@ policy:
   allow_global_edit: true
   # Decision 499(2): a request may ask for a labelled partial result; it is never a pass.
   allow_partial_result: true
+  # R-259: the three flags above translated into change kinds (decision 512). Identity, age or
+  # gender, expression, viewpoint and text stay off until a measured round.
+  change_kind_ceiling:
+    - {kind: attribute, scope: target}
+    - {kind: object_add, scope: target}
+    - {kind: object_remove, scope: target}
+    - {kind: object_replace, scope: target}
+    - {kind: count, scope: target}
+    - {kind: pose, scope: target}
+    - {kind: layout, scope: target}
+    - {kind: background, scope: whole_image}
+    - {kind: lighting_or_time, scope: whole_image}
+    - {kind: style, scope: whole_image}
   placement_approval: review_required
   # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
   # Missing structural evidence completes unverified; these invariants have no threshold.
@@ -2215,6 +2235,11 @@ correction:
   # Declared in every profile; takes effect with R3-ALWAYS-IMAGE B3b-2.
   best_effort_edit:
     enabled: true
+  # R-260 (R-070): the planner's optional question; a usable reading continues unverified,
+  # none ends failed as request_ambiguous. Declared in every profile.
+  clarification:
+    enabled: true
+    max_question_characters: 200
   # Decision 378, example E6: how many times the planning gate asks for a plan inside the
   # user's mask when every edit lies outside it; 0 turns the re-plan off.
   region_replan_max_attempts: 1
@@ -2226,6 +2251,24 @@ correction:
     factor: null
     per_side_cap_px: null
     keep_aspect: null
+  # R-028 (decision 512): pixel structure thresholds of a global edit (edge agreement between the
+  # source and candidate edge maps, largest connected changed component). Uncalibrated: unless
+  # review.automatic_global_pass is structure_verified they are measured and recorded in the
+  # receipt only and change no status, route or delivery; only that mode (which needs a
+  # calibration record from the round 504 edits) lets them decide. Gradient is the Sobel L1 value
+  # of the 8-bit luma plane.
+  global_structure:
+    edge_agreement_min: 0.8
+    largest_changed_component_max_fraction: 0.1
+    min_changed_area_fraction: 0.005
+    min_edge_pixel_fraction: 0.01
+    edge_min_gradient: 48
+    edge_density_fraction: 0.15
+    edge_match_tolerance_px: 2
+    changed_dilation_px: 3
+    min_dimension_px: 64
+    analysis_max_side_px: 512
+    max_image_pixels: 67108864
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4

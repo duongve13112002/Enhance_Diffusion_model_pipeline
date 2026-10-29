@@ -5,15 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+import unicodedata
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     field_validator,
     model_validator,
@@ -21,6 +23,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.change_kinds import ALLOWED_NEGATIVE_CHANGE_KINDS, ChangeKind
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryId, Sha256Digest
 from image_correction.prompt_segments import (
     PromptSegment,
@@ -291,6 +294,25 @@ class LedgerRequirement(LedgerModel):
     binding_evidence: Literal["explicit_agrees", "explicit_no_inference"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # R-259: the change kind the planner bound to this requirement's verbatim excerpt. None
+    # (omitted from dumps, so old ledger digests keep their bytes) is untagged: no edit bound to
+    # it is ever authorised. A negative requirement carries one only when it is flagged below.
+    change_kind: ChangeKind | None = Field(default=None, exclude_if=lambda value: value is None)
+    # F-REMOVAL: the planner's flag that this negative item is an instruction to edit (remove,
+    # erase, replace), not a description of what must be absent. Default false and omitted from
+    # dumps while false, so every stored ledger digest keeps its bytes.
+    requested_edit: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def negative_requirement_kind_follows_the_flag(self) -> Self:
+        negative = self.kind is RequirementKind.NEGATIVE
+        if self.requested_edit and not negative:
+            raise ValueError("only a negative requirement may be flagged requested_edit")
+        if negative and self.change_kind is not None and not self.requested_edit:
+            raise ValueError("an unflagged negative requirement authorises no change kind")
+        if self.requested_edit and self.change_kind not in ALLOWED_NEGATIVE_CHANGE_KINDS:
+            raise ValueError("a flagged negative requirement needs a removal-type change kind")
+        return self
 
     @field_validator("text")
     @classmethod
@@ -304,6 +326,55 @@ class LedgerRequirement(LedgerModel):
     def dependencies_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if len(value) != len(set(value)):
             raise ValueError("requirement dependencies must be unique")
+        return value
+
+
+# Protocol-bound wire vocabulary of ``PlannerClarification.interpretation`` (planner wire v7).
+CLARIFICATION_USABLE: Final = "usable"
+CLARIFICATION_NONE: Final = "none"
+# Safety-bound: invisible or direction-changing characters would hide or reorder the question a
+# person reads (bidi embedding, override and isolate controls; the Unicode tag block).
+_QUESTION_REFUSED_RANGES: Final = (
+    range(0x202A, 0x202F),
+    range(0x2066, 0x206A),
+    range(0xE0000, 0xE0080),
+)
+
+
+def question_text_is_safe(text: str) -> bool:
+    """One visible line a person can read: encodable, no control, separator or hidden character."""
+
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    visible = False
+    for character in text:
+        category = unicodedata.category(character)
+        if category in {"Cc", "Zl", "Zp"} or any(
+            ord(character) in span for span in _QUESTION_REFUSED_RANGES
+        ):
+            return False
+        visible = visible or category not in {"Cf", "Zs"}
+    return visible
+
+
+class PlannerClarification(LedgerModel):
+    """The planner's question about an unclear prompt (R-260, planner wire v7).
+
+    ``usable``: the prompt can be carried out on a best reading and the question would still
+    help. ``none``: no reading can be carried out. The text is advisory model output shown to
+    a person: it is bounded here and again by ``correction.clarification.max_question_characters``.
+    """
+
+    interpretation: Literal["usable", "none"]
+    question: Annotated[str, Field(min_length=1, max_length=MAX_LEDGER_TEXT, repr=False)]
+
+    @field_validator("question")
+    @classmethod
+    def question_is_one_visible_line(cls, value: str) -> str:
+        if not question_text_is_safe(value):
+            raise ValueError("clarification question must be one visible line")
         return value
 
 
@@ -337,6 +408,11 @@ class RequirementLedger(LedgerModel):
     planner_attempts: Annotated[
         tuple[PlannerAttemptEvidence, ...], Field(default=(), max_length=MAX_PLANNER_ATTEMPTS)
     ]
+    # R-260: the accepted payload's question, omitted while absent so every stored ledger
+    # digest keeps its bytes. It never changes status, coverage or any requirement.
+    clarification: PlannerClarification | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -359,12 +435,13 @@ class RequirementLedger(LedgerModel):
                 "upgraded_from_version",
                 "planner_payload_version",
                 "reviewed_proposal_sha256",
+                "clarification",
             }
             if set(value) - v1_fields:
                 raise ValueError("v1 ledger contains fields outside the v1 schema")
             legacy_requirements = value.get("requirements")
             if isinstance(legacy_requirements, (list, tuple)) and any(
-                isinstance(item, dict) and "binding_evidence" in item
+                isinstance(item, dict) and ("binding_evidence" in item or "change_kind" in item)
                 for item in legacy_requirements
             ):
                 raise ValueError("v1 ledger requirement contains fields outside the v1 schema")
@@ -487,6 +564,11 @@ class PlannerRequirementItem(LedgerModel):
     depends_on: tuple[StrictInt, ...] | None = Field(
         default=None, max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
     )
+    # R-259: a closed enum chosen by the planner for this excerpt; the grammar requires it, the
+    # model leaves it optional so an old reply parses as untagged (and authorises nothing).
+    change_kind: ChangeKind | None = Field(default=None, exclude_if=lambda value: value is None)
+    # F-REMOVAL (wire-v7): true only on a negative item that instructs an edit; strict boolean.
+    requested_edit: StrictBool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("excerpt")
     @classmethod
@@ -494,6 +576,12 @@ class PlannerRequirementItem(LedgerModel):
         if not value.strip():
             raise ValueError("planner excerpt must not be blank")
         return value
+
+    @model_validator(mode="after")
+    def only_a_negative_item_is_flagged(self) -> Self:
+        if self.requested_edit and self.kind is not RequirementKind.NEGATIVE:
+            raise ValueError("only a negative item may be flagged requested_edit")
+        return self
 
 
 class PlannerNonVisualItem(LedgerModel):
@@ -518,9 +606,17 @@ class RequirementPlannerPayload(LedgerModel):
     non_visual: Annotated[
         tuple[PlannerNonVisualItem, ...], Field(default=(), max_length=MAX_LEDGER_REQUIREMENTS)
     ]
+    # R-260 (wire v7): optional and omitted while absent; a v2 reply cannot carry it.
+    clarification: PlannerClarification | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_bindings(self) -> Self:
+        if self.contract_version == "2" and self.clarification is not None:
+            raise PydanticCustomError(
+                "planner_binding_version", "clarification requires payload v3"
+            )
         if self.contract_version == "2" and any(
             "depends_on" in item.model_fields_set for item in self.requirements
         ):
@@ -571,6 +667,7 @@ PlannerIssueCode = Literal[
     "binding_inference_conflict",
     "binding_fan_out",
     "binding_entity_in_identity",
+    "change_kind_conflict",
 ]
 # Missing atomic coverage and explicit binding refusals block the ledger. Other
 # unmatched excerpts and uncovered words remain advisory and visible to review.
@@ -584,6 +681,7 @@ BLOCKING_PLANNER_ISSUES: frozenset[str] = frozenset(
         "binding_inference_conflict",
         "binding_fan_out",
         "binding_entity_in_identity",
+        "change_kind_conflict",
     }
 )
 
@@ -612,6 +710,8 @@ class BoundRequirement:
     provider_authored: bool
     explicit_dependencies: tuple[tuple[int, int, RequirementKind], ...] | None = None
     binding_evidence: Literal["explicit_agrees", "explicit_no_inference"] | None = None
+    change_kind: ChangeKind | None = None
+    requested_edit: bool = False
 
 
 # Protocol-bound ceiling shared with RequirementPlannerSettings.max_atomic_excerpt_units.
@@ -774,11 +874,42 @@ def resolve_planner_payload(
                 )
             )
             continue
+        # A negative requirement authorises no change kind (R-259) unless the planner flagged it
+        # as an instruction to edit with a removal-type kind (F-REMOVAL); any other flagged or
+        # kind-bearing negative keeps neither, so it can only lose authority here.
+        change_kind: ChangeKind | None = requirement.change_kind
+        requested_edit = requirement.requested_edit
+        if requirement.kind is RequirementKind.NEGATIVE:
+            lifted = requested_edit and change_kind in ALLOWED_NEGATIVE_CHANGE_KINDS
+            change_kind = change_kind if lifted else None
+            requested_edit = lifted
+        existing = bound.get((start, end, requirement.kind))
+        if (
+            existing is not None
+            and existing.provider_authored
+            and (existing.change_kind != change_kind or existing.requested_edit != requested_edit)
+        ):
+            issues.append(
+                PlannerIssue(
+                    "change_kind_conflict",
+                    requirement.segment,
+                    "Duplicate obligation names two different change kinds or edit flags.",
+                )
+            )
+            continue
         reply_spans[index] = (start, end, requirement.kind)
         # Identical duplicates describe the same obligation and are merged.
         bound.setdefault(
             (start, end, requirement.kind),
-            BoundRequirement(segment, requirement.kind, start, end, True),
+            BoundRequirement(
+                segment,
+                requirement.kind,
+                start,
+                end,
+                True,
+                change_kind=change_kind,
+                requested_edit=requested_edit,
+            ),
         )
         covering[segment.index].append((start, end))
         if excerpt_units(raw[start:end]) <= max_atomic_excerpt_units:
@@ -916,6 +1047,54 @@ def _locate(
     return segment, located[0], located[1]
 
 
+def flagged_negative_spans(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload | None,
+    *,
+    max_atomic_excerpt_units: int,
+) -> frozenset[tuple[int, int]]:
+    """The source spans of the payload's negative items that carry ``requested_edit``.
+
+    Read through the same binding as a ledger (``resolve_planner_payload``), so a flag that
+    binding would demote or refuse is not counted. None (no readable reply or no plan) has none.
+    """
+
+    if payload is None:
+        return frozenset()
+    bound, _ = resolve_planner_payload(
+        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
+    )
+    return frozenset(
+        (item.start, item.end)
+        for item in bound
+        if item.provider_authored and item.kind is RequirementKind.NEGATIVE and item.requested_edit
+    )
+
+
+def repair_raises_edit_flag(
+    flagged: frozenset[tuple[int, int]], requirements: Iterable[LedgerRequirement]
+) -> bool:
+    """True when a repaired requirement carries the edit flag outside every first-reply span.
+
+    The one hold every repair of a model reply goes through (F-REMOVAL; the planner service and
+    the merged-VLM service share it): a repair may keep a flag the first reply set, on the same
+    span or a narrower one inside it, and may never turn one on. ``flagged`` is empty when the
+    first reply was unreadable or had no plan, so then no flag may appear at all.
+    """
+
+    return any(
+        item.requested_edit
+        and not any(
+            item.source.start is not None
+            and item.source.end is not None
+            and start <= item.source.start
+            and item.source.end <= end
+            for start, end in flagged
+        )
+        for item in requirements
+    )
+
+
 def ledger_from_planner_payload(
     *,
     original: PromptEnvelope,
@@ -973,6 +1152,7 @@ def ledger_from_planner_payload(
         extraction_method=extraction_method,
         coverage_verdict=coverage_verdict,
         planner_payload_version="3" if payload.contract_version == "3" else None,
+        clarification=payload.clarification,
     )
 
 
@@ -1067,6 +1247,7 @@ def _ledger(
     extraction_method: ExtractionMethod,
     coverage_verdict: CoverageVerdict,
     planner_payload_version: Literal["3"] | None = None,
+    clarification: PlannerClarification | None = None,
 ) -> RequirementLedger:
     raw = original.raw_content
     minted: list[tuple[BoundRequirement, str, str]] = []
@@ -1110,6 +1291,8 @@ def _ledger(
                 ),
                 depends_on=depends_on,
                 binding_evidence=item.binding_evidence,
+                change_kind=item.change_kind,
+                requested_edit=item.requested_edit,
             )
         )
     complete = bool(ledger_requirements) and not diagnostics
@@ -1126,6 +1309,7 @@ def _ledger(
         requirements=tuple(ledger_requirements),
         diagnostics=tuple(diagnostics),
         planner_attempts=attempts,
+        clarification=clarification,
     )
 
 

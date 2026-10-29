@@ -15,13 +15,19 @@ from collections.abc import Sequence
 from typing import Any
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.change_kinds import ChangeKind
 from image_correction.requirement_ledger import (
     _DEPENDENT_KINDS,
     MAX_LEDGER_REQUIREMENTS,
     PLANNER_PAYLOAD_CONTRACT_VERSION,
 )
 
-PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v4"
+# v5 (R-259) adds the required closed ``change_kind`` enum to every requirement item.
+# v7 carries the two parallel v6 drafts: (F-REMOVAL) the optional boolean ``requested_edit`` on
+# the dependent branch, which is the only one that admits a negative item (a reply that omits it
+# means false), and (R-260) the optional root ``clarification`` object (absent = the prompt is
+# clear).
+PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v7"
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -83,8 +89,14 @@ def project_planner_requirement_item_schema(
                     if (kind in _DEPENDENT_KINDS) == dependent
                 ],
             },
+            # R-259: the change a repair of this excerpt would make, a closed enum so a small
+            # model cannot invent a kind; the local ledger stays the authority on its use.
+            "change_kind": {"type": "string", "enum": [kind.value for kind in ChangeKind]},
         }
         if dependent:
+            # Optional on purpose: omitted means false, so a model that never removes anything
+            # cannot be forced to emit it; the local ledger refuses it on any kind but negative.
+            properties["requested_edit"] = {"type": "boolean"}
             properties["depends_on"] = {
                 "type": "array",
                 "maxItems": MAX_LEDGER_REQUIREMENTS,
@@ -98,7 +110,7 @@ def project_planner_requirement_item_schema(
             {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["segment", "excerpt", "kind"],
+                "required": ["segment", "excerpt", "kind", "change_kind"],
                 "properties": properties,
             }
         )
@@ -147,6 +159,16 @@ def project_requirement_planner_wire_schema(
                     "additionalProperties": False,
                     "required": ["segment", "excerpt"],
                     "properties": {"segment": segment, "excerpt": excerpt},
+                },
+            },
+            "clarification": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["interpretation", "question"],
+                "properties": {
+                    "interpretation": {"type": "string", "enum": ["usable", "none"]},
+                    # Length and character classes stay enforced locally, like the excerpt.
+                    "question": {"type": "string"},
                 },
             },
         },

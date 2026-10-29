@@ -76,6 +76,8 @@
         "matcher": "startup|resume|compact",
         "hooks": [
           {"type": "command", "timeout": 30, "command": "<VENV_PYTHON>",
+           "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/standing_rules.py"]},
+          {"type": "command", "timeout": 30, "command": "<VENV_PYTHON>",
            "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/session_context.py"]},
           {"type": "command", "timeout": 30, "command": "<VENV_PYTHON>",
            "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/tool_health.py", "session-start"]}

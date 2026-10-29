@@ -22,7 +22,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from image_correction import correction_runtime, observation_audit, wp8_grounding
-from image_correction.audit_service import AuditInvocation
+from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation
 from image_correction.config import load_runtime_settings
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest
 from image_correction.correction_gate import (
@@ -242,7 +242,9 @@ async def v08_planning_evidence(
         CorrectionGateInvocation(
             request=request,
             planning=planning,
-            audit=AuditInvocation(request=request, source_image=source),
+            audit=AuditInvocation(
+                request=request, source_image=source, change_kind_ceiling=UNGATED_CHANGE_KINDS
+            ),
         )
     )
     # The same serialization as DurableCorrectionRuntime._persist_planning_outcome.

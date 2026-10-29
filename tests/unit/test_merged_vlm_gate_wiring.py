@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from image_correction.audit_service import AuditInvocation
+from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
 from image_correction.correction_gate import (
@@ -122,7 +122,9 @@ def _invocation(
     return CorrectionGateInvocation(
         request=request,
         planning=planning,
-        audit=AuditInvocation(request=request, source_image=attachment),
+        audit=AuditInvocation(
+            request=request, source_image=attachment, change_kind_ceiling=UNGATED_CHANGE_KINDS
+        ),
     )
 
 

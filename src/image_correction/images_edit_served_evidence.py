@@ -195,6 +195,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "image_transfer.py",
     "call_limits.py",
     "language_tag.py",
+    "licence_provenance.py",
     "likeness_block.py",
     "method_registry.py",
     "editor_contracts.py",
@@ -307,6 +308,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     # reference binding, verification, gate and VLM request modules, which WP12-B2d had
     # excluded. Only other CLI commands, services and route types stay unhashed.
     "audit_plan.py",
+    "change_kinds.py",
     "audit_service.py",
     # R3-AUTO-ADD: the automatic ADD selection record and its offline review page.
     "automatic_add_review_page.py",
@@ -414,6 +416,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "correction_gate.py",
     "correction_jobs.py",
     "correction_jobs_api.py",
+    "correction_licence.py",
     "correction_runtime.py",
     "evaluation_replay.py",
     "gemini_call_ledger.py",
@@ -489,6 +492,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "gemini_reference_smoke.py",
     "gemini_smoke.py",
     "generation_registry.py",
+    "global_structure_metrics.py",
     "knowledge_api.py",
     "knowledge_auto_bundles.py",
     "knowledge_contracts.py",

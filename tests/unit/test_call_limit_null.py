@@ -1349,19 +1349,48 @@ STACKS: dict[str, Callable[[], Any]] = {
 # Proof (checked): ``model_dump_json`` with ``generation_pipeline.model_memory_pass`` added to the
 # ``exclude`` below reproduces the previous pins for all seven stacks (f52be584 412, a752f7a8 429,
 # 19bbf4d5 439, 708cf444 451, 9763c6a6 claude-escalation, 067bc088 dev, 50d04d21 linux-h200).
+# T-R259 (R-259, decision 512): every stack moved by exactly the required
+# ``policy.change_kind_ceiling`` and, in dev and linux-h200,
+# ``generation_pipeline.correction.permissions.change_kind_ceiling``. Proof: adding those two
+# paths to the ``exclude`` below reproduces the previous pins for all seven stacks (f52be584 412,
+# a752f7a8 429, 19bbf4d5 439, 708cf444 451, 9763c6a6 claude-escalation, 067bc088 dev, 50d04d21
+# linux-h200).
+# R3-AUTO-B1 (R-028, decision 512): every stack moved by exactly the required
+# ``correction.global_structure`` block of the base profile (the 412/429/439/451 overlays are
+# byte-identical and carry no such key). Proof: adding ``correction.global_structure`` to the
+# ``exclude`` below reproduces the previous pins for all seven stacks (f805ee71 412, 149292a4 429,
+# 5cb535bd 439, f4754387 451, 6620aeb0 claude-escalation, 4f494c14 dev, 52800410 linux-h200).
+# T-AUTO-GAPS D1 (R-260): every stack moved by exactly the required ``correction.clarification``
+# block (``enabled: true``, ``max_question_characters: 200``). Proof: adding ``correction.
+# clarification`` to the ``exclude`` below reproduces the previous pins for all seven stacks
+# (f805ee71 412, 149292a4 429, 5cb535bd 439, f4754387 451, 6620aeb0 claude-escalation, 4f494c14
+# dev, 52800410 linux-h200; checked). The run-439 overlays and the 412/429/451 manifests are
+# untouched.
+# MERGE-1029d: every merged pin carries both required blocks, ``correction.clarification``
+# (D1+D2) and ``correction.global_structure`` (B1). Deleting both reproduces the common-base pin
+# (the previous digests named in these comments), deleting only ``global_structure`` the D1+D2
+# pin and deleting only ``clarification`` the B1 pin; checked for all 24 pinned keys of this suite,
+# test_call_limit_null and test_vlm_provider_neutral (tasks/R3_AUTO_GAPS_TASK.md).
+# MERGE-E1-SYNC: every merged pin carries the E2f ``generation_pipeline.model_memory_pass`` block
+# and all root blocks (``policy.change_kind_ceiling``, the dev and linux-h200 handoff
+# ``permissions.change_kind_ceiling``, ``correction.clarification``, ``correction.
+# global_structure``). Excluding all of them reproduces the common-base pins (the previous
+# digests named above), excluding only the root blocks the E2f pins and excluding only
+# ``model_memory_pass`` the root pins (tasks/R3_FEATURES_E_TASK.md, Integration merge E1-SYNC).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "5aba441187c096c313463d9eb40479e586335d4e73587fdd0049e60d017f2c46",
-    "429": "97d6e7816e35e227bcdcb86eb5a18d7cf43c629a7c9923ef78a07613703a8bc9",
-    "439": "9accda8ab48cd50d48d7a7af880b54c4c9fc1e350372205a0a442f07e4d1124e",
-    "451": "9cc0d35daa55fb8b5176c0813a90e2f0b2119618975ab3d70fb4a0d8ac5f8c9e",
-    "claude-escalation": "1a41ca9d5798d98b0da884aaeeb6d14bad4ef24d69eeff9e3ba781f09ea2fc26",
-    "dev": "442d351e474760cbf0dbd3377eb8d380dcaeeacaa9e89f20f7d4f70215e9dbfe",
+    "412": "b282e8f306031f95221b2c6f66de62857f961a08fff7e66ee72f4447167dd159",
+    "429": "b66bf9c95126084645e1b4966b803fd395b41b9dbbed0fac97b2e88d85c29ff6",
+    "439": "748c66a8ece586f39f39f2b89f055be0abced17f5ee24d2f0aa279cb82345070",
+    "451": "17d684b30f6b1c6dfa38748659ddd2016750bf97e9b6093f57208e0abc7a1065",
+    "claude-escalation": "7bb6770e4c546c0dfd300cd205c815b84fea15210093c3565ffa919d3b6f9914",
+    "dev": "7fffd547d9b817c21cff90d92897b0489841b089c50b2bba78eec2efda7b1cf7",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
     # (19a488ad... is the r3-merge pin). Proof: the stack dump with
     # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
     # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
-    "linux-h200": "db9febf1e9ff08e7aea637609da6308985cdac8918c5b37c55016485dc6ec381",
+    # R3-AUTO-B1: the global_structure and clarification blocks (52800410... is the previous pin).
+    "linux-h200": "683e0590b5ef1f9071452fbfb7e470e0bd6e87582abe559d543669744f533c03",
 }
 
 

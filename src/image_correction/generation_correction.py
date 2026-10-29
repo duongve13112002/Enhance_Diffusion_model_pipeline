@@ -51,6 +51,7 @@ from image_correction.correction_jobs_api import (
     CorrectionJobSubmissionEnvelope,
     DurableCorrectionDispatcher,
 )
+from image_correction.correction_licence import delivered_licence
 from image_correction.generation_pipeline import (
     CorrectionHandoff,
     CorrectionOutcome,
@@ -59,6 +60,7 @@ from image_correction.generation_pipeline import (
 from image_correction.generation_references import frozen_bundle_withheld
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
+from image_correction.licence_provenance import LicenceProvenanceError
 from image_correction.user_supplied_references import (
     UserReferenceError,
     declare_user_references,
@@ -237,6 +239,7 @@ class InProcessGenerationCorrector:
                 allow_layout_change=settings.permissions.layout_change,
                 allow_global_edit=settings.permissions.global_edit,
                 allow_partial_result=settings.permissions.partial_result,
+                change_kinds=settings.permissions.change_kind_ceiling,
                 preservation_mode=settings.preservation_mode,
                 max_edit_rounds=settings.max_edit_rounds,
                 max_reference_images=settings.max_reference_images,
@@ -378,6 +381,17 @@ class InProcessGenerationCorrector:
         if delivered is not None and caps:
             cause = "capped"
         offered_sha256, offered_label = self._offered_image(job_id, job, finals)
+        licence: tuple[dict[str, Any], ...] = ()
+        licence_unreadable = False
+        # A bound pass can be accepted with nothing offered (no stored deliverable record), so a
+        # claimed pass reads the licence too and a record it cannot read is said, never omitted.
+        if offered_sha256 is not None or delivered is not None:
+            try:
+                licence = tuple(
+                    delivered_licence(self._store, job_id, must_deliver=delivered is not None)
+                )
+            except LicenceProvenanceError:
+                licence_unreadable = True
         return CorrectionOutcome(
             correction_job_id=job_id,
             state=job.state.value,
@@ -396,6 +410,8 @@ class InProcessGenerationCorrector:
             delivered_sha256=offered_sha256,
             delivered_label=offered_label,
             user_references_not_sent=stored_unsent_reason(self._store, job_id),
+            licence=licence,
+            licence_unreadable=licence_unreadable,
         )
 
     def _offered_image(

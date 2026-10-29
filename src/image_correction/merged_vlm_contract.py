@@ -162,7 +162,7 @@ _SYSTEM_WITHOUT_PLAN: Final = (
     + _PROMPT_DUTY
     + "Answer with the JSON object only."
 )
-_PLANNER_RULES_HEAD = "\n\nPlanner rules for the plan field (requirement-planner-wire-v4):\n"
+_PLANNER_RULES_HEAD = "\n\nPlanner rules for the plan field (requirement-planner-wire-v7):\n"
 MERGED_VLM_TEMPLATE_SHA256: Final = hashlib.sha256(
     f"{MERGED_VLM_TEMPLATE_ID}\0{_SYSTEM_WITH_PLAN}\0{_SYSTEM_WITHOUT_PLAN}".encode()
 ).hexdigest()
@@ -444,7 +444,7 @@ def _concepts_schema(request: MergedRequest) -> dict[str, Any]:
 
 
 def _plan_schema(request: MergedRequest) -> dict[str, Any]:
-    """The planner wire-v4 schema of this request without its envelope fields."""
+    """The planner wire-v7 schema of this request without its envelope fields."""
 
     wire = project_requirement_planner_wire_schema(
         [item.index for item in request.plan_segments],
@@ -622,7 +622,11 @@ def validate_merged_payload(
 
 
 def _validate_plan(plan: object) -> RequirementPlannerPayload:
-    if not isinstance(plan, dict) or set(plan) != {"requirements", "non_visual"}:
+    # The wire-v7 ``clarification`` is the one optional key; every other key set is refused.
+    if not isinstance(plan, dict) or set(plan) - {"clarification"} != {
+        "requirements",
+        "non_visual",
+    }:
         raise MergedReplyError("plan_invalid")
     try:
         # The planner model refuses a lone surrogate in any plan string (pydantic str type);

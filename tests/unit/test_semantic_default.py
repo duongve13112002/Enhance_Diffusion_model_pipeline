@@ -33,6 +33,7 @@ from image_correction.reviewed_authorizations import (
 )
 from image_correction.support_assembly import assemble_correction_pipeline_input, policy_sha256
 from image_correction.technical_verifier import TechnicalOutcome, verify_raw_candidate
+from tests.config_factories import with_policy_flags
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -159,7 +160,8 @@ def test_profile_overrides_propagate_to_selected_route(tmp_path: Path) -> None:
     from image_correction.correction_composition import technical_profiles_from_runtime
 
     data = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
-    data["policy"].update(preservation_mode="pixel_exact", allow_global_edit=False)
+    data["policy"].update(preservation_mode="pixel_exact")
+    with_policy_flags(data["policy"], allow_global_edit=False)
     routes = data["correction"]["technical_verification"]
     for value in routes.values():
         value.update(outside_support_mode="report", max_outside_support_change_ratio=0.73)
@@ -490,7 +492,7 @@ def test_m6_rejects_stale_configuration_even_with_permission() -> None:
         settings=resolved.settings.model_copy(
             update={
                 "policy": resolved.settings.policy.model_copy(
-                    update={"allow_pose_change": not resolved.settings.policy.allow_pose_change}
+                    update={"require_same_size": not resolved.settings.policy.require_same_size}
                 )
             }
         ),

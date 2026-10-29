@@ -32,6 +32,7 @@ from image_correction.automatic_review import (
     AutomaticRefusal,
     GateOutcome,
     settle_automatic_exit,
+    write_clarification,
 )
 from image_correction.call_limits import fits_within, limit_label
 from image_correction.candidate_coordinator import (
@@ -39,6 +40,12 @@ from image_correction.candidate_coordinator import (
     CandidateCoordinator,
     CandidateReviewDecision,
     RelationCandidateAttestation,
+)
+from image_correction.change_kinds import (
+    CHANGE_KIND_ABOVE_CEILING,
+    ChangeKindGrant,
+    grant_pairs,
+    validate_grants,
 )
 from image_correction.contracts import (
     EXTRA_VLM_CALLS_UNRESOLVED,
@@ -64,6 +71,7 @@ from image_correction.correction_jobs import (
     DurableCorrectionJob,
     correction_request_digest,
 )
+from image_correction.deliverable_label import REASON_REQUEST_AMBIGUOUS
 from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
@@ -168,6 +176,8 @@ class CorrectionRuntimeSettings:
     allow_approved_placement: bool
     require_same_size: bool
     config_sha256: str
+    # R-259: the deployment ceiling (profile ``policy.change_kind_ceiling``), no default.
+    change_kind_ceiling: tuple[ChangeKindGrant, ...]
 
     def __post_init__(self) -> None:
         if type(self.max_concurrent_jobs) is not int or self.max_concurrent_jobs < 2:
@@ -222,6 +232,11 @@ class CorrectionRuntimeSettings:
                 raise TypeError(f"{label} must be a boolean")
         if self.preservation_mode not in ("semantic", "pixel_exact"):
             raise ValueError("correction preservation mode is invalid")
+        if not isinstance(self.change_kind_ceiling, tuple) or not all(
+            isinstance(item, ChangeKindGrant) for item in self.change_kind_ceiling
+        ):
+            raise TypeError("change_kind_ceiling must be a tuple of ChangeKindGrant")
+        validate_grants(self.change_kind_ceiling)
         if (
             not isinstance(self.config_sha256, str)
             or len(self.config_sha256) != 64
@@ -288,6 +303,8 @@ class DurableCorrectionRuntime:
         self._requirements = requirement_runtime
         self._candidates = candidates
         self._settings = settings
+        # R-259: the audit invocations the production builders create carry this ceiling.
+        self.change_kind_ceiling: tuple[ChangeKindGrant, ...] = settings.change_kind_ceiling
         self._placement_publisher = placement_publisher
         self._automatic_authorizer = automatic_authorizer
         self._automatic_placement_acceptor = automatic_placement_acceptor
@@ -1329,6 +1346,15 @@ class DurableCorrectionRuntime:
             "application/json",
             payload,
         )
+        if outcome.clarification is not None:
+            # R-260: the question is stored before the job settles, so a ``request_ambiguous``
+            # job never ends without the question that is its result.
+            write_clarification(
+                self._store,
+                job_id,
+                interpretation=outcome.clarification.interpretation,
+                question=outcome.clarification.question,
+            )
         try:
             settled = self._settle_planning_outcome(job_id, outcome)
             if (
@@ -1379,6 +1405,15 @@ class DurableCorrectionRuntime:
             )
         if outcome.status is PreEditorStatus.NEEDS_REVIEW:
             if current.candidate_review_mode == "automatic":
+                if REASON_REQUEST_AMBIGUOUS in outcome.reason_codes:
+                    # R-260: no usable reading; the stored question is the result. No plan-less
+                    # best-effort edit answers a request that has no reading to edit.
+                    return settle_automatic_exit(
+                        self._store,
+                        job_id,
+                        gate_id="G04",
+                        reason_code=REASON_REQUEST_AMBIGUOUS,
+                    )
                 # The ADD parent needs a human F4 placement attestation that automatic
                 # mode never mints (decision 148), and its publisher needs a resting
                 # NEEDS_REVIEW parent; both would be a human exit, so it ends failed.
@@ -2140,6 +2175,15 @@ class DurableCorrectionRuntime:
                 raise CorrectionRuntimeError(
                     f"request {label} permission exceeds deployment policy"
                 )
+        # R-259: explicitly requested kinds may never exceed the ceiling. Kinds a wire 0.5
+        # client implies through its flags are intersected with the ceiling at the plan gate.
+        above = grant_pairs(policy.change_kinds) - grant_pairs(self._settings.change_kind_ceiling)
+        if above:
+            kind, scope = min(above, key=lambda pair: (pair[0].value, pair[1].value))
+            raise CorrectionRuntimeError(
+                f"request change kind permission exceeds deployment policy "
+                f"({CHANGE_KIND_ABOVE_CEILING}: {kind.value} at {scope.value})"
+            )
         if (
             policy.placement_approval == "approved_scope"
             and not self._settings.allow_approved_placement
@@ -2266,6 +2310,7 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         preservation_mode=resolved.settings.policy.preservation_mode,
         allow_approved_placement=(resolved.settings.policy.placement_approval == "approved_scope"),
         require_same_size=resolved.settings.policy.require_same_size,
+        change_kind_ceiling=resolved.settings.policy.change_kind_ceiling,
         config_sha256=hashlib.sha256(
             json.dumps(
                 runtime_settings_identity_payload(resolved.settings),

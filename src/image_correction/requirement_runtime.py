@@ -480,6 +480,7 @@ def requirement_audit_runtime_from_settings(
                 client_factory=auto_reference_client_factory,
             ),
             merged=merged_step,
+            clarification_max_characters=_clarification_limit(resolved),
         ),
         planner=planner,
         auditor=auditor,
@@ -641,6 +642,16 @@ def auto_reference_stage_from_settings(
             )
         ),
     )
+
+
+def _clarification_limit(resolved: ResolvedRuntimeSettings) -> int | None:
+    """``correction.clarification.max_question_characters`` when the block is on, else ``None``."""
+
+    correction = resolved.settings.correction
+    block = None if correction is None else correction.clarification
+    if block is None or not block.enabled:
+        return None
+    return block.max_question_characters
 
 
 def _ordinal_requests_enabled(resolved: ResolvedRuntimeSettings) -> bool:

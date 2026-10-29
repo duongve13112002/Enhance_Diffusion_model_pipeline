@@ -226,6 +226,7 @@ def test_enabled_block_requires_the_vision_profile() -> None:
             "allow_cloud": True,
             "allow_global_edit": False,
             "allow_partial_result": False,
+            "change_kind_ceiling": [],
             "preservation_mode": "semantic",
         },
         "vlm_diagnostic": enabled_payload()["vlm_diagnostic"],

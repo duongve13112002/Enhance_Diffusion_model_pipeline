@@ -10,7 +10,7 @@
 # CLI workers (tools/agent-workflow/cli_worker.py) are watched too, through `cli_worker.py status --json`, with the
 # project .venv interpreter (-Python overrides it). Events: dead_launcher (busy, launcher process gone), stalled (busy,
 # log idle for -CliStallMinutes; 0 disables), finished (was busy, now idle or error). Their registry needs no agents.json entry.
-param([int]$MaxMinutes = 45, [int]$PollSeconds = 60, [int]$StallMinutes = 30, [int]$CliStallMinutes = 60, [switch]$ExitOnEvent, [string]$Companion = $env:CODEX_COMPANION, [string]$Python = '')
+param([int]$MaxMinutes = 45, [int]$PollSeconds = 60, [int]$StallMinutes = 30, [int]$CliStallMinutes = 60, [switch]$ExitOnEvent, [string]$Companion = $env:CODEX_COMPANION, [string]$Python = '', [string]$HeartbeatFile = 'pm-supervisor.json')
 $script:events = 0
 $ErrorActionPreference = 'Continue'
 # Project root = two levels above this script (tools/agent-workflow/).
@@ -25,6 +25,23 @@ if (-not $Python) {
 }
 $cliBusy = @{}
 New-Item -ItemType Directory -Force -Path $state | Out-Null
+# Heartbeat (hooks/pm_invariants.py rule a): this process's PID and creation time (epoch seconds) in THIS project's
+# state directory, removed at exit. -HeartbeatFile must equal `supervisor_heartbeat_file` of pm_invariants_config.json.
+$heartbeat = Join-Path $state (($HeartbeatFile -split '[\\/]')[-1])
+try {
+    $created = [DateTimeOffset]::new((Get-Process -Id $PID).StartTime).ToUnixTimeMilliseconds() / 1000.0
+    $record = @{ pid = $PID; created = $created; root = $root } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($heartbeat, $record, (New-Object Text.UTF8Encoding $false))
+} catch {
+    "heartbeat not written: $($_.Exception.Message)"
+}
+function Remove-Heartbeat {
+    # Only our own record: a newer supervisor may have replaced it.
+    try {
+        $own = Get-Content -LiteralPath $heartbeat -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($own.pid -eq $PID) { Remove-Item -LiteralPath $heartbeat -Force -ErrorAction SilentlyContinue }
+    } catch {}
+}
 $companion = $Companion
 if (-not $companion) {
     $found = Get-ChildItem -Path (Join-Path $HOME '.claude/plugins/cache/openai-codex/codex/*/scripts/codex-companion.mjs') -ErrorAction SilentlyContinue |
@@ -76,7 +93,7 @@ function Check-Cli {
         if ($w.status -eq 'busy') {
             $cliBusy[$name] = $w.label
             $st = 'running'; $note = ''
-            if ($w.launcher_alive -eq $false) { $st = 'dead_launcher'; $note = if ($w.worker_alive -eq $true) { "launcher pid $($w.launcher_pid) is gone but worker pid $($w.worker_pid) still runs; send refuses until it ends" } else { "launcher pid $($w.launcher_pid) is gone; cli_worker.py send resumes it" } }
+            if ($w.launcher_alive -eq $false) { $st = 'dead_launcher'; $note = if ($w.worker_alive -eq $true) { "launcher pid $($w.launcher_pid) is gone but worker pid $($w.worker_pid) still runs; send refuses until it ends" } elseif ($w.worker_state -eq 'unknown') { "launcher pid $($w.launcher_pid) is gone but worker pid $($w.worker_pid) cannot be verified; send refuses until --pid-checked or retire --force" } else { "launcher pid $($w.launcher_pid) is gone; cli_worker.py send resumes it" } }
             elseif ($CliStallMinutes -gt 0 -and $null -ne $w.log_idle_minutes -and $w.log_idle_minutes -ge $CliStallMinutes) { $st = 'stalled'; $note = "log idle $($w.log_idle_minutes)m" }
             $summary += "$name=$st"
             $key = "cli:${name}:$($w.current_log)|$st"
@@ -148,11 +165,15 @@ function Check-Agents {
 function Check-Once { return @(Check-Agents) + @(Check-Cli) }
 
 Emit "START supervisor ($MaxMinutes min)"
-while ((Get-Date) -lt $end) {
+try {
+    while ((Get-Date) -lt $end) {
+        $sum = Check-Once
+        if ($ExitOnEvent -and $script:events -gt 0) { Emit ("STATE " + ($sum -join '; ')); exit 0 }
+        Start-Sleep -Seconds $PollSeconds
+    }
     $sum = Check-Once
-    if ($ExitOnEvent -and $script:events -gt 0) { Emit ("STATE " + ($sum -join '; ')); exit 0 }
-    Start-Sleep -Seconds $PollSeconds
+    Emit ("HEARTBEAT " + ($sum -join '; ') + " | re-arm supervisor, fill free slots from .tmp/pm-state/queue.md")
+} finally {
+    Remove-Heartbeat
 }
-$sum = Check-Once
-Emit ("HEARTBEAT " + ($sum -join '; ') + " | re-arm supervisor, fill free slots from .tmp/pm-state/queue.md")
 exit 0

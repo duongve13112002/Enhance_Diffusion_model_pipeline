@@ -20,15 +20,19 @@ from pydantic import ValidationError
 from image_correction.claude_requirement_provider import claude_planner_descriptor
 from image_correction.requirement_ledger import (
     CoverageVerdict,
+    ExtractionMethod,
+    PlannerAttemptOutcome,
     RequirementLedger,
     RequirementPlannerPayload,
     assess_coverage,
+    ledger_from_planner_payload,
     planner_segments,
     resolve_planner_payload,
 )
 from image_correction.requirement_planner import (
     PLANNER_ILLUSTRATIONS,
     PlannerAttemptKind,
+    PlannerProviderError,
     PlannerProviderKind,
     _reply_obligations,
     _trusted,
@@ -51,7 +55,8 @@ from tests.unit.test_planner_contract_v3 import (
     wire,
     without,
 )
-from tests.unit.test_requirement_planner import ScriptedProvider
+from tests.unit.test_requirement_planner import ScriptedProvider, valid_payload
+from tests.unit.test_requirement_planner import invocation as plain_invocation
 
 GREEN_BOWL = "A red cup beside a green bowl."
 GREEN_BOWL_ITEMS: list[Item] = [
@@ -617,6 +622,130 @@ def test_repair_that_splits_a_long_negative_keeps_it_and_is_trusted() -> None:
     assert _trusted(result.ledger) and not dropped_code(result)
 
 
+def tagged(items: list[Item], tags: dict[int, str]) -> dict[str, Any]:
+    """The wire reply for ``items`` with a change kind on the listed item indexes (R-259)."""
+
+    body = wire(items)
+    for index, tag in tags.items():
+        body["requirements"][index]["change_kind"] = tag
+    return body
+
+
+def plan_with_tagged_repair(
+    text: str, first: dict[str, Any], second: dict[str, Any], *, provider: str = "claude"
+) -> Any:
+    scripted = PROVIDERS[provider]([json.dumps(first), json.dumps(second)])
+    work = invocation(raw=text, allow_cloud=True).model_copy(update={"enhanced_prompt": None})
+    repair = 1 if provider == "claude" else 0
+    result = asyncio.run(planner_service(scripted, repair=repair).plan(work))
+    assert scripted.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    return result
+
+
+FAN_ITEMS: list[Item] = [
+    *GREEN_BOWL_ITEMS,
+    ("red", "attribute", [0]),
+    ("green", "attribute", [0, 1]),
+]
+FIXED_ITEMS: list[Item] = [
+    *GREEN_BOWL_ITEMS,
+    ("red", "attribute", [0]),
+    ("green", "attribute", [1]),
+]
+# Item 2 is the relation "beside"; the first reply gates it as a layout change.
+RETAG_FIRST_TAGS = {2: "layout", 3: "attribute"}
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+@pytest.mark.parametrize("flipped", ["attribute", "text", "pose"])
+def test_a_repair_that_moves_an_atomic_item_to_another_change_kind_is_not_trusted(
+    provider: str, flipped: str
+) -> None:
+    # R-259: same kind, same span, different change kind: the kind the ceiling gates is gone.
+    first = tagged(FAN_ITEMS, RETAG_FIRST_TAGS)
+    repaired = tagged(FIXED_ITEMS, {2: flipped, 3: "attribute"})
+    result = plan_with_tagged_repair(GREEN_BOWL, first, repaired, provider=provider)
+    assert not _trusted(result.ledger) and dropped_code(result)
+    assert result.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+def test_a_repair_that_keeps_the_change_kinds_is_trusted(provider: str) -> None:
+    first = tagged(FAN_ITEMS, RETAG_FIRST_TAGS)
+    repaired = tagged(FIXED_ITEMS, RETAG_FIRST_TAGS)
+    result = plan_with_tagged_repair(GREEN_BOWL, first, repaired, provider=provider)
+    assert _trusted(result.ledger) and not dropped_code(result)
+    assert {item.change_kind.value for item in result.ledger.requirements if item.change_kind} == {
+        "layout",
+        "attribute",
+    }
+
+
+def test_a_repair_that_drops_the_change_kind_of_a_tagged_item_is_not_trusted() -> None:
+    first = tagged(FAN_ITEMS, RETAG_FIRST_TAGS)
+    untagged = tagged(FIXED_ITEMS, {3: "attribute"})
+    result = plan_with_tagged_repair(GREEN_BOWL, first, untagged)
+    assert not _trusted(result.ledger) and dropped_code(result)
+
+
+def test_a_repair_may_add_tags_the_first_reply_left_out() -> None:
+    # An untagged item of the first reply binds nothing, so a schema repair that supplies the
+    # tags is not a re-tag.
+    first = tagged(FAN_ITEMS, {})
+    repaired = tagged(FIXED_ITEMS, RETAG_FIRST_TAGS)
+    result = plan_with_tagged_repair(GREEN_BOWL, first, repaired)
+    assert _trusted(result.ledger) and not dropped_code(result)
+
+
+@pytest.mark.parametrize("flipped", ["attribute", "background"])
+def test_a_repair_that_moves_an_over_limit_item_to_another_change_kind_is_not_trusted(
+    flipped: str,
+) -> None:
+    # The over-limit relation is held as a same-kind item inside its span; each split part
+    # must carry the first reply's change kind.
+    first = tagged([*LONG_ENTITIES, (LONG_PHRASE, "relation", [0, 1])], {2: "layout"})
+    parts: list[Item] = [
+        *LONG_ENTITIES,
+        ("is lying down", "relation", [0, 1]),
+        ("quietly on", "relation", [0, 1]),
+    ]
+    kept = plan_with_tagged_repair(LONG_SENTENCE, first, tagged(parts, {2: "layout", 3: "layout"}))
+    assert _trusted(kept.ledger) and not dropped_code(kept)
+    mixed = plan_with_tagged_repair(LONG_SENTENCE, first, tagged(parts, {2: "layout", 3: flipped}))
+    assert not _trusted(mixed.ledger) and dropped_code(mixed)
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+def test_a_repair_that_re_tags_an_entity_is_not_trusted(provider: str) -> None:
+    # Entities carry no obligation, but the change kind of the excerpt a first-reply entity
+    # bound stays bound: "a green bowl" gated as an object add cannot come back as a colour edit.
+    first = tagged(FAN_ITEMS, {1: "object_add", 2: "layout"})
+    for flipped in ("attribute", "object_replace"):
+        repaired = tagged(FIXED_ITEMS, {1: flipped, 2: "layout"})
+        result = plan_with_tagged_repair(GREEN_BOWL, first, repaired, provider=provider)
+        assert not _trusted(result.ledger) and dropped_code(result), flipped
+    kept = plan_with_tagged_repair(
+        GREEN_BOWL, first, tagged(FIXED_ITEMS, {1: "object_add", 2: "layout"}), provider=provider
+    )
+    assert _trusted(kept.ledger) and not dropped_code(kept)
+
+
+def test_a_repair_that_re_splits_a_tagged_entity_keeps_its_change_kind_binding() -> None:
+    first = tagged(FAN_ITEMS, {0: "object_add"})
+    split: list[Item] = [
+        ("A red", "entity", None),
+        ("cup", "entity", None),
+        ("a green bowl", "entity", None),
+        ("beside", "relation", [1, 2]),
+        ("red", "attribute", [1]),
+        ("green", "attribute", [2]),
+    ]
+    same = plan_with_tagged_repair(GREEN_BOWL, first, tagged(split, {1: "object_add"}))
+    other = plan_with_tagged_repair(GREEN_BOWL, first, tagged(split, {1: "style"}))
+    assert not _trusted(other.ledger) and dropped_code(other)
+    assert not dropped_code(same)
+
+
 @pytest.mark.parametrize("kind", sorted(LONG_KINDS))
 def test_long_non_global_item_must_survive_a_repair_as_the_same_kind(kind: str) -> None:
     # N2 siblings: a long relation, event, identity, count or attribute is held like the negative.
@@ -712,3 +841,197 @@ def test_repair_rendering_extends_the_system_text_and_adds_a_bounded_delta() -> 
     delta = len(repair.user_text.encode()) - len(normal.user_text.encode())
     problem_bytes = sum(len(item.detail.encode()) + 128 for item in feedback)
     assert 0 < delta <= 2 * len(previous.encode()) + problem_bytes + 512
+
+
+def flag_negative(body: dict[str, Any], *, on: bool) -> dict[str, Any]:
+    """The wire reply with the last item (VASE's "no water inside") flagged requested_edit."""
+
+    item = body["requirements"][-1]
+    assert item["kind"] == "negative"
+    item["change_kind"] = "object_remove"
+    if on:
+        item["requested_edit"] = True
+    return body
+
+
+def plan_with_raw_repair(first: str, second: dict[str, Any], provider: str) -> Any:
+    scripted = PROVIDERS[provider]([first, json.dumps(second)])
+    work = invocation(raw=VASE, allow_cloud=True).model_copy(update={"enhanced_prompt": None})
+    repair = 1 if provider == "claude" else 0
+    result = asyncio.run(planner_service(scripted, repair=repair).plan(work))
+    assert scripted.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    return result
+
+
+def flagged_pair(*, first_on: bool, second_on: bool) -> tuple[str, dict[str, Any]]:
+    first = flag_negative(wire(VASE_FAN), on=first_on)
+    second = flag_negative(wire(VASE_ITEMS), on=second_on)
+    return json.dumps(first), second
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+def test_a_repair_cannot_turn_the_requested_edit_flag_on(provider: str) -> None:
+    # F-REMOVAL pre-mortem 3.1: the first reply called the negative a plain absence; a repair that
+    # flags it would launder a "no X" into an authorised removal.
+    first, second = flagged_pair(first_on=False, second_on=True)
+    result = plan_with_raw_repair(first, second, provider)
+    assert not _trusted(result.ledger) and dropped_code(result)
+    assert result.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+def test_a_repair_cannot_turn_the_flag_on_after_an_unreadable_first_reply(provider: str) -> None:
+    # The first reply binds nothing, so no flag can be kept: the cost is a review, never a grant.
+    result = plan_with_raw_repair("{not json", flag_negative(wire(VASE_ITEMS), on=True), provider)
+    assert not _trusted(result.ledger) and dropped_code(result)
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+def test_a_repair_that_keeps_the_requested_edit_flag_is_trusted(provider: str) -> None:
+    first, second = flagged_pair(first_on=True, second_on=True)
+    result = plan_with_raw_repair(first, second, provider)
+    assert _trusted(result.ledger) and not dropped_code(result)
+    negatives = [item for item in result.ledger.requirements if item.kind.value == "negative"]
+    assert [item.requested_edit for item in negatives] == [True]
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+def test_a_repair_that_drops_the_requested_edit_flag_is_not_trusted(provider: str) -> None:
+    # Pre-mortem 3.2: dropping the flag also drops the change kind the first reply bound.
+    first, second = flagged_pair(first_on=True, second_on=False)
+    result = plan_with_raw_repair(first, second, provider)
+    assert not _trusted(result.ledger) and dropped_code(result)
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+def test_a_repair_that_leaves_the_negative_unflagged_stays_unflagged_and_trusted(
+    provider: str,
+) -> None:
+    first, second = flagged_pair(first_on=False, second_on=False)
+    result = plan_with_raw_repair(first, second, provider)
+    assert _trusted(result.ledger) and not dropped_code(result)
+    assert not any(item.requested_edit for item in result.ledger.requirements)
+
+
+def flag_last(body: dict[str, Any], count: int) -> dict[str, Any]:
+    for entry in body["requirements"][-count:]:
+        assert entry["kind"] == "negative"
+        entry["change_kind"] = "object_remove"
+        entry["requested_edit"] = True
+    return body
+
+
+@pytest.mark.parametrize("provider", sorted(PROVIDERS))
+def test_a_repair_cannot_flag_a_span_broader_than_the_first_replys(provider: str) -> None:
+    # QA F2: the first reply flagged "no water"; the repair keeps it and also flags the wider
+    # "no water inside", which overlaps the flagged span but is not inside it.
+    first_items = [*VASE_FAN[:-1], ("no water", "negative", [0])]
+    first = json.dumps(flag_last(wire(first_items), 1))
+    both = [*VASE_ITEMS, ("no water", "negative", [0])]
+    wider = flag_last(wire(both), 2)
+    result = plan_with_raw_repair(first, wider, provider)
+    assert not _trusted(result.ledger) and dropped_code(result)
+    # Control: the same repair without the wider flag is not held (the merged-VLM suite covers
+    # a repair that flags a span inside the first reply's).
+    kept = flag_last(wire([*VASE_ITEMS, ("no water", "negative", [0])]), 2)
+    kept["requirements"][-2].pop("requested_edit")
+    kept["requirements"][-2].pop("change_kind")
+    assert _trusted(plan_with_raw_repair(first, kept, provider).ledger)
+
+
+class RecordingProvider(ScriptedProvider):
+    """Scripted provider that notes which attempts were handed an earlier reply."""
+
+    def __init__(self, kind: PlannerProviderKind, outputs: list[Any]) -> None:
+        super().__init__(kind, outputs)
+        self.shown_previous: list[tuple[PlannerAttemptKind, bool]] = []
+
+    async def complete(self, **kwargs: Any) -> Any:
+        prompt = kwargs["prompt"]
+        shown = "previous_output_as_untrusted_json_string" in prompt.user_text
+        self.shown_previous.append((kwargs["attempt"], shown))
+        return await super().complete(**kwargs)
+
+
+def test_only_a_repair_is_shown_the_previous_reply() -> None:
+    # Sweep of second-reply paths (F-REMOVAL): the local re-evaluation and the cloud fallback are
+    # independent readings that never receive the earlier reply, so only a REPAIR can amend one,
+    # and every repair goes through the shared flag hold.
+    failed = PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
+    qwen = RecordingProvider(PlannerProviderKind.LOCAL, [failed, valid_payload(bad_source=True)])
+    fallback = RecordingProvider(PlannerProviderKind.GEMINI, [valid_payload()])
+    service = make_requirement_planner_service(
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+        qwen=qwen,
+        fallback=fallback,
+        fallback_enabled=True,
+        primary_repair_attempts=0,
+        max_attempts=4,
+    )
+
+    asyncio.run(service.plan(plain_invocation(allow_cloud=True)))
+
+    assert qwen.shown_previous == [
+        (PlannerAttemptKind.NORMAL, False),
+        (PlannerAttemptKind.REEVALUATION, False),
+    ]
+    assert fallback.shown_previous == [(PlannerAttemptKind.FALLBACK, False)]
+    repaired = RecordingProvider(
+        PlannerProviderKind.LOCAL, [valid_payload(bad_source=True), valid_payload()]
+    )
+    service = make_requirement_planner_service(
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+        qwen=repaired,
+        primary_repair_attempts=0,
+        max_attempts=4,
+    )
+    asyncio.run(service.plan(plain_invocation()))
+    assert repaired.shown_previous == [
+        (PlannerAttemptKind.NORMAL, False),
+        (PlannerAttemptKind.REPAIR, True),
+    ]
+
+
+def test_the_requested_edit_flag_does_not_leak_across_segments() -> None:
+    # Pre-mortem 2.4: each negative carries its own flag; a flagged one in segment 0 leaves the
+    # plain "no X" of segment 1 unflagged.
+    text = "A cat, remove the hat. A dog, no collar."
+    body = {
+        "contract_version": "3",
+        "requirements": [
+            {"segment": 0, "kind": "entity", "excerpt": "A cat"},
+            {
+                "segment": 0,
+                "kind": "negative",
+                "excerpt": "remove the hat",
+                "change_kind": "object_remove",
+                "requested_edit": True,
+            },
+            {"segment": 1, "kind": "entity", "excerpt": "A dog"},
+            {
+                "segment": 1,
+                "kind": "negative",
+                "excerpt": "no collar",
+                "change_kind": "object_remove",
+            },
+        ],
+    }
+    ledger = ledger_from_planner_payload(
+        original=env(text),
+        enhanced=None,
+        payload=RequirementPlannerPayload.model_validate(body),
+        extraction_method=ExtractionMethod.LOCAL,
+        provider_id="qwen-requirement-planner",
+        attempts=(),
+        max_atomic_excerpt_units=4,
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
+    )
+    flags = {item.text: (item.requested_edit, item.change_kind) for item in ledger.requirements}
+    assert flags["remove the hat"][0] is True and flags["no collar"] == (False, None)

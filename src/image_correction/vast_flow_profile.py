@@ -37,8 +37,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-# A stdlib-only leaf, so the host's python can import it before the venv exists.
-from .json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+# Python 3.10-safe and stdlib-only, so the host's python3 can import it before the venv exists;
+# ``image_correction.json_depth`` uses 3.12 syntax and must not be imported here.
+from .vast_host import MAX_JSON_DEPTH, _nesting_exceeds
 
 SPEC_SCHEMA: Final = "vast-flow-profiles/1"
 TRANSFER_SCHEMA: Final = "vast-transfer/1"
@@ -861,15 +862,21 @@ def load_spec(root: Path, path: str = DEFAULT_SPEC) -> FlowProfileSpec:
     if len(data) > MAX_SPEC_BYTES:
         raise FlowProfileError("the flow profile spec is too large")
     try:
-        return parse_spec(
-            loads_bounded(
-                data.decode("utf-8"),
-                max_depth=MAX_STORED_JSON_DEPTH,
-                object_pairs_hook=_no_duplicates,
-            )
-        )
-    except (UnicodeError, json.JSONDecodeError, JsonDepthError) as error:
+        return parse_spec(_loads_bounded(data.decode("utf-8"), object_pairs_hook=_no_duplicates))
+    except (UnicodeError, json.JSONDecodeError, _JsonDepthError) as error:
         raise FlowProfileError("the flow profile spec is not UTF-8 JSON") from error
+
+
+class _JsonDepthError(ValueError):
+    """The JSON text nests containers deeper than ``MAX_JSON_DEPTH``."""
+
+
+def _loads_bounded(text: str, **kwargs: Any) -> Any:
+    """``json.loads`` after the stdlib nesting scan of ``vast_host`` (root counts as depth 1)."""
+
+    if _nesting_exceeds(text, MAX_JSON_DEPTH):
+        raise _JsonDepthError("JSON nesting is too deep")
+    return json.loads(text, **kwargs)
 
 
 def _read_json_file(path: Path) -> Any:
@@ -879,7 +886,7 @@ def _read_json_file(path: Path) -> Any:
         data = handle.read(MAX_JSON_FILE_BYTES + 1)
     if len(data) > MAX_JSON_FILE_BYTES:
         raise ValueError(f"{path.name} is larger than {MAX_JSON_FILE_BYTES} bytes")
-    return loads_bounded(data.decode("utf-8"), max_depth=MAX_STORED_JSON_DEPTH)
+    return _loads_bounded(data.decode("utf-8"))
 
 
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

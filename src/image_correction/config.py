@@ -47,6 +47,7 @@ from .call_limits import (
     admits,
     fits_within,
 )
+from .change_kinds import GrantList, flags_from_pairs, grant_pairs, validate_grants
 from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
@@ -58,6 +59,7 @@ from .claude_settings import (
 from .contracts import (
     CONCEPT_SELECTION_REPAIR_CALLS,
     PLANNER_ATTEMPT_PROTOCOL_LIMIT,
+    RegistryId,
     Sha256Digest,
 )
 from .deterministic_composite import (
@@ -98,6 +100,7 @@ from .generation_registry import (
     GeneratorSettings,
 )
 from .generation_registry import GenerationPipelineSettings as GeneratorRegistrySettings
+from .global_structure_metrics import GlobalStructureParameters
 from .image_generation import (
     GEOMETRY_MULTIPLE,
     MAX_CANDIDATES_PER_JOB,
@@ -6812,15 +6815,41 @@ class PolicySettings(FrozenConfigModel):
     # refused by refuse_pixel_integrity_bypass, never silently ignored.
     reference_asset_paste: StrictBool = False
     generated_region_reinsert: StrictBool = False
+    # R-259: the deployment ceiling of edit permissions, a list of {kind, scope}. Required
+    # explicitly (decision 315, no source default): an edit whose change kind is not listed is
+    # refused (change_kind_above_ceiling). The three flags above stay real fields and must agree
+    # with it: allow_pose_change iff a pose entry, allow_layout_change iff a layout entry and
+    # allow_global_edit iff an entry at whole-image scope.
+    change_kind_ceiling: GrantList
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_preservation_permissions(cls, value: object) -> object:
         if isinstance(value, dict):
-            for key in ("preservation_mode", "allow_global_edit", "allow_partial_result"):
+            for key in (
+                "preservation_mode",
+                "allow_global_edit",
+                "allow_partial_result",
+                "change_kind_ceiling",
+            ):
                 if key not in value:
                     raise ValueError(f"policy.{key} is required explicitly")
         return value
+
+    @model_validator(mode="after")
+    def validate_change_kind_ceiling(self) -> PolicySettings:
+        validate_grants(self.change_kind_ceiling)
+        pose, layout, whole = flags_from_pairs(grant_pairs(self.change_kind_ceiling))
+        if (
+            pose != self.allow_pose_change
+            or layout != self.allow_layout_change
+            or whole != self.allow_global_edit
+        ):
+            raise ValueError(
+                "policy.change_kind_ceiling disagrees with allow_pose_change, "
+                "allow_layout_change or allow_global_edit"
+            )
+        return self
 
     @model_validator(mode="after")
     def refuse_pixel_integrity_bypass(self) -> PolicySettings:
@@ -7542,6 +7571,13 @@ class CountVerificationSettings(FrozenConfigModel):
 EDITOR_SEED_WIRE_MAX: Final = 0x7FFF_FFFF_FFFF_FFFF
 
 
+class StructureCalibrationRecord(FrozenConfigModel):
+    """The calibration run that qualified the structural-check thresholds (R-028)."""
+
+    run_id: RegistryId
+    report_sha256: Sha256Digest
+
+
 class CorrectionReviewSettings(FrozenConfigModel):
     mode: Literal["always_review", "policy_selectable", "automatic"]
     # Frozen before the human sees an F4 proposal; null explicitly delegates seed
@@ -7559,6 +7595,12 @@ class CorrectionReviewSettings(FrozenConfigModel):
     # (PM rule 5: no calibrated structural metric set is qualified yet).
     automatic_global_pass: Literal["completed_unverified_only", "structure_verified"] | None = (
         Field(default=None, exclude_if=lambda value: value is None)
+    )
+    # R-028 (decision 512): ``structure_verified`` is refused unless the profile names the
+    # calibration that qualified its thresholds (the run id and the sha256 of the calibration
+    # report); any other value must not carry one. Omitted from dumps while absent.
+    structure_calibration: StructureCalibrationRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
     # The final-count policy (decision 295 F4), the qualification (R-073) and the relative
     # method (decision 304) live in the top-level ``count_verification`` block (R-256).
@@ -7613,6 +7655,13 @@ class CorrectionReviewSettings(FrozenConfigModel):
                 )
         elif any(value is not None for value in automatic_keys):
             raise ValueError("automatic_* review settings require review mode automatic")
+        if (self.automatic_global_pass == "structure_verified") != (
+            self.structure_calibration is not None
+        ):
+            raise ValueError(
+                "structure_calibration is required by, and only valid with, "
+                "automatic_global_pass structure_verified"
+            )
         return self
 
 
@@ -8184,6 +8233,22 @@ class CorrectionBestEffortEditSettings(FrozenConfigModel):
     """
 
     enabled: StrictBool
+
+
+class CorrectionClarificationSettings(FrozenConfigModel):
+    """Whether a planner question is carried next to the result (R-260, R-070).
+
+    Automatic mode never stops to ask a person. With ``enabled`` the planner's optional
+    ``clarification`` is honoured: a usable reading continues on the best interpretation (the
+    result is delivered ``unverified`` with the question as an advisory field), and a prompt
+    with no usable reading ends ``failed`` as ``request_ambiguous`` with the question as the
+    result. A question longer than ``max_question_characters`` is ignored, never cut. Both
+    values are deployment choices: every tracked profile declares them, there is no source
+    default and no source ceiling, and a missing, non-boolean or non-positive value is refused.
+    """
+
+    enabled: StrictBool
+    max_question_characters: StrictInt = Field(ge=1)
 
 
 class CorrectionEditBatchingSettings(FrozenConfigModel):
@@ -8827,6 +8892,14 @@ class CorrectionSettings(FrozenConfigModel):
     object_fit: ObjectFitSettings
     # R3-ALWAYS-IMAGE (decision 315): required, never defaulted; a missing block is refused.
     best_effort_edit: CorrectionBestEffortEditSettings
+    # R-260 (R-070): the planner question; required, never defaulted, a missing block is refused.
+    clarification: CorrectionClarificationSettings
+    # R-028 (decision 512): the pixel structure thresholds a global edit must meet next to the VLM
+    # inventory (edge agreement, largest changed component). Required, never defaulted, no
+    # source ceiling; a missing block is refused. They stay uncalibrated until the laptop round
+    # 504 edits qualify them, so tracked profiles keep ``automatic_global_pass:
+    # completed_unverified_only``.
+    global_structure: GlobalStructureParameters
     # R3-ALWAYS-IMAGE B4b (decisions 315, 378; example E6): how many times the planning gate asks
     # for a plan inside the user's mask when every edit lies outside it. A deployment choice with
     # no source ceiling and no default; 0 turns the re-plan off. Required, never defaulted.
@@ -9808,6 +9881,9 @@ class GenerationCorrectionPermissions(FrozenConfigModel):
     # Lets the handoff ask for the verified part of a correction that cannot meet every
     # requirement; it is delivered labelled partial and never as a pass.
     partial_result: StrictBool
+    # R-259: the change kinds the handoff may put into its correction request, bounded by the
+    # deployment ``policy.change_kind_ceiling``. The three flags above must agree with it.
+    change_kind_ceiling: GrantList
 
     @model_validator(mode="before")
     @classmethod
@@ -9820,6 +9896,17 @@ class GenerationCorrectionPermissions(FrozenConfigModel):
     def validate_permissions(self) -> Self:
         if self.pose_change and not self.layout_change:
             raise ValueError("generation correction pose_change requires layout_change")
+        if not self.change_kind_ceiling:
+            # An empty list would reach the request as "no explicit kinds" (the flag-implied
+            # set), which is wider than the empty list it was written as.
+            raise ValueError("generation correction change_kind_ceiling must list a kind")
+        validate_grants(self.change_kind_ceiling)
+        pose, layout, whole = flags_from_pairs(grant_pairs(self.change_kind_ceiling))
+        if pose != self.pose_change or layout != self.layout_change or whole != self.global_edit:
+            raise ValueError(
+                "generation correction change_kind_ceiling disagrees with pose_change, "
+                "layout_change or global_edit"
+            )
         return self
 
 
@@ -10674,7 +10761,10 @@ class RuntimeSettings(FrozenConfigModel):
         default=None, exclude_if=lambda value: value is None
     )
     policy: PolicySettings = PolicySettings(
-        preservation_mode="semantic", allow_global_edit=False, allow_partial_result=False
+        preservation_mode="semantic",
+        allow_global_edit=False,
+        allow_partial_result=False,
+        change_kind_ceiling=(),
     )
     # R-255: a full or correction profile declares it (``restrict_standalone_sections``); a
     # standalone service profile forbids the section and carries the inert placeholder.
@@ -10884,6 +10974,13 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError(
                     f"generation_pipeline.correction.permissions.{name} exceeds policy.allow_{name}"
                 )
+        if not grant_pairs(permissions.change_kind_ceiling) <= grant_pairs(
+            self.policy.change_kind_ceiling
+        ):
+            raise ValueError(
+                "generation_pipeline.correction.permissions.change_kind_ceiling "
+                "exceeds policy.change_kind_ceiling"
+            )
         return self
 
     @model_validator(mode="after")
@@ -14181,7 +14278,12 @@ def load_runtime_settings(
     # Correction permissions and preservation may never be selected by omission.
     if "policy" in raw or raw.get("service_profile") in {None, "correction"}:
         policy_profile = raw.get("policy")
-        for key in ("preservation_mode", "allow_global_edit", "allow_partial_result"):
+        for key in (
+            "preservation_mode",
+            "allow_global_edit",
+            "allow_partial_result",
+            "change_kind_ceiling",
+        ):
             if not isinstance(policy_profile, dict) or key not in policy_profile:
                 raise ConfigurationError(
                     f"policy.{key} is required explicitly in every policy profile"

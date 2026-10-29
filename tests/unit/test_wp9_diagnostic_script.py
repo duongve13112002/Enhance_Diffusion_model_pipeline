@@ -417,6 +417,10 @@ def answer_for(schema: dict[str, Any]) -> str:
     if "requirements" in properties:
         reply = json.loads(valid_payload())
         reply["contract_version"] = "3"
+        # Wire v5 (R-259) requires a change kind on every item.
+        change_kinds = {"entity": "object_add", "count": "count"}
+        for item in reply["requirements"]:
+            item["change_kind"] = change_kinds.get(item["kind"], "attribute")
         return json.dumps(reply)
     reply: dict[str, Any] = {}
     for key, item in properties.items():

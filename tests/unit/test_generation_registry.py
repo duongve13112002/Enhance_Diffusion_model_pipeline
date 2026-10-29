@@ -844,6 +844,9 @@ def test_a_null_root_generation_key_is_still_the_legacy_block(project_tmp: Path)
         load_runtime_settings("configs/candidate.yaml", project_tmp)
 
 
+MODEL_MEMORY_OVERLAY = "configs/overlays/model-memory-pass.example.yaml"
+
+
 def test_no_committed_profile_or_example_still_declares_the_root_block() -> None:
     for path in sorted(tracked_configs(ROOT, "*.yaml")):
         if "evaluation" in path.parts:
@@ -858,9 +861,32 @@ def test_no_committed_profile_or_example_still_declares_the_root_block() -> None
                 # none may carry the key at all.
                 assert "enabled" not in loaded["generation_pipeline"], path
                 continue
+            if path.relative_to(ROOT).as_posix() == MODEL_MEMORY_OVERLAY:
+                # T-E2f: a fragment with only the ``model_memory_pass`` block; it never switches
+                # the pipeline on or off, so it may not carry the key.
+                assert "enabled" not in loaded["generation_pipeline"], path
+                continue
             if is_partial_overlay(path.relative_to(ROOT).as_posix()):
                 continue  # the Vast overlays: fragments merged over a full profile
             assert loaded["generation_pipeline"]["enabled"] is False, path
+
+
+def test_only_the_vast_overlays_are_exempt_from_the_root_block_sweep() -> None:
+    gemini = "configs/overlays/gemini-generator.example.yaml"
+    assert not is_partial_overlay(gemini)
+    assert is_partial_overlay("configs/overlays/vast-generation.yaml")
+    assert is_partial_overlay("D:\\repo\\configs\\overlays\\vast-edit.yaml")
+    for other in (
+        "configs/overlays/route-a-generation.example.yaml",
+        "configs/overlays/vast-notes.txt",
+        "configs/vast-generation.yaml",
+        "configs/overlays/sub/vast-generation.yaml",
+        "overlays/vast-generation.yaml",
+    ):
+        assert not is_partial_overlay(other), other
+    # The sweep above reaches this file, so its pipeline stays off like every committed profile.
+    loaded = yaml.safe_load((ROOT / gemini).read_text(encoding="utf-8"))
+    assert loaded["generation_pipeline"]["enabled"] is False
 
 
 def test_profile_without_the_block_omits_it_from_dumps() -> None:

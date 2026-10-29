@@ -33,6 +33,7 @@ from image_correction.config import (
     RuntimeSettings,
 )
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.generation_pipeline_doubles import pipeline_settings
 from tests.unit.test_claude_arm_config import ROOT, overlaid
 
@@ -361,7 +362,7 @@ COMMITTED_OFF = {
 
 def test_every_committed_full_profile_declares_the_block_off() -> None:
     full, partial = [], []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in tracked_configs(ROOT, "*.yaml"):
         if path == OVERLAY:
             continue
         document = yaml.safe_load(path.read_text(encoding="utf-8")) or {}

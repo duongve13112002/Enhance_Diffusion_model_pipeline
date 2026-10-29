@@ -1,0 +1,510 @@
+"""R-260 / R-070: the planner's question through the gate, the runtime and the job receipt.
+
+Real durable store, coordinator, runtime, dispatcher and HTTP app drive every case. The only
+doubles are labelled: the scripted VLM planner that returns a chosen ``clarification`` (the
+model's reply is the one thing a test must choose), the scripted auditor and the plan-less
+editor recorder of ``test_best_effort_flow``. Fail-closed invariants: automatic mode never
+waits for a person; the question is shown only for a ``none`` job failed as
+``request_ambiguous`` and for a ``usable`` job delivered unverified; a question never turns a
+result into a pass; an ignored question (switch off, too long, untrusted ledger) changes
+nothing.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, ClassVar
+
+import httpx
+import pytest
+from test_automatic_mode import disposition, visited_states
+from test_best_effort_flow import (
+    SOURCE,
+    assert_no_image,
+    assert_unverified_candidate,
+    effort_runtime,
+    run_dispatched,
+)
+from test_candidate_coordinator import (
+    job_store,
+    passed_result,
+    queue_candidate,
+    route,
+    settings,
+    technical_failure,
+)
+from test_correction_gate import ScriptedAuditor, UnusedQwenProvider, _gate_invocation
+from test_correction_jobs_api import api_limits, authorize, multipart, wait_for_state
+from test_correction_runtime import gate_invocation
+from test_out_of_region_labels import dropped
+
+from image_correction.automatic_review import (
+    AUTOMATIC_GATES,
+    GateOutcome,
+    read_clarification,
+    settle_automatic_exit,
+    write_clarification,
+)
+from image_correction.candidate_coordinator import CandidateCoordinator, CandidateReviewMode
+from image_correction.correction_gate import PreEditorStatus, RequirementAuditCoordinator
+from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
+from image_correction.correction_jobs_api import (
+    CorrectionClarificationDocument,
+    CorrectionJobReceipt,
+    _clarification_document,
+    create_correction_jobs_app,
+)
+from image_correction.deliverable_label import (
+    LABEL_PASSED,
+    LABEL_UNVERIFIED,
+    REASON_INTERPRETATION_UNCONFIRMED,
+    REASON_REQUEST_AMBIGUOUS,
+)
+from image_correction.requirement_ledger import (
+    CoverageVerdict,
+    PlannerClarification,
+    build_structured_requirement_ledger,
+)
+from image_correction.requirement_planner import (
+    PlannerServiceDecision,
+    RequirementPlannerService,
+    RequirementPlanningInvocation,
+    RequirementPlanningResult,
+)
+from tests.config_factories import make_requirement_planner_service
+
+State = CorrectionJobState
+QUESTION = "Where should it go?"
+NICER = "Lighting, colour or style?"
+NONE = PlannerClarification(interpretation="none", question=QUESTION)
+USABLE = PlannerClarification(interpretation="usable", question=NICER)
+HUMAN_STATES = {
+    "needs_review",
+    "awaiting_plan_review",
+    "awaiting_route_authorization",
+    "awaiting_candidate_review",
+}
+
+
+class ClarifyingPlanner(RequirementPlannerService):
+    """Labelled double: the VLM planner's reply is a structured ledger plus a chosen question."""
+
+    clarification: ClassVar[PlannerClarification | None] = None
+    untrusted: ClassVar[bool] = False
+
+    async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
+        ledger = build_structured_requirement_ledger(
+            invocation.original_prompt, max_atomic_excerpt_units=4
+        )
+        update: dict[str, Any] = {"clarification": type(self).clarification}
+        if type(self).untrusted:
+            update["coverage_verdict"] = CoverageVerdict.NEEDS_REVIEW
+        return RequirementPlanningResult(
+            ledger=ledger.model_copy(update=update),
+            decision=PlannerServiceDecision.COMPLETE,
+            fallback_used=False,
+        )
+
+
+def gate(
+    clarification: PlannerClarification | None,
+    *,
+    limit: int | None = 200,
+    auditor: ScriptedAuditor | None = None,
+    untrusted: bool = False,
+) -> tuple[RequirementAuditCoordinator, ScriptedAuditor]:
+    active = auditor or ScriptedAuditor(mode="edit")
+    planner_class = type(
+        "ScriptedClarifyingPlanner",
+        (ClarifyingPlanner,),
+        {"clarification": clarification, "untrusted": untrusted},
+    )
+    planner = make_requirement_planner_service(
+        planner_class,
+        qwen=UnusedQwenProvider(),
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
+        primary_repair_attempts=0,
+        max_attempts=4,
+    )
+    return (
+        RequirementAuditCoordinator(
+            planner=planner, auditor=active, clarification_max_characters=limit
+        ),
+        active,
+    )
+
+
+@pytest.mark.asyncio
+async def test_none_ends_planning_before_the_audit_call_and_carries_the_question(
+    tmp_path: Path,
+) -> None:
+    coordinator, auditor = gate(NONE)
+    outcome = await coordinator.run(_gate_invocation(tmp_path))
+    assert outcome.status is PreEditorStatus.NEEDS_REVIEW
+    assert outcome.reason_codes == (REASON_REQUEST_AMBIGUOUS,)
+    assert outcome.clarification == NONE
+    assert auditor.calls == 0 and outcome.review_bundle is None
+
+
+@pytest.mark.asyncio
+async def test_usable_keeps_planning_and_carries_the_question(tmp_path: Path) -> None:
+    coordinator, auditor = gate(USABLE)
+    outcome = await coordinator.run(_gate_invocation(tmp_path))
+    assert outcome.clarification == USABLE
+    assert REASON_REQUEST_AMBIGUOUS not in outcome.reason_codes
+    assert auditor.calls == 1 and outcome.review_bundle is not None
+
+
+@pytest.mark.asyncio
+async def test_a_clear_prompt_has_no_question(tmp_path: Path) -> None:
+    coordinator, auditor = gate(None)
+    outcome = await coordinator.run(_gate_invocation(tmp_path))
+    assert outcome.clarification is None and auditor.calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [NONE, USABLE], ids=["none", "usable"])
+async def test_a_switched_off_gate_ignores_the_question(tmp_path: Path, asked: Any) -> None:
+    coordinator, auditor = gate(asked, limit=None)
+    outcome = await coordinator.run(_gate_invocation(tmp_path))
+    assert outcome.clarification is None
+    assert REASON_REQUEST_AMBIGUOUS not in outcome.reason_codes
+    assert auditor.calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [NONE, USABLE], ids=["none", "usable"])
+async def test_a_question_over_the_limit_is_ignored_and_one_at_the_limit_is_kept(
+    tmp_path: Path, asked: Any
+) -> None:
+    size = len(asked.question)
+    ignored, auditor = gate(asked, limit=size - 1)
+    outcome = await ignored.run(_gate_invocation(tmp_path))
+    assert outcome.clarification is None and REASON_REQUEST_AMBIGUOUS not in outcome.reason_codes
+    assert auditor.calls == 1
+    kept, _ = gate(asked, limit=size)
+    assert (await kept.run(_gate_invocation(tmp_path))).clarification == asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [NONE, USABLE], ids=["none", "usable"])
+async def test_an_untrusted_ledger_never_ends_a_job_on_a_model_question(
+    tmp_path: Path, asked: Any
+) -> None:
+    coordinator, auditor = gate(asked, untrusted=True)
+    outcome = await coordinator.run(_gate_invocation(tmp_path))
+    assert outcome.clarification is None
+    assert REASON_REQUEST_AMBIGUOUS not in outcome.reason_codes
+    assert outcome.reason_codes == ("planner_incomplete",) and auditor.calls == 0
+
+
+def test_the_gate_refuses_an_invalid_limit() -> None:
+    for bad in (0, -1, True, 1.5, "200"):
+        with pytest.raises(ValueError, match="clarification limit"):
+            RequirementAuditCoordinator(
+                planner=gate(None)[0]._planner,
+                auditor=ScriptedAuditor(),
+                clarification_max_characters=bad,  # type: ignore[arg-type]
+            )
+
+
+def test_no_new_gate_and_no_waiting_state_was_added() -> None:
+    """R-070: the question reuses G04 (terminal) and G22 (delivered unverified)."""
+
+    assert sorted(AUTOMATIC_GATES) == [f"G{number:02d}" for number in range(1, 40)]
+    assert AUTOMATIC_GATES["G04"].outcome is GateOutcome.TERMINAL
+    assert AUTOMATIC_GATES["G22"].outcome is GateOutcome.UNVERIFIED_ELSE_TERMINAL
+    assert not [state for state in CorrectionJobState if "clarif" in state.value]
+
+
+def swap_gate(runtime: Any, coordinator: RequirementAuditCoordinator) -> None:
+    runtime._requirements.coordinator = coordinator
+
+
+@pytest.mark.asyncio
+async def test_none_fails_the_job_with_the_question_as_the_result_and_no_person(
+    project_tmp: Path,
+) -> None:
+    auditor = ScriptedAuditor(mode="edit")
+    runtime, editor, planned = effort_runtime(project_tmp, auditor=auditor)
+    swap_gate(runtime, gate(NONE, auditor=auditor)[0])
+    final = await run_dispatched(runtime, project_tmp, "ambiguous-none")
+    assert (final.state, final.reason_code) == (State.FAILED, REASON_REQUEST_AMBIGUOUS)
+    record = disposition(runtime.store, "ambiguous-none")
+    assert (record["gate_id"], record["outcome"]) == ("G04", "terminal")
+    assert record["reason_codes"] == [REASON_REQUEST_AMBIGUOUS]
+    # Best-effort is on in this profile, yet no plan-less edit answers a request with no reading.
+    assert editor.calls == 0 and planned.calls == 0 and auditor.calls == 0
+    assert_no_image(runtime.store, "ambiguous-none")
+    assert not HUMAN_STATES & set(visited_states(runtime.store, "ambiguous-none"))
+    stored = read_clarification(runtime.store, "ambiguous-none")
+    assert stored is not None and stored["question"] == QUESTION
+    shown = _clarification_document(runtime.store, final)
+    assert shown == CorrectionClarificationDocument(
+        schema_version="1", interpretation="none", question=QUESTION
+    )
+    await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_usable_continues_on_the_best_reading_and_delivers_it_unverified_with_the_question(
+    project_tmp: Path,
+) -> None:
+    auditor = ScriptedAuditor(mode="fail")
+    runtime, editor, _ = effort_runtime(project_tmp, auditor=auditor)
+    swap_gate(runtime, gate(USABLE, auditor=auditor)[0])
+    final = await run_dispatched(runtime, project_tmp, "ambiguous-usable")
+    assert final.state is State.COMPLETED_UNVERIFIED
+    record, _data = runtime.store.read_deliverable("ambiguous-usable")  # type: ignore[misc]
+    assert record.label.label == LABEL_UNVERIFIED and not record.label.is_pass
+    assert editor.calls == 1
+    assert not HUMAN_STATES & set(visited_states(runtime.store, "ambiguous-usable"))
+    assert _clarification_document(runtime.store, final) == CorrectionClarificationDocument(
+        schema_version="1", interpretation="usable", question=NICER
+    )
+    await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_switched_off_gate_changes_nothing_for_the_job(project_tmp: Path) -> None:
+    auditor = ScriptedAuditor(mode="fail")
+    runtime, editor, _ = effort_runtime(project_tmp, auditor=auditor)
+    swap_gate(runtime, gate(NONE, limit=None, auditor=auditor)[0])
+    final = await run_dispatched(runtime, project_tmp, "ambiguous-off")
+    assert final.state is State.COMPLETED_UNVERIFIED and editor.calls == 1
+    assert read_clarification(runtime.store, "ambiguous-off") is None
+    assert _clarification_document(runtime.store, final) is None
+    assert_unverified_candidate(runtime.store, "ambiguous-off", ("mask_free_best_effort",))
+    await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_clear_prompt_never_writes_a_question(project_tmp: Path) -> None:
+    auditor = ScriptedAuditor(mode="fail")
+    runtime, _editor, _ = effort_runtime(project_tmp, auditor=auditor)
+    swap_gate(runtime, gate(None, auditor=auditor)[0])
+    final = await run_dispatched(runtime, project_tmp, "clear-prompt")
+    assert read_clarification(runtime.store, "clear-prompt") is None
+    assert _clarification_document(runtime.store, final) is None
+    await runtime.close()
+
+
+async def status_over_http(
+    runtime: Any, project_tmp: Path, job_id: str, states: set[str]
+) -> dict[str, Any]:
+    app = create_correction_jobs_app(
+        runtime=runtime,
+        limits=api_limits(),
+        planning_factory=lambda submission, source_bytes: gate_invocation(
+            project_tmp, submission.planning_request, source_bytes
+        ),
+        review_resolver=lambda _authorization_id, _actor_id: None,
+        review_importer=lambda *_args: ("authorization-1", True),
+        authorize_request=authorize,
+    )
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        accepted = await client.post(
+            "/v1/correction/jobs", files=multipart(SOURCE, job_id), headers={"x-actor": "actor-1"}
+        )
+        assert accepted.status_code == 202
+        return await wait_for_state(client, job_id, states)
+
+
+@pytest.mark.asyncio
+async def test_the_receipt_carries_the_question_of_a_failed_ambiguous_job(
+    project_tmp: Path,
+) -> None:
+    auditor = ScriptedAuditor(mode="edit")
+    runtime, _editor, _ = effort_runtime(project_tmp, auditor=auditor)
+    swap_gate(runtime, gate(NONE, auditor=auditor)[0])
+    receipt = await status_over_http(runtime, project_tmp, "http-none", {"failed"})
+    assert receipt["reason_code"] == REASON_REQUEST_AMBIGUOUS
+    assert receipt["clarification"] == {
+        "schema_version": "1",
+        "interpretation": "none",
+        "question": QUESTION,
+    }
+    assert "deliverable" not in receipt
+    await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_the_receipt_carries_the_question_next_to_the_unverified_image(
+    project_tmp: Path,
+) -> None:
+    auditor = ScriptedAuditor(mode="fail")
+    runtime, _editor, _ = effort_runtime(project_tmp, auditor=auditor)
+    swap_gate(runtime, gate(USABLE, auditor=auditor)[0])
+    receipt = await status_over_http(runtime, project_tmp, "http-usable", {"completed_unverified"})
+    assert receipt["clarification"] == {
+        "schema_version": "1",
+        "interpretation": "usable",
+        "question": NICER,
+    }
+    assert receipt["deliverable"]["label"] == LABEL_UNVERIFIED
+    await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_without_a_question_keeps_its_bytes(project_tmp: Path) -> None:
+    auditor = ScriptedAuditor(mode="fail")
+    runtime, _editor, _ = effort_runtime(project_tmp, auditor=auditor)
+    swap_gate(runtime, gate(None, auditor=auditor)[0])
+    receipt = await status_over_http(runtime, project_tmp, "http-clear", {"completed_unverified"})
+    assert "clarification" not in receipt
+    await runtime.close()
+
+
+def test_the_receipt_model_omits_an_absent_question_and_refuses_a_malformed_one() -> None:
+    base = {
+        "job_id": "job-1",
+        "state": "failed",
+        "reason_code": None,
+        "candidate_index": 0,
+        "cancel_requested": False,
+        "etag": "0" * 64,
+        "version": 1,
+    }
+    assert "clarification" not in CorrectionJobReceipt(**base).model_dump(mode="json")
+    for bad in (
+        {"schema_version": "2", "interpretation": "none", "question": "q"},
+        {"schema_version": "1", "interpretation": "maybe", "question": "q"},
+        {"schema_version": "1", "interpretation": "none", "question": ""},
+        {"schema_version": "1", "interpretation": "none", "question": "q", "extra": 1},
+    ):
+        with pytest.raises(ValueError):
+            CorrectionJobReceipt(**base, clarification=bad)  # type: ignore[arg-type]
+
+
+async def settle_through_coordinator(
+    project_tmp: Path,
+    job_id: str,
+    stored: str | None,
+    execute: Callable[[Any], Any] = lambda ctx: passed_result(ctx.job_id),
+    *,
+    mode: str | None = "automatic",
+) -> tuple[Any, Any]:
+    store = job_store(project_tmp)
+    job = queue_candidate(store, job_id, "sdxl", candidate_review_mode=mode)
+    if stored is not None:
+        text = {"usable": NICER, "none": QUESTION}[stored]
+        write_clarification(store, job_id, interpretation=stored, question=text)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route("sdxl", execute, lambda: None),),
+        settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    return store, outcome
+
+
+@pytest.mark.asyncio
+async def test_a_usable_reading_is_delivered_unverified_never_passed(project_tmp: Path) -> None:
+    store, outcome = await settle_through_coordinator(project_tmp, "g22-usable", "usable")
+    assert (outcome.state, outcome.reason_code) == (
+        State.COMPLETED_UNVERIFIED,
+        REASON_INTERPRETATION_UNCONFIRMED,
+    )
+    record = disposition(store, "g22-usable")
+    assert record["gate_id"] == "G22" and record["passed_automated_checks"] is False
+    delivered = store.read_deliverable("g22-usable")
+    assert delivered is not None
+    assert delivered[0].label.label == LABEL_UNVERIFIED and not delivered[0].label.is_pass
+    assert REASON_INTERPRETATION_UNCONFIRMED in delivered[0].label.reason_codes
+    assert _clarification_document(store, outcome) is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [None, "none"])
+async def test_without_a_usable_question_a_clean_result_still_passes(
+    project_tmp: Path, stored: str | None
+) -> None:
+    store, outcome = await settle_through_coordinator(project_tmp, f"g22-{stored}", stored)
+    assert (outcome.state, outcome.reason_code) == (
+        State.COMPLETED,
+        "candidate_accepted_automatically",
+    )
+    delivered = store.read_deliverable(f"g22-{stored}")
+    assert delivered is not None and delivered[0].label.label == LABEL_PASSED
+
+
+@pytest.mark.asyncio
+async def test_a_usable_question_does_not_hide_a_failure(project_tmp: Path) -> None:
+    _store, outcome = await settle_through_coordinator(
+        project_tmp, "g22-failure", "usable", lambda ctx: technical_failure(ctx.job_id)
+    )
+    assert outcome.reason_code != REASON_INTERPRETATION_UNCONFIRMED
+
+
+@pytest.mark.asyncio
+async def test_an_unfrozen_job_is_not_demoted_by_the_question(project_tmp: Path) -> None:
+    """Only an automatic job has the exits; any other job keeps its own review path."""
+
+    _store, outcome = await settle_through_coordinator(
+        project_tmp, "g22-unfrozen", "usable", mode=None
+    )
+    assert outcome.reason_code != REASON_INTERPRETATION_UNCONFIRMED
+
+
+@pytest.mark.asyncio
+async def test_the_question_is_shown_only_in_the_two_cases(project_tmp: Path) -> None:
+    """A stored question on any other job state or reason reads as absent on the receipt."""
+
+    # A pass with a stored `none` question (cannot happen by construction; defence in depth).
+    store, passed = await settle_through_coordinator(project_tmp, "only-passed", "none")
+    assert passed.state is State.COMPLETED and _clarification_document(store, passed) is None
+
+    # Unverified with a stored `none` question: the interpretation does not match the state.
+    store, unverified = await settle_through_coordinator(
+        project_tmp, "only-unverified-none", "none", dropped
+    )
+    assert unverified.state is State.COMPLETED_UNVERIFIED
+    assert _clarification_document(store, unverified) is None
+
+    # Failed for another reason with either stored question.
+    for stored in ("usable", "none"):
+        store = job_store(project_tmp)
+        job = queue_candidate(
+            store, f"only-failed-{stored}", "sdxl", candidate_review_mode="automatic"
+        )
+        write_clarification(
+            store,
+            job.job_id,
+            interpretation=stored,
+            question={"usable": NICER, "none": QUESTION}[stored],
+        )
+        failed = settle_automatic_exit(
+            store, job.job_id, gate_id="G01", reason_code="planning_requires_review"
+        )
+        assert failed.state is State.FAILED
+        assert _clarification_document(store, failed) is None
+
+    # Failed as `request_ambiguous` but holding a `usable` record: mismatch, not shown.
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "only-ambiguous-usable", "sdxl", candidate_review_mode="automatic")
+    write_clarification(store, job.job_id, interpretation="usable", question=NICER)
+    failed = settle_automatic_exit(
+        store, job.job_id, gate_id="G04", reason_code=REASON_REQUEST_AMBIGUOUS
+    )
+    assert failed.reason_code == REASON_REQUEST_AMBIGUOUS
+    assert _clarification_document(store, failed) is None
+
+    # Failed as `request_ambiguous` with no stored record: nothing to show.
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "only-ambiguous-bare", "sdxl", candidate_review_mode="automatic")
+    failed = settle_automatic_exit(
+        store, job.job_id, gate_id="G04", reason_code=REASON_REQUEST_AMBIGUOUS
+    )
+    assert _clarification_document(store, failed) is None
+    assert not [
+        item
+        for item in store.artifacts_for_job(job.job_id)
+        if item.kind is CorrectionArtifactKind.CLARIFICATION
+    ]

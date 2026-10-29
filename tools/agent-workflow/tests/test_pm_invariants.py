@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -18,13 +19,24 @@ from typing import Any
 import pm_invariants as pi
 import pytest
 from conftest import git
+from hypothesis import assume, given
+from hypothesis import strategies as st
 
 HOOK = Path(pi.__file__).resolve()
 SHIPPED = pi.DEFAULT_CONFIG
 NOW = time.time()
-SUPERVISOR = r"powershell.exe -NoProfile -File D:\Project\tools\agent-workflow\pm-supervisor.ps1 -ExitOnEvent"
-WATCHER = "pwsh -File C:/x/ci_wait_private.ps1 -Run 123"
 NOTHING: list[str] = ["python -m http.server", "code.exe"]
+FOREIGN = "D:\\Other\\Project"  # another project on the same machine (test-only path)
+
+
+def sup(root: Path) -> str:
+    """A supervisor command line that names the project, as an absolute-path start does."""
+    tool = os.path.join(str(root), "tools", "agent-workflow", "pm-supervisor.ps1")
+    return f"powershell.exe -NoProfile -File {tool} -ExitOnEvent"
+
+
+def watcher(root: Path) -> str:
+    return f"pwsh -File {os.path.join(str(root), '.tmp', 'pm-scripts', 'ci_wait_private.ps1')} -Run 123"
 
 
 def procs(*lines: str) -> pi.Processes:
@@ -134,7 +146,7 @@ def test_busy_worker_without_supervisor_says_start_it(world: Path) -> None:
 def test_supervisor_process_silences_rule_a(world: Path) -> None:
     busy_worker(world)
     note(world, 1)
-    quiet(world, processes=procs(*NOTHING, SUPERVISOR))
+    quiet(world, processes=procs(*NOTHING, sup(world)))
 
 
 def test_unknown_process_list_is_not_a_violation(world: Path) -> None:
@@ -155,19 +167,130 @@ def test_unknown_process_list_is_not_a_violation(world: Path) -> None:
 def test_marker_must_be_a_whole_file_name(world: Path, line: str) -> None:
     busy_worker(world)
     note(world, 1)
-    assert "start the supervisor" in go(world, processes=procs(line))
+    assert "start the supervisor" in go(world, processes=procs(f"{world} {line}"))
 
 
 def test_marker_matching_is_case_insensitive_and_path_agnostic(world: Path) -> None:
     for line in (
-        '"C:\\a b\\PM-Supervisor.PS1"',
-        "/home/u/tools/pm-supervisor.ps1 -x",
-        "pwsh pm-supervisor.ps1",
+        f'"{world}\\a b\\PM-Supervisor.PS1"',
+        f"{world}/tools/pm-supervisor.ps1 -x",
+        f"pwsh {world}/pm-supervisor.ps1",
     ):
         busy_worker(world)
         note(world, 1)
         forget_check(world)
         quiet(world, processes=procs(line))
+
+
+FOREIGN_SUPERVISORS = [
+    rf"powershell.exe -NoProfile -File {FOREIGN}\tools\agent-workflow\pm-supervisor.ps1 -ExitOnEvent",
+    "pwsh -File .tmp/pm-scripts/pm-supervisor.ps1 -MaxMinutes 45",  # a relative start names no project
+    "& .tmp/pm-scripts/pm-supervisor.ps1 -ExitOnEvent",
+]
+
+
+@pytest.mark.parametrize("line", FOREIGN_SUPERVISORS)
+def test_a_foreign_or_relative_supervisor_command_line_does_not_count(
+    world: Path, line: str
+) -> None:
+    """The process list is machine-wide: another project's supervisor has the same script name."""
+    busy_worker(world)
+    note(world, 1)
+    assert "start the supervisor" in go(world, processes=procs(*NOTHING, line))
+
+
+def test_a_root_that_only_starts_like_ours_is_not_ours(world: Path) -> None:
+    busy_worker(world)
+    note(world, 1)
+    lookalike = Path(f"{world}2")
+    assert "start the supervisor" in go(world, processes=procs(sup(lookalike)))
+    forget_check(world)
+    quiet(world, processes=procs(sup(world)))
+
+
+def heartbeat(
+    root: Path, pid: int, created: float | None, name: str = "pm-supervisor.json"
+) -> Path:
+    """The record pm-supervisor.ps1 writes: pid plus the creation time of that process (epoch seconds)."""
+    path = state(root) / name
+    body = {"pid": pid, **({} if created is None else {"created": created}), "root": str(root)}
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return path
+
+
+def test_a_live_heartbeat_counts_without_any_command_line(world: Path) -> None:
+    busy_worker(world)
+    note(world, 1)
+    heartbeat(world, os.getpid(), own_start())
+    quiet(world, processes=procs(*NOTHING))
+    forget_check(world)
+    quiet(world, processes=no_list)  # the record needs no process list at all
+
+
+def test_a_heartbeat_of_an_exited_supervisor_does_not_count(world: Path) -> None:
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    created = pi.load_cli_worker().process_start(child.pid)
+    child.wait(timeout=30)
+    busy_worker(world)
+    note(world, 1)
+    heartbeat(world, child.pid, created or NOW)
+    assert "start the supervisor" in go(world, processes=procs(*NOTHING))
+
+
+def test_a_heartbeat_whose_pid_was_reused_does_not_count(world: Path) -> None:
+    """The PID runs, but it is not the process that wrote the record: PID reuse is not liveness."""
+    busy_worker(world)
+    note(world, 1)
+    heartbeat(world, os.getpid(), own_start() - 3600)
+    assert "start the supervisor" in go(world, processes=procs(*NOTHING))
+
+
+@pytest.mark.parametrize("created", [None, "5", True, -1.0])
+def test_a_heartbeat_without_a_usable_creation_time_does_not_count(
+    world: Path, created: Any
+) -> None:
+    busy_worker(world)
+    note(world, 1)
+    path = heartbeat(world, os.getpid(), None)
+    body = json.loads(path.read_text(encoding="utf-8"))
+    if created is not None:
+        body["created"] = created
+    path.write_text(json.dumps(body), encoding="utf-8")
+    assert "start the supervisor" in go(world, processes=procs(*NOTHING))
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "not json", "[1]", "null", "[" * 100000, "\x00\x00"],
+    ids=["empty", "not-json", "list", "null", "deep-nesting", "nul-bytes"],
+)
+def test_a_damaged_heartbeat_does_not_count_and_does_not_crash(world: Path, text: str) -> None:
+    busy_worker(world)
+    note(world, 1)
+    (state(world) / "pm-supervisor.json").write_text(text, encoding="utf-8")
+    assert "start the supervisor" in go(world, processes=procs(*NOTHING))
+
+
+def test_the_heartbeat_file_name_comes_from_the_configuration(world: Path, tmp_path: Path) -> None:
+    busy_worker(world)
+    note(world, 1)
+    heartbeat(world, os.getpid(), own_start(), name="mine.json")
+    assert "start the supervisor" in go(
+        world, processes=procs(*NOTHING)
+    )  # the shipped name is absent
+    forget_check(world)
+    quiet(world, cfg=config(tmp_path, supervisor_heartbeat_file="mine.json"), processes=procs())
+
+
+def test_a_heartbeat_of_another_projects_state_directory_is_not_read(
+    world: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "other"
+    (other / ".tmp" / "pm-state").mkdir(parents=True)
+    heartbeat(other, os.getpid(), own_start())
+    busy_worker(world)
+    note(world, 1)
+    assert "start the supervisor" in go(world, processes=procs(*NOTHING))
 
 
 def test_busy_worker_with_dead_launcher_is_not_running_work(world: Path) -> None:
@@ -216,11 +339,11 @@ def test_agy_job_with_done_is_not_work(world: Path) -> None:
 
 def test_running_ci_watcher_counts_as_work(world: Path) -> None:
     note(world, 1)
-    out = go(world, processes=procs(WATCHER))
+    out = go(world, processes=procs(watcher(world)))
     assert "CI watcher" in out
     assert "start the supervisor" in out
     forget_check(world)
-    quiet(world, processes=procs(WATCHER, SUPERVISOR))
+    quiet(world, processes=procs(watcher(world), sup(world)))
 
 
 @pytest.mark.parametrize("registry", ["", "not json", "[1]", '{"a": 1}', "null"])
@@ -236,7 +359,7 @@ def test_damaged_registries_are_ignored(world: Path, registry: str) -> None:
 def test_old_note_while_work_runs(world: Path) -> None:
     busy_worker(world)
     note(world, 90)
-    out = go(world, processes=procs(SUPERVISOR))
+    out = go(world, processes=procs(sup(world)))
     assert "update the continuation note" in out
     assert "90 min" in out
     assert "supervisor" not in out
@@ -245,15 +368,15 @@ def test_old_note_while_work_runs(world: Path) -> None:
 def test_fresh_note_is_quiet_and_boundary_is_inclusive(world: Path) -> None:
     busy_worker(world)
     note(world, 59)
-    quiet(world, processes=procs(SUPERVISOR))
+    quiet(world, processes=procs(sup(world)))
     forget_check(world)
     note(world, 60)
-    assert "update the continuation note" in go(world, processes=procs(SUPERVISOR))
+    assert "update the continuation note" in go(world, processes=procs(sup(world)))
 
 
 def test_missing_note_while_work_runs(world: Path) -> None:
     busy_worker(world)
-    out = go(world, processes=procs(SUPERVISOR))
+    out = go(world, processes=procs(sup(world)))
     assert "is missing" in out
     assert "update the continuation note" in out
 
@@ -300,7 +423,9 @@ def test_old_unpushed_commit_without_ci_watcher(repo_with_upstream: Path) -> Non
 
 def test_ci_watcher_silences_rule_b(repo_with_upstream: Path) -> None:
     commit_at(repo_with_upstream, "a.txt", NOW - 45 * 60)
-    out = go(repo_with_upstream, processes=procs(WATCHER, SUPERVISOR))
+    out = go(
+        repo_with_upstream, processes=procs(watcher(repo_with_upstream), sup(repo_with_upstream))
+    )
     assert "push and run CI" not in out
 
 
@@ -425,9 +550,117 @@ def test_nothing_unpushed_is_quiet(repo_with_upstream: Path) -> None:
 
 
 def test_no_upstream_is_quiet(world: Path) -> None:
+    """No remote at all: there is nowhere to push, and counting the whole history would be noise."""
     git(world, "init", "-q", "-b", "main")
     commit_at(world, "a.txt", NOW - 500 * 60)
     quiet(world)
+
+
+def test_a_branch_without_upstream_reports_its_unpushed_commits(repo_with_upstream: Path) -> None:
+    git(repo_with_upstream, "switch", "-q", "-c", "feature")
+    commit_at(repo_with_upstream, "a.txt", NOW - 45 * 60)
+    commit_at(repo_with_upstream, "b.txt", NOW - 5 * 60)
+    out = go(repo_with_upstream)
+    assert "push and run CI" in out
+    assert "2 unpushed" in out
+    assert "45 min" in out
+
+
+def test_a_never_pushed_repository_with_a_remote_reports_every_commit(
+    world: Path, tmp_path: Path
+) -> None:
+    bare = tmp_path / "origin.git"
+    bare.mkdir()
+    git(bare, "init", "-q", "--bare", "-b", "main")
+    git(world, "init", "-q", "-b", "main")
+    commit_at(world, "a.txt", NOW - 90 * 60)
+    git(world, "remote", "add", "origin", str(bare))
+    out = go(world)
+    assert "1 unpushed" in out and "90 min" in out
+
+
+def test_a_branch_that_lost_its_upstream_still_reports(repo_with_upstream: Path) -> None:
+    git(repo_with_upstream, "branch", "--unset-upstream")
+    commit_at(repo_with_upstream, "a.txt", NOW - 45 * 60)
+    assert "1 unpushed" in go(repo_with_upstream)
+
+
+def test_a_new_branch_without_new_commits_is_quiet(repo_with_upstream: Path) -> None:
+    git(repo_with_upstream, "switch", "-q", "-c", "feature")
+    quiet(repo_with_upstream)
+
+
+def test_a_young_commit_on_a_branch_without_upstream_is_quiet(repo_with_upstream: Path) -> None:
+    git(repo_with_upstream, "switch", "-q", "-c", "feature")
+    commit_at(repo_with_upstream, "a.txt", NOW - 10 * 60)
+    quiet(repo_with_upstream)
+
+
+@pytest.fixture
+def github_repo(repo_with_upstream: Path) -> Path:
+    """The remote URL names `me/proj`; nothing is fetched, so no network is used."""
+    git(repo_with_upstream, "remote", "set-url", "origin", "https://github.com/me/proj.git")
+    commit_at(repo_with_upstream, "a.txt", NOW - 45 * 60)
+    return repo_with_upstream
+
+
+def gh_config(tmp_path: Path) -> Path:
+    return config(tmp_path, ci_watcher_markers=["gh run watch"])
+
+
+def test_a_foreign_gh_run_watch_does_not_count_as_our_ci_watcher(
+    github_repo: Path, tmp_path: Path
+) -> None:
+    cfg = gh_config(tmp_path)
+    for line in (
+        "gh run watch 99 -R other/repo",
+        "gh run watch 99 -R me/proj-fork",
+        "gh run watch 99",  # the repository is the working directory's: the command line cannot say which
+        "gh run watch 99 -R other/proj",
+    ):
+        forget_check(github_repo)
+        assert "push and run CI" in go(github_repo, cfg=cfg, processes=procs(line)), line
+
+
+def test_a_gh_run_watch_naming_our_repository_counts(github_repo: Path, tmp_path: Path) -> None:
+    cfg = gh_config(tmp_path)
+    for line in ("gh run watch 99 -R me/proj", "gh  run   watch 99 --repo ME/Proj"):
+        forget_check(github_repo)
+        out = go(github_repo, cfg=cfg, processes=procs(line, sup(github_repo)))
+        assert "push and run CI" not in out, line
+
+
+@pytest.mark.parametrize(
+    ("url", "named"),
+    [
+        ("https://github.com/me/proj.git", True),
+        ("https://user@github.com/me/proj", True),
+        ("git@github.com:me/proj.git", True),
+        ("ssh://git@github.com:22/me/proj.git", True),
+        ("git://example.org/me/proj.git/", True),
+        ("/some/where/me/proj.git", False),
+        ("C:\\some\\where\\me\\proj.git", False),
+        ("file:///some/where/me/proj.git", False),
+        ("../proj", False),
+    ],
+)
+def test_the_repository_name_is_read_from_a_remote_url_only(
+    world: Path, url: str, named: bool
+) -> None:
+    git(world, "init", "-q", "-b", "main")
+    git(world, "remote", "add", "origin", url)
+    identity = pi.project_identity(world, 30)
+    assert pi.names_project("gh run watch 1 -R me/proj", identity) is named
+
+
+def test_the_root_in_either_slash_form_names_the_project(world: Path) -> None:
+    identity = pi.project_identity(world, 30)
+    text = str(world)
+    for form in (text, text.replace("\\", "/"), text.replace("/", "\\")):
+        assert pi.names_project(f'pwsh -File "{form}{os.sep}x.ps1"', identity), form
+        assert pi.names_project(f"pwsh -File {form}", identity), form
+    assert not pi.names_project(f"pwsh -File {text}-other{os.sep}x.ps1", identity)
+    assert not pi.names_project(f"pwsh -File x{text}{os.sep}x.ps1", identity)
 
 
 def test_unpushed_age_override(repo_with_upstream: Path, tmp_path: Path) -> None:
@@ -570,17 +803,18 @@ def test_shipped_values() -> None:
     ) == (10, 30, 60)
     assert cfg["supervisor_markers"] == ["pm-supervisor.ps1"]
     assert cfg["ci_watcher_markers"] == ["ci_wait_private.ps1"]
+    assert cfg["supervisor_heartbeat_file"] == "pm-supervisor.json"
 
 
 def test_note_age_and_marker_overrides(world: Path, tmp_path: Path) -> None:
     busy_worker(world)
     note(world, 30)
     cfg = config(tmp_path, note_age_minutes=20, supervisor_markers=["my-supervisor.sh"])
-    out = go(world, cfg=cfg, processes=procs("bash /x/my-supervisor.sh"))
+    out = go(world, cfg=cfg, processes=procs(f"bash {world}/my-supervisor.sh"))
     assert "update the continuation note" in out
     assert "supervisor process" not in out
     forget_check(world)
-    assert "start the supervisor" in go(world, cfg=cfg, processes=procs(SUPERVISOR))
+    assert "start the supervisor" in go(world, cfg=cfg, processes=procs(sup(world)))
 
 
 def _broken(field: str, value: Any) -> dict[str, Any]:
@@ -604,7 +838,15 @@ REFUSED = [
     ("supervisor_markers", [""]),
     ("ci_watcher_markers", "ci_wait_private.ps1"),
     ("ci_watcher_markers", [3]),
-    ("schema_version", 2),
+    ("schema_version", 1),
+    ("schema_version", 3),
+    ("supervisor_heartbeat_file", ""),
+    ("supervisor_heartbeat_file", " x.json"),
+    ("supervisor_heartbeat_file", "sub/x.json"),
+    ("supervisor_heartbeat_file", "..\\x.json"),
+    ("supervisor_heartbeat_file", ".."),
+    ("supervisor_heartbeat_file", "C:x.json"),
+    ("supervisor_heartbeat_file", 5),
 ]
 
 
@@ -621,7 +863,9 @@ def test_invalid_value_is_refused_and_the_hook_prints_one_line(
     assert "\n" not in out
 
 
-@pytest.mark.parametrize("field", [*pi.INT_FIELDS, *pi.LIST_FIELDS, "schema_version"])
+@pytest.mark.parametrize(
+    "field", [*pi.INT_FIELDS, *pi.LIST_FIELDS, *pi.STR_FIELDS, "schema_version"]
+)
 def test_missing_value_is_refused(tmp_path: Path, world: Path, field: str) -> None:
     data = json.loads(SHIPPED.read_text(encoding="utf-8"))
     del data[field]
@@ -771,18 +1015,25 @@ def test_real_busy_worker_without_supervisor_end_to_end(world: Path, tmp_path: P
 
 def test_process_listing_finds_a_real_child_by_its_command_line() -> None:
     marker = "pm-invariants-probe-3f9a.ps1"
+    ours = pi.Identity(
+        (re.compile(re.escape(marker)),)
+    )  # the child's command line names the "project"
+    foreign = pi.Identity((re.compile("no-such-project-7c1f"),))
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", marker])
     try:
         lines: list[str] | None = None
         deadline = time.time() + 30
         while time.time() < deadline:
             lines = pi.process_command_lines(25)
-            if lines is not None and pi.marker_running(lines, [marker]):
+            if lines is not None and pi.marker_running(lines, [marker], ours):
                 break
             time.sleep(0.5)
         assert lines is not None, "this platform gave no process list"
-        assert pi.marker_running(lines, [marker])
-        assert not pi.marker_running(lines, ["pm-invariants-probe-absent.ps1"])
+        assert pi.marker_running(lines, [marker], ours)
+        assert not pi.marker_running(lines, ["pm-invariants-probe-absent.ps1"], ours)
+        assert not pi.marker_running(
+            lines, [marker], foreign
+        )  # another project's process is not ours
     finally:
         child.terminate()
         child.wait(timeout=30)
@@ -825,3 +1076,40 @@ def test_launcher_gone_fails_quiet_when_cli_worker_cannot_be_loaded(
 ) -> None:
     monkeypatch.setattr(pi, "load_cli_worker", lambda: (_ for _ in ()).throw(OSError("missing")))
     assert pi.launcher_gone({"launcher_pid": 1}) is False
+
+
+# -- property tests (decision 130): the marker / heartbeat decision ----------------------------------------------
+
+PROJECT_ROOT = Path(os.sep + "work" + os.sep + "proj")
+PROJECT = pi.project_identity(PROJECT_ROOT, 5)
+FREE_TEXT = st.text(
+    st.characters(blacklist_categories=("Cs",), blacklist_characters="\x00"), max_size=40
+)
+MARKERS = st.sampled_from(["pm-supervisor.ps1", "ci_wait_private.ps1", "gh run watch"])
+
+
+@given(prefix=FREE_TEXT, suffix=FREE_TEXT, marker=MARKERS)
+def test_property_a_marker_line_that_does_not_name_the_project_never_counts(
+    prefix: str, suffix: str, marker: str
+) -> None:
+    """Fail-closed invariant: no root and no owner/repo in the line means the process is not ours."""
+    line = f"{prefix} {marker} {suffix}"
+    assume("work" not in line.lower())
+    assert pi.marker_running([line], [marker], PROJECT) is False
+
+
+@given(prefix=FREE_TEXT, suffix=FREE_TEXT, marker=MARKERS, slash=st.sampled_from(["/", "\\"]))
+def test_property_a_marker_line_that_names_the_project_always_counts(
+    prefix: str, suffix: str, marker: str, slash: str
+) -> None:
+    root = str(PROJECT_ROOT).replace("/", slash).replace("\\", slash)
+    assert pi.marker_running([f"{prefix} {root} {marker} {suffix}"], [marker], PROJECT) is True
+
+
+@given(text=FREE_TEXT)
+def test_property_arbitrary_heartbeat_text_is_never_liveness_and_never_raises(
+    tmp_path_factory: pytest.TempPathFactory, text: str
+) -> None:
+    folder = tmp_path_factory.mktemp("hb")
+    (folder / "pm-supervisor.json").write_text(text, encoding="utf-8")
+    assert pi.supervisor_alive(folder, "pm-supervisor.json") is False

@@ -20,6 +20,7 @@ from image_correction import best_effort_edit as effort
 from image_correction.audit_plan import RegionKind, RequirementStatus
 from image_correction.automatic_review import (
     GLOBAL_STRUCTURE_CHECK_UNQUALIFIED,
+    read_clarification,
     record_automatic_pass,
     settle_automatic_exit,
     write_disposition,
@@ -47,7 +48,10 @@ from image_correction.correction_pipeline import (
     attempt_stage_timings,
     editor_placed_settled,
 )
-from image_correction.deliverable_label import REASON_EDITOR_MASK_REQUIRED
+from image_correction.deliverable_label import (
+    REASON_EDITOR_MASK_REQUIRED,
+    REASON_INTERPRETATION_UNCONFIRMED,
+)
 from image_correction.deterministic_composite import (
     CANDIDATE_ROUTE_UNSUPPORTED,
     COMPOSITE_PRECALL_REFUSALS,
@@ -67,6 +71,10 @@ from image_correction.deterministic_composite import (
     verify_composite_outcome,
 )
 from image_correction.editor_contracts import EditorResultStatus, EditorSupportCode
+from image_correction.global_structure_metrics import (
+    GlobalStructureParameters,
+    measure_global_structure,
+)
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
     JsonDepthError,
@@ -76,6 +84,7 @@ from image_correction.json_depth import (
 from image_correction.masking import MaskValidationError, combine_masks
 from image_correction.placement_verification import PLACEMENT_INDEPENDENTLY_VERIFIED
 from image_correction.reference_prompt_compiler import editor_prompt_record
+from image_correction.requirement_ledger import CLARIFICATION_USABLE
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.result_gate import EDITOR_PLACED_UNVERIFIED_REASON, FinalResultStatus
 from image_correction.technical_verifier import (
@@ -381,10 +390,17 @@ class CandidateCoordinatorSettings:
     # Decision 502. Safety-bound: absent means an automatic ADD placement never passes (it ends
     # at G17 unverified); production wiring passes ``automatic_add.post_edit_verification``.
     placement_verification: PlacementVerificationPolicy | None = None
+    # R-028 (decision 512). Safety-bound: absent means no pixel evidence can be re-gated, so a
+    # global edit never auto-passes; production wiring passes ``correction.global_structure``.
+    global_structure: GlobalStructureParameters | None = None
 
     def __post_init__(self) -> None:
         if type(self.allow_global_edit) is not bool:
             raise ValueError("deployment global permission must be boolean")
+        if self.global_structure is not None and not isinstance(
+            self.global_structure, GlobalStructureParameters
+        ):
+            raise TypeError("global structure parameters are invalid")
         if self.placement_verification is not None:
             from image_correction.placement_verification import PlacementVerificationPolicy
 
@@ -980,6 +996,15 @@ class CandidateCoordinator:
                     reason_code="candidate_outcome_ambiguous",
                 )
             if result.job_id != job_id:
+                if automatic_exits:
+                    # R-260: this attempt's result is untrusted, but an earlier route's
+                    # retained candidate is still returned unverified (else FAILED).
+                    return self._automatic_exit(
+                        job_id,
+                        "G14",
+                        "candidate_job_identity_mismatch",
+                        expected_etag=current.etag,
+                    )
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.FAILED,
@@ -1325,6 +1350,21 @@ class CandidateCoordinator:
                     # stays in the verification list (it normally reads violated first).
                     return self._automatic_exit(
                         job_id, "G22", OUT_OF_REGION_DROPPED, expected_etag=current.etag
+                    )
+                if (
+                    automatic_exits
+                    and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+                    and (stored := read_clarification(self._store, job_id)) is not None
+                    and stored["interpretation"] == CLARIFICATION_USABLE
+                ):
+                    # R-260: the planner chose a best reading of an unclear prompt, so even a
+                    # clean result confirms only that reading; it is delivered unverified,
+                    # next to the advisory question, never passed.
+                    return self._automatic_exit(
+                        job_id,
+                        "G22",
+                        REASON_INTERPRETATION_UNCONFIRMED,
+                        expected_etag=current.etag,
                     )
                 if (
                     review_mode is CandidateReviewMode.AUTOMATIC
@@ -3420,10 +3460,41 @@ class CandidateCoordinator:
                 ResultGateInput,
                 apply_result_gate,
             )
+            from image_correction.structural_verification import GlobalStructurePixelInput
             from image_correction.support_assembly import _preservation_bindings
             from image_correction.verification_contracts import FrozenRequirement
 
             _, goals, _ = _preservation_bindings(plan.plan)
+            # R-028 (decision 512): the recorded pixel report is measured again from the stored
+            # source and the stored raw candidate (a record is never trusted for its numbers) and
+            # re-gated against the thresholds of THIS deployment, never against any carried by the
+            # record. ``structure_verified`` passes nothing without a report; the unverified-only
+            # policy replays one if present.
+            recorded = decision.structural_verification
+            pixel_report = None if recorded is None else recorded.pixel
+            pixels = None
+            if pixel_report is not None:
+                if self._settings.global_structure is None:
+                    return False
+                sources = self._artifact_bytes(result.job_id, CorrectionArtifactKind.SOURCE_IMAGE)
+                if (
+                    len(sources) != 1
+                    or sources[0][0] != technical.source_sha256
+                    or measure_global_structure(
+                        sources[0][1], candidate.data, self._settings.global_structure
+                    )
+                    != pixel_report
+                ):
+                    return False
+                pixels = GlobalStructurePixelInput(
+                    parameters=self._settings.global_structure,
+                    report=pixel_report,
+                    # The pipeline gated with the same profile mode; a different mode re-gates to
+                    # a different decision and the replay refuses it.
+                    decides=self._settings.automatic_global_pass == "structure_verified",
+                )
+            elif self._settings.automatic_global_pass == "structure_verified":
+                return False
             fresh = apply_result_gate(
                 ResultGateInput(
                     execution_status=CandidateExecutionStatus.READY,
@@ -3437,6 +3508,7 @@ class CandidateCoordinator:
                     # re-gate; an advisory pass therefore never re-gates equal (fail closed).
                     optional_policy=BLOCK_OPTIONAL_CHECKS,
                     require_global_structure=True,
+                    global_structure_pixels=pixels,
                     technical_report=technical,
                     visual_report=visual,
                 )
@@ -3782,6 +3854,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         allow_global_edit=resolved.settings.policy.allow_global_edit,
         best_effort_edit=correction.best_effort_edit.enabled,
         automatic_global_pass=correction.review.automatic_global_pass,
+        global_structure=correction.global_structure,
         automatic_count_pass="count_verified" if attest else None,
         count_route=block.route,
         editor_placed_count=block.enforcement.editor_placed_add,

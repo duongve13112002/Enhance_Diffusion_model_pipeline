@@ -48,6 +48,7 @@ from image_correction.merged_vlm_references import ConceptBinding, MergedCallRes
 from image_correction.merged_vlm_repair import (
     UNREPAIRABLE_CODES,
     render_merged_repair,
+    repair_flag_refusal,
     repair_verdict_refusal,
 )
 from image_correction.prompts import PromptEnvelope
@@ -1215,7 +1216,8 @@ class MergedVlmService:
 
         Returns ``None`` when the reply is accepted (``state.reply`` and ``state.ledger`` are
         set) or the closed failure code. ``hold`` is a repair: its verdicts may not be looser than
-        those of ``first`` (``None`` when the first reply produced no verdicts).
+        those of ``first`` and its plan may not raise an edit flag ``first`` did not set (``None``
+        when the first reply produced no verdicts or plan).
         """
 
         planning = self._planning
@@ -1280,6 +1282,27 @@ class MergedVlmService:
                 max_uncovered_unit_fraction=planning.max_uncovered_unit_fraction,
                 escalation_trigger=trigger,
             )
+            if hold and binding.trusted and binding.ledger is not None:
+                # F-REMOVAL: a repair may keep an edit flag of the first reply, never raise one.
+                refusal = repair_flag_refusal(
+                    step.original,
+                    first,
+                    binding.ledger,
+                    max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
+                )
+                if refusal is not None:
+                    state.attempts.append(
+                        PlannerAttemptEvidence(
+                            provider_id=descriptor.provider_id,
+                            model_id=descriptor.model_id,
+                            runtime_revision=descriptor.runtime_revision,
+                            attempt=kind,
+                            outcome=PlannerAttemptOutcome.DOMAIN_FAILURE,
+                            response_sha256=completion.sha256,
+                            escalation_trigger=trigger,
+                        )
+                    )
+                    return refusal
             state.attempts.append(binding.attempt)
             if not binding.trusted or binding.ledger is None:
                 return PLAN_UNTRUSTED
