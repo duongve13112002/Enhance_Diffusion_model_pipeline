@@ -167,3 +167,85 @@ No configuration key is added, removed or read differently, so the per-user-valu
 - No paid call, no GPU, no model; `ANTHROPIC_BASE_URL` unset; no `.secrets/` access; no Git write.
 - Live Haiku behaviour and the V18 prompt example: out of scope.
 - Review round (decision 130 pre-mortem was adopted above; the code reviewers are the PM's).
+
+## T-PLANNER-OBS review 1 (reviewer 2 of 2, Claude Sonnet 5.5; `git diff db7645e0..0e98c189`; decision 112 single pass)
+
+Setup: project `.venv`, `PYTHONPATH` = worktree `src` (import origin asserted), `ANTHROPIC_BASE_URL` unset, CPU, no paid call, no source edit, no Git write. Probes and mutants ran from `.tmp/planner-obs-rev2/` (scratch copy for mutants, removed after).
+
+### Findings (most severe first)
+
+**F1 - P1 - three ratchet tests fail: new caps/defaults are unclassified (CLAUDE.md section 5 "unclassified literal fails the task"; CI red).** Evidence `reproduced`:
+`pytest tests/unit/test_le_cap_ratchet.py tests/unit/test_bound_scope_ratchet.py` -> 3 failed, 16 passed.
+- `test_le_cap_ratchet::test_every_cap_is_classified` and `::test_counts_match`: `requirement_ledger.py::PlannerDetailItem::excerpt_length::MAX_LEDGER_TEXT` (`le=`) has no row (302 rows vs 303 found).
+- `test_bound_scope_ratchet::test_every_bound_is_classified`: `default-number::...PlannerDetailTruncation::omitted_items|omitted_issues|omitted_uncovered::default=0`.
+Expected: green (the author's audit says "unclassified literal: none"; the author's sets A and B did not include these two ratchets). Bug class: the changed-path literal inventory was not run against the scanners that own it. Sibling forms probed: `max_length=DETAIL_MAX_*` and `ge=` are not scanned (only `le`/`maximum`/numeric defaults); no other new row is missing.
+Minimal fix: drop `default=0` on the three `PlannerDetailTruncation` fields (every constructor passes all three) or add three rows; add one `protocol-bound` row to `tests/support/le_cap_inventory.json` (`ge=1`, total 303, `by_class.protocol-bound` 239). Then re-run both ratchets.
+
+**F2 - P2 - `standing_ledger` is wrong on the merged route: it names the final review code, not the 2B attempt, and the wrong provider.** Evidence `reproduced` (`probe_merged.py`, attempts built with the real `analyse_planner_reply`, ledger from the real `merged_review_ledger` exactly as `merged_vlm_service._outcome` calls it, `standing=None`):
+- Input: 2B attempt `incomplete_coverage` (blocking `segment_not_atomic`), Haiku `fallback` `incomplete_coverage` (blocking `segment_uncovered`).
+- Observed: `untrusted_reason=planner_segment_uncovered` (right), `standing_ledger={"provider":"claude_haiku","reason":"merged_vlm_unavailable","cause":"unclassified"}`.
+- Expected: `{"provider":"local","reason":"planner_segment_not_atomic","cause":"model"}`, the 2B's own code, which its detail holds.
+Root cause: `attribute_ledger` judges the local attempts with `_reason_of(ledger, local)`, which reads `ledger.diagnostics`; on the merged route the ledger is the structured base plus the wrapper `merged_vlm_unavailable`, not the 2B's ledger, and `planner_provider_label(ledger)` falls back to the last ledger-bearing attempt (Haiku). Same wrong result when Haiku ends with a refusal or a failed attempt after a 2B `incomplete_coverage` on the merged route. The planner-service route is right (local ledger stands). No test covers 2B-then-Haiku on the merged route (the merged tests assert the detail only). Impact: the new field this task adds misattributes exactly the case the paid diagnostic should explain; `untrusted_reason` itself is correct.
+Minimal fix: when the last local attempt carries detail with a blocking issue and the ledger is not authored by a local provider (`_authored_by`), use `planner_<first blocking code>` and the label `local` for `standing_ledger`; add a merged-route attribution test (2B then Haiku, and 2B then Haiku refusal).
+
+**F3 - P3 - `DETAIL_MAX_ISSUES` / `DETAIL_MAX_UNCOVERED` are not "derived from the payload cap"; a long real prompt overruns them.** `reproduced` (`probe_bounds.py`): a 49,289-character prompt of 2,100 sentences and a one-item reply -> `issue_count=2100`, `omitted_issues=52`, outcome `domain_failure`; base gives `incomplete_coverage`. Segment-level issues scale with prompt segments, not with the 512-item reply cap. Still fail-closed (`truncation` recorded, untrusted, never silent, no pass changes), but the path differs from base (no repair feedback for such a prompt) and the audit row's reason "protocol-bound, derived from the payload cap" is inaccurate. Fix: restate the row (bound by the prompt character limit) or size the issue bound from the segment count; decide whether a prompt that large should still repair.
+
+**F4 - P3 - `planner_only.detail_view` writes prompt text into `results.json`** (`scripts/r3_a0/planner_only.py` `detail_view`: `prompt[start:end]` for every issue, item and uncovered run). The brief's invariant is that no prompt text reaches the `planner_only.py` output. Mitigations: the prompt is the registered A0 case text the script already holds, and `describe()` already writes `excerpts` (ledger excerpts = prompt text) to the same row before this change, so no new class of content; the unlocated items show only `unlocated_length`. PM ruling needed: keep (diagnostic, registered prompts) or add an explicit opt-in flag; either way document it, because the task text and the privacy claim say "payload-free". `describe()` also lets `PlannerEvidenceIncompleteError` turn the whole case into `status=error` (the paid reply is lost); intended fail-closed, worth a note before the paid run.
+
+**F5 - P3 - untested guard.** Mutant MA (`_authored_by` guard in `planner_attribution._reason_of` forced true -> blocking code always decides) survived the three new test files (128 passed). The branch where the escalated ledger is authored by the last attempt (2B schema failure, then Haiku `incomplete_coverage`; `ledger = escalated`) has no test pinning that diagnostics decide. Add one or remove the guard.
+
+**F6 - P3 (judgement, no defect) - `deciding_scope` stays `escalation` for the Haiku primary route.** Accepted: `vlm_arm.row_arm_label` reads `attempt_scope` semantics and `attempt_label` already says `first` for that attempt, so the record is not ambiguous. Cheap improvement: record `deciding_label` (the attempt's label) beside `deciding_scope`; not needed to fix.
+
+### Verified clean (no finding)
+- **Privacy:** probe `probe_privacy.py` (Vietnamese NFC and NFD, English, Thai, Chinese; located head, unlocated excerpt echoing the prompt plus a typo, a whole-prompt non-atomic excerpt, a dependency) -> no 3-character prompt or excerpt substring in any key or value of the dumped detail except enum-word coincidences (`ing`/`nde`/`und` inside `depends_on`, `excerpt_not_found`); the unlocated item holds `excerpt_length` and `excerpt_sha256` only; all spans inside the prompt and slice correctly in both normal forms. A lone surrogate in an excerpt is refused by the payload model before the hasher (`probe_surrogate.py`). No exception message built here carries text. The sha256 of an unlocated excerpt is a PM ruling (a dictionary attack on a short hash is the only theoretical channel).
+- **Fail-closed:** all 17 constructor sites of `PlannerAttemptEvidence` in `src` checked: parsed outcomes go through `analyse_planner_reply`/`bind_merged_plan` or carry a closed `no_detail_reason`; `_record_attempt` (planner and merged) and `planner_evidence` both refuse; mutant MC (domain failure exempt from `require_attempt_evidence`) KILLED. Truncation -> `truncation` + `domain_failure`, no ledger (probe F3). No path changes trusted/untrusted: the truncation path is untrusted like the base; `candidate_ledger_from_reply` returns `None` for it.
+- **Attribution:** 2B only (`local`, no standing), 2B then Haiku on the planner service (Haiku code decides, 2B under standing), escalation repair, budget refusal, Haiku primary route (`first`, no standing) match the tests and code; merged route decides right but standing wrong (F2).
+- **Compatibility:** old attempts load and keep bytes (committed fixture test passes); resume restores the stored plan with `evidence=None`, so `planner_evidence` is not called on old stored attempts (`generation_pipeline.py:2943`); ordering is canonical (validator-enforced; mutant MK flipping the issue sort key KILLED); `depends_on` and `duplicate_of` use pre-dedup reply indices (`resolve_planner_payload_traced`, `analyse_planner_reply`).
+- **Config (decision 315):** `git diff db7645e0..0e98c189 -- configs contracts prompts` empty; no new key, no `Literal` pin, no `le=` on a deployment value (the one new `le=` is a text bound, see F1 for its missing row).
+- **Digests/pins:** no digest or manifest pin file moved (only `tests/fixtures/planner_obs/pre_detail_attempts.json` is new under fixtures); `MANIFEST.json` is a Sprint 6 record, not checked here. The two ratchet inventories are the only pins the change breaks (F1). Ledger digest still ignores attempts (author test).
+- **Hypothesis:** the new property tests ran under `--hypothesis-profile=explore` inside the 254-test delta run: pass.
+- **The "4 collection errors" in `tests/fixtures/`:** predate the change. `precision_entrypoint_probe.py` and `precision_followup_probe.py` are argv-parsing scripts (collection raises `AssertionError: -o` / `case`); the diff touches no file there except the new JSON; last change of those files is 50ca2801. I reproduced two of the four; the other two names were not run.
+
+### Commands and results
+| Command | Result |
+|---|---|
+| delta: `test_planner_attempt_detail*.py`, `test_planner_attribution_deciding.py`, `test_planner_attribution_precedence.py`, `test_r3_a0_scripts.py`, `--hypothesis-profile=explore`, `-n 2` | 254 passed |
+| `test_le_cap_ratchet`, `test_bound_scope_ratchet`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth` | 285 passed, **3 failed** (F1) |
+| `probe_privacy.py`, `probe_bounds.py`, `probe_merged.py`, `probe_surrogate.py` | see F2, F3 and the clean list |
+| `tests/fixtures/precision_*_probe.py` collection | 2 errors reproduced, unrelated |
+
+### Mutants (scratch copy, focused: the four planner/attribution test files, `-x`, 2 workers)
+| Mutant | Result |
+|---|---|
+| MA `_authored_by` guard always true | **SURVIVED** (F5) |
+| MC `require_attempt_evidence` exempts `domain_failure` | KILLED (`test_a_parsed_attempt_without_detail_or_reason_is_refused[domain_failure]`) |
+| MK issue sort key flipped (`item is not None`) | KILLED (`test_a_detail_with_inconsistent_counts_or_a_text_field_is_refused`) |
+
+### Not run
+Full suite, integration tests, `ruff`/`mypy` (author's once), the other pin suites of set A that the author ran (not repeated, no change to them), GPU, paid calls, real Haiku behaviour.
+
+### Verdict
+Blocks on F1 (P1, CI red) and F2 (P2, wrong standing record on the merged route). F3-F6 non-blocking. A delta re-review needs: both ratchets green, a merged-route standing test, F5 resolved or the guard removed.
+
+## Fix 1 (attempt 2: the deduplicated review list of attempt 1; fresh worker, 2026-10-30)
+
+Setup: project `.venv`, `PYTHONPATH` = worktree `src`, `ANTHROPIC_BASE_URL` unset, CPU, no paid call, no Git write, no `.secrets/`. Tests through the slot limiter, `-n 2`.
+
+| Finding | Fix | Test |
+|---|---|---|
+| F1 (P1) ratchets | `PlannerDetailTruncation` counts required (no `default=0`); one `protocol-bound` row for `PlannerDetailItem.excerpt_length` (`le=MAX_LEDGER_TEXT`) in `tests/support/le_cap_inventory.json` (total 303, protocol-bound 239); `tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md` regenerated with `render_markdown` (the ratchet compares it byte for byte; row numbers shift by one, hence the larger diff). No ratchet relaxed. | `test_le_cap_ratchet`, `test_bound_scope_ratchet` green; `test_a_truncation_record_refuses_a_missing_count[3]` |
+| F2 (P2) standing ledger | `planner_attribution._standing_reason` and `_attempt_provider_label`: the provider is bound to the last local attempt (the producer); the reason is read from that attempt (first blocking code, else its outcome code) when the returned ledger is not authored by it and is not COMPLETE. An authored or COMPLETE ledger keeps the diagnostics reading, so the planner-service route is unchanged. Covers Gemini finding 2 (zero requirements). | new `test_planner_attribution_standing.py`: merged 2B then Haiku (reviewer probe: `{local, planner_segment_not_atomic, model}`), merged 2B then Haiku refusal, merged 2B schema failure (`local_schema_failure`), review ledger without requirements, service ledger without requirements, COMPLETE ledger without requirements (`coverage_not_trusted`) |
+| F3 (P3) bound audit row | Comment at `DETAIL_MAX_*` restated: the issue and uncovered bounds are chosen as 4 x the item cap, not derived from a payload limit; segment-level issues scale with the prompt, so a very long prompt (about 49k characters, 2100 sentences; reviewer probe) overruns them. Class `protocol-bound` (evidence-record size bound). Behaviour kept: `truncation` + `domain_failure`, untrusted, never silent. The difference from base for such a prompt (no repair feedback) is stated here, not changed. | existing `test_a_bound_overrun_*` |
+| F4 (P3) | PM ruling written into the `planner_only.py` docstring (local diagnostic of our pre-registered prompts; unlocated items `text: None`). No code change. | existing `test_r3_a0_scripts` |
+| F5 (P3) guard | Kept (live branch) and pinned: an escalation-authored ledger whose diagnostics differ from the first blocking code. Mutant MA killed. | `test_diagnostics_decide_when_the_escalation_authored_the_returned_ledger` |
+| F6 | Accepted as is. | n/a |
+
+Configuration audit delta: no key, profile or contract changed (`git diff -- configs contracts prompts` empty). Rows changed: `DETAIL_MAX_ISSUES` / `DETAIL_MAX_UNCOVERED` = `protocol-bound` with the corrected reason above; `PlannerDetailItem.excerpt_length` `le=MAX_LEDGER_TEXT` = `protocol-bound` (the parser already caps an excerpt at that length); the three `default=0` fields are removed, so no unclassified literal remains in the changed path.
+
+Sibling sweep (decision 130, bug class "the standing record taken from the returned ledger"): planner-service 2B then Haiku (`test_a_failed_escalation_is_reported_as_the_escalations_cause`, unchanged result), Haiku primary (`..._has_no_standing_ledger`), budget refusal (`test_a_budget_refusal_keeps_the_standing_local_reason`), merged 2B then Haiku, merged 2B then refusal, merged 2B failure without detail, requirement-less review and service ledgers, COMPLETE ledger, escalation-authored ledger (MA). Sibling form probed and left: the merged wrapper code `merged_vlm_unavailable` is not in `WRAPPER_DIAGNOSTICS`, so it still shows as the top-level `untrusted_reason` when the deciding attempt is local and has no blocking detail. That is unchanged and outside this brief; noted for the PM.
+
+Checks: standing, deciding, precedence, detail and merged tests, both ratchets, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, the pin suites and the importers of the changed modules (24 files): 1486 passed. `ruff format --check src scripts tests`: `1510 files already formatted`. `ruff check src scripts tests`: `All checks passed!`. mypy (planner_attribution, requirement_ledger): `Success: no issues found in 2 source files`. `eol_check`: clean.
+
+Mutants (scratch copy, focused: standing, deciding, precedence tests): MA authored guard always true KILLED; M1 standing ignores authorship KILLED; M2 provider = ledger label KILLED; M3 provider = deciding attempt KILLED; M4 COMPLETE clause dropped SURVIVED at first, then KILLED by `test_a_complete_standing_ledger_keeps_its_coverage_reason_without_requirements`; M5 no-detail fallback returns `None` KILLED; M6 attempt code instead of blocking code KILLED; M7 `default=0` restored KILLED. 8 of 8 killed (M4 after a test was added).
+
+`not_run`: full suite and `tests/integration` (CI), files of set A that do not import a changed module (unchanged bytes), GPU, paid calls, docs (at acceptance, decision 113).

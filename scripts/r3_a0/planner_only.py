@@ -13,6 +13,13 @@ Routes:
   a case that could exceed ``--max-calls``.
 
 Edit cases without a source image (V.d) are recorded ``not_run``. Output: ``results.json``.
+
+Output content (PM ruling, T-PLANNER-OBS fix 1): ``results.json`` is a local diagnostic file of
+our own pre-registered prompts. ``describe`` writes the ledger excerpts there, and ``detail_view``
+adds the prompt spans that each issue, item and uncovered run of an attempt's detail locates, so a
+failed attempt shows which words it named. An unlocated item (the reply excerpt was not in the
+prompt) shows ``text: None``: reply text that is not prompt text never reaches the file. The job
+record itself stays payload-free; only this script reads spans back against the prompt.
 """
 
 from __future__ import annotations

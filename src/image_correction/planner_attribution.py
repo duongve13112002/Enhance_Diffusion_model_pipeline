@@ -313,6 +313,39 @@ def _reason_of(
     return (context[0] if context else None), False
 
 
+def _attempt_provider_label(attempt: PlannerAttemptEvidence) -> PlannerProviderLabel:
+    """The provider label of one attempt's own provider id."""
+
+    return (
+        "claude_haiku" if _current_spelling(attempt.provider_id) == CLAUDE_PROVIDER_ID else "local"
+    )
+
+
+def _standing_reason(
+    ledger: RequirementLedger, local: tuple[PlannerAttemptEvidence, ...]
+) -> str | None:
+    """The reason of the standing local ledger, read from the local attempt that produced it.
+
+    The planner service returns the local ledger itself, whose diagnostics are the local
+    attempt's. The merged route returns a review ledger (structured base plus the wrapper
+    marker), which holds none of the 2B reply's findings, so the reason comes from that attempt
+    itself: its first blocking code, else its outcome code. A ledger without requirements is no
+    author either, so it takes the same path. A complete ledger keeps the diagnostics reading.
+    """
+
+    last = local[-1]
+    if _authored_by(ledger, last) or ledger.status is LedgerStatus.COMPLETE:
+        return _reason_of(ledger, local)[0]
+    blocking = (
+        _first_blocking_code(last)
+        if last.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
+        else None
+    )
+    if blocking is not None:
+        return f"planner_{blocking}"
+    return None if last.outcome is PlannerAttemptOutcome.SUCCEEDED else attempt_reason_code(last)
+
+
 def attribute_ledger(ledger: RequirementLedger, *, trusted: bool) -> LedgerAttribution:
     sequence = tuple(
         f"{attempt_scope(item)}:{item.attempt.value}:{item.outcome.value}"
@@ -334,10 +367,11 @@ def attribute_ledger(ledger: RequirementLedger, *, trusted: bool) -> LedgerAttri
     local = tuple(item for item in attempts if attempt_scope(item) == "local")
     if by_non_local and local:
         # The deciding attempt is not local, yet a local ledger stands behind it: keep its own
-        # reason apart, judged by the local attempts alone.
-        standing_reason, _ = _reason_of(ledger, local)
+        # reason apart, judged by the local attempts alone, and bind its provider to the local
+        # attempt that produced it (never to the returned ledger's authors or the last attempt).
+        standing_reason = _standing_reason(ledger, local)
         standing = StandingLedger(
-            provider,
+            _attempt_provider_label(local[-1]),
             standing_reason,
             _UNCLASSIFIED
             if standing_reason is None

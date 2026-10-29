@@ -179,10 +179,12 @@ BLOCKING_PLANNER_ISSUES: frozenset[str] = frozenset(
         "change_kind_conflict",
     }
 )
-# Protocol bounds of one attempt's detail (not a deployment choice): the reply parser already
-# caps items at MAX_LEDGER_REQUIREMENTS, so the item bound never cuts; the issue and
-# uncovered-run bounds leave room for several findings per item plus the segment-level ones.
-# Over a bound the builder records ``truncation`` and the attempt is a domain failure.
+# Size bounds of one attempt's detail record (an evidence-schema limit, not a deployment choice).
+# The reply parser already caps items at MAX_LEDGER_REQUIREMENTS, so the item bound never cuts.
+# The issue and uncovered-run bounds are chosen as 4 x that cap, not derived from any payload
+# limit: item-level findings are few per item, but segment-level ones scale with the prompt's
+# segments, so a very long prompt (thousands of sentences) can exceed them. Over a bound the
+# builder records ``truncation`` and the attempt is a domain failure, never a silent cut.
 DETAIL_MAX_ITEMS: Final = MAX_LEDGER_REQUIREMENTS
 DETAIL_MAX_ISSUES: Final = 4 * MAX_LEDGER_REQUIREMENTS
 DETAIL_MAX_UNCOVERED: Final = 4 * MAX_LEDGER_REQUIREMENTS
@@ -296,9 +298,9 @@ class PlannerDetailUncovered(LedgerModel):
 class PlannerDetailTruncation(LedgerModel):
     """How many entries a bound cut; present only when something was cut, never silent."""
 
-    omitted_items: StrictInt = Field(default=0, ge=0)
-    omitted_issues: StrictInt = Field(default=0, ge=0)
-    omitted_uncovered: StrictInt = Field(default=0, ge=0)
+    omitted_items: StrictInt = Field(ge=0)
+    omitted_issues: StrictInt = Field(ge=0)
+    omitted_uncovered: StrictInt = Field(ge=0)
 
     @model_validator(mode="after")
     def validate_cut(self) -> Self:
