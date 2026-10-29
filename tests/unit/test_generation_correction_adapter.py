@@ -93,6 +93,10 @@ class Job:
     job_id: str = ""  # read only by the partial-result reader of a completed_unverified job
 
 
+EMPTY_REPORT_ID = "candidate-report"
+EMPTY_REPORT = b"{}"
+
+
 class FakeStore:
     def __init__(self) -> None:
         self.jobs: dict[str, Job] = {}
@@ -109,7 +113,19 @@ class FakeStore:
     def artifacts_for_job(self, job_id: str) -> tuple[Any, ...]:
         return tuple(self.artifacts.get(job_id, ()))
 
+    def candidates_for_job(self, job_id: str) -> tuple[Any, ...]:
+        # R-238: the delivered candidate's stored report, an edit that sent no duty reference.
+        return (
+            SimpleNamespace(
+                ordinal=0,
+                result_artifact_id=EMPTY_REPORT_ID,
+                result_sha256=hashlib.sha256(EMPTY_REPORT).hexdigest(),
+            ),
+        )
+
     def read_artifact(self, artifact_id: str) -> bytes:
+        if artifact_id == EMPTY_REPORT_ID:
+            return EMPTY_REPORT
         return self.blobs[artifact_id]
 
     def add(
@@ -554,7 +570,7 @@ def stored_deliverable(
 ) -> str:
     digest = sha or hashlib.sha256(b"corrected").hexdigest()
     store.deliverables[f"{GEN_JOB}-correction"] = SimpleNamespace(
-        kind=kind, sha256=digest, label=label
+        kind=kind, sha256=digest, label=label, candidate_index=0
     )
     return digest
 

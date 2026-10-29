@@ -1,0 +1,54 @@
+"""The licence entries of the image a correction job delivers (R-238, decision 512).
+
+A job's top-level ``licence`` list is read back from the stored report of the candidate that
+is its current deliverable: the duty-carrying references that candidate's chain sent to the
+editor (every pass of a multi-pass or batched chain), once per rights version. A job that
+delivers its unedited source, or whose candidate sent no duty-carrying reference, has none.
+Anything unreadable raises :class:`LicenceProvenanceError`; the caller says so, it never
+reports an empty list for a record it could not read.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any
+
+from image_correction.correction_jobs import (
+    CorrectionJobStore,
+    CorrectionJobStoreError,
+)
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+from image_correction.licence_provenance import LicenceProvenanceError, licence_from_summary
+
+# Protocol-bound: the deliverable roles that carry an edited image (the source role is unedited).
+_EDITED_KINDS = frozenset({"raw_candidate", "composite_candidate"})
+
+
+def delivered_licence(store: CorrectionJobStore, job_id: str) -> list[dict[str, Any]]:
+    """The licence entries of the job's current deliverable; empty when it used none."""
+
+    try:
+        deliverable = store.current_deliverable(job_id)
+        if deliverable is None or deliverable.kind not in _EDITED_KINDS:
+            return []
+        records = [
+            item
+            for item in store.candidates_for_job(job_id)
+            if item.ordinal == deliverable.candidate_index
+        ]
+        if len(records) != 1:
+            raise LicenceProvenanceError("the delivered candidate has no stored report")
+        report = store.read_artifact(records[0].result_artifact_id)
+        if hashlib.sha256(report).hexdigest() != records[0].result_sha256:
+            raise LicenceProvenanceError("the delivered candidate report hash differs")
+        summary = loads_bounded(report, max_depth=MAX_STORED_JSON_DEPTH)
+    except (CorrectionJobStoreError, OSError, JsonDepthError, ValueError) as error:
+        if isinstance(error, LicenceProvenanceError):
+            raise
+        raise LicenceProvenanceError("the delivered candidate report is unreadable") from error
+    if not isinstance(summary, dict):
+        raise LicenceProvenanceError("the delivered candidate report is not an object")
+    return licence_from_summary(summary)
+
+
+__all__ = ["delivered_licence"]

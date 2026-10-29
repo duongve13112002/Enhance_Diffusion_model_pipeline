@@ -250,6 +250,12 @@ from image_correction.json_depth import (
     loads_bounded,
     validate_json_bounded,
 )
+from image_correction.licence_provenance import (
+    LicenceProvenanceError,
+    LicenceUse,
+    licence_entry,
+    merge_licence,
+)
 from image_correction.likeness_block import LIKENESS_REFUSAL_CODE, matching_names
 from image_correction.merged_vlm_generation import RECORD_KEY as MERGED_RECORD_KEY
 from image_correction.merged_vlm_generation import MergedGenerationPlan
@@ -911,6 +917,10 @@ class CorrectionOutcome:
     # E1c (decision 497): why the editor was not sent the job's user references (generation flow
     # only; the edit flow refuses instead). ``None``: sent, or the job has none.
     user_references_not_sent: str | None = None
+    # R-238: the duty-carrying references the correction job's delivered image sent to the
+    # editor (deduplicated per rights version), and whether its stored report was unreadable.
+    licence: tuple[Mapping[str, Any], ...] = ()
+    licence_unreadable: bool = False
 
 
 class GenerationCorrector(Protocol):
@@ -1538,49 +1548,47 @@ def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _has_duty(record: GenerationReferenceRecord) -> bool:
-    return bool(record.license_id or record.rights_holder or record.attribution_duties)
-
-
 def licence_duties(
     records: Sequence[GenerationReferenceRecord],
     *,
     sent: bool,
     enhancer_saw: Sequence[int],
 ) -> list[dict[str, Any]]:
-    """The licence and attribution duties of the references that shaped the result.
+    """The licence and attribution duties of the references that shaped the result (R-238).
 
-    A reference that went to the generator carries its frozen duty (``use: generator``);
-    one only the enhancer looked at is recorded too (Q-2, over-recording is the safe legal
-    error) as ``use: enhancer_only``. A dropped reference nobody looked at adds nothing.
-    The values come from the frozen bundle, never from a later registry lookup, and are
-    bound to the policy id, version and payload digest of that moment.
+    Only a reference that carries an attribution or ShareAlike duty is listed (CC0, a
+    ``rights-class:*`` declaration and a user-supplied image add nothing). One that went to
+    the generator carries its frozen duty (``use: generator``); one only the enhancer looked
+    at is recorded too (Q-2, decision 512: over-recording is the safe legal error) as
+    ``use: enhancer_only``. A dropped reference nobody looked at adds nothing. The values come
+    from the frozen bundle, never from a later registry lookup, and are bound to the policy id,
+    version and payload digest of that moment. One entry per rights version.
     """
 
+    saw = set(enhancer_saw)
     duties: list[dict[str, Any]] = []
     for record in records:
-        if not _has_duty(record):
-            continue
+        use: LicenceUse
         if sent:
             use = "generator"
-        elif record.roster_index in set(enhancer_saw):
+        elif record.roster_index in saw:
             use = "enhancer_only"
         else:
             continue
-        duties.append(
-            {
-                "roster_index": record.roster_index,
-                "reference_asset_id": record.reference_asset_id,
-                "use": use,
-                "license_id": record.license_id,
-                "rights_holder": record.rights_holder,
-                "attribution_duties": list(record.attribution_duties),
-                "rights_policy_id": record.rights_policy_id,
-                "rights_version_id": record.rights_version_id,
-                "rights_payload_sha256": record.rights_payload_sha256,
-            }
+        entry = licence_entry(
+            reference_asset_id=record.reference_asset_id,
+            use=use,
+            license_id=record.license_id,
+            rights_holder=record.rights_holder,
+            attribution_duties=record.attribution_duties,
+            rights_policy_id=record.rights_policy_id,
+            rights_version_id=record.rights_version_id,
+            rights_payload_sha256=record.rights_payload_sha256,
+            roster_index=record.roster_index,
         )
-    return duties
+        if entry is not None:
+            duties.append(entry)
+    return merge_licence(duties)
 
 
 def reference_items(
@@ -4788,6 +4796,19 @@ class GenerationPipelineService:
         )
         if delivery is not None:
             update["deliverable"] = delivery.document(state)
+            if delivery.kind == "correction" and correction is not None:
+                # R-238: the delivered image is the correction's, so its references' duties join
+                # the generation's (one entry per rights version). An unreadable correction
+                # report is said so, never recorded as an empty list.
+                try:
+                    merged = merge_licence(pending.licence, correction.get("licence", ()))
+                except LicenceProvenanceError:
+                    merged = list(pending.licence)
+                    update["licence_unreadable"] = True
+                if correction.get("licence_unreadable"):
+                    update["licence_unreadable"] = True
+                if merged:
+                    update["licence"] = merged
             update["result"]["label"] = delivery.label.label
             if "deliverable" in update.get("pass_proof", {}):
                 # The proof keeps the correction's evidence; its deliverable is the served image.
@@ -5105,11 +5126,17 @@ class GenerationPipelineService:
             if outcome.user_references_not_sent is not None
             else {}
         )
+        # R-238: the correction's own entries sit beside the generation's, which the job-level
+        # ``licence`` merges only when the correction's image is the one delivered.
+        duties = {"licence": [dict(item) for item in outcome.licence]} if outcome.licence else {}
+        unreadable = {"licence_unreadable": True} if outcome.licence_unreadable else {}
         return {
             **cause,
             **partial,
             **offer,
             **unsent,
+            **duties,
+            **unreadable,
             "status": "corrected" if verified else "not_corrected",
             "reason": reason,
             "correction_job_id": outcome.correction_job_id,

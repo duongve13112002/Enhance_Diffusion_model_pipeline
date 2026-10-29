@@ -226,6 +226,11 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "the user's recorded approval (decision ids and verbatim quotes) bound by sha256 to a "
         "label table; evidence data read by set-concept-labels, not operator profile settings",
     ),
+    (
+        "licence_provenance.LicenceEntry",
+        "an R-238 licence entry (evidence data copied from a frozen rights policy) validated "
+        "from stored records and receipts; not profile settings",
+    ),
     ("reference_bundles.ReferenceBundleSettings", _INJECTED),
     ("knowledge_import.KnowledgeImportLimits", _INJECTED),
     ("openai_embeddings.OpenAIEmbeddingConfig", _INJECTED),

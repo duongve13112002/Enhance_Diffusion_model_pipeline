@@ -101,6 +101,64 @@ None expected: the rule is a fixed legal-record rule, not a deployment, cost or 
 
 None external. The rule is project-owned and the licence terms are already frozen in the bundle. Read before code: `correction_jobs.py`, `correction_jobs_api.py`, `reference_pass_execution.py`, `edit_batching.py`, `edit_rounds.py` and the result writer, to find the single place the delivered chain's sent references are known. Decision 240 has no row in `tasks/DECISIONS_INDEX.md` (grep), so its wording is taken from R-238 only.
 
-### Not done
+### Not done (Step 0)
 
 No code, config, or test change; no test was run in this step.
+
+## Build (after decision 512 approval)
+
+### Base re-check (c77fa518 to HEAD 5f2fa9b9, 55 commits, 58 `src` files)
+
+- `_has_duty` and `licence_duties` unchanged in meaning (`generation_pipeline.py` moved by about +500 lines). The call site now skips user references (`is_user_reference`, E1 user references are synthetic `GenerationReferenceRecord`s with `license_id None`, `rights_policy_id user_supplied`, `generation_request_images.py:140-160`).
+- New: generation edit flow (`edit_source`): no generator prompt, `send=False`, so generation records no licence there; the correction supplies it. New: user references reach the editor (`reference_pass_execution.py` `user_ids`, `support.user_references`); they are not bundle entries, so no rights.
+- Edit side unchanged in the facts that matter: `auto_references.allocate_references` sends bundle entries (`entry.rights` is `AutoBundleRights`), `AutoReferenceRecord` is stored in the candidate summary (`candidate_coordinator.py:4463`), a multi-pass chain lists each pass in `summary["multipass"]`.
+
+### Design (fixed by decision 512, additive, no schema version bump)
+
+- `licence_provenance.py` (leaf module): `has_licence_duty` (not a `rights-class:` marker, and a non-blank duty string or a `CC-BY*` id; CC0 and classes add nothing), `LicenceEntry` (generation shape plus `uses`, the ordered union of `generator`/`editor`/`enhancer_only`; `use` stays the first), `merge_licence` (one entry per `rights_version_id`, conflicting terms of one version raise `LicenceProvenanceError`), `licence_from_summary` (own record plus every pass of a chain).
+- Edit: `PreparedAutoReferences.licence` is built from the references actually sent in an attempt (`_sent_licence`, `use editor`); `AutoReferenceRecord.licence` (omitted while empty, so digests of attempts without duties are unchanged); `correction_licence.delivered_licence` reads it back from the stored report of the deliverable's candidate; the correction job receipt gets top-level `licence` (omitted while empty) and `licence_unreadable` (never an empty list for an unreadable record).
+- Generate+edit: `CorrectionOutcome.licence`/`licence_unreadable`; the correction record keeps its own list; the job-level `licence` merges generation and correction only when the delivered image is the correction's (`delivery.kind == "correction"`).
+- Not covered by design (stated): identity-judge views of a reference are verification, not use.
+
+### Result (attempt 1, uncommitted, no git writes)
+
+Behaviour, per decision 512: an entry only for an attribution or ShareAlike duty (CC0 and `rights-class:*` add nothing, `_has_duty` removed); `enhancer_only` counts as used; edit "used" = allocation outcome `sent` in the delivered chain, one entry per `rights_version_id` with the union of `uses`; edit-only job: top-level `licence` on the correction receipt; generate+edit: merged only when the correction's image is delivered; unreadable or clashing report: `licence_unreadable: true`, never an empty list. No schema bump (all new fields `exclude_if` falsy).
+
+Changed: new `licence_provenance.py`, `correction_licence.py`; `generation_pipeline.py`, `generation_correction.py`, `auto_references.py`, `auto_reference_evidence.py`, `correction_jobs_api.py`, `rights_classes.py`, `wp8_live_io.py` (receipt parity: optional keys `licence`, `licence_unreadable` and their shape check), the four evidence manifests (`flux2_private_http.py`, `gemini_reference_smoke.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py`: the two new leaf modules). Tests: `tests/unit/test_r3_prov_238.py` (new, 60 cases incl. a Hypothesis property), `test_generation_correction_adapter.py` (fake store gains `candidates_for_job`), `tests/fixtures/r3_depth_inventory.json` (one BOUNDED row), `tests/support/config_effect_allowlist.py` (`LicenceEntry` skipped root, evidence data). Docs: `docs/generation-pipeline.md`, `contracts/README.md`, `implementation-notes.md`.
+
+### Configuration audit
+
+Configuration impact: None. The rule is a fixed legal-record rule, not a deployment, cost, quality, model, path, device, timeout or concurrency choice; no profile, key or default changed (committed profiles untouched, so no digest-pin suite needed a re-pin). Decision 512 fixed the rule values.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Which references record a duty | None (fixed rule, decision 512) | `has_licence_duty`, `LicenceEntry` model (extra forbid, bounded) | n/a | classifier param tests and Hypothesis property; malformed entry refused (`test_a_malformed_entry_is_refused_not_dropped`) | safety-bound |
+| `LICENCE_USES` / `LicenceUse` (`generator`, `editor`, `enhancer_only`) | None | `Literal`, ordered unique `uses` validator | n/a | uses-union test; unknown or unordered use refused | protocol-bound |
+| `_ATTRIBUTION_FAMILY` (`CC-BY*` id counts without a duty string) | None | regex, prefix match | n/a | `CC-BY-4.0` with no duties records; CC0 and look-alikes do not (mutant M5 killed) | safety-bound |
+| `_MAX_LICENCE_ID`, `_MAX_HOLDER`, `_MAX_DUTIES`, `_MAX_DUTY_CHARACTERS` | None (the frozen bundle's own bounds) | field constraints | n/a | oversized entry refused (malformed-entry cases) | protocol-bound |
+| `_MAX_SUMMARY_DEPTH = 4` (chain and pass nesting) | None | `LicenceProvenanceError` over depth | n/a | `test_an_over_nested_summary_is_refused` | safety-bound |
+| `_EDITED_KINDS` (deliverable kinds that carry an edit) | None | frozen set | n/a | source deliverable returns `[]`; edited kinds are read (FakeStore tests) | protocol-bound |
+| `licence`, `licence_unreadable` record and receipt keys | None | pydantic fields, optional, `exclude_if` falsy | n/a | present/absent tests; `test_parity_constants_equal_the_server_code` | protocol-bound |
+| Call, budget, route, model, device, path, timeout, concurrency | not touched | n/a | n/a | n/a | none changed |
+
+No retained literal in the changed path is `defect`.
+
+### Checks (all tests through `test_slot.py -n 2`, `PYTHONPATH` unset)
+
+- New file: 60 passed. Sweep of the new file plus the 173 test files that import a changed module (incl. `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`): 11934 passed, 21 failed, 18 skipped. After fixing the 19 caused by the change (evidence manifests x15, adapter fake store, depth inventory, `wp8_live_io` parity, config-key-effect skipped root) the failed files were re-run: 828 passed, 1 failed.
+- Remaining failure, not caused by this change: `test_auto_reference_revocation.py::test_revocation_coordinates_another_process`. Its subprocess asserts `image_correction` is imported from the worktree `src`; with `PYTHONPATH` unset it imports the main checkout's package (the `is_relative_to` assert, line 5 of the child code), so it cannot pass in a worktree. Not re-run on the base. `test_generation_correction_lifecycle` failed once under load (timing-window test) and passed in the re-run.
+- `ruff check src tests`: All checks passed. `ruff format --check src tests`: 1396 files already formatted. `flake8 src tests`: no output. `mypy` (run once on the final logic; one error-text edit after): Success, no issues found in 437 source files.
+- Mutants (5, scratch copy, focused file, each killed by a named assertion): M1 class exclusion removed (`test_only_an_attribution_or_sharealike_duty_counts[rights-class...]`), M2 uses union dropped (`test_one_rights_version_is_one_entry_that_lists_every_use`), M3 edit duties merged when the generation image is delivered (`test_a_correction_that_is_not_delivered_adds_no_edit_duties`), M4 record accepts an unsent reference (`test_a_record_naming_an_unsent_reference_is_refused`), M5 CC-BY id without duty string ignored (`..._counts[CC-BY-4.0-duties3-True]` and the property test). A first mutant run was invalid (backslash `pythonpath` made every run a collection error) and was discarded.
+
+### Residuals
+
+- "Sent" is the attempt's allocation outcome, not proof the provider received the bytes; doubles only, no live editor call.
+- Identity-judge views of a reference are verification, not use, and are not recorded. URLs live inside `attribution_duties` text (no structured URL field).
+- The hashed scopes of the served evidence moved (changed `src` files and four manifests); evidence bound to them must be regenerated.
+
+### Handoff
+
+- **Current status:** built and checked as above; uncommitted; no git writes.
+- **What was already done:** code, tests, docs once, sweeps, lint, mypy, mutants.
+- **What the next agent must do:** review the diff (high-risk: provenance), commit, and let the Ubuntu CI confirm `test_auto_reference_revocation` (a worktree-only failure).
+- **What must not be repeated:** the sweep and the mutants; `_has_duty` is gone, do not reintroduce a licence-id-or-holder test.

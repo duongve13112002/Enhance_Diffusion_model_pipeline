@@ -22,6 +22,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.licence_provenance import LicenceEntry
 from image_correction.merged_concept_evidence import (
     EDIT_MERGED_REASONS,
     MergedConceptEvidence,
@@ -643,9 +644,22 @@ class AutoReferenceRecord(AutoEvidenceModel):
     identity_response_sha256s: tuple[Sha256Digest, ...] = Field(default=(), max_length=64)
     identity: tuple[AutoIdentityJudgement, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
     cap_reasons: tuple[RegistryId, ...] = Field(max_length=32)
+    # R-238: the duty-carrying references this attempt sent to the editor, from the frozen
+    # bundle's rights. Absent while empty, so an attempt without one keeps its record bytes.
+    licence: tuple[LicenceEntry, ...] = Field(
+        default=(), max_length=MAX_AUTO_ALLOCATIONS, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def validate_record(self) -> AutoReferenceRecord:
+        sent_assets = {
+            item.reference_asset_id for item in self.overlay.allocations if item.outcome == "sent"
+        }
+        if any(
+            item.uses != ("editor",) or item.reference_asset_id not in sent_assets
+            for item in self.licence
+        ):
+            raise ValueError("a licence entry must name a reference this attempt sent to the editor")
         if self.overlay.evidence_sha256 != self.evidence.sha256:
             raise ValueError("the overlay belongs to another evidence record")
         if self.overlay.bundle_sha256 != self.evidence.bundle_sha256:
