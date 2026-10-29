@@ -22,7 +22,7 @@ S17 | Effort per task: high for builds, P2+ and high-risk reviews; medium for li
 S18 | Reviews: Gemini first, else Sonnet; Haiku reviews only Haiku work; high-risk = pre-mortem plus 2 reviewers | decisions 377, 130 | remembered only
 S19 | Relay every worker finding in full, conflicts with decisions first; check a cited decision verbatim before relaying a question | memory relay-all-findings | remembered only
 S20 | Each own mistake gets a line with its prevention rule or gate | 2026-10-17 "Trước khi dừng hẳn bạn tự liệt kê lỗi sai đã làm dc ko nhỉ và note lại để khỏi tại phạm" | memory pm-mistake-log
-S21 | Scout audit for forgotten plan items once per wave and before a long away | 2026-10-28 "bạn lại quên task rùi này nếu cần nhờ agent support bạn tìm những gì bạn quên nha" | `audit_brief.md`
+S21 | Scout audit for forgotten plan items once per wave and before a long away | 2026-10-28 "bạn lại quên task rùi này nếu cần nhờ agent support bạn tìm những gì bạn quên nha"; 10-30 "thường xuyên kiểm tra plan" | `audit_brief.md`
 S22 | Periodic audit: Haiku 5.5, effort high, profile `scout`, one-shot, read-only; daily while work is active, before every GPU round, once after T-MEM; input = `audit_extract.py` digest + this file; each rule met / not met / cannot tell with an evidence path; the PM verifies every "not met" | 2026-10-29 "gọi agent kiểm tra định kỳ ... tui suggest dùng haiku 5.5" | `audit_brief.md`, `audit_extract.py`
 S23 | Config everything: no source constant for a limit, window, provider or model; an absent key is refused | decisions 315, 457 | config sweep tests
 S24 | Lean live files within their character budgets; repo text English, replies to the user in Vietnamese | decisions 165, 263 | `doc_budgets.json` via `session_context.py`
