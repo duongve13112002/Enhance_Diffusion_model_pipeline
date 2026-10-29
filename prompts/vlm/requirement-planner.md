@@ -1,4 +1,4 @@
-# REQUIREMENT_LEDGER_V17
+# REQUIREMENT_LEDGER_V18
 
 The runtime source of truth is `_PLANNER_SYSTEM_TEXT` in `src/image_correction/requirement_planner.py`, rendered with wire v7. This document explains that prompt; it is not a separately loaded template.
 

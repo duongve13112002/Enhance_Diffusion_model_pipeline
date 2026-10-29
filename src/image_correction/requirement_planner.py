@@ -44,6 +44,7 @@ from image_correction.qwen_client import (
 from image_correction.requirement_ledger import (
     LEDGER_CONTRACT_VERSION,
     BoundRequirement,
+    CarrierKey,
     CoverageVerdict,
     ExtractionMethod,
     LedgerDiagnostic,
@@ -63,8 +64,10 @@ from image_correction.requirement_ledger import (
     flagged_negative_spans,
     ledger_from_planner_payload,
     qwen_failure_code_matches_outcome,
+    repair_changes_text,
     repair_raises_edit_flag,
     resolve_planner_payload,
+    text_carrier_spans,
     untyped_planner_segments,
 )
 from image_correction.vlm_provider_ids import (
@@ -75,9 +78,11 @@ from image_correction.vlm_provider_ids import (
 )
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
-PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V17"
+PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V18"
 # Protocol-bound diagnostic code of a repair that dropped or re-typed a first-reply item.
 REPAIR_DROPPED_REQUIREMENT_CODE = "planner_repair_dropped_requirement"
+# T-E2d: a repair added, moved, widened, re-polarised or dropped a text carrier of the first reply.
+REPAIR_CHANGED_TEXT_CODE = "planner_repair_changed_text"
 
 
 class PlannerModel(BaseModel):
@@ -1300,8 +1305,16 @@ class RequirementPlannerService:
                     max_response_bytes=self._max_response_bytes,
                     max_atomic_excerpt_units=self._max_atomic_excerpt_units,
                 ),
+                _reply_text_carriers(
+                    invocation.original_prompt,
+                    previous_content,
+                    max_response_bytes=self._max_response_bytes,
+                    max_atomic_excerpt_units=self._max_atomic_excerpt_units,
+                ),
             )
-            ledger = _hold_repair_to_first_reply(ledger, bindings, tuple(attempts))
+            ledger = _hold_repair_to_first_reply(
+                ledger, bindings, tuple(attempts), invocation.original_prompt
+            )
         return outcome, ledger, completion.content, issues
 
 
@@ -1395,6 +1408,9 @@ class FirstReplyBindings(NamedTuple):
     obligations: frozenset[ReplyObligation]
     entity_kinds: frozenset[EntityKindBinding]
     flagged_negatives: frozenset[tuple[int, int]]
+    # T-E2d: the joined text carrier spans of the first reply; None when it was unreadable (no
+    # baseline, a recorded residual shared with R-259), an empty set when it named no text.
+    text_carriers: frozenset[CarrierKey] | None = None
 
 
 def _unmet_obligations(
@@ -1463,6 +1479,7 @@ def _hold_repair_to_first_reply(
     repaired: RequirementLedger,
     bindings: FirstReplyBindings,
     attempts: tuple[PlannerAttemptEvidence, ...],
+    original: PromptEnvelope,
 ) -> RequirementLedger:
     """Trust a repaired ledger only if it keeps every obligation of the first reply.
 
@@ -1471,11 +1488,22 @@ def _hold_repair_to_first_reply(
     newly raised edit flag (F-REMOVAL), into a trusted ledger.
     """
 
-    if not _trusted(repaired) or not (
+    if not _trusted(repaired):
+        return repaired
+    dropped = bool(
         _unmet_obligations(bindings.obligations, repaired.requirements)
         or _retagged_entities(bindings.entity_kinds, repaired.requirements)
         or repair_raises_edit_flag(bindings.flagged_negatives, repaired.requirements)
-    ):
+    )
+    if not dropped and repair_changes_text(bindings.text_carriers, original, repaired.requirements):
+        return _review_ledger(
+            repaired,
+            attempts=attempts,
+            code=REPAIR_CHANGED_TEXT_CODE,
+            message="The repair reply added, moved or dropped a text the first reply named.",
+            coverage_verdict=CoverageVerdict.NEEDS_REVIEW,
+        )
+    if not dropped:
         return repaired
     return _review_ledger(
         repaired,
@@ -1564,6 +1592,26 @@ def _reply_flagged_negatives(
     return flagged_negative_spans(
         original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
+
+
+def _reply_text_carriers(
+    original: PromptEnvelope,
+    content: str | None,
+    *,
+    max_response_bytes: int,
+    max_atomic_excerpt_units: int,
+) -> frozenset[CarrierKey] | None:
+    """Return the joined text carrier spans of the readable reply, None when it was unreadable."""
+
+    payload: RequirementPlannerPayload | None = None
+    if content is not None:
+        try:
+            payload = RequirementPlannerPayload.model_validate(
+                parse_single_json_object(content, max_response_bytes)
+            )
+        except (JsonStructureError, ValidationError, QwenClientError):
+            payload = None
+    return text_carrier_spans(original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units)
 
 
 def _provider_items(
@@ -1674,6 +1722,10 @@ _PLANNER_SYSTEM_TEXT = (
     "any language) set requested_edit true on that negative item and choose object_remove, "
     "object_replace or text for it; never for plain absence, a request to keep something, an "
     "exception (do not remove X) or a double negation. "
+    "Text the image must show, or that an order takes away or swaps, is copied exactly into "
+    "its own item, one text per item: an identity item for text to show, a requested_edit "
+    "negative item for text to take away, both with change_kind text; a plain absence rule "
+    "never gets the text tag. "
     "Add the optional clarification object only when the prompt is truly unclear: "
     "interpretation usable (one best reading can be carried out, and a short question in the "
     "prompt's language would still help) or none (no reading can be carried out, for example "
@@ -1732,6 +1784,12 @@ def _feedback_text(issue: PlannerIssue, max_units: int) -> str:
         )
     if issue.code == "segment_invalid":
         return f"segment {issue.segment} is not a listed segment number (excerpt {issue.detail!r})"
+    if issue.code == "text_unbound":
+        return (
+            f"segment {issue.segment}: {issue.code}: a text item (identity or an edit-flagged "
+            "negative) must copy its excerpt exactly from that segment; never translate, "
+            "transliterate or normalise written text"
+        )
     if issue.code == "excerpt_not_found":
         return f"segment {issue.segment}: excerpt {issue.detail!r} is not text from that segment"
     return (

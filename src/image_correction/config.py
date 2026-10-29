@@ -8784,11 +8784,18 @@ class TextVerificationSettings(FrozenConfigModel):
     gets when its request names none (``off`` reports the text "not checked", decision 348).
     ``min_agreeing_readers`` is the quorum of complete readers that must match, never above the
     number of configured readers; a profile without readers is ``off`` with a null quorum.
+
+    ``max_expected_texts`` and ``max_expected_text_characters`` bound the expected-text plan of
+    one job (T-E2d): more texts, or a longer text, is a plan problem (``text_expectation_limit``,
+    the job's text result is ``unverified``), never a truncation. The planner and the request
+    field share them; the plan reads them as arguments (``text_expectations``).
     """
 
     default_mode: Literal["lenient", "strict", "off"]
     min_agreeing_readers: StrictInt | None = Field(ge=1)
     readers: tuple[TextReaderSettings, ...]
+    max_expected_texts: StrictInt = Field(ge=1)
+    max_expected_text_characters: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod

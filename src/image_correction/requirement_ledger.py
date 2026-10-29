@@ -28,12 +28,14 @@ from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryI
 from image_correction.prompt_segments import (
     PromptSegment,
     excerpt_is_ambiguous,
+    excerpt_occurrences,
     excerpt_units,
     locate_excerpt,
     segment_prompt,
     uncovered_alnum_runs,
 )
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, PromptRole
+from image_correction.text_carriers import CarrierPiece, Polarity, carrier_role, join_carriers
 from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
@@ -413,6 +415,11 @@ class RequirementLedger(LedgerModel):
     clarification: PlannerClarification | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # T-E2d: how many planner items tagged as expected text (identity or flagged negative with
+    # change kind ``text``) could not be bound to the prompt (translated, invented, wrong
+    # segment, ambiguous). Omitted while zero so every stored ledger digest keeps its bytes. A
+    # non-zero count means the text result of the job can never read "no text was asked".
+    unbound_text_items: StrictInt = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
 
     @model_validator(mode="before")
     @classmethod
@@ -436,6 +443,7 @@ class RequirementLedger(LedgerModel):
                 "planner_payload_version",
                 "reviewed_proposal_sha256",
                 "clarification",
+                "unbound_text_items",
             }
             if set(value) - v1_fields:
                 raise ValueError("v1 ledger contains fields outside the v1 schema")
@@ -668,6 +676,7 @@ PlannerIssueCode = Literal[
     "binding_fan_out",
     "binding_entity_in_identity",
     "change_kind_conflict",
+    "text_unbound",
 ]
 # Missing atomic coverage and explicit binding refusals block the ledger. Other
 # unmatched excerpts and uncovered words remain advisory and visible to review.
@@ -860,12 +869,36 @@ def resolve_planner_payload(
         if requirement.depends_on is not None
         for endpoint in (index, *requirement.depends_on)
     }
+    chosen = _carrier_places(raw, by_index, payload)
     for index, requirement in enumerate(payload.requirements):
+        # T-E2d: an identity or flagged negative the planner tagged ``text`` carries the text the
+        # image must show or lose. It must bind to exactly one place of the prompt: an item that
+        # cannot is counted on the ledger (never silently dropped) and one that matches several
+        # places is not guessed.
+        carrier = (
+            carrier_role(
+                kind=requirement.kind,
+                change_kind=requirement.change_kind,
+                requested_edit=requirement.requested_edit,
+            )
+            in _CARRIER_ROLES
+        )
         located = _locate(raw, by_index, requirement.segment, requirement.excerpt, issues)
         if located is None:
+            if carrier:
+                issues.append(_text_unbound(requirement.segment))
             continue
         segment, start, end = located
-        if index in binding_endpoints and excerpt_is_ambiguous(raw, segment, requirement.excerpt):
+        ambiguous = excerpt_is_ambiguous(raw, segment, requirement.excerpt)
+        place = chosen.get(index)
+        if carrier and ambiguous and place is not None:
+            # The other occurrences lie inside another text of this reply (the new text
+            # contains the old one): the one place left is this text.
+            start, end = place
+            ambiguous = False
+        elif not carrier:
+            ambiguous = index in binding_endpoints and ambiguous
+        if ambiguous:
             issues.append(
                 PlannerIssue(
                     "binding_ambiguous",
@@ -873,6 +906,8 @@ def resolve_planner_payload(
                     "Explicit binding endpoint matches multiple source occurrences.",
                 )
             )
+            if carrier:
+                issues.append(_text_unbound(requirement.segment))
             continue
         # A negative requirement authorises no change kind (R-259) unless the planner flagged it
         # as an instruction to edit with a removal-type kind (F-REMOVAL); any other flagged or
@@ -896,6 +931,8 @@ def resolve_planner_payload(
                     "Duplicate obligation names two different change kinds or edit flags.",
                 )
             )
+            if carrier:
+                issues.append(_text_unbound(requirement.segment))
             continue
         reply_spans[index] = (start, end, requirement.kind)
         # Identical duplicates describe the same obligation and are merged.
@@ -1047,6 +1084,139 @@ def _locate(
     return segment, located[0], located[1]
 
 
+_CARRIER_ROLES: Final = frozenset({"present", "absent"})
+
+
+def _carrier_places(
+    raw: str,
+    by_index: Mapping[int, PromptSegment],
+    payload: RequirementPlannerPayload,
+) -> dict[int, tuple[int, int] | None]:
+    """The one place of each carrier whose excerpt matches several, or None when still unclear.
+
+    A text that occurs inside a longer text of the same reply (``OPEN`` inside the new
+    ``OPEN NOW``) is not ambiguous: the occurrences inside another, uniquely placed carrier
+    are the other text's. Two equal texts at two places, or any doubt, stay ambiguous.
+    """
+
+    places: dict[int, tuple[tuple[int, int], ...]] = {}
+    for index, requirement in enumerate(payload.requirements):
+        segment = by_index.get(requirement.segment)
+        role = carrier_role(
+            kind=requirement.kind,
+            change_kind=requirement.change_kind,
+            requested_edit=requirement.requested_edit,
+        )
+        if segment is not None and segment.declared_kind is None and role in _CARRIER_ROLES:
+            places[index] = excerpt_occurrences(raw, segment, requirement.excerpt)
+    anchors = {index: spans[0] for index, spans in places.items() if len(spans) == 1}
+    chosen: dict[int, tuple[int, int] | None] = {}
+    for index, spans in places.items():
+        if len(spans) < 2:
+            continue
+        left = [
+            span
+            for span in spans
+            if not any(
+                other != index and anchor != span and anchor[0] <= span[0] and span[1] <= anchor[1]
+                for other, anchor in anchors.items()
+            )
+        ]
+        chosen[index] = left[0] if len(left) == 1 else None
+    return chosen
+
+
+def _text_unbound(segment: int) -> PlannerIssue:
+    return PlannerIssue("text_unbound", segment, "A text item did not bind to the prompt.")
+
+
+CarrierKey = tuple[str, int, int, Polarity]
+
+
+def _carrier_keys(
+    raw: str,
+    items: Iterable[tuple[str, int, int, RequirementKind, ChangeKind | None, bool, str | None]],
+) -> frozenset[CarrierKey]:
+    """The joined carrier spans of ``(segment, start, end, kind, change_kind, flagged, id)``."""
+
+    pieces: list[CarrierPiece] = []
+    for segment, start, end, kind, change_kind, flagged, identity in items:
+        role = carrier_role(kind=kind, change_kind=change_kind, requested_edit=flagged)
+        if role == "present" or role == "absent":
+            pieces.append(CarrierPiece(segment, start, end, role, identity))
+    return frozenset(
+        (found.segment, found.start, found.end, found.polarity)
+        for found in join_carriers(raw, pieces)
+    )
+
+
+def text_carrier_spans(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload | None,
+    *,
+    max_atomic_excerpt_units: int,
+) -> frozenset[CarrierKey] | None:
+    """The joined text carrier spans of a reply, read through the ledger's own binding.
+
+    None (no readable reply or no plan) has no baseline: a repair after it is held to nothing
+    (a recorded residual shared with R-259), while an empty set is a readable reply without text.
+    """
+
+    if payload is None:
+        return None
+    bound, _ = resolve_planner_payload(
+        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
+    )
+    return _carrier_keys(
+        original.raw_content,
+        (
+            (
+                item.segment.locator,
+                item.start,
+                item.end,
+                item.kind,
+                item.change_kind,
+                item.requested_edit,
+                None,
+            )
+            for item in bound
+            if item.provider_authored
+        ),
+    )
+
+
+def repair_changes_text(
+    first: frozenset[CarrierKey] | None,
+    original: PromptEnvelope,
+    requirements: Iterable[LedgerRequirement],
+) -> bool:
+    """True when a repaired ledger's text carriers differ from the first reply's.
+
+    Added, moved, widened, re-polarised or dropped: a repair may keep the texts the first reply
+    named, never change what the image is checked for. ``first`` None (no baseline) holds nothing.
+    """
+
+    if first is None:
+        return False
+    repaired = _carrier_keys(
+        original.raw_content,
+        (
+            (
+                item.source.locator.rpartition("[")[0],
+                item.source.start,
+                item.source.end,
+                item.kind,
+                item.change_kind,
+                item.requested_edit,
+                item.id,
+            )
+            for item in requirements
+            if item.source.start is not None and item.source.end is not None
+        ),
+    )
+    return repaired != first
+
+
 def flagged_negative_spans(
     original: PromptEnvelope,
     payload: RequirementPlannerPayload | None,
@@ -1153,6 +1323,7 @@ def ledger_from_planner_payload(
         coverage_verdict=coverage_verdict,
         planner_payload_version="3" if payload.contract_version == "3" else None,
         clarification=payload.clarification,
+        unbound_text_items=sum(item.code == "text_unbound" for item in issues),
     )
 
 
@@ -1248,6 +1419,7 @@ def _ledger(
     coverage_verdict: CoverageVerdict,
     planner_payload_version: Literal["3"] | None = None,
     clarification: PlannerClarification | None = None,
+    unbound_text_items: int = 0,
 ) -> RequirementLedger:
     raw = original.raw_content
     minted: list[tuple[BoundRequirement, str, str]] = []
@@ -1310,6 +1482,7 @@ def _ledger(
         diagnostics=tuple(diagnostics),
         planner_attempts=attempts,
         clarification=clarification,
+        unbound_text_items=unbound_text_items,
     )
 
 

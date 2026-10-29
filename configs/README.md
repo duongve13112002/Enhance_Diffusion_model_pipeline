@@ -470,7 +470,9 @@ Optional top-level block, off wherever it is absent: no committed profile declar
 | `readers[].api_key_file` | The reader's service key, a direct child of `.secrets/`; one credential role per listener, never another role's key. |
 | `readers[].connect_timeout_seconds`, `read_timeout_seconds`, `total_deadline_seconds`, `retry_backoff_seconds`, `max_response_bytes` | Per-call bounds; the deadline must cover the retries. |
 
-A profile without readers must say `default_mode: off`, `min_agreeing_readers: null` and `readers: []`.
+| `max_expected_texts`, `max_expected_text_characters` | Bounds of one job's expected-text plan (planner texts plus the request's `expected_text`); at least 1, required; more or longer is `unverified` (`text_expectation_limit`), never truncated. |
+
+A profile without readers must say `default_mode: off`, `min_agreeing_readers: null` and `readers: []`; the two expected-text keys are still required.
 
 ## Model-memory pass keys (T-E2f, decisions 347, 352, 514)
 

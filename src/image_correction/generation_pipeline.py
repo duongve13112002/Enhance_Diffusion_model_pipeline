@@ -284,7 +284,7 @@ from image_correction.reference_downscale import (
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
-from image_correction.text_check import TEXT_CHECK_MODES
+from image_correction.text_check import TEXT_CHECK_MODES, extract_prompt_excerpt
 from image_correction.user_supplied_references import UserReferenceError, UserSuppliedReference
 from image_correction.variant_selection import decisions_document
 from image_correction.wait_limits import bounded_offset, bounded_wait
@@ -460,12 +460,14 @@ OPTIONAL_REQUEST_FIELDS: Final = (
     "aspect_ratio",
     "size",
     "text_check",
+    "expected_text",
     "input_image",
     "user_references",
 )
-# The optional fields this build consumes (the production capability set). ``text_check`` has no
-# consumer yet (batch E2) and is refused by name; ``input_image`` and ``user_references`` are
-# consumed by the request-image stages of ``_execute`` (batch E1).
+# The optional fields this build consumes (the production capability set). ``text_check`` and
+# ``expected_text`` have no consumer yet (batch E2, stage E2e) and are refused by name;
+# ``input_image`` and ``user_references`` are consumed by the request-image stages of
+# ``_execute`` (batch E1).
 SUPPORTED_REQUEST_FIELDS: Final[frozenset[str]] = frozenset(
     {"aspect_ratio", "size", "input_image", "user_references"}
 )
@@ -511,6 +513,13 @@ class GenerationSubmission:
     text_check: str | None = None
     input_image: RequestImage | None = None
     user_references: tuple[RequestImage, ...] | None = None
+    # Decision 524: verbatim prompt excerpts the final image must show (present polarity
+    # only). Left out of the digest documents while None, so no request digest moves.
+    expected_text: tuple[str, ...] | None = None
+
+
+def _expected_text_document(texts: tuple[str, ...] | None) -> dict[str, Any]:
+    return {} if texts is None else {"expected_text": list(texts)}
 
 
 def _requested_values(submission: GenerationSubmission) -> dict[str, Any]:
@@ -521,6 +530,7 @@ def _requested_values(submission: GenerationSubmission) -> dict[str, Any]:
         "aspect_ratio": submission.aspect_ratio,
         "size": submission.size,
         "text_check": submission.text_check,
+        **_expected_text_document(submission.expected_text),
     }
 
 
@@ -546,6 +556,7 @@ class ResolvedSubmission:
     text_check: str | None
     input_image: RequestImage | None
     user_references: tuple[RequestImage, ...] | None
+    expected_text: tuple[str, ...] | None
     requested: GenerationSubmission
 
     def document(self) -> dict[str, Any]:
@@ -567,6 +578,7 @@ class ResolvedSubmission:
                 "aspect_ratio": self.aspect_ratio,
                 "size": self.size,
                 "text_check": self.text_check,
+                **_expected_text_document(self.expected_text),
             },
         }
 
@@ -590,12 +602,24 @@ class ResolvedSubmission:
             "aspect_ratio": self.aspect_ratio,
             "size": self.size,
             "text_check": self.text_check,
+            **self._expected_text_record(),
             "input_image_sha256": None if self.input_image is None else self.input_image.sha256,
             "user_reference_count": None if references is None else len(references),
             "user_references_sha256": (
                 None if references is None else _canonical_sha256(_images_document(references))
             ),
             "request_sha256": self.sha256(),
+        }
+
+    def _expected_text_record(self) -> dict[str, Any]:
+        """Count and digest of the expected texts (never the texts: the record stays small)."""
+
+        texts = self.expected_text
+        if texts is None:
+            return {}
+        return {
+            "expected_text_count": len(texts),
+            "expected_text_sha256": _canonical_sha256(list(texts)),
         }
 
     def sha256(self) -> str:
@@ -641,10 +665,12 @@ def submission_from_document(document: Mapping[str, Any]) -> GenerationSubmissio
     def image(value: Mapping[str, Any]) -> RequestImage:
         return RequestImage(value["sha256"], value["media_type"], value["label"])
 
-    requested = document["requested"]
+    requested = dict(document["requested"])
     stored_image = document["input_image"]
     references = document["user_references"]
+    expected = requested.pop("expected_text", None)
     return GenerationSubmission(
+        expected_text=None if expected is None else tuple(expected),
         prompt=document["prompt"],
         enhanced_prompt=document["enhanced_prompt"],
         seed=document["seed"],
@@ -667,6 +693,26 @@ def _text_refusal(value: object, code: str, *, limit: int) -> str:
         value.encode("utf-8")
     except UnicodeEncodeError:
         raise GenerationPipelineError(code) from None
+    return value
+
+
+def _expected_text_refusal(value: object, prompt: str) -> tuple[str, ...] | None:
+    """The request's ``expected_text``: a non-empty tuple of verbatim excerpts of the prompt.
+
+    Each entry passes the text check's own excerpt rule (not blank, no bidi control, a whole
+    quote pair at most, found in the prompt after NFC), so a translated or invented text is
+    refused here and never reaches the judge. Equal entries are allowed: the plan merges them.
+    The count and size limits are the profile's ``text_verification`` keys, applied by the
+    plan (``text_expectations``), which has the profile.
+    """
+
+    if value is None:
+        return None
+    if type(value) is not tuple or not value:
+        raise GenerationPipelineError("expected_text_invalid")
+    for item in value:
+        if type(item) is not str or extract_prompt_excerpt(prompt, item).excerpt is None:
+            raise GenerationPipelineError("expected_text_invalid")
     return value
 
 
@@ -2123,6 +2169,7 @@ class GenerationPipelineService:
             type(text_check) is not str or text_check not in TEXT_CHECK_MODES
         ):
             raise GenerationPipelineError("text_check_invalid")
+        expected_text = _expected_text_refusal(submission.expected_text, prompt)
         input_image, user_references = _request_images(submission, label_limit=limit)
         try:
             generator_id, generator = pipeline.select_generator(submission.generator_id)
@@ -2161,6 +2208,7 @@ class GenerationPipelineService:
             text_check=text_check,
             input_image=input_image,
             user_references=user_references,
+            expected_text=expected_text,
             requested=submission,
         )
 

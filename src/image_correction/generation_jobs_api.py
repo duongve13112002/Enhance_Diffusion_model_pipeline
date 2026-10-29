@@ -96,6 +96,8 @@ class GenerationJobRequest(_ApiModel):
     aspect_ratio: StrictStr | None = None
     size: StrictStr | None = None
     text_check: Literal["lenient", "strict", "off"] | None = None
+    # Verbatim prompt excerpts the final image must show (decision 524); checked by the pipeline.
+    expected_text: list[StrictStr] | None = None
     input_image: GenerationRequestImage | None = None
     # Ordered: the position of a reference is part of the request (and of its digest).
     user_references: list[GenerationUserReference] | None = None
@@ -113,6 +115,7 @@ class GenerationJobRequest(_ApiModel):
             aspect_ratio=self.aspect_ratio,
             size=self.size,
             text_check=self.text_check,
+            expected_text=None if self.expected_text is None else tuple(self.expected_text),
             input_image=None if image is None else RequestImage(image.sha256, image.media_type),
             user_references=(
                 None

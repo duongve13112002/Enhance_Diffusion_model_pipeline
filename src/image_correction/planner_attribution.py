@@ -76,6 +76,8 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     "planner_binding_fan_out": _MODEL,
     "planner_binding_entity_in_identity": _MODEL,
     "planner_repair_dropped_requirement": _MODEL,
+    # T-E2d: a repair added, moved or dropped a text carrier of the first reply (model).
+    "planner_repair_changed_text": _MODEL,
     COVERAGE_NOT_TRUSTED_CODE: _MODEL,
     DEADLINE_DIAGNOSTIC: _SYSTEM,
     "local_schema_failure": _MODEL,

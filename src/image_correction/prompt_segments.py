@@ -405,6 +405,31 @@ def excerpt_is_ambiguous(raw: str, segment: PromptSegment, excerpt: str) -> bool
     return match is not None and pattern.search(text, match.start() + 1) is not None
 
 
+def excerpt_occurrences(
+    raw: str, segment: PromptSegment, excerpt: str
+) -> tuple[tuple[int, int], ...]:
+    """Every place an excerpt matches inside one segment, as sorted raw offsets.
+
+    The same eligibility as ``excerpt_is_ambiguous`` (exact text, then case- and
+    separator-insensitive matches, overlapping ones included), so a single result means the
+    excerpt is not ambiguous.
+    """
+
+    text = raw[segment.start : segment.end]
+    found: set[tuple[int, int]] = set()
+    at = text.find(excerpt) if excerpt else -1
+    while at >= 0:
+        found.add((segment.start + at, segment.start + at + len(excerpt)))
+        at = text.find(excerpt, at + 1)
+    pattern = _excerpt_pattern(excerpt)
+    if pattern is not None:
+        match = pattern.search(text)
+        while match is not None:
+            found.add((segment.start + match.start(), segment.start + match.end()))
+            match = pattern.search(text, match.start() + 1)
+    return tuple(sorted(found))
+
+
 def excerpt_units(text: str) -> int:
     """Count script-neutral word units in an excerpt.
 

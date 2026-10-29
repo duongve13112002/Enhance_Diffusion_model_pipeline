@@ -252,6 +252,7 @@ VALID_OPTIONAL: dict[str, Any] = {
     "aspect_ratio": "16:9",
     "size": "768x1024",
     "text_check": "strict",
+    "expected_text": ("brown mane",),
     "input_image": image(DIGEST_A),
     "user_references": (image(DIGEST_B, label="garment"),),
 }
@@ -294,7 +295,12 @@ async def test_the_http_route_refuses_an_unsupported_field_before_any_work(tmp_p
 
 def test_service_info_lists_the_refused_fields_in_contract_order(tmp_path: Path) -> None:
     service = make_service(tmp_path, request_capabilities=frozenset({"size", "input_image"}))[0]
-    assert service.unsupported_request_fields == ("aspect_ratio", "text_check", "user_references")
+    assert service.unsupported_request_fields == (
+        "aspect_ratio",
+        "text_check",
+        "expected_text",
+        "user_references",
+    )
     context = SimpleNamespace(
         resolved=SimpleNamespace(
             settings=SimpleNamespace(generation_pipeline=None, correction=None)
@@ -303,7 +309,12 @@ def test_service_info_lists_the_refused_fields_in_contract_order(tmp_path: Path)
     )
     identity = _identity(context, service)  # type: ignore[arg-type]
     assert identity["contract"] == REQUEST_CONTRACT
-    assert identity["unsupported_fields"] == ["aspect_ratio", "text_check", "user_references"]
+    assert identity["unsupported_fields"] == [
+        "aspect_ratio",
+        "text_check",
+        "expected_text",
+        "user_references",
+    ]
     every = full_service(tmp_path / "all")
     assert _identity(context, every)["unsupported_fields"] == []  # type: ignore[arg-type]
 

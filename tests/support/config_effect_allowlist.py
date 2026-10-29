@@ -1072,6 +1072,8 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "config.TextReaderSettings.reader_id",
             "config.TextVerificationSettings.default_mode",
             "config.TextVerificationSettings.min_agreeing_readers",
+            "config.TextVerificationSettings.max_expected_texts",
+            "config.TextVerificationSettings.max_expected_text_characters",
             "config.TextVerificationSettings.readers",
         ),
     ),

@@ -26,7 +26,9 @@ from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import (
     RequirementLedger,
     flagged_negative_spans,
+    repair_changes_text,
     repair_raises_edit_flag,
+    text_carrier_spans,
 )
 
 # Artifact-bound: the repair template id and its digest are recorded with the repaired call.
@@ -38,6 +40,9 @@ REPAIR_LOOSENED_VERDICT: Final = "repair_loosened_verdict"
 # Protocol-bound closed code of a repaired plan that turned the edit flag (F-REMOVAL) on where the
 # first reply had not set it.
 REPAIR_RAISED_EDIT_FLAG: Final = "repair_raised_edit_flag"
+# Protocol-bound closed code of a repaired plan whose text carriers (the expected text of the
+# image) differ from the first reply's: added, moved, widened, re-polarised or dropped.
+REPAIR_CHANGED_TEXT: Final = "repair_changed_text"
 # Reply codes that no repair can cure: the reply was cut or too large to replay.
 UNREPAIRABLE_CODES: Final = frozenset({"response_too_large"})
 _ISSUE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -163,10 +168,35 @@ def repair_flag_refusal(
     return None
 
 
+def repair_text_refusal(
+    original: PromptEnvelope,
+    first: MergedReply | None,
+    repaired: RequirementLedger,
+    *,
+    max_atomic_excerpt_units: int,
+) -> str | None:
+    """``repair_changed_text`` when the repaired plan names other texts than the first reply.
+
+    The same hold as the planner service's repair (``repair_changes_text``). A first reply that
+    did not parse, or carried no plan, gives no baseline and holds nothing: a recorded residual
+    shared with R-259 (a ledger diagnostic would make every such repair untrusted).
+    """
+
+    baseline = text_carrier_spans(
+        original,
+        None if first is None else first.plan,
+        max_atomic_excerpt_units=max_atomic_excerpt_units,
+    )
+    if repair_changes_text(baseline, original, repaired.requirements):
+        return REPAIR_CHANGED_TEXT
+    return None
+
+
 __all__ = [
     "MERGED_VLM_REPAIR_CONTRACT_VERSION",
     "MERGED_VLM_REPAIR_TEMPLATE_ID",
     "MERGED_VLM_REPAIR_TEMPLATE_SHA256",
+    "REPAIR_CHANGED_TEXT",
     "REPAIR_LOOSENED_VERDICT",
     "REPAIR_RAISED_EDIT_FLAG",
     "REPAIR_RULES",
@@ -174,5 +204,6 @@ __all__ = [
     "RenderedMergedRepair",
     "render_merged_repair",
     "repair_flag_refusal",
+    "repair_text_refusal",
     "repair_verdict_refusal",
 ]

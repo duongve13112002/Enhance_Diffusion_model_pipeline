@@ -68,7 +68,14 @@ IDENTITY = {
     "config_sha256": "c" * 64,
     "correction_mode": "after_generation",
     "correction_provider_profile_id": "profile-1",
-    "unsupported_fields": ["aspect_ratio", "size", "text_check", "input_image", "user_references"],
+    "unsupported_fields": [
+        "aspect_ratio",
+        "size",
+        "text_check",
+        "expected_text",
+        "input_image",
+        "user_references",
+    ],
 }
 
 
