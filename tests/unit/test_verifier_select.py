@@ -95,6 +95,7 @@ def claude_api_raw() -> dict[str, Any]:
         model_id=raw["claude"]["model_id"],
         timeout_seconds=raw["claude"]["request_timeout_seconds"],
     )
+    raw["verification"]["attesting_providers"] = ["local", "claude"]
     return raw
 
 

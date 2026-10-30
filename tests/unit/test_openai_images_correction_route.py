@@ -1394,9 +1394,7 @@ def _revalidation_case(project_tmp: Path, **verification: Any) -> tuple[Any, Any
     return executor, registry.for_job_route("job-a", ROUTE), registry
 
 
-@pytest.mark.parametrize(
-    "provider", ["gemini", "qwen", "claude-api", "vlm-role", "Local", "local ", ""]
-)
+@pytest.mark.parametrize("provider", ["qwen", "claude-api", "vlm-role", "Local", "local ", ""])
 def test_revalidation_refuses_a_verifier_provider_that_drifted_off_the_table(
     project_tmp: Path, provider: str
 ) -> None:

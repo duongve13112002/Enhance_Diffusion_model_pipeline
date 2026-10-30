@@ -1879,6 +1879,7 @@ def pipeline(
             evidence_store=store,
             close=lambda: None,
         ),  # type: ignore[arg-type]
+        provider_attests=True,
         escalation=visual_escalation(controller, root, store),
         escalation_job_id=job,
     )
@@ -2021,6 +2022,7 @@ def test_verification_wiring_refusals(tmp_path: Path) -> None:
             authority=None,  # type: ignore[arg-type]
             verifier=None,  # type: ignore[arg-type]
             transport=None,  # type: ignore[arg-type]
+            provider_attests=True,
             escalation=visual_escalation(controller, tmp_path, VisualEvidenceStore()),
         )
     with pytest.raises(ValueError, match="identity mismatch"):

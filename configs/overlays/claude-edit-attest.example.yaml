@@ -1,0 +1,19 @@
+# T-GEMINI-EDIT-VLM fix round 1 local overlay example (decisions 527, 528, 537): list `claude` as an
+# attester of the post-edit verification. Apply it AFTER the profile and the Haiku arm overlays
+# (and after any overlay that sets verification.provider_id: claude, for example the edit smoke's
+# local profile). It only writes the list; it is not a runtime profile (no schema_version or
+# profile key), is never loaded by itself, and no committed profile uses it.
+#
+# Why it exists: a verifier's verdict is trusted only when its provider is listed in
+# verification.attesting_providers, for every provider (decision 537). The shipped profiles list
+# `local` only, so a Claude verifier beside them still verifies an edit but the result stays
+# unverified with the reason `verifier_not_listed` and no call is made. Decision 527 (Haiku plans
+# and attests an edit) and decision 528 (the same model may plan and attest, labelled "same model")
+# approved the Claude edit attester; this overlay makes that approval explicit. Whether such a
+# verdict is trusted is still the profile's independence_scope (edit-attest-different-model).
+#
+# Edit profiles only. With a generation pipeline the same list also lets the Claude verifier attest
+# a COUNT row through a bound qualification report (decisions 309, 316), so the byte-frozen
+# 412/429/439/451 generation stacks must not take it: they keep `[local]` and attest no COUNT row.
+verification:
+  attesting_providers: [local, claude]

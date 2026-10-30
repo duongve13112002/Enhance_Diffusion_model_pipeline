@@ -119,7 +119,7 @@ def test_the_window_grants_both_edit_roles_to_the_gate_and_nothing_else() -> Non
         ("verification.independence_scope", "model"),
         ("verification.independence_scope", "provider"),
         ("verification.timeout_seconds", 90.0),
-        ("verification.attesting_providers", ["local"]),
+        ("verification.attesting_providers", ["gemini"]),
         ("verification.attesting_providers", ["local", "gemini"]),
     ],
 )

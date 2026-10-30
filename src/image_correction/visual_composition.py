@@ -54,6 +54,10 @@ from image_correction.technical_verifier import (
     is_editor_placed_shape,
 )
 from image_correction.verification_contracts import VerificationModel, VerificationReport
+from image_correction.verifier_attestation import (
+    VERIFIER_NOT_LISTED_REASON,
+    verifier_may_attest,
+)
 from image_correction.visual_verifier import (
     VerificationCountSource,
     VerificationPreservationInput,
@@ -455,6 +459,7 @@ class PipelineVisualVerifier:
         authority: RegistryResolvedReview,
         verifier: VisualVerifier,
         transport: VisualProviderTransport,
+        provider_attests: bool,
         allow_cloud: bool = False,
         escalation: ClaudeVisualEscalation | None = None,
         escalation_job_id: str | None = None,
@@ -463,6 +468,11 @@ class PipelineVisualVerifier:
     ) -> None:
         if (escalation is None) != (escalation_job_id is None):
             raise ValueError("Claude verification escalation needs exactly one job id")
+        # Decisions 457, 537: whether the profile's ``verification.attesting_providers`` lists the
+        # verifier's provider. Required with no default, so an omitted flag can never attest.
+        if type(provider_attests) is not bool:
+            raise TypeError("provider_attests must be a bool")
+        self._provider_attests = provider_attests
         # Decision 304 method B: the stored SAM count of each relative COUNT, validated
         # against the request's rows when the request is built.
         self._count_sources = tuple(
@@ -608,6 +618,10 @@ class PipelineVisualVerifier:
     async def _verify(
         self, request: VisualVerificationRequest, deadline_monotonic: float | None
     ) -> VerificationReport:
+        if not self._provider_attests:
+            # Before any call: a provider the profile does not list attests nothing, so the edit
+            # stays unverified and no other verifier answers in its place (decision 537).
+            raise VisualVerificationUnverifiedError(VERIFIER_NOT_LISTED_REASON)
         deadline = {} if deadline_monotonic is None else {"deadline_monotonic": deadline_monotonic}
         escalation = self._escalation
         job_id = self._escalation_job_id
@@ -682,6 +696,8 @@ class PipelineVisualVerifier:
     ) -> tuple[str, str]:
         """Delegate an R3-A3 identity judgement to the verification transport."""
 
+        if not self._provider_attests:
+            raise ValueError("the profile does not list the verification provider as an attester")
         return self._transport.complete_inline(
             system_text=system_text,
             user_text=user_text,
@@ -1037,13 +1053,14 @@ def visual_pipeline_verifier_from_settings(
 
             if resolved.settings.policy.allow_cloud is not True or escalation_job_id is None:
                 raise ValueError("the Gemini edit verifier needs the cloud policy and a job id")
+            # Settings first: an unlisted verifier composes no transport at all.
+            cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
             cloud_transport = edit_gemini_transport(
                 resolved,
                 job_id=escalation_job_id,
                 original_prompt_sha256=context.original_prompt_sha256,
                 evidence_store=evidence_store,
             )
-            cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
         else:
             from image_correction.claude_runtime import claude_stage_client_from_settings
             from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
@@ -1081,6 +1098,9 @@ def visual_pipeline_verifier_from_settings(
             authority=authority,
             verifier=verifier,
             transport=cloud_transport,
+            provider_attests=verifier_may_attest(
+                provider_id, resolved.settings.verification.attesting_providers
+            ),
             allow_cloud=allow_cloud,
             count_source_references=count_source_references,
             not_applicable_kinds=_not_applicable_kinds(resolved),
@@ -1101,6 +1121,9 @@ def visual_pipeline_verifier_from_settings(
         authority=authority,
         verifier=verifier,
         transport=transport,
+        provider_attests=verifier_may_attest(
+            provider_id, resolved.settings.verification.attesting_providers
+        ),
         escalation=escalation,
         escalation_job_id=None if escalation is None else escalation_job_id,
         count_source_references=count_source_references,

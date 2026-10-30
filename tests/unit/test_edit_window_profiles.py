@@ -33,9 +33,17 @@ LOCAL_VERIFIER = [{"provider_id": "local", "model_id": "qwen35-2b"}]
 
 
 def edit_window_raw(
-    roles: list[str] | None = None, *, decision: str = "525", verifier: str = "claude"
+    roles: list[str] | None = None,
+    *,
+    decision: str = "525",
+    verifier: str = "claude",
+    attesting: list[str] | None = None,
 ) -> dict[str, Any]:
-    """dev + the arm overlay, moved to a new (non-legacy) window that names its own roles."""
+    """dev + the arm overlay, moved to a new (non-legacy) window that names its own roles.
+
+    The Claude edit verifier of decisions 527/528 is written into ``attesting_providers`` here
+    (decision 537): an unlisted provider attests nothing, so the approval is explicit.
+    """
 
     raw = copy.deepcopy(overlaid("dev"))
     arm = raw["claude"]["escalation"]["primary_vlm_arm"]
@@ -55,6 +63,7 @@ def edit_window_raw(
             protocol="observation_first_v1",
             timeout_seconds=raw["claude"]["request_timeout_seconds"],
             independence_scope="trust_all",
+            attesting_providers=["local", "claude"] if attesting is None else attesting,
         )
         raw["claude"]["escalation"]["roles"]["verification"]["enabled"] = False
     return raw

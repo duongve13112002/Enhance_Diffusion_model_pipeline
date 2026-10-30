@@ -514,6 +514,7 @@ def pipeline_verifier(raising: Exception) -> PipelineVisualVerifier:
             raise raising
 
     verifier = PipelineVisualVerifier.__new__(PipelineVisualVerifier)
+    verifier._provider_attests = True
     verifier._escalation = None
     verifier._escalation_job_id = None
     verifier._verifier = Stub()  # type: ignore[assignment]

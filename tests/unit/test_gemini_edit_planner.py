@@ -393,6 +393,67 @@ def test_the_edit_verifier_schema_projects_and_keeps_its_array_ceiling() -> None
     assert "minItems" not in json.dumps(projected)
 
 
+# --- F3: ``minItems`` is local-only for every user of the shared projection ---
+
+
+def test_no_route_a_selection_schema_uses_min_items_so_the_projection_changes_nothing() -> None:
+    from image_correction.concept_selection_prompts import (
+        _relations_schema,
+        _selection_schema,
+        wire_ids,
+    )
+
+    ids = wire_ids(4)
+    for schema in (_selection_schema(ids, 80), _relations_schema(ids)):
+        assert "minItems" not in json.dumps(schema)
+        projected = _project_provider_json_schema(dict(schema), {})
+        # What the projection keeps is what the route sent before this change.
+        assert json.dumps(projected, sort_keys=True) == json.dumps(
+            _without_local_only(schema), sort_keys=True
+        )
+
+
+def _without_local_only(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {
+            key: _without_local_only(value)
+            for key, value in node.items()
+            if key not in {"default", "minLength", "maxLength", "pattern", "minItems"}
+        }
+    if isinstance(node, list):
+        return [_without_local_only(value) for value in node]
+    return node
+
+
+def test_the_concept_card_schema_is_no_input_of_the_gemini_provider() -> None:
+    import re
+
+    source_root = Path(__file__).resolve().parents[2] / "src" / "image_correction"
+    users = sorted(
+        path.name
+        for path in source_root.glob("*.py")
+        if re.search(r"\bcard_response_schema\b", path.read_text(encoding="utf-8"))
+    )
+    # Defined and documented in concept_cards.py only: no VLM route builds a request from it.
+    assert users == ["concept_cards.py"]
+
+
+@pytest.mark.parametrize(
+    ("captions", "image_count"),
+    [([], 1), (["only one"], 2), (["a", "b"], 1), (["a", "b", "c"], 2)],
+)
+def test_the_card_parser_re_enforces_the_caption_count_minitems_stated(
+    captions: list[str], image_count: int
+) -> None:
+    from image_correction.concept_cards import ConceptCardError, parse_card_response
+    from tests.unit.test_concept_cards import names_payload, settings
+
+    card = settings()
+    payload = {"names": names_payload(card), "captions": captions}
+    with pytest.raises(ConceptCardError):
+        parse_card_response(payload, settings=card, image_count=image_count)
+
+
 def test_trigger_label_is_the_stored_primary_route_value() -> None:
     from image_correction.vlm_provider_ids import PRIMARY_VLM_ROUTE_TRIGGER
 

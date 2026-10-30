@@ -173,6 +173,8 @@ from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
 from .verifier_attestation import (
     VERIFIER_PROVIDER_RULES,
     configured_verifier_rule,
+    require_listed_verifier,
+    verifier_may_attest,
     verifier_provider_rule,
 )
 from .vlm_evidence import (
@@ -11644,6 +11646,9 @@ class RuntimeSettings(FrozenConfigModel):
             )
         if selection.provider_id == PROVIDER_GEMINI:
             self._validate_gemini_verifier(selection)
+            # Decisions 457, 526: an unlisted verifier would only spend calls whose edit verdict
+            # can never be trusted. After the window checks, so their older messages win.
+            require_listed_verifier(selection.provider_id, selection.attesting_providers)
             return self
         # Verification inside the primary arm's window (decision 412) needs no evaluation role:
         # generation books it as ``verification_primary`` through its arm verifier, and an edit
@@ -12237,6 +12242,12 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError(
                     "count_verification.claude.max_calls_per_job cannot hold one call with "
                     "claude.sdk_max_retries"
+                )
+            # Decisions 316, 537: its reading may attest a COUNT row only for a provider the
+            # profile lists, so an unlisted counter would only spend calls.
+            if not verifier_may_attest(PROVIDER_CLAUDE, self.verification.attesting_providers):
+                raise ValueError(
+                    "a claude count counter needs claude listed in verification.attesting_providers"
                 )
         elif count_role:
             raise ValueError(
