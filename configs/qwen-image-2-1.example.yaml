@@ -807,6 +807,22 @@ generation_pipeline:
       reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused reply; 0 keeps the code only
       provider_id: local  # local | claude: the VLM provider of this check (independent of verification.provider_id); claude is metered in the primary-VLM arm window (decisions 454, 477)
       max_refills_per_concept: 1  # per concept, approved same-keyword extras that may replace a dropped reference (decision 477); 0 = no refill
+    # Decisions 531, 532: approved references are still retrieved from the raw prompt while the
+    # planner ledger is untrusted; the job stays unverified. Inert while retrieval mode is off.
+    untrusted_ledger:
+      mode: "on"  # on | off (quote both)
+      max_keywords: 4  # prompt segments searched; at most retrieval.max_keywords
+      windows:  # the word_windows_v1 plan of the raw prompt (limits as the knowledge concept route)
+        max_words: 4
+        max_unspaced_characters: 6
+        max_windows: 256  # a prompt over it searches nothing and caps retrieval_unavailable
+        include_whole_prompt: false
+        negation_scope: phrase_v1  # clause | phrase_v1
+        unaccented_cue_spans: exclude  # exclude | keep_flagged (keep_flagged needs phrase_v1)
+        uncovered_script_negation: keep_flagged  # exclude | keep_flagged: the judge reads unread scripts
+      negation_judge:
+        timeout_seconds: 60  # one VLM call inside deadlines.retrieval_seconds
+        unknown_policy: exclude  # exclude | retrieve_unverified (unknown or failed call)
   enhancement:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
     verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm

@@ -153,6 +153,9 @@ def reference_verify_template(template_id: str) -> VerifyTemplate:
 VERDICTS: Final = ("keep", "drop_conflict", "drop_off_concept", "unknown")
 # Protocol-bound: the owner stage label of the inline completion (evidence only).
 _CALL_STAGE: Final = "reference_verification"
+# Safety-bound: the verdicts after which no refill is tried for an untrusted ledger (kept, or
+# excluded by the request); a trusted ledger refills every drop but ``keep`` (decision 477).
+_UNTRUSTED_NO_REFILL_VERDICTS: Final = ("keep", "drop_conflict")
 # Safety-bound: a verification reply larger than this is invalid, never parsed.
 _MAX_RESPONSE_CHARACTERS: Final = 65_536
 _CODE: Final = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
@@ -342,6 +345,7 @@ def verify_generation_references(
     images: Mapping[str, bytes],
     request_text: str,
     ledger: RequirementLedger,
+    ledger_trusted: bool,
     bound_ledger_sha256: str | None,
     settings: GenerationReferenceVerificationSettings,
     owner_run_id: str,
@@ -355,6 +359,9 @@ def verify_generation_references(
     Mode ``off`` and a bundle without references return the bundle unchanged. A bundle
     that already carries a verification is refused (it is verified once per job).
     ``bound_ledger_sha256`` is the keyword set's ledger digest (None refuses the binding).
+    ``ledger_trusted`` is the pipeline's trust verdict (``PlanOutcome.ledger_trusted``): an
+    untrusted job's ledger requirements never reach the verifier and its ``drop_conflict``
+    never refills (decision 531).
 
     Decision 477: after a valid first round, a dropped reference may be refilled by the next
     approved ``reserve`` candidate of its keyword, at most ``max_refills_per_concept`` times per
@@ -369,7 +376,10 @@ def verify_generation_references(
     if not bundle.references:
         return ReferenceVerificationResult(bundle, "not_applicable")
     run = _Verification(
-        bundle=bundle, settings=settings, template=reference_verify_template(settings.template_id)
+        bundle=bundle,
+        settings=settings,
+        template=reference_verify_template(settings.template_id),
+        ledger_trusted=ledger_trusted,
     )
     # ``refusal`` is the provider's admission answer for this job (a Claude verifier refuses a job
     # that forbids cloud use or is not in the arm manifest): no call, every reference unverified.
@@ -880,6 +890,8 @@ class _Verification:
     bundle: GenerationReferenceBundle
     settings: GenerationReferenceVerificationSettings
     template: VerifyTemplate
+    # The pipeline's trust verdict for the job (``PlanOutcome.ledger_trusted``), not re-derived.
+    ledger_trusted: bool
     calls: int = 0
     model: str | None = None
     verdicts: dict[str, tuple[str, str]] = field(default_factory=dict)
@@ -957,12 +969,15 @@ class _Verification:
         bundle = self.bundle
         keywords = {item.keyword_id: item for item in bundle.keywords}
         pending: dict[str, list[_Dropped]] = {}
+        no_refill = ("keep",) if self.ledger_trusted else _UNTRUSTED_NO_REFILL_VERDICTS
         for item in bundle.references:
             if (
-                self.verdicts[_wire_id(item.roster_index)][0] == "keep"
+                self.verdicts[_wire_id(item.roster_index)][0] in no_refill
                 or len(item.keyword_ids) != 1
             ):
                 # A reference shared by two keywords belongs to no single concept: no refill.
+                # Untrusted ledger (decision 531): a ``drop_conflict`` shows what the request
+                # excludes, so no other asset of that concept is tried.
                 continue
             pool = next(
                 (frozenset(row.asset_ids) for row in bundle.route_a if item.record_id in row.bound),
@@ -1085,10 +1100,16 @@ class _Verification:
         if remaining <= 0:
             return "stage_deadline", None
         ids = [wire_id for wire_id, _, _ in group]
-        requirements = [
-            {"id": item.id, "kind": item.kind.value, "text": item.text}
-            for item in ledger.requirements
-        ]
+        # Decision 531: an untrusted ledger's requirements are model output nobody proved, so
+        # they never steer the verifier; it judges the references against the request text alone.
+        requirements = (
+            [
+                {"id": item.id, "kind": item.kind.value, "text": item.text}
+                for item in ledger.requirements
+            ]
+            if self.ledger_trusted
+            else []
+        )
         user_text = verification_user_text(request_text, requirements, group)
         # A reply may quote one reference subject or keyword alone, outside the payload.
         echo = tuple(

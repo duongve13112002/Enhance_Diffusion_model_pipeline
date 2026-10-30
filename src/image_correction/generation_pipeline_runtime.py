@@ -93,6 +93,7 @@ from image_correction.generation_pipeline import (
     PromptOutcome,
     StageContext,
     StageFailureError,
+    plan_ledger_is_trusted,
 )
 from image_correction.generation_planning import (
     GenerationPlanningError,
@@ -137,11 +138,19 @@ from image_correction.generation_registry import (
 )
 from image_correction.generation_retrieval import (
     EnhancedKeywordPlan,
+    GenerationKeywordSet,
     GenerationRetrievalOutcome,
     build_generation_keyword_set,
     original_prompt_envelope,
     plan_caller_enhanced_keywords,
     retrieve_generation_references,
+)
+from image_correction.generation_untrusted_keywords import (
+    UntrustedRetrievalPlan,
+    apply_judgement,
+    build_untrusted_plan,
+    judge_segments,
+    judgement_record,
 )
 from image_correction.generation_verifier_route import (
     VERIFIER_ROUTE_PRIMARY_CLOUD,
@@ -526,7 +535,19 @@ class ProductionGenerationStages:
             provider_id, model_id = merged.descriptor.provider_id, merged.descriptor.model_id
         retrieval = self._settings.retrieval
         keyword_set = None
-        if retrieval.mode == "auto" and is_trusted_generation_ledger(ledger):
+        untrusted: UntrustedRetrievalPlan | None = None
+        # The pipeline's own trust test (``PlanOutcome.ledger_trusted``).
+        trusted = plan_ledger_is_trusted(ledger, merged)
+        if retrieval.mode == "auto" and not trusted and retrieval.untrusted_ledger.mode == "on":
+            # Decisions 531, 532: the approved references are still retrieved from the raw prompt;
+            # the job stays unverified (the ledger cap and the acceptance gate are unchanged).
+            untrusted = build_untrusted_plan(
+                ledger,
+                original=original_prompt_envelope(context.job_id, submission.prompt),
+                settings=retrieval,
+            )
+            keyword_set = untrusted.keyword_set
+        elif retrieval.mode == "auto" and is_trusted_generation_ledger(ledger):
             enhanced: EnhancedKeywordPlan | None = None
             if (
                 retrieval.keyword_source == "original_plus_caller_enhanced"
@@ -548,7 +569,13 @@ class ProductionGenerationStages:
                 enhanced=enhanced,
             )
         return PlanOutcome(
-            ledger, keyword_set, provider_id, model_id, _planner_record(ledger), merged
+            ledger,
+            keyword_set,
+            provider_id,
+            model_id,
+            _planner_record(ledger),
+            merged,
+            untrusted=untrusted,
         )
 
     async def _plan_merged(self, context: StageContext) -> MergedGenerationPlan:
@@ -628,6 +655,10 @@ class ProductionGenerationStages:
     ) -> GenerationRetrievalOutcome:
         if plan.keyword_set is None:
             raise StageFailureError("keyword_set_missing")
+        keyword_set = plan.keyword_set
+        untrusted_record: dict[str, Any] | None = None
+        if plan.untrusted is not None:
+            keyword_set, untrusted_record = self._judge_untrusted(context, plan.untrusted)
         gemini = self._binding(context.submission.generator_id).gemini
         # A pick is a concept verdict only beside the merged call that the binding needs: without
         # it no pick travels (the keyword keeps the cosine path) and the record says so.
@@ -642,7 +673,7 @@ class ProductionGenerationStages:
         # generator and the rights-checked mode keep the local route.
         cloud_route = gemini is not None and gemini.cloud_references == "forbidden"
         outcome = retrieve_generation_references(
-            plan.keyword_set,
+            keyword_set,
             settings=self._settings.retrieval,
             client_factory=self._retrieval_client_factory,
             job_id=context.job_id,
@@ -654,7 +685,11 @@ class ProductionGenerationStages:
             picks=picks,
             variants=self._variant_request(context, plan),
         )
-        if self._merged is not None and plan.merged is not None:
+        if untrusted_record is not None:
+            outcome = replace(outcome, untrusted_record=untrusted_record)
+        if self._merged is not None and plan.merged is not None and plan.untrusted is None:
+            # An untrusted job's segment keywords bind to no concept row: the verdicts are not
+            # applied to its bundle (the reference verification below still is).
             # R3-MERGED-VLM: the concept verdicts first, then the image verification and every
             # later stage see only the references whose concept was kept (M2 survival rule). The
             # route-A picks the freeze actually carried are bound as explicit rows (a refused
@@ -671,6 +706,29 @@ class ProductionGenerationStages:
             # Also without a hosted generator: a canvas asset's cloud grant is read from here.
             self._remember_rights(context.job_id, outcome)
         return outcome
+
+    def _judge_untrusted(
+        self, context: StageContext, untrusted: UntrustedRetrievalPlan
+    ) -> tuple[GenerationKeywordSet, dict[str, Any]]:
+        """The negation judge of an untrusted job's segments (decision 531); blocking, inside
+        the retrieval stage. Returns the keyword set to retrieve and its payload-free record."""
+
+        judge = self._settings.retrieval.untrusted_ledger.negation_judge
+        before = untrusted.keyword_set
+        outcome = judge_segments(
+            before,
+            prompt=context.submission.prompt,
+            exposed=untrusted.exposed,
+            verifier=self._reference_verifier,
+            owner_run_id=context.job_id,
+            timeout_seconds=judge.timeout_seconds,
+            remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
+            cancelled=context.cancelled,
+        )
+        after = apply_judgement(
+            before, outcome, exposed=untrusted.exposed, unknown_policy=judge.unknown_policy
+        )
+        return after, judgement_record(before, after, outcome, policy=judge.unknown_policy)
 
     def canvas_cloud_withhold_reason(
         self, context: StageContext, record: GenerationReferenceRecord
@@ -715,10 +773,14 @@ class ProductionGenerationStages:
         prompt = context.submission.prompt
         return VariantRequest(
             prompt=prompt,
-            denied=original_denied_texts(
-                plan.ledger,
-                original=original_prompt_envelope(context.job_id, prompt),
-                planner_settings=self._planner_settings,
+            denied=(
+                None
+                if plan.untrusted is not None
+                else original_denied_texts(
+                    plan.ledger,
+                    original=original_prompt_envelope(context.job_id, prompt),
+                    planner_settings=self._planner_settings,
+                )
             ),
             tie_rule=chosen.tie_rule,
         )
@@ -813,6 +875,7 @@ class ProductionGenerationStages:
             images=images,
             request_text=context.submission.prompt,
             ledger=plan.ledger,
+            ledger_trusted=plan.ledger_trusted,
             bound_ledger_sha256=None
             if plan.keyword_set is None
             else plan.keyword_set.ledger_sha256,
@@ -964,6 +1027,27 @@ class ProductionGenerationStages:
             # safe legal error (Q-2).
             enhancer_saw=tuple(record.roster_index for record in references),
             lineage=lineage,
+        )
+
+    async def untrusted_prompt(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+    ) -> PromptOutcome:
+        """The prompt of an untrusted-ledger job that retrieved references (decision 531): the
+        original text, the code-owned roster, the same budget check and reference sending as the
+        enhancement-off path. No enhancer runs, so no enhancement cap is added."""
+
+        outcome = await self._prepare_prompt(context, plan, references, images, enhance=False)
+        return PromptOutcome(
+            generator_prompt=outcome.generator_prompt,
+            enhanced_prompt=None,
+            send_references=outcome.send_references,
+            cap_reasons=outcome.cap_reasons,
+            enhancer_saw=(),
+            lineage={**outcome.lineage, "skipped": "ledger_untrusted"},
         )
 
     async def _prepare_prompt(

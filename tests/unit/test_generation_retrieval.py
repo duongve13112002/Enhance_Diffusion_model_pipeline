@@ -142,6 +142,24 @@ REFERENCE_VERIFICATION: dict[str, Any] = {
 }
 
 
+# Decisions 531, 532: the untrusted-ledger block every profile declares. One keyword keeps it valid
+# under any ``max_keywords`` a test sets; tests of the path override single fields.
+UNTRUSTED_LEDGER: dict[str, Any] = {
+    "mode": "on",
+    "max_keywords": 1,
+    "windows": {
+        "max_words": 4,
+        "max_unspaced_characters": 6,
+        "max_windows": 256,
+        "include_whole_prompt": False,
+        "negation_scope": "phrase_v1",
+        "unaccented_cue_spans": "exclude",
+        "uncovered_script_negation": "keep_flagged",
+    },
+    "negation_judge": {"timeout_seconds": 20, "unknown_policy": "exclude"},
+}
+
+
 def retrieval_settings(**updates: Any) -> GenerationRetrievalSettings:
     values: dict[str, Any] = {
         "mode": "auto",
@@ -157,6 +175,7 @@ def retrieval_settings(**updates: Any) -> GenerationRetrievalSettings:
         "knowledge": KNOWLEDGE,
         # Pre-existing retrieval tests stay unverified; R3-REF-VERIFY tests opt in.
         "reference_verification": {**REFERENCE_VERIFICATION, "mode": "off"},
+        "untrusted_ledger": UNTRUSTED_LEDGER,
     }
     values.update(updates)
     if values["keyword_source"] != "original" and "enhanced_keyword_budget_calls" not in updates:

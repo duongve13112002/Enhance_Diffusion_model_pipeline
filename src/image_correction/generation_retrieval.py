@@ -31,7 +31,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
-from typing import Final
+from typing import Any, Final
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_client import (
@@ -219,6 +219,9 @@ class GenerationRetrievalOutcome:
     reserve: tuple[GenerationRefillCandidate, ...] = ()
     # Decision 357: the variant choice per keyword id (empty while variant selection is off).
     variants: Mapping[str, VariantDecision] = MappingProxyType({})
+    # Decision 531: the payload-free evidence of an untrusted-ledger job (segments and the
+    # negation judge); ``None`` for every trusted job, so its record keeps its keys.
+    untrusted_record: Mapping[str, Any] | None = None
 
 
 def original_prompt_envelope(request_id: str, prompt: str) -> PromptEnvelope:
