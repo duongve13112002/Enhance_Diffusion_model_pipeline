@@ -40,6 +40,7 @@ from tests.support.embedding_service_profile import swap_in_managed_knowledge_em
 from tests.unit.generation_acceptance_doubles import (
     INDEX_SEED,
     JOB_ID,
+    LISTED_GATE,
     generation_candidate,
     make_report,
     tags_ledger,
@@ -923,7 +924,13 @@ def test_the_same_model_label_reaches_the_edit_and_generation_records(
         planner_model=model,
         verifier_model=model,
     )
-    verdict = judge_candidate(job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report)
+    verdict = judge_candidate(
+        job_id=JOB_ID,
+        candidate=candidate,
+        ledger=ledger,
+        report=report,
+        count_gate=LISTED_GATE,
+    )
     assert verdict.passed
     assert verdict.verification is not None
     provenance = verdict.verification.provenance.model_dump(mode="json")

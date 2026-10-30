@@ -11282,6 +11282,7 @@ class RuntimeSettings(FrozenConfigModel):
                 "provider_id gemini has no reference verifier adapter in this build"
             )
         if block.provider_id != CLAUDE_PROVIDER_ID:
+            self._require_reference_provider_listed(block.provider_id)
             return self
         claude = self.claude
         if (
@@ -11302,7 +11303,24 @@ class RuntimeSettings(FrozenConfigModel):
                 "reference_verification.provider_id claude books calls in the arm window, which "
                 "counts calls and not SDK attempts: claude.sdk_max_retries must be 0"
             )
+        self._require_reference_provider_listed(block.provider_id)
         return self
+
+    def _require_reference_provider_listed(self, provider_id: str) -> None:
+        """Decision 537: a reference verifier's verdict admits or drops references, so its provider
+        must be listed in ``verification.attesting_providers``, whatever the provider (local
+        included). Checked for a pipeline that runs it."""
+
+        pipeline = self.generation_pipeline
+        if (
+            pipeline is not None
+            and pipeline.enabled
+            and not verifier_may_attest(provider_id, self.verification.attesting_providers)
+        ):
+            raise ValueError(
+                "generation_pipeline.retrieval.reference_verification.provider_id "
+                f"{provider_id} must be listed in verification.attesting_providers"
+            )
 
     @model_validator(mode="after")
     def validate_model_memory_confirmers(self) -> RuntimeSettings:
@@ -11455,6 +11473,15 @@ class RuntimeSettings(FrozenConfigModel):
                 )
         if escalation.allows("verification") and self.verification.provider_id != PROVIDER_LOCAL:
             raise ValueError("Claude verification escalation requires the local verifier")
+        if escalation.allows("verification") and not verifier_may_attest(
+            PROVIDER_CLAUDE, self.verification.attesting_providers
+        ):
+            # Decisions 236, 537: the escalated verdict (edit and generation) is Claude's, so the
+            # profile must list ``claude``; refused here instead of a silent no-op.
+            raise ValueError(
+                "Claude verification escalation needs claude listed in "
+                "verification.attesting_providers"
+            )
         if escalation.allows("merged_vlm"):
             # R3-MERGED-VLM M4: the role escalates the merged call, which exists only with the
             # merged step on; otherwise the switch would be silently ignored.

@@ -53,11 +53,15 @@ from image_correction.generation_acceptance import (
     _judge,
     _LocalResult,
     _verify_locally,
-    accept_generation_candidates,
     build_generation_verification_request,
     candidate_request_id,
-    judge_candidate,
     references_sha256,
+)
+from image_correction.generation_acceptance import (
+    accept_generation_candidates as _accept_generation_candidates,
+)
+from image_correction.generation_acceptance import (
+    judge_candidate as _judge_candidate,
 )
 from image_correction.generation_pipeline import verdict_summary
 from image_correction.generation_verification_escalation import (
@@ -94,6 +98,7 @@ from tests.unit.claude_fixtures import (
 )
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
+    LISTED_GATE,
     MISSING,
     UNCLEAR,
     ScriptedJudge,
@@ -116,6 +121,20 @@ from tests.unit.test_claude_escalation import (
 )
 
 PROMPT, LEDGER = tags_ledger()
+
+
+def judge_candidate(**kwargs: Any) -> CandidateVerdict:
+    """The profile these tests stand for lists the local verifier and Claude (decision 537)."""
+
+    kwargs.setdefault("count_gate", LISTED_GATE)
+    return _judge_candidate(**kwargs)
+
+
+async def accept_generation_candidates(**kwargs: Any) -> GenerationAcceptanceResult:
+    kwargs.setdefault("count_gate", LISTED_GATE)
+    return await _accept_generation_candidates(**kwargs)
+
+
 REVIEW_DIR = "./runs/claude-provider/escalation-disagreements"
 CLAUDE_MODEL = "claude-haiku-5-5"
 SATISFIED = "yes - clearly shown"

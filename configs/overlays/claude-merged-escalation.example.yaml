@@ -18,6 +18,11 @@
 # the local failure evidence. Any paid run needs the user's per-run go (decision 365).
 policy:
   allow_cloud: true
+# Decisions 236, 537: the escalated verification verdict is Claude's, so the profile lists
+# `claude` beside the local verifier (a profile that enables roles.verification without it is
+# refused at load). The list replaces the base profile's `[local]`; keep `local` in it.
+verification:
+  attesting_providers: [local, claude]
 # The merged call replaces the planner chain, so the chain stays exactly local_vlm (the cloud
 # step is the merged role below, not a chain member).
 merged_vlm:

@@ -1,19 +1,27 @@
-# T-GEMINI-EDIT-VLM fix round 1 local overlay example (decisions 527, 528, 537): list `claude` as an
-# attester of the post-edit verification. Apply it AFTER the profile and the Haiku arm overlays
-# (and after any overlay that sets verification.provider_id: claude, for example the edit smoke's
-# local profile). It only writes the list; it is not a runtime profile (no schema_version or
-# profile key), is never loaded by itself, and no committed profile uses it.
+# T-GEMINI-EDIT-VLM fix rounds 1-2 local overlay example (decisions 527, 528, 537): list `claude` as
+# an attester. Apply it AFTER the profile and the Haiku arm overlays (and after any overlay that
+# sets verification.provider_id: claude, for example the edit smoke's local profile). It only
+# writes the list; it is not a runtime profile (no schema_version or profile key) and is never
+# loaded by itself.
 #
 # Why it exists: a verifier's verdict is trusted only when its provider is listed in
-# verification.attesting_providers, for every provider (decision 537). The shipped profiles list
-# `local` only, so a Claude verifier beside them still verifies an edit but the result stays
-# unverified with the reason `verifier_not_listed` and no call is made. Decision 527 (Haiku plans
-# and attests an edit) and decision 528 (the same model may plan and attest, labelled "same model")
-# approved the Claude edit attester; this overlay makes that approval explicit. Whether such a
-# verdict is trusted is still the profile's independence_scope (edit-attest-different-model).
+# verification.attesting_providers, for every provider and every path (decision 537): the edit
+# verifier, the decision-236 escalation, the generation verdict and the reference verifier. The
+# shipped profiles list `local` only, so a Claude verifier beside them still runs but its edit
+# stays unverified with the reason `verifier_not_listed` (no call is made), and its generation
+# candidates end `completed_unverified` with the same reason. Decision 527 (Haiku plans and
+# attests an edit), decision 528 (the same model may plan and attest, labelled "same model") and
+# decisions 412, 423, 439, 478 and 491 (Haiku plans and verifies generation, incl. the
+# `reference_verify_primary` role) approved the Claude attester; this overlay makes that approval
+# explicit. Whether a verdict is trusted is still the profile's independence_scope
+# (edit-attest-different-model).
 #
-# Edit profiles only. With a generation pipeline the same list also lets the Claude verifier attest
-# a COUNT row through a bound qualification report (decisions 309, 316), so the byte-frozen
-# 412/429/439/451 generation stacks must not take it: they keep `[local]` and attest no COUNT row.
+# Stacks that take it: the edit smoke profiles and the run-439 / 451 generation stacks (apply it
+# last, after claude-haiku-primary-verifier). It leaves their COUNT behaviour as it was: a COUNT
+# row attests only through a bound qualification report (decisions 309, 316), and these stacks
+# keep count_verification.use: qualify_only, so no qualification is bound and the count stays
+# unverifiable. The 412 and 429 arms verify with the local VLM and do not need it. The
+# decision-236 overlays (claude-escalation, claude-merged-escalation) carry the same list
+# themselves. The list replaces the profile's: a stack that also lists `gemini` writes it again.
 verification:
   attesting_providers: [local, claude]

@@ -22,7 +22,7 @@ from image_correction.editor_contracts import (
     ImagePayload,
     ImageRole,
 )
-from image_correction.visual_verifier import VisualVerifierError
+from image_correction.visual_verifier import VerificationReference, VisualVerifierError
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.gemini_edit_rig import make_edit_rig
 from tests.unit.test_gemini_edit_verifier import edit_request, reply_text, verifier_for
@@ -85,6 +85,42 @@ async def test_a_rotated_image_is_refused_before_anything_is_sent(
 
     assert isinstance(outcome, VisualVerifierError)
     assert outcome.code == "gemini_spatial_exif_not_canonical"
+    assert nothing_was_sent(rig)
+
+
+def reference_with(orientation: int | None) -> VerificationReference:
+    request = edit_request(0)
+    return VerificationReference(
+        reference_id="reference-1",
+        image=exif_image("reference-image", ImageRole.REFERENCE, orientation),
+        role_description="the emblem to copy",
+        requirement_ids=(request.requirements[0].requirement_id,),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("orientation", [2, 3, 6, 8])
+async def test_a_rotated_reference_is_refused_before_anything_is_sent(
+    project_tmp: Path, orientation: int
+) -> None:
+    # Reviewer mutant C (fix round 1): a verifier that dropped the references from the preflight
+    # sent a rotated reference with its EXIF tag.
+    rig, outcome = await verify_with(project_tmp, references=(reference_with(orientation),))
+
+    assert isinstance(outcome, VisualVerifierError)
+    assert outcome.code == "gemini_spatial_exif_not_canonical"
+    assert nothing_was_sent(rig)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("orientation", [0, 9])
+async def test_an_invalid_reference_orientation_is_refused_not_sent(
+    project_tmp: Path, orientation: int
+) -> None:
+    rig, outcome = await verify_with(project_tmp, references=(reference_with(orientation),))
+
+    assert isinstance(outcome, VisualVerifierError)
+    assert outcome.code == "gemini_spatial_image_invalid"
     assert nothing_was_sent(rig)
 
 

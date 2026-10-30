@@ -63,6 +63,7 @@ from image_correction.generation_retrieval import (
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.auto_reference_doubles import NOW
 from tests.unit.generation_acceptance_doubles import (
+    LISTED_GATE,
     PROMPT_TAGS,
     ScriptedJudge,
     ScriptedTransport,
@@ -162,8 +163,10 @@ class ScriptedStages:
         self.accept_override: Callable[..., GenerationAcceptanceResult] | None = None
         # Composes a labelled escalation double behind the runtime's gate (``may_escalate``).
         self.escalation_factory: Callable[[], Any] | None = None
-        # R-256: the acceptance count gate; None is the closed default (no route attests).
-        self.count_gate: GenerationCountGate | None = None
+        # R-256: the acceptance count gate. The default is the profile these doubles stand for,
+        # which lists the local verifier and Claude (decision 537) and binds no count route; a
+        # test sets None for the closed gate (nobody listed, nothing attests).
+        self.count_gate: GenerationCountGate | None = LISTED_GATE
         # Labelled double: the verifier record a real route would give each job.
         self.verifier_records: dict[str, Mapping[str, Any]] = {}
         # Labelled doubles of the R3-ROUTE-A-W2 stage: the picks a route would have made, a

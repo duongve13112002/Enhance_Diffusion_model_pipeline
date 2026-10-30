@@ -472,12 +472,23 @@ Source = tuple[str, RequirementLedger]
 LOCATED = ("Two horses on grass.", (("entity", "horses"), ("count", "Two horses on grass")))
 
 
-def _verdict(source: Source, statuses: dict[str, str], *, caps: tuple[str, ...] = ()) -> Any:
+def _verdict(
+    source: Source,
+    statuses: dict[str, str],
+    *,
+    caps: tuple[str, ...] = (),
+    gate: GenerationCountGate = VERIFIER_STATUS_GATE,
+) -> Any:
     prompt, ledger = source
     candidate = generation_candidate(0, "red")
     report = make_report(ledger, candidate, original_prompt=prompt, statuses=statuses)
     return judge_candidate(
-        job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report, cap_reasons=caps
+        job_id=JOB_ID,
+        candidate=candidate,
+        ledger=ledger,
+        report=report,
+        cap_reasons=caps,
+        count_gate=gate,
     )
 
 
@@ -532,6 +543,17 @@ def test_an_untyped_surplus_is_not_a_count_shortfall(monkeypatch: pytest.MonkeyP
         counts = [item.count for item in verdict.verification.payload.checks if item.count]
         assert [(c.typed, c.direction) for c in counts] == [(False, CountDirection.SURPLUS)]
         assert not count_shortfall_only(rank_candidates([verdict], identity_metric="off"))
+
+
+def test_a_count_miss_of_an_unlisted_verifier_is_not_a_count_shortfall() -> None:
+    # Decision 537: a reseed is decided on a trusted, listed report only.
+    source = count_ledger()
+    unlisted = GenerationCountGate(
+        enforcement="verifier_status", route="vlm", attesting_providers=("claude",)
+    )
+    verdict = _verdict(source, {_key(source): MISSING}, gate=unlisted)
+    assert verdict.verifier_listed is False
+    assert not count_shortfall_only(rank_candidates([verdict], identity_metric="off"))
 
 
 def test_a_capped_count_miss_is_not_a_count_shortfall() -> None:

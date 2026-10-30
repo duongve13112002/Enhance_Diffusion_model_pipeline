@@ -462,6 +462,7 @@ class PipelineVisualVerifier:
         provider_attests: bool,
         allow_cloud: bool = False,
         escalation: ClaudeVisualEscalation | None = None,
+        escalation_attests: bool = False,
         escalation_job_id: str | None = None,
         count_source_references: Mapping[str, int] | None = None,
         not_applicable_kinds: frozenset[str] = frozenset(),
@@ -473,6 +474,16 @@ class PipelineVisualVerifier:
         if type(provider_attests) is not bool:
             raise TypeError("provider_attests must be a bool")
         self._provider_attests = provider_attests
+        # Decisions 236, 537: the labelled Claude escalation returns a Claude verdict, so it may be
+        # composed only when the profile lists ``claude``. Refused here, not dropped, so a
+        # misconfigured caller sees it.
+        if type(escalation_attests) is not bool:
+            raise TypeError("escalation_attests must be a bool")
+        if escalation is not None and not escalation_attests:
+            raise ValueError(
+                "Claude verification escalation needs claude listed in "
+                "verification.attesting_providers"
+            )
         # Decision 304 method B: the stored SAM count of each relative COUNT, validated
         # against the request's rows when the request is built.
         self._count_sources = tuple(
@@ -1115,6 +1126,11 @@ def visual_pipeline_verifier_from_settings(
         if allow_cloud is True and escalation_job_id is not None
         else None
     )
+    # Decision 537: the escalated verdict is Claude's, so it needs its own listing; the primary
+    # provider's flag below does not cover it.
+    escalation_attests = verifier_may_attest(
+        PROVIDER_CLAUDE, resolved.settings.verification.attesting_providers
+    )
     return PipelineVisualVerifier(
         context=context,
         reviewed_plan=reviewed_plan,
@@ -1125,6 +1141,7 @@ def visual_pipeline_verifier_from_settings(
             provider_id, resolved.settings.verification.attesting_providers
         ),
         escalation=escalation,
+        escalation_attests=escalation_attests,
         escalation_job_id=None if escalation is None else escalation_job_id,
         count_source_references=count_source_references,
         not_applicable_kinds=_not_applicable_kinds(resolved),

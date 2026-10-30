@@ -1255,6 +1255,13 @@ STACKS: dict[str, Callable[[], Any]] = {
     "439": lambda: resolved_stack("dev", VERIFIER_OVERLAYS),
     "451": lambda: resolved_stack("dev", (*ROUTE_A_OVERLAYS, "route-a-measurement")),
     "claude-escalation": lambda: resolved_stack("dev", ("claude-escalation",)),
+    # Decision 537 (T-GEMINI-EDIT-FIX2): the same two Claude-verifier stacks with the tracked
+    # attest overlay applied last, which writes the approved attester explicitly. New entries, so
+    # the pins of 439 and 451 above did not move.
+    "439-attest": lambda: resolved_stack("dev", (*VERIFIER_OVERLAYS, "claude-edit-attest")),
+    "451-attest": lambda: resolved_stack(
+        "dev", (*ROUTE_A_OVERLAYS, "route-a-measurement", "claude-edit-attest")
+    ),
     "dev": lambda: resolved_stack("dev", ()),
     "linux-h200": lambda: resolved_stack("linux-h200", ()),
 }
@@ -1382,7 +1389,16 @@ RESOLVED_STACK_SHA256: dict[str, str] = {
     "429": "b66bf9c95126084645e1b4966b803fd395b41b9dbbed0fac97b2e88d85c29ff6",
     "439": "748c66a8ece586f39f39f2b89f055be0abced17f5ee24d2f0aa279cb82345070",
     "451": "17d684b30f6b1c6dfa38748659ddd2016750bf97e9b6093f57208e0abc7a1065",
-    "claude-escalation": "7bb6770e4c546c0dfd300cd205c815b84fea15210093c3565ffa919d3b6f9914",
+    # Decision 537 (T-GEMINI-EDIT-FIX2) moved this one pin: the decision-236 overlay now writes
+    # ``verification.attesting_providers: [local, claude]`` itself (the escalated verdict is
+    # Claude's, so a profile that enables the role without listing it is refused at load). Old pin
+    # 7bb6770e..., one leaf. Three-way proof: replacing that leaf by ["local"] in the new dump
+    # reproduces 7bb6770e... exactly (PYTHONHASHSEED unset; .tmp/gemini-edit-vlm/pins.py).
+    "claude-escalation": "6dacb044c35542d492b2bfc43891581b9431b5ef8815dfb811fc3e249db8e7fc",
+    # New pins, nothing moved: 439 and 451 with the tracked claude-edit-attest overlay applied
+    # last. Reverting the one leaf reproduces the 439 and 451 pins above.
+    "439-attest": "4c6d17956b466d5ac584eb7a14b5bbe0770a2b3b5b7fe7c98568346791b83105",
+    "451-attest": "59d7562b34e97acf1b667531ab611c5b8be94c5464ee0deeb9dbedb06407277e",
     "dev": "7fffd547d9b817c21cff90d92897b0489841b089c50b2bba78eec2efda7b1cf7",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1

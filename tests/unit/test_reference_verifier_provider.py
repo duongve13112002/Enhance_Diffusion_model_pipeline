@@ -81,10 +81,77 @@ def test_the_reference_provider_does_not_move_the_verification_provider_or_its_t
 def test_a_local_verifier_profile_may_still_meter_the_reference_check_through_claude() -> None:
     raw = payload("claude")
     local = overlay_payload(claude_verifier=False)["verification"]
+    # Decision 537: the metered provider is listed.
+    local["attesting_providers"] = ["local", "claude"]
     raw["verification"] = local
     settings = load(raw)
     assert settings.verification.provider_id == local["provider_id"] == "local"
     assert reference_block(settings).provider_id == "claude"
+
+
+LISTING_REFUSAL = r"reference_verification\.provider_id \w+ must be listed"
+
+
+@pytest.mark.parametrize("provider", ["claude", "local"])
+@pytest.mark.parametrize("attesting", [[], ["gemini"]])
+def test_an_unlisted_reference_provider_is_refused_at_load(
+    provider: str, attesting: list[str]
+) -> None:
+    # Decision 537: the reference verdict admits or drops references, so its provider is listed.
+    raw = payload(provider)
+    raw["verification"]["attesting_providers"] = attesting
+    with pytest.raises(ValidationError, match=LISTING_REFUSAL):
+        load(raw)
+
+
+@pytest.mark.parametrize(
+    ("provider", "attesting"),
+    [("claude", ["claude"]), ("claude", ["local", "claude"]), ("local", ["local", "claude"])],
+)
+def test_a_listed_reference_provider_loads_whichever_other_providers_are_listed(
+    provider: str, attesting: list[str]
+) -> None:
+    raw = payload(provider)
+    if provider == "local":
+        raw["verification"].update(provider_id="local", model_id="qwen35-2b")
+    raw["verification"]["attesting_providers"] = attesting
+    assert reference_block(load(raw)).provider_id == provider
+
+
+def test_a_reference_check_that_is_off_needs_no_listing() -> None:
+    raw = payload("claude", mode="off")
+    raw["verification"]["attesting_providers"] = []
+    assert reference_block(load(raw)).mode == "off"
+
+
+@pytest.mark.parametrize("provider", ["claude", "local"])
+def test_the_composition_refuses_an_unlisted_reference_provider_before_any_adapter(
+    provider: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_: Any, **__: Any) -> None:
+        raise AssertionError("an unlisted provider must compose no verifier")
+
+    monkeypatch.setattr(claude_module, "claude_reference_verifier_from_settings", refuse)
+    with pytest.raises(ClaudeSetupError, match="reference_verifier_not_listed"):
+        reference_verifier_from_settings(
+            stub(provider, attesting=("gemini",)), local_context=lambda: None, ledger=None
+        )
+
+
+def test_the_claude_reference_composition_itself_refuses_an_unlisted_claude() -> None:
+    # Defence in depth for a direct caller of the Claude composition.
+    with pytest.raises(ClaudeSetupError, match="reference_verifier_not_listed"):
+        claude_reference_verifier_from_settings(
+            stub("claude", attesting=("local",)),
+            ledger=object(),  # type: ignore[arg-type]
+        )
+    # The model-memory confirmation has its own provider list: this check does not apply to it.
+    with pytest.raises(ClaudeSetupError, match="Claude profile and ledger"):
+        claude_reference_verifier_from_settings(
+            SimpleNamespace(settings=SimpleNamespace(claude=None)),  # type: ignore[arg-type]
+            ledger=None,
+            role="model_memory_confirm",
+        )
 
 
 def test_an_unknown_provider_has_no_adapter_and_is_refused() -> None:
@@ -156,7 +223,11 @@ def test_the_composition_builds_the_arm_verifier_inertly_and_refuses_a_cloud_fre
 def test_the_composition_without_a_ledger_is_refused() -> None:
     with pytest.raises(ClaudeSetupError):
         claude_reference_verifier_from_settings(
-            SimpleNamespace(settings=SimpleNamespace(claude=None)),  # type: ignore[arg-type]
+            SimpleNamespace(  # type: ignore[arg-type]
+                settings=SimpleNamespace(
+                    claude=None, verification=SimpleNamespace(attesting_providers=("claude",))
+                )
+            ),
             ledger=None,
         )
 
@@ -164,10 +235,15 @@ def test_the_composition_without_a_ledger_is_refused() -> None:
 # ----------------------------------------------------------------------------- the dispatch
 
 
-def stub(provider: str, mode: str = "on") -> Any:
+def stub(provider: str, mode: str = "on", attesting: tuple[str, ...] = ("local", "claude")) -> Any:
     block = SimpleNamespace(mode=mode, provider_id=provider)
     pipeline = SimpleNamespace(retrieval=SimpleNamespace(reference_verification=block))
-    return SimpleNamespace(settings=SimpleNamespace(generation_pipeline=pipeline))
+    return SimpleNamespace(
+        settings=SimpleNamespace(
+            generation_pipeline=pipeline,
+            verification=SimpleNamespace(attesting_providers=attesting),
+        )
+    )
 
 
 def test_the_local_provider_composes_the_stage_client_and_no_admission_rule() -> None:

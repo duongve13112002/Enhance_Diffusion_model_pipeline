@@ -1869,6 +1869,7 @@ def pipeline(
     root: Path,
     *,
     job: str = "job-v",
+    escalation_attests: bool = True,
 ) -> PipelineVisualVerifier:
     return PipelineVisualVerifier(
         context=None,  # type: ignore[arg-type]
@@ -1881,6 +1882,7 @@ def pipeline(
         ),  # type: ignore[arg-type]
         provider_attests=True,
         escalation=visual_escalation(controller, root, store),
+        escalation_attests=escalation_attests,
         escalation_job_id=job,
     )
 

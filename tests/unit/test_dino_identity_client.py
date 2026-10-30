@@ -58,6 +58,7 @@ from tests.config_factories import (
 )
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
+    LISTED_GATE,
     PROMPT_TAGS,
     ScriptedTransport,
     generation_candidate,
@@ -306,6 +307,7 @@ async def test_dino_failure_never_changes_a_verdict_driver_level(tmp_path: Path)
             planner_model_id="qwen-planner",
             max_identity_references_per_call=4,
             max_identity_extra_calls=0,
+            count_gate=LISTED_GATE,
         )
         statuses[name] = (result.best.status, result.best.dino.status)
     assert statuses == {
@@ -1004,6 +1006,7 @@ async def test_f02_the_job_deadline_flows_from_the_driver_into_the_dino_step() -
         max_identity_references_per_call=4,
         max_identity_extra_calls=0,
         deadline_monotonic=deadline,
+        count_gate=LISTED_GATE,
     )
     assert recorder.deadlines == [deadline, deadline]
     assert all(
