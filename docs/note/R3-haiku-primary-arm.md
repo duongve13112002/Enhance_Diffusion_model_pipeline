@@ -36,6 +36,8 @@ The edit driver (`scripts/r3_e2e/run_generation_e2e.py`) accepts an edit plan wi
 
 Decisions 526-528 (see [the neutral-edit note](R3-vlm-edit-neutral.md)): the gate now reads the profile's window (`provider_windows.py`) instead of a Claude literal; the edit verifier is booked as `verification_primary` in this same window (a legacy window 412/429/439/451 never grants it; a new window must list it in `granted_roles`), and a spent window leaves the edit unverified (`window_exhausted`). The ledger, store and manifest code and every stored literal are unchanged.
 
+Decisions 529, 530: the grants of the four legacy windows are no longer a source table. They are the data file `src/image_correction/legacy_arm_grants.json` (package data), read when `claude_settings` is imported and refused unless its bytes match `LEGACY_ARM_GRANTS_SHA256`; a missing, unreadable, altered or malformed file stops the import and never leaves an empty table. The roles per window are exactly the former table, and a new window writes `granted_roles` in its profile instead of editing the file.
+
 ## Verification status
 
 CPU tests with labelled doubles only (`tests/unit/test_claude_arm_*.py`; a `no_network` guard fails any socket). No live Claude call, key read, GPU run or paid run has happened; Haiku plan quality is `not_run`. Any paid run needs the user's per-run go (decision 365).

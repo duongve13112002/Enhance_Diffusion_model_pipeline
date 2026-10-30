@@ -8,9 +8,9 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Annotated, Any, Final, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self, get_args
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -27,6 +27,8 @@ from pydantic import (
 
 from image_correction.call_limits import CALL_LIMIT_STORAGE_BOUND, CallLimit, admits, fits_within
 from image_correction.image_transfer import ImageTransferSettings
+from image_correction.job_manifest import reject_constant, reject_duplicate_keys
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.sqlite_driver import SqlitePolicy
 from image_correction.vlm_provider_ids import PRIMARY_VLM_ROUTE_TRIGGER, PROVIDER_CLAUDE
 
@@ -162,25 +164,85 @@ ClaudeArmRole = Literal[
 # Protocol-bound shapes: a window label and the manifest digest it is bound to.
 CLAUDE_ARM_ID = re.compile(r"[a-z0-9_-]{3,64}")
 CLAUDE_ARM_DECISION = re.compile(r"[0-9]{1,6}")
-# Artifact-bound: the committed overlays of windows 412, 429, 439 and 451 are byte-pinned and carry
-# no ``granted_roles`` key, so these four decisions resolve to the grants they had before the
-# grant became a profile value (the merged call and the generation verification in every window,
-# the route-A concept pick in 439 and 451). Window 439 also grants the reference verification
-# (decision 477 and the PM reading of decision 443: the same feature, under the same 439
-# ceiling); 412, 429 and 451 are unchanged. No other decision has a default; a new window lists
-# its roles.
+# Artifact-bound (decisions 529, 530): the committed overlays of windows 412, 429, 439 and 451 are
+# byte-pinned and carry no ``granted_roles`` key, so these four decisions resolve to the grants
+# they had before the grant became a profile value. The table is the data file
+# ``legacy_arm_grants.json`` beside this module, read at import and refused unless its bytes match
+# ``LEGACY_ARM_GRANTS_SHA256``; no window gets a grant from source, and a missing, unreadable or
+# altered file stops the import instead of leaving an empty table. No other decision has a
+# default; a new window lists its roles in its profile and never edits the file.
+LEGACY_ARM_GRANTS_FILE: Final = "legacy_arm_grants.json"
+LEGACY_ARM_GRANTS_SCHEMA: Final = "r3-legacy-arm-grants-v1"
+LEGACY_ARM_GRANTS_SHA256: Final = "5a8d29669d84089bf63bb764c64e6ae726e0155ccbfd62da35e16d1ca6267f6a"
+# Parser-bound: the committed file is well under 1 KiB; a larger one is not that file.
+LEGACY_ARM_GRANTS_MAX_BYTES: Final = 4096
+
+
+class LegacyArmGrantsError(ValueError):
+    """The legacy-grants data file is missing, unreadable, altered or malformed."""
+
+
+def parse_legacy_arm_grants(
+    data: bytes, *, pinned_sha256: str
+) -> dict[str, tuple[ClaudeArmRole, ...]]:
+    """The decision-to-roles table of the pinned data file's bytes, or a refusal.
+
+    The digest is checked before the bytes are parsed. The schema is closed: exactly the keys
+    ``schema`` and ``grants``, each decision a ``CLAUDE_ARM_DECISION`` shape, each value a
+    non-empty list of distinct ``ClaudeArmRole`` names (the file's order is kept).
+    """
+
+    if len(data) > LEGACY_ARM_GRANTS_MAX_BYTES:
+        raise LegacyArmGrantsError("the legacy arm grants file is too large")
+    if hashlib.sha256(data).hexdigest() != pinned_sha256:
+        raise LegacyArmGrantsError("the legacy arm grants file does not match its pinned digest")
+    try:
+        document = loads_bounded(
+            data,
+            max_depth=MAX_STORED_JSON_DEPTH,
+            object_pairs_hook=reject_duplicate_keys,
+            parse_constant=reject_constant,
+        )
+    except (ValueError, RecursionError):
+        raise LegacyArmGrantsError("the legacy arm grants file is not valid JSON") from None
+    if (
+        not isinstance(document, dict)
+        or set(document) != {"schema", "grants"}
+        or document["schema"] != LEGACY_ARM_GRANTS_SCHEMA
+        or not isinstance(document["grants"], dict)
+        or not document["grants"]
+    ):
+        raise LegacyArmGrantsError("the legacy arm grants file has the wrong schema")
+    allowed = frozenset(get_args(ClaudeArmRole))
+    table: dict[str, tuple[ClaudeArmRole, ...]] = {}
+    for decision, roles in document["grants"].items():
+        if (
+            not CLAUDE_ARM_DECISION.fullmatch(decision)
+            or not isinstance(roles, list)
+            or not roles
+            or any(not isinstance(role, str) or role not in allowed for role in roles)
+            or len(set(roles)) != len(roles)
+        ):
+            raise LegacyArmGrantsError("the legacy arm grants file has a malformed entry")
+        table[decision] = tuple(roles)
+    return table
+
+
+def read_legacy_arm_grants(
+    path: Path | None = None, *, pinned_sha256: str = LEGACY_ARM_GRANTS_SHA256
+) -> dict[str, tuple[ClaudeArmRole, ...]]:
+    """Read and verify the data file (the file beside this module unless ``path`` is given)."""
+
+    source = Path(__file__).with_name(LEGACY_ARM_GRANTS_FILE) if path is None else path
+    try:
+        data = source.read_bytes()
+    except OSError:
+        raise LegacyArmGrantsError("the legacy arm grants file cannot be read") from None
+    return parse_legacy_arm_grants(data, pinned_sha256=pinned_sha256)
+
+
 LEGACY_ARM_GRANTS: Final[Mapping[str, tuple[ClaudeArmRole, ...]]] = MappingProxyType(
-    {
-        "412": ("merged_vlm_primary", "verification_primary"),
-        "429": ("merged_vlm_primary", "verification_primary"),
-        "439": (
-            "merged_vlm_primary",
-            "verification_primary",
-            "concept_select_primary",
-            "reference_verify_primary",
-        ),
-        "451": ("merged_vlm_primary", "verification_primary", "concept_select_primary"),
-    }
+    read_legacy_arm_grants()
 )
 
 

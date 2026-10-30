@@ -1,0 +1,24 @@
+{
+  "grants": {
+    "412": [
+      "merged_vlm_primary",
+      "verification_primary"
+    ],
+    "429": [
+      "merged_vlm_primary",
+      "verification_primary"
+    ],
+    "439": [
+      "merged_vlm_primary",
+      "verification_primary",
+      "concept_select_primary",
+      "reference_verify_primary"
+    ],
+    "451": [
+      "merged_vlm_primary",
+      "verification_primary",
+      "concept_select_primary"
+    ]
+  },
+  "schema": "r3-legacy-arm-grants-v1"
+}
