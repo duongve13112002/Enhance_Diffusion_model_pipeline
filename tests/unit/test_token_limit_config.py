@@ -21,6 +21,10 @@ from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN_LIMIT = 8_192
+# Decision 540 raised the Claude cap to 16384 (thinking counts toward it, 8192 cut Haiku planner
+# replies); the byte-pinned decision-412 arm overlay keeps 8192 until the user decides a re-pin.
+CLAUDE_TOKEN_LIMIT = 16_384
+CLAUDE_LIMITS = {"configs/overlays/claude-haiku-primary-arm.example.yaml": 8_192}
 MANAGED_PROFILES = (
     "configs/dev.yaml",
     "configs/linux-h200.yaml",
@@ -60,7 +64,7 @@ def test_every_committed_profile_declares_8192_output_limits() -> None:
             checked += 1
         claude = raw.get("claude")
         if isinstance(claude, dict) and "max_output_tokens" in claude:
-            assert claude["max_output_tokens"] == TOKEN_LIMIT, name
+            assert claude["max_output_tokens"] == CLAUDE_LIMITS.get(name, CLAUDE_TOKEN_LIMIT), name
             checked += 1
         thinking = raw.get("thinking")
         if isinstance(thinking, dict) and "max_output_tokens" in thinking:
@@ -185,7 +189,7 @@ def test_gemini_planner_fallback_output_limit_override_and_refusals() -> None:
 
 def test_claude_output_limit_override_and_refusals() -> None:
     payload = _payload("configs/dev.yaml")
-    assert payload["claude"]["max_output_tokens"] == TOKEN_LIMIT
+    assert payload["claude"]["max_output_tokens"] == CLAUDE_TOKEN_LIMIT
     payload["claude"]["max_output_tokens"] = 2_048
     configured = RuntimeSettings.model_validate(payload)
     assert configured.claude is not None

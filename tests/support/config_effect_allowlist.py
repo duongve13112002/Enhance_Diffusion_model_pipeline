@@ -664,6 +664,31 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         ),
     ),
     *_mapping(
+        "claude_settings.py",
+        "ClaudeRoleInferenceTable.for_role",
+        (
+            "decision 540: the row of a call role is read by role name (getattr(self, role)) by "
+            "ClaudeStageClient.prepare and by the capability and route-identity checks"
+        ),
+        tuple(
+            "claude_settings.ClaudeRoleInferenceTable." + role
+            for role in (
+                "planner",
+                "audit",
+                "verification",
+                "prompt_enhancement",
+                "count",
+                "concept_card",
+                "merged_vlm",
+                "merged_vlm_primary",
+                "verification_primary",
+                "concept_select_primary",
+                "reference_verify_primary",
+                "model_memory_confirm",
+            )
+        ),
+    ),
+    *_mapping(
         "claude_call_ledger.py",
         "ClaudeCallLedger.reserve",
         (

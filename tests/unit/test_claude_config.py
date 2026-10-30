@@ -16,7 +16,7 @@ from image_correction.claude_capabilities import (
     load_capabilities,
     resolve_claude_storage,
 )
-from image_correction.claude_settings import ClaudeSettings
+from image_correction.claude_settings import CLAUDE_CALL_ROLES, ClaudeSettings
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
 from tests.config_factories import declared_vlm_identity, verification_settings
@@ -42,9 +42,6 @@ OVERRIDES: dict[str, tuple[Any, Any]] = {
     "max_response_bytes": (4096, 0),
     "max_prompt_bytes": (2048, 0),
     "max_output_tokens": (1234, 0),
-    "thinking_mode": ("disabled", "invented"),
-    "thinking_display": ("summarized", "invented"),
-    "effort": ("low", "invented"),
     "sampling_temperature": (1.0, -1.0),
     "response_format_mode": ("prompt_only", "invented"),
     "max_images": (5, 0),
@@ -71,7 +68,26 @@ OVERRIDES: dict[str, tuple[Any, Any]] = {
     "ledger.role_limits.planner": (10, 0),
     "ledger.role_limits.audit": (11, 0),
     "ledger.role_limits.verification": (12, -1),
+    "thinking_evidence.max_bytes_per_call": (1234, 0),
 }
+# Decision 540: effort and thinking are one row per call role; every row has its own override
+# and refusal (the budget leaf has its own test, the enabled switch is in the boolean test).
+ROLE_INFERENCE_ROWS: dict[str, tuple[Any, Any]] = {
+    "thinking_mode": ("disabled", "invented"),
+    "thinking_display": ("summarized", "invented"),
+    "effort": ("low", "invented"),
+}
+for _role in CLAUDE_CALL_ROLES:
+    for _field, _pair in ROLE_INFERENCE_ROWS.items():
+        OVERRIDES[f"role_inference.{_role}.{_field}"] = _pair
+
+
+def with_role(role: str, **fields: Any) -> dict[str, Any]:
+    """A ``role_inference`` update: the profile's table with ``fields`` changed on one row."""
+
+    table = profile()["role_inference"]
+    table[role] = {**table[role], **fields}
+    return {"role_inference": table}
 
 
 def set_leaf(value: dict[str, Any], key: str, item: Any) -> None:
@@ -89,8 +105,11 @@ def test_every_config_leaf_has_override_and_refusal(key: str) -> None:
     if key in {"prompt_cache", "prompt_cache_ttl"}:
         raw["prompt_cache"] = "system"
         raw["prompt_cache_ttl"] = "5m"
-    if key == "thinking_mode":
-        raw["thinking_display"] = None
+    if key.endswith(".thinking_mode"):
+        set_leaf(raw, key.replace("thinking_mode", "thinking_display"), None)
+    if key.endswith(".thinking_display"):
+        # A row asking for summarized thinking needs the store (and the store needs such a row).
+        raw["thinking_evidence"]["enabled"] = True
     if key == "ledger.max_successful_calls":
         raw["ledger"]["role_limits"] = {"planner": 90, "audit": 90, "verification": 90}
     if key == "model_id":
@@ -144,10 +163,23 @@ def test_sdk_retries_are_a_profile_value_reserved_per_call(retries: int) -> None
         "roles.planner_fallback.enabled",
         "roles.audit.enabled",
         "roles.verification.enabled",
+        "thinking_evidence.enabled",
     ],
 )
 def test_boolean_switch_override_and_refusal(key: str) -> None:
     raw = profile()
+    if key == "thinking_evidence.enabled":
+        # On exactly when a row asks for summarized thinking.
+        raw["role_inference"]["planner"]["thinking_display"] = "summarized"
+        set_leaf(raw, key, True)
+        ClaudeSettings.model_validate(raw)
+        set_leaf(raw, key, False)
+        with pytest.raises(ValidationError, match=r"thinking_evidence\.enabled must be on"):
+            ClaudeSettings.model_validate(raw)
+        set_leaf(raw, key, "true")
+        with pytest.raises(ValidationError):
+            ClaudeSettings.model_validate(raw)
+        return
     if key == "enabled":
         for role in raw["roles"].values():
             role["enabled"] = False
@@ -185,15 +217,23 @@ def test_planner_repair_requires_the_primary_role_to_be_enabled() -> None:
         ClaudeSettings.model_validate(raw)
 
 
-def test_enabled_thinking_budget_is_validated_and_not_ignored() -> None:
+@pytest.mark.parametrize("role", CLAUDE_CALL_ROLES)
+def test_enabled_thinking_budget_is_validated_and_not_ignored(role: str) -> None:
     raw = profile()
-    raw.update(thinking_mode="enabled", thinking_budget_tokens=2048)
-    assert ClaudeSettings.model_validate(raw).thinking_budget_tokens == 2048
+    row = raw["role_inference"][role]
+    row.update(thinking_mode="enabled", thinking_budget_tokens=2048)
+    configured = ClaudeSettings.model_validate(raw)
+    row_after = configured.role_inference.for_role(role)  # type: ignore[arg-type]
+    assert row_after.thinking_budget_tokens == 2048
     # The budget must stay below max_output_tokens, which thinking counts toward.
     for budget in (0, raw["max_output_tokens"], None):
-        changed = dict(raw, thinking_budget_tokens=budget)
+        row["thinking_budget_tokens"] = budget
         with pytest.raises(ValidationError):
-            ClaudeSettings.model_validate(changed)
+            ClaudeSettings.model_validate(raw)
+    # A budget on any mode but enabled is an ignored setting, refused.
+    row.update(thinking_mode="adaptive", thinking_budget_tokens=2048)
+    with pytest.raises(ValidationError, match="applies only to enabled"):
+        ClaudeSettings.model_validate(raw)
 
 
 def test_every_declared_leaf_has_a_tracked_override_row() -> None:
@@ -206,7 +246,8 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
 
     covered = (
         set(OVERRIDES)
-        | {"enabled", "sdk_max_retries", "thinking_budget_tokens"}
+        | {"enabled", "sdk_max_retries", "thinking_evidence.enabled"}
+        | {f"role_inference.{role}.thinking_budget_tokens" for role in CLAUDE_CALL_ROLES}
         | {"approved_model_ids"}
         | {"roles.planner_primary.repair_attempts"}
         | {
@@ -273,10 +314,14 @@ def test_committed_snapshot_model_coverage(tmp_path: Path, model: str) -> None:
         # One byte over the base64 bound: 4 * ceil(7_500_001 / 3) = 10_000_004 > 10_000_000.
         {"image_transfer": {**profile()["image_transfer"], "max_transfer_bytes": 7_500_001}},
         {"image_transfer": {**profile()["image_transfer"], "max_edge_px": 8001}},
-        {"thinking_mode": "enabled", "thinking_budget_tokens": 1024},
-        {"effort": "xhigh"},
+        # Decision 540: any one row outside the snapshot is refused, whichever role it is.
+        *(
+            with_role(role, thinking_mode="enabled", thinking_budget_tokens=1024)
+            for role in ("planner", "model_memory_confirm")
+        ),
+        *(with_role(role, effort="xhigh") for role in ("planner", "count", "concept_card")),
         {"sampling_temperature": 0.5},
-        {"model_id": "claude-opus-5-5", "thinking_mode": "disabled", "thinking_display": None},
+        with_role("verification", thinking_mode="disabled", thinking_display=None, effort="max"),
     ],
 )
 def test_capability_mismatch_refuses_before_client_creation(
@@ -310,7 +355,8 @@ def test_snapshot_capabilities_are_enforced(tmp_path: Path, change: dict[str, An
     data["models"][0].update(change)
     snapshot.write_text(json.dumps(data), encoding="utf-8")
     configured = settings(
-        capability_snapshot_sha256=hashlib.sha256(snapshot.read_bytes()).hexdigest(), effort="low"
+        capability_snapshot_sha256=hashlib.sha256(snapshot.read_bytes()).hexdigest(),
+        **with_role("planner", effort="low"),
     )
     with pytest.raises(ClaudeSetupError):
         load_capabilities(project_paths, configured)

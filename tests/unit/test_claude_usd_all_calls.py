@@ -390,7 +390,9 @@ def test_a_previous_ledger_opens_and_accepts_both_purposes(
 # --- client path: refusal before any network request ---------------------------------------
 
 
-PRICE = 1000.0  # USD per MTok on every category: the 8 192-token output bound alone costs > USD 8.
+# USD per MTok on every category: the 16 384-token output bound alone costs > USD 16 (decision 540
+# doubled the committed cap from 8192, so the admitting credits below doubled from 12 to 24).
+PRICE = 1000.0
 
 
 def evaluation_settings(credit: float | None, *, escalation: bool = False) -> ClaudeSettings:
@@ -441,7 +443,7 @@ async def test_a_refused_evaluation_call_sends_nothing_and_ends_with_the_closed_
 async def test_an_admitted_evaluation_call_is_priced_and_settled_at_its_usage(
     tmp_path: Path,
 ) -> None:
-    configured = evaluation_settings(12.0)
+    configured = evaluation_settings(24.0)
     transport, store, factory = client(
         tmp_path, configured=configured, fake=ScriptedClaude(message(), message())
     )
@@ -471,7 +473,7 @@ async def test_an_admitted_evaluation_call_is_priced_and_settled_at_its_usage(
 
 @pytest.mark.asyncio
 async def test_an_evaluation_reply_without_usage_stays_at_its_worst_case(tmp_path: Path) -> None:
-    configured = evaluation_settings(12.0)
+    configured = evaluation_settings(24.0)
     transport, store, factory = client(
         tmp_path, configured=configured, fake=ScriptedClaude(usage_free_reply(), message())
     )
@@ -480,8 +482,8 @@ async def test_an_evaluation_reply_without_usage_stays_at_its_worst_case(tmp_pat
         await transport.complete(request(call_id="plan-repair"), dict)
     assert raised.value.escalation_failure_code is CODE
     assert len(factory.client.calls) == 1
-    # The first call settled without usage, so it stays at its worst case: more than USD 8.
-    assert store.usd_status(configured.escalation.budget).month_spend > 8
+    # The first call settled without usage, so it stays at its worst case: more than USD 16.
+    assert store.usd_status(configured.escalation.budget).month_spend > 16
 
 
 # --- the Models request of the live smoke is priced too -----------------------------------

@@ -1,0 +1,56 @@
+# T-PLANNER-EFFORT A/B overlay (decision 540): Claude Haiku 5.5 as the PRIMARY planner for the
+# screening of planner effort medium against low. It is the only tracked place that asks for
+# summarized thinking; every committed profile keeps thinking text omitted.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself.
+# scripts/planner_effort_ab.py deep-merges it onto configs/evaluation/r3-gen-8gb.example.yaml,
+# sets claude.role_inference.planner.effort per arm from the pinned manifest
+# (configs/evaluation/planner-effort-ab-20261030.json) and writes two git-ignored local profiles.
+# The script is a labelled live script: a dry run by default, --live needs the user's per-run go
+# (decision 365) and makes at most the 20 calls the manifest names.
+#
+# The window: its own ledger file, capped at 20 successful calls in total and for the planner
+# role; no repair call (a repair would be a second call of one prompt), no SDK retries, no
+# escalation. A new ledger path is a new window; the shared evidence directory keeps both arms.
+policy:
+  allow_cloud: true
+requirement_planner:
+  chain:
+    - member: claude
+claude:
+  enabled: true
+  model_id: claude-haiku-5-5
+  approved_model_ids: [claude-haiku-5-5]
+  sdk_max_retries: 0
+  # Thinking counts toward it; the 8192 of the scout runs cut a reply (decision 540).
+  max_output_tokens: 16384
+  role_inference:
+    # The arm's effort is written by the script from the manifest; medium is the default shown.
+    planner:
+      thinking_mode: adaptive
+      thinking_budget_tokens: null
+      thinking_display: summarized
+      effort: medium
+  thinking_evidence:
+    enabled: true
+    max_bytes_per_call: 32768
+  ledger:
+    path: ./runs/claude-provider/call-ledger-planner-effort-ab.sqlite3
+    max_successful_calls: 20
+    role_limits:
+      planner: 20
+      audit: 20
+      verification: 20
+  roles:
+    planner_primary:
+      enabled: true
+      repair_attempts: 0
+    planner_fallback:
+      enabled: false
+    audit:
+      enabled: false
+    verification:
+      enabled: false
+  evidence_directory: ./runs/claude-provider/evidence-planner-effort-ab
+  escalation:
+    enabled: false

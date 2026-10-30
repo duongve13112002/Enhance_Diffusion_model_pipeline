@@ -387,7 +387,11 @@ EXPECTED_PROFILE_DIGESTS = {
     # T-RETRIEVAL-UNTRUSTED (decisions 531, 532): the required ``generation_pipeline.retrieval.
     # untrusted_ledger`` block (mode on) is a change of its own; 10eed5ea... is the previous
     # digest (UNTRUSTED_BLOCK_PREVIOUS below; deleting the key reproduces it, checked).
-    "configs/dev.yaml": "4122aecee22fe15c40dbf4660c9c485adfaa683bbf9d900fed4b3e35e9e45917",
+    # Decision 540 (T-PLANNER-EFFORT): the per-role ``claude.role_inference`` table, the
+    # ``claude.thinking_evidence`` block and ``claude.max_output_tokens`` 16384 are a change of
+    # their own (4122aece... is the previous digest; test_vlm_provider_neutral's dev+bare digest
+    # is the same payload and its test reverts exactly those keys and reproduces 4122aece...).
+    "configs/dev.yaml": "017c975976e94a8538175b2d4a8c0de2407c411fa5584e1387d015ab302680a6",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -434,7 +438,8 @@ EXPECTED_PROFILE_DIGESTS = {
     # MERGE-E1-SYNC: as dev (root pin f89e0dbd... without ``model_memory_pass``).
     # T-RETRIEVAL-UNTRUSTED: as dev, the ``untrusted_ledger`` block alone (485334e3... is the
     # previous digest; deleting the key reproduces it).
-    "configs/linux-h200.yaml": "58370e7598dc44311312d1e061ccbe81d4ab29b3ecca99abe51e845aa01554a8",
+    # Decision 540: as dev (58370e75... is the previous digest).
+    "configs/linux-h200.yaml": "e3e0e0b63988307beda5d306172a4806f4a5da4dfcc2f8ece3dbe524ee251306",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -563,10 +568,11 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
 
 # T-RETRIEVAL-UNTRUSTED (decisions 531, 532): the digests before the required
 # ``generation_pipeline.retrieval.untrusted_ledger`` block; the two profiles that declare a
-# generation pipeline are the only pins it moved.
+# generation pipeline are the only pins it moved. Since decision 540 these still carry the
+# per-role Claude inference table (10eed5ea... and 485334e3... before it).
 UNTRUSTED_BLOCK_PREVIOUS = {
-    "configs/dev.yaml": "10eed5ead60c8b4c64077a1a3566f8dd97a96f474ccbfb4143e62550c385b51f",
-    "configs/linux-h200.yaml": "485334e347573ac10fd637564e1d0af505446cb453cb8bfc22f6b6a829286684",
+    "configs/dev.yaml": "799b097be0afec0e5fa1b541a8eef1cd8a298429d3febe7bae12627c6d6d20be",
+    "configs/linux-h200.yaml": "da8acb08d65e4dd46b1da879ebc7a08addd44a54578e5675617ddc76ee307daa",
 }
 
 

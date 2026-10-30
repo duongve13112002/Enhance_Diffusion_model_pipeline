@@ -265,15 +265,12 @@ ROUTE_VISION_FIELDS: Final = (
     "server_main_gpu",
 )
 # Route identity allowlist of the claude counter: every Claude client setting that changes
-# what the model reads or answers (output budget, thinking, effort, sampling, response format,
-# prompt and image bounds, inference location, the capability snapshot that bounds image
-# normalisation). Budgets, timeouts, retries, the key file and the base URL are plumbing.
+# what the model reads or answers (output budget, sampling, response format, prompt and image
+# bounds, inference location, the capability snapshot that bounds image normalisation) plus the
+# count role's ``inference`` row (thinking, effort). Budgets, timeouts, retries, the key file and
+# the base URL are plumbing.
 CLAUDE_ROUTE_FIELDS: Final = (
     "max_output_tokens",
-    "thinking_mode",
-    "thinking_budget_tokens",
-    "thinking_display",
-    "effort",
     "sampling_temperature",
     "response_format_mode",
     "max_prompt_bytes",
@@ -1732,7 +1729,9 @@ def claude_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
         "runtime_revision": CLAUDE_RUNTIME_REVISION,
         "protocol": "observation_first_v1",
         "label": {"role": CLAUDE_COUNT_ROLE, "trigger": CLAUDE_COUNT_TRIGGER},
-        "client": {name: _json_list(getattr(claude, name)) for name in CLAUDE_ROUTE_FIELDS},
+        "client": {name: _json_list(getattr(claude, name)) for name in CLAUDE_ROUTE_FIELDS}
+        # Decision 540: thinking and effort are per role; the count role's row is the reading's.
+        | {"inference": claude.role_inference.for_role(CLAUDE_COUNT_ROLE).model_dump()},
         "prompts": {
             kind: _prompt_fingerprint(kind, model_id, CLAUDE_PROVIDER_ID)
             for kind in ("total", "relative")

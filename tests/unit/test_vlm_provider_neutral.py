@@ -678,31 +678,67 @@ POST_R1_DIGESTS = {
 # arm412 e46d2e0a..., base439 43a14ddc..., pc_r1 a1157646..., pc_r2 fb774f73..., local 43d43c27...,
 # linux-h200+bare 485334e3..., arm412 6b71e701...; the test deletes the block first and every
 # stripped payload still reproduces those digests and then POST_R1_DIGESTS (checked).
+# Decision 540 (T-PLANNER-EFFORT): every digest of MERGED_DIGESTS and PRE_UNTRUSTED_DIGESTS below
+# moved by the per-role Claude inference table alone; the test reverts it in the payload (see
+# ``_revert_decision_540``) right after the untrusted-ledger comparison, and every older pin still
+# reproduces. Digests before: MERGED dev+bare 4122aece..., arm412 c46db10a..., base439 5c63f1d7...,
+# pc_r1 70588eed..., pc_r2 e589b5e0..., local bb555b95..., linux-h200+bare 58370e75..., arm412
+# ae1e5c86...; PRE_UNTRUSTED dev+bare 10eed5ea... (listed with that dict).
 MERGED_DIGESTS = {
-    "dev+bare": "4122aecee22fe15c40dbf4660c9c485adfaa683bbf9d900fed4b3e35e9e45917",
-    "dev+arm412": "c46db10a41b86843eafb62d23c168e6eb2bb5c4f00bf93f597f023c3c6aa5a8e",
-    "dev+base439": "5c63f1d7b993cff85c23ed8cf64aba76838bc9a96cf7f00a2a2a432d1d7645e0",
-    "dev+pc_r1": "70588eed0d624b702d5634bf348ff05e2a6e9293f81d1144ea5084df25adb007",
-    "dev+pc_r2": "e589b5e0f268094868415a217e18d58be2e3a4ac89498fc2b44616c81c21ff14",
-    "dev+local": "bb555b957192975bd7d9e1956687130d8e111c2d4e9b87195dac9cdb0fad79d5",
+    "dev+bare": "017c975976e94a8538175b2d4a8c0de2407c411fa5584e1387d015ab302680a6",
+    "dev+arm412": "e209d9e48e1d0cd679400bc4e8785c271bcf0aa8f056230f798cdcad19785ac3",
+    "dev+base439": "0dbd4c6e8874b4de912a49c7625d30564fdd1b45acd11c4bbd7e53afce810874",
+    "dev+pc_r1": "095303d1e42fcbb57713469cc72f41925675b295da26b3f007e962e577530c92",
+    "dev+pc_r2": "864d38362e930dbe9359289419295522c59be09de11e3ee7e32256aad202758f",
+    "dev+local": "1f5876edd0ca77a1ea4791d0d373b1d68929846cc04051cfc068e37d5b77e3ea",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "58370e7598dc44311312d1e061ccbe81d4ab29b3ecca99abe51e845aa01554a8",
-    "linux-h200+arm412": "ae1e5c86751c87d571fca9a916b10d28afa22edaffc7ce41eec12dbaae07f4c7",
+    "linux-h200+bare": "e3e0e0b63988307beda5d306172a4806f4a5da4dfcc2f8ece3dbe524ee251306",
+    "linux-h200+arm412": "aca3a9583e0aac98425e68e5ca73174ac8923a78f85124b131d0b75e0b45c77d",
 }
-# The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition.
+# The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition; since
+# decision 540 they still carry the per-role inference table (the test reverts it afterwards).
 PRE_UNTRUSTED_DIGESTS = {
-    "dev+bare": "10eed5ead60c8b4c64077a1a3566f8dd97a96f474ccbfb4143e62550c385b51f",
-    "dev+arm412": "e46d2e0a3c45436427bf5d0e3c4e00819121b3686db920377240ed70ddbc88f9",
-    "dev+base439": "43a14ddc8651072353ea1cc6f06361a9cc17d73086f285c809948086a5ea3d07",
-    "dev+pc_r1": "a1157646b7b0fbd894c009293ff31adb0dfc823555deaa8d581fd7c5c1f6f452",
-    "dev+pc_r2": "fb774f73c66e1082dfa80568e15333f2517ea384e1024ff847d8454922cd6a3d",
-    "dev+local": "43d43c2708d75a66ac27899a7d6efb03380630313cca8648c96d672b7b4dcc23",
-    "linux-h200+bare": "485334e347573ac10fd637564e1d0af505446cb453cb8bfc22f6b6a829286684",
-    "linux-h200+arm412": "6b71e7010a85abe14b186015c173e481f2856ed8076e05237910381f3aed8540",
+    "dev+bare": "799b097be0afec0e5fa1b541a8eef1cd8a298429d3febe7bae12627c6d6d20be",
+    "dev+arm412": "7a855f0e77f048685615ebc340d97c588140792a0a8fcd64922b1e7609f8ed6f",
+    "dev+base439": "a5d1ed08a9cd5904b250d66410ebb014370c622d24c5a7924c805016ae4de04e",
+    "dev+pc_r1": "454a933fd7cc0daeb37b55c94fe69a8cee26b8ce43845a0cbb30208a2ff3d681",
+    "dev+pc_r2": "d9554ec9d4833ea39f0cf7ee39edbbbaf4ec11dd7912c704175156caa070c486",
+    "dev+local": "dab43398a46b117984cd540b581d4642aa8248d74be0b7d338ec9b4628dbf036",
+    "linux-h200+bare": "da8acb08d65e4dd46b1da879ebc7a08addd44a54578e5675617ddc76ee307daa",
+    "linux-h200+arm412": "815474b26ae52c7a608f9e1455b21a283509aeb88d2406d3cef4bb9d332dddcf",
 }
+
+
+def _revert_decision_540(payload: dict[str, Any]) -> None:
+    """Put the four global Claude thinking/effort keys and the 8192 cap back (decision 540)."""
+
+    claude = payload["claude"]
+    assert set(claude.pop("role_inference")) == {
+        "planner",
+        "audit",
+        "verification",
+        "prompt_enhancement",
+        "count",
+        "concept_card",
+        "merged_vlm",
+        "merged_vlm_primary",
+        "verification_primary",
+        "concept_select_primary",
+        "reference_verify_primary",
+        "model_memory_confirm",
+    }
+    del claude["thinking_evidence"]
+    claude.update(
+        thinking_mode="adaptive",
+        thinking_budget_tokens=None,
+        thinking_display="omitted",
+        effort=None,
+    )
+    assert claude["max_output_tokens"] in (8192, 16384)
+    claude["max_output_tokens"] = 8192
 
 
 PIPELINE_OFF = ("dev+bare", "dev+arm412", "linux-h200+bare", "linux-h200+arm412")
@@ -779,6 +815,8 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     # key; deleting it reproduces the digest the composition had before it.
     del payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]
     assert canonical_sha256(payload) == PRE_UNTRUSTED_DIGESTS[key]
+    # Decision 540: the per-role inference table and the 16384 cap are the only other keys.
+    _revert_decision_540(payload)
     del payload["claude"]["escalation"]["primary_vlm_arm"]["granted_roles"]
     # Merge of 56b41863: the image-transfer blocks and the 2026-11 month key are the only other
     # keys on top of the R1 digests.

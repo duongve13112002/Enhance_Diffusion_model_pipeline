@@ -33,6 +33,7 @@ from tests.unit.claude_fixtures import (
     client,
     image,
     message,
+    profile,
     request,
     settings,
 )
@@ -266,7 +267,11 @@ async def test_image_order_orientation_and_original_transfer_binding(tmp_path: P
             base_url="https://configured.invalid",
             request_timeout_seconds=77.0,
             max_output_tokens=1234,
-            effort="low",
+            # Decision 540: effort is the planner row's, not a global.
+            role_inference={
+                **profile()["role_inference"],
+                "planner": {**profile()["role_inference"]["planner"], "effort": "low"},
+            },
             prompt_cache="system",
             prompt_cache_ttl="1h",
             inference_geo="us",

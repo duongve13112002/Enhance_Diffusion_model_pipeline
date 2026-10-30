@@ -716,22 +716,24 @@ class ClaudeStageClient:
             "system": system,
             "messages": [{"role": "user", "content": blocks}],
         }
+        # Effort and thinking are the role's own row of the profile (decision 540), never a global.
+        inference = self.settings.role_inference.for_role(request.role)
         output_config: dict[str, Any] = {}
         if self.settings.response_format_mode == "json_schema":
             output_config["format"] = {"type": "json_schema", "schema": projected}
-        if self.settings.effort is not None:
-            output_config["effort"] = self.settings.effort
+        if inference.effort is not None:
+            output_config["effort"] = inference.effort
         if output_config:
             kwargs["output_config"] = output_config
-        if self.settings.thinking_mode != "default":
-            thinking: dict[str, object] = {"type": self.settings.thinking_mode}
+        if inference.thinking_mode != "default":
+            thinking: dict[str, object] = {"type": inference.thinking_mode}
             if (
-                self.settings.thinking_mode in {"adaptive", "enabled"}
-                and self.settings.thinking_display is not None
+                inference.thinking_mode in {"adaptive", "enabled"}
+                and inference.thinking_display is not None
             ):
-                thinking["display"] = self.settings.thinking_display
-            if self.settings.thinking_mode == "enabled":
-                thinking["budget_tokens"] = self.settings.thinking_budget_tokens
+                thinking["display"] = inference.thinking_display
+            if inference.thinking_mode == "enabled":
+                thinking["budget_tokens"] = inference.thinking_budget_tokens
             kwargs["thinking"] = thinking
         if self.settings.sampling_temperature is not None:
             kwargs["temperature"] = self.settings.sampling_temperature
@@ -830,6 +832,7 @@ class ClaudeStageClient:
         client = await created if inspect.isawaitable(created) else created
         reservation: ClaudeReservation | None = None
         state: ClaudeCallState = "cancelled"
+        thinking: _ThinkingSummary | None = None
         request_sha256 = hashlib.sha256(_canonical(kwargs)).hexdigest()
         # Every call, whatever its purpose, is priced at its worst case before any network I/O.
         usd_call = self.usd_call(cast(int, receipt["input_tokens_upper_bound"]))
@@ -909,6 +912,16 @@ class ClaudeStageClient:
                 raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
             digest = hashlib.sha256(content.encode()).hexdigest()
             receipt["response_sha256"] = digest
+            # Only an accepted reply (end_turn) has a summary to keep; a max_tokens stop raised
+            # above. The summary is stored for the roles whose row asks for it, bound to `digest`.
+            if (
+                self.settings.thinking_evidence.enabled
+                and self.settings.role_inference.for_role(request.role).thinking_display
+                == "summarized"
+            ):
+                thinking = _thinking_summary(
+                    message, loaded.value, self.settings.thinking_evidence.max_bytes_per_call
+                )
             try:
                 payload = parse_single_json_object(content, self.settings.max_response_bytes)
                 if not isinstance(payload, dict):
@@ -963,7 +976,12 @@ class ClaudeStageClient:
                     if reservation is not None:
                         await self._ledger.asettle(reservation, state, receipt)
                         await run_non_abandonable_thread(
-                            self._write_evidence, reservation, state, receipt, escalation
+                            self._write_evidence,
+                            reservation,
+                            state,
+                            receipt,
+                            escalation,
+                            thinking,
                         )
                 finally:
                     try:
@@ -979,6 +997,7 @@ class ClaudeStageClient:
         state: ClaudeCallState,
         receipt: Mapping[str, object],
         escalation: ClaudeEscalationTicket | None = None,
+        thinking: _ThinkingSummary | None = None,
     ) -> None:
         directory = self._paths.resolve(
             self.settings.evidence_directory, approved_directories={"runs"}
@@ -1006,6 +1025,36 @@ class ClaudeStageClient:
         # Unique reservation-bound metadata, no request/response content.
         with target.open("xb") as stream:
             stream.write(_canonical(record))
+        if thinking is None:
+            return
+        # Decision 540: the summary is model text about the user's prompt, so it lives in its own
+        # file under runs/, never in the content-free record above or in a log. It names the
+        # request and the answer text by hash; the file name carries the reservation's token.
+        summary_target = self._paths.resolve(
+            directory / f"claude-{reservation.commit_token}.thinking.json",
+            approved_directories={"runs"},
+        )
+        with summary_target.open("xb") as stream:
+            stream.write(
+                _canonical(
+                    {
+                        "schema_version": "claude-thinking-summary-v1",
+                        "call_id": reservation.call_id,
+                        "role": reservation.role,
+                        "state": state,
+                        "request_sha256": reservation.request_sha256,
+                        "response_sha256": receipt.get("response_sha256"),
+                        "display": "summarized",
+                        "block_count": thinking.blocks,
+                        "redacted_block_count": thinking.redacted_blocks,
+                        "summary_sha256": thinking.sha256,
+                        "summary_bytes": thinking.byte_count,
+                        "summary_text": thinking.text,
+                        "truncated": thinking.truncated,
+                        "withheld_credential": thinking.withheld_credential,
+                    }
+                )
+            )
 
 
 def _safe_receipt(message: Any, secret: str) -> dict[str, object]:
@@ -1035,6 +1084,57 @@ def _safe_receipt(message: Any, secret: str) -> dict[str, object]:
         if type(value) is int and value >= 0:
             result[key] = value
     return result
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _ThinkingSummary:
+    """What the reply's thinking blocks carried; ``text`` is empty when withheld."""
+
+    text: str
+    sha256: str
+    byte_count: int
+    blocks: int
+    redacted_blocks: int
+    withheld_credential: bool
+    truncated: bool
+
+    def __repr__(self) -> str:
+        return "_ThinkingSummary(<redacted>)"
+
+
+def _thinking_summary(message: Any, secret: str, max_bytes: int) -> _ThinkingSummary:
+    """The thinking blocks of an accepted reply (``_response_text`` already validated them).
+
+    A summary naming the credential is withheld, never stored; an absent or redacted one is
+    recorded as such, so a missing summary is visible in the evidence (decision 540). The kept
+    text is cut to ``max_bytes`` (``claude.thinking_evidence.max_bytes_per_call``) on a UTF-8
+    character boundary; the hash and the byte count still describe the whole summary.
+    """
+
+    texts: list[str] = []
+    blocks = redacted = 0
+    for block in getattr(message, "content", None) or ():
+        kind = getattr(block, "type", None)
+        if kind == "thinking":
+            blocks += 1
+            text = getattr(block, "thinking", None)
+            if isinstance(text, str) and text.strip():
+                texts.append(text)
+        elif kind == "redacted_thinking":
+            redacted += 1
+    joined = "\n\n".join(texts)
+    raw = joined.encode("utf-8")
+    withheld = secret in joined
+    kept = "" if withheld else raw[:max_bytes].decode("utf-8", errors="ignore")
+    return _ThinkingSummary(
+        kept,
+        hashlib.sha256(raw).hexdigest(),
+        len(raw),
+        blocks,
+        redacted,
+        withheld,
+        not withheld and len(kept.encode("utf-8")) < len(raw),
+    )
 
 
 def _response_text(message: Any, settings: ClaudeSettings) -> str:

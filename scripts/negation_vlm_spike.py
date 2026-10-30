@@ -792,7 +792,9 @@ def _preflight(root: Path, profile: SpikeProfile) -> dict[str, Any]:
     return {
         "model_id": client.settings.model_id,
         "max_output_tokens": client.settings.max_output_tokens,
-        "thinking_mode": client.settings.thinking_mode,
+        "thinking_mode": client.settings.role_inference.for_role(
+            cast(Any, profile.claude_role)
+        ).thinking_mode,
         "max_calls_per_day": claude.escalation.budget.max_calls_per_day,
         "max_calls_per_job": claude.escalation.budget.max_calls_per_job,
         "input_token_upper_bounds": bounds,

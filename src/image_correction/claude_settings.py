@@ -88,6 +88,9 @@ ClaudeCallRole = Literal[
     "reference_verify_primary",
     "model_memory_confirm",
 ]
+# Every role a Claude call can carry; ``claude.role_inference`` has exactly one row per entry
+# (decision 540), so a role added here is refused in every profile until its row is written.
+CLAUDE_CALL_ROLES: tuple[ClaudeCallRole, ...] = get_args(ClaudeCallRole)
 CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "planner",
     "prompt_enhancement",
@@ -791,6 +794,61 @@ def _under(value: str, directory: str) -> None:
         raise ValueError("Claude path must be a relative child of its project directory")
 
 
+class ClaudeRoleInference(ClaudeConfigModel):
+    """How the model thinks for one call role (decision 540): the wire ``thinking`` object and
+    ``output_config.effort`` of that role's requests. The capability snapshot bounds every row."""
+
+    thinking_mode: Literal["default", "adaptive", "disabled", "enabled"]
+    thinking_budget_tokens: StrictInt | None = Field(ge=1024)
+    thinking_display: Literal["omitted", "summarized"] | None
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None
+
+    @model_validator(mode="after")
+    def coherent_thinking(self) -> Self:
+        if self.thinking_mode == "enabled":
+            if self.thinking_budget_tokens is None:
+                raise ValueError("enabled thinking needs a budget")
+        elif self.thinking_budget_tokens is not None:
+            raise ValueError("thinking budget applies only to enabled thinking")
+        if self.thinking_mode in {"default", "disabled"} and self.thinking_display is not None:
+            raise ValueError("thinking_display requires explicit adaptive or enabled thinking")
+        return self
+
+
+class ClaudeRoleInferenceTable(ClaudeConfigModel):
+    """One required row per ``ClaudeCallRole``: no inherited default, no fallback row."""
+
+    planner: ClaudeRoleInference
+    audit: ClaudeRoleInference
+    verification: ClaudeRoleInference
+    prompt_enhancement: ClaudeRoleInference
+    count: ClaudeRoleInference
+    concept_card: ClaudeRoleInference
+    merged_vlm: ClaudeRoleInference
+    merged_vlm_primary: ClaudeRoleInference
+    verification_primary: ClaudeRoleInference
+    concept_select_primary: ClaudeRoleInference
+    reference_verify_primary: ClaudeRoleInference
+    model_memory_confirm: ClaudeRoleInference
+
+    def for_role(self, role: ClaudeCallRole) -> ClaudeRoleInference:
+        if role not in CLAUDE_CALL_ROLES:
+            raise ValueError("unknown Claude role")
+        row: ClaudeRoleInference = getattr(self, role)
+        return row
+
+
+class ClaudeThinkingEvidenceSettings(ClaudeConfigModel):
+    """Thinking summaries stored beside the call evidence (decision 540).
+
+    ``enabled`` must match the rows: a role asking for ``summarized`` thinking needs the store,
+    and the store with no such role is a dead setting. The size bound caps the stored text only.
+    """
+
+    enabled: StrictBool
+    max_bytes_per_call: StrictInt = Field(ge=1)
+
+
 class ClaudeSettings(ClaudeConfigModel):
     enabled: StrictBool = False
     model_id: str = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
@@ -805,11 +863,10 @@ class ClaudeSettings(ClaudeConfigModel):
     sdk_max_retries: StrictInt = Field(ge=0)
     max_response_bytes: StrictInt = Field(ge=1)
     max_prompt_bytes: StrictInt = Field(ge=1)
+    # Thinking counts toward it; the worst-case USD reserve of a call is priced at this value.
     max_output_tokens: StrictInt = Field(ge=1)
-    thinking_mode: Literal["default", "adaptive", "disabled", "enabled"]
-    thinking_budget_tokens: StrictInt | None = Field(ge=1024)
-    thinking_display: Literal["omitted", "summarized"] | None
-    effort: Literal["low", "medium", "high", "xhigh", "max"] | None
+    role_inference: ClaudeRoleInferenceTable
+    thinking_evidence: ClaudeThinkingEvidenceSettings
     sampling_temperature: StrictFloat | None = Field(ge=0, le=1)
     response_format_mode: Literal["json_schema", "prompt_only"]
     max_images: StrictInt = Field(ge=1)
@@ -875,16 +932,19 @@ class ClaudeSettings(ClaudeConfigModel):
         _under(self.evidence_directory, "runs")
         if (self.prompt_cache == "system") != (self.prompt_cache_ttl is not None):
             raise ValueError("Claude cache TTL must be explicit exactly when system caching is on")
-        if self.thinking_mode == "enabled":
-            if (
-                self.thinking_budget_tokens is None
-                or self.thinking_budget_tokens >= self.max_output_tokens
-            ):
-                raise ValueError("enabled thinking needs a budget below max_output_tokens")
-        elif self.thinking_budget_tokens is not None:
-            raise ValueError("thinking budget applies only to enabled thinking")
-        if self.thinking_mode in {"default", "disabled"} and self.thinking_display is not None:
-            raise ValueError("thinking_display requires explicit adaptive or enabled thinking")
+        rows = [self.role_inference.for_role(role) for role in CLAUDE_CALL_ROLES]
+        if any(
+            row.thinking_budget_tokens is not None
+            and row.thinking_budget_tokens >= self.max_output_tokens
+            for row in rows
+        ):
+            raise ValueError("enabled thinking needs a budget below max_output_tokens")
+        asks_summary = any(row.thinking_display == "summarized" for row in rows)
+        if self.thinking_evidence.enabled != asks_summary:
+            raise ValueError(
+                "claude.thinking_evidence.enabled must be on exactly when a role_inference row "
+                "asks for summarized thinking"
+            )
         escalation = self.escalation
         if (
             self.roles.verification.enabled or escalation.allows("verification")

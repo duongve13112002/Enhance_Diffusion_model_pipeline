@@ -10,7 +10,7 @@ from typing import Final, Literal
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
-from image_correction.claude_settings import ClaudeSettings
+from image_correction.claude_settings import CLAUDE_CALL_ROLES, ClaudeSettings
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, validate_json_bounded
 from image_correction.paths import ProjectPaths
 
@@ -158,13 +158,19 @@ def validate_capabilities(model: ClaudeModelCapabilities, settings: ClaudeSettin
         raise ClaudeSetupError("Claude model snapshot does not cover vision")
     if settings.response_format_mode == "json_schema" and not model.structured_output:
         raise ClaudeSetupError("Claude model snapshot does not cover structured output")
-    if settings.thinking_mode != "default" and settings.thinking_mode not in model.thinking_types:
-        raise ClaudeSetupError("Claude model snapshot does not cover this thinking type")
-    if settings.effort is not None and settings.effort not in model.effort_levels:
-        raise ClaudeSetupError("Claude model snapshot does not cover this effort level")
-    effective_effort = settings.effort or model.default_effort
-    if settings.thinking_mode == "disabled" and effective_effort in {"xhigh", "max"}:
-        raise ClaudeSetupError("Claude disabled thinking is incompatible with this effort")
+    # Every row of the table is checked, whether or not its role is enabled (decision 540): the
+    # profile is one reviewed artifact, and a row for a disabled role must not rot unnoticed.
+    for role in CLAUDE_CALL_ROLES:
+        row = settings.role_inference.for_role(role)
+        if row.thinking_mode != "default" and row.thinking_mode not in model.thinking_types:
+            raise ClaudeSetupError(f"Claude model snapshot does not cover the {role} thinking type")
+        if row.effort is not None and row.effort not in model.effort_levels:
+            raise ClaudeSetupError(f"Claude model snapshot does not cover the {role} effort level")
+        effective_effort = row.effort or model.default_effort
+        if row.thinking_mode == "disabled" and effective_effort in {"xhigh", "max"}:
+            raise ClaudeSetupError(
+                f"Claude disabled thinking is incompatible with the {role} effort"
+            )
     if settings.max_output_tokens > model.max_output_tokens:
         raise ClaudeSetupError("Claude output token budget exceeds the snapshot limit")
     if (

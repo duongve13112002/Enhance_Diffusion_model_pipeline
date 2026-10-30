@@ -24,6 +24,7 @@ from image_correction.claude_client import (
 )
 from image_correction.claude_runtime import claude_stage_client_from_settings
 from image_correction.claude_settings import (
+    CLAUDE_CALL_ROLES,
     CLAUDE_PROVIDER_ID,
     CLAUDE_ROLES,
     CLAUDE_RUNTIME_REVISION,
@@ -156,13 +157,14 @@ async def run_live(
             or not capabilities.structured_outputs.supported
         ):
             raise ValueError("Models API identity/capabilities differ from the committed snapshot")
-        if (
-            configured.thinking_mode != "default"
-            and not getattr(capabilities.thinking.types, configured.thinking_mode).supported
-        ):
-            raise ValueError("Models API does not support the configured thinking type")
-        if not getattr(capabilities.effort, configured.effort or snapshot.default_effort).supported:
-            raise ValueError("Models API does not support the configured effort")
+        for row in (configured.role_inference.for_role(item) for item in CLAUDE_CALL_ROLES):
+            if (
+                row.thinking_mode != "default"
+                and not getattr(capabilities.thinking.types, row.thinking_mode).supported
+            ):
+                raise ValueError("Models API does not support the configured thinking type")
+            if not getattr(capabilities.effort, row.effort or snapshot.default_effort).supported:
+                raise ValueError("Models API does not support the configured effort")
     except Exception as error:
         import anthropic
 

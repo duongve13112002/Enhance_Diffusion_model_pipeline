@@ -903,6 +903,7 @@ def test_every_script_that_builds_the_runtime_from_a_profile_stamps_the_arm() ->
     )
 
     assert [path.name for path in runners] == [
+        "planner_effort_ab.py",  # decision 540: stamps the arm of each A/B profile
         "edit_capacity.py",
         "planner_only.py",
         "run_generation_e2e.py",

@@ -327,7 +327,7 @@ def test_the_claude_route_identity_binds_model_protocol_label_and_client_fields(
     assert claude["protocol"] == CLAUDE_COUNT_PROTOCOL
     assert claude["label"] == {"role": CLAUDE_COUNT_ROLE, "trigger": CLAUDE_COUNT_TRIGGER}
     # The route protocol is the reader's (count_qualification cannot import the reader module).
-    assert set(claude["client"]) == set(CLAUDE_ROUTE_FIELDS)
+    assert set(claude["client"]) == set(CLAUDE_ROUTE_FIELDS) | {"inference"}
     assert set(claude["prompts"]) == {"total", "relative"}
     assert reader_identity(route) == ("claude", "claude-haiku-5-5")
 
@@ -336,7 +336,6 @@ def test_the_claude_route_identity_binds_model_protocol_label_and_client_fields(
     ("field", "value"),
     [
         ("max_output_tokens", 4096),
-        ("thinking_mode", "disabled"),
         ("inference_geo", "us"),
         ("max_images", 4),
     ],
@@ -347,9 +346,27 @@ def test_every_claude_route_field_changes_the_route_digest(
     document = claude_document(registered(project_tmp, 1))
     before = identity_digest(route_identity(runtime(document)))
     document["claude"][field] = value
-    if field == "thinking_mode":
-        document["claude"]["thinking_display"] = None
     assert identity_digest(route_identity(runtime(document))) != before
+
+
+@pytest.mark.parametrize(("row_field", "value"), [("thinking_mode", "disabled"), ("effort", "low")])
+def test_the_count_roles_inference_row_changes_the_route_digest_and_no_other_row_does(
+    project_tmp: Path, row_field: str, value: str
+) -> None:
+    # Decision 540: thinking and effort are per role; the count reading is the count row's.
+    document = claude_document(registered(project_tmp, 1))
+    before = identity_digest(route_identity(runtime(document)))
+    table = document["claude"]["role_inference"]
+    table["planner"][row_field] = value
+    if row_field == "thinking_mode":
+        table["planner"]["thinking_display"] = None
+    assert identity_digest(route_identity(runtime(document))) == before
+    table["count"][row_field] = value
+    if row_field == "thinking_mode":
+        table["count"]["thinking_display"] = None
+    after = route_identity(runtime(document))
+    assert after["claude"]["client"]["inference"][row_field] == value
+    assert identity_digest(after) != before
 
 
 @pytest.mark.parametrize(

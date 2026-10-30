@@ -2555,11 +2555,30 @@ claude:
   max_response_bytes: 1048576
   max_prompt_bytes: 294912
   # Planner replies with thinking can exceed 4096 (decision 294); thinking counts toward it.
-  max_output_tokens: 8192
-  thinking_mode: adaptive
-  thinking_budget_tokens: null
-  thinking_display: omitted
-  effort: null
+  # Decision 540: 16384 (was 8192) so adaptive thinking cannot cut a planner reply; the
+  # worst-case USD reserve of a call is priced at this value.
+  max_output_tokens: 16384
+  # Decision 540: how the model thinks, per call role. Every row is required; adaptive
+  # thinking, thinking text omitted, the model's default effort is what every role had as a
+  # global before. A role asking for summarized thinking needs thinking_evidence.enabled.
+  role_inference:
+    planner: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    audit: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    verification: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    prompt_enhancement: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    count: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    concept_card: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    merged_vlm: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    merged_vlm_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    verification_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    concept_select_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    reference_verify_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    model_memory_confirm: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+  # Decision 540: stored thinking summaries (runs/<evidence_directory>/claude-<token>.thinking.json);
+  # on exactly when a row above says summarized. The cap is on the stored text only.
+  thinking_evidence:
+    enabled: false
+    max_bytes_per_call: 32768
   sampling_temperature: null
   response_format_mode: json_schema
   max_images: 20

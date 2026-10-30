@@ -166,7 +166,8 @@ def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
     expected["policy"]["allow_partial_result"] = False
     expected["generation_pipeline"]["correction"]["permissions"]["partial_result"] = False
     expected["claude"]["enabled"] = True
-    expected["claude"]["max_output_tokens"] = 8192
+    # Decision 540: dev and this profile both carry max_output_tokens 16384 (no override needed).
+    assert expected["claude"]["max_output_tokens"] == 16384
     escalation = expected["claude"]["escalation"]
     escalation["enabled"] = True
     escalation["roles"]["planner"]["enabled"] = True
