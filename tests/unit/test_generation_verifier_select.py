@@ -89,6 +89,8 @@ ARM_LEDGER_PATH = "runs/claude-provider/call-ledger.sqlite3"
 ROLES = ("merged_vlm_primary", "verification_primary")
 PROMPT, LEDGER = tags_ledger(PROMPT_TAGS)
 GENERATE = "generate"
+# Decision 537: the Claude arm verifier runs only when the profile lists ``claude``.
+LISTED = ("local", "claude")
 # What ``generation_count_gate`` builds for a Claude primary verifier: nothing it reports attests.
 PRIMARY_GATE = GenerationCountGate(
     "qualified_route",
@@ -348,6 +350,7 @@ def source_for(
     *steps: Any,
     registered: bool = True,
     scope: str = "trust_all",
+    attesting: tuple[str, ...] = LISTED,
     **arm: Any,
 ) -> tuple[ClaudeArmGenerationVerifierSource, ClaudeCallLedger, ScriptedClaude]:
     prompts = root / "prompts" / "vlm"
@@ -364,6 +367,7 @@ def source_for(
             verifier=claude_settings().model_copy(update={"independence_scope": scope}),
             arm_id=block.arm_id,
             authorizing_decision=block.authorizing_decision,
+            attesting_providers=attesting,
             project_root=root,
         ),
     )
@@ -584,7 +588,9 @@ async def test_a_per_job_cap_leaves_the_later_candidates_unverified(project_tmp:
     source = ClaudeArmGenerationVerifierSource(
         controller,
         manifest_of("412"),
-        ClaudeArmVerifierSettings(claude_settings(), block.arm_id or "", "412", project_tmp),
+        ClaudeArmVerifierSettings(
+            claude_settings(), block.arm_id or "", "412", LISTED, project_tmp
+        ),
     )
 
     _, outcomes = await verify(source, candidates=3)
@@ -698,7 +704,10 @@ async def test_the_qwen_route_is_unchanged_and_records_route_local() -> None:
     local = ScriptedTransport()
     built, _, _ = stages(transport=local)
     built._verifier_source = LocalGenerationVerifierSource(
-        built._verifier, provider_id="local", model_id="qwen35-2b"
+        built._verifier,
+        provider_id="local",
+        model_id="qwen35-2b",
+        attesting_providers=("local",),
     )
 
     result = await accept(built, allow_cloud=False)
@@ -724,7 +733,10 @@ async def test_a_stage_without_a_source_has_no_verifier_record_and_release_drops
     assert built.verifier_record(JOB) is None
 
     built._verifier_source = LocalGenerationVerifierSource(
-        built._verifier, provider_id="local", model_id="qwen35-2b"
+        built._verifier,
+        provider_id="local",
+        model_id="qwen35-2b",
+        attesting_providers=("local",),
     )
     await accept(built, allow_cloud=False)
     assert built.verifier_record(JOB) is not None
@@ -996,7 +1008,9 @@ def test_the_role_without_the_arm_switch_is_not_admitted(project_tmp: Path) -> N
         ClaudeArmGenerationVerifierSource(
             controller,
             manifest_of("412"),
-            ClaudeArmVerifierSettings(claude_settings(), "haiku-test-arm", "412", project_tmp),
+            ClaudeArmVerifierSettings(
+                claude_settings(), "haiku-test-arm", "412", LISTED, project_tmp
+            ),
         )
 
 
@@ -1075,7 +1089,7 @@ async def test_a_stage_with_no_record_leaves_the_key_out(tmp_path: Path) -> None
 
 def test_both_routes_always_write_the_same_seven_record_keys() -> None:
     local = LocalGenerationVerifierSource(  # type: ignore[arg-type]
-        object(), provider_id="local", model_id="qwen35-2b"
+        object(), provider_id="local", model_id="qwen35-2b", attesting_providers=("local",)
     ).new_record()
     cloud = VerifierJobRecord(
         "claude",
@@ -1203,6 +1217,11 @@ def test_claude_arm_verifier_source_from_settings_composes_the_tracked_overlay(
     # The deadline is the profile's verification.timeout_seconds (120), not the client's.
     assert source._settings.verifier.timeout_seconds == 120.0
     assert source._controller.arm_admission().ceiling == 300
+    # Decision 537: the profile's list reaches the source that decides whether to call at all.
+    assert (
+        source._settings.attesting_providers == resolved.settings.verification.attesting_providers
+    )
+    assert "claude" in source._settings.attesting_providers
 
 
 def test_a_412_manifest_beside_a_439_window_fails_the_composition(project_tmp: Path) -> None:
@@ -1274,6 +1293,7 @@ def test_build_production_stages_follows_the_profile_verifier_provider(
     assert local._count_gate.verifier_may_attest is True
     assert local._escalation_factory is not None
     assert local._verifier_source.new_record().as_record()["window_decision"] is None
+    assert local._verifier_source._attesting_providers == ("local",)
 
 
 @pytest.mark.usefixtures("no_merged_step")

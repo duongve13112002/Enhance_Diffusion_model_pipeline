@@ -7,8 +7,11 @@ every call is counted in the arm window ledger (role ``verification_primary``). 
 fallback in either direction: a Claude failure leaves the candidate unverified and never reaches
 the Qwen verifier, and the Qwen route never reaches the cloud. A job that is not cloud-permitted
 or not in the arm's pre-registered manifest gets a verifier that refuses every candidate before
-the ledger is touched. The per-job record is what ``job.json`` carries, so a reader can check the
-route without reading the run's arm file.
+the ledger is touched. A verifier whose provider the profile's ``verification.attesting_providers``
+does not list is refused the same way (decision 537): its verdict could never attest, so no call
+is made and nothing is reserved; the candidate ends unverified (``verifier_not_listed``). The
+per-job record is what ``job.json`` carries, so a reader can check the route without reading the
+run's arm file.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from image_correction.claude_visual_transport import (
 )
 from image_correction.image_transfer import ImageTransferLog
 from image_correction.resources import run_non_abandonable_thread
+from image_correction.verifier_attestation import VERIFIER_NOT_LISTED_REASON, verifier_may_attest
 from image_correction.visual_verifier import (
     GenerationVerificationReport,
     GenerationVerificationRequest,
@@ -53,6 +57,12 @@ ARM_GENERATION_MODE: Final = "generate"
 # Closed refusal codes of a job the arm will not verify (never a verdict, never a fallback).
 REFUSAL_CLOUD_NOT_ALLOWED: Final = "claude_cloud_not_allowed"
 REFUSAL_JOB_NOT_REGISTERED: Final = "arm_job_not_registered"
+# Decision 537: the profile does not list the verifier's provider (the closed reason of the edit
+# path, so a job record and a verdict name it the same way on both).
+REFUSAL_VERIFIER_NOT_LISTED: Final = VERIFIER_NOT_LISTED_REASON
+_NOT_LISTED_MESSAGE: Final = (
+    "The verifier's provider is not listed in verification.attesting_providers."
+)
 
 
 class GenerationVerifier(Protocol):
@@ -107,7 +117,7 @@ class VerifierJobRecord:
     def as_record(self) -> dict[str, Any]:
         """The ``job.json`` block: the same seven keys on both routes (null window on local).
 
-        ``failures`` is added only when a call failed, like ``refusal``.
+        ``failures`` is added only when a call failed, ``refusal`` only when the job was refused.
         """
 
         record: dict[str, Any] = {
@@ -121,8 +131,8 @@ class VerifierJobRecord:
         }
         if self.route == VERIFIER_ROUTE_PRIMARY_CLOUD:
             record["ledger_calls"] = self.ledger_calls
-            if self.refusal is not None:
-                record["refusal"] = self.refusal
+        if self.refusal is not None:
+            record["refusal"] = self.refusal
         if self.failures:
             record["failures"] = [dict(item) for item in self.failures]
         sent = self.image_transfers()
@@ -195,11 +205,14 @@ class LocalGenerationVerifierSource:
         *,
         provider_id: str,
         model_id: str,
+        attesting_providers: tuple[str, ...],
         transfers: ImageTransferLog | None = None,
     ) -> None:
         self._verifier = verifier
         self._provider_id = provider_id
         self._model_id = model_id
+        # The profile's ``verification.attesting_providers`` (required: no default can attest).
+        self._attesting_providers = attesting_providers
         self._transfers = transfers
 
     def new_record(self) -> VerifierJobRecord:
@@ -216,6 +229,11 @@ class LocalGenerationVerifierSource:
         original_prompt_sha256: str,
         record: VerifierJobRecord,
     ) -> AsyncIterator[GenerationVerifier]:
+        if not verifier_may_attest(self._provider_id, self._attesting_providers):
+            # Decision 537: a verdict that could never attest is not worth the verifier's time.
+            record.refusal = REFUSAL_VERIFIER_NOT_LISTED
+            yield RefusedGenerationVerifier(REFUSAL_VERIFIER_NOT_LISTED, _NOT_LISTED_MESSAGE)
+            return
         yield _CountingVerifier(self._verifier, record)
 
 
@@ -226,6 +244,8 @@ class ClaudeArmVerifierSettings:
     verifier: VisualVerifierSettings
     arm_id: str
     authorizing_decision: str
+    # The profile's ``verification.attesting_providers``; an unlisted ``claude`` spends no call.
+    attesting_providers: tuple[str, ...]
     project_root: Path = field(repr=False)
 
 
@@ -285,7 +305,11 @@ class ClaudeArmGenerationVerifierSource:
         record: VerifierJobRecord,
     ) -> AsyncIterator[GenerationVerifier]:
         refusal: tuple[str, str] | None = None
-        if allow_cloud is not True:
+        if not verifier_may_attest(
+            self._settings.verifier.verifier_provider_id, self._settings.attesting_providers
+        ):
+            refusal = (REFUSAL_VERIFIER_NOT_LISTED, _NOT_LISTED_MESSAGE)
+        elif allow_cloud is not True:
             refusal = (REFUSAL_CLOUD_NOT_ALLOWED, "Request policy forbids cloud verification.")
         elif not self._manifest.admits(
             mode=ARM_GENERATION_MODE, original_sha256=original_prompt_sha256
@@ -366,6 +390,7 @@ def claude_arm_verifier_source_from_settings(
             verifier=verifier,
             arm_id=arm.arm_id,
             authorizing_decision=arm.authorizing_decision,
+            attesting_providers=settings.verification.attesting_providers,
             project_root=resolved.project_paths.root,
         ),
     )
@@ -375,6 +400,7 @@ __all__ = [
     "ARM_GENERATION_MODE",
     "REFUSAL_CLOUD_NOT_ALLOWED",
     "REFUSAL_JOB_NOT_REGISTERED",
+    "REFUSAL_VERIFIER_NOT_LISTED",
     "VERIFIER_ROUTE_LOCAL",
     "VERIFIER_ROUTE_PRIMARY_CLOUD",
     "ClaudeArmGenerationVerifierSource",
