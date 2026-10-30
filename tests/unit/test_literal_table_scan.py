@@ -84,6 +84,77 @@ def test_records_and_lookalikes_are_not_tables(source: str) -> None:
     assert scan_text(source) == [], source
 
 
+PAIR_ROWS = '(("412", ("merged_vlm_primary",)), ("429", ("merged_vlm_primary",)))'
+LIST_ROWS = '[("412", ("merged_vlm_primary",)), ("429", ("merged_vlm_primary",))]'
+# The old LEGACY_ARM_GRANTS in every other spelling a reintroduction could take (finding 1).
+SPELLINGS = {
+    "tuple of pairs": f"LEGACY_ARM_GRANTS = {PAIR_ROWS}",
+    "list of pairs": f"LEGACY_ARM_GRANTS = {LIST_ROWS}",
+    "list of lists": 'LEGACY_ARM_GRANTS = [["412", ("a",)], ["429", ("a",)]]',
+    "one pair": 'LEGACY_ARM_GRANTS = (("412", ("a",)),)',
+    "dict of a tuple": f"LEGACY_ARM_GRANTS = dict({PAIR_ROWS})",
+    "dict of a list": f"LEGACY_ARM_GRANTS = dict({LIST_ROWS})",
+    "mapping proxy of dict": (
+        'from types import MappingProxyType\nLEGACY_ARM_GRANTS = MappingProxyType({"412": ("a",)})'
+    ),
+    "mapping proxy of pairs": (
+        "from types import MappingProxyType\n"
+        f"LEGACY_ARM_GRANTS = MappingProxyType(dict({PAIR_ROWS}))"
+    ),
+    "frozenset of ids": 'LEGACY_ARM_GRANTS = frozenset({"412", "429"})',
+    "annotated final dict": 'LEGACY_ARM_GRANTS: Final = {"412": ("a",)}',
+    "annotated final pairs": f"LEGACY_ARM_GRANTS: Final = {PAIR_ROWS}",
+    "dict comprehension over pairs": (f"LEGACY_ARM_GRANTS = {{k: v for k, v in {PAIR_ROWS}}}"),
+    "dict comprehension over ids": 'LEGACY_ARM_GRANTS = {k: ("a",) for k in ("412", "429")}',
+    "dict comprehension over one id": 'LEGACY_ARM_GRANTS = {k: ("a",) for k in ["412"]}',
+    "set comprehension over one id": 'LEGACY_ARM_GRANTS = {k for k in ("412",)}',
+    "built by a function at import": (
+        'def _build():\n    return {"412": ("a",)}\n\nLEGACY_ARM_GRANTS = _build()'
+    ),
+    "built by a function from pairs": (
+        f"def _build():\n    return dict({PAIR_ROWS})\n\nLEGACY_ARM_GRANTS = _build()"
+    ),
+    "nested in a class": f"class Settings:\n    LEGACY_ARM_GRANTS = {PAIR_ROWS}",
+    "nested one level in a literal": 'X = {"grants": {"412": ("a",)}}',
+    "pairs inside a dict value": 'X = {"grants": (("412", "a"), ("429", "b"))}',
+}
+
+
+@pytest.mark.parametrize("source", list(SPELLINGS.values()), ids=list(SPELLINGS))
+def test_every_spelling_of_the_old_grant_table_is_found(source: str) -> None:
+    found = scan_text(source)
+    assert found, source
+    assert any("412" in table.keys.split(",") for table in found), [t.key for t in found]
+    unclassified, _ = scan.compare(found, [])
+    assert unclassified, "an unreviewed table must be refused until it has a row"
+
+
+def test_the_pair_kind_names_the_first_ids_and_is_not_a_set() -> None:
+    (table,) = scan_text(f"X = {PAIR_ROWS}")
+    assert table.kind == scan.KIND_DECISION_PAIRS and table.keys == "412,429"
+
+
+def test_a_comprehension_literal_is_reported_once() -> None:
+    kinds = [t.kind for t in scan_text('X = {k: 1 for k in ("412", "429")}')]
+    assert kinds == [scan.KIND_DECISION_SET]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'X = (("a", "412"), ("b", "429"))',  # the id is a value, not the first element
+        'X = (("41", "a"), ("4129x", "b"))',  # not ids
+        'X = {k: 1 for k in ("a", "b")}',  # a comprehension over non-ids
+        "X = {k: v for k, v in other}",  # not a literal (documented limit)
+        'X = {4120: "int keys are code points and HTTP codes, not ids"}',
+        "X = ()",
+        "X = [[]]",
+    ],
+)
+def test_pair_and_comprehension_lookalikes_are_not_tables(source: str) -> None:
+    assert scan_text(source) == [], source
+
+
 def test_a_second_identical_table_gets_its_own_ordinal() -> None:
     source = 'A = {"vllm": 1}\nB = {"vllm": 2}\n'
     assert keys(source) == [

@@ -865,9 +865,13 @@ def check_references(
     detail = _check_references_core(
         job, terminal, lookup, expected_concepts, reference_send, output_size
     )
-    if retrieval_mode != RETRIEVAL_AUTO or detail.get("references_sent") != 0:
+    sent = detail.get("references_sent")
+    # Allowlist: only a positive integer count is "sent"; a missing or odd count is not.
+    if retrieval_mode != RETRIEVAL_AUTO or (type(sent) is int and sent > 0):
         return detail
-    reason = zero_reference_reason(_need_type(job, dict, "record"))
+    # No reason is looked up for a count that is not exactly 0, so an odd count can never pass.
+    record = _need_type(job, dict, "record")
+    reason = zero_reference_reason(record) if type(sent) is int and sent == 0 else None
     # A skipped retrieval already failed in the core; `None` here is fail-closed all the same.
     if reason is None or reason not in zero_reference_allowed_reasons:
         raise _CheckError(

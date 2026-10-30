@@ -746,6 +746,56 @@ def test_s25_the_wrapper_refuses_a_record_that_names_no_reason_even_if_the_core_
     assert refused.value.detail["zero_reason"] is None
 
 
+@pytest.mark.parametrize(
+    "sent",
+    [None, True, -1, "1", 1.0, [1]],
+    ids=["missing", "bool", "negative", "str", "float", "list"],
+)
+def test_s25_the_wrapper_counts_only_a_positive_integer_as_sent(
+    monkeypatch: pytest.MonkeyPatch, sent: Any
+) -> None:
+    # A job that proves the zero-concept reason must still be refused when the count itself is odd.
+    detail = {} if sent is None else {"references_sent": sent}
+    monkeypatch.setattr(pf, "_check_references_core", lambda *args, **kwargs: detail)
+    job = {"record": {"merged_vlm": {"retrieval": {"status": "ok", "sent": 0}}, "retrieval": {}}}
+    with pytest.raises(pf._CheckError) as refused:
+        pf.check_references(
+            job,
+            {},
+            SimpleNamespace(),  # type: ignore[arg-type]
+            [],
+            retrieval_mode="auto",
+            zero_reference_allowed_reasons=ALL_ZERO_REASONS,
+        )
+    assert refused.value.code == "references_zero" and refused.value.detail["zero_reason"] is None
+    # Retrieval off: the check is unchanged, whatever the count.
+    lookup: Any = SimpleNamespace()
+    assert pf.check_references(job, {}, lookup, [], retrieval_mode="off") == detail
+
+
+def test_s25_the_wrapper_passes_a_positive_count_and_a_proven_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lookup: Any = SimpleNamespace()
+    job = {"record": {"merged_vlm": {"retrieval": {"status": "ok", "sent": 0}}, "retrieval": {}}}
+    for sent, expected in (
+        (2, {"references_sent": 2}),
+        (0, {"references_sent": 0, "zero_reason": "no_concept_matched"}),
+    ):
+        monkeypatch.setattr(
+            pf, "_check_references_core", lambda *args, _s=sent, **kwargs: {"references_sent": _s}
+        )
+        result = pf.check_references(
+            job,
+            {},
+            lookup,
+            [],
+            retrieval_mode="auto",
+            zero_reference_allowed_reasons=["no_concept_matched"],
+        )
+        assert result == expected
+
+
 def test_s25_zero_reference_reasons_are_a_required_known_list() -> None:
     import yaml
 

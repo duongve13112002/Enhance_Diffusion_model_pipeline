@@ -54,6 +54,26 @@ def gate_config(**overrides: Any) -> gate.VerdictGateConfig:
     return gate.VerdictGateConfig.model_validate({**base, **overrides})
 
 
+SOURCE_SHA256 = "d" * 64
+
+
+def write_plan(run_dir: Path, case: str, source_sha256: str) -> None:
+    """The run folder's ``plan.json`` as the driver writes it, with one more edit case."""
+
+    path = run_dir / "plan.json"
+    document = json.loads(path.read_text("utf-8")) if path.exists() else None
+    document = document or {"plan_sha256": "e" * 64, "plan": {"cases": []}}
+    document["plan"]["cases"].append(
+        {
+            "case_id": case,
+            "prompt": "p",
+            "source_image": "data/s.png",
+            "source_sha256": source_sha256,
+        }
+    )
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
 def make_job(
     root: Path,
     run: str,
@@ -65,6 +85,7 @@ def make_job(
     created: str = "2026-10-30T10:00:00Z",
     job_id: str | None = None,
     prompt: str = "a" * 64,
+    source_sha256: str = SOURCE_SHA256,
 ) -> Path:
     directory = root / run / case
     directory.mkdir(parents=True, exist_ok=True)
@@ -74,6 +95,7 @@ def make_job(
         record["prompt"] = {"lineage": {}}
     else:
         record["original_input_sha256"] = "b" * 64
+        write_plan(directory.parent, case, source_sha256)
     job_id = job_id or f"job-{case}"
     (directory / "job.json").write_text(
         json.dumps(
@@ -106,7 +128,7 @@ def judge(
 
     facts = gate.job_facts(job_dir, config)
     if original is None and not facts.is_generation:
-        original = "d" * 64
+        original = SOURCE_SHA256
     document = writer.build_verdict(
         facts,
         config,
@@ -339,6 +361,60 @@ def test_an_edit_verdict_needs_the_hash_of_the_original_input(tmp_path: Path) ->
     assert gate.check_verdict(job, config) is None
 
 
+def test_an_edit_verdict_must_name_the_source_the_plan_recorded(tmp_path: Path) -> None:
+    config = gate_config()
+    job = make_job(tmp_path, SMOKE_ROOT + "/run-0", "edit-a", generation=False)
+    other = "c" * 64
+    with pytest.raises(ToolError, match="original_input_differs_from_the_edit_source"):
+        judge(job, config, original=other)
+    # A hand-written record with another valid hash is refused by the gate.
+    judge(job, config, original_input_sha256=other)
+    refusal = gate.check_verdict(job, config)
+    assert refusal is not None and refusal.code == "verdict_binding_mismatch"
+    assert refusal.detail["fields"] == ["original_input_sha256"]
+    judge(job, config)
+    assert gate.check_verdict(job, config) is None
+
+
+def _plan_of(job: Path) -> Path:
+    return job.parent / "plan.json"
+
+
+def test_an_edit_job_whose_run_plan_cannot_bind_its_source_is_refused(tmp_path: Path) -> None:
+    config = gate_config()
+    job = make_job(tmp_path, SMOKE_ROOT + "/run-0", "edit-a", generation=False)
+    judge(job, config)
+    plan = json.loads(_plan_of(job).read_text("utf-8"))
+    case = plan["plan"]["cases"][0]
+    broken: dict[str, Any] = {
+        "case missing": [{**case, "case_id": "edit-z"}],
+        "case twice": [case, case],
+        "digest not a hash": [{**case, "source_sha256": "zz"}],
+        "digest missing": [{k: v for k, v in case.items() if k != "source_sha256"}],
+        "cases not a list": {"edit-a": case},
+        "case not an object": ["edit-a"],
+    }
+    for name, cases in broken.items():
+        _plan_of(job).write_text(json.dumps({"plan": {"cases": cases}}), encoding="utf-8")
+        refusal = gate.check_verdict(job, config)
+        assert refusal is not None and refusal.code == "job_record_unreadable", name
+    for text in ("{", "[]", '{"plan": []}', '{"plan": {}}'):
+        _plan_of(job).write_text(text, encoding="utf-8")
+        refusal = gate.check_verdict(job, config)
+        assert refusal is not None and refusal.code == "job_record_unreadable", text
+    _plan_of(job).unlink()
+    refusal = gate.check_verdict(job, config)
+    assert refusal is not None and refusal.code == "job_record_unreadable"
+    assert check(tmp_path, config)["failures"][0]["code"] == "job_record_unreadable"
+
+
+def test_a_generation_job_needs_no_plan(tmp_path: Path) -> None:
+    config = gate_config()
+    job = make_job(tmp_path, SMOKE_ROOT + "/run-0", "gen-1")
+    assert not _plan_of(job).exists()
+    assert gate.job_facts(job, config).source_sha256 is None
+
+
 def test_required_false_starts_the_run_and_says_so(tmp_path: Path) -> None:
     make_job(tmp_path, SMOKE_ROOT + "/run-0", "gen-a")
     report = check(tmp_path, gate_config(required=False))
@@ -401,6 +477,32 @@ def zero_job(
         **extra,
     )
     return job
+
+
+@pytest.mark.parametrize("references", [None, True, False, -1, "2", 1.5, [2], {"n": 2}], ids=repr)
+def test_a_references_count_that_is_not_a_recorded_integer_is_refused_for_s25(
+    tmp_path: Path, references: Any
+) -> None:
+    # Fail closed: a record that does not state how many references went out did not prove any.
+    retrieval: dict[str, Any] = {"status": "references"}
+    if references is not None:
+        retrieval["references"] = references
+    config = gate_config(
+        zero_reference_allowed_reasons=["no_concept_matched", "all_references_dropped"]
+    )
+    judge(zero_job(tmp_path, "gen-1", retrieval=retrieval), config)
+    report = check(tmp_path, config, references=True)
+    assert report["verdict"] == "FAIL"
+    (failure,) = report["failures"]
+    assert failure["code"] == "references_zero"
+    assert failure["detail"]["cause"] == "references_unrecorded"
+    assert check(tmp_path, config, references=False)["verdict"] == "PASS"
+
+
+def test_a_positive_count_passes_and_a_zero_needs_its_reason(tmp_path: Path) -> None:
+    config = gate_config()
+    judge(zero_job(tmp_path, "gen-1", retrieval={"status": "references", "references": 3}), config)
+    assert check(tmp_path, config, references=True)["verdict"] == "PASS"
 
 
 def test_a_skipped_retrieval_is_refused_whatever_the_allowed_list_says(tmp_path: Path) -> None:
@@ -640,7 +742,13 @@ def test_the_tool_hashes_the_original_input_of_an_edit_and_refuses_one_outside_d
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root, config_path, _ = project(tmp_path)
-    job = make_job(root, SMOKE_ROOT + "/run-0", "edit-a", generation=False)
+    job = make_job(
+        root,
+        SMOKE_ROOT + "/run-0",
+        "edit-a",
+        generation=False,
+        source_sha256=hashlib.sha256(PNG).hexdigest(),
+    )
     (root / "data").mkdir()
     source = root / "data" / "source.png"
     source.write_bytes(PNG)

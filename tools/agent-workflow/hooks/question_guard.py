@@ -176,12 +176,16 @@ def answered_options(
         except (OSError, ValueError):
             unreadable.append(path.name)
             continue
-        if (
-            not isinstance(document, dict)
-            or document.get(cfg["status_field"]) != cfg["answered_status"]
-        ):
+        if not isinstance(document, dict):
+            # A valid JSON file that is not an object (`[]`, `null`) cannot be compared: fail closed.
+            unreadable.append(path.name)
+            continue
+        if document.get(cfg["status_field"]) != cfg["answered_status"]:
             continue
         options = document.get("options")
+        if options is not None and not isinstance(options, list):
+            unreadable.append(path.name)
+            continue
         ids = {path.stem}
         if isinstance(document.get("ref"), str):
             ids.add(document["ref"])

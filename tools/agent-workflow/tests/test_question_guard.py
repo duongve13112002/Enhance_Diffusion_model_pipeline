@@ -547,6 +547,32 @@ def test_an_unreadable_or_missing_mirror_is_a_finding_not_a_pass(tmp_path: Path)
     assert code == 2 and "cannot compare" in err and ".tmp/pm-state/board/questions" in err
 
 
+@pytest.mark.parametrize("raw", ["[]", "null", "42", '"text"', "true", '[{"status": "answered"}]'])
+def test_a_json_mirror_file_that_is_not_an_object_is_a_finding_not_a_skip(
+    tmp_path: Path, raw: str
+) -> None:
+    event = single(
+        "set", smoke_question({"label": "Option C", "description": "A new idea entirely"})
+    )
+    code, _out, err = run(event, None, tmp_path, answered={"q-array": raw})
+    assert code == 2 and "q-array.json" in err and "cannot compare" in err
+
+
+@pytest.mark.parametrize("options", ['"text"', "{}", "7", "true"])
+def test_an_answered_question_whose_options_are_not_a_list_is_a_finding(
+    tmp_path: Path, options: str
+) -> None:
+    event = single(
+        "set", smoke_question({"label": "Option C", "description": "A new idea entirely"})
+    )
+    raw = '{"status": "answered", "options": ' + options + "}"
+    code, _out, err = run(event, None, tmp_path, answered={"q-odd": raw})
+    assert code == 2 and "q-odd.json" in err
+    ok = '{"status": "answered", "answer": "free text"}'
+    assert run(event, None, tmp_path / "ok", answered={"q-free": ok})[0] == 0
+    assert run(event, None, tmp_path / "open", answered={"q-open": "[]"})[0] == 2
+
+
 def test_a_repeat_inside_a_batch_is_found(tmp_path: Path) -> None:
     bad = item("set", smoke_question(dict(SMOKE_OPTION)))
     good = item("set", smoke_question({"label": "Option C", "description": "A new idea entirely"}))

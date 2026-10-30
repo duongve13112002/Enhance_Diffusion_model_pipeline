@@ -6,9 +6,13 @@ A *grant table* is a literal that bakes a user or deployment choice into logic, 
 let ``LEGACY_ARM_GRANTS`` keep per-window spend grants in ``src/`` after the grant became a
 profile value. Three kinds are found, purely syntactically:
 
-* ``decision-table``: a ``dict`` literal anywhere with a string key that names a decision or
-  window id (``412``, ``decision-439``, ``window 451``).
-* ``decision-set``: a ``set``/``tuple``/``list`` literal of two or more such ids (an allowlist).
+* ``decision-table``: a ``dict`` literal anywhere (a function that builds one at import counts)
+  with a string key that names a decision or window id (``412``, ``decision-439``,
+  ``window 451``).
+* ``decision-set``: a ``set``/``tuple``/``list`` literal of two or more such ids (an allowlist),
+  or the literal a comprehension iterates when it holds even one.
+* ``decision-pairs``: a ``tuple``/``list`` of pairs whose first element is such an id, the shape
+  ``dict(...)`` and ``MappingProxyType`` accept (``(("412", grants), ("429", grants))``).
 * ``name-table``: a ``dict`` literal at module or class level (a table, not a record built in a
   function) with a string key that names a provider or model (``claude-api``, ``gemini``,
   ``flux2-klein-9b``).
@@ -46,6 +50,7 @@ ROW_FIELDS = ("key", "class", "action", "owner", "reason")
 MIN_REASON_LENGTH = 60
 KIND_DECISION_TABLE = "decision-table"
 KIND_DECISION_SET = "decision-set"
+KIND_DECISION_PAIRS = "decision-pairs"
 KIND_NAME_TABLE = "name-table"
 KEY_PREVIEW = 80
 DECISION_SET_MIN = 2
@@ -78,6 +83,8 @@ def source_files(source: Path) -> list[Path]:
 
 
 def _strings(nodes: Iterable[ast.expr | None]) -> list[str]:
+    """String constants of ``nodes``; an integer key is not an id (HTTP codes, code points)."""
+
     return [n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
 
@@ -86,6 +93,7 @@ class _Collector:
         self.decision_key = decision_key
         self.name_key = name_key
         self.rows: list[tuple[str, str, str]] = []
+        self.claimed: set[int] = set()
 
     def walk(self, node: ast.AST, scopes: tuple[str, ...], in_function: bool) -> None:
         for child in ast.iter_child_nodes(node):
@@ -99,7 +107,25 @@ class _Collector:
                 self._dict(child, scopes, in_function)
             elif isinstance(child, ast.Set | ast.Tuple | ast.List):
                 self._sequence(child, scopes)
+            elif isinstance(child, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
+                self._comprehension(child, scopes)
             self.walk(child, scopes, in_function)
+
+    def _comprehension(
+        self,
+        node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
+        scopes: tuple[str, ...],
+    ) -> None:
+        """A comprehension over a literal of decision ids builds a table from as few as one id."""
+
+        for generator in node.generators:
+            source = generator.iter
+            if not isinstance(source, ast.Set | ast.Tuple | ast.List):
+                continue
+            ids = [k for k in _strings(source.elts) if self.decision_key.fullmatch(k)]
+            if ids:
+                self.claimed.add(id(source))
+                self.rows.append((".".join(scopes), KIND_DECISION_SET, ",".join(ids)[:KEY_PREVIEW]))
 
     def _dict(self, node: ast.Dict, scopes: tuple[str, ...], in_function: bool) -> None:
         keys = _strings(node.keys)
@@ -113,9 +139,22 @@ class _Collector:
             self.rows.append((scope, KIND_NAME_TABLE, ",".join(names)[:KEY_PREVIEW]))
 
     def _sequence(self, node: ast.Set | ast.Tuple | ast.List, scopes: tuple[str, ...]) -> None:
+        if id(node) in self.claimed:
+            return
+        scope = ".".join(scopes)
         ids = [k for k in _strings(node.elts) if self.decision_key.fullmatch(k)]
         if len(ids) >= DECISION_SET_MIN:
-            self.rows.append((".".join(scopes), KIND_DECISION_SET, ",".join(ids)[:KEY_PREVIEW]))
+            self.rows.append((scope, KIND_DECISION_SET, ",".join(ids)[:KEY_PREVIEW]))
+        # A table written as pairs, ``(("412", grants), ("429", grants))``, feeds ``dict(...)``.
+        pairs = [
+            first
+            for pair in node.elts
+            if isinstance(pair, ast.Tuple | ast.List) and pair.elts
+            for first in _strings(pair.elts[:1])
+            if self.decision_key.fullmatch(first)
+        ]
+        if pairs:
+            self.rows.append((scope, KIND_DECISION_PAIRS, ",".join(pairs)[:KEY_PREVIEW]))
 
 
 def scan_modules(

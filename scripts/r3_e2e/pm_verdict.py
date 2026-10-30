@@ -8,8 +8,10 @@ The PM opens the ORIGINAL input first (the source image of an edit, the prompt o
 only then writes this record. The tool binds the job id, the prompt digest and the bytes of the
 deliverable, re-read from the job directory, so a verdict cannot be copied to another job or kept
 after the image changed. ``--opened-original`` is the PM's statement; the file cannot prove it. An
-edit job also needs ``--original-input`` (its source image, hashed here). An existing verdict is
-refused unless ``--replace`` is given. Exit codes: 0 written, 2 refused.
+edit job also needs ``--original-input`` (its source image, hashed here); that digest must equal
+the one the run's ``plan.json`` recorded for the case (the driver verified it before the first
+model started), so the PM cannot open a different image. An existing verdict is refused unless
+``--replace`` is given. Exit codes: 0 written, 2 refused.
 """
 
 from __future__ import annotations
@@ -74,6 +76,9 @@ def build_verdict(
         raise ToolError("reason_empty")
     if not facts.is_generation and original_input_sha256 is None:
         raise ToolError("original_input_required_for_an_edit")
+    if not facts.is_generation and original_input_sha256 != facts.source_sha256:
+        # Opening another image than the one the edit ran on proves nothing about the edit.
+        raise ToolError("original_input_differs_from_the_edit_source")
     return {
         "schema": VERDICT_SCHEMA,
         "job_id": facts.job_id,

@@ -14,7 +14,9 @@ Nothing is inside a batch run: only jobs of runs that finished before this one a
 unattended rental (decision 508) is not stopped by its own earlier flows. The gate reads records
 and image bytes under ``runs/`` (never through a link), writes nothing and makes no model, network
 or paid call. A verdict file records what the PM states; it binds hashes and cannot prove that the
-PM looked at the original.
+PM looked at the original. For an edit job the verdict's ``original_input_sha256`` must equal the
+source digest the run's ``plan.json`` recorded for the case; a plan that is missing, linked or does
+not name the case once is a refusal.
 
 Invariant (an allowlist): a job passes only when every checked fact is positively present and
 equal; a missing, malformed, oversized, repeated or unknown field is a named refusal.
@@ -41,7 +43,7 @@ from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, f
 if TYPE_CHECKING or __package__:
     from .list_zero_reference_jobs import (
         CAUSE_NONE_SENT,
-        CAUSE_SKIPPED,
+        CAUSE_REFERENCES,
         KNOWN_ZERO_REASONS,
         is_link,
         job_files,
@@ -58,7 +60,7 @@ if TYPE_CHECKING or __package__:
 else:
     from list_zero_reference_jobs import (
         CAUSE_NONE_SENT,
-        CAUSE_SKIPPED,
+        CAUSE_REFERENCES,
         KNOWN_ZERO_REASONS,
         is_link,
         job_files,
@@ -95,6 +97,9 @@ WRITER: Final = "pm"
 # Protocol-bound: file and key names the window runner writes (`run_generation_e2e.py`).
 JOB_FILE: Final = "job.json"
 TERMINAL_FILE: Final = "terminal.json"
+# Protocol-bound: the run folder's plan (`{"plan_sha256", "plan": {"cases": [...]}}`), where an edit
+# case names its source image and the digest the driver verified before the first model started.
+PLAN_FILE: Final = "plan.json"
 EVIDENCE_AREA: Final = Path("runs")
 # Protocol-bound: a plain file name, and a SHA-256 digest as the pipeline writes it.
 FILE_NAME: Final = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -184,6 +189,9 @@ class JobFacts:
     original_prompt_sha256: str
     deliverable_sha256: str | None
     is_generation: bool
+    # The digest of the source image the run's plan recorded for this edit case (``None`` for a
+    # generation job, which has no source).
+    source_sha256: str | None = None
 
 
 def load_config(path: Path) -> VerdictGateConfig:
@@ -227,8 +235,32 @@ def file_sha256(path: Path, limit: int) -> str:
     return digest.hexdigest()
 
 
+def _planned_source_sha256(run_dir: Path, case_id: str, config: VerdictGateConfig) -> str:
+    """The source digest the run's plan recorded for one edit case; absent or odd is refused."""
+
+    path = run_dir / PLAN_FILE
+    try:
+        linked = is_link(path)
+    except OSError as error:  # the plan is absent or unreadable
+        raise RefusalError(CODE_RECORD, file=PLAN_FILE, error=type(error).__name__) from error
+    if linked:
+        raise RefusalError(CODE_RECORD, file=PLAN_FILE, error="linked_file")
+    plan = _json_file(path, config.max_record_bytes, CODE_RECORD).get("plan")
+    cases = plan.get("cases") if isinstance(plan, Mapping) else None
+    if not isinstance(cases, list):
+        raise RefusalError(CODE_RECORD, file=PLAN_FILE, error="cases_missing")
+    digests = [
+        case.get("source_sha256")
+        for case in cases
+        if isinstance(case, Mapping) and case.get("case_id") == case_id
+    ]
+    if len(digests) != 1 or not _is_hash(digests[0]):
+        raise RefusalError(CODE_RECORD, file=PLAN_FILE, error="source_sha256_not_found_once")
+    return str(digests[0])
+
+
 def job_facts(job_dir: Path, config: VerdictGateConfig) -> JobFacts:
-    """The job's id, prompt digest and deliverable digest from its own records and image bytes."""
+    """The job's id, prompt digest, deliverable digest and (edit) source digest, from its files."""
 
     job = _json_file(job_dir / JOB_FILE, config.max_record_bytes, CODE_RECORD)
     terminal = _json_file(job_dir / TERMINAL_FILE, config.max_record_bytes, CODE_RECORD)
@@ -253,12 +285,16 @@ def job_facts(job_dir: Path, config: VerdictGateConfig) -> JobFacts:
         digest = file_sha256(job_dir / name, config.max_deliverable_bytes)
         if stated is not None and stated != digest:
             raise RefusalError(CODE_MISMATCH, field="terminal.deliverable_sha256")
+    is_generation = any(marker in record for marker in GENERATION_MARKERS)
     return JobFacts(
         job_id=job_id,
         case_id=job_dir.name,
         original_prompt_sha256=str(prompt),
         deliverable_sha256=digest,
-        is_generation=any(marker in record for marker in GENERATION_MARKERS),
+        is_generation=is_generation,
+        source_sha256=None
+        if is_generation
+        else _planned_source_sha256(job_dir.parent, job_dir.name, config),
     )
 
 
@@ -308,6 +344,9 @@ def verdict_problem(
         == facts.original_prompt_sha256,
         "deliverable_sha256": document["deliverable_sha256"] == facts.deliverable_sha256,
     }
+    if not facts.is_generation:
+        # The image the PM opened must be the one the edit ran on (the plan's verified digest).
+        bound["original_input_sha256"] = document["original_input_sha256"] == facts.source_sha256
     mismatch = sorted(name for name, ok in bound.items() if not ok)
     if mismatch:
         return RefusalError(CODE_MISMATCH, fields=mismatch)
@@ -361,11 +400,14 @@ def _zero_finding(
     if not isinstance(record.get("retrieval"), Mapping):
         return Finding(CODE_ZERO, name, {"cause": "retrieval_record_missing"})
     cause, reason = row["cause"], row["zero_reason"]
-    if cause == CAUSE_SKIPPED:
-        return Finding(CODE_ZERO, name, {"cause": cause, "reason": row["retrieval_reason"]})
-    if cause == CAUSE_NONE_SENT and reason not in config.zero_reference_allowed_reasons:
-        return Finding(CODE_ZERO, name, {"cause": cause, "zero_reason": reason})
-    return None
+    # Allowlist: only a recorded positive count, or a zero with an allowed reason, passes; a
+    # skipped retrieval, an unrecorded count and any cause added later are refused.
+    if cause == CAUSE_REFERENCES:
+        return None
+    if cause == CAUSE_NONE_SENT and reason in config.zero_reference_allowed_reasons:
+        return None
+    detail = {"cause": cause, "reason": row["retrieval_reason"], "zero_reason": reason}
+    return Finding(CODE_ZERO, name, detail)
 
 
 def check_previous_jobs(

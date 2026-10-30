@@ -9,7 +9,9 @@ no credential and writes nothing; the later GPU rerun is a separate, user-approv
 Why a job sent none is the field ``cause``: ``retrieval_skipped`` (the planner ledger was not
 trusted or retrieval did not run: route A cannot help), ``no_reference_sent`` (retrieval ran and
 the bundle held none: ``route_a.capped_keywords`` says whether the cap left keywords out) and
-``has_references``. Nothing here decides a rerun; the PM reads the list.
+``has_references`` (a positive integer count). A count that is missing, not an integer or negative
+is ``references_unrecorded``: it is listed for a rerun and never counts as sent. Nothing here
+decides a rerun; the PM reads the list.
 
 A rerun is a new run with a new run id: the service issues a fresh ``gen-<24 hex>`` job id per
 submission, so the old job's route-A ledger rows (which make a same-id job a ``resumed_job`` skip)
@@ -50,6 +52,9 @@ MAX_JOBS: Final = 10_000
 CAUSE_SKIPPED: Final = "retrieval_skipped"
 CAUSE_NONE_SENT: Final = "no_reference_sent"
 CAUSE_REFERENCES: Final = "has_references"
+# The count is missing, not an integer (a bool, string or float) or negative: nothing proves a
+# reference was sent, so it is never `has_references`.
+CAUSE_UNRECORDED: Final = "references_unrecorded"
 
 # Protocol-bound: the reasons this tool can prove from a record why a retrieval that ran sent no
 # reference (S25, T-AUDIT-GATES). A skipped retrieval has no reason and is never allowed.
@@ -148,7 +153,9 @@ def row_of(document: Mapping[str, Any], path: Path, run_dir: Path) -> dict[str, 
     status = retrieval.get("status")
     if status == "skipped":
         cause = CAUSE_SKIPPED
-    elif type(references) is int and references == 0:
+    elif type(references) is not int or references < 0:
+        cause = CAUSE_UNRECORDED
+    elif references == 0:
         cause = CAUSE_NONE_SENT
     else:
         cause = CAUSE_REFERENCES
@@ -161,7 +168,7 @@ def row_of(document: Mapping[str, Any], path: Path, run_dir: Path) -> dict[str, 
         "original_prompt_sha256": record.get("original_prompt_sha256"),
         "retrieval_status": status,
         "retrieval_reason": retrieval.get("reason"),
-        "references": references if type(references) is int else None,
+        "references": references if type(references) is int and references >= 0 else None,
         "cause": cause,
         "zero_reason": zero_reference_reason(record) if cause == CAUSE_NONE_SENT else None,
         "route_a": _route_a(record.get("concept_selection")),
