@@ -96,6 +96,7 @@ class Scenario:
             images=self.images,
             request_text=PAIR,
             ledger=self.ledger,
+            ledger_trusted=True,
             bound_ledger_sha256=self.ledger.sha256,
             settings=with_settings(max_refills_per_concept=refills, **changes),
             owner_run_id="job-1",

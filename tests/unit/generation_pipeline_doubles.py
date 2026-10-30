@@ -284,13 +284,19 @@ class ScriptedStages:
             judged = judge_segments(
                 keyword_set,
                 prompt=context.submission.prompt,
+                exposed=plan.untrusted.exposed,
                 verifier=self.negation_judge,
                 owner_run_id=context.job_id,
                 timeout_seconds=block.timeout_seconds,
                 remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
                 cancelled=context.cancelled,
             )
-            keyword_set = apply_judgement(keyword_set, judged, unknown_policy=block.unknown_policy)
+            keyword_set = apply_judgement(
+                keyword_set,
+                judged,
+                exposed=plan.untrusted.exposed,
+                unknown_policy=block.unknown_policy,
+            )
             untrusted_record = judgement_record(
                 plan.keyword_set, keyword_set, judged, policy=block.unknown_policy
             )
@@ -342,6 +348,7 @@ class ScriptedStages:
             images=images,
             request_text=context.submission.prompt,
             ledger=plan.ledger,
+            ledger_trusted=plan.ledger_trusted,
             bound_ledger_sha256=None
             if plan.keyword_set is None
             else plan.keyword_set.ledger_sha256,

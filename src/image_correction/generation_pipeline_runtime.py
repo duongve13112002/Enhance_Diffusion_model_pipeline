@@ -93,6 +93,7 @@ from image_correction.generation_pipeline import (
     PromptOutcome,
     StageContext,
     StageFailureError,
+    plan_ledger_is_trusted,
 )
 from image_correction.generation_planning import (
     GenerationPlanningError,
@@ -535,10 +536,8 @@ class ProductionGenerationStages:
         retrieval = self._settings.retrieval
         keyword_set = None
         untrusted: UntrustedRetrievalPlan | None = None
-        # The pipeline's own trust test: a ledger whose concept evidence is unbound is untrusted.
-        trusted = is_trusted_generation_ledger(ledger) and not (
-            merged is not None and merged.concepts_unbound
-        )
+        # The pipeline's own trust test (``PlanOutcome.ledger_trusted``).
+        trusted = plan_ledger_is_trusted(ledger, merged)
         if retrieval.mode == "auto" and not trusted and retrieval.untrusted_ledger.mode == "on":
             # Decisions 531, 532: the approved references are still retrieved from the raw prompt;
             # the job stays unverified (the ledger cap and the acceptance gate are unchanged).
@@ -719,13 +718,16 @@ class ProductionGenerationStages:
         outcome = judge_segments(
             before,
             prompt=context.submission.prompt,
+            exposed=untrusted.exposed,
             verifier=self._reference_verifier,
             owner_run_id=context.job_id,
             timeout_seconds=judge.timeout_seconds,
             remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
             cancelled=context.cancelled,
         )
-        after = apply_judgement(before, outcome, unknown_policy=judge.unknown_policy)
+        after = apply_judgement(
+            before, outcome, exposed=untrusted.exposed, unknown_policy=judge.unknown_policy
+        )
         return after, judgement_record(before, after, outcome, policy=judge.unknown_policy)
 
     def canvas_cloud_withhold_reason(
@@ -873,6 +875,7 @@ class ProductionGenerationStages:
             images=images,
             request_text=context.submission.prompt,
             ledger=plan.ledger,
+            ledger_trusted=plan.ledger_trusted,
             bound_ledger_sha256=None
             if plan.keyword_set is None
             else plan.keyword_set.ledger_sha256,

@@ -888,6 +888,34 @@ def test_the_negation_judge_must_fit_the_retrieval_stage_deadline() -> None:
 
 
 @pytest.mark.parametrize("profile", PROFILES_WITH_GENERATION)
+def test_no_overlay_merged_onto_a_profile_with_retrieval_on_drops_the_untrusted_block(
+    profile: str,
+) -> None:
+    """An overlay that nulls or replaces ``untrusted_ledger`` would silently turn the untrusted
+    path off (or leave a block the loader refuses) for that composition: caught here, not only
+    when that one composition is loaded."""
+
+    import yaml
+
+    from image_correction.vast_flow_profile import merge_overlay
+
+    base = yaml.safe_load((ROOT / profile).read_text(encoding="utf-8"))
+    overlays = sorted((ROOT / "configs" / "overlays").glob("*.yaml"))
+    assert len(overlays) > 10, "the overlay directory is enumerated, not empty"
+    checked = 0
+    for path in overlays:
+        merged = copy.deepcopy(base)
+        merge_overlay(merged, yaml.safe_load(path.read_text(encoding="utf-8")))
+        retrieval = merged["generation_pipeline"]["retrieval"]
+        if retrieval["mode"] != "auto":
+            continue
+        checked += 1
+        block = retrieval.get("untrusted_ledger")
+        assert isinstance(block, dict) and block["mode"] == "on", path.name
+    assert checked, "the base profile has retrieval on, so at least one composition is checked"
+
+
+@pytest.mark.parametrize("profile", PROFILES_WITH_GENERATION)
 def test_every_tracked_generation_profile_turns_the_untrusted_retrieval_on(profile: str) -> None:
     """Decision 531 (S25, S09): on in every committed profile, off only by override."""
 

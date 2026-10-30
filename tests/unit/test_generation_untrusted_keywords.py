@@ -135,6 +135,7 @@ def run_judge(
 ) -> JudgeOutcome:
     values: dict[str, Any] = {
         "prompt": prompt,
+        "exposed": plan.exposed,
         "verifier": verifier,
         "owner_run_id": "job-1",
         "timeout_seconds": 20,
@@ -143,6 +144,12 @@ def run_judge(
     }
     values.update(updates)
     return judge_segments(plan.keyword_set, **values)
+
+
+def settle(plan: UntrustedRetrievalPlan, outcome: JudgeOutcome, policy: Any = "exclude") -> Any:
+    """The keyword set the retrieval request is built from, as the pipeline applies the verdicts."""
+
+    return apply_judgement(plan.keyword_set, outcome, exposed=plan.exposed, unknown_policy=policy)
 
 
 # --- segments: the raw prompt, the cue scopes, the surface rules --------------------------
@@ -203,7 +210,7 @@ def test_a_scope_the_cue_tables_cannot_see_is_left_to_the_judge() -> None:
     plan = plan_of(prompt, settings_with(max_keywords=4))
     assert "serve pho with scallions on the side" in requested(plan)
     judged = run_judge(plan, prompt, judge_replying(lambda text: "negated"))
-    final = apply_judgement(plan.keyword_set, judged, unknown_policy="exclude")
+    final = settle(plan, judged)
     assert final.requested == ()
 
 
@@ -233,11 +240,7 @@ def test_an_unread_script_is_decided_by_the_judge_not_by_a_word_list() -> None:
     prompt = "ก๋วยเตี๋ยว ไม่ใส่หัวหอม"
     plan = plan_of(prompt)
     assert len(requested(plan)) == 1
-    final = apply_judgement(
-        plan.keyword_set,
-        run_judge(plan, prompt, judge_replying("unknown")),
-        unknown_policy="exclude",
-    )
+    final = settle(plan, run_judge(plan, prompt, judge_replying("unknown")))
     assert final.requested == () and final.cap_reasons == ("negation_scope_unproven",)
     excluded = plan_of(
         prompt, settings_with(windows=windows(uncovered_script_negation="exclude"))
@@ -293,7 +296,7 @@ def test_surface_refusal_is_the_gate_without_its_reference_rules() -> None:
 def judged(prompt: str, verdicts: Callable[[str], str] | str, policy: Any = "exclude") -> Any:
     plan = plan_of(prompt, settings_with(max_keywords=4))
     outcome = run_judge(plan, prompt, judge_replying(verdicts))
-    return plan, outcome, apply_judgement(plan.keyword_set, outcome, unknown_policy=policy)
+    return plan, outcome, settle(plan, outcome, policy)
 
 
 def test_an_affirmed_segment_stays_requested_and_a_negated_one_leaves_without_a_cap() -> None:
@@ -358,7 +361,7 @@ def test_an_invalid_judge_reply_admits_nothing(name: str, mutate: Callable[..., 
     plan = plan_of(prompt)
     outcome = run_judge(plan, prompt, judge_replying("affirmed", mutate=mutate))
     assert outcome.verdicts is None and outcome.failure == "judge_reply_invalid"
-    final = apply_judgement(plan.keyword_set, outcome, unknown_policy="exclude")
+    final = settle(plan, outcome)
     assert final.requested == () and final.cap_reasons == ("negation_scope_unproven",)
 
 
@@ -388,7 +391,7 @@ def test_a_failed_judge_call_retrieves_nothing_and_caps(failing: Any) -> None:
     plan = plan_of(prompt)
     outcome = run_judge(plan, prompt, failing)
     assert outcome.verdicts is None and outcome.failure is not None
-    final = apply_judgement(plan.keyword_set, outcome, unknown_policy="exclude")
+    final = settle(plan, outcome)
     assert final.requested == () and final.cap_reasons == ("negation_scope_unproven",)
 
 
@@ -425,6 +428,109 @@ def test_the_judge_sees_the_whole_request_as_data_and_one_bounded_call() -> None
     assert [item["text"] for item in payload["segments"]] == ["a red cat", "a blue hat"]
     assert calls[0]["timeout_seconds"] == 7.0
     assert calls[0]["response_schema"]["properties"]["verdicts"]["maxItems"] == 2
+
+
+# A comma or coordinator list after a negation cue (Sonnet review F1): the list tail is a
+# separate clause, so no cue table reaches it; the judge decides, told it is negation-exposed.
+LIST_PROMPTS = [
+    ("pho with no scallions, onions, or lime", ["onions", "or lime"]),
+    ("Một bát phở không hành, tiêu, ớt và chanh", ["tiêu", "ớt và chanh"]),
+]
+FAILING_JUDGES = [
+    None,
+    lambda **_: (_ for _ in ()).throw(RuntimeError("boom")),
+    lambda **_: (_ for _ in ()).throw(ReferenceVerifierError("vlm_timeout")),
+]
+
+
+@pytest.mark.parametrize(("prompt", "tail"), LIST_PROMPTS)
+def test_every_member_of_a_list_after_a_cue_reaches_the_judge_as_negation_exposed(
+    prompt: str, tail: list[str]
+) -> None:
+    plan = plan_of(prompt)
+    assert all(member in requested(plan) for member in tail)
+    assert plan.exposed == {item.keyword_id for item in plan.keyword_set.requested}
+    calls: list[dict[str, Any]] = []
+    run_judge(plan, prompt, judge_replying("affirmed", calls=calls))
+    segments = json.loads(calls[0]["user_text"])["segments"]
+    assert len(segments) == len(plan.keyword_set.requested) >= 3
+    assert all(item["negation_exposed"] is True for item in segments)
+
+
+@pytest.mark.parametrize("policy", ["exclude", "retrieve_unverified"])
+@pytest.mark.parametrize(("prompt", "tail"), LIST_PROMPTS)
+def test_a_negated_unknown_or_failed_verdict_retrieves_no_list_member(
+    prompt: str, tail: list[str], policy: str
+) -> None:
+    """Decision 532 under both policies: only an explicit ``affirmed`` requests an exposed one."""
+
+    plan = plan_of(prompt)
+    for verdicts in ("negated", "unknown"):
+        outcome = run_judge(plan, prompt, judge_replying(verdicts))
+        assert settle(plan, outcome, policy).requested == (), verdicts
+    for failing in FAILING_JUDGES:
+        outcome = run_judge(plan, prompt, failing)
+        assert outcome.verdicts is None
+        assert settle(plan, outcome, policy).requested == ()
+    affirmed = settle(plan, run_judge(plan, prompt, judge_replying("affirmed")), policy)
+    assert [item.query for item in affirmed.requested] == requested(plan)
+
+
+def test_a_sentence_without_a_cue_is_not_exposed_and_keeps_both_policies() -> None:
+    prompt = "Vẽ phở. Đừng có hành. Một con mèo"
+    plan = plan_of(prompt)
+    exposed = {item.query for item in plan.keyword_set.keywords if item.keyword_id in plan.exposed}
+    assert "Vẽ phở".casefold() not in exposed and "một con mèo" not in exposed
+    plain = plan_of("a red cat")
+    assert plain.exposed == frozenset()
+    assert settle(
+        plain, run_judge(plain, "a red cat", judge_replying("unknown")), "retrieve_unverified"
+    ).requested
+
+
+@pytest.mark.parametrize("cue", ["no", "without", "không", "sans", "ไม่"])
+@given(
+    members=st.lists(
+        st.sampled_from(["scallions", "onions", "lime", "hành", "tiêu", "cat"]),
+        min_size=1,
+        max_size=4,
+        unique=True,
+    ),
+    joiner=st.sampled_from([", ", " and ", ", or ", "; "]),
+    policy=st.sampled_from(["exclude", "retrieve_unverified"]),
+)
+def test_property_no_list_member_after_a_cue_is_requested_without_an_affirmed_verdict(
+    cue: str, members: list[str], joiner: str, policy: str
+) -> None:
+    prompt = f"pho {cue} " + joiner.join(members)
+    plan = plan_of(prompt)
+    if plan.refusal is not None or not plan.keyword_set.keywords:
+        return
+    cue_proven = any(
+        item.reason in ("negated_scope_excluded", "negation_scope_unproven")
+        for item in plan.keyword_set.excluded
+    )
+    if cue_proven:
+        # One sentence: every segment shares the cue's sentence, so every one is exposed.
+        assert plan.exposed == {item.keyword_id for item in plan.keyword_set.keywords}
+    for verdict in ("negated", "unknown"):
+        outcome = run_judge(plan, prompt, judge_replying(verdict))
+        final = settle(plan, outcome, policy)
+        assert all(item.keyword_id not in plan.exposed for item in final.requested)
+    final = settle(plan, run_judge(plan, prompt, None), policy)
+    assert all(item.keyword_id not in plan.exposed for item in final.requested)
+
+
+def test_two_segments_that_fail_ingress_are_deduplicated_by_their_raw_text() -> None:
+    """Gemini P3-1: a segment with no query is recorded under its raw text."""
+
+    # A private-use code point is refused by the ingress normaliser (the segment has no query).
+    twin = plan_of("pho . pho ")
+    assert [item.status for item in twin.keyword_set.keywords] == ["query_unsupported"]
+    assert [item.reason for item in twin.keyword_set.excluded] == ["duplicate_segment"]
+    apart = plan_of("pho . pho ")
+    assert [item.status for item in apart.keyword_set.keywords] == ["query_unsupported"] * 2
+    assert apart.keyword_set.excluded == ()
 
 
 def test_the_record_is_payload_free_and_names_the_template() -> None:
@@ -504,11 +610,15 @@ def test_property_only_affirmed_cue_free_segments_are_requested(
     assert all(surface_refusal(item.query, gate) is None for item in asked)
     verdict_by_text = {item.query: verdicts[number % 4] for number, item in enumerate(asked)}
     outcome = run_judge(plan, prompt, judge_replying(lambda text: verdict_by_text[text]))
-    unknown_policy: Any = policy
-    final = apply_judgement(plan.keyword_set, outcome, unknown_policy=unknown_policy)
+    final = settle(plan, outcome, policy)
     for item in final.requested:
         assert verdict_by_text[item.query] != "negated"
         assert policy == "retrieve_unverified" or verdict_by_text[item.query] == "affirmed"
+        # A negation-exposed segment is requested only on an explicit affirmation (decision 532).
+        assert verdict_by_text[item.query] == "affirmed" or not any(
+            keyword.keyword_id in plan.exposed and keyword.query == item.query
+            for keyword in plan.keyword_set.keywords
+        )
     if "unknown" in verdict_by_text.values():
         # The plan itself may add caps (an unsupported segment, an unreadable clause).
         assert "negation_scope_unproven" in final.cap_reasons

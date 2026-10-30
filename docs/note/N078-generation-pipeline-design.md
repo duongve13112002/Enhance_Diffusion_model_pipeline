@@ -218,7 +218,7 @@ Every new field also updates `tests/config_factories.py` (lesson) and gets an ov
 | Condition | Behaviour | Outcome cap | Evidence field |
 | --- | --- | --- | --- |
 | Planner ledger untrusted / incomplete | no enhancement, no route-A pick. With `untrusted_ledger.mode: on` (decisions 531, 532; S25 "references 0 = pipeline bug") retrieval still runs from the raw prompt: `word_windows_v1` segments minus cue-proven negated scopes, one text-only negation-judge call, approved references sent, roster appended by code. With `off`: plain text generation | capped `ledger_untrusted` (always, job stays `unverified`); `retrieval_unavailable` if the prompt is over `windows.max_windows` | planner failure cause; `retrieval.untrusted` (ledger mode, segments, judge digest) |
-| Negation scope unproven for a keyword | keyword excluded (the untrusted path: judge `unknown`, failure or timeout under `unknown_policy: exclude`; a judge `negated` verdict excludes without a cap) | capped | `negation_scope_unproven` |
+| Negation scope unproven for a keyword | keyword excluded (the untrusted path: judge `unknown`, failure or timeout under `unknown_policy: exclude`, and always for a negation-exposed segment, i.e. one in a sentence that holds a cue-excluded span; a judge `negated` verdict excludes without a cap) | capped | `negation_scope_unproven` |
 | Ledger has no entity | plain generation | not capped | `no_keywords` |
 | No match above threshold (all keywords) | text-only generation ("ko thì vẫn generate") | not capped | `no_match_above_threshold` |
 | Partial no match | those keywords omitted | not capped | per keyword |

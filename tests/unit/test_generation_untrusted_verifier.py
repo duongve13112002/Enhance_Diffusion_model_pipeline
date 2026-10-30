@@ -7,21 +7,22 @@ unproven ledger's requirements never steer the verifier).
 
 from __future__ import annotations
 
+import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from image_correction.generation_pipeline import PlanOutcome, plan_ledger_is_trusted
 from image_correction.generation_planning import is_trusted_generation_ledger
-from image_correction.generation_reference_verification import (
-    _ledger_is_trusted,
-    verify_generation_references,
-)
+from image_correction.generation_reference_verification import verify_generation_references
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus
 from tests.unit.auto_reference_doubles import Ref
 from tests.unit.generation_acceptance_doubles import tags_ledger
 from tests.unit.test_generation_reference_verification import (
     ScriptedVerifier,
     reply,
+    retrieved,
     with_settings,
 )
 from tests.unit.test_generation_retrieval import Service, _client, _retrieve, retrieval_settings
@@ -32,6 +33,7 @@ from tests.unit.test_generation_untrusted_keywords import (
     plan_of,
     settings_with,
 )
+from tests.unit.test_generation_verify_references_wait import stage_context, verifying_stages
 
 
 def _scenario() -> tuple[Any, Any, Any, Any]:
@@ -58,15 +60,15 @@ def _scenario() -> tuple[Any, Any, Any, Any]:
     return outcome, images, ledger_for(PHO), plan
 
 
-def _verify(verifier: Any, *, refills: int = 1, ledger: Any = None) -> Any:
+def _verify(verifier: Any, *, refills: int = 1, trusted: bool = False) -> Any:
     outcome, images, untrusted, _plan = _scenario()
-    chosen = untrusted if ledger is None else ledger
     return verify_generation_references(
         verifier,
         bundle=outcome.bundle,
         images=images,
         request_text=PHO,
-        ledger=chosen,
+        ledger=untrusted,
+        ledger_trusted=trusted,
         bound_ledger_sha256=untrusted.sha256,
         settings=with_settings(max_refills_per_concept=refills),
         owner_run_id="job-1",
@@ -125,14 +127,59 @@ def test_a_trusted_ledgers_requirements_still_reach_the_verifier() -> None:
     assert all(call["payload"]["requirements"] for call in verifier.calls)
 
 
+def test_the_verifier_follows_the_pipelines_flag_not_the_ledger() -> None:
+    """F3: one trust verdict. The flag, not the ledger's own status, decides what the verifier
+    sees and whether a conflict refills."""
+
+    trusted = ScriptedVerifier(_drop("drop_conflict"))
+    result = _verify(trusted, trusted=True)
+    assert [item.record_id for item in result.bundle.references] == ["pho-2"]
+    assert len(trusted.calls) == 2
+    assert all(call["payload"]["requirements"] for call in trusted.calls)
+    untrusted = ScriptedVerifier(_drop("drop_conflict"))
+    assert _verify(untrusted, trusted=False).bundle.references == ()
+    assert len(untrusted.calls) == 1
+
+
 @pytest.mark.parametrize("status", list(LedgerStatus))
 @pytest.mark.parametrize("verdict", list(CoverageVerdict))
-def test_the_inlined_trust_predicate_equals_the_pipelines(
-    status: LedgerStatus, verdict: CoverageVerdict
+@pytest.mark.parametrize("unbound", [None, False, True])
+def test_the_plan_trust_verdict_is_the_ledger_test_and_complete_concept_identity(
+    status: LedgerStatus, verdict: CoverageVerdict, unbound: bool | None
 ) -> None:
     _, base = tags_ledger("entity:cat, entity:hat")
-    try:
-        ledger = base.model_copy(update={"status": status, "coverage_verdict": verdict})
-    except Exception:  # pragma: no cover - model_copy does not validate
-        pytest.skip("combination not constructible")
-    assert _ledger_is_trusted(ledger) is is_trusted_generation_ledger(ledger)
+    ledger = base.model_copy(update={"status": status, "coverage_verdict": verdict})
+    merged: Any = None if unbound is None else SimpleNamespace(concepts_unbound=unbound)
+    plan = PlanOutcome(ledger, None, "planner", "model", merged=merged)
+    expected = is_trusted_generation_ledger(ledger) and not unbound
+    assert plan.ledger_trusted is expected
+    assert plan_ledger_is_trusted(ledger, merged) is expected
+
+
+def _stage_verify(merged: Any) -> list[dict[str, Any]]:
+    """The real runtime's ``verify_references`` over a TRUSTED ledger; returns the payloads."""
+
+    bundle, images, ledger = retrieved()
+    plan = PlanOutcome(
+        ledger,
+        SimpleNamespace(ledger_sha256=ledger.sha256),  # type: ignore[arg-type]
+        "planner",
+        "model",
+        merged=merged,
+    )
+    verifier = ScriptedVerifier()
+    built = verifying_stages(verifier)
+    built.verify_references(stage_context(time.monotonic() + 600), plan, bundle, images)
+    return [call["payload"] for call in verifier.calls]
+
+
+def test_a_concepts_unbound_job_is_untrusted_for_the_reference_verifier_too() -> None:
+    """F3 (Sonnet review): a COMPLETE, TRUSTED ledger whose concept identity is unbound is untrusted
+    for the pipeline, so its requirements must not steer the verifier either."""
+
+    assert all(
+        payload["requirements"]
+        for payload in _stage_verify(SimpleNamespace(concepts_unbound=False))
+    )
+    unbound = _stage_verify(SimpleNamespace(concepts_unbound=True))
+    assert unbound and all(payload["requirements"] == [] for payload in unbound)

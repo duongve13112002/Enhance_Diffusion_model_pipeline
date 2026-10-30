@@ -77,7 +77,11 @@ def stage_context(deadline: float) -> StageContext:
 
 def run(built: ProductionGenerationStages, deadline: float) -> Any:
     bundle, images, ledger = retrieved()
-    plan = SimpleNamespace(ledger=ledger, keyword_set=SimpleNamespace(ledger_sha256=ledger.sha256))
+    plan = SimpleNamespace(
+        ledger=ledger,
+        ledger_trusted=True,
+        keyword_set=SimpleNamespace(ledger_sha256=ledger.sha256),
+    )
     context = stage_context(deadline)
     return built.verify_references(context, plan, bundle, images)  # type: ignore[arg-type]
 

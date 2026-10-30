@@ -186,6 +186,17 @@ All rows: validated in `config.py` (`GenerationUntrustedRetrievalSettings`, `Gen
 | `_UNTRUSTED_NO_REFILL_VERDICTS` | `generation_reference_verification.py` | untrusted ledger never refills `drop_conflict` | n/a | `test_a_conflict_on_an_untrusted_ledger_never_retries_that_concept` | safety-bound |
 | No defect literals remain in the changed path | | | | | none classified `defect` |
 
+## Fix round 1 (QA feedback on `ddcb56ab`: Gemini PASS, Sonnet PASS; decisions 112, 130, 531, 532, S27)
+
+| Finding | Fix | Tests |
+|---|---|---|
+| Sonnet F1 (P2) list tail after a cue is requested | bug class: scope that ends at a comma. `build_untrusted_plan` marks every segment in a sentence (ends = punctuation, no word list) that holds a cue-excluded span as `exposed` (`UntrustedRetrievalPlan.exposed`); the judge payload carries `negation_exposed`; `apply_judgement(exposed=...)` excludes an exposed segment on `unknown`/failure under BOTH policies (532). Template text and digest moved (`e2578f94...`), prompt contract mirrored. Sibling forms probed: coordinator tails ("or lime", "và chanh"), `;` lists, bracketed cue, cue-first or cue-last clause, sentence break (not exposed), Thai/unread script (already judge-only) | `test_every_member_of_a_list_after_a_cue_reaches_the_judge_as_negation_exposed`, `test_a_negated_unknown_or_failed_verdict_retrieves_no_list_member` (both prompts x both policies x negated/unknown/3 failing judges), `test_a_sentence_without_a_cue_is_not_exposed_and_keeps_both_policies`, property `test_property_no_list_member_after_a_cue_is_requested_without_an_affirmed_verdict`, extended `..._only_affirmed_cue_free_segments_are_requested` |
+| Sonnet F2 (P3) no overlay sweep | sweep test | `test_no_overlay_merged_onto_a_profile_with_retrieval_on_drops_the_untrusted_block` (6 profiles x every `configs/overlays/*.yaml`) |
+| Sonnet F3 (P3) two trust predicates | `PlanOutcome.ledger_trusted` / `plan_ledger_is_trusted` (generation_pipeline.py) is read by the pipeline (both branches), `runtime.plan` and `verify_references`; `verify_generation_references(ledger_trusted=...)` required; the inlined `_ledger_is_trusted` and its pin are removed | `test_the_verifier_follows_the_pipelines_flag_not_the_ledger`, `test_the_plan_trust_verdict_is_the_ledger_test_and_complete_concept_identity` (all status x verdict x unbound), `test_a_concepts_unbound_job_is_untrusted_for_the_reference_verifier_too` (real runtime stage) |
+| Gemini P3-1 dedupe of two failed-ingress segments | dedupe key = raw text when the query is None (check and record use one key) | `test_two_segments_that_fail_ingress_are_deduplicated_by_their_raw_text` |
+
+Configuration impact: none new (no key, no default; the sentence-end punctuation set is protocol-bound, the judge template is artifact-bound). Audit rows above unchanged except: the `unknown_policy` row now notes that an exposed segment ignores `retrieve_unverified` (test above, both policies). Evidence scopes: `generation_pipeline` gained one function and one property, `generation_reference_verification` lost one import line and one function; `test_evidence_hash_scopes` result below.
+
 ## Handoff
 
 - **Current status:** attempt 1 complete and self-reviewed; uncommitted in the worktree; no Git write, nothing running, scratch removed (small reports kept: `.tmp/retrieval-untrusted/premortem-gemini.md`).

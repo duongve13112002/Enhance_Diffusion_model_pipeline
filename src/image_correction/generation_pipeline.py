@@ -887,6 +887,22 @@ class PlanOutcome:
     # ``keyword_set`` is then this plan's candidate set, judged inside the retrieval stage.
     untrusted: UntrustedRetrievalPlan | None = None
 
+    @property
+    def ledger_trusted(self) -> bool:
+        """The job's one trust verdict: the pipeline, the retrieval stage and the reference
+        verifier all read it, so none of them re-derives it from the ledger alone."""
+
+        return plan_ledger_is_trusted(self.ledger, self.merged)
+
+
+def plan_ledger_is_trusted(ledger: RequirementLedger, merged: MergedGenerationPlan | None) -> bool:
+    """Whether later stages may build on the ledger: complete and trusted, and, under the merged
+    call, with complete concept identity (``concepts_unbound`` makes the plan untrusted)."""
+
+    return is_trusted_generation_ledger(ledger) and not (
+        merged is not None and merged.concepts_unbound
+    )
+
 
 @dataclass(frozen=True, slots=True)
 class PromptOutcome:
@@ -3357,7 +3373,7 @@ class GenerationPipelineService:
             plan = resume.plan
             bundle = resume.bundle
             images = resume.images
-            trusted = is_trusted_generation_ledger(plan.ledger)
+            trusted = plan.ledger_trusted
             run.caps.update(resume.caps)
         else:
             await self._advance(run, GenerationJobState.PLANNING)
@@ -3380,10 +3396,8 @@ class GenerationPipelineService:
                 await self._generate_without_planner(run, limits)
             if plan.ledger.enhanced_prompt_id is not None:
                 raise StageFailureError("ledger_binding_mismatch")
-            trusted = is_trusted_generation_ledger(plan.ledger)
-            if plan.merged is not None and plan.merged.concepts_unbound:
-                # The concept evidence has no complete identity, so nothing may build on the plan.
-                trusted = False
+            # A plan whose concept evidence has no complete identity is untrusted too.
+            trusted = plan.ledger_trusted
             run.record["ledger_sha256"] = plan.ledger.sha256
             run.record["original_prompt_sha256"] = plan.ledger.original_prompt_sha256
             run.record["planner"] = {

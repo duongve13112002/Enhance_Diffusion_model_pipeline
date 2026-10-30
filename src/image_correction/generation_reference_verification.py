@@ -68,11 +68,7 @@ from image_correction.reply_failure_evidence import (
     role_reply_failure,
     vouched,
 )
-from image_correction.requirement_ledger import (
-    CoverageVerdict,
-    LedgerStatus,
-    RequirementLedger,
-)
+from image_correction.requirement_ledger import RequirementLedger
 
 # Code-owned prompt templates (artifact-bound: the selected id and digest are recorded in
 # evidence). The profile value ``template_id`` selects one; v01 stays for replay and pinned runs.
@@ -349,6 +345,7 @@ def verify_generation_references(
     images: Mapping[str, bytes],
     request_text: str,
     ledger: RequirementLedger,
+    ledger_trusted: bool,
     bound_ledger_sha256: str | None,
     settings: GenerationReferenceVerificationSettings,
     owner_run_id: str,
@@ -362,6 +359,9 @@ def verify_generation_references(
     Mode ``off`` and a bundle without references return the bundle unchanged. A bundle
     that already carries a verification is refused (it is verified once per job).
     ``bound_ledger_sha256`` is the keyword set's ledger digest (None refuses the binding).
+    ``ledger_trusted`` is the pipeline's trust verdict (``PlanOutcome.ledger_trusted``): an
+    untrusted job's ledger requirements never reach the verifier and its ``drop_conflict``
+    never refills (decision 531).
 
     Decision 477: after a valid first round, a dropped reference may be refilled by the next
     approved ``reserve`` candidate of its keyword, at most ``max_refills_per_concept`` times per
@@ -376,7 +376,10 @@ def verify_generation_references(
     if not bundle.references:
         return ReferenceVerificationResult(bundle, "not_applicable")
     run = _Verification(
-        bundle=bundle, settings=settings, template=reference_verify_template(settings.template_id)
+        bundle=bundle,
+        settings=settings,
+        template=reference_verify_template(settings.template_id),
+        ledger_trusted=ledger_trusted,
     )
     # ``refusal`` is the provider's admission answer for this job (a Claude verifier refuses a job
     # that forbids cloud use or is not in the arm manifest): no call, every reference unverified.
@@ -756,16 +759,6 @@ def _wire_id(roster_index: int) -> str:
     return f"R{roster_index}"
 
 
-def _ledger_is_trusted(ledger: RequirementLedger) -> bool:
-    """The predicate of ``generation_planning.is_trusted_generation_ledger`` (decision 531),
-    inlined to keep that module out of this one's import closure; a test pins them equal."""
-
-    return (
-        ledger.status is LedgerStatus.COMPLETE
-        and ledger.coverage_verdict is CoverageVerdict.TRUSTED
-    )
-
-
 def _bind_request(
     bundle: GenerationReferenceBundle,
     request_text: str,
@@ -897,6 +890,8 @@ class _Verification:
     bundle: GenerationReferenceBundle
     settings: GenerationReferenceVerificationSettings
     template: VerifyTemplate
+    # The pipeline's trust verdict for the job (``PlanOutcome.ledger_trusted``), not re-derived.
+    ledger_trusted: bool
     calls: int = 0
     model: str | None = None
     verdicts: dict[str, tuple[str, str]] = field(default_factory=dict)
@@ -974,7 +969,7 @@ class _Verification:
         bundle = self.bundle
         keywords = {item.keyword_id: item for item in bundle.keywords}
         pending: dict[str, list[_Dropped]] = {}
-        no_refill = ("keep",) if _ledger_is_trusted(ledger) else _UNTRUSTED_NO_REFILL_VERDICTS
+        no_refill = ("keep",) if self.ledger_trusted else _UNTRUSTED_NO_REFILL_VERDICTS
         for item in bundle.references:
             if (
                 self.verdicts[_wire_id(item.roster_index)][0] in no_refill
@@ -1107,14 +1102,12 @@ class _Verification:
         ids = [wire_id for wire_id, _, _ in group]
         # Decision 531: an untrusted ledger's requirements are model output nobody proved, so
         # they never steer the verifier; it judges the references against the request text alone.
-        # (The same predicate as ``generation_planning.is_trusted_generation_ledger``, inlined to
-        # keep that module out of this one's import closure.)
         requirements = (
             [
                 {"id": item.id, "kind": item.kind.value, "text": item.text}
                 for item in ledger.requirements
             ]
-            if _ledger_is_trusted(ledger)
+            if self.ledger_trusted
             else []
         )
         user_text = verification_user_text(request_text, requirements, group)

@@ -159,6 +159,7 @@ def verify(
         images=images,
         request_text=text,
         ledger=ledger,
+        ledger_trusted=True,
         bound_ledger_sha256=ledger.sha256 if bound is ... else bound,
         settings=settings,
         owner_run_id=owner,
