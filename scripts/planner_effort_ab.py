@@ -110,8 +110,10 @@ def arm_profile(root: Path, manifest: Mapping[str, Any], arm: str) -> dict[str, 
     efforts = {item["arm"]: item["effort"] for item in manifest["arms"]}
     if arm not in efforts:
         raise AbError("unknown arm")
-    base = yaml.safe_load((root / BASE_PROFILE).read_text(encoding="utf-8"))
-    overlay = yaml.safe_load((root / OVERLAY_PATH).read_text(encoding="utf-8"))
+    from image_correction.config import load_profile_yaml
+
+    base = load_profile_yaml((root / BASE_PROFILE).read_text(encoding="utf-8"))
+    overlay = load_profile_yaml((root / OVERLAY_PATH).read_text(encoding="utf-8"))
     merged = deep_merge(base, overlay)
     merged["claude"]["role_inference"]["planner"]["effort"] = efforts[arm]
     merged["claude"]["ledger"]["max_successful_calls"] = manifest["max_calls"]
@@ -212,15 +214,20 @@ def _plan_report(manifest: Mapping[str, Any], prompts: Mapping[str, str]) -> dic
     }
 
 
-def _ledger_counts(path: Path) -> dict[str, int]:
-    import sqlite3
+def _ledger_counts(path: Path, policy: Any) -> dict[str, int]:
+    """Reservation counts by role and state, read through the profile's SQLite driver policy."""
+
+    from image_correction.sqlite_driver import SqliteDriver
 
     if not path.exists():
         return {}
-    with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5) as connection:
+    connection = SqliteDriver(policy).connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5)
+    try:
         rows = connection.execute(
             "SELECT role, state, COUNT(*) FROM claude_call_reservations GROUP BY role, state"
         ).fetchall()
+    finally:
+        connection.close()
     return {f"{role}/{state}": int(total) for role, state, total in rows}
 
 
@@ -296,6 +303,7 @@ async def run(live: bool, max_calls: int, out_dir: Path) -> int:
         raise AbError("--max-calls must be between 1 and the manifest's call count")
     report["started_utc"] = datetime.now(UTC).isoformat()
     runtimes: dict[str, Any] = {}
+    ledger_policy: Any = None
     cells: list[dict[str, Any]] = []
     report["cells"] = cells
     ledger_path = ROOT / profiles["medium"]["claude"]["ledger"]["path"]
@@ -308,6 +316,9 @@ async def run(live: bool, max_calls: int, out_dir: Path) -> int:
             )
             resolved = load_runtime_settings(local, ROOT)
             check_arm_settings(resolved.settings, manifest, arm)
+            if resolved.settings.claude is None:
+                raise AbError(f"the {arm} profile has no Claude section")
+            ledger_policy = resolved.settings.claude.ledger.sqlite_policy()
             report.setdefault("vlm_arm", {})[arm] = vlm_arm_from_settings(
                 resolved.settings
             ).as_record()
@@ -360,7 +371,7 @@ async def run(live: bool, max_calls: int, out_dir: Path) -> int:
             )
             cells.append(cell)
         report["verdict"] = decide(cells, manifest)
-        report["ledger_counts"] = _ledger_counts(ledger_path)
+        report["ledger_counts"] = _ledger_counts(ledger_path, ledger_policy)
     finally:
         for runtime in runtimes.values():
             await runtime.aclose()
