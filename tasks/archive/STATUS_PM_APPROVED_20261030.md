@@ -1,0 +1,22 @@
+# STATUS "PM decisions pending user review": entries the user approved (moved verbatim 2026-10-30)
+
+- **T-R259 negative requirements: approved by the user 2026-10-29 (decision 514).** A requirement such as "no X" authorises no change kind, so a repair that would remove a violating X is refused with `change_kind_not_permitted` and goes to review. Tests and the 504 round cover both an obeyed and a violated "no X".
+- **T-E2f model-memory pass (2026-10-29): approved by the user with one change (decision 514).** `require_distinct_providers` is a required profile value, and committed profiles set it to `false` (an admin choice). The rest of this entry was approved by the user too (decision 516).
+  - A cloud confirmer uses a new `model_memory_confirm` role with a required call cap in config. Committed profiles stay `mode: off`, and any live use needs its own go (365).
+  - Independence means distinct `(provider, model)` pairs plus the resolved service identity. Ids that collide after case or Unicode folding are refused as duplicates. Same-provider pairs are refused only when the profile sets `require_distinct_providers: true`. Aliases of one cloud model cannot be detected; the label and the docs say so.
+  - The verdict is closed JSON (`recognised`, `not_recognised`, `unsure`). Anything unparseable counts as not confirming.
+  - Any configured confirmer that dissents, answers `unsure`, errors or times out blocks the pass. `min_confirmers` is a profile value, at least 2 (decision 347: "two independent models"; safety-bound).
+  - A pass lifts only the no-record cap, never another failed requirement.
+- **T-AUTO-GAPS pre-mortem rulings (2026-10-29): approved by the user (decision 515).** Full list: `.tmp/pm-state/briefs/t-auto-gaps-rulings.md` (R1-R14).
+  - Text edits keep `text` at target scope only. A whole-image text request is refused, with the reason shown.
+  - The expected text must be a verbatim excerpt of the prompt and is never translated by a model. If it is missing from the prompt, the result is `unverified`. A replacement checks that the new text is present inside the edited region and the old text is absent everywhere.
+  - Candidate text that matches reference text counts as a leak, unless it sits in the region of a source mark with the same text.
+- **F-REMOVAL (2026-10-29): approved by the user (decision 516).** The gate is correct (22 tests, `bb72689e`). The problem is the planner: it can type an explicit removal request ("remove the hat", "xóa cái mũ") only as `negative`, so such edits would be refused.
+  - **Ruling (Step 0 option b):** a negative item may carry a planner-set `requested_edit` flag. A flagged negative authorises only `object_remove`, `object_replace` or `text`, and only when that kind is in the request grants and the ceiling, the operation is remove or replace, and the merged-VLM reading agrees. A repair cannot turn the flag on.
+  - A plain "no X" stays refused (decision 514).
+  - Live evidence: round 504 plus a planner-only probe of about 30 prompts on the local 2B (no paid calls).
+  - Pre-mortem by Gemini, then 2 reviewers.
+- **B1, F-REMOVAL review and T-INV-FIX choices below: approved by the user 2026-10-29 (decision 522).**
+- **B1 rulings (2026-10-29):** under `completed_unverified_only` a pixel CHANGED verdict is recorded only and changes no status or delivery (decision 512); only `structure_verified` lets it decide. `min_changed_area_fraction` stays a validated lower bound until calibration, although the new min <= max refusal makes it inert.
+- **F-REMOVAL review (2026-10-29):** the Gemini delta review was skipped: the finder reproduced the defect and swept its class, and the Sonnet delta review passed.
+- **T-INV-FIX (2026-10-29):** both supervisors write the heartbeat; `pm_invariants` config schema 2 trusts only this project's heartbeat or repo-named markers; an old supervisor warns until restarted; a branch without upstream reports its unpushed commits, a repository with no remote reports nothing.
