@@ -66,7 +66,9 @@ def _route_facts(claude: Any) -> dict[str, Any]:
     return {
         "model_id": claude.model_id,
         "capability_snapshot_sha256": claude.capability_snapshot_sha256,
-        "thinking_mode": claude.thinking_mode,
+        # The concept_card row of claude.role_inference (decision 540); the key keeps its
+        # pre-registered spelling.
+        "thinking_mode": claude.role_inference.for_role(CLAUDE_ROLE).thinking_mode,
         "max_output_tokens": claude.max_output_tokens,
         "sdk_max_retries": claude.sdk_max_retries,
         "sampling_temperature": claude.sampling_temperature,

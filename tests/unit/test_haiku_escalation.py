@@ -640,7 +640,7 @@ def test_8gb_generation_profiles_default_to_automatic_escalation(name: str) -> N
     assert claude.escalation.triggers.per_request.repair_attempts == 1
     assert claude.escalation.budget.max_calls_per_day == 15
     assert claude.escalation.budget.max_calls_per_job == 3
-    assert claude.max_output_tokens == 8192
+    assert claude.max_output_tokens == 16384  # decision 540 (8192 before)
 
 
 def test_per_key_day_shares_fit_the_user_limit_and_h200_is_unchanged() -> None:

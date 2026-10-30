@@ -341,6 +341,8 @@ def test_writing_claude_into_the_list_moves_a_stack_by_that_one_leaf_only(
     )
     # The root claude-escalation pin before the attest leaf (with the untrusted ledger block);
     # 7bb6770e... on the T-GEMINI-EDIT branch, before T-RETRIEVAL-UNTRUSTED joined it.
-    previous = "7c077693ee4cb11cf4cdf3554ea152ed2a2a2abbef6c7a45be5a779774ea57f8"
+    # Decision 540 moved it to 58cd75e5... by the per-role inference table and the 16384 cap alone
+    # (the same reversal as test_call_limit_null reproduces 7c077693... exactly).
+    previous = "58cd75e540c6f5e54920e03163e948181ee95a1e532d382b23d80b36979aabe9"
     expected = previous if stack is None else pins.RESOLVED_STACK_SHA256[stack]
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == expected

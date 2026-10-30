@@ -128,9 +128,10 @@ Configuration keys (proposal; every key declared in the profile, no hidden sourc
 | `sdk_max_retries` | int >= 0 (decision 321(2)) | `0` | SDK default is 2, which would add hidden billed attempts; the ledger reserves 1 + retries calls and worst cases per call |
 | (removed) `max_attempts_per_call` | refused | none | restated 1 + `sdk_max_retries` (R3-CONFIG-EFFECT-FOLLOWUP); the code reads `ClaudeSettings.attempts_per_call` |
 | `max_output_tokens` | int 1..snapshot `max_tokens` | profile | must leave room for thinking |
-| `thinking_mode` | `default / adaptive / disabled / enabled` checked against snapshot `thinking.types` | `adaptive` | `enabled` needs `thinking_budget_tokens` (>=1024, < max) |
-| `thinking_display` | `omitted / summarized / null` | `omitted` | evidence stores no thinking text |
-| `effort` | `low..max / null` checked against snapshot | `null` (model default) | `xhigh/max` with `disabled` refused |
+| `role_inference.<role>.thinking_mode` | `default / adaptive / disabled / enabled` checked against snapshot `thinking.types`; one row per call role, all 12 required (decision 540; the global key is refused) | `adaptive` | `enabled` needs `thinking_budget_tokens` (>=1024, < max) |
+| `role_inference.<role>.thinking_display` | `omitted / summarized / null` | `omitted` | `summarized` needs `claude.thinking_evidence.enabled`, and the reverse; the text goes to `claude-<commit_token>.thinking.json` only |
+| `role_inference.<role>.effort` | `low..max / null` checked against snapshot | `null` (model default) | `xhigh/max` with `disabled` refused |
+| `thinking_evidence` | `enabled`, `max_bytes_per_call` (>= 1) | off, 32768 | the summary is hash-bound to the request and answer; none for a rejected stop |
 | `sampling_temperature` | float or `null` | `null` | refused unless the declared table says the model accepts it; `top_p/top_k` not exposed |
 | `response_format_mode` | `json_schema / prompt_only` | `json_schema` | needs `structured_outputs` |
 | `max_images`, `max_total_image_bytes` | ints, <= snapshot and <= 32 MB request | 20 / profile | keeps below the many-image pixel rule |

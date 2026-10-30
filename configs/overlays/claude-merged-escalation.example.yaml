@@ -34,7 +34,8 @@ claude:
   # must each be one of these and have a USD price row.
   approved_model_ids: [claude-haiku-5-5]
   # Merged replies carry a plan, one reason per concept and a prompt; thinking counts toward it.
-  max_output_tokens: 8192
+  # Decision 540: 16384 (was 8192), the same value as the base profiles.
+  max_output_tokens: 16384
   escalation:
     enabled: true
     model_id: claude-haiku-5-5

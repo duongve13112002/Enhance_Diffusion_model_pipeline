@@ -1,0 +1,46 @@
+{
+  "schema_version": "planner-effort-ab-v1",
+  "label": "T-PLANNER-EFFORT A/B (decision 540): screening of planner effort medium against low on Claude Haiku 5.5, not a qualification",
+  "authorizing_decision": "540",
+  "model_id": "claude-haiku-5-5",
+  "role": "planner",
+  "max_calls": 20,
+  "arms": [
+    {"arm": "medium", "effort": "medium"},
+    {"arm": "low", "effort": "low"}
+  ],
+  "cases": [
+    {"case_id": "gen-vn-02", "plan": "configs/evaluation/r3-vast-generation-plan.json", "prompt_sha256": "dd9327d965441d1105b832ed6a7b4fc6b9f0be8c37433c1625be87ae60c8dd44", "language": "vi", "tag": "longest scout case, 6990 output tokens at medium"},
+    {"case_id": "e2e-027", "plan": "configs/evaluation/r3-e2e-generation-plan.example.json", "prompt_sha256": "2b4dd5a0728aaa79f6ca8a525eee8b2c44ac6f97109c41d208feaca0d04872b1", "language": "en", "tag": "quoted text, cut at 8192 tokens"},
+    {"case_id": "extra-gen-15", "plan": "configs/evaluation/r3-vast-set-extra-generation-plan.json", "prompt_sha256": "35bbc091d04b926dd8c38548c2429e9ad2ba8f561ca5aafa59fd591a21cb6243", "language": "vi", "tag": "quoted text"},
+    {"case_id": "gen-neg-03", "plan": "configs/evaluation/r3-vast-generation-plan.json", "prompt_sha256": "5189726ab55b5e2abcb283ee2b52a43e954a5e384fa2d14c073d854c1083b227", "language": "vi", "tag": "negation"},
+    {"case_id": "gen-cnt-02", "plan": "configs/evaluation/r3-vast-generation-plan.json", "prompt_sha256": "df1546adbefe1f1ab73ce6d300383a7341127120e9074e67ecab0d6754e83c2d", "language": "vi", "tag": "count"},
+    {"case_id": "gen-rel-03", "plan": "configs/evaluation/r3-vast-generation-plan.json", "prompt_sha256": "e9e7a07482a6ebec74a73995853c2869f9ba5eff02ac305707277b90aefff189", "language": "en", "tag": "relations"},
+    {"case_id": "e2e-022", "plan": "configs/evaluation/r3-e2e-generation-plan.example.json", "prompt_sha256": "7c7c20a1b336eb53db5868f4c9124f4f79b40687e616ff3ad22573ff49295dd5", "language": "en", "tag": "longest prompt, 31 words"},
+    {"case_id": "extra-gen-21", "plan": "configs/evaluation/r3-vast-set-extra-generation-plan.json", "prompt_sha256": "93acd1f834a3d242ca6f304881cc45f00d3db4943a56ac3c1795739c36da295c", "language": "vi", "tag": "two-person attribute binding"},
+    {"case_id": "extra-gen-22", "plan": "configs/evaluation/r3-vast-set-extra-generation-plan.json", "prompt_sha256": "c03a7f4bd67b7368a785d17c9699aed17fe111535a007a5fc293abc9c9d3875b", "language": "zh", "tag": "unsegmented script"},
+    {"case_id": "extra-gen-24", "plan": "configs/evaluation/r3-vast-set-extra-generation-plan.json", "prompt_sha256": "2a32e57435c24ac2fe68bf4703d350afbd4801fdff68acae541c13166690284a", "language": "ko", "tag": "short, identity"}
+  ],
+  "order": [
+    ["gen-vn-02", "medium"], ["gen-vn-02", "low"],
+    ["e2e-027", "low"], ["e2e-027", "medium"],
+    ["extra-gen-15", "medium"], ["extra-gen-15", "low"],
+    ["gen-neg-03", "low"], ["gen-neg-03", "medium"],
+    ["gen-cnt-02", "medium"], ["gen-cnt-02", "low"],
+    ["gen-rel-03", "low"], ["gen-rel-03", "medium"],
+    ["e2e-022", "medium"], ["e2e-022", "low"],
+    ["extra-gen-21", "low"], ["extra-gen-21", "medium"],
+    ["extra-gen-22", "medium"], ["extra-gen-22", "low"],
+    ["extra-gen-24", "low"], ["extra-gen-24", "medium"]
+  ],
+  "decision_rule": {
+    "adopt_low_for_planner_iff": [
+      "a: trusted count at low >= trusted count at medium, and no prompt trusted at medium is untrusted at low",
+      "b: count of trusted coverage verdicts (CoverageVerdict.TRUSTED) at low >= at medium",
+      "c: zero max_tokens stops at low",
+      "d: median output_tokens at low < median output_tokens at medium"
+    ],
+    "otherwise": "keep medium",
+    "scope": "the planner row only; n = 10 with one sample per cell is a screening, reported as such; the script prints the verdict and changes no profile"
+  }
+}
