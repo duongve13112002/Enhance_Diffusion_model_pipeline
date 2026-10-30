@@ -20,6 +20,9 @@ dependencies = { file = ["requirements.txt"] }
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+image_correction = ["legacy_arm_grants.json"]
+
 [tool.pytest.ini_options]
 addopts = "-ra --strict-config --strict-markers --basetemp=.tmp/pytest"
 asyncio_mode = "auto"
