@@ -278,7 +278,8 @@ def test_an_unlisted_provider_records_the_closed_reason_and_makes_no_call() -> N
 def test_a_listed_provider_reaches_its_verifier() -> None:
     verifier, recorder = adapter(attests=True)
 
-    assert asyncio.run(verifier._verify(SimpleNamespace(), None)) == "report"  # type: ignore[arg-type]
+    result = asyncio.run(verifier._verify(SimpleNamespace(), None))  # type: ignore[arg-type]
+    assert result == "report"
     assert recorder.calls == 1
 
 
