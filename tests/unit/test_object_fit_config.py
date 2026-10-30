@@ -82,10 +82,15 @@ PRE_BLOCK_DIGESTS = {
     # T-RETRIEVAL-UNTRUSTED (decisions 531, 532): equals the current golden pin again; the required
     # ``untrusted_ledger`` block moved both alone (10eed5ea... dev and 485334e3... linux-h200
     # before; proof in test_auto_reference_off_golden).
-    "configs/dev.yaml": "4122aecee22fe15c40dbf4660c9c485adfaa683bbf9d900fed4b3e35e9e45917",
+    # T-PLANNER-EFFORT (decision 540): equals the current golden pin again; ``claude.
+    # max_output_tokens`` 16384, the per-role ``role_inference`` table (replacing the four global
+    # thinking keys) and ``thinking_evidence`` moved both alone (dev 4122aece..., linux-h200
+    # 58370e75... before; restoring max_output_tokens 8192 and the global keys and deleting the
+    # other two from each resolved identity payload reproduces them).
+    "configs/dev.yaml": "017c975976e94a8538175b2d4a8c0de2407c411fa5584e1387d015ab302680a6",
     # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
     # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
-    "configs/linux-h200.yaml": "58370e7598dc44311312d1e061ccbe81d4ab29b3ecca99abe51e845aa01554a8",
+    "configs/linux-h200.yaml": "e3e0e0b63988307beda5d306172a4806f4a5da4dfcc2f8ece3dbe524ee251306",
     "configs/services/correction.example.yaml": (
         "479beab1cdc96c7cdf659183052184c8278f7457fc50a77d95709968c52e8ad1"
     ),

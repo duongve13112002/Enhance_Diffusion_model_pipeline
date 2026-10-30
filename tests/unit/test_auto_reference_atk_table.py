@@ -27,7 +27,9 @@ ROWS: dict[str, tuple[str, ...]] = {
     ),
     "ATK-NEG-03": (
         "keywords::test_a_trusted_count_of_at_least_one_keeps_the_keyword_neg_03",
-        "keywords::test_an_unproven_count_yields_no_keyword",
+        # Decision 538: an unreadable count no longer excludes by itself; only zero or the
+        # clause proof (negation) does, and this test pins both outcomes with their reasons.
+        "keywords::test_a_zero_or_unclausable_count_yields_no_keyword_and_says_why",
         "keywords::test_a_zero_count_yields_no_keyword",
     ),
     "ATK-NEG-04": (
