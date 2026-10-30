@@ -453,6 +453,38 @@ def read_bounded(path: Path, limit: int) -> bytes:
     return data
 
 
+def _yaml_repeats_a_key(node: yaml.Node) -> bool:
+    """Whether a YAML mapping repeats a key (the loader keeps the last) or has a complex key."""
+
+    if isinstance(node, yaml.MappingNode):
+        keys = [
+            (key.tag, key.value) if isinstance(key, yaml.ScalarNode) else None
+            for key, _ in node.value
+        ]
+        if None in keys or len(keys) != len(set(keys)):
+            return True
+        return any(_yaml_repeats_a_key(value) for _, value in node.value)
+    if isinstance(node, yaml.SequenceNode):
+        return any(_yaml_repeats_a_key(item) for item in node.value)
+    return False
+
+
+def load_strict_yaml_mapping(path: Path, limit: int, *, code: str) -> dict[str, Any]:
+    """A bounded YAML mapping without a repeated key; every failure is the one ``code``."""
+
+    try:
+        text = read_bounded(path, limit).decode("utf-8")
+        tree = yaml.compose(text, Loader=yaml.SafeLoader)
+        if tree is not None and _yaml_repeats_a_key(tree):
+            raise ToolError(code)
+        data = yaml.safe_load(text)
+    except (OSError, UnicodeError, yaml.YAMLError, ToolError) as error:
+        raise ToolError(code) from error
+    if not isinstance(data, dict):
+        raise ToolError(code)
+    return data
+
+
 def strict_json(payload: bytes | str) -> Any:
     """Refuse duplicate rights/binding keys, non-finite values and excess nesting."""
 

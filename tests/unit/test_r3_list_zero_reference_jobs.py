@@ -254,3 +254,61 @@ def test_a_linked_directory_is_never_walked(run: Path, tmp_path: Path) -> None:
     report = tool.summarize(run)
 
     assert "gen-99" not in {item["job_id"] for item in report["jobs"]}
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        # Skipped: a pipeline defect (S25), never an allowed reason.
+        ({"retrieval": {"status": "skipped", "reason": "ledger_untrusted"}}, None),
+        (
+            {
+                "retrieval": {"status": "text_only", "references": 0},
+                "merged_vlm": {"retrieval": {"status": "ok", "sent": 0}},
+            },
+            "no_concept_matched",
+        ),
+        (
+            {
+                "retrieval": {
+                    "status": "text_only",
+                    "references": 0,
+                    "reference_trim": {"dropped": [{"outcome": "dropped_by_cap"}]},
+                },
+                "merged_vlm": {"retrieval": {"status": "ok", "sent": 3}},
+            },
+            "all_references_dropped",
+        ),
+        ({"retrieval": {"status": "text_only", "references": 0}}, "reason_unrecorded"),
+        # Concepts were found but the merged retrieval was not ok: not "no concept".
+        (
+            {
+                "retrieval": {"status": "text_only", "references": 0},
+                "merged_vlm": {"retrieval": {"status": "failed", "sent": 0}},
+            },
+            "reason_unrecorded",
+        ),
+        ({"retrieval": "x", "merged_vlm": 3}, "reason_unrecorded"),
+    ],
+)
+def test_the_zero_reference_reason_is_read_from_the_record_alone(
+    record: dict[str, Any], expected: str | None
+) -> None:
+    assert tool.zero_reference_reason(record) == expected
+
+
+def test_the_row_of_a_zero_reference_job_carries_its_reason(run: Path) -> None:
+    rows = {row["case_id"]: row for row in tool.summarize(run)["jobs"] if row["job_id"] != "gen-8a"}
+
+    assert rows["req-gen-01"]["zero_reason"] == "reason_unrecorded"
+    assert rows["req-gen-02"]["zero_reason"] is None
+    skipped = tool.describe(
+        write_job(
+            run,
+            "req-gen-10",
+            job_id="gen-10",
+            retrieval={"status": "skipped", "reason": "ledger_untrusted"},
+        ),
+        run,
+    )
+    assert skipped["cause"] == "retrieval_skipped" and skipped["zero_reason"] is None

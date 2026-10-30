@@ -17,7 +17,9 @@ Checks (R-261, R-225, decisions 420, 430, 236):
 
 - references: every dropped asset is either a deliberate drop whose reason the record proves, or
   an asset the store proves unusable; a usable one that was dropped is a loss, whether or not
-  another reference was sent.
+  another reference was sent. With the profile's `generation_pipeline.retrieval.mode` `auto`, a
+  job that ends with no sent reference also FAILs `references_zero` unless the record proves a
+  reason listed in `zero_reference_allowed_reasons` (S25: references 0 = pipeline bug).
 - prompt: the generator prompt equals the original without an allowlisted reason. A `fallback`
   rewrite passes only with an allowlisted reason, the `enhancement_unavailable` cap, no enhanced
   prompt, and a generator prompt proven to be the original or the original plus the roster the
@@ -133,8 +135,10 @@ from image_correction.route_a_context import ContextFailure, recompute_context
 from image_correction.vlm_provider_ids import stored_provider_id
 
 if TYPE_CHECKING or __package__:
+    from .list_zero_reference_jobs import KNOWN_ZERO_REASONS, zero_reference_reason
     from .tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
 else:
+    from list_zero_reference_jobs import KNOWN_ZERO_REASONS, zero_reference_reason
     from tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
 
 # Protocol-bound: the check names and the verdict labels printed in the JSON verdict.
@@ -183,6 +187,9 @@ RETRIEVED_STATUSES: Final = frozenset({"references", "text_only"})
 NOT_RUN_STATUSES: Final = frozenset({"off", "unavailable"})
 # Every status of a retrieval stage that holds no bundle: nothing was retrieved, so nothing sent.
 NOT_RETRIEVED_STATUSES: Final = NOT_RUN_STATUSES | {"skipped"}
+# Protocol-bound: the value of `generation_pipeline.retrieval.mode` that turns references on
+# (`GenerationRetrievalSettings.mode`); the other value is `off`.
+RETRIEVAL_AUTO: Final = "auto"
 # Protocol-bound: the job kinds and their positive markers (`run_generation_e2e.py:920` writes
 # `deliverable_kind`; the correction job table writes `candidate_review_mode`).
 KIND_GENERATION: Final = "generation"
@@ -288,6 +295,11 @@ class PreflightConfig(StrictModel):
     # Concept (keyword) ids the pre-registered smoke job must have matched; an explicit empty
     # list expects no concept (zero retrieved concepts then pass).
     expected_concepts: tuple[StrictStr, ...]
+    # S25 (references 0 = pipeline bug): with the profile's retrieval on, a job that ends with no
+    # sent reference passes only when the record proves one of these reasons
+    # (`list_zero_reference_jobs.KNOWN_ZERO_REASONS`). An explicit empty list admits none; a
+    # skipped retrieval is never admitted.
+    zero_reference_allowed_reasons: tuple[StrictStr, ...]
     # Keyword outcomes of the route-A block that may pass (`concept_selection_schema.OUTCOMES`);
     # any other outcome (service down, timeout, refusal, cap, stage failure) FAILs the run.
     route_a_accepted_outcomes: tuple[StrictStr, ...]
@@ -308,6 +320,13 @@ class PreflightConfig(StrictModel):
     def _concept_ids_are_distinct_and_named(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if any(not item.strip() for item in value) or len(set(value)) != len(value):
             raise ValueError("expected_concepts needs distinct, non-empty ids")
+        return value
+
+    @field_validator("zero_reference_allowed_reasons")
+    @classmethod
+    def _zero_reasons_are_distinct_and_known(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value) or not set(value) <= set(KNOWN_ZERO_REASONS):
+            raise ValueError("zero_reference_allowed_reasons needs distinct, known reason codes")
         return value
 
     @field_validator("route_a_accepted_outcomes")
@@ -400,6 +419,8 @@ class ProfileView:
     # The Gemini window of the profile's `gemini_vlm` block (decisions 454, 456); `None` when the
     # block is absent or off. Route A of provider `gemini` is proven against it, never `arm`.
     gemini_window: ArmView | None = None
+    # `generation_pipeline.retrieval.mode` (`None`: no generation_pipeline block).
+    retrieval_mode: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -829,6 +850,36 @@ def _refill_replacements(
 
 
 def check_references(
+    job: Mapping[str, Any],
+    terminal: Mapping[str, Any],
+    lookup: AssetLookup,
+    expected_concepts: Sequence[str],
+    reference_send: GenerationReferenceSendSettings | None = None,
+    output_size: GenerationOutputSizeSettings | None = None,
+    *,
+    retrieval_mode: str | None = None,
+    zero_reference_allowed_reasons: Collection[str] = (),
+) -> dict[str, Any]:
+    """The references check plus S25: references on and none sent needs an allowed reason."""
+
+    detail = _check_references_core(
+        job, terminal, lookup, expected_concepts, reference_send, output_size
+    )
+    if retrieval_mode != RETRIEVAL_AUTO or detail.get("references_sent") != 0:
+        return detail
+    reason = zero_reference_reason(_need_type(job, dict, "record"))
+    # A skipped retrieval already failed in the core; `None` here is fail-closed all the same.
+    if reason is None or reason not in zero_reference_allowed_reasons:
+        raise _CheckError(
+            "references_zero",
+            zero_reason=reason,
+            allowed_reasons=sorted(zero_reference_allowed_reasons),
+            **detail,
+        )
+    return {**detail, "zero_reason": reason}
+
+
+def _check_references_core(
     job: Mapping[str, Any],
     terminal: Mapping[str, Any],
     lookup: AssetLookup,
@@ -1953,6 +2004,8 @@ def evaluate(
             config.expected_concepts,
             profile.reference_send,
             profile.output_size,
+            retrieval_mode=profile.retrieval_mode,
+            zero_reference_allowed_reasons=config.zero_reference_allowed_reasons,
         ),
         "prompt": lambda: check_prompt(job, config, job_dir),
         "verifier": lambda: check_verifier(job, job_dir, config, profile),
@@ -2119,6 +2172,9 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
         if resolved.settings.generation_pipeline is None
         else resolved.settings.generation_pipeline.output_size,
         gemini_window_view(resolved),
+        None
+        if resolved.settings.generation_pipeline is None
+        else resolved.settings.generation_pipeline.retrieval.mode,
     )
     return view, resolved
 

@@ -189,6 +189,17 @@ def run(args: argparse.Namespace, run_id: str) -> tuple[int, dict[str, Any]]:
             run_dir = paths.resolve(plan.raw["output_root"], approved_directories={"runs"}) / run_id
         except ProjectPathError:
             raise FollowupError("preflight_binding_refused") from None
+        driver = _driver()
+        try:
+            driver.verdict_gate_refusal(
+                paths,
+                args.verdict_gate,
+                output_root=plan.raw["output_root"],
+                run_id=run_id,
+                runtime_profile=profile,
+            )
+        except driver.E2EError as error:
+            raise FollowupError(error.code) from None
         refused = enforce_preflight(
             paths.root,
             args.preflight_profile,
@@ -200,7 +211,6 @@ def run(args: argparse.Namespace, run_id: str) -> tuple[int, dict[str, Any]]:
         )
         if refused is not None:
             raise FollowupError("gpu_preflight_failed")
-        driver = _driver()
         try:
             edit_code, _ = asyncio.run(
                 driver.run_live(
@@ -237,6 +247,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--confirm-live",
         action="store_true",
         help="required: the run starts real model stages",
+    )
+    parser.add_argument(
+        "--verdict-gate",
+        type=Path,
+        required=True,
+        help="verdict-gate YAML under configs/ (see run_generation_e2e.py --verdict-gate)",
     )
     add_preflight_argument(parser)
     return parser

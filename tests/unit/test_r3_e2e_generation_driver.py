@@ -1276,6 +1276,8 @@ def test_main_requires_confirm_live_and_reports_refusals(
         "configs/x.json",
         "--preflight-profile",
         DOUBLE_PROFILE,
+        "--verdict-gate",
+        "configs/evaluation/r3-verdict-gate.example.yaml",
     ]
     monkeypatch.setattr(drv, "_preflight_refusal", lambda *_args: None)  # gate: its own tests
     assert drv.main(base) == 2
@@ -1329,6 +1331,8 @@ def test_main_returns_the_run_exit_code_and_a_default_run_id(
         "configs/x.json",
         "--preflight-profile",
         DOUBLE_PROFILE,
+        "--verdict-gate",
+        "configs/evaluation/r3-verdict-gate.example.yaml",
         "--confirm-live",
     ]
     assert drv.main(argv) == 1

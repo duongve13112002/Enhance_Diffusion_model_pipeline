@@ -1,0 +1,116 @@
+"""Ratchet on literal grant/permission tables in the runtime source.
+
+T-AUDIT-GATES G3; S23, decisions 315, 457.
+
+``LEGACY_ARM_GRANTS`` kept per-window Claude spend grants (keys 412, 429, 439, 451) in
+``src/image_correction/claude_settings.py`` after the grant had become a profile value, and nothing
+noticed. Every dict literal keyed by a decision/window id, every set of such ids, and every
+module- or class-level dict keyed by a provider or model name must carry a reviewed row in
+``tests/support/literal_table_inventory.json`` (class and reason). A new table fails until a
+reviewer reads its row; a row whose table is gone fails (stale), so a fix deletes its row; and the
+count of ``defect-pending`` rows may only fall.
+
+Decision 530 owns the removal of ``LEGACY_ARM_GRANTS``; until then it is the one ``defect-pending``
+row and is expected here, with its owner named.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import Any
+
+import pytest
+
+from tests.support import literal_table_scan as scan
+from tests.support.source_root import source_root
+
+MIN_MODULES = 300  # coverage guard: a wrong source root must not pass with zero tables
+LEGACY_GRANTS_KEY = "image_correction/claude_settings.py::<module>::decision-table::412,429,439,451"
+
+
+@pytest.fixture(scope="module")
+def document() -> dict[str, Any]:
+    return scan.load()
+
+
+@pytest.fixture(scope="module")
+def rows(document: dict[str, Any]) -> list[dict[str, Any]]:
+    value = document["rows"]
+    assert isinstance(value, list)
+    return value
+
+
+@pytest.fixture(scope="module")
+def found(document: dict[str, Any]) -> list[scan.Table]:
+    return scan.scan(source_root(), document["patterns"])
+
+
+def test_the_scan_reads_the_runtime_source() -> None:
+    assert len(scan.source_files(source_root())) >= MIN_MODULES
+
+
+def test_every_literal_table_has_a_reviewed_row(
+    found: list[scan.Table], rows: list[dict[str, Any]]
+) -> None:
+    unclassified, _ = scan.compare(found, rows)
+    assert not unclassified, (
+        f"{len(unclassified)} literal table(s) without a row. A table keyed by decision/window ids "
+        "or by provider/model names bakes a user or deployment choice into source (decisions 315, "
+        "457): move the data into a validated profile value, or add a row with its class and "
+        f"reason to tests/support/literal_table_inventory.json: {unclassified[:5]}"
+    )
+
+
+def test_no_row_outlives_its_table(found: list[scan.Table], rows: list[dict[str, Any]]) -> None:
+    _, stale = scan.compare(found, rows)
+    assert not stale, (
+        f"{len(stale)} inventory row(s) without a table in the source (the table was fixed or "
+        f"moved: delete its row and lower defect_pending_ceiling): {stale[:5]}"
+    )
+
+
+def test_row_keys_are_unique(rows: list[dict[str, Any]]) -> None:
+    keys = [row["key"] for row in rows]
+    assert len(keys) == len(set(keys))
+
+
+def test_rows_are_complete_and_their_reasons_are_real(
+    document: dict[str, Any], rows: list[dict[str, Any]]
+) -> None:
+    assert document["schema"] == scan.SCHEMA
+    reason_class: dict[str, set[str]] = defaultdict(set)
+    for row in rows:
+        assert set(row) == set(scan.ROW_FIELDS), row["key"]
+        assert row["class"] in scan.ACTIONS, row["key"]
+        assert row["action"] in scan.ACTIONS[row["class"]], row["key"]
+        assert len(row["reason"]) >= scan.MIN_REASON_LENGTH, row["key"]
+        # Only a defect names the task that removes it; an allowed literal has no owner.
+        assert bool(row["owner"]) == (row["class"] == "defect-pending"), row["key"]
+        reason_class[row["reason"]].add(row["class"])
+    assert all(len(classes) == 1 for classes in reason_class.values())
+    assert len({row["reason"] for row in rows}) == len(rows), "one reason copied across rows"
+
+
+def test_defect_pending_rows_only_fall(
+    document: dict[str, Any], rows: list[dict[str, Any]]
+) -> None:
+    pending = [row for row in rows if row["class"] == "defect-pending"]
+    assert len(pending) == document["defect_pending_ceiling"], (
+        "defect-pending rows may only fall; lower defect_pending_ceiling with the change that "
+        "deletes the table (a rise means a new table on a user value: move it to a profile)"
+    )
+
+
+def test_legacy_arm_grants_is_the_named_pending_defect(rows: list[dict[str, Any]]) -> None:
+    by_key = {row["key"]: row for row in rows}
+    row = by_key[LEGACY_GRANTS_KEY]
+    assert row["class"] == "defect-pending" and "530" in row["owner"]
+
+
+def test_the_patterns_find_what_they_are_for(
+    found: list[scan.Table], document: dict[str, Any]
+) -> None:
+    kinds = {table.kind for table in found}
+    assert {scan.KIND_DECISION_TABLE, scan.KIND_DECISION_SET, scan.KIND_NAME_TABLE} <= kinds
+    assert any(table.key == LEGACY_GRANTS_KEY for table in found)
+    assert document["patterns"]["decision_key"] and document["patterns"]["name_key"]

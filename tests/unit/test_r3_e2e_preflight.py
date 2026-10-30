@@ -86,6 +86,7 @@ route_a_accepted_outcomes: [picked, picked_none, pick_ambiguous, pool_empty]
 route_a_min_bound_keywords: 0
 store_copy_retries: 2
 expected_concepts: []
+zero_reference_allowed_reasons: []
 scratch_dir: .tmp/r3-run-preflight
 """
 
@@ -641,6 +642,129 @@ def test_no_concept_and_nothing_dropped_is_proven_without_assets(tmp_path: Path)
     job, terminal = trimmed([], [])
     job["record"]["merged_vlm"] = {"failure": None, "retrieval": {"sent": 0, "status": "ok"}}
     assert run(make_tree(tmp_path, job, terminal))["checks"]["references"]["status"] == "pass"
+
+
+AUTO_PROFILE = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", retrieval_mode="auto")
+ALL_ZERO_REASONS = ["no_concept_matched", "all_references_dropped"]
+
+
+def zero_concept_job() -> tuple[dict[str, Any], dict[str, Any]]:
+    job, terminal = trimmed([], [])
+    job["record"]["merged_vlm"] = {"failure": None, "retrieval": {"sent": 0, "status": "ok"}}
+    return job, terminal
+
+
+def test_s25_the_gen_vn_02_record_is_refused_whatever_reasons_are_allowed(tmp_path: Path) -> None:
+    # The 2026-10-29 smoke: retrieval skipped on an untrusted ledger, references 0. A skipped
+    # retrieval is a pipeline defect, never an allowed reason (decisions 531, 532).
+    job = real_job()
+    job["record"]["retrieval"] = {"reason": "ledger_untrusted", "status": "skipped"}
+    job_dir = make_tree(tmp_path, job, real_terminal())
+    for allowed in ([], ALL_ZERO_REASONS):
+        verdict = run(
+            job_dir,
+            cfg=config(zero_reference_allowed_reasons=allowed),
+            profile=AUTO_PROFILE,
+        )
+        assert ("references", "retrieval_skipped") in codes(verdict)
+        assert verdict["verdict"] == "FAIL"
+
+
+def test_s25_zero_references_with_retrieval_on_need_an_allowed_reason(tmp_path: Path) -> None:
+    job, terminal = zero_concept_job()
+    job_dir = make_tree(tmp_path, job, terminal)
+    # Retrieval off or undeclared in the profile: references are not enabled, nothing changes.
+    assert run(job_dir)["checks"]["references"]["status"] == "pass"
+    off = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", retrieval_mode="off")
+    assert run(job_dir, profile=off)["checks"]["references"]["status"] == "pass"
+    refused = run(job_dir, profile=AUTO_PROFILE, cfg=config(zero_reference_allowed_reasons=[]))
+    assert ("references", "references_zero") in codes(refused)
+    detail = refused["checks"]["references"]["detail"]
+    assert detail["zero_reason"] == "no_concept_matched" and detail["allowed_reasons"] == []
+    other = run(
+        job_dir,
+        profile=AUTO_PROFILE,
+        cfg=config(zero_reference_allowed_reasons=["all_references_dropped"]),
+    )
+    assert ("references", "references_zero") in codes(other)
+    allowed = run(
+        job_dir,
+        profile=AUTO_PROFILE,
+        cfg=config(zero_reference_allowed_reasons=["no_concept_matched"]),
+    )
+    assert allowed["checks"]["references"]["status"] == "pass"
+    assert allowed["checks"]["references"]["detail"]["zero_reason"] == "no_concept_matched"
+
+
+def test_s25_all_dropped_is_its_own_reason_and_a_sent_reference_is_untouched(
+    tmp_path: Path,
+) -> None:
+    job, terminal = trimmed([], [(ASSET_B, "dropped_not_editor_input")])
+    job_dir = make_tree(tmp_path / "dropped", job, terminal)
+    only_concept = config(zero_reference_allowed_reasons=["no_concept_matched"])
+    verdict = run(job_dir, profile=AUTO_PROFILE, cfg=only_concept)
+    assert ("references", "references_zero") in codes(verdict)
+    assert verdict["checks"]["references"]["detail"]["zero_reason"] == "all_references_dropped"
+    both = config(zero_reference_allowed_reasons=ALL_ZERO_REASONS)
+    assert run(job_dir, profile=AUTO_PROFILE, cfg=both)["checks"]["references"]["status"] == "pass"
+    sent, sent_terminal = trimmed([ASSET_A], [])
+    sent_dir = make_tree(tmp_path / "sent", sent, sent_terminal)
+    clean = run(sent_dir, profile=AUTO_PROFILE, cfg=config(zero_reference_allowed_reasons=[]))
+    assert clean["checks"]["references"]["status"] == "pass"
+
+
+def test_s25_unproven_zero_reason_is_refused_even_when_listed(tmp_path: Path) -> None:
+    # No merged record and no drops: the premise cannot be proven, so the core already FAILs.
+    job, terminal = trimmed([], [])
+    job["record"].pop("merged_vlm")
+    verdict = run(
+        make_tree(tmp_path, job, terminal),
+        profile=AUTO_PROFILE,
+        cfg=config(zero_reference_allowed_reasons=ALL_ZERO_REASONS),
+    )
+    assert ("references", "asset_count_unavailable") in codes(verdict)
+
+
+def test_s25_the_wrapper_refuses_a_record_that_names_no_reason_even_if_the_core_passed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Defence in depth: should the core ever pass a skipped retrieval, no listed reason admits it.
+    monkeypatch.setattr(
+        pf, "_check_references_core", lambda *args, **kwargs: {"references_sent": 0}
+    )
+    job = {"record": {"retrieval": {"status": "skipped", "reason": "ledger_untrusted"}}}
+    with pytest.raises(pf._CheckError) as refused:
+        pf.check_references(
+            job,
+            {},
+            SimpleNamespace(),  # type: ignore[arg-type]
+            [],
+            retrieval_mode="auto",
+            zero_reference_allowed_reasons=ALL_ZERO_REASONS,
+        )
+    assert refused.value.code == "references_zero"
+    assert refused.value.detail["zero_reason"] is None
+
+
+def test_s25_zero_reference_reasons_are_a_required_known_list() -> None:
+    import yaml
+
+    base = yaml.safe_load(CONFIG_TEXT)
+    del base["zero_reference_allowed_reasons"]
+    with pytest.raises(ValueError, match="zero_reference_allowed_reasons"):
+        pf.PreflightConfig.model_validate(base)
+    for bad in (["reason_unrecorded"], ["no_concept_matched", "no_concept_matched"], ["x"], [1]):
+        with pytest.raises(ValueError):
+            pf.PreflightConfig.model_validate({**base, "zero_reference_allowed_reasons": bad})
+    for good in ([], ["no_concept_matched"], ALL_ZERO_REASONS):
+        assert pf.PreflightConfig.model_validate({**base, "zero_reference_allowed_reasons": good})
+
+
+def test_s25_the_committed_example_config_lists_its_reasons_and_the_profile_mode_is_read() -> None:
+    loaded = pf.load_config(Path("configs/evaluation/r3-preflight.example.yaml"))
+    assert loaded.zero_reference_allowed_reasons == ("no_concept_matched",)
+    view, _ = pf.load_profile(Path.cwd(), "configs/evaluation/r3-gen-8gb.example.yaml")
+    assert view.retrieval_mode == "off"
 
 
 def test_skipped_retrieval_and_skipped_enhancement_are_named(tmp_path: Path) -> None:

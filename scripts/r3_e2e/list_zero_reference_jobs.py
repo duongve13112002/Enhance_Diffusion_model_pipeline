@@ -51,12 +51,23 @@ CAUSE_SKIPPED: Final = "retrieval_skipped"
 CAUSE_NONE_SENT: Final = "no_reference_sent"
 CAUSE_REFERENCES: Final = "has_references"
 
+# Protocol-bound: the reasons this tool can prove from a record why a retrieval that ran sent no
+# reference (S25, T-AUDIT-GATES). A skipped retrieval has no reason and is never allowed.
+REASON_NO_CONCEPT: Final = "no_concept_matched"
+REASON_ALL_DROPPED: Final = "all_references_dropped"
+REASON_UNRECORDED: Final = "reason_unrecorded"
+KNOWN_ZERO_REASONS: Final = (REASON_NO_CONCEPT, REASON_ALL_DROPPED)
+
 
 def _is_link(path: Path) -> bool:
     info = path.lstat()
     return stat.S_ISLNK(info.st_mode) or bool(
         getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
     )
+
+
+# The same check for sibling tools (``previous_job_gate``); the walk below keeps the private name.
+is_link = _is_link
 
 
 def job_files(run_dir: Path) -> list[Path]:
@@ -96,12 +107,41 @@ def _route_a(block: object) -> dict[str, Any] | None:
     }
 
 
+def zero_reference_reason(record: Mapping[str, Any]) -> str | None:
+    """Why a retrieval that ran sent no reference, from the record alone.
+
+    ``None`` for a skipped retrieval (the planner ledger was untrusted or retrieval did not run:
+    a pipeline defect under S25, never an allowed reason). ``no_concept_matched`` when the merged
+    retrieval answered with zero concepts, ``all_references_dropped`` when the bundle listed drops
+    and sent nothing, else ``reason_unrecorded``. The preflight proves a drop is deliberate; this
+    reader only names what the record shows.
+    """
+
+    retrieval = _mapping(record.get("retrieval"))
+    if retrieval.get("status") == "skipped":
+        return None
+    merged = _mapping(_mapping(record.get("merged_vlm")).get("retrieval"))
+    concepts = merged.get("sent")
+    if merged.get("status") == "ok" and type(concepts) is int and concepts == 0:
+        return REASON_NO_CONCEPT
+    dropped = _mapping(retrieval.get("reference_trim")).get("dropped")
+    if isinstance(dropped, list) and dropped:
+        return REASON_ALL_DROPPED
+    return REASON_UNRECORDED
+
+
 def describe(path: Path, run_dir: Path) -> dict[str, Any]:
     """One job record as the list row; a malformed record is refused, never skipped."""
 
     document = strict_json(read_bounded(path, MAX_RECORD_BYTES))
     if not isinstance(document, Mapping):
         raise ToolError("job_record_not_an_object")
+    return row_of(document, path, run_dir)
+
+
+def row_of(document: Mapping[str, Any], path: Path, run_dir: Path) -> dict[str, Any]:
+    """The list row of one already parsed ``job.json`` document."""
+
     record = _mapping(document.get("record"))
     retrieval = _mapping(record.get("retrieval"))
     references = retrieval.get("references")
@@ -123,6 +163,7 @@ def describe(path: Path, run_dir: Path) -> dict[str, Any]:
         "retrieval_reason": retrieval.get("reason"),
         "references": references if type(references) is int else None,
         "cause": cause,
+        "zero_reason": zero_reference_reason(record) if cause == CAUSE_NONE_SENT else None,
         "route_a": _route_a(record.get("concept_selection")),
     }
 

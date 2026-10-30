@@ -1,0 +1,123 @@
+{
+  "schema": "literal-table-inventory/1",
+  "purpose": "Reviewed list of literal grant/permission tables in src/image_correction (T-AUDIT-GATES G3; S23, decisions 315, 457). A table keyed by decision/window ids or by provider/model names is either an allowed literal (adapter-wiring, protocol-bound, artifact-bound, each with its reason) or a defect-pending row with its owner. A new table needs a row (a reviewer reads it); a row whose table is gone fails the test, so a fix must delete its row in the same change.",
+  "patterns": {
+    "decision_key": "(?:[0-9]{3,6}|(?:decision|window)[-_ ]?[0-9]+)",
+    "name_key": "(?:claude|anthropic|gemini|openai|gpt|qwen[0-9.]*|flux2?|sdxl|vllm|sglang|llama_cpp|haiku|sonnet|opus)(?:-[a-z0-9.\\-]+)?"
+  },
+  "defect_pending_ceiling": 1,
+  "rows": [
+    {
+      "key": "image_correction/claude_settings.py::<module>::decision-table::412,429,439,451",
+      "class": "defect-pending",
+      "action": "remove",
+      "owner": "T-LEGACY-GRANTS-DATA (decision 530)",
+      "reason": "LEGACY_ARM_GRANTS keeps the per-window Claude spend grants of windows 412, 429, 439 and 451 in source; a grant is a profile value (decision 315). Decision 530 moves it to data and deletes this table, and this row with it."
+    },
+    {
+      "key": "image_correction/vlm_provider_ids.py::<module>::decision-set::412,429,439,451",
+      "class": "artifact-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "PINNED_LEGACY_WINDOWS names the windows whose byte-frozen run overlays still spell the retired provider id claude-api; it grants nothing and only resolves that spelling for those pinned artifacts."
+    },
+    {
+      "key": "image_correction/wp8_contracts.py::AuthoritySettings::decision-set::125,131",
+      "class": "artifact-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "The WP8 authority block records which user decision included or excluded Qwen in a sealed evaluation manifest; the literals validate stored manifests and do not choose a route."
+    },
+    {
+      "key": "image_correction/concept_selection_schema.py::<module>::name-table::claude-api",
+      "class": "protocol-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "Read-side map from the provider spellings stored in v1/v2 concept-selection records to the canonical provider ids; it only reads old records."
+    },
+    {
+      "key": "image_correction/config.py::<module>::name-table::flux2-klein-9b",
+      "class": "artifact-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "License identity of the approved FLUX.2 Klein 9B artifact (non-commercial license); the model choice itself stays a profile value."
+    },
+    {
+      "key": "image_correction/flux_prompt_tokens.py::<module>::name-table::flux2-klein-4b",
+      "class": "artifact-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "The approved tokenizer manifest (path, digest, repository, revision) of the FLUX.2 Klein variant the managed listener loads, an immutable artifact identity; which variant runs is a profile value."
+    },
+    {
+      "key": "image_correction/gemini_models.py::<module>::name-table::gemini-3.1-flash-lite-image,gemini-3.1-flash-lite",
+      "class": "adapter-wiring",
+      "action": "keep",
+      "owner": "",
+      "reason": "Registry of the reviewed Gemini model ids inside the Gemini adapter module; a profile selects one, and an id outside the registry is refused."
+    },
+    {
+      "key": "image_correction/provider_windows.py::<module>::name-table::claude,gemini",
+      "class": "protocol-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "Closed map from a planner chain member kind to the provider behind it (a member not listed is refused); which members a deployment chains is a profile value and no grant or budget is in this table."
+    },
+    {
+      "key": "image_correction/verification_contracts.py::<module>::name-table::qwen,qwen-requirement-planner,anthropic,gemini,gemini-flash-lite-planner,gemini-",
+      "class": "protocol-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "Lineage allowlist for verifier independence: maps each provider id (and the retired spellings that stored records still carry) to its family; unknown ids are refused and no permission or budget is derived from it."
+    },
+    {
+      "key": "image_correction/vlm_backend.py::<module>::name-table::vllm,sglang",
+      "class": "adapter-wiring",
+      "action": "keep",
+      "owner": "",
+      "reason": "Per-kind protocol facts of the attached OpenAI-compatible VLM servers (adapter wiring); the profile chooses the kind and the endpoint."
+    },
+    {
+      "key": "image_correction/vlm_identity.py::<module>::name-table::llama_cpp,vllm,sglang",
+      "class": "adapter-wiring",
+      "action": "keep",
+      "owner": "",
+      "reason": "Weight format each VLM runtime serves, used to prove the served identity (adapter wiring); the runtime is a profile value."
+    },
+    {
+      "key": "image_correction/vlm_prompts.py::<module>::name-table::flux2,gemini",
+      "class": "artifact-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "Ids of the committed prompt-enhancer prompt files per target model family; the prompt files are digest-pinned artifacts."
+    },
+    {
+      "key": "image_correction/vlm_provider_ids.py::<module>::name-table::qwen,qwen-requirement-planner,claude-api",
+      "class": "protocol-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "Read-side alias table: a retired provider spelling in a stored record resolves to the canonical id; writers never emit the old spellings."
+    },
+    {
+      "key": "image_correction/vlm_runtime.py::<module>::name-table::llama_cpp,vllm,sglang",
+      "class": "adapter-wiring",
+      "action": "keep",
+      "owner": "",
+      "reason": "Pinned runtime versions and revisions per VLM runtime kind (adapter wiring); which runtime a deployment uses is a profile value."
+    },
+    {
+      "key": "image_correction/vlm_runtime.py::<module>::name-table::llama_cpp,vllm,sglang#2",
+      "class": "adapter-wiring",
+      "action": "keep",
+      "owner": "",
+      "reason": "The runtime adapter objects per VLM runtime kind (launch and health wiring); the adapter set is closed and the profile selects the kind."
+    },
+    {
+      "key": "image_correction/vlm_served_identity.py::<module>::name-table::llama_cpp,vllm,sglang",
+      "class": "adapter-wiring",
+      "action": "keep",
+      "owner": "",
+      "reason": "Which identity proofs each VLM runtime kind can give (adapter wiring); a runtime that cannot prove an identity reports it, never a silent default."
+    }
+  ]
+}

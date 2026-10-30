@@ -1043,6 +1043,8 @@ def _main_argv(tmp_path: Path) -> list[str]:
         str(tmp_path / "plan.json"),
         "--preflight-profile",
         "pf",
+        "--verdict-gate",
+        "configs/evaluation/r3-verdict-gate.example.yaml",
         "--confirm-live",
     ]
 

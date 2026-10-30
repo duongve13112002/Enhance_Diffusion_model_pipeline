@@ -1,0 +1,37 @@
+# Pre-run verdict gate (scripts/r3_e2e/previous_job_gate.py; T-AUDIT-GATES, S08 and S25). Every field
+# is required; a missing one is refused. Both GPU drivers (run_generation_e2e.py,
+# run_followup_edits.py) take this file as the required --verdict-gate argument and refuse to start
+# a run while an earlier job lacks its PM verdict (scripts/r3_e2e/pm_verdict.py) or, with the
+# upcoming profile's retrieval mode `auto`, while a latest generation attempt sent no reference
+# without an allowed reason. Only jobs of runs that finished BEFORE this one are read, so an
+# unattended batch (decision 508) is not stopped by its own earlier flows.
+#
+# false lets a run start without earlier verdicts; the run then prints "verdict_gate":
+# "not_required" on stderr, so the choice is never silent.
+required: true
+# The record beside each job.json (schema pm-verdict/1, written only by pm_verdict.py).
+verdict_file_name: pm-verdict.json
+# The PM's per-image outcome after opening the ORIGINAL input. The names are this project's
+# vocabulary: the intent was met, was not met, or cannot be judged from the image.
+allowed_verdicts:
+  - intent_met
+  - intent_not_met
+  - unverifiable
+# Project-relative directories below runs/ whose jobs need a verdict, besides the plan's own
+# output_root (always scanned). The PM lists the earlier smoke runs of the window here: smoke
+# runs use one output_root each, so a rerun in a new root would otherwise not see the old job.
+# A root that does not exist (the rental host has no laptop smoke runs) is listed as absent.
+scan_roots:
+  - runs/r3-smoke517-gen
+  - runs/r3-smoke517-gen2
+  - runs/r3-smoke517-src
+# Parser budgets: the most bytes of one JSON record or one image read, and the most jobs scanned
+# (more is refused, never cut).
+max_record_bytes: 4194304
+max_deliverable_bytes: 67108864
+max_jobs: 5000
+# Same meaning and values as zero_reference_allowed_reasons of configs/evaluation/
+# r3-preflight.example.yaml: with retrieval on, the reasons that may leave a generation job with
+# no sent reference. An explicit empty list admits none; a skipped retrieval is never admitted.
+zero_reference_allowed_reasons:
+  - no_concept_matched

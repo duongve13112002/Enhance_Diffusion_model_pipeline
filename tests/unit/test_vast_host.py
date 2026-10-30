@@ -1408,6 +1408,7 @@ ROUND_ORDER = (
     "plan-vlm-smoke",
     "arm-flux-ref-1",
 )
+VERDICT_GATE = "configs/evaluation/r3-verdict-gate.example.yaml"
 ARM_ROUTES = {
     "flow-edit": ("plan_edit", "r3-vast-edit-plan.json", "flux2-klein-images-edit"),
     "arm-qwen-image-10": (
@@ -1444,9 +1445,15 @@ def test_batch_d_edit_arms_are_required_never_optional_and_use_their_own_route()
             # The arm runs a derived plan (the first 10 cases); the bound plan is its input.
             derived = f".tmp/vast-arm-plans/{step_id.removeprefix('arm-')}.json"
             assert argv[argv.index("--plan") + 1] == derived
-            assert format_command(step.requires_files, context) == [profile.prompts[plan_key]]
+            assert format_command(step.requires_files, context) == [
+                VERDICT_GATE,
+                profile.prompts[plan_key],
+            ]
         else:
             assert argv[argv.index("--plan") + 1] == profile.prompts[plan_key]
+        # S08: every GPU driver step carries the verdict gate and needs its file on the host.
+        assert argv[argv.index("--verdict-gate") + 1] == VERDICT_GATE
+        assert VERDICT_GATE in format_command(step.requires_files, context)
         assert argv[argv.index("--source-approval") + 1] == profile.prompts["source_approval"]
         # A 10-case arm plan is a subset of the approved 30; the main edit flow is not.
         assert ("--approved-subset" in argv) is step_id.startswith("arm-"), step_id

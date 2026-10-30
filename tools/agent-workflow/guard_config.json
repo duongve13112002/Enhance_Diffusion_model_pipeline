@@ -67,7 +67,20 @@
   "question_guard": {
     "mode": "warn",
     "collection": "questions",
-    "verified_field": "verified"
+    "verified_field": "verified",
+    "checked_against_field": "checked_against",
+    "decision_pattern": "(?i)\\bdecisions?\\s+#?(\\d{1,4}[a-z]?)\\b",
+    "rule_pattern": "(?i)\\b(S\\d{2})\\b",
+    "decision_files": ["tasks/DECISIONS_INDEX.md", "tasks/archive/DECISIONS_INDEX-*.md"],
+    "decision_row_pattern": "(?m)^\\|\\s*(\\d{1,4}[a-z]?)\\s*\\|",
+    "rules_file": "tasks/USER_STANDING_RULES.md",
+    "rule_row_pattern": "(?m)^(S\\d{2})\\s*\\|",
+    "answered_dir": ".tmp/pm-state/board/questions",
+    "status_field": "status",
+    "answered_status": "answered",
+    "reopens_field": "reopens",
+    "reopen_evidence_pattern": "(?is)^\\s*user words\\s*:\\s*[\"'“‘«].{3,}",
+    "min_option_chars": 12
   },
   "ps_error": {
     "mode": "warn",

@@ -58,6 +58,14 @@ def _regex(value: Any, where: str) -> str:
     return str(value)
 
 
+def _group_regex(value: Any, where: str) -> str:
+    """A regular expression with exactly one capture group (the id the hook extracts)."""
+    _regex(value, where)
+    if re.compile(value).groups != 1:
+        raise ConfigError(f"{where} must have exactly one capture group")
+    return str(value)
+
+
 def _bool(value: Any, where: str) -> bool:
     if not isinstance(value, bool):
         raise ConfigError(f"{where} must be true or false, got {value!r}")
@@ -226,7 +234,24 @@ SCHEMA = _section(
             {"mode": _mode(MODES), "marker_dir": _relative_dir, "lint_command": _text}
         ),
         "question_guard": _section(
-            {"mode": _mode(MODES), "collection": _text, "verified_field": _text}
+            {
+                "mode": _mode(MODES),
+                "collection": _text,
+                "verified_field": _text,
+                "checked_against_field": _text,
+                "decision_pattern": _group_regex,
+                "rule_pattern": _group_regex,
+                "decision_files": _list(_relative_dir),
+                "decision_row_pattern": _group_regex,
+                "rules_file": _relative_dir,
+                "rule_row_pattern": _group_regex,
+                "answered_dir": _relative_dir,
+                "status_field": _text,
+                "answered_status": _text,
+                "reopens_field": _text,
+                "reopen_evidence_pattern": _regex,
+                "min_option_chars": _positive_int,
+            }
         ),
         "ps_error": _section({"mode": _mode(WARN_MODES), "patterns": _list(_regex)}),
         "eol": _section({"mode": _mode(WARN_MODES), "check_after_shell": _bool}),

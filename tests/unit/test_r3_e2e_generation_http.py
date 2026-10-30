@@ -477,6 +477,8 @@ def test_the_cli_flag_reaches_run_live(monkeypatch: pytest.MonkeyPatch, tmp_path
         "--confirm-live",
         "--preflight-profile",
         DOUBLE_PROFILE,
+        "--verdict-gate",
+        "configs/evaluation/r3-verdict-gate.example.yaml",
     ]
     assert drv.main([*base, "--service-client", "configs/client.yaml"]) == 0
     assert seen["service_client"] == Path("configs/client.yaml")

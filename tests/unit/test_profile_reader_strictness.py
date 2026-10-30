@@ -211,6 +211,7 @@ NON_PROFILE_SAFE_LOADS: dict[str, str] = {
     "scripts/verify_evidence_bindings.py": "reads a profile only to check its bindings; no re-dump",
     "scripts/retrieval_eval/acceptance.py": "retrieval acceptance profile; no call-limit key",
     "scripts/r3_e2e/preflight_check.py": "preflight tool config with its own schema",
+    "scripts/r3_e2e/tool_config.py": "verdict-gate tool config; own schema, repeated keys refused",
     "scripts/r3_e2e/pcr2_measure.py": "harness profile; call_budget is an int checked by hand",
     "src/image_correction/host_service_set.py": "host resource set; no call-limit key",
     "src/image_correction/vlm_diagnostic.py": "diagnostic case file; no call-limit key",

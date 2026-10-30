@@ -818,6 +818,8 @@ def test_the_subset_flag_needs_an_approval_and_does_not_skip_the_approval_check(
             "--approved-subset",
             "--preflight-profile",
             "configs/preflight/none.yaml",
+            "--verdict-gate",
+            "configs/evaluation/r3-verdict-gate.example.yaml",
             "--confirm-live",
         ]
     )
@@ -872,6 +874,8 @@ def _preflight_arguments(plan: Path, approval: Path | None, root: Path) -> Any:
             *([] if approval is None else ["--source-approval", str(approval)]),
             "--preflight-profile",
             "configs/preflight/none.yaml",
+            "--verdict-gate",
+            "configs/evaluation/r3-verdict-gate.example.yaml",
             "--confirm-live",
         ]
     )
@@ -910,6 +914,8 @@ def test_main_refuses_an_edit_template_with_the_closed_code(
             "configs/r3-vast-edit-plan.json",
             "--preflight-profile",
             "configs/preflight/none.yaml",
+            "--verdict-gate",
+            "configs/evaluation/r3-verdict-gate.example.yaml",
             "--confirm-live",
         ]
     )

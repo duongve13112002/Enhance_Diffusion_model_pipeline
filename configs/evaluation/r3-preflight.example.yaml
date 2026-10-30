@@ -61,6 +61,15 @@ route_a_accepted_outcomes:
 # bound_assets). Fewer FAILs route_a_vacuous (an all-pool_empty run, or a pick that bound nothing,
 # proves nothing about the arm). 0 disables the floor.
 route_a_min_bound_keywords: 1
+# S25 (references 0 = pipeline bug; T-AUDIT-GATES): with the profile's generation_pipeline.retrieval
+# mode `auto`, a job that ends with no sent reference FAILs references_zero unless the record
+# proves one of these reasons: no_concept_matched (the merged retrieval answered with zero
+# concepts) or all_references_dropped (every reference was dropped, each drop proven deliberate by
+# the references check). The PM sets the list per window; an explicit empty list admits none; the
+# field itself is required. A skipped retrieval (retrieval_skipped, e.g. an untrusted ledger) is
+# never admitted.
+zero_reference_allowed_reasons:
+  - no_concept_matched
 # Extra copy attempts when the knowledge store's database, WAL or shm files change while they are
 # copied (a concurrent knowledge job); still unstable after these attempts FAILs
 # store_copy_unstable. The live store is never opened.
