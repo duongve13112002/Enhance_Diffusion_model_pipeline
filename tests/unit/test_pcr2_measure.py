@@ -66,6 +66,7 @@ from tests.unit.route_a_doubles import (
     overlay_values,
     reply,
 )
+from tests.unit.test_claude_escalation import Clock
 from tests.unit.test_route_a_config import stack
 from tests.unit.test_route_a_provider import Lease, VlmClientDouble, owned
 
@@ -1137,7 +1138,6 @@ def test_the_ledger_admits_forty_measurement_calls_refuses_the_41st_and_gates_ru
         ClaudeBudgetExhaustedError,
     )
     from image_correction.claude_usd_budget import ClaudeUsdCall
-    from tests.unit.test_claude_escalation import Clock
 
     root = _root(project_tmp)
     measurement = _settings(PC_R1).claude

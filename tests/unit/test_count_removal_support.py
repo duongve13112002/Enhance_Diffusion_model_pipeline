@@ -65,6 +65,7 @@ from image_correction.support_preview import (
 from tests.support.partial_off import without_partial_results
 from tests.unit.test_count_removal import (
     COUNT_REGION,
+    COUNTED,
     SIDE,
     T1_PROMPT,
     column_masks,
@@ -73,6 +74,7 @@ from tests.unit.test_count_removal import (
     sam_candidates,
     t1_ledger,
 )
+from tests.unit.test_missing_object_placement import SAT, WRONG, validate_plan, verdicts
 from tests.unit.test_support_assembly import SamExecutor, _capabilities, _mask, _request
 from tests.unit.test_support_preview import settings as preview_settings
 
@@ -385,8 +387,6 @@ def mixed_count_request(other_mask: bytes, *, selected: tuple[str, ...] = ("cand
     """A count removal plus an approved local edit of the red cup, from one frozen preview."""
 
     from image_correction.observation_audit import EditProposal, assemble_audit_plan
-    from tests.unit.test_count_removal import COUNTED
-    from tests.unit.test_missing_object_placement import SAT, WRONG, validate_plan, verdicts
 
     ledger = t1_ledger()
     other = EditProposal(

@@ -63,6 +63,9 @@ from scripts.r3_e2e import preflight_check as pf
 from scripts.r3_e2e.tool_config import ToolError
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.claude_fixtures import escalation_budget
+from tests.unit.test_gemini_generator import gemini_settings
+from tests.unit.test_generation_output_size import block, local
+from tests.unit.test_generation_reference_send import SEND, encode, gradient, record
 
 NOW = datetime(2026, 9, 19, 10, 0, tzinfo=UTC)
 ORIGINAL = "5aa87187776a4cb260cda974a8db5d579111183d4e8167c15a358bc17cb5686a"
@@ -2256,7 +2259,6 @@ def with_send(
     """Give the good job the ``reference_send`` its one sent asset (ASSET_A) would record."""
 
     from image_correction.generation_reference_send import plan_reference_send
-    from tests.unit.test_generation_reference_send import SEND, encode, gradient, record
 
     data = encode(gradient(width, height))
     made = record(1, data, width, height).model_copy(update={"reference_asset_id": ASSET_A})
@@ -2282,7 +2284,6 @@ def test_a_recorded_send_plan_is_reported_and_an_older_job_without_one_still_pas
 def test_a_missing_send_plan_fails_when_references_went_to_a_self_hosted_generator(
     tmp_path: Path,
 ) -> None:
-    from tests.unit.test_generation_reference_send import SEND
 
     declared = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", reference_send=SEND)
     job = good_job()
@@ -2461,7 +2462,6 @@ def test_a_send_record_with_a_bad_type_is_refused_with_a_closed_code(
 
 def test_the_send_record_must_carry_the_loaded_profiles_settings(tmp_path: Path) -> None:
     from image_correction.generation_reference_send import reference_send_problem
-    from tests.unit.test_generation_reference_send import SEND
 
     send = with_send(good_job())
     assert reference_send_problem(send, [ASSET_A], SEND) is None
@@ -2500,8 +2500,6 @@ def with_size(
     sent reference (the send record's own identity when the job has one)."""
 
     from image_correction.generation_output_size import ReferenceDims, plan_output_size
-    from tests.unit.test_gemini_generator import gemini_settings
-    from tests.unit.test_generation_output_size import block, local
 
     record = job["record"]
     sent = record.get("reference_send", {}).get("sent")
@@ -2522,7 +2520,6 @@ def with_size(
 
 
 def sized_profile(**updates: Any) -> pf.ProfileView:
-    from tests.unit.test_generation_output_size import block
 
     return pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", output_size=block(**updates))
 

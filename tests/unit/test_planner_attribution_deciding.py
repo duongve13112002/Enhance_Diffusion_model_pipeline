@@ -38,7 +38,12 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.requirement_planner import PlannerProviderKind, merged_review_ledger
 from tests.unit.claude_fixtures import message
-from tests.unit.test_claude_escalation import PLAN_JOB, dropped_negation_payload, plain
+from tests.unit.test_claude_escalation import (
+    PLAN_JOB,
+    dropped_negation_payload,
+    plain,
+    planner_service,
+)
 from tests.unit.test_haiku_escalation import (
     MISSING_COUNT,
     RETYPED_NEGATIVE,
@@ -177,7 +182,6 @@ async def test_a_repair_that_drops_a_requirement_decides_with_its_own_code(tmp_p
 @pytest.mark.asyncio
 async def test_local_only_failure_has_no_standing_ledger() -> None:
     qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [CATCH_ALL, CATCH_ALL])
-    from tests.unit.test_claude_escalation import planner_service
 
     result = await planner_service(None, qwen).plan(plain())
     record = record_of(result)
@@ -258,7 +262,6 @@ async def test_a_deadline_keeps_every_completed_attempt_with_its_detail(tmp_path
 
 @pytest.mark.asyncio
 async def test_concurrent_plans_keep_separate_attempts(tmp_path: Path) -> None:
-    from tests.unit.test_claude_escalation import planner_service
 
     async def one(outputs: list[str]) -> Any:
         return await planner_service(

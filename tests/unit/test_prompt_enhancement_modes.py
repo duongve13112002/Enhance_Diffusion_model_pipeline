@@ -42,6 +42,8 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
 from image_correction.vlm_selection import PromptEnhancementSettings
+from tests.unit.test_image_generation import client_settings, generated
+from tests.unit.test_image_generation import settings as generation_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 ORIGINAL = "a red fox, no hat, twilight"
@@ -643,8 +645,6 @@ def test_property_value_changes_are_never_equivalent(names: list[str], extra: st
 
 
 def client_pieces() -> tuple[Any, Any, Any, Any]:
-    from tests.unit.test_image_generation import client_settings, generated
-    from tests.unit.test_image_generation import settings as generation_settings
 
     return client_settings, generated, generation_settings, normalize_generation
 

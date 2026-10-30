@@ -34,6 +34,7 @@ from image_correction.provider_windows import (
     edit_windows,
     window_grants_edit,
 )
+from tests.unit.test_call_limit_null import STACKS
 
 PLANNER = "merged_vlm_primary"
 VERIFIER = "verification_primary"
@@ -367,7 +368,6 @@ def test_property_only_the_exact_local_or_granted_claude_id_passes(spelling: str
 def test_no_committed_legacy_overlay_grants_the_edit_verifier(name: str) -> None:
     # Counterexample 2, each committed legacy window: the loader fills verification_primary into
     # the grant list, and the gate still refuses it as an edit verification role.
-    from tests.unit.test_call_limit_null import STACKS
 
     settings = STACKS[name]()
     arm = settings.claude.escalation.primary_vlm_arm

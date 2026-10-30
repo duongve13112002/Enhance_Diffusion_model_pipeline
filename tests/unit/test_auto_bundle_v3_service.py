@@ -34,6 +34,7 @@ from tests.unit.test_knowledge_auto_bundle_service import (  # noqa: F401  (fixt
     NOW,
     _activate,
     _expect_error,
+    _jpeg,
     _KeywordEmbedding,
     _operation_files,
     _png,
@@ -313,7 +314,6 @@ async def test_an_oversized_concept_blob_is_dropped_not_served(
 async def test_concept_path_blob_integrity_fails_closed(
     project_root: Path, project_tmp: Path, case: str
 ) -> None:
-    from tests.unit.test_knowledge_auto_bundle_service import _jpeg
 
     runtime = _runtime(project_root, project_tmp)
     store = KnowledgeStore(

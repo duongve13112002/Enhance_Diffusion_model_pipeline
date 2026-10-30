@@ -14,6 +14,7 @@ import pytest
 
 from image_correction import auto_reference_access as access
 from image_correction.correction_jobs import AutoReferenceRevokedError, CorrectionJobStoreError
+from tests.unit import test_reviewed_ledger_simulation as fixture
 from tests.unit.test_auto_reference_a8 import WAIT, peer_for
 from tests.unit.test_auto_reference_authority import prepared_at
 from tests.unit.test_auto_reference_one_door import first_image, gate_read
@@ -282,7 +283,6 @@ def test_local_revocation_can_run_while_b_is_paused_in_store_io(tmp_path, monkey
 async def test_lineage_validation_under_b_and_unrelated_write_impact(
     tmp_path, project_root, monkeypatch
 ):
-    from tests.unit import test_reviewed_ledger_simulation as fixture
 
     oracle = Connections(monkeypatch)
     owned = tmp_path / ".tmp" / "tests" / "fixture"

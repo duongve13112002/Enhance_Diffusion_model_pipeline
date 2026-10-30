@@ -52,6 +52,7 @@ from tests.support.precision import (
 )
 from tests.support.source_root import source_environment, source_root
 from tests.support.tracked_configs import tracked_configs
+from tests.unit import test_knowledge_auto_bundle_service as fixture
 from tests.unit.test_local_editor import backend_config, make_request
 from tests.unit.test_r3_precision import ROOT, fixture_snapshot
 
@@ -134,7 +135,6 @@ async def test_true_tf32_index_build_and_auto_bundle_freeze_agree(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tests.unit import test_knowledge_auto_bundle_service as fixture
 
     original = fixture._runtime
 

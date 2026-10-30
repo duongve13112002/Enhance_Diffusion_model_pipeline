@@ -23,6 +23,7 @@ from tests.unit.test_generation_reference_verification import (
     ScriptedVerifier,
     reply,
     retrieved,
+    verify,
     with_settings,
 )
 from tests.unit.test_generation_retrieval import Service, _client, _retrieve, retrieval_settings
@@ -119,7 +120,6 @@ def test_an_untrusted_ledgers_requirements_never_reach_the_verifier() -> None:
 
 
 def test_a_trusted_ledgers_requirements_still_reach_the_verifier() -> None:
-    from tests.unit.test_generation_reference_verification import retrieved, verify
 
     bundle, images, ledger = retrieved()
     verifier = ScriptedVerifier()

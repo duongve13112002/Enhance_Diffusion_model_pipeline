@@ -16,6 +16,8 @@ from image_correction import openai_embeddings as embeddings
 from image_correction.admitted_threads import OperationAdmission, current_admission
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.requirement_runtime import auto_reference_stage_from_settings
+from tests.unit.test_auto_reference_synthesis import _absent, _placement
+from tests.unit.test_missing_object_placement import cat_reply
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -94,8 +96,6 @@ def test_automatic_add_synthesis_preserves_configured_semantic_veto_override() -
 
 def test_automatic_add_without_semantic_guard_spends_no_placement_call() -> None:
     from tests.unit.auto_reference_doubles import ScriptedPlacement
-    from tests.unit.test_auto_reference_synthesis import _absent, _placement
-    from tests.unit.test_missing_object_placement import cat_reply
 
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
     payload = _with_references(_references(synthesize_absent_add=True))

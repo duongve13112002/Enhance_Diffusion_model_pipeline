@@ -39,6 +39,7 @@ from image_correction.visual_composition import (
 from image_correction.visual_verifier import VisualVerificationUnverifiedError
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import ROOT
+from tests.unit.test_count_routes import CLAUDE, CLAUDE_PROFILE, block, count_role_on
 from tests.unit.test_gemini_edit_profiles import composed, edit_raw, load, refused, with_path
 
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -197,7 +198,6 @@ def test_the_claude_edit_attest_overlay_changes_only_the_list_and_makes_the_appr
 )
 def test_a_claude_count_counter_needs_claude_listed(attesting: list[str], listed: bool) -> None:
     from image_correction.config import RuntimeSettings, load_runtime_settings
-    from tests.unit.test_count_routes import CLAUDE, CLAUDE_PROFILE, block, count_role_on
 
     payload = load_runtime_settings(CLAUDE_PROFILE, ROOT).settings.model_dump(mode="python")
     payload["count_verification"] = block(route="claude", claude=CLAUDE)

@@ -28,6 +28,7 @@ from image_correction.gpu_preflight import RUN_KINDS, _calls_precision_owner
 from image_correction.gpu_preflight_profile import load_preflight_profile
 from image_correction.paths import ProjectPaths
 from tests.support.tracked_configs import copy_tracked_tree, tracked_configs
+from tests.unit.test_gpu_preflight import Doubles, rows
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
@@ -351,7 +352,6 @@ def test_the_preflight_refuses_a_non_empty_count_set_output_unless_resume_names_
     project_tmp: Path,
 ) -> None:
     script = _load("gpu_gate_count_sets_fresh", SCRIPTS / "r3_e2e" / "generate_count_sets.py")
-    from tests.unit.test_gpu_preflight import Doubles, rows
 
     plan = SimpleNamespace(set_id="set-a")
     layout = script.layout_of(plan)
@@ -423,8 +423,6 @@ def _isolated_root(project_tmp: Path) -> Path:
 
 def _with_doubles(monkeypatch: pytest.MonkeyPatch, **changes: Any) -> None:
     """Labelled doubles for the artifact, GPU and lease probes; every other check is real."""
-
-    from tests.unit.test_gpu_preflight import Doubles
 
     original = gpu_preflight.run_preflight
     doubles = Doubles(**changes)

@@ -42,6 +42,7 @@ from image_correction.requirement_planner import (
 from tests.config_factories import make_requirement_planner_service
 from tests.unit.test_planner_contract_v3 import (
     CAT_CHAIR,
+    ROOT,
     VASE,
     VASE_ITEMS,
     Item,
@@ -189,7 +190,6 @@ def test_prompt_illustrations_state_their_own_indexes() -> None:
 
 
 def test_illustration_sentences_are_not_registered_probe_prompts() -> None:
-    from tests.unit.test_planner_contract_v3 import ROOT
 
     for path in (ROOT / "tasks").glob("*.md"):
         if path.name.startswith("R3_PLANNER_CONTRACT"):

@@ -26,6 +26,15 @@ from image_correction.editor_contracts import ReferenceSupport
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.references import BindingStrength
 from tests.unit.test_auto_reference_stage import _references
+from tests.unit.test_auto_references import (
+    _allocate,
+    _edited,
+    _evidence,
+    _finalize,
+    _material,
+    _outcome,
+    _passed,
+)
 from tests.unit.test_reference_pass_execution import (
     execute,
     support_request,
@@ -229,7 +238,6 @@ def test_job_owned_atomic_budget_survives_reopen_failure_and_cancellation(
 def test_scoped_allocation_identity_keeps_original_evidence(reverse: bool) -> None:
     from image_correction.audit_plan import EditOperationKind
     from tests.unit.auto_reference_doubles import ScriptedJudge
-    from tests.unit.test_auto_references import _allocate, _edited, _finalize, _material, _passed
 
     plan, evidence = _edited(
         [
@@ -505,7 +513,6 @@ def test_an_unlimited_job_budget_counts_every_call_and_never_refuses(project_tmp
 
 def test_the_unlimited_marker_is_omitted_unless_set_and_excludes_a_remainder() -> None:
     from image_correction.auto_reference_evidence import AutoReferenceEvidence
-    from tests.unit.test_auto_references import _evidence
 
     plain = _evidence((), built=None)
     assert "execution_extra_vlm_calls_unlimited" not in plain.model_dump(mode="json")
@@ -544,7 +551,6 @@ def test_enabled_auto_two_object_chain_real_scoped_allocation(
     from image_correction.auto_references import allocate_references, finalize_result
     from image_correction.support_assembly import ReferenceImageEvidence
     from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle
-    from tests.unit.test_auto_references import _evidence, _material, _outcome
     from tests.unit.test_correction_jobs import create_job, store
     from tests.unit.test_reference_pass_execution import VisualDouble
 

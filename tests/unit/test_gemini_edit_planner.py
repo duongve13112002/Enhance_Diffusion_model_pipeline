@@ -59,8 +59,10 @@ from tests.unit.merged_vlm_service_doubles import (
     service_for,
     step_for,
 )
+from tests.unit.test_concept_cards import names_payload, settings
 from tests.unit.test_gemini_edit_verifier import spend_planner_call
 from tests.unit.test_gemini_vlm_provider import SpyLoader, response
+from tests.unit.test_merged_vlm_contract import request
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
@@ -368,7 +370,6 @@ def test_a_stage_the_provider_was_not_built_for_is_refused(project_tmp: Path) ->
 
 def test_the_merged_reply_schemas_project_without_their_local_only_bounds() -> None:
     from image_correction.merged_vlm_contract import project_merged_reply_schema
-    from tests.unit.test_merged_vlm_contract import request
 
     for plan_required in (True, False):
         schema = project_merged_reply_schema(request(plan_required=plan_required))
@@ -446,7 +447,6 @@ def test_the_card_parser_re_enforces_the_caption_count_minitems_stated(
     captions: list[str], image_count: int
 ) -> None:
     from image_correction.concept_cards import ConceptCardError, parse_card_response
-    from tests.unit.test_concept_cards import names_payload, settings
 
     card = settings()
     payload = {"names": names_payload(card), "captions": captions}

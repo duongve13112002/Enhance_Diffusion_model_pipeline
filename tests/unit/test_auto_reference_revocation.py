@@ -44,6 +44,7 @@ from image_correction.editor_contracts import EditorResult, EditorResultStatus
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from tests.support.source_root import source_root
 from tests.unit.auto_reference_doubles import NOW, ScriptedJudge
+from tests.unit.test_auto_reference_artifacts import populate
 from tests.unit.test_auto_reference_execution import Stored, _prepare, _resolved, _support
 from tests.unit.test_auto_references import _passed
 from tests.unit.test_support_assembly import SamExecutor, _approved, _mask
@@ -355,7 +356,6 @@ else:
 
 
 def test_final_acceptance_checks_tombstone_in_its_transaction(tmp_path: Path) -> None:
-    from tests.unit.test_auto_reference_artifacts import populate
     from tests.unit.test_correction_jobs import store
 
     job_store = store(tmp_path)
@@ -528,7 +528,6 @@ async def test_absent_references_retention_lifecycle(
 ) -> None:
     import image_correction.correction_jobs_api as api
     from image_correction.config import RuntimeSettings, load_runtime_settings
-    from tests.unit.test_auto_reference_artifacts import populate
     from tests.unit.test_auto_reference_config import ROOT, _dev
     from tests.unit.test_correction_runtime import composed_runtime
 

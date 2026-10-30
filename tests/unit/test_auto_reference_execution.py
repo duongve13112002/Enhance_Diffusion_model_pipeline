@@ -81,6 +81,7 @@ from tests.registry_authority_fixtures import (
 from tests.unit.auto_reference_doubles import NOW, BuiltBundle, Ref, ScriptedJudge, build_bundle
 from tests.unit.auto_reference_placement_fixture import addition_fixture, attested_addition_store
 from tests.unit.test_auto_reference_stage import _references
+from tests.unit.test_auto_references import _passed
 
 # Module level on purpose: this module defines @given tests, and importing it inside a
 # running @given body (property tests reach _support) fails Hypothesis' nested_given check.
@@ -772,7 +773,6 @@ def test_a_stored_authorization_never_carries_an_overlay(tmp_path: Path, field: 
 
 def test_finalize_applies_the_configured_identity_bound(tmp_path: Path) -> None:
     from image_correction.correction_jobs import AutoReferenceRevokedError
-    from tests.unit.test_auto_references import _passed
 
     support = _support()
     stored = Stored(tmp_path, support)
@@ -853,7 +853,6 @@ def test_finalize_times_the_identity_judge_calls_as_one_stage(
     # Review finding 3 (decision 305.1): the identity calls after a pipeline run are timed
     # with the timing clock (never the deadline clock) and kept beside the run's own stages.
     from image_correction.correction_pipeline import StageTiming
-    from tests.unit.test_auto_references import _passed
 
     support = _support()
     stored = Stored(tmp_path, support)

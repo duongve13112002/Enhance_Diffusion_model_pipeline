@@ -83,6 +83,7 @@ from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.support.module_view import ModuleView
 from tests.unit.test_requirement_planner import invocation
 from tests.unit.test_requirement_planner import valid_payload as incomplete_coverage_payload
+from tests.unit.test_sqlite_driver import policy
 
 ROOT = Path(__file__).resolve().parents[2]
 DUMMY_KEY = "unit-test-diagnostic-key-never-sent"
@@ -1724,8 +1725,6 @@ async def test_sqlite_provenance_contention_leaves_loop_available(
     """Replay SOL-1 with an exclusive native lock and a heartbeat releasing it."""
     import threading
     from contextlib import closing
-
-    from tests.unit.test_sqlite_driver import policy
 
     diagnostic = settings()
     ledger = GeminiCallLedger(

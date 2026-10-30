@@ -52,6 +52,7 @@ from image_correction.route_a_evidence import RouteAPick
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.auto_reference_doubles import Ref
 from tests.unit.claude_fixtures import FakeClient, message
+from tests.unit.test_claude_merged_escalation import rows
 from tests.unit.test_claude_reference_verifier import ORIGINAL_SHA, build, window_used
 from tests.unit.test_generation_reference_verification import (
     ScriptedVerifier,
@@ -776,7 +777,6 @@ def test_claude_refill_calls_are_counted_in_the_window_under_their_own_role(
     assert result.status == "verified" and record is not None
     assert sent(result.bundle) == ["hat-1", "cat-2"] and record.provider_id == "claude"
     assert len(fake.calls) == 2 and window_used(store) == 2
-    from tests.unit.test_claude_merged_escalation import rows
 
     ledger_rows = rows(store)
     assert {role for _, role, _ in ledger_rows} == {CLAUDE_REFERENCE_VERIFY_ROLE}

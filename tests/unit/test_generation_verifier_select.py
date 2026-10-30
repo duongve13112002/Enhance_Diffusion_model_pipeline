@@ -74,7 +74,8 @@ from tests.unit.generation_pipeline_doubles import GENERATOR, resolved_submissio
 from tests.unit.test_claude_arm_config import arm_raw
 from tests.unit.test_claude_arm_config import overlaid as arm_overlaid
 from tests.unit.test_claude_arm_ledger import WIDE, admission
-from tests.unit.test_claude_escalation import ScriptedClaude, controller_for
+from tests.unit.test_claude_escalation import ScriptedClaude, controller_for, merged
+from tests.unit.test_count_routes import _generation_route, _verdict
 from tests.unit.test_generation_pipeline_runtime import JOB, stages
 from tests.unit.test_generation_verification_escalation import (
     claude_reply,
@@ -151,8 +152,6 @@ def test_the_arm_profile_with_the_claude_verifier_loads_and_the_arm_table_names_
 
 def test_the_tracked_verifier_overlay_on_the_arm_profile_loads_and_names_window_439() -> None:
     import yaml
-
-    from tests.unit.test_claude_escalation import merged
 
     raw = arm_overlaid("dev")
     overlay = yaml.safe_load(
@@ -791,7 +790,6 @@ def test_a_gate_whose_verifier_may_not_attest_attests_nothing_and_says_unqualifi
 
 
 def test_a_qualified_route_attests_a_local_count_row_but_never_a_primary_claude_one() -> None:
-    from tests.unit.test_count_routes import _generation_route, _verdict
 
     _, report = _verdict(None)
     route = _generation_route(report)
@@ -840,8 +838,6 @@ async def _claude_report(root: Path) -> Any:
 
 def test_a_local_report_under_the_primary_gate_is_not_marked_primary() -> None:
     import dataclasses
-
-    from tests.unit.test_count_routes import _verdict
 
     verdict, report = _verdict(PRIMARY_GATE)
 
@@ -1125,8 +1121,6 @@ def overlay_payload(*, claude_verifier: bool = True) -> dict[str, Any]:
 
     import yaml
 
-    from tests.unit.test_claude_escalation import merged
-
     raw = arm_overlaid("dev")
     if claude_verifier:
         raw = merged(raw, yaml.safe_load(VERIFIER_OVERLAY.read_text(encoding="utf-8")))
@@ -1294,6 +1288,25 @@ def test_build_production_stages_follows_the_profile_verifier_provider(
     assert local._escalation_factory is not None
     assert local._verifier_source.new_record().as_record()["window_decision"] is None
     assert local._verifier_source._attesting_providers == ("local",)
+
+
+@pytest.mark.usefixtures("no_merged_step")
+@pytest.mark.parametrize("listed", [["claude", "local"], ["local", "claude"]])
+def test_the_local_verifier_source_takes_the_profiles_attesting_list_verbatim(
+    project_tmp: Path, listed: list[str]
+) -> None:
+    from image_correction.generation_pipeline_runtime import build_production_stages
+
+    raw = overlay_payload(claude_verifier=False)
+    raw["verification"]["attesting_providers"] = listed
+    resolved, ledger = composed(project_tmp, raw)
+    assert list(resolved.settings.verification.attesting_providers) == listed
+
+    local = build_production_stages(resolved, requirement_runtime=requirement_runtime_of(ledger))
+
+    assert isinstance(local._verifier_source, LocalGenerationVerifierSource)
+    assert local._verifier_source._attesting_providers == tuple(listed)
+    assert local._count_gate.verifier_may_attest is ("local" in listed)
 
 
 @pytest.mark.usefixtures("no_merged_step")

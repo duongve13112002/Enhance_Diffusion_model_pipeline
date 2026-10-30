@@ -50,6 +50,8 @@ from image_correction.count_source_counter import (
     source_count_user_text,
 )
 from image_correction.qwen_client import QwenClientError, QwenValidatedResult
+from tests.unit.test_claude_count_route import _reserve
+from tests.unit.test_claude_escalation import ledger_at
 
 VLM = SourceCounterIdentity("vlm", "1" * 64)
 CLAUDE = SourceCounterIdentity("claude", "2" * 64)
@@ -536,8 +538,6 @@ def test_a_re_ask_is_a_new_reservation_under_the_same_worst_case_job_cap(
 ) -> None:
     # The real ledger: the first call id is single-use, the re-ask's id is new, and both
     # count against the one per-job count cap (decision 321(2) worst-case reservation).
-    from tests.unit.test_claude_count_route import _reserve
-    from tests.unit.test_claude_escalation import ledger_at
 
     store = ledger_at(project_tmp)
     source = source_image(tmp_path)

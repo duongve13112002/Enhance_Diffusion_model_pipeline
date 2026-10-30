@@ -75,7 +75,7 @@ from tests.unit.route_a_doubles import (
     stage_for,
 )
 from tests.unit.test_claude_arm_config import arm_raw
-from tests.unit.test_claude_escalation import controller_for
+from tests.unit.test_claude_escalation import controller_for, escalation_settings
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
@@ -301,7 +301,6 @@ def test_a_stage_for_another_window_role_or_model_is_not_composed(project_tmp: P
 def test_a_profile_without_the_arm_switch_does_not_compose_the_stage(project_tmp: Path) -> None:
     from image_correction.claude_arm_manifest import ArmJobManifest
     from tests.unit.route_a_doubles import selection_settings
-    from tests.unit.test_claude_escalation import escalation_settings
 
     controller, _, _ = controller_for(project_tmp, configured=escalation_settings())
 

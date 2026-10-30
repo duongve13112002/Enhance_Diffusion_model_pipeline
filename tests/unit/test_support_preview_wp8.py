@@ -8,6 +8,7 @@ from image_correction.wp8_evaluation import WP8EvaluationError, debit_for_row, r
 from image_correction.wp8_live import run_support_preview_phase
 from tests.unit.test_wp8_evaluation import wp8_root  # noqa: F401
 from tests.unit.test_wp8_live import C03, fork_row, live, phase_names
+from tests.unit.test_wp8_live_runtime import Child, Launcher, Readiness
 
 
 def test_preview_rerun_is_integrity_checked_idempotent_and_pre_debit(wp8_root):  # noqa: F811
@@ -52,7 +53,6 @@ def test_owned_sam_preview_lifecycle_closes_five_sessions_and_failure(wp8_root):
     from image_correction.wp8_live import _support_preview_specs
     from image_correction.wp8_live_io import InfrastructureStopError
     from image_correction.wp8_live_runtime import owned_services
-    from tests.unit.test_wp8_live_runtime import Child, Launcher, Readiness
 
     env = live(wp8_root)
     profile = env.run.profile("sdxl-images-edit-plan")
