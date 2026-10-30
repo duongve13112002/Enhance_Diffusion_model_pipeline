@@ -431,7 +431,7 @@ PINNED_OVERLAY_SHA256 = {
     # Decision 465 (root 56b41863) added one line to this overlay, the 2026-11 month key equal to
     # 2026-10 (100.0); 621d8b14... is the sha before that line. Merge of 56b41863 into
     # R3-CONFIG-CLEANUP: re-pinned to the bytes with that line, the only difference.
-    "claude-haiku-primary-arm": "0b7d0a045a12a20f0628ef90ec19f175bb07cf756d6dee0e838dbe752a3984e1",
+    "claude-haiku-primary-arm": "0bcd0d375798a5130cc4b720d217a653d13fc83aee5536cf52bd0bc617d22bb7",
     "claude-haiku-primary-verifier": (
         "ff9cf0bb32cc769411bc63bc04d78ffe14f617e9c726ff518bf3e7a009a8cf25"
     ),
@@ -684,31 +684,38 @@ POST_R1_DIGESTS = {
 # reproduces. Digests before: MERGED dev+bare 4122aece..., arm412 c46db10a..., base439 5c63f1d7...,
 # pc_r1 70588eed..., pc_r2 e589b5e0..., local bb555b95..., linux-h200+bare 58370e75..., arm412
 # ae1e5c86...; PRE_UNTRUSTED dev+bare 10eed5ea... (listed with that dict).
+# Decision 543 (T-PLANNER-EFFORT-543): the byte-pinned arm overlay now sets ``claude.
+# max_output_tokens`` 16384 (was 8192), which moved exactly the five compositions that include it
+# (arm412, base439, pc_r1, pc_r2, linux-h200+arm412) in both dicts and nothing else. Digests
+# before (decision 540), MERGED: arm412 e209d9e4..., base439 0dbd4c6e..., pc_r1 095303d1...,
+# pc_r2 864d38362..., linux-h200+arm412 aca3a958...; PRE_UNTRUSTED: arm412 7a855f0e..., base439
+# a5d1ed08..., pc_r1 454a933f..., pc_r2 d9554ec9..., linux-h200+arm412 815474b2.... The test sets
+# the cap back to 8192 (``_revert_decision_540``) and every older pin still reproduces (checked).
 MERGED_DIGESTS = {
     "dev+bare": "017c975976e94a8538175b2d4a8c0de2407c411fa5584e1387d015ab302680a6",
-    "dev+arm412": "e209d9e48e1d0cd679400bc4e8785c271bcf0aa8f056230f798cdcad19785ac3",
-    "dev+base439": "0dbd4c6e8874b4de912a49c7625d30564fdd1b45acd11c4bbd7e53afce810874",
-    "dev+pc_r1": "095303d1e42fcbb57713469cc72f41925675b295da26b3f007e962e577530c92",
-    "dev+pc_r2": "864d38362e930dbe9359289419295522c59be09de11e3ee7e32256aad202758f",
+    "dev+arm412": "524180ce16f13d84cec5bb359d1fb35509689ca9aa6b6d00b333525296049126",
+    "dev+base439": "0d315fdf98927d4ffafabee698425a1cd3aff6491af8f3c0af4453b1cd886d0a",
+    "dev+pc_r1": "f3b61a35fce3a8e8c1fcb20f84548a6edf6aa500d8fdf80a94a56b3900752efb",
+    "dev+pc_r2": "ddeefa075d507af622975a48c86a55a4ac9fee39461345159c175f488ffec939",
     "dev+local": "1f5876edd0ca77a1ea4791d0d373b1d68929846cc04051cfc068e37d5b77e3ea",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
     "linux-h200+bare": "e3e0e0b63988307beda5d306172a4806f4a5da4dfcc2f8ece3dbe524ee251306",
-    "linux-h200+arm412": "aca3a9583e0aac98425e68e5ca73174ac8923a78f85124b131d0b75e0b45c77d",
+    "linux-h200+arm412": "787023a6690f23ea143a9d014f746cba68b123a6ff8acf7b63f027cef5d2c187",
 }
 # The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition; since
 # decision 540 they still carry the per-role inference table (the test reverts it afterwards).
 PRE_UNTRUSTED_DIGESTS = {
     "dev+bare": "799b097be0afec0e5fa1b541a8eef1cd8a298429d3febe7bae12627c6d6d20be",
-    "dev+arm412": "7a855f0e77f048685615ebc340d97c588140792a0a8fcd64922b1e7609f8ed6f",
-    "dev+base439": "a5d1ed08a9cd5904b250d66410ebb014370c622d24c5a7924c805016ae4de04e",
-    "dev+pc_r1": "454a933fd7cc0daeb37b55c94fe69a8cee26b8ce43845a0cbb30208a2ff3d681",
-    "dev+pc_r2": "d9554ec9d4833ea39f0cf7ee39edbbbaf4ec11dd7912c704175156caa070c486",
+    "dev+arm412": "0eaf518f9d61d5e5b1bb625cb9104550900e89c246ccc62eafa147bde5f1b2d7",
+    "dev+base439": "6213d9e55b4199008cef61fe37760d01f7d470693a676e3bb75177734882169a",
+    "dev+pc_r1": "e162b67ef354d768ca28c296b756b2393d016700f250d6af6639c61abf9d4518",
+    "dev+pc_r2": "e49b688692c7d990e7020ee6ca87fbb72f80f3030a2fdda25232a6b8c69b4295",
     "dev+local": "dab43398a46b117984cd540b581d4642aa8248d74be0b7d338ec9b4628dbf036",
     "linux-h200+bare": "da8acb08d65e4dd46b1da879ebc7a08addd44a54578e5675617ddc76ee307daa",
-    "linux-h200+arm412": "815474b26ae52c7a608f9e1455b21a283509aeb88d2406d3cef4bb9d332dddcf",
+    "linux-h200+arm412": "12dc880080c6f29e32624520bde6cb7afa943965165f83b57e093b69bdfabb3f",
 }
 
 

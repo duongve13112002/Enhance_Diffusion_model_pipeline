@@ -60,6 +60,7 @@ OVERLAY = ROOT / "configs/overlays/claude-haiku-primary-arm.example.yaml"
 VERIFIER_OVERLAY = ROOT / "configs/overlays/claude-haiku-primary-verifier.example.yaml"
 ROUTE_A_OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
 MEASUREMENT_OVERLAY = ROOT / "configs/overlays/route-a-measurement.example.yaml"
+PLANNER_AB_OVERLAY = ROOT / "configs/overlays/planner-effort-ab.example.yaml"
 CONCEPTS_OVERLAY = ROOT / "configs/overlays/merged-concepts.example.yaml"
 MANIFEST = ROOT / "configs/evaluation/haiku-arm-jobs.example.json"
 ARM_ROLE = "merged_vlm_primary"
@@ -287,6 +288,11 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
                 "max_calls_per_key_per_day",
             }
             assert block["escalation"]["primary_vlm_arm"]["authorizing_decision"] == "451"
+            continue
+        if path == PLANNER_AB_OVERLAY:
+            # The planner effort A/B overlay (decision 540) keeps the whole escalation block off
+            # and names no role or window.
+            assert block["escalation"] == {"enabled": False}
             continue
         assert block["escalation"]["roles"][ARM_ROLE] == {"enabled": False}, path.name
         assert block["escalation"]["primary_vlm_arm"] == NULL_ARM, path.name

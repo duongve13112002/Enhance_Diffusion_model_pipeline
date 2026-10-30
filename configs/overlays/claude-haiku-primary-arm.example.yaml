@@ -42,7 +42,10 @@ claude:
   # must each be one of these and have a USD price row.
   approved_model_ids: [claude-haiku-5-5]
   # Merged replies carry a plan, one reason per concept and a prompt; thinking counts toward it.
-  max_output_tokens: 8192
+  # Decision 543 (re-pin, after decision 540): 16384, was 8192, which cut a planner reply during
+  # adaptive thinking (e2e-027). Only this value and its comment moved; the window, call limits and
+  # evidence are unchanged, and the finished 412/429/451 windows are not rerun.
+  max_output_tokens: 16384
   # SDK transport retries are not counted in the 60-call window but do weigh the day and job caps
   # (decision 321(2)); the profile bounds them.
   sdk_max_retries: 0

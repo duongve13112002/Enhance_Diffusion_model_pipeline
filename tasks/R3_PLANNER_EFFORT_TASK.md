@@ -94,7 +94,7 @@ Unchanged on purpose: Gemini/Qwen/local-VLM `max_output_tokens` (other blocks), 
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
 |---|---|---|---|---|---|
-| Output cap | `claude.max_output_tokens` | `StrictInt ge=1`, `<=` snapshot max (capabilities) | 16384 in 5 base profiles + 2 unpinned overlays + A/B overlay; pinned 412 overlay keeps 8192 | `test_claude_output_cap_profiles`, `test_claude_role_inference::test_committed_wire_unchanged`; refusal in `test_claude_config` leaf sweep | configurable |
+| Output cap | `claude.max_output_tokens` | `StrictInt ge=1`, `<=` snapshot max (capabilities) | 16384 in 5 base profiles + 2 unpinned overlays + A/B overlay; the pinned 412 overlay kept 8192 until decision 543 (below) | `test_claude_output_cap_profiles`, `test_claude_role_inference::test_committed_wire_unchanged`; refusal in `test_claude_config` leaf sweep | configurable |
 | Thinking mode / budget / display / effort per role | `claude.role_inference.<12 roles>.{thinking_mode,thinking_budget_tokens,thinking_display,effort}` | closed table, every row and field required, coherent per row, capability-checked per row, budget < `max_output_tokens` | all 12 rows in 5 base profiles | `test_claude_role_inference` (per-role request, planner `low` leaves others), `test_claude_config` (per-field override and refusal, unknown/missing row, old global keys refused), capability mismatch per role | configurable |
 | Summary storage switch and cap | `claude.thinking_evidence.{enabled,max_bytes_per_call}` | required; `enabled` iff a row is `summarized`; cap `ge=1` | off + 32768 (base); on in the A/B overlay | cap and coherence tests in `test_claude_role_inference`, leaf sweep in `test_claude_config` | configurable |
 | Count-route identity | `claude_route_identity` binds the `count` row | n/a | n/a | `test_the_count_roles_inference_row_changes_the_route_digest_and_no_other_row_does` | protocol-bound |
@@ -103,24 +103,44 @@ Unchanged on purpose: Gemini/Qwen/local-VLM `max_output_tokens` (other blocks), 
 
 Reserve (computed): about USD 0.0082 per Haiku attempt at 16384 (x1.1, x attempts), twice the 8192 reserve; windows are call-count keyed, so no window refuses earlier.
 
-## AUTO PROGRESS 2026-10-30T19:17:07+07:00 (PreCompact, trigger=auto)
+## Decision 543 (T-PLANNER-EFFORT-543): re-pin `claude-haiku-primary-arm` to 16384
+
+Kind code; R-261, R-259. User answer to `q-20261030-439-output-cap`: "1. Ok nha" = option A.
+
+**Step 0 (brief fully specified, nothing unknown):** unknowns none; plan = one value in the overlay, recompute every pin that binds it, update the two "8192 exception" tests and two doc sentences; finish line = the listed test sets green and the 439 window, call limits and evidence untouched.
+
+**Why:** at 8192 the planner's adaptive thinking cut the e2e-027 reply (`max_tokens` stop). Decision 540 raised every base profile and unpinned overlay to 16384 and left this byte-pinned overlay at 8192 until the user decided. The finished 412/429/451 windows are not rerun; the overlay comment records this.
+
+**Changed:** `configs/overlays/claude-haiku-primary-arm.example.yaml` (`claude.max_output_tokens` 8192 -> 16384 plus a decision-543 comment; nothing else). The window (`authorizing_decision`, `arm_id`, `max_window_calls` 60, `repair_attempts`, job manifest and its digest), the day, job and API-error caps, the USD block and every other pinned overlay are byte-unchanged; `max_output_tokens` is not part of the ledger window identity or the `ArmLimits` limits hash, so recorded receipts and the 439 window key do not move.
+
+**Pins moved (old -> new, first 8 hex; full values in the tests):**
+
+| Pin | Old (540) | New (543) |
+|---|---|---|
+| overlay file sha256 (`PINNED_FILES`, `PINNED_OVERLAY_SHA256`) | 0b7d0a04 | 0bcd0d37 |
+| call_limit_null RESOLVED 412 / 429 / 439 / 451 | d38a553f / 00ce8371 / 91636976 / f849b01c | 4ca004e0 / 93ca9389 / bd9828e9 / 2b7703cd |
+| RESOLVED 439-attest / 451-attest | 13ca6d8b / 7e45310d | ec12fe6c / 4c4ad780 |
+| PRE_UNTRUSTED 412 / 429 / 439 / 451 | 5a00f9c0 / 7652aa52 / c8676bc9 / f7031c47 | 5a1bce14 / 2da9d600 / 6b22957a / d7b564e6 |
+| PRE_UNTRUSTED 439-attest / 451-attest | dd520d9e / 609b5a12 | 55ed1030 / 3eee0904 |
+| vlm_provider_neutral MERGED arm412 / base439 / pc_r1 / pc_r2 / linux-h200+arm412 | e209d9e4 / 0dbd4c6e / 095303d1 / 864d3836 / aca3a958 | 524180ce / 0d315fdf / f3b61a35 / ddeefa07 / 787023a6 |
+| PRE_UNTRUSTED arm412 / base439 / pc_r1 / pc_r2 / linux-h200+arm412 | 7a855f0e / a5d1ed08 / 454a933f / d9554ec9 / 815474b2 | 0eaf518f / 6213d9e5 / e162b67e / e49b6886 / 12dc8800 |
+
+More than the brief's "1 line + 2 pins": the stack digests of the six stacks (and five compositions) that include the overlay moved too. Unmoved: claude-escalation, dev, linux-h200, dev+bare, dev+local, linux-h200+bare (verified, same digests). Proof: in each new dump `claude.max_output_tokens` set back to 8192 reproduces the decision-540 pin of all 6 + 6 stacks and all 5 + 5 compositions (scratch script, run once before the edits to the tables).
+
+**Tests adjusted:** `test_token_limit_config` (`CLAUDE_LIMITS` exception removed), `test_claude_output_cap_profiles` (`PINNED_AT_8192` removed; the arm overlay must now carry the cap), decision-543 comments above the pin tables. Two failures found in the arm/config sets came from the decision-540 A/B overlay, not from this change, and were fixed with test-only edits: `test_claude_arm_config` (the A/B overlay has `escalation: {enabled: false}` and no `roles`) and `test_r3_config_499` (`planner-effort-ab.example.yaml` added to `CLOUD_OPT_IN_FILES`, it states `allow_cloud: true`).
+
+**Docs:** `configs/README.md` and `docs/generation-pipeline.md` sentences ("keeps 8192") now say the overlay was re-pinned by decision 543.
+
+**Cost:** reserve about USD 0.0082 per Haiku attempt (doubles, as for the base profiles); windows are call-count keyed.
+
+**Tests (all through `test_slot.py`, `-p no:randomly`; `-n 2` except `test_evidence_hash_scopes` alone with `-n 0`):** `test_call_limit_null`, `test_vlm_provider_neutral`, `test_attest_listing_paths`, `test_token_limit_config`, `test_claude_output_cap_profiles`, `test_auto_reference_off_golden` 760 passed; `test_claude_arm_config` 85 passed + 1 fixed (rerun 312 passed together with `test_json_depth` and `test_r3_config_499`, which also had 1 fixed); `test_measurement_day_caps` 12; `test_pcr2_measure` 197; `test_reply_excerpt_profiles` 43; `test_route_a_config` 102; `test_route_a_runtime` 11; `test_config_key_effect` 24; `test_evidence_hash_scopes` 96 passed (13 min, slow by nature; two earlier `-n 2` runs were stopped by the background time limit and their processes stopped by PID, not a failure). No failing test remains.
+**Lint:** `ruff check` on the 6 changed test files: `All checks passed!`; `ruff format --check`: `6 files already formatted`. mypy: no `src` Python changed (only tests; project mypy scope is `src/`), a mypy run on two test files was stopped and is `not_run`. Mutants: `not_run` (no logic changed, only one config value, pins and test constants; the pin tests are the proof).
+**Not run:** a full configs sweep beyond the files that name the overlay or its stacks; full suite (CI is canonical). No Git write, no network, no paid call.
+
+## AUTO PROGRESS 2026-10-30T22:39:03+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort):
   - `## r3-planner-effort-20261030`
-  - `M configs/claude-vlm.example.yaml`
-  - `M configs/dev.yaml`
-  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
-  - `M configs/evaluation/r3-gen-8gb.example.yaml`
-  - `M configs/linux-h200.yaml`
-  - `M configs/overlays/claude-escalation.example.yaml`
-  - `M configs/overlays/claude-merged-escalation.example.yaml`
-  - `M scripts/claude_vlm_smoke.py`
-  - `M scripts/negation_vlm_spike.py`
-  - `M scripts/retrieval_eval/concept_route_claude.py`
-  - `M src/image_correction/claude_capabilities.py`
-  - `M src/image_correction/claude_client.py`
-  - `M src/image_correction/claude_settings.py`
-  - `M src/image_correction/count_qualification.py`
-  - `... 9 more lines`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\tests\unit\test_planner_effort_ab.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\scripts\planner_effort_ab.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\configs\evaluation\planner-effort-ab-20261030.json`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\configs\overlays\planner-effort-ab.example.yaml`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\.tmp\planner-effort\hashes.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\tasks\R3_PLANNER_EFFORT_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\tests\unit\test_claude_role_inference.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\tests\unit\test_claude_count_route.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\tests\unit\test_claude_client.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\tests\unit\test_claude_config.py`
-- last assistant text: Status: the background test run finished; I'm reading its result, then writing the A/B script.
+  - `M configs/overlays/claude-haiku-primary-arm.example.yaml`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\configs\overlays\claude-haiku-primary-arm.example.yaml`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\tasks\R3_PLANNER_EFFORT_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\.tmp\planner-effort\mutate.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\tests\unit\test_claude_role_inference.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\tests\unit\test_claude_config.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\.tmp\planner-effort\groupC.txt`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\tests\unit\test_auto_reference_off_golden.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\tests\support\config_effect_allowlist.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\src\image_correction\claude_client.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-effort\tests\unit\test_r3_gen_8gb_profile.py`
+- last assistant text: T-PLANNER-EFFORT is done and nothing is committed: 16384 cap, per-role effort and thinking, thinking summaries in evidence, and the A/B harness are all in the worktree. Tests, lint and mypy pass; the A/B script was not run. - **What changed:** 'claude.max_output_tokens' is 16384 in the 5 base profiles and the 2 unpinned overlays. Thinking and effort come from a required 12-row 'claude.role_inference' table; the old global keys are refused. Summaries go to 'claude-<token>.thinking.json' and are only on in 'planner-effort-ab.example.yaml'. - **Pinned files:** the pinned overlays are 'claude-haik ...

@@ -20,9 +20,9 @@ from tests.support.tracked_configs import tracked_configs
 ROOT = Path(__file__).resolve().parents[2]
 NEW_CAP = 16384
 PLANNER_AB_OVERLAY = ROOT / "configs/overlays/planner-effort-ab.example.yaml"
-# Byte-pinned by decision 412 (its job manifest binds the overlay digest): it keeps 8192 until the
-# user decides a re-pin; the report names it (decision 540, PM go).
-PINNED_AT_8192 = {"configs/overlays/claude-haiku-primary-arm.example.yaml": 8192}
+# The byte-pinned decision-412 arm overlay kept 8192 under decision 540; decision 543 re-pinned it
+# to the same cap, so the whole committed set is uniform.
+ARM_OVERLAY = "configs/overlays/claude-haiku-primary-arm.example.yaml"
 # A 31-day month is the shortest share of the credit the even-daily pacing allows per day.
 DAYS_IN_LONGEST_MONTH = 31
 
@@ -54,13 +54,12 @@ def test_the_committed_claude_blocks_are_the_expected_set() -> None:
         "configs/overlays/claude-merged-escalation.example.yaml",
         "configs/overlays/planner-effort-ab.example.yaml",
     } <= names
-    assert set(PINNED_AT_8192) <= names
+    assert ARM_OVERLAY in names
 
 
-def test_every_committed_claude_block_has_the_new_cap_except_the_pinned_overlay() -> None:
+def test_every_committed_claude_block_has_the_new_cap_including_the_pinned_arm_overlay() -> None:
     caps = {name: block["max_output_tokens"] for name, block in claude_blocks().items()}
-    expected = {name: PINNED_AT_8192.get(name, NEW_CAP) for name in caps}
-    assert caps == expected
+    assert caps == dict.fromkeys(caps, NEW_CAP)
 
 
 def test_a_full_profile_names_every_role_row_explicitly() -> None:
