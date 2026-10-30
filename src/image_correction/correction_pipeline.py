@@ -132,6 +132,7 @@ from image_correction.verification_contracts import (
     VerificationReport,
     VerificationValidationContext,
 )
+from image_correction.visual_verifier import VisualVerificationUnverifiedError
 
 _REASON_CODE = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 MAX_PIPELINE_REASONS = 128
@@ -1700,6 +1701,7 @@ class CorrectionPipeline:
                 )
 
         visual: VerificationReport | None = None
+        unverified_reason: str | None = None
         # An editor-placed report is NEEDS_REVIEW only for its unverifiable exterior; the
         # visual requirement check still runs and the result gate settles it (decision 291a).
         if technical.outcome is TechnicalOutcome.PASSED or is_editor_placed_shape(technical):
@@ -1762,6 +1764,11 @@ class CorrectionPipeline:
                     compiled=compiled,
                     error=error,
                 )
+            except VisualVerificationUnverifiedError as unverified:
+                # Decision 527: an arm window that did not admit the verification leaves the
+                # result unverified with the closed reason; never a pass, never a fallback.
+                visual = None
+                unverified_reason = unverified.reason
             except Exception as error:
                 return _result(
                     work,
@@ -1878,7 +1885,9 @@ class CorrectionPipeline:
             work,
             _map_final_status(decision.status),
             PipelineStage.RESULT_GATE,
-            decision.reason_codes,
+            decision.reason_codes
+            if unverified_reason is None
+            else tuple(dict.fromkeys((*decision.reason_codes, unverified_reason))),
             key,
             disposition,
             compiled=compiled,

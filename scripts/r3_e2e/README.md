@@ -488,12 +488,18 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
   `completed` job is a pass only with its stored automatic disposition and the delivered image
   written as `deliverable.<ext>`; otherwise the case is `evidence_incomplete`. A job paused for a
   person (plan or candidate review) is recorded, never waited on. An edit plan may carry
-  `policy.allow_cloud: true` only on a profile that runs the decision-412 Haiku primary arm
-  (`claude.escalation.roles.merged_vlm_primary` with its declared window, merged step on,
-  `policy.allow_cloud` true) and enables no hosted surface but ledgered Claude ones: no Gemini or
-  third-party editor route, no `editor.gemini` (set `enabled: false`), no Gemini planner member or
-  fallback, no VLM diagnostic; the verifier is `local` or `claude`. Anything else, or a field the
-  gate cannot read, is refused before a service starts (`plan_cloud_edit_unsupported`); the plan
+  `policy.allow_cloud: true` only on a profile with a provider window that grants the edit planner
+  (today the decision-412 Haiku primary arm: `claude.escalation.roles.merged_vlm_primary` with its
+  declared window, merged step on, `policy.allow_cloud` true) and that enables no hosted surface
+  whose provider lacks an adapter and window grant (decisions 526-528, `provider_windows.py`): no
+  Gemini or third-party editor route, no `editor.gemini` (set `enabled: false`), no Gemini planner
+  member or fallback, no VLM diagnostic; the verifier is `local` or `claude`, and `claude` only when
+  the window lists `verification_primary` in its own `granted_roles` (a legacy 412/429/439/451
+  window never grants it). Anything else, or a field the gate cannot read, is refused before a
+  service starts (`plan_cloud_edit_unsupported`; the failure JSON adds `detail`, one of
+  `cloud_policy_off`, `merged_step_off`, `no_window`, `edit_provider_unsupported`,
+  `edit_verifier_not_granted`, `hosted_surface_not_ledgered`, `profile_unreadable`). A spent window
+  makes the edit verification `window_exhausted`: the case ends `needs_review`, never a pass. The plan
   readers (`register_arm_jobs`, the preflight) check form only. The flag opens no cloud editor and no
   fallback, and `gemini_success_budget` stays 0. A plan with `allow_cloud: false` on the arm profile
   runs as before (the merged step then refuses `claude_setup_refused`, so the arm makes no call).

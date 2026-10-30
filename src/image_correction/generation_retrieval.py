@@ -911,22 +911,52 @@ def check_identity_unreferenced(
     prompt's ancestor-key negation is not read here, so such an IDENTITY caps (fail-closed).
     """
 
+    return check_unreferenced_identity_finding(
+        ledger,
+        original=original,
+        sent_requirement_ids=sent_requirement_ids,
+        settings=settings,
+    ).capped
+
+
+@dataclass(frozen=True, slots=True)
+class IdentityCapFinding:
+    """Whether the job gets cap ``identity_unreferenced`` and the IDENTITY requirements behind it.
+
+    ``items`` is empty when the cap has no listable cause (a ledger of another prompt or an
+    unprovable negative scope): nothing can then be asked about it, so the model-memory pass
+    (decisions 347, 514) never waives such a cap."""
+
+    capped: bool
+    items: tuple[LedgerRequirement, ...] = ()
+
+
+def check_unreferenced_identity_finding(
+    ledger: RequirementLedger,
+    *,
+    original: PromptEnvelope,
+    sent_requirement_ids: Collection[str],
+    settings: GenerationAcceptanceSettings,
+) -> IdentityCapFinding:
+    """The allowlist of :func:`check_identity_unreferenced`, with the requirements it capped on."""
+
     if settings.identity_without_reference == "uncapped" or not is_trusted_generation_ledger(
         ledger
     ):
-        return False
+        return IdentityCapFinding(False)
     identities = [item for item in ledger.requirements if item.kind is RequirementKind.IDENTITY]
     if not identities:
-        return False
+        return IdentityCapFinding(False)
     if ledger.original_prompt_sha256 != original.sha256:
         # The spans below index ``original``; a ledger of another prompt proves nothing.
-        return True
+        return IdentityCapFinding(True)
     try:
         negative = ledger_negative_scope(ledger, original=original)
     except NegationScopeUnprovenError:
-        return True
+        return IdentityCapFinding(True)
     kinds = {item.id: item.kind for item in ledger.requirements}
     sent = frozenset(sent_requirement_ids)
+    unreferenced: list[LedgerRequirement] = []
     for item in identities:
         if item.id in negative:
             continue
@@ -938,8 +968,8 @@ def check_identity_unreferenced(
             target for target in item.depends_on if kinds.get(target) is RequirementKind.ENTITY
         }
         if not entities & sent:
-            return True
-    return False
+            unreferenced.append(item)
+    return IdentityCapFinding(bool(unreferenced), tuple(unreferenced))
 
 
 def _json_quote_view(raw: str) -> tuple[str, list[int], list[int]]:
@@ -1071,9 +1101,11 @@ __all__ = [
     "GenerationKeywordSet",
     "GenerationRetrievalDisabledError",
     "GenerationRetrievalOutcome",
+    "IdentityCapFinding",
     "build_generation_keyword_set",
     "build_retrieval_request",
     "check_identity_unreferenced",
+    "check_unreferenced_identity_finding",
     "combined_ledger_sha256",
     "keyword_gate",
     "original_prompt_envelope",

@@ -1850,6 +1850,8 @@ generation_pipeline:
   request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
   place_identity: {mode: "off", reference_roles: [], landmark_names: []}
   variant_selection: {mode: "off", tie_rule: highest_ranked}
+  # T-E2f (decisions 347, 352, 514), declared explicitly, off (see dev.yaml).
+  model_memory_pass: {mode: "off", confirmers: [], min_confirmers: null, require_distinct_providers: false, max_calls_per_job: 8, stage_seconds: 180, max_image_pixels: 16777216, max_image_bytes: 16777216}
   # GEN-CORRECT (R-008, R-165): optional correction of the selected candidate after
   # generation, with the job's own ledger and frozen reference bundle (no second plan or
   # retrieval). mode off runs generation alone (Q-3: run it alone first); after_generation also

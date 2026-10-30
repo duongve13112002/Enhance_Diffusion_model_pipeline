@@ -1431,6 +1431,8 @@ generation_pipeline:
   request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
   place_identity: {mode: "off", reference_roles: [], landmark_names: []}
   variant_selection: {mode: "off", tie_rule: highest_ranked}
+  # T-E2f (decisions 347, 352, 514), declared explicitly, off (see dev.yaml).
+  model_memory_pass: {mode: "off", confirmers: [], min_confirmers: null, require_distinct_providers: false, max_calls_per_job: 8, stage_seconds: 180, max_image_pixels: 16777216, max_image_bytes: 16777216}
   # GEN-CORRECT (R-008, R-165): declared explicitly (AUDIT-GEN F5); mode off runs generation
   # alone. after_generation also needs provider_profile_id and an artifact_root below runs.
   correction:

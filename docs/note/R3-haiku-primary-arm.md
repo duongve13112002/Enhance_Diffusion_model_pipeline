@@ -34,6 +34,8 @@ The PM pre-registers the jobs: `scripts/r3_e2e/register_arm_jobs.py --plan <plan
 
 The edit driver (`scripts/r3_e2e/run_generation_e2e.py`) accepts an edit plan with `allow_cloud: true` only on an arm profile whose other hosted surfaces are ledgered Claude ones (`edit_cloud_permitted`; the allowlist is in [the driver README](../../scripts/r3_e2e/README.md)). The shared `editor.gemini` adapter must be off in that profile; the committed `dev` profile keeps it on and is refused. Tests: `tests/unit/test_r3_e2e_edit_driver.py` (CPU, doubles plus the real `dev` + overlay settings).
 
+Decisions 526-528 (see [the neutral-edit note](R3-vlm-edit-neutral.md)): the gate now reads the profile's window (`provider_windows.py`) instead of a Claude literal; the edit verifier is booked as `verification_primary` in this same window (a legacy window 412/429/439/451 never grants it; a new window must list it in `granted_roles`), and a spent window leaves the edit unverified (`window_exhausted`). The ledger, store and manifest code and every stored literal are unchanged.
+
 ## Verification status
 
 CPU tests with labelled doubles only (`tests/unit/test_claude_arm_*.py`; a `no_network` guard fails any socket). No live Claude call, key read, GPU run or paid run has happened; Haiku plan quality is `not_run`. Any paid run needs the user's per-run go (decision 365).

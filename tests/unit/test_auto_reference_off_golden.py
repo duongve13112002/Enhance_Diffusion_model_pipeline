@@ -366,6 +366,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # branch). Merged with E1, T-F4 and E3 the pin is recomputed with this test's own procedure;
     # deleting that one key from the resolved identity payload reproduces the pre-merge digest
     # (23268879... dev, checked).
+    # T-E2f QA fix (decisions 315, 514): the required ``generation_pipeline.model_memory_pass``
+    # block (mode off) is a change of its own; 023de00a... is the previous digest. Proof: deleting
+    # that key from the resolved identity payload reproduces it (test_vlm_provider_neutral).
     # T-R259 (decision 512): see the comment above the table; 023de00a... is the previous digest.
     # R3-AUTO-B1 (R-028, decision 512): the required ``correction.global_structure`` block (eleven
     # pixel-metric parameters) moves all nine pins with the D1
@@ -373,7 +376,11 @@ EXPECTED_PROFILE_DIGESTS = {
     # Proof: deleting that key and ``clarification`` from each resolved identity payload
     # reproduces the previous pin of every profile below (recomputed with this test's own
     # procedure).
-    "configs/dev.yaml": "b694449e2547b778da738962fe0b4607037f46ff278b00100d73612fe57c7700",
+    # MERGE-E1-SYNC: the pin carries the E2f block and all root blocks (change-kind ceilings,
+    # ``clarification``, ``global_structure``). Deleting all of them reproduces 023de00a...; only
+    # the root blocks, the E2f pin 7d16c9cc...; only ``model_memory_pass``, the root pin
+    # b694449e... (tasks/R3_FEATURES_E_TASK.md, Integration merge E1-SYNC).
+    "configs/dev.yaml": "10eed5ead60c8b4c64077a1a3566f8dd97a96f474ccbfb4143e62550c385b51f",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -412,10 +419,13 @@ EXPECTED_PROFILE_DIGESTS = {
     # block alone (3ebc254f... is the previous digest; deleting the key reproduces it).
     # T-PLACE-NA (decision 502): as dev, the ``not_applicable_kinds`` key alone (eac80215... is the
     # previous digest; deleting the key reproduces it).
+    # T-E2f QA fix: as dev, the ``model_memory_pass`` block (d7b6d994... is the previous digest;
+    # deleting the key reproduces the E2f pin 5bd99613...).
     # T-R259: as dev (d7b6d994... is the previous digest).
     # R3-AUTO-B1: as dev, the ``global_structure`` and ``clarification`` blocks
     # (702a694f... is the previous digest).
-    "configs/linux-h200.yaml": "f89e0dbda91ee89082e81341adb5115fefb28aedd32fb1c25d84dfb8f437160b",
+    # MERGE-E1-SYNC: as dev (root pin f89e0dbd... without ``model_memory_pass``).
+    "configs/linux-h200.yaml": "485334e347573ac10fd637564e1d0af505446cb453cb8bfc22f6b6a829286684",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the

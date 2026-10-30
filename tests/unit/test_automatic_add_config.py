@@ -443,7 +443,8 @@ def test_case_and_spacing_variants_of_the_planner_id_are_the_planner(planner_id:
     from image_correction.config import PostEditVerificationSettings
 
     stub = SimpleNamespace(
-        vlm=SimpleNamespace(descriptor=lambda _role: SimpleNamespace(model_id=planner_id))
+        claude=None,
+        vlm=SimpleNamespace(descriptor=lambda _role: SimpleNamespace(model_id=planner_id)),
     )
     block = PostEditVerificationSettings.model_validate(
         {

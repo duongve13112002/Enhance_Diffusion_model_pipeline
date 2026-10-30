@@ -28,7 +28,7 @@ from pydantic import (
 from image_correction.call_limits import CALL_LIMIT_STORAGE_BOUND, CallLimit, admits, fits_within
 from image_correction.image_transfer import ImageTransferSettings
 from image_correction.sqlite_driver import SqlitePolicy
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
+from image_correction.vlm_provider_ids import PRIMARY_VLM_ROUTE_TRIGGER, PROVIDER_CLAUDE
 
 # Artifact-bound SDK identity verified before every dispatch.
 CLAUDE_SDK_VERSION = "1.12.1"
@@ -84,6 +84,7 @@ ClaudeCallRole = Literal[
     "verification_primary",
     "concept_select_primary",
     "reference_verify_primary",
+    "model_memory_confirm",
 ]
 CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "planner",
@@ -96,6 +97,7 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "verification_primary",
     "concept_select_primary",
     "reference_verify_primary",
+    "model_memory_confirm",
 )
 ClaudeEscalationTrigger = Literal[
     "per_request", "failure_rate_window", "primary_count_route", "primary_vlm_route"
@@ -116,7 +118,7 @@ CLAUDE_ESCALATION_TRIGGERS: tuple[ClaudeEscalationTrigger, ...] = (
 CLAUDE_COUNT_ROLE: Final = "count"
 CLAUDE_COUNT_TRIGGER: Final = "primary_count_route"
 CLAUDE_PRIMARY_VLM_ROLE: Final = "merged_vlm_primary"
-CLAUDE_PRIMARY_VLM_TRIGGER: Final = "primary_vlm_route"
+CLAUDE_PRIMARY_VLM_TRIGGER: Final = PRIMARY_VLM_ROUTE_TRIGGER
 # R3-GEN-VERIFIER-SELECT: the arm's generation verification calls. An internal ledger role, not a
 # profile switch: it is enabled exactly when the arm switch (``merged_vlm_primary``) is on, and it
 # takes the arm's label and window, so every arm call (merged or verification) is counted once.
@@ -129,11 +131,16 @@ CLAUDE_CONCEPT_SELECT_ROLE: Final = "concept_select_primary"
 # the arm verifier's ``ledger_calls`` (role ``verification_primary``) never counts them and the
 # client does not treat the images as spatial evidence (an EXIF-rotated reference is transposed).
 CLAUDE_REFERENCE_VERIFY_ROLE: Final = "reference_verify_primary"
+# T-E2f (decisions 347, 352, 514): the optional model-memory confirmation of a no-record identity.
+# Its own role, so no other role's ledger count includes it, and a window grants it by name; the
+# legacy windows (412, 429, 439, 451) never granted it.
+CLAUDE_MODEL_MEMORY_ROLE: Final = "model_memory_confirm"
 CLAUDE_ARM_ROLES: Final = (
     CLAUDE_PRIMARY_VLM_ROLE,
     CLAUDE_PRIMARY_VERIFY_ROLE,
     CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_REFERENCE_VERIFY_ROLE,
+    CLAUDE_MODEL_MEMORY_ROLE,
 )
 
 
@@ -150,6 +157,7 @@ ClaudeArmRole = Literal[
     "verification_primary",
     "concept_select_primary",
     "reference_verify_primary",
+    "model_memory_confirm",
 ]
 # Protocol-bound shapes: a window label and the manifest digest it is bound to.
 CLAUDE_ARM_ID = re.compile(r"[a-z0-9_-]{3,64}")
@@ -516,6 +524,22 @@ class ClaudePrimaryVlmArm(ClaudeConfigModel):
         """Whether the window's profile lets ``role`` book it."""
 
         return self.granted_roles is not None and role in self.granted_roles
+
+    @property
+    def legacy_window(self) -> bool:
+        """Whether this is one of the byte-pinned windows of decisions 412, 429, 439 and 451."""
+
+        return self.authorizing_decision in LEGACY_ARM_GRANTS
+
+    def grants_explicitly(self, role: str) -> bool:
+        """Whether the profile itself wrote the grant of ``role`` (decisions 526, 527).
+
+        A byte-pinned legacy window (``LEGACY_ARM_GRANTS``) gets its list filled by the loader, so
+        its grants say what was authorized then, never what a profile asks for now; the edit
+        verifier is not among them. Any other decision lists its roles in the profile.
+        """
+
+        return self.grants(role) and not self.legacy_window
 
     @model_validator(mode="after")
     def all_or_none(self) -> Self:

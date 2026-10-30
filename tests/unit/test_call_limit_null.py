@@ -1343,6 +1343,12 @@ STACKS: dict[str, Callable[[], Any]] = {
 # (["global"]). Proof: excluding that one key from each resolved dump (pydantic ``exclude``, with
 # the ``granted_roles`` exclusion above) reproduces the pre-merge pins (52e5d9f0 412, 44103be0
 # 429, 0584bf6e 439, ff11626a 451, c4e5e558 claude-escalation, faf285ec dev, 40a670ee linux-h200).
+# T-E2f QA fix (decisions 315, 514): every stack moved by exactly the required
+# ``generation_pipeline.model_memory_pass`` block that dev.yaml and linux-h200.yaml now declare
+# (mode off) and the overlays inherit; the 412/429/439/451 overlay files are byte-identical.
+# Proof (checked): ``model_dump_json`` with ``generation_pipeline.model_memory_pass`` added to the
+# ``exclude`` below reproduces the previous pins for all seven stacks (f52be584 412, a752f7a8 429,
+# 19bbf4d5 439, 708cf444 451, 9763c6a6 claude-escalation, 067bc088 dev, 50d04d21 linux-h200).
 # T-R259 (R-259, decision 512): every stack moved by exactly the required
 # ``policy.change_kind_ceiling`` and, in dev and linux-h200,
 # ``generation_pipeline.correction.permissions.change_kind_ceiling``. Proof: adding those two
@@ -1365,20 +1371,26 @@ STACKS: dict[str, Callable[[], Any]] = {
 # (the previous digests named in these comments), deleting only ``global_structure`` the D1+D2
 # pin and deleting only ``clarification`` the B1 pin; checked for all 24 pinned keys of this suite,
 # test_call_limit_null and test_vlm_provider_neutral (tasks/R3_AUTO_GAPS_TASK.md).
+# MERGE-E1-SYNC: every merged pin carries the E2f ``generation_pipeline.model_memory_pass`` block
+# and all root blocks (``policy.change_kind_ceiling``, the dev and linux-h200 handoff
+# ``permissions.change_kind_ceiling``, ``correction.clarification``, ``correction.
+# global_structure``). Excluding all of them reproduces the common-base pins (the previous
+# digests named above), excluding only the root blocks the E2f pins and excluding only
+# ``model_memory_pass`` the root pins (tasks/R3_FEATURES_E_TASK.md, Integration merge E1-SYNC).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "89537c92a3f8ca65dd12b529d9f30f63d858894612d0317a7ad37a3de7b2ede9",
-    "429": "7295cc293d254b0280bc0b2b36a96511d2c8e4ad55e0491d706b26e306ab94a7",
-    "439": "0cf68ba1e5eb7e5c90f6866b6e9adc4a38d4775a7fa704fa6441cda5e2ce7390",
-    "451": "698fcc891e39ad7a50781cfebbd03cded87118bfe7629404fbdc5244924cf68d",
-    "claude-escalation": "bf62bf5f659a3f517e7976bf482de785cdeb07d293908cfa391debad31fccc34",
-    "dev": "8f7468d33a8d6763976fbd133f838af77deab818988a7a4d3792addf6d372f50",
+    "412": "b282e8f306031f95221b2c6f66de62857f961a08fff7e66ee72f4447167dd159",
+    "429": "b66bf9c95126084645e1b4966b803fd395b41b9dbbed0fac97b2e88d85c29ff6",
+    "439": "748c66a8ece586f39f39f2b89f055be0abced17f5ee24d2f0aa279cb82345070",
+    "451": "17d684b30f6b1c6dfa38748659ddd2016750bf97e9b6093f57208e0abc7a1065",
+    "claude-escalation": "7bb6770e4c546c0dfd300cd205c815b84fea15210093c3565ffa919d3b6f9914",
+    "dev": "7fffd547d9b817c21cff90d92897b0489841b089c50b2bba78eec2efda7b1cf7",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
     # (19a488ad... is the r3-merge pin). Proof: the stack dump with
     # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
     # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
     # R3-AUTO-B1: the global_structure and clarification blocks (52800410... is the previous pin).
-    "linux-h200": "97707f5cff95e0e5a5ce47a845c214db402472bf65a22480fe22bdd8287ab64f",
+    "linux-h200": "683e0590b5ef1f9071452fbfb7e470e0bd6e87582abe559d543669744f533c03",
 }
 
 

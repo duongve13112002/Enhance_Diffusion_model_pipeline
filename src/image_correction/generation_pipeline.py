@@ -235,7 +235,8 @@ from image_correction.generation_retrieval import (
     IDENTITY_UNREFERENCED,
     GenerationKeywordSet,
     GenerationRetrievalOutcome,
-    check_identity_unreferenced,
+    IdentityCapFinding,
+    check_unreferenced_identity_finding,
     original_prompt_envelope,
 )
 from image_correction.image_generation import (
@@ -259,6 +260,22 @@ from image_correction.licence_provenance import (
 from image_correction.likeness_block import LIKENESS_REFUSAL_CODE, matching_names
 from image_correction.merged_vlm_generation import RECORD_KEY as MERGED_RECORD_KEY
 from image_correction.merged_vlm_generation import MergedGenerationPlan
+from image_correction.model_memory_pass import LABEL as MODEL_MEMORY_LABEL
+from image_correction.model_memory_pass import (
+    REASON_DEADLINE as MODEL_MEMORY_DEADLINE,
+)
+from image_correction.model_memory_pass import (
+    REASON_RECORD_INVALID as MODEL_MEMORY_RECORD_INVALID,
+)
+from image_correction.model_memory_pass import (
+    SCHEMA as MODEL_MEMORY_SCHEMA,
+)
+from image_correction.model_memory_pass import (
+    WAIVED_CAP as MODEL_MEMORY_WAIVED_CAP,
+)
+from image_correction.model_memory_pass import Item as ModelMemoryItem
+from image_correction.model_memory_pass import record_is_intact as model_memory_record_is_intact
+from image_correction.model_memory_stage import CandidateImage as ModelMemoryCandidate
 from image_correction.prompts import PromptRole
 from image_correction.reference_downscale import (
     REFERENCE_TOO_LARGE_FOR_HARDWARE,
@@ -267,7 +284,8 @@ from image_correction.reference_downscale import (
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
-from image_correction.text_check import TEXT_CHECK_MODES
+from image_correction.text_carriers import occurs_on_unit_boundary
+from image_correction.text_check import TEXT_CHECK_MODES, extract_prompt_excerpt
 from image_correction.user_supplied_references import UserReferenceError, UserSuppliedReference
 from image_correction.variant_selection import decisions_document
 from image_correction.wait_limits import bounded_offset, bounded_wait
@@ -443,12 +461,14 @@ OPTIONAL_REQUEST_FIELDS: Final = (
     "aspect_ratio",
     "size",
     "text_check",
+    "expected_text",
     "input_image",
     "user_references",
 )
-# The optional fields this build consumes (the production capability set). ``text_check`` has no
-# consumer yet (batch E2) and is refused by name; ``input_image`` and ``user_references`` are
-# consumed by the request-image stages of ``_execute`` (batch E1).
+# The optional fields this build consumes (the production capability set). ``text_check`` and
+# ``expected_text`` have no consumer yet (batch E2, stage E2e) and are refused by name;
+# ``input_image`` and ``user_references`` are consumed by the request-image stages of
+# ``_execute`` (batch E1).
 SUPPORTED_REQUEST_FIELDS: Final[frozenset[str]] = frozenset(
     {"aspect_ratio", "size", "input_image", "user_references"}
 )
@@ -494,6 +514,13 @@ class GenerationSubmission:
     text_check: str | None = None
     input_image: RequestImage | None = None
     user_references: tuple[RequestImage, ...] | None = None
+    # Decision 524: verbatim prompt excerpts the final image must show (present polarity
+    # only). Left out of the digest documents while None, so no request digest moves.
+    expected_text: tuple[str, ...] | None = None
+
+
+def _expected_text_document(texts: tuple[str, ...] | None) -> dict[str, Any]:
+    return {} if texts is None else {"expected_text": list(texts)}
 
 
 def _requested_values(submission: GenerationSubmission) -> dict[str, Any]:
@@ -504,6 +531,7 @@ def _requested_values(submission: GenerationSubmission) -> dict[str, Any]:
         "aspect_ratio": submission.aspect_ratio,
         "size": submission.size,
         "text_check": submission.text_check,
+        **_expected_text_document(submission.expected_text),
     }
 
 
@@ -529,6 +557,7 @@ class ResolvedSubmission:
     text_check: str | None
     input_image: RequestImage | None
     user_references: tuple[RequestImage, ...] | None
+    expected_text: tuple[str, ...] | None
     requested: GenerationSubmission
 
     def document(self) -> dict[str, Any]:
@@ -550,6 +579,7 @@ class ResolvedSubmission:
                 "aspect_ratio": self.aspect_ratio,
                 "size": self.size,
                 "text_check": self.text_check,
+                **_expected_text_document(self.expected_text),
             },
         }
 
@@ -573,12 +603,24 @@ class ResolvedSubmission:
             "aspect_ratio": self.aspect_ratio,
             "size": self.size,
             "text_check": self.text_check,
+            **self._expected_text_record(),
             "input_image_sha256": None if self.input_image is None else self.input_image.sha256,
             "user_reference_count": None if references is None else len(references),
             "user_references_sha256": (
                 None if references is None else _canonical_sha256(_images_document(references))
             ),
             "request_sha256": self.sha256(),
+        }
+
+    def _expected_text_record(self) -> dict[str, Any]:
+        """Count and digest of the expected texts (never the texts: the record stays small)."""
+
+        texts = self.expected_text
+        if texts is None:
+            return {}
+        return {
+            "expected_text_count": len(texts),
+            "expected_text_sha256": _canonical_sha256(list(texts)),
         }
 
     def sha256(self) -> str:
@@ -624,10 +666,12 @@ def submission_from_document(document: Mapping[str, Any]) -> GenerationSubmissio
     def image(value: Mapping[str, Any]) -> RequestImage:
         return RequestImage(value["sha256"], value["media_type"], value["label"])
 
-    requested = document["requested"]
+    requested = dict(document["requested"])
     stored_image = document["input_image"]
     references = document["user_references"]
+    expected = requested.pop("expected_text", None)
     return GenerationSubmission(
+        expected_text=None if expected is None else tuple(expected),
         prompt=document["prompt"],
         enhanced_prompt=document["enhanced_prompt"],
         seed=document["seed"],
@@ -650,6 +694,30 @@ def _text_refusal(value: object, code: str, *, limit: int) -> str:
         value.encode("utf-8")
     except UnicodeEncodeError:
         raise GenerationPipelineError(code) from None
+    return value
+
+
+def _expected_text_refusal(value: object, prompt: str) -> tuple[str, ...] | None:
+    """The request's ``expected_text``: a non-empty tuple of verbatim excerpts of the prompt.
+
+    Each entry passes the text check's own excerpt rule (not blank, no bidi control, a whole
+    quote pair at most, found in the prompt after NFC, at a place that cuts no word), so a
+    translated or invented text is refused here and never reaches the judge. Equal entries are
+    allowed: the plan merges them.
+    The count and size limits are the profile's ``text_verification`` keys, applied by the
+    plan (``text_expectations``), which has the profile.
+    """
+
+    if value is None:
+        return None
+    if type(value) is not tuple or not value:
+        raise GenerationPipelineError("expected_text_invalid")
+    for item in value:
+        if type(item) is not str:
+            raise GenerationPipelineError("expected_text_invalid")
+        excerpt = extract_prompt_excerpt(prompt, item).excerpt
+        if excerpt is None or not occurs_on_unit_boundary(prompt, excerpt.text):
+            raise GenerationPipelineError("expected_text_invalid")
     return value
 
 
@@ -1016,6 +1084,21 @@ class GenerationStages(Protocol):
         ``reserve`` holds the approved refill candidates (decision 477)."""
         ...
 
+    def confirm_model_memory(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        *,
+        items: Sequence[ModelMemoryItem],
+        candidates: Sequence[ModelMemoryCandidate],
+        stored: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """T-E2f (decision 514): the waiver record of the unreferenced IDENTITY ``items`` on
+        every candidate, or ``None`` when no confirmer is composed (or a ``stored`` record of a
+        resumed job no longer re-verifies). Called only when the profile has the pass ``on``.
+        Blocking; the orchestrator runs it in a thread under the heavy slot."""
+        ...
+
     async def prepare_prompt(
         self,
         context: StageContext,
@@ -1143,6 +1226,9 @@ class _Facts:
     bundle_id: str | None = None
     bundle_sha256: str | None = None
     correction: _CorrectionClaim | None = None
+    # T-E2f: the job's ``identity_unreferenced`` cap was lifted by a model-memory pass (the
+    # re-checked record covers the selected candidate). It never makes a correction a pass.
+    model_memory_waiver: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1226,6 +1312,9 @@ def _correction_pass_is_bound(facts: _Facts) -> bool:
     return (
         claim is not None
         and not facts.job_caps
+        # The correction verified only its own image; it cannot take over a pass whose last
+        # gap was closed by the model-memory pass on the generation candidate (T-E2f).
+        and not facts.model_memory_waiver
         and claim.passed
         and claim.result_sha256 != facts.stored_sha256
         and claim.offered_sha256 in {None, claim.result_sha256}
@@ -2085,6 +2174,7 @@ class GenerationPipelineService:
             type(text_check) is not str or text_check not in TEXT_CHECK_MODES
         ):
             raise GenerationPipelineError("text_check_invalid")
+        expected_text = _expected_text_refusal(submission.expected_text, prompt)
         input_image, user_references = _request_images(submission, label_limit=limit)
         try:
             generator_id, generator = pipeline.select_generator(submission.generator_id)
@@ -2123,6 +2213,7 @@ class GenerationPipelineService:
             text_check=text_check,
             input_image=input_image,
             user_references=user_references,
+            expected_text=expected_text,
             requested=submission,
         )
 
@@ -3375,12 +3466,13 @@ class GenerationPipelineService:
         accepted_records = kb_references if edit_source is not None else sent_records
         # P4 (decision 355), on every path (retrieval off, fresh or resumed): an in-scope
         # IDENTITY with no reference to judge against never passes on the checker's memory alone.
-        if check_identity_unreferenced(
+        identity_finding = check_unreferenced_identity_finding(
             plan.ledger,
             original=original_prompt_envelope(run.job_id, run.submission.prompt),
             sent_requirement_ids={key for item in accepted_records for key in item.requirement_ids},
             settings=settings.acceptance,
-        ):
+        )
+        if identity_finding.capped:
             run.caps.add(IDENTITY_UNREFERENCED)
         licence: list[dict[str, Any]]
         if resumed_prompt:
@@ -3460,6 +3552,10 @@ class GenerationPipelineService:
             )
             if unassignable:
                 run.caps.add(CAP_REFERENCE_NOT_ASSIGNABLE)
+        # T-E2f (decisions 347, 514): the optional model-memory pass acts here, after every other
+        # cap is known and before acceptance and the verdict gate read the caps, so a lifted cap
+        # is lifted in the verdicts too (their cap set must equal the job's).
+        await self._model_memory_pass(run, plan, identity_finding, resume)
         run.record["caps"] = sorted(run.caps)
         accept_caps = tuple(sorted(run.caps))
         try:
@@ -4343,6 +4439,91 @@ class GenerationPipelineService:
         ).evidence
         return verified
 
+    async def _model_memory_pass(
+        self,
+        run: _Run,
+        plan: PlanOutcome,
+        finding: IdentityCapFinding,
+        resume: _ResumePoint | None,
+    ) -> None:
+        """The optional model-memory pass (T-E2f; decisions 347, 352, 514).
+
+        Lifts exactly one cap, ``identity_unreferenced``, and only when it is the job's SOLE cap,
+        every unreferenced IDENTITY keyword is listable and the profile has the pass ``on``; any
+        other state asks nothing and changes nothing. Every configured confirmer must answer
+        ``recognised`` for every keyword on every candidate (the stage's record is the only
+        evidence): the cap is removed from ``run.caps`` only after that record re-checks
+        (:func:`record_is_intact` on every candidate), so a missing, failed, partial or odd
+        outcome leaves the cap and the job ``completed_unverified``. The record is persisted
+        before the cap is lifted, and a resumed job replays only a stored record that re-binds
+        to this job (never a bare verdict). Never raises for a confirmer's fault.
+        """
+
+        block = self._settings.model_memory_pass
+        if (
+            block is None
+            or block.mode != "on"
+            or not finding.capped
+            or not finding.items
+            or run.caps != {IDENTITY_UNREFERENCED}
+            or not run.candidates
+        ):
+            return
+        items = tuple(ModelMemoryItem(item.id, item.text) for item in finding.items)
+        candidates = tuple(ModelMemoryCandidate(c.index, c.data, c.sha256) for c in run.candidates)
+        stored: Mapping[str, Any] | None = None
+        if resume is not None:
+            job = await self._db(self._store.get_job, run.job_id)
+            found = None if job is None else job.record.get("model_memory_pass")
+            stored = found if isinstance(found, Mapping) else None
+        stages = self._stages
+        stop = threading.Event()
+        base = run.context()
+        context = replace(base, cancelled=lambda: base.cancelled() or stop.is_set())
+        # The stage bounds each call by its own timeout and ends by ``stage_seconds``; the outer
+        # scope adds the longest confirmer timeout so a call that began in time can finish.
+        seconds = float(block.stage_seconds) + max(c.timeout_seconds for c in block.confirmers)
+        record: dict[str, Any] | None = None
+        reason = MODEL_MEMORY_RECORD_INVALID
+        try:
+            record = await self._stage(
+                run,
+                "model_memory",
+                seconds,
+                lambda: self._blocking(
+                    stop,
+                    lambda: stages.confirm_model_memory(
+                        context, plan, items=items, candidates=candidates, stored=stored
+                    ),
+                ),
+                heavy=True,
+            )
+        except (_DeadlineExceededError, asyncio.CancelledError):
+            raise
+        except _StageOverrunError:
+            reason = MODEL_MEMORY_DEADLINE
+        except Exception as error:
+            logger.warning("model-memory pass failed: %s", type(error).__name__)
+        if run.cancel.is_set():
+            raise asyncio.CancelledError
+        if record is None:
+            # Nothing re-verified (a stored record that no longer re-binds is replaced, never
+            # kept): say why there is no confirmation.
+            record = {
+                "schema": MODEL_MEMORY_SCHEMA,
+                "label": MODEL_MEMORY_LABEL,
+                "status": "not_confirmed",
+                "reason_code": reason,
+                "waived_cap": MODEL_MEMORY_WAIVED_CAP,
+                "reference": None,
+            }
+        await self._merge(run, {"model_memory_pass": record})
+        if all(
+            model_memory_record_is_intact(record, job_id=run.job_id, candidate_sha256=c.sha256)
+            for c in run.candidates
+        ):
+            run.caps.discard(IDENTITY_UNREFERENCED)
+
     async def _generate(
         self,
         run: _Run,
@@ -4703,6 +4884,9 @@ class GenerationPipelineService:
             ledger_sha256=pending.ledger_sha256,
             original_prompt_sha256=pending.original_prompt_sha256,
             references_sha256=pending.references_sha256,
+            model_memory_waiver=_model_memory_waiver(
+                run.record, run.job_id, None if stored is None else stored.sha256
+            ),
         )
         # The generation verdict alone first (it decides whether a correction runs), then the
         # same single writer once more with the correction claim: one terminal write follows.
@@ -4773,6 +4957,9 @@ class GenerationPipelineService:
             update["correction"] = correction
             # The generation verdict stays truthful beside a corrected pass.
             update["result"]["generation_passed"] = generation.passed
+        if decision.passed and facts.model_memory_waiver:
+            # Only a pass carries the label; a job that did not pass keeps the record alone.
+            _stamp_model_memory_label(update)
         # Every job that has an image delivers it: the label comes from the one label writer,
         # and the record is written in the same terminal write as the state.
         if (
@@ -4806,6 +4993,8 @@ class GenerationPipelineService:
                 if merged:
                     update["licence"] = merged
             update["result"]["label"] = delivery.label.label
+            if decision.passed and facts.model_memory_waiver:
+                update["deliverable"]["model_memory_label"] = MODEL_MEMORY_LABEL
             if "deliverable" in update.get("pass_proof", {}):
                 # The proof keeps the correction's evidence; its deliverable is the served image.
                 update["pass_proof"]["deliverable"] = delivery.kind
@@ -5386,12 +5575,26 @@ class GenerationPipelineService:
             ledger_sha256=_text(record.get("ledger_sha256")),
             original_prompt_sha256=_text(record.get("original_prompt_sha256")),
             references_sha256=_text(record.get("references_sha256")),
+            model_memory_waiver=_model_memory_waiver(record, wait.job_id, digest),
         )
+        stored_pass = record.get("model_memory_pass")
+        if (
+            isinstance(stored_pass, Mapping)
+            and stored_pass.get("status") == "confirmed"
+            and not facts.model_memory_waiver
+        ):
+            # A confirmation that does not re-check is a review item, never a waived cap.
+            return _Recheck(failure=MODEL_MEMORY_RECORD_INVALID)
         decision = _terminal_for_verdict(facts)
         if decision.state is GenerationJobState.FAILED:
             # A binding that does not hold is a review item, never a failed pass (decision 247).
             return _Recheck(failure=decision.reason)
-        return _Recheck(verdict=verdict, decision=decision, record_sha256=recorded)
+        return _Recheck(
+            verdict=verdict,
+            decision=decision,
+            record_sha256=recorded,
+            model_memory_waiver=facts.model_memory_waiver,
+        )
 
     async def _apply_restored(
         self, wait: _RestoredWait, candidate_index: int, selection_status: str, recheck: _Recheck
@@ -5489,6 +5692,8 @@ class GenerationPipelineService:
                 "verdict_record_sha256": recheck.record_sha256,
                 "restored": True,
             }
+        if decision.passed and recheck.model_memory_waiver:
+            _stamp_model_memory_label(update)
         delivery = _choose_deliverable(
             decision,
             verdict=verdict,
@@ -5500,6 +5705,8 @@ class GenerationPipelineService:
         if delivery is not None:
             update["deliverable"] = delivery.document(decision.state)
             update["result"]["label"] = delivery.label.label
+            if decision.passed and recheck.model_memory_waiver:
+                update["deliverable"]["model_memory_label"] = MODEL_MEMORY_LABEL
         await self._finalize(
             wait.job_id, decision.state, decision.reason, update, epoch=_resumes_of(wait.record)
         )
@@ -5770,6 +5977,32 @@ class _Recheck:
     verdict: _RestoredVerdict | None = None
     decision: _Decision | None = None
     record_sha256: str | None = None
+    model_memory_waiver: bool = False
+
+
+def _stamp_model_memory_label(update: dict[str, Any]) -> None:
+    """Put the exact label of a model-memory pass on a PASSED job's record and result (T-E2f).
+
+    Called only for a pass. The label is a label, not a reference: it never becomes evidence."""
+
+    labels = [item for item in update.get("labels", ()) if isinstance(item, str)]
+    if MODEL_MEMORY_LABEL not in labels:
+        labels.append(MODEL_MEMORY_LABEL)
+    update["labels"] = labels
+    result = update.get("result")
+    if isinstance(result, dict):
+        result["model_memory_label"] = MODEL_MEMORY_LABEL
+
+
+def _model_memory_waiver(
+    record: Mapping[str, Any], job_id: str, candidate_sha256: str | None
+) -> bool:
+    """Whether the job record holds an intact model-memory confirmation of THIS candidate
+    (T-E2f). The one reader behind the correction rule and the label; never raises."""
+
+    return candidate_sha256 is not None and model_memory_record_is_intact(
+        record.get("model_memory_pass"), job_id=job_id, candidate_sha256=candidate_sha256
+    )
 
 
 def _verdict_record_document(

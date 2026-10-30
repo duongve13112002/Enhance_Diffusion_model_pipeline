@@ -39,7 +39,14 @@ pytestmark = pytest.mark.usefixtures("no_network")
 
 OVERLAY = ROOT / "configs/overlays/text-verification.example.yaml"
 COMMITTED = ("configs/dev.yaml", "configs/linux-h200.yaml")
-BLOCK_KEYS = ("default_mode", "min_agreeing_readers", "readers")
+BLOCK_KEYS = (
+    "default_mode",
+    "min_agreeing_readers",
+    "readers",
+    "max_expected_texts",
+    "max_expected_text_characters",
+)
+EXPECTED_TEXT_LIMITS = ("max_expected_texts", "max_expected_text_characters")
 
 
 def build(**changes: Any) -> TextVerificationSettings:
@@ -78,6 +85,7 @@ def test_the_example_overlay_validates_on_each_committed_profile() -> None:
         assert block is not None
         assert block.default_mode == "lenient" and block.min_agreeing_readers == 2
         assert [reader.reader_id for reader in block.readers] == ["surya", "paddleocr_vl"]
+        assert (block.max_expected_texts, block.max_expected_text_characters) == (8, 200)
         assert all(reader.dispatch.idempotent for reader in block.readers)
 
 
@@ -157,6 +165,37 @@ def test_min_agreeing_readers_refusal_with_two_readers(quorum: object) -> None:
 def test_the_quorum_error_names_the_reader_count() -> None:
     with pytest.raises(ValidationError, match="exceeds the number of configured readers"):
         build(min_agreeing_readers=3)
+
+
+@pytest.mark.parametrize("key", EXPECTED_TEXT_LIMITS)
+@pytest.mark.parametrize("value", [1, 2, 64, 4096])
+def test_expected_text_limit_override(key: str, value: int) -> None:
+    assert getattr(build(**{key: value}), key) == value
+
+
+@pytest.mark.parametrize("key", EXPECTED_TEXT_LIMITS)
+@pytest.mark.parametrize("value", [0, -1, True, 1.0, "8", None, [8]])
+def test_expected_text_limit_refusal(key: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        build(**{key: value})
+
+
+@pytest.mark.parametrize("key", EXPECTED_TEXT_LIMITS)
+def test_expected_text_limits_are_required_without_readers_too(key: str) -> None:
+    payload = text_verification_payload(default_mode="off", min_agreeing_readers=None, readers=[])
+    del payload[key]
+
+    with pytest.raises(ValidationError, match="every setting explicitly"):
+        TextVerificationSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("key", EXPECTED_TEXT_LIMITS)
+def test_a_changed_expected_text_limit_changes_the_profile_dump(key: str) -> None:
+    # The limits decide whether a text result is "unverified", so the profile identity follows.
+    base = RuntimeSettings.model_validate(with_block(text_verification_payload()))
+    changed = RuntimeSettings.model_validate(with_block(text_verification_payload(**{key: 9})))
+
+    assert base.model_dump_json() != changed.model_dump_json()
 
 
 @pytest.mark.parametrize("key", BLOCK_KEYS)

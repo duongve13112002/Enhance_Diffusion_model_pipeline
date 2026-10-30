@@ -75,6 +75,7 @@
     {"key": "default-number::image_correction/prompts.py::PromptParseLimits::max_nodes::default=4096", "class": "safety-bound", "reason": "parser-backstop"},
     {"key": "default-number::image_correction/requirement_ledger.py::PlannerAttemptEvidence::unmatched_excerpt_count::default=0", "class": "protocol-bound", "reason": "evidence-counter"},
     {"key": "default-number::image_correction/requirement_ledger.py::PlannerAttemptEvidence::uncovered_word_segment_count::default=0", "class": "protocol-bound", "reason": "evidence-counter"},
+    {"key": "default-number::image_correction/requirement_ledger.py::RequirementLedger::unbound_text_items::default=0", "class": "protocol-bound", "reason": "evidence-counter"},
     {"key": "default-number::image_correction/sam3_contracts.py::SamQuery::max_candidates::default=32", "class": "protocol-bound", "reason": "wire-default"},
     {"key": "default-number::image_correction/visual_verifier.py::VisualVerifierSettings::max_response_bytes::default=1048576", "class": "test-only", "reason": "constructor-passes"},
     {"key": "default-number::image_correction/visual_verifier.py::VisualVerifierSettings::max_prompt_bytes::default=294912", "class": "protocol-bound", "reason": "prompt-budget-tie"},

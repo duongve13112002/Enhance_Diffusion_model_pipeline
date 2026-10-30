@@ -64,6 +64,9 @@ PROFILES = sorted(
 # automatic_add block (dev, linux-h200, correction.example) are re-pinned to the current golden
 # pins; the required ``post_edit_verification.not_applicable_kinds`` key is the only change
 # (deleting it from each resolved identity payload reproduces the previous pins).
+# T-E2f QA fix (decisions 315, 514): dev and linux-h200 equal the current golden pins again; the
+# required ``generation_pipeline.model_memory_pass`` block (mode off) moved them alone (dev
+# 023de00a, linux-h200 d7b6d994 before).
 # Integration T-R259 (decision 512): equal to the current golden pins again; the required
 # ``policy.change_kind_ceiling`` (and the dev and linux-h200 handoff ``permissions.
 # change_kind_ceiling``) moved all nine alone (proof in test_auto_reference_off_golden).
@@ -73,11 +76,13 @@ PROFILES = sorted(
 # T-AUTO-GAPS D1 (R-260): equal to the current golden pins again; the required
 # ``correction.clarification`` block moved all nine (with ``global_structure``, above; proof in
 # test_auto_reference_off_golden, MERGE-1029d).
+# MERGE-E1-SYNC: dev and linux-h200 carry the E2f block and all root blocks at once; they equal
+# the current golden pins (proof in test_auto_reference_off_golden).
 PRE_BLOCK_DIGESTS = {
-    "configs/dev.yaml": "b694449e2547b778da738962fe0b4607037f46ff278b00100d73612fe57c7700",
+    "configs/dev.yaml": "10eed5ead60c8b4c64077a1a3566f8dd97a96f474ccbfb4143e62550c385b51f",
     # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
     # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
-    "configs/linux-h200.yaml": "f89e0dbda91ee89082e81341adb5115fefb28aedd32fb1c25d84dfb8f437160b",
+    "configs/linux-h200.yaml": "485334e347573ac10fd637564e1d0af505446cb453cb8bfc22f6b6a829286684",
     "configs/services/correction.example.yaml": (
         "479beab1cdc96c7cdf659183052184c8278f7457fc50a77d95709968c52e8ad1"
     ),

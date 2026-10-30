@@ -20,10 +20,17 @@
 # checked"). A profile without readers must say `default_mode: off`, `min_agreeing_readers: null`
 # and `readers: []`.
 #
+# `max_expected_texts` and `max_expected_text_characters` (T-E2d) bound the expected-text plan of
+# one job, the texts the planner carried from the prompt plus the request's `expected_text`: more
+# texts, or a longer one, makes the job's text result "unverified" (nothing is truncated). Both are
+# at least 1 and required, also in a profile without readers.
+#
 # The numbers below are EXAMPLES; write the ones your deployment needs.
 text_verification:
   default_mode: lenient
   min_agreeing_readers: 2
+  max_expected_texts: 8
+  max_expected_text_characters: 200
   readers:
     - reader_id: surya
       model: surya-ocr

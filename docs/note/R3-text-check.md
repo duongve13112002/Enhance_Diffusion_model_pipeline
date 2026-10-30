@@ -1,6 +1,6 @@
 # R3 text check: judge, OCR reader client and profile block (E2a-E2c)
 
-Task R3-FEATURES-E2 (decisions 346, 347, 348, 458, 512). Evidence class: **code inspection and CPU tests with labelled doubles; no live OCR was run** (no OCR server was available). Status: the judge, the reader client and the profile block are built; nothing on the generation path calls them yet (see "Not built").
+Task R3-FEATURES-E2 (decisions 346, 347, 348, 458, 512). Evidence class: **code inspection and CPU tests with labelled doubles; no live OCR was run** (no OCR server was available). Status: the judge, the reader client, the profile block and the expected-text carrier (E2d, below) are built; nothing on the generation path calls the judge yet (see "Not built").
 
 ## What is built
 
@@ -42,6 +42,23 @@ Task R3-FEATURES-E2 (decisions 346, 347, 348, 458, 512). Evidence class: **code 
 - 13 targeted mutants on the client and config lines, all killed; on the judge, the survivors are equivalent mutants (double NFKD, fixed-point loop; see the task file).
 - Not run: any live OCR or GPU reader, cloud readers (they wait for VLMN S6, decision 458), Windows/Ubuntu CI.
 
-## Not built (E2d-E2f)
+## Expected-text carrier (E2d; decisions 514, 515, 524; R-262, R-261, R-259)
 
-The expected-text carrier (a TEXT requirement kind in the planner, bound to the `text` change kind of T-R259), the coordinator stage that calls `verify_text` on the final candidate and writes the disposition, the admission change that lifts `text_check_unsupported` for profiles with readers, and `model_memory_pass`. Until they land a request that names `text_check` is refused as `text_check_unsupported`, so the field is never accepted and ignored. The five `text_verification` keys are `known-defect:R3-FEATURES-E2E` rows in the config-effect detector until the stage reads them.
+Evidence class: code inspection and CPU tests with labelled doubles (a scripted planner provider and the merged-VLM `RouteDouble`); the live planner effect of the V18 sentence and any live OCR are `not_run`.
+
+| Part | File | Contract |
+|---|---|---|
+| Carrier roles | `text_carriers.py` | `carrier_role`: identity + `text` = present, flagged negative (`requested_edit`) + `text` = absent, any other `text` tag = invalid. `occurs_on_unit_boundary` (a cut inside a word is refused unless both sides are wide-script characters), `quoted_spans`, `join_carriers` (adjacent pieces of one text joined over whitespace or a punctuation-only gap; never across a segment or polarity). |
+| Binding | `requirement_ledger.py` | A carrier binds to one place or is counted (`unbound_text_items`, issue `text_unbound`); ambiguity ruling below; the repair may not add, move or drop a carrier. |
+| Plan | `text_expectations.py` | `plan_text_expectations(ledger, prompt, request_texts, max_expected_texts, max_expected_text_characters)` returns `none`, `expectations`, `problems` or `planner_unavailable`; each expectation carries its requirement ids, `target` scope for planner texts, provenance `planner`, `request` or `both`. A plan with `planner == "untrusted"` holds request texts only: E2e must treat it as a cap, never a full text pass. |
+| Judge changes | `text_check.py` | An absent text is a violation unless it lies inside a whole-line run of a present text of the same call (`OPEN NOW` does not violate absent `OPEN`); strict mode reads an OCR line break between whole lines as one whitespace run; bidi controls and a quote that is not one whole pair are refused. |
+
+- **Ambiguity ruling (PM).** An excerpt found in several places is placed by, in order: the occurrences inside another uniquely placed carrier, the one exact-case occurrence, the one occurrence inside a quoted span. Still ambiguous: a present text is skipped (only that text `unverified`, other requirements keep their trust); an absent text keeps the whole ledger untrusted (`binding_ambiguous`), so an edit is never widened.
+- **Attempt detail.** A skipped or unbound text appears in the planner attempt detail as an unlocated item (length and sha256, no span, no text) and a non-blocking `text_unbound` issue naming the item ([contract](../../contracts/REQUIREMENT_PLANNER.md#text-carriers-t-e2d-r-262-decisions-514-515-524-v18); test `tests/unit/test_planner_obs_text_paths.py`).
+- **`expected_text` request field.** In the optional request fields, not in the supported ones: the production service refuses any non-null value as `expected_text_unsupported` (HTTP 400, before any job) until E2e. With a capability set that names it, each entry must be a verbatim excerpt of the original prompt on a unit boundary (`expected_text_invalid` otherwise); the key stays out of every digest while absent and the job record keeps `expected_text_count` and `expected_text_sha256` only.
+- **`text_verification` limits.** `max_expected_texts` and `max_expected_text_characters` are required integers >= 1 (an absent key is refused, also without readers), have no source default and no source ceiling; an overflow is a plan problem (`text_expectation_limit`), never a cut. Example values 8 and 200 in `configs/overlays/text-verification.example.yaml` are examples. The two keys are `known-defect:R3-FEATURES-E2E` detector rows until E2e reads them.
+- **Known limits.** A text piece repeated verbatim in the prompt stays ambiguous; a bound `text`-tagged conflict item counts one unbound text (a small over-refusal); Thai unspaced compounds can over-refuse; a first reply that did not parse gives a repair no baseline (residual shared with R-259).
+
+## Not built (E2e, E2f is separate)
+
+The coordinator stage that calls `verify_text` on the final candidate and writes the disposition, and the admission change that lifts `text_check_unsupported` for profiles with readers and adds `expected_text` to the supported request fields. Until they land a request that names `text_check` or `expected_text` is refused, so the field is never accepted and ignored. The `text_verification` keys are `known-defect:R3-FEATURES-E2E` rows in the config-effect detector until the stage reads them. `model_memory_pass` is built and documented in [R3-model-memory-pass](R3-model-memory-pass.md).

@@ -51,6 +51,7 @@ from .change_kinds import GrantList, flags_from_pairs, grant_pairs, validate_gra
 from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
+    CLAUDE_MODEL_MEMORY_ROLE,
     CLAUDE_PROVIDER_ID,
     CLAUDE_REFERENCE_VERIFY_ROLE,
     ClaudeSettings,
@@ -132,6 +133,9 @@ from .likeness_block import fold_text as likeness_fold_text
 from .likeness_block import name_problem as likeness_name_problem
 from .method_registry import DenseBackend, DiagnosticProvider, FusionAlgorithm, LexicalBackend
 from .model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
+from .model_memory_pass import MODEL_ID as MODEL_MEMORY_MODEL_ID
+from .model_memory_pass import independence_refusal as model_memory_independence_refusal
+from .model_memory_pass import provider_refusal as model_memory_provider_refusal
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
@@ -166,7 +170,11 @@ from .sam3_contracts import SAM_REQUEST_MAX_QUERIES, SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .service_signals import Replication, StoreInterface, check_replicas
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
-from .verifier_attestation import configured_verifier_rule, verifier_provider_rule
+from .verifier_attestation import (
+    VERIFIER_PROVIDER_RULES,
+    configured_verifier_rule,
+    verifier_provider_rule,
+)
 from .vlm_evidence import (
     EvidenceWriteFailurePolicy,
 )
@@ -8780,11 +8788,18 @@ class TextVerificationSettings(FrozenConfigModel):
     gets when its request names none (``off`` reports the text "not checked", decision 348).
     ``min_agreeing_readers`` is the quorum of complete readers that must match, never above the
     number of configured readers; a profile without readers is ``off`` with a null quorum.
+
+    ``max_expected_texts`` and ``max_expected_text_characters`` bound the expected-text plan of
+    one job (T-E2d): more texts, or a longer text, is a plan problem (``text_expectation_limit``,
+    the job's text result is ``unverified``), never a truncation. The planner and the request
+    field share them; the plan reads them as arguments (``text_expectations``).
     """
 
     default_mode: Literal["lenient", "strict", "off"]
     min_agreeing_readers: StrictInt | None = Field(ge=1)
     readers: tuple[TextReaderSettings, ...]
+    max_expected_texts: StrictInt = Field(ge=1)
+    max_expected_text_characters: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -10101,6 +10116,113 @@ class GenerationPlaceIdentitySettings(FrozenConfigModel):
         return self
 
 
+class ModelMemoryConfirmerSettings(FrozenConfigModel):
+    """One confirmer of the model-memory pass: a provider family and a model id (decision 514).
+
+    ``local`` leases ``vlm_stage``'s role of the profile's VLM and needs it; ``claude`` books its
+    calls in the primary Haiku arm window under the arm role ``model_memory_confirm`` and has no
+    stage (``null``). ``gemini`` never attests (decision 475) and is refused here; any other
+    provider has no image-capable adapter and is refused by name. ``model_id`` is ASCII, exact
+    and equals the served model: a reply from another model is no confirmation.
+    """
+
+    provider_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9-]*$")
+    model_id: str
+    vlm_stage: Literal["verification", "audit"] | None
+    timeout_seconds: StrictInt = Field(ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("a model_memory_pass confirmer must declare every setting explicitly")
+        return value
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_current_provider_id(cls, value: object) -> str:
+        current = profile_provider_id(
+            value, field="generation_pipeline.model_memory_pass.confirmers.provider_id"
+        )
+        refusal = model_memory_provider_refusal(current)
+        if refusal is not None:
+            raise ValueError(refusal)
+        return current
+
+    @field_validator("model_id", mode="before")
+    @classmethod
+    def require_ascii_model_id(cls, value: object) -> str:
+        if type(value) is not str or MODEL_MEMORY_MODEL_ID.fullmatch(value) is None:
+            raise ValueError("a model_memory_pass confirmer model_id must be exact ASCII text")
+        return value
+
+    @model_validator(mode="after")
+    def validate_stage(self) -> Self:
+        if (self.provider_id == PROVIDER_LOCAL) != (self.vlm_stage is not None):
+            raise ValueError(
+                "a local model_memory_pass confirmer names a vlm_stage; a claude one has null"
+            )
+        return self
+
+
+class GenerationModelMemoryPassSettings(FrozenConfigModel):
+    """The optional model-memory pass (decisions 347, 352, 514): labelled.
+
+    ``on`` waives the single cap ``identity_unreferenced`` (a specific-entity keyword with no
+    approved record) only when EVERY configured confirmer answers ``recognised`` for each such
+    keyword on each candidate, and labels the job "verified by model memory, no reference". Any
+    dissent, ``unsure``, unparseable reply, failure, refusal, timeout or call cap leaves the job
+    ``completed_unverified``. ``min_confirmers`` is the minimum LENGTH of ``confirmers`` (at least
+    two, safety-bound by decision 347); it is never a quorum. ``require_distinct_providers`` true
+    refuses two confirmers of one provider family at load (committed profiles: false, decision
+    514). ``max_calls_per_job`` bounds the confirmer calls of one job (``null``: unlimited,
+    decision 457); a job that would exceed it asks nothing. ``stage_seconds`` bounds the whole
+    stage; ``max_image_pixels`` and ``max_image_bytes`` bound each candidate shown (a larger one
+    is never resampled: the pass is unavailable). The block is required in every profile (committed:
+    ``off``); an absent block is refused. Two names for one cloud model, or a local gateway that
+    fronts a cloud model, cannot be detected from the profile and are not claimed to be.
+    """
+
+    mode: Literal["off", "on"]
+    confirmers: tuple[ModelMemoryConfirmerSettings, ...]
+    min_confirmers: StrictInt | None
+    require_distinct_providers: StrictBool
+    max_calls_per_job: CallLimit
+    stage_seconds: StrictInt = Field(ge=1)
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation model_memory_pass must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_confirmers(self) -> Self:
+        count = len(self.confirmers)
+        if self.mode == "on" or count or self.min_confirmers is not None:
+            if self.min_confirmers is None or not 2 <= self.min_confirmers <= count:
+                raise ValueError(
+                    "model_memory_pass min_confirmers is the minimum length of confirmers: "
+                    "2 <= min_confirmers <= len(confirmers)"
+                )
+            refusal = model_memory_independence_refusal(
+                [(item.provider_id, item.model_id) for item in self.confirmers],
+                require_distinct_providers=self.require_distinct_providers,
+            )
+            if refusal is not None:
+                raise ValueError(refusal)
+            stages = [item.vlm_stage for item in self.confirmers if item.vlm_stage is not None]
+            if len(set(stages)) != len(stages):
+                raise ValueError(
+                    "model_memory_pass local confirmers need distinct vlm_stage values "
+                    "(one lease cannot be two models)"
+                )
+        return self
+
+
 class GenerationVariantSelectionSettings(FrozenConfigModel):
     """Which variant of a keyword's references is sent (decision 357).
 
@@ -10163,6 +10285,9 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     variant_selection: GenerationVariantSelectionSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # T-E2f (decisions 315, 347, 352, 514): the optional model-memory pass, required in every
+    # profile (committed `mode: off`); an absent block is refused, never read as off.
+    model_memory_pass: GenerationModelMemoryPassSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -10179,6 +10304,19 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
         if set(cls.model_fields) - set(value) - optional:
             raise ValueError("generation pipeline must declare every section explicitly")
         return value
+
+    @model_validator(mode="after")
+    def validate_model_memory_pass_candidates(self) -> Self:
+        memory = self.model_memory_pass
+        reseed = self.count_reseed
+        if memory.mode == "on" and reseed is not None and reseed.enabled:
+            # A reseed round adds candidates after the confirmers answered; each pass is bound to
+            # the candidate set it was asked about, so the two cannot run together.
+            raise ValueError(
+                "generation model_memory_pass on cannot run with count_reseed enabled: reseeded "
+                "candidates would be unconfirmed"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_canvas_needs_correction(self) -> Self:
@@ -11097,6 +11235,49 @@ class RuntimeSettings(FrozenConfigModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def validate_model_memory_confirmers(self) -> RuntimeSettings:
+        """T-E2f (decision 514): the providers a model-memory pass confirms with must be usable.
+
+        ``local`` needs the profile's VLM block. ``claude`` books every call in the primary Haiku
+        arm window under ``model_memory_confirm``, so it needs the Claude profile, the cloud
+        policy, the window granting that role, an SDK without retries (the window counts calls,
+        not attempts) and the escalation model as its ``model_id``. Gemini never attests.
+        """
+
+        pipeline = self.generation_pipeline
+        block = None if pipeline is None else pipeline.model_memory_pass
+        if block is None or block.mode != "on":
+            return self
+        for confirmer in block.confirmers:
+            if confirmer.provider_id == PROVIDER_LOCAL:
+                if self.vlm is None:
+                    raise ValueError("a local model_memory_pass confirmer needs the vlm block")
+                continue
+            claude = self.claude
+            if (
+                claude is None
+                or not claude.enabled
+                or not claude.escalation.allows(CLAUDE_MODEL_MEMORY_ROLE)
+            ):
+                raise ValueError(
+                    "a claude model_memory_pass confirmer needs claude.enabled and the primary "
+                    "Haiku VLM arm window granting model_memory_confirm"
+                )
+            if self.policy.allow_cloud is not True:
+                raise ValueError("a claude model_memory_pass confirmer requires policy.allow_cloud")
+            if claude.sdk_max_retries != 0:
+                raise ValueError(
+                    "a claude model_memory_pass confirmer books calls in the arm window, which "
+                    "counts calls and not SDK attempts: claude.sdk_max_retries must be 0"
+                )
+            if confirmer.model_id != claude.escalation.model_id:
+                raise ValueError(
+                    "a claude model_memory_pass confirmer model_id must equal "
+                    "claude.escalation.model_id"
+                )
+        return self
+
     def _validate_gemini_selection(
         self, selection: GenerationConceptSelectionSettings
     ) -> RuntimeSettings:
@@ -11352,18 +11533,22 @@ class RuntimeSettings(FrozenConfigModel):
                         "resolve to it through the vlm descriptors of the vision connection"
                     )
             return self
-        if selection.provider_id != PROVIDER_CLAUDE:
-            # Allowlist (R3-VLM-NEUTRAL R0/R1): only the providers this build has a verifier for
-            # (``local``, ``claude``); ``gemini`` is in the vocabulary but has no verifier adapter
-            # yet. Never the Claude rules by elimination.
+        rule = configured_verifier_rule(selection.provider_id)
+        if rule is None or not rule.cloud or selection.provider_id != PROVIDER_CLAUDE:
+            # Allowlist (R3-VLM-NEUTRAL R0/R1): only the providers the rule table lists can verify
+            # (``gemini`` is in the vocabulary but has no verifier adapter yet), and the cloud
+            # validation below is the Claude one. Never the Claude rules by elimination.
             raise ValueError(
                 "verification.provider_id has no verifier adapter in this build "
-                f"(local and claude only): {selection.provider_id}"
+                f"({', '.join(sorted(VERIFIER_PROVIDER_RULES))} only): {selection.provider_id}"
             )
         if not self.policy.allow_cloud:
             raise ValueError("verification.provider_id claude requires policy.allow_cloud")
-        # Generation verifies through the primary arm's window (decision 412), which needs no
-        # evaluation role; correction still verifies through ``claude.roles.verification``.
+        # Verification inside the primary arm's window (decision 412) needs no evaluation role:
+        # generation books it as ``verification_primary`` through its arm verifier, and an edit
+        # books the same role through the edit verifier binding (decisions 526, 527) when the
+        # profile itself grants it (a legacy window never does). The correction verifier on the
+        # evaluation budget (``claude.roles.verification``) is the only other route.
         pipeline = self.generation_pipeline
         arm_verifier = (
             pipeline is not None
@@ -11371,18 +11556,31 @@ class RuntimeSettings(FrozenConfigModel):
             and claude is not None
             and claude.escalation.allows("merged_vlm_primary")
         )
-        if claude is None or not claude.enabled or not (claude_role or arm_verifier):
+        edit_arm_verifier = (
+            claude is not None
+            and not (pipeline is not None and pipeline.enabled)
+            and self.correction is not None
+            and claude.escalation.allows("verification_primary")
+            and claude.escalation.primary_vlm_arm.grants_explicitly("verification_primary")
+        )
+        if (
+            claude is None
+            or not claude.enabled
+            or not (claude_role or arm_verifier or edit_arm_verifier)
+        ):
             raise ValueError(
                 "verification.provider_id claude requires claude.enabled and "
                 "claude.roles.verification.enabled (or an enabled generation_pipeline with "
-                "the primary Haiku VLM arm)"
+                "the primary VLM arm, or a correction profile whose arm window grants "
+                "verification_primary in its own granted_roles)"
             )
         if claude_role and claude.escalation.primary_vlm_arm.declared:
             # The correction verifier (``claude.roles.verification``) is not counted in the arm
             # window, so one profile could spend outside the decision's grant through it while
-            # the arm verifies generation inside it. One Claude verification route per profile.
+            # the arm verifies inside it. One Claude verification route per profile: the
+            # evaluation role stays refused whenever an arm window is declared.
             raise ValueError(
-                f"{CLAUDE_VERIFIER_BESIDE_ARM_CODE}: a profile that declares the primary Haiku "
+                f"{CLAUDE_VERIFIER_BESIDE_ARM_CODE}: a profile that declares the primary VLM "
                 "arm cannot also enable claude.roles.verification beside "
                 "verification.provider_id claude (correction would verify outside the arm "
                 "window)"
@@ -11687,14 +11885,28 @@ class RuntimeSettings(FrozenConfigModel):
         The planner role makes the placement call, so a list entry equal to its model could
         never attest; naming it is a profile mistake, refused at load. A profile without a
         configured planner role cannot place and skips the check.
+
+        Under a declared primary VLM arm the merged call is the placement call and it goes to the
+        arm's model (``claude.model_id``), not to the local planner role the arm switches off, so
+        the arm model is the placer a listed verifier must differ from (decisions 502, 526). The
+        four byte-pinned legacy windows (412, 429, 439, 451) keep the shipped stacks that list
+        the Haiku verifier beside their frozen overlays: at run time the placement judgement
+        refuses a verifier that is a placing model, so that pairing never attests.
         """
 
-        if self.vlm is None or not block.verifiers:
+        if not block.verifiers:
             return
-        try:
-            planner_model = self.vlm.descriptor("planner").model_id
-        except ValueError:
+        claude = self.claude
+        arm = None if claude is None else claude.escalation.primary_vlm_arm
+        if claude is not None and arm is not None and arm.declared and not arm.legacy_window:
+            planner_model = claude.model_id
+        elif self.vlm is None:
             return
+        else:
+            try:
+                planner_model = self.vlm.descriptor("planner").model_id
+            except ValueError:
+                return
         placing = normalized_model_id(planner_model)
         for entry in block.verifiers:
             # NFKC, case and spacing variants of the planner id name the same model.

@@ -374,7 +374,19 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
         "R3 text-check OCR reader client (decisions 347, 348), built from text_verification; "
         "the coordinator stage that calls it lands in E2e, so no served module imports it yet",
     ),
+    (
+        "text_expectations",
+        "R3 expected-text plan (T-E2d, decision 524), a pure function of the ledger, the prompt "
+        "and the two text_verification limits; the coordinator stage that calls it lands in E2e "
+        "(owner R3-FEATURES-E2E), so no served module imports it yet",
+    ),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
+    (
+        "provider_windows",
+        "provider-neutral edit-cloud permission gate (decisions 526-528), read-only view of the "
+        "profile's call windows, imported only by scripts/r3_e2e (run_generation_e2e); no served "
+        "path",
+    ),
     (
         "ocr_worker_core",
         "frame loop of the OCR reader child process; the worker scripts load it by path inside "
@@ -1072,6 +1084,8 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "config.TextReaderSettings.reader_id",
             "config.TextVerificationSettings.default_mode",
             "config.TextVerificationSettings.min_agreeing_readers",
+            "config.TextVerificationSettings.max_expected_texts",
+            "config.TextVerificationSettings.max_expected_text_characters",
             "config.TextVerificationSettings.readers",
         ),
     ),

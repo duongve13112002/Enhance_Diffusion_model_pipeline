@@ -264,11 +264,11 @@ def test_the_one_v17_prompt_carries_both_instructions_in_the_agreed_order() -> N
         max_atomic_excerpt_units=4,
     )
     text = rendered.system_text
-    removal = text.index("set requested_edit true on that negative item")
-    asking_at = text.index("Add the optional clarification object only when the prompt is truly")
+    removal = text.index("set requested_edit true with change_kind")
+    asking_at = text.index("Add the clarification object only for a truly unclear prompt")
     assert removal < asking_at
-    assert "never ask out of caution" in text
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V17"
+    assert "Never out of caution" in text
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V18"
     assert rendered.response_schema["properties"]["clarification"]
     assert any(
         "requested_edit" in branch["properties"]

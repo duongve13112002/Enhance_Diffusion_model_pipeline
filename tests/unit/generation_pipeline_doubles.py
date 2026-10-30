@@ -530,6 +530,7 @@ def resolved_submission(
         text_check=None,
         input_image=None,
         user_references=None,
+        expected_text=None,
         requested=GenerationSubmission(
             prompt=prompt,
             enhanced_prompt=enhanced_prompt,

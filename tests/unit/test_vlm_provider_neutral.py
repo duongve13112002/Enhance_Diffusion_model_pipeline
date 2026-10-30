@@ -623,6 +623,11 @@ POST_R1_DIGESTS = {
 # removes with the block. Digests before this merge: dev+bare 23268879..., arm412 7c5679e1...,
 # base439 f4650a9a..., pc_r1 73adb790..., pc_r2 82510b9b..., local 39f9df7c...,
 # linux-h200+bare eac80215..., arm412 6f530012...; deleting that one key reproduces each of them.
+# T-E2f QA fix (decisions 315, 514): all eight below also carry the required
+# ``generation_pipeline.model_memory_pass`` block (mode off); the test deletes it before the
+# POST_R1 comparison and all eight still reproduce POST_R1_DIGESTS. Digests before: dev+bare
+# 023de00a..., arm412 75d584b8..., base439 93dfc4a1..., pc_r1 7d162e62..., pc_r2 92041b8f...,
+# local 7fe376a9..., linux-h200+bare d7b6d994..., arm412 dda29c09....
 # T-R259 (R-259, decision 512): all eight below also carry the required
 # ``policy.change_kind_ceiling`` and ``generation_pipeline.correction.permissions.
 # change_kind_ceiling``; the test deletes both before the POST_R1 comparison and all eight still
@@ -644,20 +649,25 @@ POST_R1_DIGESTS = {
 # (the previous digests named in these comments), deleting only ``global_structure`` the D1+D2
 # pin and deleting only ``clarification`` the B1 pin; checked for all 24 pinned keys of this suite,
 # test_call_limit_null and test_vlm_provider_neutral (tasks/R3_AUTO_GAPS_TASK.md).
-# The test below deletes both blocks before the POST_R1 comparison.
+# MERGE-E1-SYNC: every merged pin also carries the E2f ``generation_pipeline.model_memory_pass``
+# block. Deleting it and all the root blocks (change-kind ceilings, ``clarification``,
+# ``global_structure``) reproduces the common-base digests above, deleting only the root blocks
+# the E2f digests (dev+bare 7d16c9cc...) and deleting only ``model_memory_pass`` the root digests
+# (dev+bare b694449e...); checked for all eight compositions (tasks/R3_FEATURES_E_TASK.md).
+# The test below deletes all of them before the POST_R1 comparison.
 MERGED_DIGESTS = {
-    "dev+bare": "b694449e2547b778da738962fe0b4607037f46ff278b00100d73612fe57c7700",
-    "dev+arm412": "e043644159184a4730e1ae12ee76bb1e106a38f61b80b31352b8fd32e40a10dd",
-    "dev+base439": "e8b3b2a46d7bbe4fa32e35d58589669dba8272d98fdcc6579d69ba1bde5d293d",
-    "dev+pc_r1": "6fa27eba07cdaecc20a890cff952b7ab6d7ac351b38f79c269f894daa310f450",
-    "dev+pc_r2": "ec81ada1c00b2695b6f94fd53a22fbe56edca486c193cd1a68eaac964594e9c7",
-    "dev+local": "9e8dab1747944c402045898b931a361ccd9db1c54fb5ce2aa73fdd9057170cea",
+    "dev+bare": "10eed5ead60c8b4c64077a1a3566f8dd97a96f474ccbfb4143e62550c385b51f",
+    "dev+arm412": "e46d2e0a3c45436427bf5d0e3c4e00819121b3686db920377240ed70ddbc88f9",
+    "dev+base439": "43a14ddc8651072353ea1cc6f06361a9cc17d73086f285c809948086a5ea3d07",
+    "dev+pc_r1": "a1157646b7b0fbd894c009293ff31adb0dfc823555deaa8d581fd7c5c1f6f452",
+    "dev+pc_r2": "fb774f73c66e1082dfa80568e15333f2517ea384e1024ff847d8454922cd6a3d",
+    "dev+local": "43d43c2708d75a66ac27899a7d6efb03380630313cca8648c96d672b7b4dcc23",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "f89e0dbda91ee89082e81341adb5115fefb28aedd32fb1c25d84dfb8f437160b",
-    "linux-h200+arm412": "0843669fde595d9adf5c8b168b642b19e2005f4d4fa5fd2dbca551a9c16e708e",
+    "linux-h200+bare": "485334e347573ac10fd637564e1d0af505446cb453cb8bfc22f6b6a829286684",
+    "linux-h200+arm412": "6b71e7010a85abe14b186015c173e481f2856ed8076e05237910381f3aed8540",
 }
 
 
@@ -793,8 +803,10 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
         del pipeline["reference_send"]["reference_long_side"]
         for name in ("request_images", "place_identity", "variant_selection"):
             del pipeline[name]
-        # R3-FEATURES-E3 (decision 342): the required likeness block is the last key.
+        # R3-FEATURES-E3 (decision 342): the required likeness block.
         del pipeline["likeness"]
+        # T-E2f QA fix (decisions 315, 514): the required model-memory block (mode off) is the last.
+        del pipeline["model_memory_pass"]
     for route in (payload.get("editor") or {}).get("openai_images_routes", {}).values():
         route.pop("reference_long_side", None)
     if key.startswith("linux-h200"):
