@@ -614,6 +614,8 @@ OVERLAYS = {
     "configs/overlays/route-a-generation-context.example.yaml",
     "configs/overlays/route-a-local-vlm.example.yaml",
     "configs/overlays/route-a-measurement.example.yaml",
+    # T-E2f: the model-memory overlay carries only the ``model_memory_pass`` block.
+    "configs/overlays/model-memory-pass.example.yaml",
 } | {name for name in _profiles_with_a_pipeline() if is_partial_overlay(name)}
 PROFILES = tuple(name for name in _profiles_with_a_pipeline() if name not in OVERLAYS)
 

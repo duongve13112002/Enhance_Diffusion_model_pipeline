@@ -42,6 +42,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 
 from image_correction.config import load_profile_yaml
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.model_memory_pass import LABEL
 from image_correction.safe_artifact_io import read_at_most
 
 # Protocol-bound: document schema ids and wire names (the page and the files share them).
@@ -51,6 +52,8 @@ USER_VERDICTS_SCHEMA: Final = "judging-user-verdicts/1"
 AGENT_VERDICTS_SCHEMA: Final = "judging-agent-verdicts/1"
 # Decision 493 / E1: the label of an output whose canvas was a reference photo.
 CANVAS_LABEL: Final = "reference_used_as_canvas"
+# T-E2f: the exact label of a pass the model-memory pass lifted (never reference-verified).
+MODEL_MEMORY_LABEL: Final = LABEL
 FLOWS: Final = ("generation", "edit", "generate_edit")
 CRITERIA: Final = ("T4", "T5", "T7")
 UNCLASSIFIED: Final = "unclassified"
@@ -217,6 +220,10 @@ class Case:
     def is_canvas(self) -> bool:
         return CANVAS_LABEL in self.labels
 
+    @property
+    def is_model_memory(self) -> bool:
+        return MODEL_MEMORY_LABEL in self.labels
+
 
 @dataclass(frozen=True, slots=True)
 class Metric:
@@ -235,6 +242,7 @@ class FlowSummary:
     metrics: tuple[Metric, ...]
     status: Literal["met", "not_met", "pending"]
     canvas_cases: int = 0
+    model_memory_cases: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -825,6 +833,7 @@ def summarise(
                 metrics,
                 status,
                 sum(1 for c in group if c.is_canvas),
+                sum(1 for c in group if c.is_model_memory),
             )
         )
     canvas_cases = tuple(case for case in cases if case.is_canvas)

@@ -535,6 +535,8 @@ def text_verification_payload(**overrides: object) -> dict[str, object]:
         "default_mode": "lenient",
         "min_agreeing_readers": 2,
         "readers": [text_reader_payload("surya"), text_reader_payload("paddleocr_vl")],
+        "max_expected_texts": 8,
+        "max_expected_text_characters": 200,
     }
     block.update(overrides)
     return block

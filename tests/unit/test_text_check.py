@@ -16,6 +16,7 @@ an unavailable reader) and the profile digest (E2c: a changed reader list change
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 import unicodedata
 from collections.abc import Sequence
@@ -245,7 +246,8 @@ def test_a_match_is_a_run_of_whole_lines_so_extra_letters_do_not_pass() -> None:
 def test_a_text_split_over_lines_matches_in_order() -> None:
     assert status((present("PHỞ BÒ"),), "PHỞ", "BÒ")[0] == "matched"
     assert status((present("PHỞ\nBÒ"),), "PHỞ", "BÒ", mode="strict")[0] == "matched"
-    assert status((present("PHỞ BÒ"),), "PHỞ", "BÒ", mode="strict")[0] == "mismatch"
+    # T-E2d (pre-mortem 20): in strict mode an OCR line break stands for one whitespace run.
+    assert status((present("PHỞ BÒ"),), "PHỞ", "BÒ", mode="strict")[0] == "matched"
     assert status((present("PHỞ BÒ"),), "BÒ", "PHỞ")[0] == "mismatch"
 
 
@@ -702,8 +704,9 @@ def test_quotes_the_planner_added_are_stripped_and_recorded_but_inner_text_is_ke
     inner = extract_prompt_excerpt('the sign says Ph"ở B"ò', 'Ph"ở B"ò')
     assert inner.excerpt is not None and inner.excerpt.quotes_stripped is None
     assert inner.excerpt.text == 'Ph"ở B"ò'
+    # T-E2d (pre-mortem 3): an asymmetric outer quote is refused, never forwarded as sign text.
     mismatched = extract_prompt_excerpt("sign: 'PHỞ BÒ\"", "'PHỞ BÒ\"")
-    assert mismatched.excerpt is not None and mismatched.excerpt.quotes_stripped is None
+    assert mismatched.excerpt is None and mismatched.reason_code == "text_invalid_expected"
 
 
 def test_a_hallucinated_or_translated_excerpt_is_refused() -> None:
@@ -740,6 +743,160 @@ def test_outer_whitespace_is_removed_without_being_reported_as_quotes() -> None:
     check = extract_prompt_excerpt("sign says PHỞ BÒ", "  PHỞ BÒ \n")
     assert check.excerpt is not None and check.excerpt.quotes_stripped is None
     assert check.excerpt.text == "PHỞ BÒ"
+
+
+# --- T-E2d: replacement, strict multiline, bidi controls and quotes (PM pre-mortem rulings) ----
+
+
+def test_a_replacement_whose_new_text_contains_the_old_text_is_not_a_violation() -> None:
+    """Pre-mortem 13. An absent text is judged against the reading minus the whole-line runs of
+    the present texts: ``OPEN`` inside the verified ``OPEN NOW`` is the new text, not a leftover."""
+
+    edit = (present("OPEN NOW"), absent("OPEN"))
+    for mode in ("lenient", "strict"):
+        assert status(edit, "OPEN NOW", mode=mode)[0] == "matched"
+        assert status(edit, "OPEN", mode=mode)[0] == "mismatch"
+    assert status((present("MỞ CỬA SUỐT NGÀY"), absent("MỞ CỬA")), "MỞ CỬA SUỐT NGÀY")[0] == (
+        "matched"
+    )
+    assert status((present("正在营业"), absent("营业")), "正在营业")[0] == "matched"
+
+
+def test_the_old_text_standing_elsewhere_is_still_a_violation() -> None:
+    edit = (present("OPEN NOW"), absent("OPEN"))
+    for mode in ("lenient", "strict"):
+        assert status(edit, "OPEN NOW", "OPEN", mode=mode) == ("mismatch", ("text_unexpected",))
+        # A longer line that merely contains the old text is not the verified new text.
+        assert status(edit, "OPEN NOW", "REOPEN NOW", mode=mode) == (
+            "mismatch",
+            ("text_unexpected",),
+        )
+    assert status((present("正在营业"), absent("营业")), "正在营业", "营业")[0] == "mismatch"
+
+
+def test_a_new_text_inside_the_old_text_is_judged_in_the_other_direction() -> None:
+    edit = (present("OPEN"), absent("OPEN NOW"))
+    for mode in ("lenient", "strict"):
+        assert status(edit, "OPEN", mode=mode)[0] == "matched"
+        assert status(edit, "OPEN", "OPEN NOW", mode=mode)[0] == "mismatch"
+        assert status(edit, "OPEN NOW", mode=mode)[0] == "mismatch"
+
+
+def test_an_absent_text_with_no_covering_present_text_keeps_the_substring_rule() -> None:
+    for mode in ("lenient", "strict"):
+        assert status((absent("SALE"), present("OPEN")), "OPEN", "SALE 50%", mode=mode)[0] == (
+            "mismatch"
+        )
+
+
+def test_strict_mode_reads_one_line_break_as_one_whitespace_run() -> None:
+    """Pre-mortem 20: a sign drawn on two lines still carries the prompt's single space."""
+
+    lines = ("FRESH COFFEE", "SERVED HERE")
+    assert status((present("FRESH COFFEE SERVED HERE"),), *lines, mode="strict")[0] == "matched"
+    assert status((present("FRESH COFFEE\nSERVED HERE"),), *lines, mode="strict")[0] == "matched"
+    assert status((present("FRESH  COFFEE"),), "FRESH", "COFFEE", mode="strict")[0] == "matched"
+    assert status((present("FRESH COFFEE"),), "FRESH", "COFFEE")[0] == "matched"
+
+
+def test_strict_mode_still_requires_exact_text_around_the_line_break() -> None:
+    assert status((present("FRESHCOFFEE"),), "FRESH", "COFFEE", mode="strict")[0] == "mismatch"
+    assert status((present("FRESH COFFEE"),), "FRESH  COFFEE", mode="strict")[0] == "mismatch"
+    assert status((present("FRESH COFFEE"),), "fresh", "COFFEE", mode="strict")[0] == "mismatch"
+    assert status((present("FRESH COFFEE"),), "FRESH", "SALE", "COFFEE", mode="strict")[0] == (
+        "mismatch"
+    )
+
+
+def test_a_removed_text_is_seen_across_a_line_break_in_strict_mode() -> None:
+    assert status((absent("FRESH COFFEE"),), "FRESH", "COFFEE", mode="strict")[0] == "mismatch"
+    assert status((absent("FRESH COFFEE"),), "FRESH", "TEA", mode="strict")[0] == "matched"
+
+
+BIDI_CONTROLS = [chr(code) for code in (*range(0x202A, 0x202F), *range(0x2066, 0x206A))]
+
+
+@pytest.mark.parametrize("mark", BIDI_CONTROLS)
+def test_a_bidi_override_or_isolate_in_an_expected_text_is_refused(mark: str) -> None:
+    """Pre-mortem 2: the audit log would show another order than the string holds."""
+
+    text = f"A{mark}B"
+    assert extract_prompt_excerpt(f"sign says {text}", text).reason_code == "text_invalid_expected"
+    for mode in ("lenient", "strict"):
+        for kind in (present, absent):
+            assert status((kind(text),), "AB", mode=mode) == (
+                "unverified",
+                ("text_invalid_expected",),
+            )
+
+
+def test_other_format_characters_follow_the_existing_keys_in_each_mode() -> None:
+    """Zero-width characters are folded away in lenient mode and kept in strict mode."""
+
+    for mark in ("​", "‍", "﻿", "‎", "‏", "­"):
+        text = f"A{mark}B"
+        assert extract_prompt_excerpt(f"sign says {text}", text).reason_code is None
+        assert status((present(text),), "AB")[0] == "matched"
+        assert status((present(text),), "AB", mode="strict")[0] == "mismatch"
+        assert status((present(text),), text, mode="strict")[0] == "matched"
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        "\"OPEN'",
+        '"OPEN',
+        'OPEN"',
+        '“MỞ CỬA"',
+        "“营业中」",
+        "『大売出し」",
+        "'OPEN",
+        "OPEN'",
+        "＂OPEN＇",
+    ],
+)
+def test_an_asymmetric_or_unclosed_outer_quote_is_refused(candidate: str) -> None:
+    """Pre-mortem 3: such a quote is not stripped and never reaches an OCR reader as sign text."""
+
+    check = extract_prompt_excerpt(f"the sign says {candidate}", candidate)
+    assert check.excerpt is None and check.reason_code == "text_invalid_expected"
+
+
+@pytest.mark.parametrize("pair", [("＂", "＂"), ("＇", "＇")])
+def test_full_width_quote_pairs_are_stripped_and_recorded(pair: tuple[str, str]) -> None:
+    candidate = f"{pair[0]}营业中{pair[1]}"
+    check = extract_prompt_excerpt(f"招牌写着{candidate}", candidate)
+    assert check.excerpt is not None
+    assert (check.excerpt.text, check.excerpt.quotes_stripped) == ("营业中", pair)
+
+
+def test_inner_quotes_stay_literal_and_are_recorded() -> None:
+    """Pre-mortems 3 and 4: only the outer pair goes; the inner delimiters are part of the text."""
+
+    english = extract_prompt_excerpt(
+        "a shirt that said \"DON'T 'PANIC' NOW\"", "\"DON'T 'PANIC' NOW\""
+    )
+    assert english.excerpt is not None
+    assert english.excerpt.text == "DON'T 'PANIC' NOW"
+    assert english.excerpt.quotes_stripped == ('"', '"')
+    assert english.excerpt.inner_quotes == ("'",)
+    chinese = extract_prompt_excerpt("标语写着“争创‘一流’企业”", "“争创‘一流’企业”")
+    assert chinese.excerpt is not None and chinese.excerpt.text == "争创‘一流’企业"
+    assert chinese.excerpt.inner_quotes == ("‘", "’")
+    plain = extract_prompt_excerpt("sign says OPEN", "OPEN")
+    assert plain.excerpt is not None and plain.excerpt.inner_quotes == ()
+
+
+def test_vietnamese_accent_placement_and_stroke_d_in_each_mode() -> None:
+    """Pre-mortem 7: strict is exact NFC (old and new tone placement differ), lenient folds both."""
+
+    old, new = "hoà bình", "hòa bình"
+    assert status((present(old),), new, mode="strict")[0] == "mismatch"
+    assert status((present(old),), old, mode="strict")[0] == "matched"
+    assert status((present(old),), new)[0] == "matched"
+    assert status((present("ĐỔI CHỮ"),), "ĐỔI CHỮ", mode="strict")[0] == "matched"
+    assert status((present("ĐỔI CHỮ"),), "đổi chữ", mode="strict")[0] == "mismatch"
+    assert status((present("ĐỔI CHỮ"),), "doi chu")[0] == "matched"
 
 
 def examples(count: int) -> int:
@@ -854,7 +1011,24 @@ def test_property_a_pass_has_a_reading_that_equals_the_expected_text(
             for i in range(len(lines))
             for j in range(i + 1, len(lines) + 1)
         }
-        assert key(expected) in runs
+        # T-E2d: in strict mode a line break stands for one whitespace run, so compare with every
+        # whitespace run read as one space (the lenient joiner drops spacing and needs none).
+        if mode == "strict":
+            assert re.sub(r"\s+", " ", key(expected)) in {re.sub(r"\s+", " ", run) for run in runs}
+        else:
+            assert key(expected) in runs
+
+
+@settings(max_examples=examples(60))
+@given(
+    st.text(alphabet=st.characters(whitelist_categories=("Lu", "Ll")), min_size=1, max_size=8),
+    st.text(alphabet=st.characters(whitelist_categories=("Lu", "Ll")), min_size=1, max_size=8),
+)
+def test_property_a_prompt_space_matches_any_line_break_between_the_same_words(
+    first: str, second: str
+) -> None:
+    assert status((present(f"{first} {second}"),), first, second, mode="strict")[0] == "matched"
+    assert status((present(f"{first}{second}"),), first, second, mode="strict")[0] == "mismatch"
 
 
 @settings(max_examples=examples(200))

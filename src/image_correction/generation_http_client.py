@@ -936,6 +936,11 @@ def _encode_submission(submission: GenerationSubmission) -> bytes:
             "aspect_ratio": submission.aspect_ratio,
             "size": submission.size,
             "text_check": submission.text_check,
+            **(
+                {}
+                if submission.expected_text is None
+                else {"expected_text": list(submission.expected_text)}
+            ),
             "input_image": (
                 None if image is None else {"sha256": image.sha256, "media_type": image.media_type}
             ),

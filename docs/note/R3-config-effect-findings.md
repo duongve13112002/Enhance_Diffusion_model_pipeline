@@ -414,15 +414,17 @@ Batch M1 added the `merged_vlm` block and its contract (`merged_vlm_contract.py`
 
 ## R3-FEATURES-E2E (text_verification, added by E2c)
 
-E2c added the optional `text_verification` block (decisions 346-348). Its five keys are validated, credential-registered and covered by tests, but their readers (`ocr_client.py`, the quorum and judge in `text_check.py`) are called by no served module until the coordinator stage lands in E2e, so each is a `known-defect:R3-FEATURES-E2E` row that the detector fails as stale once E2e reads it. Request admission keeps refusing `text_check` until then, so no accepted field is ignored.
+E2c added the optional `text_verification` block (decisions 346-348). Its seven keys are validated, credential-registered and covered by tests, but their readers (`ocr_client.py`, the quorum and judge in `text_check.py`) are called by no served module until the coordinator stage lands in E2e, so each is a `known-defect:R3-FEATURES-E2E` row that the detector fails as stale once E2e reads it. Request admission keeps refusing `text_check` and `expected_text` until then, so no accepted field is ignored. T-E2d added the two plan limits; the pure plan (`text_expectations.py`) takes them as arguments and E2e passes them.
 
 | Key | Location | Reader after E2e |
 |---|---|---|
-| `config.RuntimeSettings.text_verification` | `config.py:10546` | the coordinator text-check stage (block present = text checking configured) |
-| `config.TextVerificationSettings.default_mode` | `config.py:8720` | request admission (mode of a request that names none) |
-| `config.TextVerificationSettings.min_agreeing_readers` | `config.py:8721` | `text_check.verify_text` quorum |
-| `config.TextVerificationSettings.readers` | `config.py:8722` | `ocr_client.text_readers_from_settings` |
-| `config.TextReaderSettings.reader_id` | `config.py:8705` | `OcrReaderClient` (reply `reader` must equal it) and the verdict's reader id |
+| `config.RuntimeSettings.text_verification` | `config.py:10767` | the coordinator text-check stage (block present = text checking configured) |
+| `config.TextVerificationSettings.default_mode` | `config.py:8794` | request admission (mode of a request that names none) |
+| `config.TextVerificationSettings.min_agreeing_readers` | `config.py:8795` | `text_check.verify_text` quorum |
+| `config.TextVerificationSettings.readers` | `config.py:8796` | `ocr_client.text_readers_from_settings` |
+| `config.TextVerificationSettings.max_expected_texts` | `config.py:8797` | the coordinator text stage passes it to `text_expectations.plan_text_expectations` |
+| `config.TextVerificationSettings.max_expected_text_characters` | `config.py:8798` | the same call |
+| `config.TextReaderSettings.reader_id` | `config.py:8774` | `OcrReaderClient` (reply `reader` must equal it) and the verdict's reader id |
 
 ## Scanner limits
 

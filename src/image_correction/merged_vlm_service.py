@@ -49,6 +49,8 @@ from image_correction.merged_vlm_repair import (
     UNREPAIRABLE_CODES,
     render_merged_repair,
     repair_flag_refusal,
+    repair_text_carry,
+    repair_text_refusal,
     repair_verdict_refusal,
 )
 from image_correction.prompts import PromptEnvelope
@@ -1309,8 +1311,14 @@ class MergedVlmService:
                 escalation_trigger=trigger,
             )
             if hold and binding.trusted and binding.ledger is not None:
-                # F-REMOVAL: a repair may keep an edit flag of the first reply, never raise one.
+                # F-REMOVAL: a repair may keep an edit flag of the first reply, never raise one;
+                # T-E2d: nor may it add, move or drop a text the first reply named.
                 refusal = repair_flag_refusal(
+                    step.original,
+                    first,
+                    binding.ledger,
+                    max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
+                ) or repair_text_refusal(
                     step.original,
                     first,
                     binding.ledger,
@@ -1328,7 +1336,16 @@ class MergedVlmService:
             _record_attempt(state.attempts, binding.attempt)
             if not binding.trusted or binding.ledger is None:
                 return PLAN_UNTRUSTED
-            state.ledger = binding.ledger
+            state.ledger = (
+                repair_text_carry(
+                    step.original,
+                    first,
+                    binding.ledger,
+                    max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
+                )
+                if hold
+                else binding.ledger
+            )
         else:
             _record_attempt(
                 state.attempts,

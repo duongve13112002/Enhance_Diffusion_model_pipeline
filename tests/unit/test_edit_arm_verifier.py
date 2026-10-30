@@ -681,7 +681,8 @@ def _bare_transport() -> ClaudeVisualVerifierTransport:
 async def test_a_budget_ceiling_is_the_window_refusal_under_the_flag(error: Exception) -> None:
     binding = _binding(_refusing_controller(error))
     with pytest.raises(ClaudeWindowRefusedError) as caught:
-        await _bare_transport()._complete_escalated(SimpleNamespace(), binding)  # type: ignore[arg-type]
+        transport = _bare_transport()
+        await transport._complete_escalated(SimpleNamespace(), binding)  # type: ignore[arg-type]
     assert caught.value.code == "window_exhausted" and caught.value.__cause__ is None
 
 
@@ -691,7 +692,8 @@ async def test_any_other_ledger_error_keeps_its_failure_under_the_flag() -> None
     error = ClaudeLedgerError()
     binding = _binding(_refusing_controller(error))
     with pytest.raises(ClaudeLedgerError) as caught:
-        await _bare_transport()._complete_escalated(SimpleNamespace(), binding)  # type: ignore[arg-type]
+        transport = _bare_transport()
+        await transport._complete_escalated(SimpleNamespace(), binding)  # type: ignore[arg-type]
     assert caught.value is error and not isinstance(caught.value, ClaudeBudgetExhaustedError)
 
 
@@ -701,7 +703,8 @@ async def test_without_the_flag_a_ceiling_keeps_its_own_error() -> None:
         _refusing_controller(ClaudeBudgetExhaustedError()), "job-1", TRIGGER, VERIFIER
     )
     with pytest.raises(ClaudeBudgetExhaustedError):
-        await _bare_transport()._complete_escalated(SimpleNamespace(), binding)  # type: ignore[arg-type]
+        transport = _bare_transport()
+        await transport._complete_escalated(SimpleNamespace(), binding)  # type: ignore[arg-type]
 
 
 # --- round 2: one settings builder for both Claude verifier routes (review F3) ------------------

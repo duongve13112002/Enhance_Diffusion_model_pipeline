@@ -159,6 +159,9 @@ _REQUESTED_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {
     "size": (str, _NONE),
     "text_check": (str, _NONE),
 }
+# Present only when the request carried ``expected_text`` (list of texts), so a request without
+# it keeps its digest document, and its stored shape, unchanged.
+_OPTIONAL_REQUEST_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {"expected_text": (list,)}
 _RESOLVED_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {
     **_REQUESTED_FIELDS,
     "n": (int,),
@@ -175,12 +178,16 @@ _INPUT_IMAGE_FIELDS: Final[Mapping[str, tuple[type, ...]]] = {**_IMAGE_FIELDS, "
 
 
 def _exactly_typed(
-    value: object, fields: Mapping[str, tuple[type, ...]]
+    value: object,
+    fields: Mapping[str, tuple[type, ...]],
+    optional: Mapping[str, tuple[type, ...]] | None = None,
 ) -> TypeGuard[dict[str, Any]]:
+    extra = optional or {}
     return (
         isinstance(value, dict)
-        and set(value) == set(fields)
+        and set(fields) <= set(value) <= set(fields) | set(extra)
         and all(type(value[key]) in accepted for key, accepted in fields.items())
+        and all(type(value[key]) in extra[key] for key in set(value) - set(fields))
     )
 
 
@@ -190,8 +197,13 @@ def parse_request(document: Mapping[str, Any]) -> dict[str, Any]:
     value = document.get("submission")
     if not (
         _exactly_typed(value, _REQUEST_FIELDS)
-        and _exactly_typed(value["requested"], _REQUESTED_FIELDS)
-        and _exactly_typed(value["resolved"], _RESOLVED_FIELDS)
+        and _exactly_typed(value["requested"], _REQUESTED_FIELDS, _OPTIONAL_REQUEST_FIELDS)
+        and _exactly_typed(value["resolved"], _RESOLVED_FIELDS, _OPTIONAL_REQUEST_FIELDS)
+        and all(
+            type(text) is str
+            for part in (value["requested"], value["resolved"])
+            for text in part.get("expected_text", ())
+        )
         and (
             value["input_image"] is None
             or _exactly_typed(value["input_image"], _INPUT_IMAGE_FIELDS)

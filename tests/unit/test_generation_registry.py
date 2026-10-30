@@ -844,6 +844,9 @@ def test_a_null_root_generation_key_is_still_the_legacy_block(project_tmp: Path)
         load_runtime_settings("configs/candidate.yaml", project_tmp)
 
 
+MODEL_MEMORY_OVERLAY = "configs/overlays/model-memory-pass.example.yaml"
+
+
 def test_no_committed_profile_or_example_still_declares_the_root_block() -> None:
     for path in sorted(tracked_configs(ROOT, "*.yaml")):
         if "evaluation" in path.parts:
@@ -856,6 +859,11 @@ def test_no_committed_profile_or_example_still_declares_the_root_block() -> None
                 # The stacked route-A fragments (R3-ROUTE-A-W2, the context, local-VLM and
                 # measurement overlays), not profiles: none switches the pipeline on or off, so
                 # none may carry the key at all.
+                assert "enabled" not in loaded["generation_pipeline"], path
+                continue
+            if path.relative_to(ROOT).as_posix() == MODEL_MEMORY_OVERLAY:
+                # T-E2f: a fragment with only the ``model_memory_pass`` block; it never switches
+                # the pipeline on or off, so it may not carry the key.
                 assert "enabled" not in loaded["generation_pipeline"], path
                 continue
             if is_partial_overlay(path.relative_to(ROOT).as_posix()):

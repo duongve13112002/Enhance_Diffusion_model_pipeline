@@ -28,6 +28,7 @@ A match unit is a contiguous run of whole OCR lines, so ``STOPS`` is not ``STOP`
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -82,7 +83,19 @@ _QUOTE_PAIRS: Final = frozenset(
         ("‹", "›"),
         ("「", "」"),
         ("『", "』"),
+        ("＂", "＂"),
+        ("＇", "＇"),
     }
+)
+QUOTE_PAIRS: Final = _QUOTE_PAIRS
+# Protocol-bound: every delimiter character of a pair. An excerpt that starts or ends with one of
+# these but is not one whole pair has an asymmetric or unclosed outer quote and is refused.
+QUOTE_CHARACTERS: Final = frozenset(char for pair in _QUOTE_PAIRS for char in pair)
+# Safety-bound (Unicode bidi overrides U+202A-202E and isolates U+2066-2069): they reorder the
+# displayed text, so an expected text that holds one is refused. The other format characters
+# (``Cf``: zero width, direction marks, soft hyphen) follow the strict and lenient keys below.
+BIDI_CONTROLS: Final = frozenset(
+    chr(code) for code in (*range(0x202A, 0x202F), *range(0x2066, 0x206A))
 )
 
 
@@ -247,6 +260,8 @@ def _well_formed(text: object) -> bool:
 def _expectation_problem(expectations: object, mode: str) -> str | None:
     if not isinstance(expectations, tuple) or not expectations:
         return TEXT_EXPECTED_EMPTY
+    wanted: set[str] = set()
+    removed: set[str] = set()
     for item in expectations:
         if not isinstance(item, TextExpectation) or item.kind not in ("present", "absent", "none"):
             return TEXT_INVALID_EXPECTED
@@ -254,12 +269,16 @@ def _expectation_problem(expectations: object, mode: str) -> str | None:
             if item.text is not None:
                 return TEXT_INVALID_EXPECTED
             continue
-        if not _well_formed(item.text) or not item.text:
+        if not _well_formed(item.text) or not item.text or BIDI_CONTROLS & set(item.text):
             return TEXT_INVALID_EXPECTED
         key = lenient_key(item.text) if mode == "lenient" else strict_key(item.text)
         # A text that folds to nothing would match any image.
         if not key.strip():
             return TEXT_INVALID_EXPECTED
+        (wanted if item.kind == "present" else removed).add(key)
+    # The same text wanted and removed can never hold (and would excuse itself below).
+    if wanted & removed:
+        return TEXT_INVALID_EXPECTED
     return None
 
 
@@ -272,19 +291,81 @@ def _joiner(mode: str) -> str:
     return "" if mode == "lenient" else "\n"
 
 
-def _has_run(expected: str, keys: Sequence[str], mode: str) -> bool:
+def _run_matches(expected: str, parts: Sequence[str], mode: str) -> bool:
+    """True when whole lines ``parts`` read as ``expected``.
+
+    Lenient mode drops spacing, so the lines are concatenated. Strict mode keeps spacing exact
+    inside a line, but a line break stands for one whitespace run of the expected text (a sign
+    drawn on two lines carries the prompt's single space).
+    """
+
+    if len(parts) == 1:
+        return parts[0] == expected
+    if mode == "lenient":
+        return "".join(parts) == expected
+    return re.fullmatch(r"\s+".join(map(re.escape, parts)), expected) is not None
+
+
+def _run_spans(expected: str, keys: Sequence[str], mode: str) -> list[tuple[int, int]]:
+    """Character spans of every whole-line run of ``expected`` in the joined reading."""
+
     joiner = _joiner(mode)
-    for start in range(len(keys)):
-        accumulated = keys[start]
-        if accumulated == expected:
-            return True
-        for key in keys[start + 1 :]:
-            if len(accumulated) > len(expected):
+    offsets: list[int] = []
+    position = 0
+    for key in keys:
+        offsets.append(position)
+        position += len(key) + len(joiner)
+    # A run starts and ends on a line with text (blank lines inside it only separate), and every
+    # line break of a strict run needs one whitespace character of the expected text, so the work
+    # is bounded by the expected text's length, not by the number of blank lines a reader returns.
+    separator = len(joiner)
+    filled = [index for index, key in enumerate(keys) if key]
+    spans: list[tuple[int, int]] = []
+    for position, start in enumerate(filled):
+        if not expected.startswith(keys[start]):
+            continue
+        total = 0
+        for end in filled[position:]:
+            total += len(keys[end])
+            if total + (end - start) * separator > len(expected):
                 break
-            accumulated = accumulated + joiner + key
-            if accumulated == expected:
-                return True
-    return False
+            if expected.endswith(keys[end]) and _run_matches(expected, keys[start : end + 1], mode):
+                spans.append((offsets[start], offsets[end] + len(keys[end])))
+    return spans
+
+
+def _has_run(expected: str, keys: Sequence[str], mode: str) -> bool:
+    return bool(_run_spans(expected, keys, mode))
+
+
+def _occurrences(expected: str, joined: str, mode: str) -> list[tuple[int, int]]:
+    """Every (overlapping) place ``expected`` occurs in the joined reading.
+
+    Strict mode reads a whitespace run of the expected text as any whitespace run of the reading,
+    so a removed text is also seen across a line break. The whitespace is matched possessively and
+    a leading one only from the start of a run, so a reading of thousands of blank lines costs one
+    pass over each run, not one per character of it; the occurrence kept for a run is its longest,
+    and a shorter one inside it is excused (or not) with it, so the verdict is the same.
+    """
+
+    if mode == "lenient":
+        found: list[tuple[int, int]] = []
+        at = joined.find(expected)
+        while at >= 0:
+            found.append((at, at + len(expected)))
+            at = joined.find(expected, at + 1)
+        return found
+    parts = [part for part in re.split(r"(\s+)", expected) if part]
+    pieces = [r"\s++" if part.isspace() else re.escape(part) for part in parts]
+    if parts and parts[0].isspace():
+        pieces.insert(0, r"(?<!\s)")
+    pattern = re.compile("".join(pieces))
+    matches: list[tuple[int, int]] = []
+    match = pattern.search(joined)
+    while match is not None:
+        matches.append((match.start(), match.end()))
+        match = pattern.search(joined, match.start() + 1)
+    return matches
 
 
 def _judge_reading(
@@ -294,18 +375,31 @@ def _judge_reading(
     joined = _joiner(mode).join(keys)
     shows_text = bool(joined.strip())
     reasons: set[str] = set()
+    verified: list[tuple[int, int]] = []
+    for item in expectations:
+        if item.kind != "present":
+            continue
+        assert item.text is not None
+        expected = lenient_key(item.text) if mode == "lenient" else strict_key(item.text)
+        spans = _run_spans(expected, keys, mode)
+        if spans:
+            verified.extend(spans)
+        else:
+            reasons.add(TEXT_MISMATCH if shows_text else TEXT_MISSING)
     for item in expectations:
         if item.kind == "none":
             if shows_text:
                 reasons.add(TEXT_UNEXPECTED)
-            continue
-        assert item.text is not None
-        expected = lenient_key(item.text) if mode == "lenient" else strict_key(item.text)
-        if item.kind == "absent":
-            if expected in joined:
+        elif item.kind == "absent":
+            assert item.text is not None
+            expected = lenient_key(item.text) if mode == "lenient" else strict_key(item.text)
+            # An occurrence inside a whole-line run of a wanted text is that new text (the old
+            # text contained in the new one); any other occurrence is a leftover.
+            if any(
+                not any(a <= start and end <= b for a, b in verified)
+                for start, end in _occurrences(expected, joined, mode)
+            ):
                 reasons.add(TEXT_UNEXPECTED)
-        elif not _has_run(expected, keys, mode):
-            reasons.add(TEXT_MISMATCH if shows_text else TEXT_MISSING)
     return not reasons, reasons
 
 
@@ -428,6 +522,8 @@ class PromptExcerpt:
     text: str
     # The surrounding pair that was removed, recorded because the planner's text differed.
     quotes_stripped: tuple[str, str] | None
+    # The quote delimiters that stay inside the text (literal sign text), recorded and sorted.
+    inner_quotes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -439,20 +535,27 @@ class ExcerptCheck:
 def extract_prompt_excerpt(prompt: str, candidate: str) -> ExcerptCheck:
     """Decision 346 / PM Q1: the expected text is a verbatim excerpt of the user prompt.
 
-    Outer whitespace and one surrounding quote pair are removed (and recorded); anything that is
-    not then a substring of the prompt (a hallucinated or translated text) is refused.
+    Outer whitespace and one surrounding quote pair are removed (and recorded). An outer quote
+    that is not one whole pair (asymmetric or unclosed) is refused, never read as sign text. A
+    bidi override or isolate is refused. Anything that is not then a substring of the prompt (a
+    hallucinated or translated text) is refused. Inner quotes stay literal and are recorded.
     """
 
     if not _well_formed(prompt) or not _well_formed(candidate):
         return ExcerptCheck(None, TEXT_INVALID_EXPECTED)
     text = candidate.strip()
+    if BIDI_CONTROLS & set(text):
+        return ExcerptCheck(None, TEXT_INVALID_EXPECTED)
     stripped: tuple[str, str] | None = None
     if len(text) >= 2 and (text[0], text[-1]) in _QUOTE_PAIRS:
         stripped = (text[0], text[-1])
         text = text[1:-1].strip()
+    elif text and (text[0] in QUOTE_CHARACTERS or text[-1] in QUOTE_CHARACTERS):
+        return ExcerptCheck(None, TEXT_INVALID_EXPECTED)
     if not text:
         return ExcerptCheck(None, TEXT_EXPECTED_EMPTY)
     normalized = strict_key(text)
     if normalized not in strict_key(prompt):
         return ExcerptCheck(None, TEXT_INVALID_EXPECTED)
-    return ExcerptCheck(PromptExcerpt(normalized, stripped), None)
+    inner = tuple(sorted(set(normalized) & QUOTE_CHARACTERS))
+    return ExcerptCheck(PromptExcerpt(normalized, stripped, inner), None)

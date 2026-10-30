@@ -35,10 +35,15 @@ from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.claude_reference_verifier import (
     CALL_PREFIX,
+    MODEL_MEMORY_CALL_PREFIX,
     ClaudeReferenceVerifier,
     claude_reference_verifier_from_settings,
 )
-from image_correction.claude_settings import CLAUDE_REFERENCE_VERIFY_ROLE, ClaudeSettings
+from image_correction.claude_settings import (
+    CLAUDE_MODEL_MEMORY_ROLE,
+    CLAUDE_REFERENCE_VERIFY_ROLE,
+    ClaudeSettings,
+)
 from image_correction.concept_selection_schema import (
     CLOUD_NOT_ALLOWED,
     JOB_NOT_REGISTERED,
@@ -200,6 +205,61 @@ def test_one_call_is_booked_under_the_reference_role_and_charged_to_the_window(
     assert call_id.startswith(f"{CALL_PREFIX}:") and reply.call_id == call_id
     assert arm_call_ids(store) == [call_id] and window_used(store) == 1
     assert len(fake.calls) == 1 and fake.closed is True
+
+
+def test_a_model_memory_confirmation_is_booked_under_its_own_role_and_prefix(
+    project_tmp: Path,
+) -> None:
+    # T-E2f: the same choke point serves the memory role (a labelled double, no live call); its
+    # ledger rows, call-id family and image label are its own, and the reference role is untouched.
+    configured = arm_settings(granted_roles=[*ALL_ROLES, CLAUDE_MODEL_MEMORY_ROLE])
+    fake = FakeClient(message(REPLY))
+    transport, store, _ = client(project_tmp, configured=configured, fake=fake)
+    verifier = ClaudeReferenceVerifier(
+        controller=ClaudeEscalationController(transport, store, allow_cloud=True),
+        manifest=manifest(),
+        role=CLAUDE_MODEL_MEMORY_ROLE,
+        call_prefix=MODEL_MEMORY_CALL_PREFIX,
+        candidate_image=True,
+    )
+
+    reply = ask(verifier)
+
+    ((call_id, role, state),) = rows(store)
+    assert (role, state) == (CLAUDE_MODEL_MEMORY_ROLE, "succeeded")
+    assert call_id.startswith(f"{MODEL_MEMORY_CALL_PREFIX}:") and reply.call_id == call_id
+    assert not call_id.startswith(f"{CALL_PREFIX}:") and window_used(store) == 1
+    sent = json.dumps(fake.calls[0], default=str)
+    assert "IMAGE_LABEL: CANDIDATE" in sent and "IMAGE_LABEL: R1" not in sent
+
+
+def test_the_same_text_and_bytes_under_two_image_ids_are_two_counted_calls(
+    project_tmp: Path,
+) -> None:
+    # T-E2f: the stage names each cell's image by candidate and keyword position; that wire id
+    # alone must tell two otherwise identical calls apart, or the second is refused as a replay.
+    verifier, store, fake = build(project_tmp)
+    base = reference("R1")
+    twin = InlineImageAttachment(
+        base.label, "ref-r1-twin", base.sha256, base.media_type, base.width, base.height, base.data
+    )
+
+    first = ask(verifier, images=(base,))
+    second = ask(verifier, images=(twin,))
+
+    assert first.call_id != second.call_id
+    assert window_used(store) == 2 and len(fake.calls) == 2
+
+
+def test_the_reference_verifier_serves_no_other_role(project_tmp: Path) -> None:
+    transport, store, _ = client(project_tmp, configured=arm_settings(), fake=FakeClient())
+    controller = ClaudeEscalationController(transport, store, allow_cloud=True)
+    with pytest.raises(ClaudeSetupError, match="only the reference or memory role"):
+        ClaudeReferenceVerifier(
+            controller=controller,
+            manifest=manifest(),
+            role="verification_primary",
+        )
 
 
 def test_the_arm_verifier_role_never_counts_a_reference_call(project_tmp: Path) -> None:

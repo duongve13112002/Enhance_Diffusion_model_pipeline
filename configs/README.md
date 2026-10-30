@@ -472,7 +472,24 @@ Optional top-level block, off wherever it is absent: no committed profile declar
 | `readers[].api_key_file` | The reader's service key, a direct child of `.secrets/`; one credential role per listener, never another role's key. |
 | `readers[].connect_timeout_seconds`, `read_timeout_seconds`, `total_deadline_seconds`, `retry_backoff_seconds`, `max_response_bytes` | Per-call bounds; the deadline must cover the retries. |
 
-A profile without readers must say `default_mode: off`, `min_agreeing_readers: null` and `readers: []`.
+| `max_expected_texts`, `max_expected_text_characters` | Bounds of one job's expected-text plan (planner texts plus the request's `expected_text`); at least 1, required; more or longer is `unverified` (`text_expectation_limit`), never truncated. |
+
+A profile without readers must say `default_mode: off`, `min_agreeing_readers: null` and `readers: []`; the two expected-text keys are still required.
+
+## Model-memory pass keys (T-E2f, decisions 347, 352, 514)
+
+Required block `generation_pipeline.model_memory_pass` (a missing block or field is refused, decision 315): every committed full profile (`dev.yaml`, `linux-h200.yaml`, `qwen-image-2-1.example.yaml`, `external-sglang-qwen-image-2-1.example.yaml`, `evaluation/r3-gen-8gb.example.yaml`, `evaluation/r3-gen-8gb-correction.example.yaml`) declares it with `mode: "off"`, `confirmers: []`, `min_confirmers: null`, `require_distinct_providers: false` (decision 514), `max_calls_per_job: 8`, `stage_seconds: 180` and both image bounds 16777216 (inert while off); a partial overlay inherits it from its base profile. Apply [`overlays/model-memory-pass.example.yaml`](overlays/model-memory-pass.example.yaml) to an untracked copy of a profile; the numbers there are examples. It lifts exactly one cap, `identity_unreferenced` (a specific-entity keyword with no approved record), and only when every confirmer answers `recognised` for every such keyword on every candidate; the job then carries the label "verified by model memory, no reference", which is never reference evidence. Every field of the block and of each confirmer is required (decision 315). Design and behaviour: [R3 model-memory pass](../docs/note/R3-model-memory-pass.md).
+
+| Key | Effect |
+|---|---|
+| `mode` | `off` or `on`. |
+| `confirmers[]` | At least two. `provider_id` is `local` (leases the profile VLM stage named by `vlm_stage`, `verification` or `audit`, distinct per local confirmer) or `claude` (`vlm_stage: null`; calls are booked in the primary Haiku arm window under the role `model_memory_confirm`). `gemini` never attests (decision 475) and any other provider has no image adapter: both are refused at load. `model_id` is exact ASCII and must equal the model the service reports serving. `timeout_seconds` bounds one call. |
+| `min_confirmers` | The minimum LENGTH of `confirmers` (2 to the list length); a floor, never a K-of-N quorum: every configured confirmer must still say `recognised`. |
+| `require_distinct_providers` | Committed false (decision 514). `true` refuses two confirmers of one provider family at load. Distinct `(provider, model)` pairs and model ids (after NFKC and case folding) are always required; two names for one cloud model, or a local gateway that fronts a cloud model, cannot be detected and are not claimed to be. |
+| `max_calls_per_job` | Confirmer calls of one job (candidates x keywords x confirmers); a job that would exceed it asks nothing. `null` is unlimited (decision 457). |
+| `stage_seconds`, `max_image_pixels`, `max_image_bytes` | The whole stage and each candidate shown; a larger image is never resampled (the pass is unavailable for that job). |
+
+A Claude confirmer also needs `policy.allow_cloud`, `claude.sdk_max_retries: 0`, `model_id` equal to `claude.escalation.model_id` and an arm window whose `granted_roles` lists `model_memory_confirm`; the byte-pinned windows 412, 429, 439 and 451 never grant it, so a live run needs a new authorizing decision and the user's per-run go. The pass is refused beside `count_reseed`.
 
 ## VLM image transfer keys (R3-VLM-IMAGE-TRANSFER, run 439)
 

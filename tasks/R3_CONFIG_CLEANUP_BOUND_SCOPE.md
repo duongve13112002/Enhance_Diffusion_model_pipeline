@@ -2,7 +2,7 @@
 
 Generated from `tests/support/bound_scope_inventory.json` (the reviewed source of truth) by `tests/support/bound_scope_inventory.py`; `tests/unit/test_bound_scope_ratchet.py` fails when this table, the JSON and the scan (`tests/support/bound_scan.py`) disagree. Edit the JSON, then regenerate this file; never edit the table by hand. The `le=` caps of `src/image_correction` are in `R3_CONFIG_CLEANUP_LE_INVENTORY.md`.
 
-Total: **59** rows. Kinds: src-lt 30, scripts-cap 9, default-number 20. Classes: protocol-bound 52, safety-bound 4, test-only 3.
+Total: **60** rows. Kinds: src-lt 30, scripts-cap 9, default-number 21. Classes: protocol-bound 53, safety-bound 4, test-only 3.
 
 Kinds: `src-lt` is an `lt=` in `src/image_correction`; `scripts-cap` an `le=`/`lt=` in `scripts/`; `default-number` a numeric `Field(default=N)` (a hidden default of a validated model). Every other bound or default of these kinds was dropped or moved to the profile in A4.
 
@@ -65,10 +65,11 @@ Kinds: `src-lt` is an `lt=` in `src/image_correction`; `scripts-cap` an `le=`/`l
 | 53 | default-number | `prompts.py` | `PromptParseLimits` | `max_nodes` | `default=4096` | safety-bound | Backstop of the prompt text parser against hostile or corrupt prompt files (characters, UTF-8 bytes, nesting, nodes); not a deployment choice. |
 | 54 | default-number | `requirement_ledger.py` | `PlannerAttemptEvidence` | `unmatched_excerpt_count` | `default=0` | protocol-bound | Counter or measured figure set by the code that produces the record; it is evidence, not a profile value, and 0 is the initial state. |
 | 55 | default-number | `requirement_ledger.py` | `PlannerAttemptEvidence` | `uncovered_word_segment_count` | `default=0` | protocol-bound | Counter or measured figure set by the code that produces the record; it is evidence, not a profile value, and 0 is the initial state. |
-| 56 | default-number | `sam3_contracts.py` | `SamQuery` | `max_candidates` | `default=32` | protocol-bound | Wire default of the SAM 3 request schema candidate count; every request carries its own value and the profile bounds it. |
-| 57 | default-number | `visual_verifier.py` | `VisualVerifierSettings` | `max_response_bytes` | `default=1048576` | test-only | Every src and scripts constructor passes the field explicitly from the validated profile (AST guard in the ratchet test); the default serves only test fixtures. |
-| 58 | default-number | `visual_verifier.py` | `VisualVerifierSettings` | `max_prompt_bytes` | `default=294912` | protocol-bound | Equals PromptBudget().max_total_bytes (tie test): the verifier prompt cannot exceed the prompt budget of the VLM contract, so the default is the contract value. |
-| 59 | default-number | `visual_verifier.py` | `VisualVerifierSettings` | `max_images` | `default=66` | protocol-bound | Equals 2 plus the reference limit of the request schema (tie test): the verifier sees the source, the candidate and at most the wire maximum of references. |
+| 56 | default-number | `requirement_ledger.py` | `RequirementLedger` | `unbound_text_items` | `default=0` | protocol-bound | Counter or measured figure set by the code that produces the record; it is evidence, not a profile value, and 0 is the initial state. |
+| 57 | default-number | `sam3_contracts.py` | `SamQuery` | `max_candidates` | `default=32` | protocol-bound | Wire default of the SAM 3 request schema candidate count; every request carries its own value and the profile bounds it. |
+| 58 | default-number | `visual_verifier.py` | `VisualVerifierSettings` | `max_response_bytes` | `default=1048576` | test-only | Every src and scripts constructor passes the field explicitly from the validated profile (AST guard in the ratchet test); the default serves only test fixtures. |
+| 59 | default-number | `visual_verifier.py` | `VisualVerifierSettings` | `max_prompt_bytes` | `default=294912` | protocol-bound | Equals PromptBudget().max_total_bytes (tie test): the verifier prompt cannot exceed the prompt budget of the VLM contract, so the default is the contract value. |
+| 60 | default-number | `visual_verifier.py` | `VisualVerifierSettings` | `max_images` | `default=66` | protocol-bound | Equals 2 plus the reference limit of the request schema (tie test): the verifier sees the source, the candidate and at most the wire maximum of references. |
 
 ## Sample opened in full (class-by-class verification)
 

@@ -20,6 +20,7 @@ from image_correction.judging_report import (
     CRITERIA,
     FLOWS,
     MAX_NOTE_CHARACTERS,
+    MODEL_MEMORY_LABEL,
     USER_VERDICTS_SCHEMA,
     Case,
     CellState,
@@ -213,6 +214,15 @@ def _metric_rows(metrics: Sequence[Metric]) -> str:
     )
 
 
+def _model_memory_note(summary: FlowSummary) -> str:
+    if not summary.model_memory_cases:
+        return ""
+    return (
+        f"<p>{summary.model_memory_cases} ca mang nhãn «{esc(MODEL_MEMORY_LABEL)}»: đây không "
+        "phải kết quả đã xác minh bằng ảnh tham chiếu và không được tính là bằng chứng đó.</p>"
+    )
+
+
 def _flow_table(summary: FlowSummary, report: Report) -> str:
     minimum = report.profile.min_jobs_per_flow
     short = (
@@ -223,7 +233,7 @@ def _flow_table(summary: FlowSummary, report: Report) -> str:
     return (
         f"<h3>{esc(FLOW_LABELS[summary.flow])} — {_badge(summary.status, METRIC_LABELS)}</h3>"
         f"<p>{summary.total} ca ({summary.canvas_cases} ca canvas, bảng riêng bên dưới), "
-        f"{summary.judged} đã được người dùng chấm.</p>{short}"
+        f"{summary.judged} đã được người dùng chấm.</p>{_model_memory_note(summary)}{short}"
         '<table class="flow"><thead><tr><th>Tiêu chí</th><th>Giá trị</th><th>Ngưỡng</th>'
         f"<th>Trạng thái</th><th>Chi tiết</th></tr></thead><tbody>{_metric_rows(summary.metrics)}"
         "</tbody></table>"
