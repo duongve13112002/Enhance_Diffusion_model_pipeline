@@ -79,10 +79,13 @@ PROFILES = sorted(
 # MERGE-E1-SYNC: dev and linux-h200 carry the E2f block and all root blocks at once; they equal
 # the current golden pins (proof in test_auto_reference_off_golden).
 PRE_BLOCK_DIGESTS = {
-    "configs/dev.yaml": "10eed5ead60c8b4c64077a1a3566f8dd97a96f474ccbfb4143e62550c385b51f",
+    # T-RETRIEVAL-UNTRUSTED (decisions 531, 532): equals the current golden pin again; the required
+    # ``untrusted_ledger`` block moved both alone (10eed5ea... dev and 485334e3... linux-h200
+    # before; proof in test_auto_reference_off_golden).
+    "configs/dev.yaml": "4122aecee22fe15c40dbf4660c9c485adfaa683bbf9d900fed4b3e35e9e45917",
     # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
     # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
-    "configs/linux-h200.yaml": "485334e347573ac10fd637564e1d0af505446cb453cb8bfc22f6b6a829286684",
+    "configs/linux-h200.yaml": "58370e7598dc44311312d1e061ccbe81d4ab29b3ecca99abe51e845aa01554a8",
     "configs/services/correction.example.yaml": (
         "479beab1cdc96c7cdf659183052184c8278f7457fc50a77d95709968c52e8ad1"
     ),

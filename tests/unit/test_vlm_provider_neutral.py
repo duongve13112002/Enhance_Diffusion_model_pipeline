@@ -655,17 +655,33 @@ POST_R1_DIGESTS = {
 # the E2f digests (dev+bare 7d16c9cc...) and deleting only ``model_memory_pass`` the root digests
 # (dev+bare b694449e...); checked for all eight compositions (tasks/R3_FEATURES_E_TASK.md).
 # The test below deletes all of them before the POST_R1 comparison.
+# T-RETRIEVAL-UNTRUSTED (decisions 531, 532): every pin below also carries the required
+# ``generation_pipeline.retrieval.untrusted_ledger`` block. Digests before: dev+bare 10eed5ea...,
+# arm412 e46d2e0a..., base439 43a14ddc..., pc_r1 a1157646..., pc_r2 fb774f73..., local 43d43c27...,
+# linux-h200+bare 485334e3..., arm412 6b71e701...; the test deletes the block first and every
+# stripped payload still reproduces those digests and then POST_R1_DIGESTS (checked).
 MERGED_DIGESTS = {
+    "dev+bare": "4122aecee22fe15c40dbf4660c9c485adfaa683bbf9d900fed4b3e35e9e45917",
+    "dev+arm412": "c46db10a41b86843eafb62d23c168e6eb2bb5c4f00bf93f597f023c3c6aa5a8e",
+    "dev+base439": "5c63f1d7b993cff85c23ed8cf64aba76838bc9a96cf7f00a2a2a432d1d7645e0",
+    "dev+pc_r1": "70588eed0d624b702d5634bf348ff05e2a6e9293f81d1144ea5084df25adb007",
+    "dev+pc_r2": "e589b5e0f268094868415a217e18d58be2e3a4ac89498fc2b44616c81c21ff14",
+    "dev+local": "bb555b957192975bd7d9e1956687130d8e111c2d4e9b87195dac9cdb0fad79d5",
+    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
+    # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
+    # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
+    # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
+    "linux-h200+bare": "58370e7598dc44311312d1e061ccbe81d4ab29b3ecca99abe51e845aa01554a8",
+    "linux-h200+arm412": "ae1e5c86751c87d571fca9a916b10d28afa22edaffc7ce41eec12dbaae07f4c7",
+}
+# The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition.
+PRE_UNTRUSTED_DIGESTS = {
     "dev+bare": "10eed5ead60c8b4c64077a1a3566f8dd97a96f474ccbfb4143e62550c385b51f",
     "dev+arm412": "e46d2e0a3c45436427bf5d0e3c4e00819121b3686db920377240ed70ddbc88f9",
     "dev+base439": "43a14ddc8651072353ea1cc6f06361a9cc17d73086f285c809948086a5ea3d07",
     "dev+pc_r1": "a1157646b7b0fbd894c009293ff31adb0dfc823555deaa8d581fd7c5c1f6f452",
     "dev+pc_r2": "fb774f73c66e1082dfa80568e15333f2517ea384e1024ff847d8454922cd6a3d",
     "dev+local": "43d43c2708d75a66ac27899a7d6efb03380630313cca8648c96d672b7b4dcc23",
-    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
-    # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
-    # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
-    # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
     "linux-h200+bare": "485334e347573ac10fd637564e1d0af505446cb453cb8bfc22f6b6a829286684",
     "linux-h200+arm412": "6b71e7010a85abe14b186015c173e481f2856ed8076e05237910381f3aed8540",
 }
@@ -741,6 +757,10 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
     payload = runtime_settings_identity_payload(settings)
+    # T-RETRIEVAL-UNTRUSTED (decisions 531, 532): the required untrusted-ledger block is the last
+    # key; deleting it reproduces the digest the composition had before it.
+    del payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]
+    assert canonical_sha256(payload) == PRE_UNTRUSTED_DIGESTS[key]
     del payload["claude"]["escalation"]["primary_vlm_arm"]["granted_roles"]
     # Merge of 56b41863: the image-transfer blocks and the 2026-11 month key are the only other
     # keys on top of the R1 digests.

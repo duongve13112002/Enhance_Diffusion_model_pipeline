@@ -114,7 +114,11 @@ import pytest
 from test_correction_gate import ScriptedAuditor, _coordinator, _gate_invocation
 
 from image_correction.config import load_runtime_settings
-from image_correction.reviewed_authorizations import runtime_config_sha256
+from image_correction.reviewed_authorizations import (
+    _canonical_json,
+    runtime_config_sha256,
+    runtime_settings_identity_payload,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -380,7 +384,10 @@ EXPECTED_PROFILE_DIGESTS = {
     # ``clarification``, ``global_structure``). Deleting all of them reproduces 023de00a...; only
     # the root blocks, the E2f pin 7d16c9cc...; only ``model_memory_pass``, the root pin
     # b694449e... (tasks/R3_FEATURES_E_TASK.md, Integration merge E1-SYNC).
-    "configs/dev.yaml": "10eed5ead60c8b4c64077a1a3566f8dd97a96f474ccbfb4143e62550c385b51f",
+    # T-RETRIEVAL-UNTRUSTED (decisions 531, 532): the required ``generation_pipeline.retrieval.
+    # untrusted_ledger`` block (mode on) is a change of its own; 10eed5ea... is the previous
+    # digest (UNTRUSTED_BLOCK_PREVIOUS below; deleting the key reproduces it, checked).
+    "configs/dev.yaml": "4122aecee22fe15c40dbf4660c9c485adfaa683bbf9d900fed4b3e35e9e45917",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -425,7 +432,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: as dev, the ``global_structure`` and ``clarification`` blocks
     # (702a694f... is the previous digest).
     # MERGE-E1-SYNC: as dev (root pin f89e0dbd... without ``model_memory_pass``).
-    "configs/linux-h200.yaml": "485334e347573ac10fd637564e1d0af505446cb453cb8bfc22f6b6a829286684",
+    # T-RETRIEVAL-UNTRUSTED: as dev, the ``untrusted_ledger`` block alone (485334e3... is the
+    # previous digest; deleting the key reproduces it).
+    "configs/linux-h200.yaml": "58370e7598dc44311312d1e061ccbe81d4ab29b3ecca99abe51e845aa01554a8",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -550,6 +559,25 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert correction.references.synthesize_absent_add is False
     assert correction.references.synthesize_mismatch_edits is False
     assert runtime_config_sha256(resolved) == EXPECTED_PROFILE_DIGESTS[profile]
+
+
+# T-RETRIEVAL-UNTRUSTED (decisions 531, 532): the digests before the required
+# ``generation_pipeline.retrieval.untrusted_ledger`` block; the two profiles that declare a
+# generation pipeline are the only pins it moved.
+UNTRUSTED_BLOCK_PREVIOUS = {
+    "configs/dev.yaml": "10eed5ead60c8b4c64077a1a3566f8dd97a96f474ccbfb4143e62550c385b51f",
+    "configs/linux-h200.yaml": "485334e347573ac10fd637564e1d0af505446cb453cb8bfc22f6b6a829286684",
+}
+
+
+@pytest.mark.parametrize("profile", sorted(UNTRUSTED_BLOCK_PREVIOUS))
+def test_the_untrusted_ledger_block_alone_moved_the_pinned_digest(profile: str) -> None:
+    settings = load_runtime_settings(profile, ROOT).settings
+    payload = runtime_settings_identity_payload(settings)
+    assert payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]["mode"] == "on"
+    del payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]
+    before = hashlib.sha256(_canonical_json(payload)).hexdigest()
+    assert before == UNTRUSTED_BLOCK_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
 
 
 def test_the_sglang_profile_loads_with_its_runtime_specific_prompt_contract() -> None:

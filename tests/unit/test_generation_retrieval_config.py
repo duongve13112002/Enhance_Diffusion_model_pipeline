@@ -30,6 +30,7 @@ from tests.unit.test_auto_reference_config import _client, _references
 from tests.unit.test_generation_retrieval import (
     KNOWLEDGE,
     REFERENCE_VERIFICATION,
+    UNTRUSTED_LEDGER,
     retrieval_settings,
 )
 
@@ -270,6 +271,7 @@ def _off(**updates: Any) -> Callable[[], Any]:
             "name_numerals": "record_match",
             "knowledge": None,
             "reference_verification": dict(REFERENCE_VERIFICATION),
+            "untrusted_ledger": UNTRUSTED_LEDGER,
         }
         values.update(updates)
         return GenerationRetrievalSettings.model_validate(values)
@@ -791,3 +793,107 @@ def test_every_tracked_generation_profile_turns_reference_verification_on(profil
     assert verification.mode == "on"
     dump = settings.model_dump(mode="json")["generation_pipeline"]["retrieval"]
     assert dump["reference_verification"]["mode"] == "on"
+
+
+# T-RETRIEVAL-UNTRUSTED (decisions 531, 532): the untrusted-ledger block.
+
+
+def _untrusted(**updates: Any) -> GenerationRetrievalSettings:
+    return _off(untrusted_ledger={**UNTRUSTED_LEDGER, **updates})()
+
+
+def test_every_untrusted_ledger_field_flows_through_with_non_default_values() -> None:
+    windows = {**UNTRUSTED_LEDGER["windows"], "max_windows": 77, "max_words": 3}
+    judge = {"timeout_seconds": 11, "unknown_policy": "retrieve_unverified"}
+    parsed = _untrusted(
+        mode="off", max_keywords=3, windows=windows, negation_judge=judge
+    ).untrusted_ledger
+    assert parsed.model_dump(mode="json") == {
+        "mode": "off",
+        "max_keywords": 3,
+        "windows": windows,
+        "negation_judge": judge,
+    }
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        ({"mode": "maybe"}, "Input should be"),
+        ({"mode": True}, "Input should be"),
+        ({"max_keywords": 0}, "greater than or equal to 1"),
+        ({"max_keywords": 2.0}, "valid integer"),
+        ({"max_keywords": None}, "valid integer"),
+        ({"max_keywords": 5}, "exceeds retrieval max_keywords"),
+        (
+            {"negation_judge": {"timeout_seconds": 0, "unknown_policy": "exclude"}},
+            "at least 1|greater than or equal to 1",
+        ),
+        ({"negation_judge": {"timeout_seconds": 5, "unknown_policy": "guess"}}, "Input should be"),
+        ({"negation_judge": {"timeout_seconds": 5}}, "must declare every setting"),
+        ({"negation_judge": {"unknown_policy": "exclude"}}, "must declare every setting"),
+        (
+            {
+                "windows": {
+                    **UNTRUSTED_LEDGER["windows"],
+                    "negation_scope": "clause",
+                    "unaccented_cue_spans": "keep_flagged",
+                }
+            },
+            "needs phrase_v1",
+        ),
+        ({"unexpected": 1}, "Extra inputs"),
+    ],
+)
+def test_untrusted_ledger_refuses_invalid_values(updates: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _untrusted(**updates)
+
+
+@pytest.mark.parametrize("field", sorted(UNTRUSTED_LEDGER))
+def test_untrusted_ledger_declares_every_setting(field: str) -> None:
+    values = {key: value for key, value in UNTRUSTED_LEDGER.items() if key != field}
+    with pytest.raises(ValidationError, match="must declare every setting"):
+        _off(untrusted_ledger=values)()
+    retrieval = retrieval_settings().model_dump(mode="python")
+    del retrieval["untrusted_ledger"]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        GenerationRetrievalSettings.model_validate(retrieval)
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"max_keywords": 4},
+        {"negation_judge": {"timeout_seconds": 10**6, "unknown_policy": "exclude"}},
+        {"windows": {**UNTRUSTED_LEDGER["windows"], "max_windows": 10**7}},
+    ],
+)
+def test_untrusted_ledger_limits_have_no_source_ceiling(updates: dict[str, Any]) -> None:
+    # Decision 315: a budget is a profile value; only the cross-field fit below is checked.
+    parsed = _untrusted(**updates).untrusted_ledger
+    assert {key: parsed.model_dump(mode="json")[key] for key in updates} == updates
+
+
+def test_the_negation_judge_must_fit_the_retrieval_stage_deadline() -> None:
+    payload = _payload("configs/dev.yaml")
+    pipeline = payload["generation_pipeline"]
+    stage = pipeline["deadlines"]["retrieval_seconds"]
+    pipeline["retrieval"]["untrusted_ledger"]["negation_judge"]["timeout_seconds"] = stage
+    with pytest.raises(ValidationError, match=r"negation_judge\.timeout_seconds"):
+        GenerationPipelineSettings.model_validate(pipeline)
+    # A switched-off block is inert, so its judge limit is not compared with the stage.
+    pipeline["retrieval"]["untrusted_ledger"]["mode"] = "off"
+    assert GenerationPipelineSettings.model_validate(pipeline).retrieval is not None
+
+
+@pytest.mark.parametrize("profile", PROFILES_WITH_GENERATION)
+def test_every_tracked_generation_profile_turns_the_untrusted_retrieval_on(profile: str) -> None:
+    """Decision 531 (S25, S09): on in every committed profile, off only by override."""
+
+    settings = load_runtime_settings(profile, ROOT).settings
+    assert settings.generation_pipeline is not None
+    block = settings.generation_pipeline.retrieval.untrusted_ledger
+    assert block.mode == "on" and block.negation_judge.unknown_policy == "exclude"
+    dump = settings.model_dump(mode="json")["generation_pipeline"]["retrieval"]
+    assert dump["untrusted_ledger"]["mode"] == "on"

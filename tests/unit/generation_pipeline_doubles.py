@@ -15,6 +15,7 @@ import functools
 import hashlib
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,11 @@ from image_correction.generation_retrieval import (
     build_generation_keyword_set,
     original_prompt_envelope,
     retrieve_generation_references,
+)
+from image_correction.generation_untrusted_keywords import (
+    apply_judgement,
+    judge_segments,
+    judgement_record,
 )
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.auto_reference_doubles import NOW
@@ -147,6 +153,8 @@ class ScriptedStages:
         self.on_retrieve: Callable[[StageContext], Any] | None = None
         self.on_verify: Callable[[StageContext], Any] | None = None
         self.reference_verifier: ReferenceVerifyCallable | None = None
+        # Labelled scripted VLM of the untrusted-ledger negation judge (decision 531).
+        self.negation_judge: ReferenceVerifyCallable | None = None
         self.verify_override: (
             Callable[[GenerationReferenceBundle], ReferenceVerificationResult] | None
         ) = None
@@ -268,6 +276,24 @@ class ScriptedStages:
         if self.on_retrieve is not None:
             self.on_retrieve(context)
         assert plan.keyword_set is not None and self.retrieval_client_factory is not None
+        keyword_set = plan.keyword_set
+        untrusted_record = None
+        if plan.untrusted is not None:
+            # Mirrors the runtime: the judge runs inside the retrieval stage on the candidates.
+            block = self.settings.retrieval.untrusted_ledger.negation_judge
+            judged = judge_segments(
+                keyword_set,
+                prompt=context.submission.prompt,
+                verifier=self.negation_judge,
+                owner_run_id=context.job_id,
+                timeout_seconds=block.timeout_seconds,
+                remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
+                cancelled=context.cancelled,
+            )
+            keyword_set = apply_judgement(keyword_set, judged, unknown_policy=block.unknown_policy)
+            untrusted_record = judgement_record(
+                plan.keyword_set, keyword_set, judged, policy=block.unknown_policy
+            )
         variants = None
         chosen = self.settings.variant_selection
         if chosen is not None and chosen.mode == "on":
@@ -278,8 +304,8 @@ class ScriptedStages:
                 denied=self.denied_texts(context, plan),
                 tie_rule=chosen.tie_rule,
             )
-        return retrieve_generation_references(
-            plan.keyword_set,
+        outcome = retrieve_generation_references(
+            keyword_set,
             settings=self.settings.retrieval,
             client_factory=self.retrieval_client_factory,
             job_id=context.job_id,
@@ -291,6 +317,9 @@ class ScriptedStages:
             picks=() if plan.concept_selection is None else plan.concept_selection.route_a_picks(),
             variants=variants,
         )
+        if untrusted_record is not None:
+            outcome = replace(outcome, untrusted_record=untrusted_record)
+        return outcome
 
     def verify_references(
         self,
@@ -366,6 +395,28 @@ class ScriptedStages:
             cap_reasons=("enhancement_timeout",),
             enhancer_saw=(),
             lineage={"double": True},
+        )
+
+    async def untrusted_prompt(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+    ) -> PromptOutcome:
+        """Test double of the untrusted-ledger roster path: no enhancer, no enhancement cap."""
+        self._log("untrusted_prompt", context)
+        await self._behave(self.on_prepare, context)
+        roster = "".join(
+            f"\nImage {item.roster_index} shows the {item.subject}." for item in references
+        )
+        return PromptOutcome(
+            generator_prompt=context.submission.prompt + roster,
+            enhanced_prompt=None,
+            send_references=bool(references),
+            cap_reasons=(),
+            enhancer_saw=(),
+            lineage={"double": True, "skipped": "ledger_untrusted"},
         )
 
     async def generate_call(

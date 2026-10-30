@@ -1960,6 +1960,31 @@ def keyword_refusal(
     )
 
 
+def surface_refusal(text: str, gate: KeywordGate) -> str | None:
+    """Why ``text`` fails the surface rules alone, or ``None``: the checks of ``keyword_refusal``
+    before its reference rules (denial cue, zero quantity, control character, empty,
+    compatibility form, length, one admitted script). It lifts nothing and checks no numeral,
+    image noun or deixis: the untrusted-ledger path (decision 531) has no ledger to prove those
+    from, and relies on its own subject cleaning and the negation judge instead."""
+
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    if not isinstance(gate, KeywordGate):
+        raise TypeError("gate must be a KeywordGate")
+    denial = _denial(text, None)
+    if denial is not None:
+        return denial
+    if _control_refusal(text):
+        return CONTROL_CHARACTER
+    if not text.strip():
+        return EMPTY_TEXT
+    if unicodedata.normalize("NFKC", text) != text:
+        return COMPATIBILITY_FORM
+    if len(text) > gate.max_characters:
+        return TEXT_TOO_LONG
+    return _script_refusal(text, gate.scripts)
+
+
 def number_tokens(text: str) -> tuple[tuple[int, int, str], ...]:
     """Offsets and skeleton of every waivable number token of ``text`` in every view."""
 
@@ -2411,4 +2436,5 @@ __all__ = [
     "number_position_form",
     "number_tokens",
     "skeleton_text",
+    "surface_refusal",
 ]

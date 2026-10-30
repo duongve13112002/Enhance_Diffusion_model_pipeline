@@ -1377,31 +1377,51 @@ STACKS: dict[str, Callable[[], Any]] = {
 # global_structure``). Excluding all of them reproduces the common-base pins (the previous
 # digests named above), excluding only the root blocks the E2f pins and excluding only
 # ``model_memory_pass`` the root pins (tasks/R3_FEATURES_E_TASK.md, Integration merge E1-SYNC).
+# T-RETRIEVAL-UNTRUSTED (decisions 531, 532): every stack moved by exactly the required
+# ``generation_pipeline.retrieval.untrusted_ledger`` block. Proof: excluding that path reproduces
+# the previous pins for all seven stacks (PRE_UNTRUSTED_STACK_SHA256 below; checked).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "b282e8f306031f95221b2c6f66de62857f961a08fff7e66ee72f4447167dd159",
-    "429": "b66bf9c95126084645e1b4966b803fd395b41b9dbbed0fac97b2e88d85c29ff6",
-    "439": "748c66a8ece586f39f39f2b89f055be0abced17f5ee24d2f0aa279cb82345070",
-    "451": "17d684b30f6b1c6dfa38748659ddd2016750bf97e9b6093f57208e0abc7a1065",
-    "claude-escalation": "7bb6770e4c546c0dfd300cd205c815b84fea15210093c3565ffa919d3b6f9914",
-    "dev": "7fffd547d9b817c21cff90d92897b0489841b089c50b2bba78eec2efda7b1cf7",
+    "412": "0786566a9c1be79e948699e659f4f0c4adf2b223758a1745eacfa5d4e144fe6a",
+    "429": "8ee1b01c2ce1a8b92ef06bdee1e480b8a44fd776f4e9f39ea7e13aea6905cc3f",
+    "439": "e157c78bfd3881e939403bb108968bca9e559fc769751a94a71e949ea8016aca",
+    "451": "68da5ca09bdf6de60835fbe22872393be643eb4af546ff00d6d2db71ef0dd62d",
+    "claude-escalation": "7c077693ee4cb11cf4cdf3554ea152ed2a2a2abbef6c7a45be5a779774ea57f8",
+    "dev": "573af8efe77d020d5b87476722d72333e1b455983a5562d371d8e4612f5bf724",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
     # (19a488ad... is the r3-merge pin). Proof: the stack dump with
     # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
     # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
     # R3-AUTO-B1: the global_structure and clarification blocks (52800410... is the previous pin).
+    "linux-h200": "919389934627f641102bd94fe3172bfffe07ca7c36d95eff7cac6e1e48b6f8a9",
+}
+PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
+    "412": "b282e8f306031f95221b2c6f66de62857f961a08fff7e66ee72f4447167dd159",
+    "429": "b66bf9c95126084645e1b4966b803fd395b41b9dbbed0fac97b2e88d85c29ff6",
+    "439": "748c66a8ece586f39f39f2b89f055be0abced17f5ee24d2f0aa279cb82345070",
+    "451": "17d684b30f6b1c6dfa38748659ddd2016750bf97e9b6093f57208e0abc7a1065",
+    "claude-escalation": "7bb6770e4c546c0dfd300cd205c815b84fea15210093c3565ffa919d3b6f9914",
+    "dev": "7fffd547d9b817c21cff90d92897b0489841b089c50b2bba78eec2efda7b1cf7",
     "linux-h200": "683e0590b5ef1f9071452fbfb7e470e0bd6e87582abe559d543669744f533c03",
 }
+_GRANTED_ROLES = {"claude": {"escalation": {"primary_vlm_arm": {"granted_roles"}}}}
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
 def test_the_resolved_settings_of_every_shipped_stack_are_unchanged(name: str) -> None:
     settings = STACKS[name]()
-    dump = settings.model_dump_json(
-        exclude={"claude": {"escalation": {"primary_vlm_arm": {"granted_roles"}}}}
-    )
+    dump = settings.model_dump_json(exclude=_GRANTED_ROLES)
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == RESOLVED_STACK_SHA256[name]
+
+
+@pytest.mark.parametrize("name", sorted(PRE_UNTRUSTED_STACK_SHA256))
+def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> None:
+    exclude = {**_GRANTED_ROLES, "generation_pipeline": {"retrieval": {"untrusted_ledger"}}}
+    dump = STACKS[name]().model_dump_json(exclude=exclude)
+
+    assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == PRE_UNTRUSTED_STACK_SHA256[name]
+    assert PRE_UNTRUSTED_STACK_SHA256[name] != RESOLVED_STACK_SHA256[name]
 
 
 @pytest.mark.parametrize("name", ["412", "429", "439", "451"])

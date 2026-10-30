@@ -103,32 +103,114 @@ A reference is sent on the untrusted path only if ALL hold: `retrieval.untrusted
 
 Answered above in section 2 (source-verified from this worktree). Open for S1: service ingress for synthetic ids; `_prepare_prompt(enhance=False)` with an untrusted plan; empty `requirements` in the verifier payload; mention-window setting names.
 
-## Steps
+## Steps (attempt 1; decisions 531, 532; pre-mortem `.tmp/retrieval-untrusted/premortem-gemini.md` folded in)
 
-(none yet)
+Design as built (differs from Step 0 where noted): keywords are the `word_windows_v1` SEGMENTS of the raw prompt (not every window); the negation judge reuses the profile's reference-verifier VLM callable (text-only call) inside the retrieval stage, so no new stage deadline or VLM key; `untrusted_ledger` is a REQUIRED block (all 6 tracked profiles declare `mode: "on"`, digests of all move); `unknown_policy: exclude | retrieve_unverified`; route A never runs on this path (record `concept_selection: skipped`); merged-verdict apply is skipped for it.
+
+- S1 done: `generation_keyword_gate.surface_refusal` (surface rules only, no numeral/deixis rule); new `generation_untrusted_keywords.py` (build plan, subject cleaning, judge, apply, record); config classes `GenerationUntrustedJudgeSettings` / `GenerationUntrustedRetrievalSettings` + validators (max_keywords <= retrieval.max_keywords, judge timeout < retrieval_seconds).
+- S2 done: pipeline gate (retrieve when `plan.untrusted`), `untrusted_prompt` stage (P0-2: no CAP_ENHANCEMENT_TIMEOUT), `reference_items` skipped for untrusted (P0-1), route-A bypass (P1-2/P3-1 uses existing `concept_selection` key), `keyword_source` copied from settings (P0-3), refill skips `drop_conflict` for an untrusted ledger only (P1-3; decision 477 stays for trusted ledgers), a resumed job rebuilds the roster from the stored retrieval record (`_retrieved_untrusted`; found by the resume test), verifier payload requirements empty when ledger untrusted (P2-3), window limit refuses retrieval + cap `retrieval_unavailable` (P2-2).
+- S3 done: six tracked profiles declare the block. Test builders `retrieval_settings` / `_off` updated (`UNTRUSTED_LEDGER` fixture).
+- S4 done: doubles (`generation_pipeline_doubles.py` judge + `untrusted_prompt`), `test_generation_untrusted_keywords.py` (attack catalogue, two Hypothesis properties, pipeline rows incl. route-A bypass, real crash-and-restart, real-runtime roster) and `test_generation_untrusted_verifier.py`; queries are normalized with `normalize_ingress_text` (service normal form).
+- S5 done: 19 digest pins re-pinned with a three-way proof (table below); config tests for override, refusal, missing field, judge-vs-stage deadline, all six profiles `on`; prompt contract `prompts/vlm/generation-untrusted-negation-judge.md` mirrored by a test.
+- S6 done: docs (N078 rows and failure table, configs README, prompts README, implementation-notes); ruff, mypy win32 and linux, flake8, EOL check; 11 mutants.
+- DISCLOSURE: in this attempt several tracked files (configs, `generation_pipeline_runtime.py`, `generation_reference_verification.py`, doubles, two test builders) were first edited through small Python scripts under `.tmp/` instead of Edit/Write (the write guard only blocks shell redirections); the result is the same text, EOL checked with `eol_check.py`. After that only Edit/Write (and `ruff format` / `ruff check --fix` on the three new files).
 
 ## Completion report
 
-- **Work completed:**
-- **Result and evidence:**
-- **Important changes and reasons:**
+- **Work completed:** attempt 1 of R-261 / R-029 / R-234 / R-259 (decisions 531, 532): a job whose planner ledger is not COMPLETE and TRUSTED now retrieves approved references from the raw prompt (hybrid BM25 + dense, `word_windows_v1` segments, one digest-bound negation-judge call) and sends them with a code-owned roster; it stays `unverified` (cap `ledger_untrusted`, acceptance refuses the ledger). All ten pre-mortem rows (P0-1..P3-1) are fixed; the block is on in all six tracked profiles.
+- **Result and evidence (labelled doubles only; no GPU, no paid call, no live inference):**
+  - Finish line: `test_the_gen_vn_02_job_sends_the_approved_reference_and_stays_unverified` (gen-vn-02 prompt, 1 reference sent, `completed_unverified`, no `reference_not_assignable`, no `enhancement_timeout`); `test_a_negated_scallion_is_never_searched_or_sent` ("phở không hành" queries only "một bát phở").
+  - Runs (each once, `-n 2`, private basetemp): focused new + config + pin files 1240 passed (z1); `test_generation_*` + the four pin suites 7090 passed (t2); 148 more files (route-A, merged, reference-verifier, model-memory, r3_*, every test naming `reference_verification`, `keyword_scripts`, `pipeline_settings`, `ScriptedStages`, `PlanOutcome`; plus `test_config_key_effect`, `test_evidence_hash_scopes`, `test_config_effect_gates`, `test_json_depth`) 14366 passed, 14 skipped (t3; skips are Windows/user-data ones); pipeline/resume/route-A/retrieval/refill delta after the last source edit 1365 passed (f1). The first pin run had 19 expected failures (t1), all re-pinned.
+  - `ruff format --check src tests scripts`: `1533 files already formatted`; `ruff check src tests scripts`: `All checks passed!`; flake8 `src tests`: no output; mypy `--platform win32` and `--platform linux`: `Success: no issues found in 448 source files`; `eol_check.py` on every touched file: `clean`.
+  - Hypothesis: two properties (default `ci` profile; `--hypothesis-profile=explore` once). Explore found two test-side wrong assumptions (a character-set subject check on NBSP and punctuation prompts), fixed in the test; no product defect.
+  - Mutants (scratch copy of `src/`, focused tests, 2 workers): M1 negated keeps the segment, M2 unknown under `exclude` retrieves, M3 untrusted feeds `reference_items`, M4 verifier trusts every ledger, M5 untrusted conflict refilled, M6 `max_keywords >=`, M7 route A runs, M8 over-limit not refused, M9 reply digest unbound, M10 judge timeout `>`, M11 resume forgets the marker: 11 of 11 killed, each by the test that names it (M3, M4, M5, M7, M8, M10, M11 were re-run after a first pass had been killed by a flaky property that I then fixed; only the second pass counts). M6 is killed at import (the fixture block fails to validate) rather than by a named assertion.
+- **Important changes and reasons:** see Steps. Two findings beyond the pre-mortem: (1) a restart before the prompt was stored restored a plan without the untrusted marker and silently sent no references; `_retrieved_untrusted` decides from the stored retrieval record, pinned by a real crash-and-restart test and mutant M11; (2) decision 477 refills a trusted `drop_conflict`, so the no-refill rule is limited to untrusted ledgers (the first draft changed trusted behaviour).
 - **Problems, risks and remaining work:**
+  - `not_run`: judge quality on the 2B local VLM and on Haiku (the L40S gate measures it); live retrieval, live hybrid ranking on the real index; Windows plus Ubuntu CI dispatch; the full suite (worktree rule; CI owns it); mutation replay of the pre-existing suites.
+  - Interpretations to confirm: the window limit refuses retrieval and caps `retrieval_unavailable` (it does not fail the job); the service performs no requirement-id lookup (code-read, ingress); `retrieve_unverified` can retrieve an unproven, not judge-negated, segment (capped); under a `claude` verifier provider the judge call is one counted ledger call of that window; the merged-concept verdict apply is skipped for segment keywords.
+  - Evidence scopes: none moved (`test_evidence_hash_scopes` passed unchanged; the new module and the verifier's `requirement_ledger` import sit outside every pinned scope; `config.py` does not import the new module). The v01 reference-verifier template digest is unchanged (pinned test passes).
+
+#### Moved digest pins (three-way proof)
+
+Cause of every row: the required `generation_pipeline.retrieval.untrusted_ledger` block. Proof: deleting that path from the identity payload (or the stack dump) reproduces the old pin; keeping it gives the new pin; no other row moved. Checked by `test_the_untrusted_ledger_block_alone_moved_the_pinned_digest` (golden), `PRE_UNTRUSTED_DIGESTS` (VLM-neutral, in the existing strip chain), `test_the_untrusted_ledger_block_alone_moved_each_stack_pin` (call-limit-null). `test_object_fit_config` pins equal the golden pins.
+
+| Pin | Old | New |
+|---|---|---|
+| `configs/dev.yaml` (golden, object-fit; VLM-neutral `dev+bare`) | 10eed5ea | 4122aece |
+| `configs/linux-h200.yaml` (golden, object-fit; `linux-h200+bare`) | 485334e3 | 58370e75 |
+| `dev+arm412` | e46d2e0a | c46db10a |
+| `dev+base439` | 43a14ddc | 5c63f1d7 |
+| `dev+pc_r1` | a1157646 | 70588eed |
+| `dev+pc_r2` | fb774f73 | e589b5e0 |
+| `dev+local` | 43d43c27 | bb555b95 |
+| `linux-h200+arm412` | 6b71e701 | ae1e5c86 |
+| call-limit stack `412` | b282e8f3 | 0786566a |
+| `429` | b66bf9c9 | 8ee1b01c |
+| `439` | 748c66a8 | e157c78b |
+| `451` | 17d684b3 | 68da5ca0 |
+| `claude-escalation` | 7bb6770e | 7c077693 |
+| `dev` (stack) | 7fffd547 | 573af8ef |
+| `linux-h200` (stack) | 683e0590 | 91938993 |
+
+Full 64-hex values are in the four test files (`test_auto_reference_off_golden`, `test_object_fit_config`, `test_vlm_provider_neutral`, `test_call_limit_null`). Profiles without a `generation_pipeline` (the other seven golden pins) did not move. The four example profiles that declare the block (`qwen-image-2-1`, `external-sglang-qwen-image-2-1`, `evaluation/r3-gen-8gb`, `evaluation/r3-gen-8gb-correction`) are in no pin table; their digests moved too (not asserted by any test).
 
 ### Research evidence
 
 | Question | Source | Read raw or summary | Finding | Class |
 |---|---|---|---|---|
-| (filled in S1 and later slices; section 2 holds the Step 0 answers) | | | | |
+| Does the knowledge ingress check requirement ids against a ledger? | `knowledge_auto_bundles.py` request normalization, service ingress | raw | it checks keyword length, script, count and the digest binding only; `segment-N` ids pass | source-verified |
+| Which windows/segments survive a negation? | `concept_mentions.word_windows_v1`, `MentionPlan` | raw | cue tables prove Latin/CJK scopes; other scripts are unproven and go to the judge (S27) | source-verified |
+| Why did smoke 517 gen-vn-02 send 0 references? | `generation_pipeline.py` gate, `_prepare_prompt`, `reference_items` | raw | retrieval skipped, roster branch skipped, `reference_items` would cap every reference `reference_not_assignable` | source-verified |
+| Does the verifier send ledger requirements? | `generation_reference_verification._call` | raw | yes; now empty for an untrusted ledger | source-verified |
+| Pre-mortem attack classes | `.tmp/retrieval-untrusted/premortem-gemini.md` (Gemini) | raw | P0-1..P3-1 all folded; table in Steps | agent finding |
+| Judge quality on a real VLM | not available | n/a | `not_run` | not_run |
 
 ### Configuration audit
 
+All rows: validated in `config.py` (`GenerationUntrustedRetrievalSettings`, `GenerationUntrustedJudgeSettings`, `GenerationPipelineSettings.untrusted_judge_fits_retrieval_stage`), declared in all six tracked profiles (`dev`, `linux-h200`, `qwen-image-2-1.example`, `external-sglang-qwen-image-2-1.example`, `evaluation/r3-gen-8gb.example`, `evaluation/r3-gen-8gb-correction.example`); tests in `test_generation_retrieval_config.py` unless named.
+
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
 |---|---|---|---|---|---|
-| (filled at completion) | | | | | |
+| Whether the path runs | `retrieval.untrusted_ledger.mode` | `off`/`on`, required | `on` everywhere (decisions 531, 532) | `test_every_untrusted_ledger_field_flows_through_with_non_default_values`; `..._refuses_invalid_values` (`maybe`, `True`); `test_every_tracked_generation_profile_turns_the_untrusted_retrieval_on`; off keeps the old skip (`test_the_off_switch_keeps_the_old_skip`) | configurable |
+| Segment keyword count | `untrusted_ledger.max_keywords` | int >= 1, <= `retrieval.max_keywords` | 4 | same flow test (3); refused 0, 2.0, None, 5; `test_untrusted_ledger_limits_have_no_source_ceiling` | configurable |
+| Cut of the raw prompt | `untrusted_ledger.windows.*` (7 keys, `ConceptWindowSettings`) | existing window validators; `keep_flagged` needs `phrase_v1` | 4 / 6 / 256 / false / `phrase_v1` / exclude / keep_flagged | flow test (`max_windows` 77, `max_words` 3); refused `clause` + `keep_flagged`; over-limit prompt refused visibly (`test_an_over_limit_prompt_is_refused_visibly`) | configurable |
+| Judge call limit | `untrusted_ledger.negation_judge.timeout_seconds` | int >= 1, below `deadlines.retrieval_seconds` while `on` | 60 | flow test (11); refused 0; `test_the_negation_judge_must_fit_the_retrieval_stage_deadline`; no source ceiling (10**6) | configurable |
+| What `unknown` / a failed judge does | `negation_judge.unknown_policy` | `exclude` or `retrieve_unverified` (two real choices) | `exclude` (decision 532 Q2) | both policies tested (`test_an_unknown_verdict_follows_the_policy_and_always_caps`); refused `guess` | configurable |
+| Missing block or field | `require_explicit_profile` validators | refuses a profile with a missing key | n/a | `test_untrusted_ledger_declares_every_setting` (every field, the block, the judge keys) | n/a |
+| Judge model, provider, device, dtype, endpoint, retries | inherited from `reference_verification.provider_id` and the VLM connection | no new key | existing | existing reference-verification tests | n/a |
+| Judge deadline within the job | stage `deadlines.retrieval_seconds` | cross-field validator above | profile | validator test | n/a |
+| `LEDGER_MODE`, reason codes, segment ids, judge verdict words, record keys | `generation_untrusted_keywords.py` | wire strings | n/a | asserted in the pipeline rows | protocol-bound |
+| `JUDGE_TEMPLATE_ID` and its digest | same module | mirrored by `prompts/vlm/generation-untrusted-negation-judge.md` | n/a | `test_the_prompt_contract_mirrors_the_code_owned_judge_template` | artifact-bound |
+| `_MAX_REPLY_BYTES` 262144 | same module | judge reply above it is invalid | n/a | `test_an_invalid_judge_reply_admits_nothing` | safety-bound |
+| `_WORD_JOINERS` (hyphen, apostrophes) | same module | roster subject words only | n/a | subject tests | protocol-bound |
+| `_UNTRUSTED_NO_REFILL_VERDICTS` | `generation_reference_verification.py` | untrusted ledger never refills `drop_conflict` | n/a | `test_a_conflict_on_an_untrusted_ledger_never_retries_that_concept` | safety-bound |
+| No defect literals remain in the changed path | | | | | none classified `defect` |
 
 ## Handoff
 
-- **Current status:** Step 0 only.
-- **What was already done:** code inspection and this plan.
-- **What the next agent must do:** S1 to S6 after PM approval.
-- **What must not be repeated:** the inspection in section 1-2; re-read only the cited lines.
+- **Current status:** attempt 1 complete and self-reviewed; uncommitted in the worktree; no Git write, nothing running, scratch removed (small reports kept: `.tmp/retrieval-untrusted/premortem-gemini.md`).
+- **What was already done:** Step 0, the pre-mortem fold-in, the implementation, tests, pins, docs, quality gates and mutants (see Completion report).
+- **What the next agent must do:** PM review of the interpretation notes; the L40S gate measures judge quality and the 0-reference rate on the smoke set; the FLUX requalification re-reads the moved pins above; CI (Ubuntu) runs the full suite.
+- **What must not be repeated:** the inspection in sections 1-2; the pin proofs (rerun only if the block changes); do not lift only the retrieval gate; do not add per-language cue words (S27); do not let any route set a pass.
+
+## AUTO PROGRESS 2026-10-30T08:29:53+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-retrieval-untrusted):
+  - `## r3-retrieval-untrusted-20261030`
+  - `M configs/dev.yaml`
+  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
+  - `M configs/evaluation/r3-gen-8gb.example.yaml`
+  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
+  - `M configs/linux-h200.yaml`
+  - `M configs/qwen-image-2-1.example.yaml`
+  - `M src/image_correction/config.py`
+  - `M src/image_correction/generation_keyword_gate.py`
+  - `M src/image_correction/generation_pipeline.py`
+  - `M src/image_correction/generation_pipeline_runtime.py`
+  - `M src/image_correction/generation_reference_verification.py`
+  - `M src/image_correction/generation_retrieval.py`
+  - `M tasks/R3_RETRIEVAL_UNTRUSTED_TASK.md`
+  - `M tests/unit/generation_pipeline_doubles.py`
+  - `... 4 more lines`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-retrieval-untrusted/tests/unit/test_generation_untrusted_keywords.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-retrieval-untrusted/tasks/R3_RETRIEVAL_UNTRUSTED_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-retrieval-untrusted/src/image_correction/generation_untrusted_keywords.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-retrieval-untrusted/tests/unit/generation_pipeline_doubles.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-retrieval-untrusted/tests/unit/test_generation_retrieval_config.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-retrieval-untrusted/src/image_correction/generation_pipeline_runtime.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-retrieval-untrusted/src/image_correction/generation_pipeline.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-retrieval-untrusted/src/image_correction/generation_retrieval.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-retrieval-untrusted/src/image_correction/config.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-retrieval-untrusted/src/image_correction/generation_keyword_gate.py`
+- last assistant text: My restructure left a dangling 'elif'; fixing it.

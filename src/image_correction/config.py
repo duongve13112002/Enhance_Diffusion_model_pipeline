@@ -8552,6 +8552,65 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
         return self
 
 
+class GenerationUntrustedJudgeSettings(FrozenConfigModel):
+    """The negation judge of the untrusted-ledger retrieval (decisions 531, 532).
+
+    One VLM call per job asks, for each prompt segment, whether the request wants what the
+    segment names (``affirmed``), excludes it (``negated``) or leaves it open (``unknown``). The
+    call goes through the profile's reference-verifier VLM (``reference_verification.provider_id``
+    decides local or metered Claude); ``timeout_seconds`` bounds it inside the retrieval stage
+    (``deadlines.retrieval_seconds``). ``unknown_policy`` says what an ``unknown`` verdict or a
+    failed call does: ``exclude`` retrieves nothing for the segment, ``retrieve_unverified``
+    keeps the segment (the job is capped ``negation_scope_unproven`` either way); a ``negated``
+    verdict always excludes.
+    """
+
+    timeout_seconds: StrictInt = Field(ge=1)
+    unknown_policy: Literal["exclude", "retrieve_unverified"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("generation untrusted negation_judge must declare every setting")
+        return value
+
+
+class GenerationUntrustedRetrievalSettings(FrozenConfigModel):
+    """Approved-reference retrieval while the planner ledger is untrusted (decisions 531, 532).
+
+    ``on`` retrieves with the hybrid retriever from the raw prompt when the ledger is not COMPLETE
+    and TRUSTED: ``windows`` cut the prompt into the segments that survive the denial-cue scopes
+    (the ``word_windows_v1`` plan, with its own ``max_windows`` limit; a prompt over it retrieves
+    nothing), each segment is one keyword (at most ``max_keywords``) and ``negation_judge`` must
+    affirm it. The job stays ``unverified``: the ledger cap remains, acceptance never passes it,
+    no enhancement and no route-A pick run. ``off`` keeps the skip. Inert while
+    ``generation_pipeline.retrieval.mode`` is ``off``.
+    """
+
+    mode: Literal["off", "on"]
+    max_keywords: StrictInt = Field(ge=1)
+    windows: ConceptWindowSettings
+    negation_judge: GenerationUntrustedJudgeSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("generation untrusted_ledger must declare every setting")
+        return value
+
+    @model_validator(mode="after")
+    def validate_windows(self) -> Self:
+        # The cue-flagged rule-6 windows are defined on phrase scopes only (``word_windows``).
+        if (
+            self.windows.unaccented_cue_spans == "keep_flagged"
+            and self.windows.negation_scope != "phrase_v1"
+        ):
+            raise ValueError("generation untrusted_ledger keep_flagged needs phrase_v1 scope")
+        return self
+
+
 class GenerationRetrievalSettings(FrozenConfigModel):
     """Automatic reference retrieval for generation (GEN-RETRIEVAL, R-219, R-225, R-227).
 
@@ -8624,6 +8683,8 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     knowledge: GenerationRetrievalKnowledgeSettings | None
     # R3-REF-VERIFY: applies whenever retrieval runs (``mode`` auto).
     reference_verification: GenerationReferenceVerificationSettings
+    # Decisions 531, 532: retrieval from the raw prompt while the planner ledger is untrusted.
+    untrusted_ledger: GenerationUntrustedRetrievalSettings
     # R3-ROUTE-A-W2: the experimental route-A stage (null: no stage), omitted from dumps while
     # null, so the digest of every profile that keeps it null is unchanged and a dumped profile
     # still validates. Every tracked profile declares it.
@@ -8644,6 +8705,12 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     def validate_retrieval(self) -> Self:
         if self.per_keyword_max_references > self.total_reference_limit:
             raise ValueError("generation retrieval per-keyword limit exceeds the total limit")
+        if self.untrusted_ledger.max_keywords > self.max_keywords:
+            # The service refuses a request over its keyword limit and retrieval refuses a set
+            # over ``max_keywords``: the untrusted path never builds one.
+            raise ValueError(
+                "generation untrusted_ledger max_keywords exceeds retrieval max_keywords"
+            )
         if len(set(self.keyword_scripts)) != len(self.keyword_scripts):
             raise ValueError("generation retrieval keyword scripts must be unique")
         enhanced = self.keyword_source == "original_plus_caller_enhanced"
@@ -10452,6 +10519,21 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             raise ValueError(
                 "generation stage deadlines with reference_verification.timeout_seconds "
                 "cannot exceed generation_pipeline job_seconds"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def untrusted_judge_fits_retrieval_stage(self) -> Self:
+        """Decision 531: the negation judge runs inside the retrieval stage, so its call limit
+        must fit that stage's deadline (it adds no stage of its own to the job)."""
+
+        untrusted = self.retrieval.untrusted_ledger
+        if untrusted.mode == "on" and untrusted.negation_judge.timeout_seconds >= (
+            self.deadlines.retrieval_seconds
+        ):
+            raise ValueError(
+                "generation untrusted_ledger.negation_judge.timeout_seconds must stay below "
+                "deadlines.retrieval_seconds"
             )
         return self
 

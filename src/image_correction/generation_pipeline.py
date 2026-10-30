@@ -239,6 +239,7 @@ from image_correction.generation_retrieval import (
     check_unreferenced_identity_finding,
     original_prompt_envelope,
 )
+from image_correction.generation_untrusted_keywords import LEDGER_MODE, UntrustedRetrievalPlan
 from image_correction.image_generation import (
     MAX_CANDIDATES_PER_JOB,
     GenerationError,
@@ -881,6 +882,10 @@ class PlanOutcome:
     # R3-ROUTE-A-W2: the experimental concept picks of this run (None while route A is off and
     # for a resumed plan, whose retrieval is never re-run).
     concept_selection: ConceptSelection | None = None
+    # Decisions 531, 532: the segment keywords of a job whose ledger is untrusted (None while the
+    # ledger is trusted, the path is off, or for a resumed plan, whose retrieval is never re-run).
+    # ``keyword_set`` is then this plan's candidate set, judged inside the retrieval stage.
+    untrusted: UntrustedRetrievalPlan | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1117,6 +1122,19 @@ class GenerationStages(Protocol):
         """The enhancement-off prompt (original text, code-owned roster, same budget check and
         reference sending) for a job whose enhancement overran; it must not call the enhancer
         and must cap the job with ``enhancement_timeout``."""
+        ...
+
+    async def untrusted_prompt(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+    ) -> PromptOutcome:
+        """Decision 531: the prompt of a job whose ledger is untrusted and that retrieved
+        references: the original text with the code-owned roster and the same budget check and
+        reference sending as the enhancement-off path. It must not call the enhancer and must
+        add no enhancement cap (none ran); the job's ``ledger_untrusted`` cap stands."""
         ...
 
     async def generate_call(
@@ -1634,6 +1652,20 @@ class GenerationDeliverableImage:
 
 def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _retrieved_untrusted(run: _Run, plan: PlanOutcome) -> bool:
+    """Whether the references of this job were retrieved on the untrusted-ledger path.
+
+    A fresh job carries the plan; a resumed job's restored plan has no keyword set, so the
+    stored retrieval record decides (decision 531): the prompt stage then rebuilds the same
+    roster instead of dropping references that were already retrieved and verified."""
+
+    if plan.untrusted is not None:
+        return True
+    retrieval = run.record.get("retrieval")
+    untrusted = retrieval.get("untrusted") if isinstance(retrieval, Mapping) else None
+    return isinstance(untrusted, Mapping) and untrusted.get("ledger_mode") == LEDGER_MODE
 
 
 def licence_duties(
@@ -3384,8 +3416,17 @@ class GenerationPipelineService:
                 await self._store_plan(run, plan)
 
             await self._advance(run, GenerationJobState.RETRIEVING)
-            if not trusted:
+            if not trusted and plan.untrusted is None:
                 run.record["retrieval"] = {"status": "skipped", "reason": "ledger_untrusted"}
+            elif plan.untrusted is not None and plan.untrusted.refusal is not None:
+                # Decision 531: the prompt cannot be segmented within the profile limits. No
+                # reference is searched, and the shortfall is visible (S25), never a silent zero.
+                run.record["retrieval"] = {
+                    "status": "unavailable",
+                    "cause": plan.untrusted.refusal,
+                    "ledger_mode": LEDGER_MODE,
+                }
+                run.caps.add(CAP_RETRIEVAL_UNAVAILABLE)
             elif settings.retrieval.mode == "off" or plan.keyword_set is None:
                 run.record["retrieval"] = {"status": "off"}
             else:
@@ -3536,7 +3577,7 @@ class GenerationPipelineService:
                 "source": "retrieved",
                 "count": len(judged_records),
             }
-        if judged_records:
+        if judged_records and trusted:
             assert bundle is not None
             # Acceptance judges the ORIGINAL bytes of the references that were sent.
             sent_bundle = (
@@ -3552,6 +3593,9 @@ class GenerationPipelineService:
             )
             if unassignable:
                 run.caps.add(CAP_REFERENCE_NOT_ASSIGNABLE)
+        # An untrusted ledger judges no reference: its segment keywords bind to no ledger
+        # requirement, and acceptance cannot verify the job whatever it is shown (the
+        # ``ledger_untrusted`` cap stands); ``reference_not_assignable`` would only mislabel it.
         # T-E2f (decisions 347, 514): the optional model-memory pass acts here, after every other
         # cap is known and before acceptance and the verdict gate read the caps, so a lifted cap
         # is lifted in the verdicts too (their cap set must equal the job's).
@@ -4170,6 +4214,17 @@ class GenerationPipelineService:
                         "stage_deadline_seconds": deadlines.enhancement_seconds,
                     },
                 )
+        elif references and _retrieved_untrusted(run, plan):
+            # Decision 531: an untrusted ledger skips the enhancer but still sends the approved
+            # references it retrieved, with the code-owned roster and the same budget check. No
+            # enhancement ran, so no enhancement cap is added.
+            prompt = await self._stage(
+                run,
+                "untrusted_roster",
+                deadlines.enhancement_seconds,
+                lambda: stages.untrusted_prompt(context, plan, references, images),
+                heavy=False,
+            )
         else:
             # An untrusted ledger skips the enhancer and the roster (plain text generation).
             prompt = PromptOutcome(
@@ -4195,6 +4250,11 @@ class GenerationPipelineService:
 
         selection = self._settings.retrieval.concept_selection
         if selection is None:
+            return await self._retrieve(run, plan, limits)
+        if plan.untrusted is not None:
+            # Decision 531: a pick is cut from ledger offsets and bound beside a trusted merged
+            # call; segment keywords have neither, so route A never runs for them.
+            run.record["concept_selection"] = {"status": "skipped", "reason": "ledger_untrusted"}
             return await self._retrieve(run, plan, limits)
         stage_code: str | None = None
         chosen: ConceptSelection | None
@@ -4343,6 +4403,9 @@ class GenerationPipelineService:
         if variants := decisions_document(outcome.variants):
             # Decision 357: which variant of a keyword's references was sent, and why.
             run.record["retrieval"]["variants"] = variants
+        if outcome.untrusted_record is not None:
+            # Decision 531: the segment count and the negation judge's closed evidence.
+            run.record["retrieval"]["untrusted"] = dict(outcome.untrusted_record)
         if bundle.expires_at is not None and any(
             item.outcome == "dropped_bundle_ttl_insufficient" for item in bundle.allocations
         ):

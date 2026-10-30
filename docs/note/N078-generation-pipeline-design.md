@@ -26,7 +26,7 @@ POST /v1/generation/jobs  (generation-v1; correction service hosts the orchestra
   |   caller enhanced_prompt only if enhancement.mode admits it (R-188; see Q1)
   |
   1. PLAN (R-206): one text-only planner call on the ORIGINAL prompt -> RequirementLedger
-  |   ledger untrusted -> skip 2 and 3, plain text generation, cap `ledger_untrusted`
+  |   ledger untrusted -> skip 3; 2 runs from the raw prompt (section 5), cap `ledger_untrusted`
   |
   2. RETRIEVE (R-219/R-225/R-227): keywords from ledger (default "prompt gốc");
   |   option: + keywords of the caller-supplied enhanced prompt, ranked after
@@ -192,6 +192,11 @@ Changes:
 | `...retrieval.keyword_source` | `original`/`original_plus_caller_enhanced` | original | original | enum | configurable |
 | `...retrieval.enhanced_keyword_budget_calls` | int | 0 | 1 | 0..1 | configurable |
 | `...retrieval.pre_check` | `off`/`reference_audit_text` | off | off | enum | configurable |
+| `...retrieval.untrusted_ledger.mode` (decisions 531, 532) | `off`/`on` | on | on | required in every profile; inert while `retrieval.mode` is `off` | configurable |
+| `...untrusted_ledger.max_keywords` | int | 4 | 4 | >= 1, <= `retrieval.max_keywords` | configurable |
+| `...untrusted_ledger.windows.*` (`max_words`, `max_unspaced_characters`, `max_windows`, `include_whole_prompt`, `negation_scope`, `unaccented_cue_spans`, `uncovered_script_negation`) | the `word_windows_v1` settings | 4, 6, 256, false, `phrase_v1`, exclude, keep_flagged | same | `keep_flagged` needs `phrase_v1`; a prompt over `max_windows` retrieves nothing (cap `retrieval_unavailable`) | configurable |
+| `...untrusted_ledger.negation_judge.timeout_seconds` | int | 60 | 60 | >= 1, < `deadlines.retrieval_seconds` while `on` | configurable |
+| `...untrusted_ledger.negation_judge.unknown_policy` | `exclude`/`retrieve_unverified` | exclude | exclude | enum | configurable |
 | `knowledge.auto_bundle.principals.<id>` | map (key ref, scopes) | correction_retrieval, generation_retrieval | same | known ids; credential ref under `.secrets/` | configurable |
 | `generation_pipeline.enhancement.mode` | `off`/`caller_supplied`/`vlm`/(`caller_or_vlm`, Q1) | off | off | enum | configurable |
 | `...enhancement.ledger_check` | `strict`/`additive` | additive | additive | additive only in generation block | configurable |
@@ -212,8 +217,8 @@ Every new field also updates `tests/config_factories.py` (lesson) and gets an ov
 
 | Condition | Behaviour | Outcome cap | Evidence field |
 | --- | --- | --- | --- |
-| Planner ledger untrusted / incomplete | no retrieval, no enhancement, plain text generation | capped `ledger_untrusted` | planner failure cause |
-| Negation scope unproven for a keyword | keyword excluded | capped | `negation_scope_unproven` |
+| Planner ledger untrusted / incomplete | no enhancement, no route-A pick. With `untrusted_ledger.mode: on` (decisions 531, 532; S25 "references 0 = pipeline bug") retrieval still runs from the raw prompt: `word_windows_v1` segments minus cue-proven negated scopes, one text-only negation-judge call, approved references sent, roster appended by code. With `off`: plain text generation | capped `ledger_untrusted` (always, job stays `unverified`); `retrieval_unavailable` if the prompt is over `windows.max_windows` | planner failure cause; `retrieval.untrusted` (ledger mode, segments, judge digest) |
+| Negation scope unproven for a keyword | keyword excluded (the untrusted path: judge `unknown`, failure or timeout under `unknown_policy: exclude`; a judge `negated` verdict excludes without a cap) | capped | `negation_scope_unproven` |
 | Ledger has no entity | plain generation | not capped | `no_keywords` |
 | No match above threshold (all keywords) | text-only generation ("ko thì vẫn generate") | not capped | `no_match_above_threshold` |
 | Partial no match | those keywords omitted | not capped | per keyword |

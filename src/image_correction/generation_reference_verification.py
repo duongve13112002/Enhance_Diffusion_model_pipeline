@@ -68,7 +68,11 @@ from image_correction.reply_failure_evidence import (
     role_reply_failure,
     vouched,
 )
-from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_ledger import (
+    CoverageVerdict,
+    LedgerStatus,
+    RequirementLedger,
+)
 
 # Code-owned prompt templates (artifact-bound: the selected id and digest are recorded in
 # evidence). The profile value ``template_id`` selects one; v01 stays for replay and pinned runs.
@@ -153,6 +157,9 @@ def reference_verify_template(template_id: str) -> VerifyTemplate:
 VERDICTS: Final = ("keep", "drop_conflict", "drop_off_concept", "unknown")
 # Protocol-bound: the owner stage label of the inline completion (evidence only).
 _CALL_STAGE: Final = "reference_verification"
+# Safety-bound: the verdicts after which no refill is tried for an untrusted ledger (kept, or
+# excluded by the request); a trusted ledger refills every drop but ``keep`` (decision 477).
+_UNTRUSTED_NO_REFILL_VERDICTS: Final = ("keep", "drop_conflict")
 # Safety-bound: a verification reply larger than this is invalid, never parsed.
 _MAX_RESPONSE_CHARACTERS: Final = 65_536
 _CODE: Final = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
@@ -749,6 +756,16 @@ def _wire_id(roster_index: int) -> str:
     return f"R{roster_index}"
 
 
+def _ledger_is_trusted(ledger: RequirementLedger) -> bool:
+    """The predicate of ``generation_planning.is_trusted_generation_ledger`` (decision 531),
+    inlined to keep that module out of this one's import closure; a test pins them equal."""
+
+    return (
+        ledger.status is LedgerStatus.COMPLETE
+        and ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    )
+
+
 def _bind_request(
     bundle: GenerationReferenceBundle,
     request_text: str,
@@ -957,12 +974,15 @@ class _Verification:
         bundle = self.bundle
         keywords = {item.keyword_id: item for item in bundle.keywords}
         pending: dict[str, list[_Dropped]] = {}
+        no_refill = ("keep",) if _ledger_is_trusted(ledger) else _UNTRUSTED_NO_REFILL_VERDICTS
         for item in bundle.references:
             if (
-                self.verdicts[_wire_id(item.roster_index)][0] == "keep"
+                self.verdicts[_wire_id(item.roster_index)][0] in no_refill
                 or len(item.keyword_ids) != 1
             ):
                 # A reference shared by two keywords belongs to no single concept: no refill.
+                # Untrusted ledger (decision 531): a ``drop_conflict`` shows what the request
+                # excludes, so no other asset of that concept is tried.
                 continue
             pool = next(
                 (frozenset(row.asset_ids) for row in bundle.route_a if item.record_id in row.bound),
@@ -1085,10 +1105,18 @@ class _Verification:
         if remaining <= 0:
             return "stage_deadline", None
         ids = [wire_id for wire_id, _, _ in group]
-        requirements = [
-            {"id": item.id, "kind": item.kind.value, "text": item.text}
-            for item in ledger.requirements
-        ]
+        # Decision 531: an untrusted ledger's requirements are model output nobody proved, so
+        # they never steer the verifier; it judges the references against the request text alone.
+        # (The same predicate as ``generation_planning.is_trusted_generation_ledger``, inlined to
+        # keep that module out of this one's import closure.)
+        requirements = (
+            [
+                {"id": item.id, "kind": item.kind.value, "text": item.text}
+                for item in ledger.requirements
+            ]
+            if _ledger_is_trusted(ledger)
+            else []
+        )
         user_text = verification_user_text(request_text, requirements, group)
         # A reply may quote one reference subject or keyword alone, outside the payload.
         echo = tuple(
