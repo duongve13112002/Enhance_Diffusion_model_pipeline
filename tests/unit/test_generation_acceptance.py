@@ -15,6 +15,7 @@ import json
 import math
 import unicodedata
 from collections.abc import Sequence
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -33,11 +34,9 @@ from image_correction.generation_acceptance import (
     GenerationCountGate,
     IdentityItemVerdict,
     VerdictTier,
-    accept_generation_candidates,
     build_generation_verification_request,
     candidate_request_id,
     cosine_similarity,
-    judge_candidate,
     judge_reference_identity,
     ledger_requirements_sha256,
     rank_candidates,
@@ -45,6 +44,12 @@ from image_correction.generation_acceptance import (
     resolve_selection,
     select_candidate,
     verdict_measurement_flags,
+)
+from image_correction.generation_acceptance import (
+    accept_generation_candidates as _accept_generation_candidates,
+)
+from image_correction.generation_acceptance import (
+    judge_candidate as _judge_candidate,
 )
 from image_correction.result_gate import FinalResultStatus
 from image_correction.verification_contracts import (
@@ -64,6 +69,7 @@ from tests.unit.generation_acceptance_doubles import (
     DIFFERENT,
     INDEX_SEED,
     JOB_ID,
+    LISTED_GATE,
     MISSING,
     NEGATIVE_VIOLATED,
     UNCLEAR,
@@ -82,6 +88,21 @@ from tests.unit.generation_acceptance_doubles import (
 )
 
 PROMPT, LEDGER = tags_ledger()
+
+
+def judge_candidate(**kwargs: Any) -> CandidateVerdict:
+    """``judge_candidate`` under the profile these tests stand for (decision 537), unless a
+    test names its own gate."""
+
+    kwargs.setdefault("count_gate", LISTED_GATE)
+    return _judge_candidate(**kwargs)
+
+
+async def accept_generation_candidates(**kwargs: Any) -> GenerationAcceptanceResult:
+    kwargs.setdefault("count_gate", LISTED_GATE)
+    return await _accept_generation_candidates(**kwargs)
+
+
 IDS = tuple(item.id for item in LEDGER.requirements)
 
 

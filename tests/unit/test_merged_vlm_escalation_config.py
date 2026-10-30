@@ -105,7 +105,7 @@ def test_the_overlay_is_a_fragment_not_a_profile() -> None:
     raw = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
 
     assert "schema_version" not in raw and "profile" not in raw
-    assert set(raw) == {"policy", "merged_vlm", "claude"}
+    assert set(raw) == {"policy", "verification", "merged_vlm", "claude"}
 
 
 @pytest.mark.parametrize("name", ["dev", "linux-h200"])

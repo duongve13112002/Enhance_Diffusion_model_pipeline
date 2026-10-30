@@ -58,6 +58,8 @@ from image_correction.requirement_ledger import (
     PlannerEscalationFailureCode,
 )
 from image_correction.requirement_planner import PlannerProviderError
+from image_correction.verifier_attestation import verifier_may_attest
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
 
 if TYPE_CHECKING:
     from image_correction.claude_call_ledger import ClaudeCallLedger
@@ -290,6 +292,13 @@ def claude_reference_verifier_from_settings(
     from image_correction.claude_arm_manifest import load_arm_job_manifest
     from image_correction.claude_escalation import escalation_controller_from_settings
 
+    if role == CLAUDE_REFERENCE_VERIFY_ROLE and not verifier_may_attest(
+        PROVIDER_CLAUDE, resolved.settings.verification.attesting_providers
+    ):
+        # Decision 537: the reference verdict of an unlisted provider is not an attestation.
+        raise ClaudeSetupError(
+            "reference_verifier_not_listed: claude is not in verification.attesting_providers"
+        )
     claude = resolved.settings.claude
     if claude is None or ledger is None:
         raise ClaudeSetupError("the Claude reference verifier needs the Claude profile and ledger")

@@ -1101,6 +1101,7 @@ def test_both_routes_always_write_the_same_seven_record_keys() -> None:
 # --- G1, S1, S4: the tracked overlay composes into the runtime stages -----------------------------
 
 VERIFIER_OVERLAY = ROOT / "configs/overlays/claude-haiku-primary-verifier.example.yaml"
+ATTEST_OVERLAY = ROOT / "configs/overlays/claude-edit-attest.example.yaml"
 MANIFEST_412 = ROOT / "configs/evaluation/haiku-arm-jobs-20261017.json"
 MANIFEST_439 = ROOT / "configs/evaluation/haiku-arm-jobs-439-20261021.json"
 
@@ -1115,6 +1116,8 @@ def overlay_payload(*, claude_verifier: bool = True) -> dict[str, Any]:
     raw = arm_overlaid("dev")
     if claude_verifier:
         raw = merged(raw, yaml.safe_load(VERIFIER_OVERLAY.read_text(encoding="utf-8")))
+        # Decision 537: the 439 stack's Claude verifier is an approved attester, listed explicitly.
+        raw = merged(raw, yaml.safe_load(ATTEST_OVERLAY.read_text(encoding="utf-8")))
     pipeline = raw["generation_pipeline"]
     pipeline["enabled"] = True
     pipeline["generators"]["flux2-klein"]["client"]["request"]["mode"] = "qualification"
@@ -1256,7 +1259,10 @@ def test_build_production_stages_follows_the_profile_verifier_provider(
     cloud = build_production_stages(resolved, requirement_runtime=requirement_runtime_of(ledger))
 
     assert isinstance(cloud._verifier_source, ClaudeArmGenerationVerifierSource)
-    assert cloud._count_gate.verifier_may_attest is False
+    # Decision 537: the 439 stack lists claude, so its verdicts attest; its COUNT rows still need a
+    # bound qualification, which this stack (count_verification.use: qualify_only) has none of.
+    assert cloud._count_gate.verifier_may_attest is True
+    assert cloud._count_gate.qualification is None
     assert cloud._escalation_factory is None  # no second cloud call beside the arm's
 
     local_resolved, local_ledger = composed(project_tmp, overlay_payload(claude_verifier=False))

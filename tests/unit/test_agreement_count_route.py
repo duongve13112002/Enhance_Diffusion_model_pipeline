@@ -82,6 +82,7 @@ def member_document(count_set: CountVerifierSet | None, route: str, **block: Any
             "timeout_seconds": 60.0,
         }
         document["claude"]["escalation"]["roles"]["count"]["enabled"] = True
+        document["verification"]["attesting_providers"] = ["local", "claude"]
     counting.update(block)
     return document
 

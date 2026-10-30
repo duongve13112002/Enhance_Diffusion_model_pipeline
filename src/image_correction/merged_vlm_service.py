@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 
 from image_correction.auto_reference_artifacts import StoredReply
 from image_correction.merged_concept_evidence import (
+    CLOUD_MERGED_ROUTES,
     EscalationTrigger,
     MergedEscalation,
     RepairBaseline,
@@ -112,6 +113,10 @@ CLAUDE_LEDGER_REFUSED: Final = "claude_ledger_refused"
 # Decision 412: the arm window has no call left, or the job is not in the arm's manifest.
 CLAUDE_ARM_WINDOW_EXHAUSTED: Final = "claude_arm_window_exhausted"
 CLAUDE_JOB_NOT_REGISTERED: Final = "claude_job_not_registered"
+# Protocol-bound: the planner provider kinds a merged cloud route may have (decision 526) and the
+# stored route label each one writes; a refusal label is ``<route>_setup_refused`` and
+# ``<route>_job_not_registered`` (the Claude values above).
+_CLOUD_ROUTE_KINDS: Final = frozenset({PlannerProviderKind.CLAUDE, PlannerProviderKind.GEMINI})
 _OWNER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _FAMILY = re.compile(r"[a-z0-9][a-z0-9_]{0,31}")
 # Outcomes after which a second local attempt cannot help (the deadline is spent, or a refusal or
@@ -119,6 +124,16 @@ _FAMILY = re.compile(r"[a-z0-9][a-z0-9_]{0,31}")
 _NO_RETRY: Final = frozenset(
     {PlannerAttemptOutcome.DEADLINE_EXCEEDED, PlannerAttemptOutcome.PROVIDER_FAILURE}
 )
+
+
+def _cloud_route(descriptor: PlannerProviderDescriptor) -> Literal["claude", "gemini"]:
+    """The stored route label of a cloud route's descriptor; any other kind is refused."""
+
+    if descriptor.provider_kind is PlannerProviderKind.CLAUDE:
+        return "claude"
+    if descriptor.provider_kind is PlannerProviderKind.GEMINI:
+        return "gemini"
+    raise ValueError("a merged cloud route is a Claude or Gemini route")
 
 
 @dataclass(frozen=True, slots=True)
@@ -582,11 +597,11 @@ class MergedVlmService:
         if settings.mode != "on":
             raise ValueError("the merged VLM service is composed only for merged_vlm.mode on")
         if escalation is not None and (
-            escalation.descriptor.provider_kind is not PlannerProviderKind.CLAUDE
+            escalation.descriptor.provider_kind not in _CLOUD_ROUTE_KINDS
             or escalation.repair_attempts not in {0, 1}
         ):
             raise ValueError(
-                "the merged escalation route must be a Claude route with 0 or 1 repair"
+                "the merged escalation route must be a Claude or Gemini route with 0 or 1 repair"
             )
         # Decision 412: a primary route makes no local call, so the local attempt keys are null
         # exactly then (the profile validator says the same; this keeps the service honest alone).
@@ -621,9 +636,12 @@ class MergedVlmService:
         accepted model must be the descriptor's own model, else the call is refused.
         """
 
-        if call.route == "claude":
-            if self._escalation is None:
-                raise ValueError("a Claude reply needs the Claude route that accepted it")
+        if call.route in CLOUD_MERGED_ROUTES:
+            if (
+                self._escalation is None
+                or self._escalation.descriptor.provider_kind.value != call.route
+            ):
+                raise ValueError("a cloud reply needs the cloud route that accepted it")
             descriptor = self._escalation.descriptor
         else:
             descriptor = self._transport.descriptor
@@ -898,12 +916,13 @@ class MergedVlmService:
         """
 
         refusal = None
+        provider = _cloud_route(route.descriptor)
         if not step.allow_cloud:
-            refusal = CLAUDE_SETUP_REFUSED
+            refusal = f"{provider}_setup_refused"
         elif not cast("MergedPrimaryRoute", route).admits(
             mode=step.mode, original_sha256=step.original.sha256
         ):
-            refusal = CLAUDE_JOB_NOT_REGISTERED
+            refusal = f"{provider}_job_not_registered"
         if refusal is not None:
             descriptor = route.descriptor
             state.trigger = PRIMARY_VLM_ROUTE_TRIGGER
@@ -1208,7 +1227,7 @@ class MergedVlmService:
             )
             if code is None:
                 state.model = completion.model_id
-                state.route = "claude"
+                state.route = _cloud_route(descriptor)
                 state.claude_failure = None
                 return
             state.claude_failure = state.failure = code
@@ -1402,7 +1421,7 @@ class MergedVlmService:
                 repair_baseline=state.repair_baseline,
                 claude_failure=(
                     None
-                    if accepted and state.route == "claude"
+                    if accepted and state.route in CLOUD_MERGED_ROUTES
                     else (state.claude_failure or STAGE_DEADLINE)
                 ),
             )
@@ -1424,7 +1443,9 @@ class MergedVlmService:
                 else PlannerServiceDecision.NEEDS_REVIEW
             ),
             fallback_used=(
-                accepted and state.route == "claude" and state.trigger != PRIMARY_VLM_ROUTE_TRIGGER
+                accepted
+                and state.route in CLOUD_MERGED_ROUTES
+                and state.trigger != PRIMARY_VLM_ROUTE_TRIGGER
             ),
         )
         trusted = (
@@ -1481,7 +1502,7 @@ class _CallState:
         self.ledger: RequirementLedger | None = None
         self.reply: MergedReply | None = None
         self.model: str | None = None
-        self.route: Literal["local", "claude"] | None = None
+        self.route: Literal["local", "claude", "gemini"] | None = None
         # The reply of the latest ``_accept`` that parsed (a repair is held to the first one).
         self.parsed: MergedReply | None = None
         # Decision 236: why Claude was asked and what the Claude side did (None: never asked).

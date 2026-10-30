@@ -95,6 +95,7 @@ def claude_api_raw() -> dict[str, Any]:
         model_id=raw["claude"]["model_id"],
         timeout_seconds=raw["claude"]["request_timeout_seconds"],
     )
+    raw["verification"]["attesting_providers"] = ["local", "claude"]
     return raw
 
 
@@ -193,7 +194,8 @@ ATTACKS: list[tuple[str, str, Mutation, str]] = [
     ("empty_model_id", "qwen", _set("model_id", ""), "model_id"),
     ("non_string_model_id", "qwen", _set("model_id", 35), "model_id"),
     # Unallowlisted or spoofed provider spellings.
-    ("provider_gemini", "qwen", _set("provider_id", "gemini"), "no verifier adapter"),
+    # Decision 526: ``gemini`` verifies inside its own window, which the dev profile lacks.
+    ("provider_gemini", "qwen", _set("provider_id", "gemini"), "gemini requires"),
     # ``claude`` is a current id, but the dev profile keeps Claude off: the selection disagrees.
     ("provider_claude_with_claude_off", "qwen", _set("provider_id", "claude"), "allow_cloud"),
     # Decision 456: the retired spellings are refused in a new profile, never mapped.
@@ -220,12 +222,6 @@ ATTACKS: list[tuple[str, str, Mutation, str]] = [
         "qwen",
         _set("attesting_providers", ["local", "local"]),
         "lists a provider",
-    ),
-    (
-        "attesting_no_adapter",
-        "qwen",
-        _set("attesting_providers", ["gemini"]),
-        "vlm_attester_unknown",
     ),
     ("provider_anthropic", "qwen", _set("provider_id", "anthropic"), "provider_id"),
     ("provider_upper_case", "qwen", _set("provider_id", "Qwen"), "provider_id"),
@@ -862,7 +858,8 @@ def test_builder_protocol_argument_binds_replay_without_changing_provider() -> N
 
 
 @pytest.mark.parametrize(
-    "provider", ["gemini", "Claude", "QWEN", "qwen", "claude-api", "vlm-role", "", None]
+    "provider",
+    ["Gemini", "gemini_vlm", "Claude", "QWEN", "qwen", "claude-api", "vlm-role", "", None],
 )
 def test_builder_and_factory_refuse_an_unallowlisted_provider(provider: object) -> None:
     selection = SimpleNamespace(

@@ -1255,6 +1255,13 @@ STACKS: dict[str, Callable[[], Any]] = {
     "439": lambda: resolved_stack("dev", VERIFIER_OVERLAYS),
     "451": lambda: resolved_stack("dev", (*ROUTE_A_OVERLAYS, "route-a-measurement")),
     "claude-escalation": lambda: resolved_stack("dev", ("claude-escalation",)),
+    # Decision 537 (T-GEMINI-EDIT-FIX2): the same two Claude-verifier stacks with the tracked
+    # attest overlay applied last, which writes the approved attester explicitly. New entries, so
+    # the pins of 439 and 451 above did not move.
+    "439-attest": lambda: resolved_stack("dev", (*VERIFIER_OVERLAYS, "claude-edit-attest")),
+    "451-attest": lambda: resolved_stack(
+        "dev", (*ROUTE_A_OVERLAYS, "route-a-measurement", "claude-edit-attest")
+    ),
     "dev": lambda: resolved_stack("dev", ()),
     "linux-h200": lambda: resolved_stack("linux-h200", ()),
 }
@@ -1380,12 +1387,25 @@ STACKS: dict[str, Callable[[], Any]] = {
 # T-RETRIEVAL-UNTRUSTED (decisions 531, 532): every stack moved by exactly the required
 # ``generation_pipeline.retrieval.untrusted_ledger`` block. Proof: excluding that path reproduces
 # the previous pins for all seven stacks (PRE_UNTRUSTED_STACK_SHA256 below; checked).
+# Merge of T-GEMINI-EDIT (decision 537) on top: the claude-escalation, 439-attest and 451-attest
+# pins carry both the untrusted ledger and the attest leaf; excluding the ledger reproduces the
+# T-GEMINI-EDIT branch pins (6dacb044, 4c6d1795, 59d7562b), which the test below checks.
 RESOLVED_STACK_SHA256: dict[str, str] = {
     "412": "0786566a9c1be79e948699e659f4f0c4adf2b223758a1745eacfa5d4e144fe6a",
     "429": "8ee1b01c2ce1a8b92ef06bdee1e480b8a44fd776f4e9f39ea7e13aea6905cc3f",
     "439": "e157c78bfd3881e939403bb108968bca9e559fc769751a94a71e949ea8016aca",
     "451": "68da5ca09bdf6de60835fbe22872393be643eb4af546ff00d6d2db71ef0dd62d",
-    "claude-escalation": "7c077693ee4cb11cf4cdf3554ea152ed2a2a2abbef6c7a45be5a779774ea57f8",
+    # Decision 537 (T-GEMINI-EDIT-FIX2) moved this one pin: the decision-236 overlay now writes
+    # ``verification.attesting_providers: [local, claude]`` itself (the escalated verdict is
+    # Claude's, so a profile that enables the role without listing it is refused at load). Old pin
+    # 7bb6770e... before the untrusted ledger, 7c077693... after it; one leaf. Three-way proof:
+    # replacing that leaf by ["local"] in the new dump reproduces the old pin exactly
+    # (PYTHONHASHSEED unset; .tmp/gemini-edit-vlm/pins.py).
+    "claude-escalation": "755f40a89000793c2d5bd901148060bafa1a517de0d00c028c6baf2356fcb98e",
+    # New pins, nothing moved: 439 and 451 with the tracked claude-edit-attest overlay applied
+    # last. Reverting the one leaf reproduces the 439 and 451 pins above.
+    "439-attest": "15e10e8a72628033f4e3f0c0d83b21081ad186ee0653371c4d47e902eee96beb",
+    "451-attest": "9b615d7d478f24751e75cfd9110f6960ecf4a24071933f5ddd621915440f1753",
     "dev": "573af8efe77d020d5b87476722d72333e1b455983a5562d371d8e4612f5bf724",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
@@ -1400,7 +1420,9 @@ PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
     "429": "b66bf9c95126084645e1b4966b803fd395b41b9dbbed0fac97b2e88d85c29ff6",
     "439": "748c66a8ece586f39f39f2b89f055be0abced17f5ee24d2f0aa279cb82345070",
     "451": "17d684b30f6b1c6dfa38748659ddd2016750bf97e9b6093f57208e0abc7a1065",
-    "claude-escalation": "7bb6770e4c546c0dfd300cd205c815b84fea15210093c3565ffa919d3b6f9914",
+    "claude-escalation": "6dacb044c35542d492b2bfc43891581b9431b5ef8815dfb811fc3e249db8e7fc",
+    "439-attest": "4c6d17956b466d5ac584eb7a14b5bbe0770a2b3b5b7fe7c98568346791b83105",
+    "451-attest": "59d7562b34e97acf1b667531ab611c5b8be94c5464ee0deeb9dbedb06407277e",
     "dev": "7fffd547d9b817c21cff90d92897b0489841b089c50b2bba78eec2efda7b1cf7",
     "linux-h200": "683e0590b5ef1f9071452fbfb7e470e0bd6e87582abe559d543669744f533c03",
 }

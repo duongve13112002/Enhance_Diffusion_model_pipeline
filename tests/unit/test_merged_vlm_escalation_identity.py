@@ -189,7 +189,7 @@ def test_the_authoring_descriptor_refuses_a_claude_reply_the_service_cannot_attr
     with pytest.raises(ValueError, match="route's model"):
         service.authoring_descriptor(other_model)
     _bare_stages, bare_step = merged_stages(TransportDouble(default=oracle(GOLD)))
-    with pytest.raises(ValueError, match="needs the Claude route"):
+    with pytest.raises(ValueError, match="needs the cloud route"):
         bare_step.service.authoring_descriptor(plan.call)
 
 

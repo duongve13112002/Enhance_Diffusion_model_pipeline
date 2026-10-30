@@ -374,7 +374,11 @@ _CURRENT_PROVIDER_JSON_SCHEMA_KEYWORDS = frozenset(
         "required",
     }
 )
-_LOCAL_ONLY_SCHEMA_KEYWORDS = frozenset({"default", "minLength", "maxLength", "pattern"})
+# ``minItems`` is local-only too: the merged reply schema fixes the array length with it, and the
+# stage's strict parser re-enforces the exact id set (``maxItems`` stays on the wire).
+_LOCAL_ONLY_SCHEMA_KEYWORDS = frozenset(
+    {"default", "minLength", "maxLength", "pattern", "minItems"}
+)
 
 
 def _provider_response_json_schema() -> dict[str, Any]:

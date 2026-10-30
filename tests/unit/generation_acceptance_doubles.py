@@ -32,6 +32,7 @@ from image_correction.editor_contracts import (
 )
 from image_correction.generation_acceptance import (
     GenerationCandidate,
+    GenerationCountGate,
     GenerationReferenceItem,
     IdentityEvidence,
     IdentityItemVerdict,
@@ -72,6 +73,12 @@ from image_correction.visual_verifier import (
 
 _ROOT = Path(__file__).resolve().parents[2]
 JOB_ID = "gen-job-1"
+# Decision 537: a verdict passes only when the profile lists the report's provider. The
+# profile these doubles stand for lists the local verifier and the Claude arm; the COUNT
+# behaviour is the closed gate's (no route bound, so nothing attests a COUNT row).
+LISTED_GATE = GenerationCountGate(
+    "qualified_route", "none", attesting_providers=("local", "claude")
+)
 # No count tag: a structured-tags ledger never binds a COUNT item to an ENTITY, so its count
 # is unverifiable (R3-COUNT-READING invariant I3) and the default job could never pass. Count
 # behaviour runs on planner-bound ledgers (``COUNT_PROMPT``, ``count_ledger``).

@@ -169,7 +169,11 @@ def test_the_composition_without_a_ledger_or_profile_is_refused() -> None:
 
     with pytest.raises(ClaudeSetupError):
         claude_reference_verifier_from_settings(
-            SimpleNamespace(settings=SimpleNamespace(claude=None)),  # type: ignore[arg-type]
+            SimpleNamespace(  # type: ignore[arg-type]
+                settings=SimpleNamespace(
+                    claude=None, verification=SimpleNamespace(attesting_providers=("claude",))
+                )
+            ),
             ledger=None,
         )
 

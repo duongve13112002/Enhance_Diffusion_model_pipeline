@@ -94,18 +94,21 @@ def with_verifier(provider_id: object, **claude: Any) -> SimpleNamespace:
 # --- the neutral view -------------------------------------------------------------------------
 
 
-def test_the_adapter_table_names_claude_roles_and_gives_gemini_none() -> None:
+def test_the_adapter_table_names_claude_roles_and_the_gemini_edit_stages() -> None:
     assert EDIT_ADAPTER_ROLES["claude"] == {
         EDIT_ROLE_PLANNER: PLANNER,
         EDIT_ROLE_VERIFIER: VERIFIER,
     }
-    # No Gemini planner or verifier transport exists in this build (T-GEMINI-EDIT-VLM adds rows).
-    assert dict(EDIT_ADAPTER_ROLES["gemini"]) == {}
+    # Decision 526: the Gemini rows are its ``gemini_vlm`` stages; the legacy planner member
+    # ``gemini`` is NOT mapped to the provider (it is refused by surface, see LEGACY_...).
+    assert dict(EDIT_ADAPTER_ROLES["gemini"]) == {
+        EDIT_ROLE_PLANNER: "edit_planner",
+        EDIT_ROLE_VERIFIER: "edit_verifier",
+    }
     assert dict(PLANNER_MEMBER_PROVIDERS) == {
         "local_vlm": "local",
         "claude": "claude",
         "claude_escalation": "claude",
-        "gemini": "gemini",
     }
 
 
@@ -135,16 +138,34 @@ def test_a_claude_window_grants_the_planner_and_the_verifier_only_when_listed_an
 
 
 @pytest.mark.parametrize("stages", [("concept_select",), ("concept_select", "concept_select"), ()])
-def test_a_gemini_window_grants_no_edit_role_whatever_its_stages(stages: tuple[str, ...]) -> None:
+def test_a_route_a_only_gemini_window_grants_no_edit_role(stages: tuple[str, ...]) -> None:
     window = GeminiWindow(gemini_block(stages=stages))
     assert (window.grants_edit(EDIT_ROLE_PLANNER), window.grants_edit(EDIT_ROLE_VERIFIER)) == (
         False,
         False,
     )
-    # A window that listed a stage named like an edit role still has no adapter row to book it.
-    odd = GeminiWindow(gemini_block(stages=(PLANNER, VERIFIER, "edit_planner", "edit_verifier")))
+    # A window that lists the Claude role names is not a Gemini edit grant either.
+    odd = GeminiWindow(gemini_block(stages=(PLANNER, VERIFIER)))
     assert (
         odd.grants_edit(EDIT_ROLE_PLANNER) is False and odd.grants_edit(EDIT_ROLE_VERIFIER) is False
+    )
+
+
+def test_a_gemini_window_grants_exactly_the_edit_stages_it_lists() -> None:
+    planner = GeminiWindow(gemini_block(stages=("edit_planner",)))
+    verifier = GeminiWindow(gemini_block(stages=("edit_verifier",)))
+    both = GeminiWindow(gemini_block(stages=("edit_planner", "edit_verifier")))
+    assert (planner.grants_edit(EDIT_ROLE_PLANNER), planner.grants_edit(EDIT_ROLE_VERIFIER)) == (
+        True,
+        False,
+    )
+    assert (verifier.grants_edit(EDIT_ROLE_PLANNER), verifier.grants_edit(EDIT_ROLE_VERIFIER)) == (
+        False,
+        True,
+    )
+    assert (both.grants_edit(EDIT_ROLE_PLANNER), both.grants_edit(EDIT_ROLE_VERIFIER)) == (
+        True,
+        True,
     )
 
 
@@ -205,11 +226,11 @@ def test_the_deployment_policy_and_the_merged_step_come_first() -> None:
     )
 
 
-def test_a_gemini_only_profile_is_the_closed_unsupported_refusal() -> None:
-    # Ruling 4 / finding 3: Gemini grants no edit role, so a window that only Gemini declares
-    # opens nothing, with a stable code that is not "no window".
+def test_a_route_a_only_gemini_profile_is_refused_as_no_window() -> None:
+    # Decision 526: a Gemini window that lists only the route-A stage grants no edit role, so
+    # it opens nothing (the same stable code as any profile without a granting window).
     gemini_only = profile(claude=None, gemini_vlm=gemini_block())
-    assert edit_cloud_refusal(gemini_only) == REASON_PROVIDER_UNSUPPORTED
+    assert edit_cloud_refusal(gemini_only) == REASON_NO_WINDOW
 
 
 @pytest.mark.parametrize(
@@ -258,7 +279,7 @@ def test_a_declared_gemini_window_does_not_borrow_the_claude_window_or_the_other
             chain=(SimpleNamespace(member="claude"),),
         ),
     )
-    assert edit_cloud_refusal(claude_member) == REASON_PROVIDER_UNSUPPORTED
+    assert edit_cloud_refusal(claude_member) == REASON_NO_WINDOW
     no_claude_window = profile(claude=claude_block(allowed=frozenset()))
     assert edit_cloud_refusal(no_claude_window) == REASON_NO_WINDOW
 
@@ -319,10 +340,17 @@ def test_a_str_subclass_verifier_provider_is_refused() -> None:
     )
 
 
-def test_a_gemini_verifier_is_unsupported_even_when_its_window_lists_a_stage() -> None:
+def test_a_gemini_verifier_needs_its_own_window_to_list_the_edit_verifier_stage() -> None:
     settings = with_verifier("gemini", allowed=frozenset({PLANNER}))
+    # The Claude planner window grants the planner; the Gemini verifier has no window yet.
+    assert edit_cloud_refusal(settings) == REASON_VERIFIER_NOT_GRANTED
+    # The Claude role name is not a Gemini stage.
     settings.gemini_vlm = gemini_block(stages=("concept_select", VERIFIER))
-    assert edit_cloud_refusal(settings) == REASON_PROVIDER_UNSUPPORTED
+    assert edit_cloud_refusal(settings) == REASON_VERIFIER_NOT_GRANTED
+    settings.gemini_vlm = gemini_block(stages=("edit_planner",))
+    assert edit_cloud_refusal(settings) == REASON_VERIFIER_NOT_GRANTED
+    settings.gemini_vlm = gemini_block(stages=("concept_select", "edit_verifier"))
+    assert edit_cloud_refusal(settings) is None
 
 
 @given(st.text(max_size=12))

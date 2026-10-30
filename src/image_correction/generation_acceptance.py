@@ -65,7 +65,11 @@ from image_correction.verification_contracts import (
     NewIssueSeverity,
     VerificationRecommendation,
 )
-from image_correction.verifier_attestation import verifier_provider_rule
+from image_correction.verifier_attestation import (
+    VERIFIER_NOT_LISTED_REASON,
+    verifier_may_attest,
+    verifier_provider_rule,
+)
 from image_correction.visual_verifier import (
     GenerationVerificationProvenance,
     GenerationVerificationReport,
@@ -201,6 +205,19 @@ def _unlabelled_claude(
     (fail closed)."""
 
     return _unescalated_claude(provenance) and not primary
+
+
+def _providers_listed(
+    provenance: GenerationVerificationProvenance, attesting_providers: Sequence[str]
+) -> bool:
+    """Decision 537: every verifier behind a report (its own and, for a merged escalation, the
+    local one) is a provider the profile's ``verification.attesting_providers`` lists."""
+
+    local = None if provenance.escalation is None else provenance.escalation.local_provenance
+    members = (provenance.verifier_provider_id,) + (
+        () if local is None else (local.verifier_provider_id,)
+    )
+    return all(verifier_may_attest(member, tuple(attesting_providers)) for member in members)
 
 
 def _primary_claude_report(
@@ -472,8 +489,13 @@ class CandidateVerdict:
     # describes the bound report, so it needs one (and only a Claude one): a local or absent
     # report is never marked primary.
     primary_verifier: bool = False
+    # Decision 537: the profile lists every provider behind the bound report. Fail closed: a
+    # verdict without it never passes, and ``judge_candidate`` is its only producer.
+    verifier_listed: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.verifier_listed) is not bool:
+            raise GenerationAcceptanceError("verdict_identity_invalid")
         if type(self.primary_verifier) is not bool or (
             self.primary_verifier
             and (self.verification is None or not _unescalated_claude(self.verification.provenance))
@@ -605,6 +627,7 @@ class CandidateVerdict:
             or payload.uncertainties
             or payload.recommendation is not VerificationRecommendation.ACCEPT
             or not report.provenance.is_trusted_verifier
+            or not self.verifier_listed
         ):
             raise GenerationAcceptanceError("verdict_pass_incomplete")
 
@@ -1142,6 +1165,7 @@ def judge_candidate(
     satisfied = violated = 0
     unverifiable = total
     primary_verifier = False
+    verifier_listed = False
     trusted = is_trusted_generation_ledger(ledger) and ledger.enhanced_prompt_id is None
     if not trusted:
         absent.append("ledger_not_trusted_original")
@@ -1217,6 +1241,11 @@ def judge_candidate(
             soft.append("verifier_recommendation_review")
         if not provenance.is_trusted_verifier:
             soft.append("visual_evidence_not_trusted")
+        # Decision 537: an unlisted verifier's report stays visible but the candidate is unverified,
+        # never a pass.
+        verifier_listed = _providers_listed(provenance, gate.attesting_providers)
+        if not verifier_listed:
+            absent.append(VERIFIER_NOT_LISTED_REASON)
     if escalation_failure is not None:
         absent.append(f"claude_escalation_{_code(escalation_failure)}")
 
@@ -1287,6 +1316,7 @@ def judge_candidate(
         count_basis=count_basis,
         count_unattested=count_unattested,
         primary_verifier=primary_verifier,
+        verifier_listed=verifier_listed,
     )
 
 
@@ -1461,6 +1491,7 @@ def _count_only_miss(verdict: CandidateVerdict) -> bool:
         or verdict.cap_reasons
         or verdict.identity_matches != verdict.identity_total
         or not report.provenance.is_trusted_verifier
+        or not verdict.verifier_listed
         or report.payload.new_issues
         or report.payload.uncertainties
     ):

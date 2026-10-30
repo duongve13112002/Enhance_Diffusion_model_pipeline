@@ -1786,7 +1786,18 @@ def reference_verifier_from_settings(
     if pipeline is None:
         raise ClaudeSetupError("the reference verifier needs the generation pipeline profile")
     check = pipeline.retrieval.reference_verification
-    if check.mode == "off" or check.provider_id == PROVIDER_LOCAL:
+    if check.mode == "off":
+        return qwen_reference_verifier(local_context), None
+    if check.provider_id in (PROVIDER_LOCAL, PROVIDER_CLAUDE) and not verifier_may_attest(
+        check.provider_id, resolved.settings.verification.attesting_providers
+    ):
+        # Decision 537, defence in depth beside the loader: an unlisted provider's reference
+        # verdict would admit or drop references without being an attester.
+        raise ClaudeSetupError(
+            f"reference_verifier_not_listed: reference_verification.provider_id "
+            f"{check.provider_id!r} is not in verification.attesting_providers"
+        )
+    if check.provider_id == PROVIDER_LOCAL:
         return qwen_reference_verifier(local_context), None
     if check.provider_id == PROVIDER_CLAUDE:
         verifier = claude_reference_verifier_from_settings(resolved, ledger=ledger)

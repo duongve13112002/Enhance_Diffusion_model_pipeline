@@ -75,6 +75,7 @@ CLOUD_OPT_IN_FILES = frozenset(
         "configs/overlays/claude-escalation.example.yaml",
         "configs/overlays/claude-haiku-primary-arm.example.yaml",
         "configs/overlays/claude-merged-escalation.example.yaml",
+        "configs/overlays/gemini-edit-vlm.example.yaml",
         "configs/overlays/gemini-generator.example.yaml",
         "configs/overlays/gemini-vlm.example.yaml",
         "configs/r1-c06-three-route-evaluation.example.yaml",

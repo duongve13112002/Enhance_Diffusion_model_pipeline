@@ -23,6 +23,10 @@ from types import MappingProxyType
 from typing import Any, Final, Protocol
 
 from image_correction.claude_settings import CLAUDE_PRIMARY_VERIFY_ROLE, CLAUDE_PRIMARY_VLM_ROLE
+from image_correction.gemini_vlm_settings import (
+    GEMINI_EDIT_PLANNER_STAGE,
+    GEMINI_EDIT_VERIFIER_STAGE,
+)
 from image_correction.verifier_attestation import configured_verifier_rule
 from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
@@ -38,8 +42,9 @@ EDIT_ROLE_VERIFIER: Final = "edit_verifier"
 
 # Protocol-bound adapter table: the stored (ledger) role each provider books for a neutral edit
 # role. A provider with an empty row has no edit adapter in this build and every edit use of it is
-# the closed ``edit_provider_unsupported`` refusal (no Gemini planner or verifier transport exists
-# yet; T-GEMINI-EDIT-VLM adds its rows). Stored literals stay byte-identical to the Haiku arm's.
+# the closed ``edit_provider_unsupported`` refusal. Gemini's rows are its ``gemini_vlm`` stages
+# (decision 526: the merged route ``gemini_merged_primary`` and the verifier transport
+# ``gemini_visual_transport`` exist). Stored Claude literals stay byte-identical to the Haiku arm's.
 EDIT_ADAPTER_ROLES: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType(
     {
         PROVIDER_CLAUDE: MappingProxyType(
@@ -48,7 +53,12 @@ EDIT_ADAPTER_ROLES: Final[Mapping[str, Mapping[str, str]]] = MappingProxyType(
                 EDIT_ROLE_VERIFIER: CLAUDE_PRIMARY_VERIFY_ROLE,
             }
         ),
-        PROVIDER_GEMINI: MappingProxyType({}),
+        PROVIDER_GEMINI: MappingProxyType(
+            {
+                EDIT_ROLE_PLANNER: GEMINI_EDIT_PLANNER_STAGE,
+                EDIT_ROLE_VERIFIER: GEMINI_EDIT_VERIFIER_STAGE,
+            }
+        ),
     }
 )
 
@@ -59,9 +69,14 @@ PLANNER_MEMBER_PROVIDERS: Final[Mapping[str, str]] = MappingProxyType(
         "local_vlm": PROVIDER_LOCAL,
         "claude": PROVIDER_CLAUDE,
         "claude_escalation": PROVIDER_CLAUDE,
-        "gemini": PROVIDER_GEMINI,
     }
 )
+
+# Safety-bound: planner chain members that call a metered provider outside every call window (the
+# legacy Gemini Flash-Lite planner has its own ledger, no window and no pinned job list). They are
+# refused BY SURFACE, whatever a ``gemini_vlm`` window grants: the ``gemini`` provider id of that
+# window is a different surface (decision 526, pre-mortem P0-1).
+LEGACY_UNMETERED_PLANNER_MEMBERS: Final = frozenset({"gemini"})
 
 # Protocol-bound data boundaries of an editor route that never reach a third-party hosted service.
 EDIT_ROUTE_BOUNDARIES: Final = frozenset({"project_operated", "self_hosted"})
@@ -115,7 +130,11 @@ class ClaudeWindow:
 
 
 class GeminiWindow:
-    """The ``gemini_vlm.window`` of a profile as a neutral window; it grants no edit role."""
+    """The ``gemini_vlm.window`` of a profile as a neutral window (decision 526).
+
+    It grants an edit role only when the block is enabled with its window and lists the stage the
+    adapter row names; a route-A-only window (``concept_select``) grants neither edit role.
+    """
 
     provider_id = PROVIDER_GEMINI
 
@@ -195,6 +214,8 @@ def _surface_reason(settings: Any) -> str | None:
         if _enabled(planner.gemini_fallback):
             return REASON_PROVIDER_UNSUPPORTED
         for entry in planner.chain:
+            if entry.member in LEGACY_UNMETERED_PLANNER_MEMBERS:
+                return REASON_PROVIDER_UNSUPPORTED
             provider_id = PLANNER_MEMBER_PROVIDERS.get(entry.member)
             if provider_id is None:
                 return REASON_SURFACE
@@ -230,10 +251,9 @@ def edit_cloud_refusal(settings: Any) -> str | None:
         if settings.merged_vlm.mode != "on":
             return REASON_MERGED_STEP_OFF
         if not any(window.grants_edit(EDIT_ROLE_PLANNER) for window in edit_windows(settings)):
-            # A declared window of a provider that has no edit adapter is the closed unsupported
-            # refusal; no window at all (a purely local profile) is ``no_window``.
-            gemini = getattr(settings, "gemini_vlm", None)
-            return REASON_PROVIDER_UNSUPPORTED if _enabled(gemini) else REASON_NO_WINDOW
+            # No provider's window grants the planner (a purely local profile, a route-A-only
+            # Gemini window, a Claude window without the planner role).
+            return REASON_NO_WINDOW
         return _surface_reason(settings)
     except (AttributeError, TypeError, KeyError, ValueError):
         # Includes ConfigurationError (a ValueError): an unreadable surface is never permitted.
@@ -245,6 +265,7 @@ __all__ = [
     "EDIT_ROLE_PLANNER",
     "EDIT_ROLE_VERIFIER",
     "EDIT_ROUTE_BOUNDARIES",
+    "LEGACY_UNMETERED_PLANNER_MEMBERS",
     "PLANNER_MEMBER_PROVIDERS",
     "REASON_MERGED_STEP_OFF",
     "REASON_NO_WINDOW",

@@ -742,6 +742,7 @@ def test_real_visual_adapter_receives_whole_region_union() -> None:
         authority=_review_bundle(reviewed_plan),
         verifier=cast(Any, CaptureVerifier()),
         transport=cast(Any, SimpleNamespace()),
+        provider_attests=True,
     )
     region = request.regions[0]
     second = region.model_copy(

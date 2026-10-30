@@ -10,6 +10,11 @@
 # the local failure evidence; R-237 asks for a Qwen-only first live run.
 policy:
   allow_cloud: true
+# Decisions 236, 537: the escalated verification verdict is Claude's, so the profile lists
+# `claude` beside the local verifier (a profile that enables roles.verification without it is
+# refused at load). The list replaces the base profile's `[local]`; keep `local` in it.
+verification:
+  attesting_providers: [local, claude]
 # The chain is the only planner order (decision 319(4)): enabling the planner escalation adds
 # the claude_escalation member directly after local_vlm (two local attempts, one escalation
 # call, one repair: four attempts, the committed max_attempts).

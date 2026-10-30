@@ -17,7 +17,7 @@ import math
 import re
 from collections.abc import Mapping
 from pathlib import PurePosixPath
-from typing import Annotated, Final, Literal, Self
+from typing import Annotated, ClassVar, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -38,11 +38,22 @@ from image_correction.sqlite_driver import SqlitePolicy
 
 # Protocol-bound: stage names the ledger records and the manifest binds (``granted_roles`` of the
 # shared ``ArmLimits``). Each adopting step (S1 to S6, decision 475) extends the tuple.
-GeminiVlmStage = Literal["concept_select"]
-GEMINI_VLM_STAGES: Final[tuple[GeminiVlmStage, ...]] = ("concept_select",)
+GeminiVlmStage = Literal["concept_select", "edit_planner", "edit_verifier"]
+GEMINI_VLM_STAGES: Final[tuple[GeminiVlmStage, ...]] = (
+    "concept_select",
+    "edit_planner",
+    "edit_verifier",
+)
 # Protocol-bound: the manifest job mode a stage's jobs are registered under (route A runs on
-# generation jobs). A stage that adopts the provider names its mode here.
-GEMINI_VLM_STAGE_MODES: Final[Mapping[str, str]] = {"concept_select": "generate"}
+# generation jobs; the edit planner and the post-edit verifier run on edit jobs, decision 526).
+# A stage that adopts the provider names its mode here.
+GEMINI_EDIT_PLANNER_STAGE: Final = "edit_planner"
+GEMINI_EDIT_VERIFIER_STAGE: Final = "edit_verifier"
+GEMINI_VLM_STAGE_MODES: Final[Mapping[str, str]] = {
+    "concept_select": "generate",
+    GEMINI_EDIT_PLANNER_STAGE: "edit",
+    GEMINI_EDIT_VERIFIER_STAGE: "edit",
+}
 # Protocol-bound shapes: a window label, the decision number, a calendar month and a model id.
 GEMINI_VLM_ARM_ID: Final = re.compile(r"[a-z0-9_-]{3,64}")
 GEMINI_VLM_DECISION: Final = re.compile(r"[0-9]{1,6}")
@@ -66,11 +77,14 @@ class GeminiVlmModel(BaseModel):
     model_config = ConfigDict(
         extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
     )
+    # Settings that may be absent because they belong to one stage only (the block says when).
+    stage_only_fields: ClassVar[frozenset[str]] = frozenset()
 
     @model_validator(mode="before")
     @classmethod
     def explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+        required = set(cls.model_fields) - cls.stage_only_fields
+        if isinstance(value, Mapping) and required.difference(value):
             raise ValueError("gemini_vlm must declare every setting explicitly")
         return value
 
@@ -255,8 +269,25 @@ class GeminiVlmLedgerSettings(GeminiVlmModel):
         )
 
 
+class GeminiEditPlannerSettings(GeminiVlmModel):
+    """The choices of the ``edit_planner`` stage (decision 526), declared when it is listed."""
+
+    # Protocol-bound: the merged service repairs a reply at most once. A repair is a separate
+    # call: it reserves its own place in the window before dispatch.
+    repair_attempts: StrictInt
+
+    @field_validator("repair_attempts")
+    @classmethod
+    def at_most_one_repair(cls, value: int) -> int:
+        if value not in (0, 1):
+            raise ValueError("gemini_vlm.edit_planner.repair_attempts is 0 or 1")
+        return value
+
+
 class GeminiVlmSettings(GeminiVlmModel):
     """The Gemini VLM provider block; every value is the administrator's (decisions 315, 457)."""
+
+    stage_only_fields: ClassVar[frozenset[str]] = frozenset({"edit_planner"})
 
     enabled: StrictBool
     # Valid iff approved (``gemini.approved_models``), reviewed as a text model and priced; the
@@ -295,20 +326,14 @@ class GeminiVlmSettings(GeminiVlmModel):
     window: GeminiVlmWindow
     usd: GeminiUsdBudget
     ledger: GeminiVlmLedgerSettings
+    # Declared exactly when the stage ``edit_planner`` is listed (the key would otherwise be
+    # silently inert); absent from a route-A-only block.
+    edit_planner: GeminiEditPlannerSettings | None = None
 
     @field_validator("api_key_file")
     @classmethod
     def direct_secret(cls, value: str) -> str:
         _child_of(value, ".secrets", depth=2)
-        return value
-
-    @field_validator("stage_limits")
-    @classmethod
-    def every_stage_limited(
-        cls, value: dict[GeminiVlmStage, CallLimit]
-    ) -> dict[GeminiVlmStage, CallLimit]:
-        if set(value) != set(GEMINI_VLM_STAGES):
-            raise ValueError("gemini_vlm.stage_limits names every stage once")
         return value
 
     @field_validator("stages")
@@ -326,11 +351,28 @@ class GeminiVlmSettings(GeminiVlmModel):
             raise ValueError("gemini_vlm per-day share cannot exceed the per-key day ceiling")
         if not fits_within(self.max_calls_per_job, self.max_calls_per_day):
             raise ValueError("gemini_vlm per-job cap cannot exceed the per-day cap")
-        for stage in GEMINI_VLM_STAGES:
+        if set(self.stage_limits) != set(self.stages):
+            # Every listed stage states its own limit (an explicit null is unlimited); a limit for
+            # a stage the window does not grant would be silently inert.
+            raise ValueError("gemini_vlm.stage_limits names exactly the listed stages")
+        for stage in self.stages:
             if not fits_within(self.stage_limits[stage], self.max_calls_per_day):
                 raise ValueError("gemini_vlm stage limit cannot exceed the per-day cap")
         if self.model not in self.usd.prices_usd_per_mtok:
             raise ValueError("gemini_vlm model has no USD price row")
+        if (self.edit_planner is not None) != (GEMINI_EDIT_PLANNER_STAGE in self.stages):
+            raise ValueError(
+                "gemini_vlm.edit_planner is declared exactly when the stage edit_planner is listed"
+            )
+        if self.edit_planner is not None:
+            # One planning call, its repair and (when listed) the verification of the same job.
+            needed = 1 + self.edit_planner.repair_attempts
+            needed += 1 if GEMINI_EDIT_VERIFIER_STAGE in self.stages else 0
+            if not fits_within(needed, self.max_calls_per_job):
+                raise ValueError(
+                    "gemini_vlm.max_calls_per_job cannot hold the edit planning call, its repair "
+                    "and the verification"
+                )
         return self
 
     def stage_limit(self, stage: str) -> int | None:
@@ -354,9 +396,12 @@ class GeminiVlmSettings(GeminiVlmModel):
 
 
 __all__ = [
+    "GEMINI_EDIT_PLANNER_STAGE",
+    "GEMINI_EDIT_VERIFIER_STAGE",
     "GEMINI_VLM_DATA_BOUNDARY",
     "GEMINI_VLM_STAGES",
     "GEMINI_VLM_STAGE_MODES",
+    "GeminiEditPlannerSettings",
     "GeminiUsdBudget",
     "GeminiUsdLongPromptTier",
     "GeminiUsdModelPrice",

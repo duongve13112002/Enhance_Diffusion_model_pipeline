@@ -117,6 +117,7 @@ def claude_document(count_set: CountVerifierSet, **budget: int) -> dict[str, Any
     )
     block.pop("sam", None)
     block["relative_count"] = {"method": "unverified"}
+    document["verification"]["attesting_providers"] = ["local", "claude"]
     escalation = document["claude"]["escalation"]
     escalation["roles"]["count"]["enabled"] = True
     escalation["budget"].update(budget)

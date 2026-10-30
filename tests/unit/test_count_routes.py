@@ -384,9 +384,11 @@ def test_a_qualify_only_vlm_route_loads_with_another_verifier_protocol() -> None
 
 
 def count_role_on(payload: dict[str, Any]) -> dict[str, Any]:
-    """Enable the labelled ``primary_count_route`` budget role a claude counter needs."""
+    """Enable the labelled ``primary_count_route`` budget role a claude counter needs and list
+    ``claude`` as an attester (decision 537)."""
 
     payload["claude"]["escalation"]["roles"]["count"]["enabled"] = True
+    payload["verification"]["attesting_providers"] = ["local", "claude"]
     return payload
 
 

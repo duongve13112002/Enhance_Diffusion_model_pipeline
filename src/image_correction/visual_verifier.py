@@ -92,10 +92,12 @@ from image_correction.verifier_attestation import (
 )
 from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
     PROVIDER_LOCAL,
     profile_provider_id,
     same_provider,
 )
+from image_correction.window_refusal import WindowRefusedError
 
 
 def _stored_verifier_provider(value: object) -> str:
@@ -880,6 +882,11 @@ class VisualVerifier:
                 request.allow_cloud,
                 [request.source, request.candidate, *(item.image for item in request.references)],
             )
+        elif self._settings.verifier_provider_id == PROVIDER_GEMINI:
+            self._gemini_preflight(
+                request.allow_cloud,
+                [request.source, request.candidate, *(item.image for item in request.references)],
+            )
         observation_first = self._settings.protocol == "observation_first_v1"
         call = (
             self.build_observation_call(request) if observation_first else self.build_call(request)
@@ -1016,6 +1023,37 @@ class VisualVerifier:
                 "claude_spatial_image_invalid", "Claude spatial image metadata is invalid."
             ) from None
 
+    def _gemini_preflight(
+        self, allow_cloud: bool, images: Sequence[ImagePayload | AutomaticReferenceImage]
+    ) -> None:
+        """Refuse a Gemini call before any image is sent, as the Claude preflight does.
+
+        ``fit_encoded_image`` forwards an image that fits the transfer bounds byte for byte, EXIF
+        orientation tag included, while the verifier's geometry is the oriented one; only a
+        re-encode applies ``exif_transpose``. Whether the model honours the tag is not
+        established, so a non-canonical orientation is refused instead of being judged against
+        the wrong geometry. A guarded automatic reference is never handed to the cloud.
+        """
+
+        if allow_cloud is not True:
+            raise VisualVerifierError(
+                "gemini_cloud_not_allowed", "Request policy forbids cloud verification."
+            )
+        try:
+            for image in images:
+                if isinstance(image, AutomaticReferenceImage):
+                    raise VisualVerifierError(
+                        "gemini_automatic_reference_not_qualified",
+                        "Gemini automatic-reference verification is not qualified.",
+                    )
+                refuse_noncanonical_spatial_exif(image.data)
+        except ClaudeSpatialEvidenceError as error:
+            raise VisualVerifierError("gemini_spatial_exif_not_canonical", str(error)) from None
+        except ClaudeSetupError:
+            raise VisualVerifierError(
+                "gemini_spatial_image_invalid", "Gemini spatial image metadata is invalid."
+            ) from None
+
     async def _dispatch(
         self, call: VisualVerifierCall, deadline_monotonic: float | None
     ) -> tuple[VisualVerifierCall, object]:
@@ -1036,6 +1074,14 @@ class VisualVerifier:
             raise
         except ClaudeSpatialEvidenceError as error:
             raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
+        except WindowRefusedError as error:
+            # A window-bound transport of another provider refused the call before anything was
+            # sent (decision 526): the same closed code and reason as the Claude arm's.
+            raise VisualVerifierError(
+                error.verifier_code,
+                "The call window did not admit the request.",
+                reason=error.code,
+            ) from None
         except ClaudeSetupError as error:
             # A Claude request refused locally, before credentials, ledger and network: not an
             # outage, and the cause is a closed code, never the message.

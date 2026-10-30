@@ -1,0 +1,101 @@
+# T-GEMINI-EDIT-VLM local overlay example (decisions 526, 528, 456, 454, 365): Gemini plans an edit
+# through the merged VLM call (stage edit_planner) and attests the post-edit result through the
+# verifier (stage edit_verifier), both booked in ONE gemini_vlm window. Apply it to an untracked
+# copy of configs/dev.yaml or configs/linux-h200.yaml, after merged-concepts.example.yaml. Not a
+# runtime profile (no schema_version or profile key) and never loaded by itself; no committed
+# profile declares `gemini_vlm`, so Gemini is off wherever you do not add it.
+#
+# It ships `enabled: false`: with the block off, `verification.provider_id: gemini` below is
+# refused at load (a used role must be granted), so nothing runs until the administrator flips
+# `gemini_vlm.enabled` after a per-run paid go (decision 365). The numbers are EXAMPLES and
+# repeat the route-A example (model, prices, caps); write the ones the user authorized.
+#
+# What the two stages do:
+# - edit_planner: the merged call goes to Gemini first and only (no local call before it, no
+#   fallback after it), like the Haiku primary arm (decision 412). merged_vlm.local_attempts is
+#   null, candidate_check is structured_only, no Claude merged_vlm route or planner role and no
+#   Gemini planner fallback may be enabled beside it. A repair is a separate call with its own
+#   reservation.
+# - edit_verifier: one Gemini verification call per candidate, reserved in the same window before
+#   dispatch. A window, budget or job-list refusal leaves the result unverified (never a pass, never
+#   a fallback to local or Claude). Gemini attests an ordinary edit only when it is listed in
+#   verification.attesting_providers and independence_scope allows it; planner and verifier on the
+#   same model are labelled "same model" (decision 528). Automatic placement still refuses the
+#   placing model as its own verifier (decision 502), and a COUNT row is never attested without a
+#   bound qualification report of the same provider (decisions 309, 316).
+#
+# Prompts and images leave the host (data_boundary: third_party). There is no call outside the
+# pre-registered jobs and every call is counted before dispatch; a repair counts as a call.
+# Gemini route A (concept_select) never attests; that rule is unchanged and lives in another stage.
+#
+# Every cap is an integer or an explicit `null` (no limit: every call is still counted and the
+# limit in force is stored with it). An empty value or `~` is refused. The prices are PLACEHOLDERS:
+# copy the per-million-token prices you were quoted; a model without a row is refused.
+policy:
+  allow_cloud: true
+gemini:
+  approved_models: [gemini-3.1-flash-lite]  # keep any model other blocks already list
+merged_vlm:
+  mode: "on"
+  local_attempts: null  # the Gemini route makes no local call
+  local_timeout_seconds: null
+  candidate_check: structured_only
+verification:
+  provider_id: gemini
+  model_id: gemini-3.1-flash-lite  # must equal gemini_vlm.model
+  protocol: observation_first_v1
+  timeout_seconds: 120.0  # at least gemini_vlm.timeout_seconds
+  independence_scope: trust_all  # model | provider make a same-model verifier untrusted
+  attesting_providers: [local, gemini]  # Gemini attests an ordinary edit only when listed
+gemini_vlm:
+  enabled: false  # flip to true for a paid run, with the user's go (decision 365)
+  model: gemini-3.1-flash-lite  # approved + reviewed as a text model + priced (checked at load)
+  api_key_file: ./.secrets/gemini-vlm.api-key  # a direct child of .secrets, used by this block only
+  data_boundary: third_party
+  stages: [edit_planner, edit_verifier]  # edit stages carry images and register edit jobs
+  send_images: true
+  images:
+    image_transfer: {max_transfer_bytes: 4194304, max_edge_px: 1024, min_edge_px: 256, max_aspect_error: 0.01}
+    max_images_per_call: 4  # at most the reviewed capacity of the model
+    image_tokens_upper: 2240  # per-image input-token bound the USD worst case charges
+  timeout_seconds: 60.0  # one call's wait; the stage's deadline can shorten it
+  max_response_bytes: 65536  # a larger reply is refused whole
+  max_output_tokens: 2048
+  thinking_level: minimal  # minimal | low | medium | high; null sends no thinking config
+  thinking_tokens_upper: 1024  # the USD guard prices this many thinking tokens as output per call
+  sampling_temperature: 0.0  # 0 to 2; null keeps the API default
+  max_calls_per_job: 4  # one planning call, its repair, the verification and one spare
+  edit_planner:  # declared exactly when the stage edit_planner is listed
+    repair_attempts: 0  # 0 or 1; a repair is a separate call counted in the window
+  max_calls_per_day: 200
+  max_calls_per_key_per_day: 200
+  stage_limits:  # exactly the listed stages; at most the per-day cap
+    edit_planner: 100
+    edit_verifier: 100
+  max_api_errors: 5  # stop after this many API errors held in the day window
+  day_window_seconds: 86400
+  transport:
+    # false: HTTPS_PROXY, SSL_CERT_FILE and similar are ignored and the certifi CA bundle is used.
+    # true: they apply (a proxy or custom CA can see the traffic; use only one you trust).
+    trust_env: false
+  window:
+    authorizing_decision: "526"  # the user decision that granted the calls (the window key)
+    arm_id: gemini-edit-vlm-526
+    max_window_calls: 100
+    job_manifest_path: configs/evaluation/gemini-edit-vlm-jobs.json  # PM-registered, pinned below
+    job_manifest_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  usd:
+    time_zone: UTC
+    pacing: even_daily  # `off` keeps only the monthly hard cap
+    monthly_credit_usd:
+      "2026-11": 10.0  # a month that is absent refuses every call; null is no USD cap
+    prices_usd_per_mtok:
+      gemini-3.1-flash-lite:
+        standard: {input: 1.0, cached_input: 0.1, output: 1.0}  # PLACEHOLDER prices
+        long_prompt: null
+  ledger:
+    sqlite_driver: pysqlite3  # as the other ledgers of configs/dev.yaml
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
+    path: .tmp/gemini-edit-vlm-call-ledger.sqlite3  # under runs/ or .tmp/
+    busy_timeout_ms: 5000

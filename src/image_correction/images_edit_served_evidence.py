@@ -547,6 +547,16 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "gemini_vlm_manifest.py",
     "gemini_vlm_settings.py",
     "job_manifest.py",
+    # T-GEMINI-EDIT-VLM (decision 526): the Gemini edit planner and verifier stages reach the
+    # provider, its ledger and the neutral window refusal from the merged step and the verifier.
+    "gemini_merged_primary.py",
+    "gemini_visual_transport.py",
+    "gemini_vlm_ledger.py",
+    "gemini_vlm_provider.py",
+    "gemini_vlm_usd.py",
+    "route_a_reply_capture.py",
+    "vlm_providers.py",
+    "window_refusal.py",
 )
 # The capacity-one driver of decision 56 binds its own file and the shared runner's
 # (whose import closure already names qwen21_capacity_one.py).

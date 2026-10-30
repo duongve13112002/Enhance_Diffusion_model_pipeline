@@ -709,6 +709,7 @@ async def test_sync_adapter_runs_in_worker_and_rejects_nested_event_loop(
             transport,
         ),
         transport=transport,
+        provider_attests=True,
     )
 
     report = await asyncio.to_thread(adapter, request, result, technical)
