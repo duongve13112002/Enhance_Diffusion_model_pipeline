@@ -62,6 +62,19 @@ REASON_NO_CONCEPT: Final = "no_concept_matched"
 REASON_ALL_DROPPED: Final = "all_references_dropped"
 REASON_UNRECORDED: Final = "reason_unrecorded"
 KNOWN_ZERO_REASONS: Final = (REASON_NO_CONCEPT, REASON_ALL_DROPPED)
+# Protocol-bound: the closed set of reasons a job record gives for a keyword that was not
+# requested (the ``ExclusionReason`` values plus the two keyword statuses); any other string in
+# a record is reported as ``unknown`` and never echoed.
+EXCLUDED_REASONS: Final = (
+    "negated",
+    "removed",
+    "count_zero",
+    "count_unproven",
+    "negation_scope_unproven",
+    "query_unsupported",
+    "keyword_limit_exceeded",
+)
+REASON_UNKNOWN: Final = "unknown"
 
 
 def _is_link(path: Path) -> bool:
@@ -135,6 +148,26 @@ def zero_reference_reason(record: Mapping[str, Any]) -> str | None:
     return REASON_UNRECORDED
 
 
+def excluded_reasons(retrieval: Mapping[str, Any]) -> list[str]:
+    """The distinct reasons the record gives for entities that got no retrieval request.
+
+    Diagnostic only (decision 538): it names why a keyword was not requested and is never a
+    zero-reference reason, so it cannot make a job without references pass. A value outside the
+    closed ``EXCLUDED_REASONS`` set (or not a string) is reported as ``unknown``, never echoed;
+    ``retrieval.excluded`` is not bound to the verified bundle, so it stays a hint."""
+
+    rows = retrieval.get("excluded")
+    if not isinstance(rows, list):
+        return []
+    return sorted(
+        {
+            row["reason"] if row.get("reason") in EXCLUDED_REASONS else REASON_UNKNOWN
+            for row in rows
+            if isinstance(row, Mapping)
+        }
+    )
+
+
 def describe(path: Path, run_dir: Path) -> dict[str, Any]:
     """One job record as the list row; a malformed record is refused, never skipped."""
 
@@ -171,6 +204,7 @@ def row_of(document: Mapping[str, Any], path: Path, run_dir: Path) -> dict[str, 
         "references": references if type(references) is int and references >= 0 else None,
         "cause": cause,
         "zero_reason": zero_reference_reason(record) if cause == CAUSE_NONE_SENT else None,
+        "excluded_reasons": excluded_reasons(retrieval),
         "route_a": _route_a(record.get("concept_selection")),
     }
 

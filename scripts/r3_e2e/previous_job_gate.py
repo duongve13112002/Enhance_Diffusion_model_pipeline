@@ -406,7 +406,13 @@ def _zero_finding(
         return None
     if cause == CAUSE_NONE_SENT and reason in config.zero_reference_allowed_reasons:
         return None
-    detail = {"cause": cause, "reason": row["retrieval_reason"], "zero_reason": reason}
+    detail = {
+        "cause": cause,
+        "reason": row["retrieval_reason"],
+        "zero_reason": reason,
+        # Diagnostic only (decision 538): why entities got no request; never an allowed reason.
+        "excluded_reasons": row["excluded_reasons"],
+    }
     return Finding(CODE_ZERO, name, detail)
 
 

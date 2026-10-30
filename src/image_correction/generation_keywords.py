@@ -9,8 +9,10 @@ a second, deterministic surface gate. A keyword is requested only when ALL of th
 2. Kind and scope: the requirement is an ENTITY outside the generation negative scope,
    which the planner's typing decides (decision 282g: NEGATIVE requirements, their
    dependency paths, NEGATIVE overlap and NEGATIVE-declared segments, closed over
-   dependents; structured prompts keep the reviewed path-wide scope too), with no zero or
-   unproven COUNT (``negated``, ``count_zero``, ``count_unproven``).
+   dependents; structured prompts keep the reviewed path-wide scope too), with no proven
+   zero COUNT (``negated``, ``count_zero``). A count the code cannot read excludes nothing
+   (decision 538): the verifier still checks it, and a zero spelled in words meets rules 3
+   and 4.
 3. Clause screening: every denial cue (the gate's closed multilingual lists) of every
    segment that holds its span or one of its attribute spans is accounted for by the
    ledger: inside a NEGATIVE span with a dependency that reaches the segment end, or a
@@ -679,7 +681,9 @@ def extract_generation_keywords(
     for entity in ledger.requirements:
         if entity.kind is not RequirementKind.ENTITY:
             continue
-        reason = _exclusion(entity, ledger.requirements, negative=negative, removed=set())
+        reason: ExclusionReason | None = _exclusion(
+            entity, ledger.requirements, negative=negative, removed=set()
+        )
         query = _query(entity, ledger.requirements, original, negative)
         raw_texts = tuple(raw[start:end] for start, end in query.spans) or (entity.text,)
         refusal: str | None = None

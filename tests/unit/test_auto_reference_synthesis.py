@@ -858,13 +858,13 @@ def _hat_dog() -> tuple[PromptEnvelope, RequirementLedger]:
 
 
 def _hat_cats() -> tuple[PromptEnvelope, RequirementLedger]:
-    original = _envelope("Hat. Several cats.")
+    original = _envelope("Hat. 0 cats.")
     return original, _build(
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "Hat"},
             {"segment": 1, "kind": "entity", "excerpt": "cats"},
-            {"segment": 1, "kind": "count", "excerpt": "Several cats", "depends_on": [1]},
+            {"segment": 1, "kind": "count", "excerpt": "0 cats", "depends_on": [1]},
         ],
     )
 
@@ -882,7 +882,7 @@ def _hat_cat_removed() -> tuple[PromptEnvelope, RequirementLedger]:
 
 _SCENARIOS: dict[str, tuple[Callable[[], tuple[PromptEnvelope, RequirementLedger]], str]] = {
     "negated": (_hat_dog, "negated"),
-    "count-untrusted": (_hat_cats, "count_unproven"),
+    "count-zero": (_hat_cats, "count_zero"),
     "removed": (_hat_cat_removed, "removed"),
 }
 

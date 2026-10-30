@@ -163,8 +163,13 @@ def test_a_trusted_count_of_at_least_one_keeps_the_keyword_neg_03() -> None:
     assert [item.query for item in _extract(original, ledger).candidates] == ["cats"]
 
 
-@pytest.mark.parametrize("text", ["0 cats.", "Several cats."])
-def test_an_unproven_count_yields_no_keyword(text: str) -> None:
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [("0 cats.", "count_zero"), ("Several cats.", "negation_scope_unproven")],
+)
+def test_a_zero_or_unclausable_count_yields_no_keyword_and_says_why(text: str, reason: str) -> None:
+    # Decision 538: an unreadable count no longer excludes by itself; "Several cats." stops at
+    # the clause proof (a recorded, capped reason), a digit zero is a proven ``count_zero``.
     original = _envelope(text)
     count = text[:-1]
     ledger = _build(
@@ -176,7 +181,7 @@ def test_an_unproven_count_yields_no_keyword(text: str) -> None:
     )
     result = _extract(original, ledger)
     assert result.candidates == ()
-    assert [item.reason for item in result.excluded] == ["count_unproven"]
+    assert [item.reason for item in result.excluded] == [reason]
 
 
 def test_a_zero_count_yields_no_keyword(monkeypatch: pytest.MonkeyPatch) -> None:

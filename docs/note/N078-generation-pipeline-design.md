@@ -99,7 +99,7 @@ Reused functions:
 
 | Function | file:line | Use |
 | --- | --- | --- |
-| `extract_reference_keywords(ledger, plan, original, planner_settings, max_keywords)` | `auto_reference_keywords.py:105-174` | keyword extraction; exclusions negated/removed/count_zero/count_unproven/negation_scope_unproven |
+| `extract_reference_keywords(ledger, plan, original, planner_settings, max_keywords)` | `auto_reference_keywords.py:105-174` | keyword extraction; exclusions negated/removed/count_zero/negation_scope_unproven (decision 538: an unreadable count excludes nothing; `count_unproven` is no longer produced and stays valid in old records) |
 | `AutoBundleRequest`, `AutoBundleKeyword` | `knowledge_auto_bundles.py:173`; request built as in `auto_reference_stage.py:394-430` | request v1 |
 | `AutoReferenceKnowledgeClient.retrieve(request, now, cancelled)` | `auto_reference_client.py:107`, `:134` | network call |
 | `parse_stored_bundle`, `_verify_binding` | `auto_reference_client.py:524`, `:530-558` | frozen bundle and binding (owner, job, ledger hash, destination, request hash, keywords, expiry) |
