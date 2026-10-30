@@ -55,6 +55,9 @@ from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 ROOT = Path(__file__).resolve().parents[2]
 VASE = "A tall glass vase with three red tulips on a stone shelf, no water inside."
 CHALKBOARD = 'A chalkboard menu shows the word "SOUP" beside two potted ferns.'
+# V19 second worked example (Chinese, an unspaced script with a classifier; the prompt set is
+# English plus Chinese, decision 534; not a registered set prompt, decision 392).
+CAT_CHAIR = "一只猫坐在红色椅子旁边。"
 
 Item = tuple[str, str, list[int] | None]
 
@@ -152,7 +155,7 @@ def is_trusted(value: RequirementLedger) -> bool:
 
 
 def test_revision_and_prompt_carry_the_two_worked_examples() -> None:
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V18"
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V19"
     prompt = render_requirement_planner_prompt(
         invocation(),
         attempt=PlannerAttemptKind.NORMAL,
@@ -160,7 +163,10 @@ def test_revision_and_prompt_carry_the_two_worked_examples() -> None:
         include_source_image=False,
         max_atomic_excerpt_units=4,
     )
-    assert "chalkboard" in prompt.system_text and "tulips" in prompt.system_text
+    # V19 swapped the English chalkboard example for a Chinese one: the worked examples are
+    # mixed-language, not Vietnamese (decisions 533, 534).
+    assert "红色椅子" in prompt.system_text and "tulips" in prompt.system_text
+    assert "chalkboard" not in prompt.system_text
     assert VASE not in prompt.user_text
 
 
@@ -437,10 +443,13 @@ UNICODE_CONTROLS: dict[str, list[Item]] = {
         ("weißes", "attribute", [2]),
         ("Pferd", "entity", None),
     ],
-    "A single cat on the afternoon porch.": [
-        ("A single cat", "entity", None),
-        ("on the", "relation", [0, 2]),
-        ("afternoon porch", "entity", None),
+    "A cat on the porch and a dog on the grass.": [
+        ("A cat", "entity", None),
+        ("the porch", "entity", None),
+        ("on the porch", "relation", [0, 1]),
+        ("and a dog", "entity", None),
+        ("the grass", "entity", None),
+        ("on the grass", "relation", [3, 4]),
     ],
 }
 
@@ -469,12 +478,13 @@ UNICODE_CONTROLS: dict[str, list[Item]] = {
             "excerpt_not_found",
         ),
         (
-            # UNI-05: "on" also occurs inside "afternoon", so the relation is ambiguous.
-            "A single cat on the afternoon porch.",
+            # UNI-05: "on" is a whole word twice, so the relation endpoint is ambiguous (the
+            # "on" inside "afternoon" never counted, see the next test).
+            "A cat on the porch and a dog on the grass.",
             [
-                ("A single cat", "entity", None),
+                ("A cat", "entity", None),
                 ("on", "relation", [0, 2]),
-                ("the afternoon porch", "entity", None),
+                ("the porch", "entity", None),
             ],
             "binding_ambiguous",
         ),
@@ -488,15 +498,24 @@ def test_unicode_rows_fail_closed(text: str, items: list[Item], code: str) -> No
     assert is_trusted(build(text, UNICODE_CONTROLS[text]))
 
 
-def test_uni_02_substring_ambiguity_is_refused_not_guessed() -> None:
+def test_uni_02_an_excerpt_inside_another_word_is_no_occurrence() -> None:
+    # Decision 533 (defect 1): "on" inside "afternoon" is not a place of the word "on", so the
+    # relation binds to the whole word instead of being refused as ambiguous.
     text = "A single cat on the afternoon porch."
     items: list[Item] = [
         ("single cat", "entity", None),
         ("on", "relation", [0, 2]),
         ("afternoon porch", "entity", None),
     ]
-    codes = issues(text, items)
-    assert "binding_ambiguous" in codes
+    assert "binding_ambiguous" not in issues(text, items)
+    bound, _issues = resolve_planner_payload(
+        env(text),
+        RequirementPlannerPayload.model_validate(wire(items)),
+        max_atomic_excerpt_units=4,
+    )
+    relation = next(item for item in bound if item.kind is RequirementKind.RELATION)
+    assert text[relation.start : relation.end] == "on"
+    assert relation.start == text.index(" on ") + 1
 
 
 def test_uni_03_fullwidth_latin_cannot_under_count() -> None:

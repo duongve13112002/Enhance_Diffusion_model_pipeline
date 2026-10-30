@@ -807,23 +807,26 @@ def test_a2_f2_a_name_without_an_index_head_stays_admitted(tags: str) -> None:
 
 
 def test_a2_f3_a_number_made_only_by_merged_spans_is_never_lifted() -> None:
+    # Decision 533: the ledger no longer binds an excerpt that cuts a word, so the planner path
+    # cannot produce the cut spans "fit X" + "I tall" of the word "XI" any more (the attack is
+    # closed one layer earlier). The waiver proof below keeps them as hand-made spans.
+    text = "Louis XI, fit XI tall."
+    cut: list[Item] = [("entity", "Louis XI", []), ("attribute", "fit X", [0])]
+    with pytest.raises(AssertionError):
+        _prose(text, cut)
     items: list[Item] = [
         ("entity", "Louis XI", []),
-        ("attribute", "fit X", [0]),
-        ("attribute", "I tall", [0]),
+        ("attribute", "fit XI", [0]),
+        ("attribute", "tall", [0]),
     ]
-    original, ledger = _prose("Louis XI, fit XI tall.", items)
+    original, ledger = _prose(text, items)
     keyword_set = _set(original, ledger)
     assert _statuses(keyword_set) == [("louis xi fit xi tall", "query_unsupported")]
     assert keyword_set.keywords[0].waived_numbers == frozenset()
     # The merged-span proof is in number_waiver itself, not only in the gate.
     entity = next(item for item in ledger.requirements if item.kind is RequirementKind.ENTITY)
-    attributes = [item for item in ledger.requirements if item.kind is RequirementKind.ATTRIBUTE]
-    spans = tuple(
-        (item.source.start, item.source.end)
-        for item in (entity, *attributes)
-        if item.source.start is not None and item.source.end is not None
-    )
+    merged_cut_spans = ((0, 8), (10, 15), (15, 21))  # "Louis XI", "fit X", "I tall"
+    spans = merged_cut_spans
     segments = tuple(
         (item.start, item.end)
         for item in planner_segments(

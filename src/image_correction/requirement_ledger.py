@@ -934,7 +934,8 @@ class PlannerIssue:
     segment: int
     detail: str
     # Zero-based position of the reply item the issue names; ``None`` for a segment-level issue.
-    # Never rendered into a repair prompt, so the prompt digests do not depend on it.
+    # Rendered into a repair prompt as the item index and, read from the previous reply, its
+    # excerpt (``_feedback_text``); the issue itself never stores the excerpt.
     item: int | None = None
 
     @property
@@ -1181,6 +1182,7 @@ def _resolve_planner_reply(
         for endpoint in (index, *requirement.depends_on)
     }
     chosen = _carrier_places(raw, by_index, payload)
+    pooled = _repeated_places(raw, by_index, payload, binding_endpoints)
     for index, requirement in enumerate(payload.requirements):
         # T-E2d: an identity or flagged negative the planner tagged ``text`` carries the text the
         # image must show or lose. It must bind to exactly one place of the prompt: an item that
@@ -1193,16 +1195,31 @@ def _resolve_planner_reply(
             requested_edit=requirement.requested_edit,
         )
         carrier = role in _CARRIER_ROLES
+        # Exact spelling never tells two places apart for a binding endpoint (decision 535):
+        # a model that lowercases "Red" would bind it to another word, so an endpoint is
+        # unique only when one whole word matches in any case, as before decision 533.
+        endpoint = not carrier and index in binding_endpoints
+        exact_places = not carrier and not endpoint
         tagged = role != "not_text" and (
             requirement.kind is not RequirementKind.NEGATIVE or requirement.requested_edit
         )
-        located = _locate(raw, by_index, requirement.segment, requirement.excerpt, issues, index)
+        located = _locate(
+            raw,
+            by_index,
+            requirement.segment,
+            requirement.excerpt,
+            issues,
+            index,
+            exact=exact_places,
+        )
         if located is None:
             if tagged:
                 issues.append(_text_unbound(requirement.segment, index))
             continue
         segment, start, end = located
-        ambiguous = excerpt_is_ambiguous(raw, segment, requirement.excerpt)
+        ambiguous = excerpt_is_ambiguous(
+            raw, segment, requirement.excerpt, prefer_exact=exact_places, any_case=endpoint
+        )
         place = chosen.get(index)
         if carrier and ambiguous and place is not None:
             # The other occurrences lie inside another text of this reply (the new text
@@ -1211,6 +1228,24 @@ def _resolve_planner_reply(
             ambiguous = False
         elif not carrier:
             ambiguous = index in binding_endpoints and ambiguous
+            if index in pooled:
+                # A repeated word no binding names: the reply lists each place in prompt
+                # order. More items than places has no reading, so it is refused.
+                pooled_place = pooled[index]
+                if pooled_place is None:
+                    item_spans[index] = (start, end)
+                    issues.append(
+                        PlannerIssue(
+                            "binding_ambiguous",
+                            requirement.segment,
+                            "More items name this repeated excerpt than the segment has places.",
+                            index,
+                        )
+                    )
+                    if tagged:
+                        issues.append(_text_unbound(requirement.segment, index))
+                    continue
+                start, end = pooled_place
         if ambiguous and role == "present":
             # Only the text result is in doubt: no requirement is bound, the other
             # requirements keep their trust, and the words the planner accounted for stay
@@ -1218,7 +1253,9 @@ def _resolve_planner_reply(
             # item has no single place, so the attempt detail keeps it unlocated (no span).
             issues.append(_text_unbound(requirement.segment, index))
             skipped_text.add(index)
-            for found_start, found_end in excerpt_occurrences(raw, segment, requirement.excerpt):
+            for found_start, found_end in excerpt_occurrences(
+                raw, segment, requirement.excerpt, prefer_exact=False
+            ):
                 text_spans.append((segment.index, found_start, found_end))
                 covering[segment.index].append((found_start, found_end))
                 if excerpt_units(raw[found_start:found_end]) <= max_atomic_excerpt_units:
@@ -1430,12 +1467,14 @@ def _locate(
     excerpt: str,
     issues: list[PlannerIssue],
     item: int | None = None,
+    *,
+    exact: bool = True,
 ) -> tuple[PromptSegment, int, int] | None:
     segment = by_index.get(index)
     if segment is None or segment.declared_kind is not None:
         issues.append(PlannerIssue("segment_invalid", index, excerpt, item))
         return None
-    located = locate_excerpt(raw, segment, excerpt)
+    located = locate_excerpt(raw, segment, excerpt, prefer_exact=exact)
     if located is None:
         issues.append(PlannerIssue("excerpt_not_found", index, excerpt, item))
         return None
@@ -1629,7 +1668,9 @@ def _carrier_places(
             requested_edit=requirement.requested_edit,
         )
         if segment is not None and segment.declared_kind is None and role in _CARRIER_ROLES:
-            places[index] = excerpt_occurrences(raw, segment, requirement.excerpt)
+            places[index] = excerpt_occurrences(
+                raw, segment, requirement.excerpt, prefer_exact=False
+            )
     anchors = {index: spans[0] for index, spans in places.items() if len(spans) == 1}
     quoted = quoted_spans(raw)
     chosen: dict[int, tuple[int, int] | None] = {}
@@ -1654,6 +1695,44 @@ def _carrier_places(
         ]
         chosen[index] = next((found[0] for found in (left, exact, inside) if len(found) == 1), None)
     return chosen
+
+
+def _repeated_places(
+    raw: str,
+    by_index: Mapping[int, PromptSegment],
+    payload: RequirementPlannerPayload,
+    endpoints: set[int],
+) -> dict[int, tuple[int, int] | None]:
+    """The place of each item that names a word the segment repeats and no binding names.
+
+    Such an item only covers words, so its place is read from the reply order: of the items
+    that share one set of places, the first takes the first place, the second the second, and
+    so on, in one pool across kinds. An item past the last place maps to None (refused). A
+    binding endpoint never takes part (its place must be unique, or it is ambiguous), and a
+    text carrier has its own rule (``_carrier_places``). Fewer items than places leave the
+    later places uncovered, which the coverage verdict reports.
+    """
+
+    groups: dict[tuple[int, tuple[tuple[int, int], ...]], list[int]] = {}
+    for index, requirement in enumerate(payload.requirements):
+        segment = by_index.get(requirement.segment)
+        if segment is None or segment.declared_kind is not None or index in endpoints:
+            continue
+        role = carrier_role(
+            kind=requirement.kind,
+            change_kind=requirement.change_kind,
+            requested_edit=requirement.requested_edit,
+        )
+        if role in _CARRIER_ROLES:
+            continue
+        places = excerpt_occurrences(raw, segment, requirement.excerpt)
+        if len(places) > 1:
+            groups.setdefault((segment.index, places), []).append(index)
+    pooled: dict[int, tuple[int, int] | None] = {}
+    for (_segment, places), indexes in groups.items():
+        for position, index in enumerate(indexes):
+            pooled[index] = places[position] if position < len(places) else None
+    return pooled
 
 
 def _text_unbound(segment: int, item: int | None = None) -> PlannerIssue:

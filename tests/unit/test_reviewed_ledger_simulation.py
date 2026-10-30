@@ -310,6 +310,8 @@ def _v2(
         ("“red cup”", '"red cup"'),
         ("red_cup", "red cup"),
         ("Red cup", "red cup"),
+        # Decision 533: an excerpt cut inside a word is never a place in the segment.
+        ("a raincoat", "rain"),
     ],
 )
 def test_reviewed_excerpts_are_verbatim(text: str, excerpt: str) -> None:

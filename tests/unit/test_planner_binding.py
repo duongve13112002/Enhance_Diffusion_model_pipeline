@@ -231,11 +231,10 @@ def test_identical_duplicate_binding_and_forward_references_are_valid() -> None:
     ("prompt", "entity", "attribute"),
     [
         ("red cup blue cup", "cup", "red"),
-        ("red cup blue CUP", "cup", "red"),
-        ("red tea_cup tea cup", "tea cup", "red"),
         ("red cup red plate", "cup", "red"),
-        ("RED cup red plate", "cup", "red"),
         ("red cup blue cup", "CUP", "red"),
+        # A different case no longer makes a second place (decision 533, exact case wins):
+        # "red cup blue CUP" and "RED cup red plate" are unique, see test_planner_wf_fix.py.
     ],
 )
 def test_ambiguous_explicit_endpoints_refuse_even_with_full_coverage(

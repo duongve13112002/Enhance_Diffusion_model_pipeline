@@ -215,10 +215,33 @@ def test_pre_mortem_6_a_span_that_cuts_a_word_is_a_problem() -> None:
     assert plan_text_expectations(ledger=value, prompt=prompt, **LIMITS).status == (
         "planner_unavailable"
     )
-    # ... and, should a ledger be trusted anyway, the carrier check is the second line.
+    # ... and, should a ledger be trusted anyway, the carrier stays closed: since decision 533
+    # the ledger never binds the carrier inside the longer word (the same whole-word rule as
+    # ``on_unit_boundary``, tested in test_text_carriers.py), so the text is counted as unbound.
     forced = value.model_copy(update={"coverage_verdict": CoverageVerdict.TRUSTED})
     result = plan_text_expectations(ledger=forced, prompt=prompt, **LIMITS)
+    assert result.status == "planner_unavailable"
+
+
+def test_a_trusted_ledger_with_a_carrier_cut_inside_a_word_is_a_span_problem() -> None:
+    # Defence in depth (decision 535, review F1): the resolver never binds such a span any more,
+    # so a hand-built trusted ledger is the only way to reach the ``on_unit_boundary`` check.
+    prompt = "A store with a REOPENED banner"
+    value = trusted_ledger(prompt, [written("REOPENED")])
+    (carrier,) = value.requirements
+    assert carrier.source.start is not None and carrier.source.end is not None
+    cut = carrier.source.start + 2
+    assert prompt[cut : carrier.source.end] == "OPENED"
+    moved = carrier.source.model_copy(update={"start": cut, "excerpt": "OPENED"})
+    forged = value.model_copy(
+        update={"requirements": (carrier.model_copy(update={"source": moved}),)}
+    )
+    result = plan_text_expectations(ledger=forged, prompt=prompt, **LIMITS)
     assert result.status == "problems" and result.problems == ("text_carrier_span_invalid",)
+    assert result.expectations == ()
+    # the unmoved ledger is accepted, so the refusal is the cut and nothing else
+    unmoved = plan(prompt, [written("REOPENED")])
+    assert unmoved.status == "expectations" and unmoved.problems == ()
 
 
 def test_pre_mortem_17_one_text_present_and_absent_is_a_conflict() -> None:
