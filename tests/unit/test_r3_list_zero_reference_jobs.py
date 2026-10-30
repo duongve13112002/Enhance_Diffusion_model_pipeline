@@ -346,6 +346,29 @@ def test_the_zero_reference_reason_is_read_from_the_record_alone(
     assert tool.zero_reference_reason(record) == expected
 
 
+@pytest.mark.parametrize(
+    ("excluded", "expected"),
+    [
+        (None, []),
+        ("count_zero", []),
+        ([], []),
+        (
+            [{"reason": "negated"}, {"reason": "count_zero"}, {"reason": "negated"}],
+            ["count_zero", "negated"],
+        ),
+        ([{"reason": 3}, "x", {"source": "original"}, {"reason": "removed"}], ["removed"]),
+    ],
+)
+def test_the_excluded_reasons_are_read_from_the_record_and_are_not_a_zero_reason(
+    excluded: Any, expected: list[str]
+) -> None:
+    retrieval: dict[str, Any] = {"status": "text_only", "references": 0}
+    if excluded is not None:
+        retrieval["excluded"] = excluded
+    assert tool.excluded_reasons(retrieval) == expected
+    assert tool.zero_reference_reason({"retrieval": retrieval}) == "reason_unrecorded"
+
+
 def test_the_row_of_a_zero_reference_job_carries_its_reason(run: Path) -> None:
     rows = {row["case_id"]: row for row in tool.summarize(run)["jobs"] if row["job_id"] != "gen-8a"}
 

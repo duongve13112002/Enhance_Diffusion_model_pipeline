@@ -531,6 +531,35 @@ def test_zero_references_with_an_unproven_reason_is_refused(tmp_path: Path) -> N
     assert report["failures"][0]["detail"]["zero_reason"] == "reason_unrecorded"
 
 
+def test_a_recorded_exclusion_shows_in_the_finding_and_never_lets_zero_references_pass(
+    tmp_path: Path,
+) -> None:
+    # Decision 538: ``retrieval.excluded`` explains a missing request; it is no allowed reason.
+    config = gate_config(
+        zero_reference_allowed_reasons=["no_concept_matched", "all_references_dropped"]
+    )
+    excluded = [
+        {"source": "original", "ledger_requirement_id": "req-1", "reason": "count_zero"},
+        {
+            "source": "original",
+            "ledger_requirement_id": "req-2",
+            "reason": "keyword_limit_exceeded",
+        },
+        {"source": "original", "ledger_requirement_id": "req-3", "reason": "count_zero"},
+    ]
+    retrieval = {"status": "text_only", "references": 0, "excluded": excluded}
+    judge(zero_job(tmp_path, "gen-a", retrieval=retrieval), config)
+    report = check(tmp_path, config, references=True)
+    assert report["verdict"] == "FAIL"
+    (failure,) = report["failures"]
+    assert failure["code"] == "references_zero"
+    assert failure["detail"]["zero_reason"] == "reason_unrecorded"
+    assert failure["detail"]["excluded_reasons"] == ["count_zero", "keyword_limit_exceeded"]
+    # Even a profile that lists the exclusion reasons as allowed admits nothing from them.
+    listed = gate_config(zero_reference_allowed_reasons=["no_concept_matched"])
+    assert check(tmp_path, listed, references=True)["verdict"] == "FAIL"
+
+
 def test_zero_references_with_a_proven_allowed_reason_passes(tmp_path: Path) -> None:
     config = gate_config()
     job = zero_job(tmp_path, "gen-a")

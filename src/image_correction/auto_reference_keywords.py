@@ -9,8 +9,11 @@ keyword, and the reason is recorded.
    targets, overlapping spans and every dependent) does not contain it. If that scope
    cannot be proven, no keyword is emitted at all.
 2. No reviewed REMOVE edit names it.
-3. Every COUNT requirement that depends on it has a trusted exact count of at least one;
-   zero is ``count_zero`` and an unproven count is ``count_unproven``.
+3. No COUNT requirement that depends on it is a proven zero: a trusted exact count of zero,
+   or a numeral run whose every character is numerically zero in any script, is
+   ``count_zero``. A count the closed grammar cannot read (another language, "several")
+   excludes nothing (decision 538): the count stays a requirement the verifier checks, and
+   zero or negation spelled in words is caught by steps 1 and 4, never by a numeral list.
 4. Every planner segment holding its span or one of its query attribute spans is proven
    negation-free in a supported language (``auto_reference_negation``, T4); otherwise
    ``negation_scope_unproven``, which caps the job. With a ``negation_judge`` (option 4,
@@ -33,6 +36,7 @@ creates a keyword (decision D6).
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -65,7 +69,9 @@ from image_correction.requirement_ledger import (
 from image_correction.reviewed_ledger import ReviewedLedgerError, reviewed_negative_scope
 
 KeywordStatus = Literal["request", "query_unsupported", "keyword_limit_exceeded"]
-Exclusion = Literal["negated", "removed", "count_zero", "count_unproven", "negation_scope_unproven"]
+Exclusion = Literal["negated", "removed", "count_zero", "negation_scope_unproven"]
+# Safety-bound: a decimal separator that keeps "2.0" and "0.5" one number, not a zero run.
+_DECIMAL_JOINERS = ".,"
 # Protocol-bound: the VLM negation verdicts (option 4); only ``affirmed`` proves T4.
 NEGATION_VERDICTS = ("affirmed", "negated", "unknown")
 _VERDICT_EXCLUSION: dict[str, Exclusion | None] = {
@@ -269,12 +275,38 @@ def _exclusion(
     for item in requirements:
         if item.kind is not RequirementKind.COUNT or entity.id not in item.depends_on:
             continue
+        # Allowlist: only a proven zero excludes; an unreadable count never does.
         count = trusted_count(item.text, entity.text)
-        if count is None:
-            return "count_unproven"
-        if count < 1:
+        if (count is not None and count < 1) or _states_zero(item.text):
             return "count_zero"
     return None
+
+
+def _states_zero(text: str) -> bool:
+    """Whether ``text`` holds a number whose every digit is zero, in any script.
+
+    Reads the Unicode numeric value of each character (Latin, Arabic-Indic, Devanagari,
+    fullwidth and CJK digits alike), so no per-language numeral list is involved. A number is
+    a run of numeric characters, joined across one decimal separator ("2.0" and "0.5" are not
+    zero, "0.0" is).
+    """
+
+    runs: list[list[float]] = [[]]
+    for position, character in enumerate(text):
+        value = unicodedata.numeric(character, None)
+        if value is not None:
+            runs[-1].append(value)
+            continue
+        following = text[position + 1 : position + 2]
+        joined = (
+            character in _DECIMAL_JOINERS
+            and bool(runs[-1])
+            and bool(following)
+            and unicodedata.numeric(following, None) is not None
+        )
+        if not joined and runs[-1]:
+            runs.append([])
+    return any(run and all(value == 0 for value in run) for run in runs)
 
 
 def _clauses_proven(

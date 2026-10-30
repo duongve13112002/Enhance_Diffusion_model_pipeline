@@ -1670,6 +1670,33 @@ def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _not_requested_of(bundle: GenerationReferenceBundle) -> list[dict[str, str]]:
+    """Why an entity of the prompt got no retrieval request, from the frozen bundle (dec. 538).
+
+    Payload-free: the source, the ledger requirement id and a closed reason, either the
+    exclusion reason or the status of a keyword that was listed but not requested. It never
+    allows a job without references; the refs-0 gate reads it only as diagnostic detail."""
+
+    rows = [
+        {
+            "source": item.source,
+            "ledger_requirement_id": item.ledger_requirement_id,
+            "reason": item.reason,
+        }
+        for item in bundle.excluded
+    ]
+    rows.extend(
+        {
+            "source": item.source,
+            "ledger_requirement_id": item.ledger_requirement_id,
+            "reason": item.status,
+        }
+        for item in bundle.keywords
+        if item.status != "request"
+    )
+    return rows
+
+
 def _retrieved_untrusted(run: _Run, plan: PlanOutcome) -> bool:
     """Whether the references of this job were retrieved on the untrusted-ledger path.
 
@@ -4414,6 +4441,9 @@ class GenerationPipelineService:
             # E12: what was sent, dropped and why, digest-bound to this bundle.
             "reference_trim": reference_trim_of(bundle),
         }
+        if not_requested := _not_requested_of(bundle):
+            # Decision 538: no main entity leaves retrieval without its reason in the record.
+            run.record["retrieval"]["excluded"] = not_requested
         if variants := decisions_document(outcome.variants):
             # Decision 357: which variant of a keyword's references was sent, and why.
             run.record["retrieval"]["variants"] = variants
