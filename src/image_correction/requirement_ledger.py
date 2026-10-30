@@ -1195,6 +1195,11 @@ def _resolve_planner_reply(
             requested_edit=requirement.requested_edit,
         )
         carrier = role in _CARRIER_ROLES
+        # Exact spelling never tells two places apart for a binding endpoint (decision 535):
+        # a model that lowercases "Red" would bind it to another word, so an endpoint is
+        # unique only when one whole word matches in any case, as before decision 533.
+        endpoint = not carrier and index in binding_endpoints
+        exact_places = not carrier and not endpoint
         tagged = role != "not_text" and (
             requirement.kind is not RequirementKind.NEGATIVE or requirement.requested_edit
         )
@@ -1205,7 +1210,7 @@ def _resolve_planner_reply(
             requirement.excerpt,
             issues,
             index,
-            exact=not carrier,
+            exact=exact_places,
         )
         if located is None:
             if tagged:
@@ -1213,7 +1218,7 @@ def _resolve_planner_reply(
             continue
         segment, start, end = located
         ambiguous = excerpt_is_ambiguous(
-            raw, segment, requirement.excerpt, prefer_exact=not carrier
+            raw, segment, requirement.excerpt, prefer_exact=exact_places, any_case=endpoint
         )
         place = chosen.get(index)
         if carrier and ambiguous and place is not None:

@@ -421,16 +421,20 @@ def _whole_word(text: str, start: int, end: int) -> bool:
     return not (_cuts_word(text, start) or _cuts_word(text, end))
 
 
-def _bounded_occurrences(text: str, excerpt: str, *, prefer_exact: bool) -> list[tuple[int, int]]:
-    exact: set[tuple[int, int]] = set()
+def _exact_whole_words(text: str, excerpt: str) -> set[tuple[int, int]]:
+    found: set[tuple[int, int]] = set()
     at = text.find(excerpt) if excerpt else -1
     while at >= 0:
         if _whole_word(text, at, at + len(excerpt)):
-            exact.add((at, at + len(excerpt)))
+            found.add((at, at + len(excerpt)))
         at = text.find(excerpt, at + 1)
-    if prefer_exact and exact:
-        return sorted(exact)
-    found = set(exact)
+    return found
+
+
+def _folded_whole_words(text: str, excerpt: str) -> set[tuple[int, int]]:
+    """Whole-word matches in any case that ignore separators between the excerpt's words."""
+
+    found: set[tuple[int, int]] = set()
     pattern = _excerpt_pattern(excerpt)
     if pattern is not None:
         match = pattern.search(text)
@@ -438,14 +442,38 @@ def _bounded_occurrences(text: str, excerpt: str, *, prefer_exact: bool) -> list
             if _whole_word(text, match.start(), match.end()):
                 found.add((match.start(), match.end()))
             match = pattern.search(text, match.start() + 1)
-    return sorted(found)
+    return found
+
+
+def _bounded_occurrences(text: str, excerpt: str, *, prefer_exact: bool) -> list[tuple[int, int]]:
+    exact = _exact_whole_words(text, excerpt)
+    if prefer_exact and exact:
+        return sorted(exact)
+    return sorted(exact | _folded_whole_words(text, excerpt))
 
 
 def excerpt_is_ambiguous(
-    raw: str, segment: PromptSegment, excerpt: str, *, prefer_exact: bool = True
+    raw: str,
+    segment: PromptSegment,
+    excerpt: str,
+    *,
+    prefer_exact: bool = True,
+    any_case: bool = False,
 ) -> bool:
-    """Reject multiple eligible occurrences, including normalized and overlapping ones."""
+    """Reject multiple eligible occurrences, including normalized and overlapping ones.
 
+    ``any_case`` is the question a binding endpoint asks (decision 535): the excerpt is
+    ambiguous when it matches two whole words spelled exactly, or two whole words in any case
+    (``red`` is two places of ``Red car, red tree``), never because a quoted spelling and its
+    plain words are two views of one place. Exact spelling does not tell places apart.
+    """
+
+    if any_case:
+        text = raw[segment.start : segment.end]
+        return (
+            len(_exact_whole_words(text, excerpt)) > 1
+            or len(_folded_whole_words(text, excerpt)) > 1
+        )
     return len(excerpt_occurrences(raw, segment, excerpt, prefer_exact=prefer_exact)) > 1
 
 

@@ -3,7 +3,8 @@
 Fail-closed invariant under test: an item binds only to a place whose text is the excerpt (exact
 spelling when one exists, else a case- and separator-insensitive match) and whose edges cut no
 word of a separated script (Latin, Cyrillic, Greek, Vietnamese, digits). A repeated word that a
-binding names must be unique (else ``binding_ambiguous``); a repeated word no binding names takes
+binding names must be unique in any case, exact spelling never disambiguates it (decision 535;
+else ``binding_ambiguous``); a repeated word no binding names takes
 one place per item in reply order; more items than places is refused, never guessed. A script the
 neutral rule cannot judge (Thai, Lao, Khmer, Myanmar, CJK, Hangul, Arabic, Hebrew, Devanagari)
 keeps exactly the matching it had before. Coverage is untouched: a dropped word stays uncovered.
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -196,9 +198,9 @@ def test_the_named_defects_bind_to_the_whole_word() -> None:
 
 def test_case_fallback_binds_a_unique_differently_cased_word() -> None:
     assert places("đi đặt trên bàn", "Đặt") == [3]
-    # Turkish dotted I folds under Python's simple case folding: a whole word either way,
-    # never an exception and never a place inside BÜYÜK.
-    assert places("TÜRKİYE BÜYÜK", "türkiye") in ([], [0])
+    # Turkish dotted I folds under Python's simple case folding (`İ` matches `i`): the whole
+    # word is found, never an exception and never a place inside BÜYÜK.
+    assert places("TÜRKİYE BÜYÜK", "türkiye") == [0]
     assert places("TÜRKİYE BÜYÜK", "İ") == []
     raw = "red RED"
     assert places(raw, "Red") == [0, 4] and excerpt_is_ambiguous(raw, segment_of(raw), "Red")
@@ -332,6 +334,80 @@ def test_property_every_place_is_a_whole_word_of_the_excerpt_text(case: tuple[st
     assert set(found) <= set(broad)
 
 
+@given(prompts_and_excerpts())
+def test_property_an_endpoint_is_never_unique_where_exact_first_is_ambiguous(
+    case: tuple[str, str],
+) -> None:
+    # Decision 535: the endpoint question (any case) refuses at least what the exact-first
+    # question refuses, so exact spelling can only add refusals for a binding endpoint.
+    raw, excerpt = case
+    assume(raw.strip() and any(character.isalnum() for character in raw))
+    segments = segment_prompt(
+        build_prompt_envelope(
+            prompt_id="p",
+            role=PromptRole.ORIGINAL,
+            raw_content=raw,
+            declared_format=PromptFormat.NATURAL_LANGUAGE,
+        )
+    )
+    assume(len(segments) == 1)
+    if excerpt_is_ambiguous(raw, segments[0], excerpt):
+        assert excerpt_is_ambiguous(raw, segments[0], excerpt, any_case=True)
+
+
+class _Span:
+    """The only two fields ``excerpt_occurrences`` reads from a segment."""
+
+    def __init__(self, end: int) -> None:
+        self.start = 0
+        self.end = end
+
+
+# Latin, Vietnamese, Cyrillic, Greek and digits (judged), joiners and marks (continue a word),
+# Thai, Khmer, Lao, Myanmar, CJK, kana, Hangul, Arabic, Hebrew and Devanagari (never judged).
+MIXED_ALPHABET = list("abAB0 1đĐİıi I'-_, ‍‌̛̀̉กา็๊ກកက๐猫红あア한ابאअिสабαΣạ")
+
+
+def old_places(text: str, excerpt: str) -> set[tuple[int, int]]:
+    """The places before decision 533: every exact substring plus every folded match."""
+
+    found: set[tuple[int, int]] = set()
+    at = text.find(excerpt) if excerpt else -1
+    while at >= 0:
+        found.add((at, at + len(excerpt)))
+        at = text.find(excerpt, at + 1)
+    pattern = _excerpt_pattern(excerpt)
+    if pattern is not None:
+        match = pattern.search(text)
+        while match is not None:
+            found.add((match.start(), match.end()))
+            match = pattern.search(text, match.start() + 1)
+    return found
+
+
+@given(st.text(alphabet=MIXED_ALPHABET, min_size=1, max_size=14), st.data())
+def test_property_the_new_matching_is_never_looser_in_any_script(
+    text: str, data: st.DataObject
+) -> None:
+    # Fail-closed invariant outside the Latin set: a mixed-script text never yields a place the
+    # old matching did not, and a text with no letter, digit or mark the rule can judge keeps
+    # exactly the old places (a script the rule cannot judge keeps today's behaviour).
+    first = data.draw(st.integers(0, len(text) - 1))
+    last = data.draw(st.integers(first + 1, len(text)))
+    excerpt = text[first:last]
+    segment: Any = _Span(len(text))
+    before = old_places(text, excerpt)
+    for prefer_exact in (True, False):
+        assert set(excerpt_occurrences(text, segment, excerpt, prefer_exact=prefer_exact)) <= before
+    judged = any(
+        unicodedata.category(character) in {"Lu", "Ll", "Lt", "Nd"}
+        or unicodedata.category(character).startswith("M")
+        for character in text
+    )
+    if not judged:
+        assert set(excerpt_occurrences(text, segment, excerpt, prefer_exact=False)) == before
+
+
 # --- C. the resolver: examples
 
 VN = "Một bát phở gà nóng có hành lá và tiêu, đặt trên bàn gỗ ở quán nhỏ."
@@ -378,7 +454,9 @@ def test_p5f_a_relation_on_the_word_in_binds_though_other_words_contain_it() -> 
     assert is_trusted(build(text, items))
 
 
-def test_a_count_on_the_unique_exact_case_word_is_not_ambiguous() -> None:
+def test_exact_case_never_makes_a_repeated_endpoint_unique() -> None:
+    # Decision 535 (Sonnet review F2): a count on `Một` or `một` is a binding endpoint; the two
+    # words are one word in two cases, so each is ambiguous, as before decision 533.
     text = "Một con mèo và một con chó."
     items: list[Item] = [
         ("con mèo", "entity", None),
@@ -386,8 +464,84 @@ def test_a_count_on_the_unique_exact_case_word_is_not_ambiguous() -> None:
         ("và một con chó", "entity", None),
         ("một", "count", [2]),
     ]
-    assert issues(text, items) == []
-    assert is_trusted(build(text, items))
+    assert issues(text, items).count("binding_ambiguous") == 2
+    assert not is_trusted(build(text, items))
+
+
+# A word repeated in a second spelling that only differs by case: (first, second, the endpoint's
+# spelling). `re.IGNORECASE` folds each pair (Greek final sigma and capital sharp s included),
+# so each endpoint matches two whole words and must be refused.
+CASE_PAIRS = [
+    pytest.param("Red", "red", "red", id="sentence-initial-capital"),
+    pytest.param("Red", "red", "Red", id="sentence-initial-capital-exact-first"),
+    pytest.param("RED", "red", "red", id="all-caps-lowercase-endpoint"),
+    pytest.param("red", "RED", "RED", id="all-caps-endpoint"),
+    pytest.param("Big", "big", "big", id="title-case"),
+    pytest.param("İstanbul", "istanbul", "istanbul", id="turkish-dotted-capital-i"),
+    pytest.param("Straße", "STRAẞE", "Straße", id="german-sharp-s-capital"),
+    pytest.param("ΟΔΟΣ", "οδος", "οδος", id="greek-capital-sigma"),
+    pytest.param("οδοσ", "οδος", "οδος", id="greek-final-sigma"),
+]
+
+
+@pytest.mark.parametrize(("first", "second", "word"), CASE_PAIRS)
+def test_a_binding_endpoint_in_two_cases_is_ambiguous(first: str, second: str, word: str) -> None:
+    text = f"{first} car, {second} tree"
+    items: list[Item] = [
+        (f"{first} car", "entity", None),
+        ("tree", "entity", None),
+        (word, "attribute", [0]),
+    ]
+    assert "binding_ambiguous" in issues(text, items)
+    assert not is_trusted(build(text, items))
+
+
+def test_german_sharp_s_and_ss_are_two_spellings_as_before() -> None:
+    # `re.IGNORECASE` has no full case folding: `ß` and `SS` never match, before or after
+    # decision 533, so the endpoint is unique (it folds only with `ẞ`, the case above).
+    text = "Straße car, STRASSE tree"
+    items: list[Item] = [
+        ("Straße car", "entity", None),
+        ("tree", "entity", None),
+        ("Straße", "attribute", [0]),
+    ]
+    assert "binding_ambiguous" not in issues(text, items)
+
+
+def test_the_review_probe_red_car_red_tree_is_refused_not_bound_to_the_tree() -> None:
+    text = "Red car, red tree"
+    items: list[Item] = [
+        ("Red car", "entity", None),
+        ("tree", "entity", None),
+        ("red", "attribute", [0]),
+    ]
+    assert "binding_ambiguous" in blocking(text, items)
+    # extended until unique (the prompt rule), the same plan binds and is trusted
+    extended: list[Item] = [
+        ("Red car", "entity", None),
+        ("red tree", "entity", None),
+    ]
+    assert blocking(text, extended) == []
+
+
+def test_an_endpoint_that_is_one_word_in_any_case_binds() -> None:
+    text = "A Red car"
+    items: list[Item] = [("car", "entity", None), ("Red", "attribute", [0])]
+    assert "binding_ambiguous" not in issues(text, items)
+    lowered: list[Item] = [("car", "entity", None), ("red", "attribute", [0])]
+    assert "binding_ambiguous" not in issues(text, lowered)
+
+
+def test_a_repeated_word_no_binding_names_still_takes_places_by_exact_case() -> None:
+    # Only endpoints lose the exact-case rule: coverage-only items keep one place per item.
+    text = "Red car, red tree"
+    items: list[Item] = [
+        ("car", "entity", None),
+        ("tree", "entity", None),
+        ("Red", "global", None),
+        ("red", "global", None),
+    ]
+    assert "binding_ambiguous" not in issues(text, items)
 
 
 CNT = "Bốn quả cam trong một cái giỏ nhỏ, không nhiều hơn không ít hơn."
@@ -851,6 +1005,10 @@ def committed_profiles() -> list[Path]:
 
 
 PROFILES = committed_profiles()
+# Measured on the 15 committed profiles (decision 533, 534): the system text and the smallest
+# slot slack over the three probe prompts. Every profile has the same slack today.
+V19_SYSTEM_BYTES = 3705
+V19_HEADROOM_BYTES = 25
 
 
 def test_every_committed_profile_with_a_planner_is_covered_by_the_headroom_test() -> None:
@@ -871,6 +1029,7 @@ def test_the_v19_prompt_fits_the_slot_of_every_committed_profile(profile: Path) 
     image_budget = vision["image_max_tokens"] if planner["include_source_image"] else 0
     # The same three probe prompts as test_configured_planner_token_budget_upper_bound: the
     # schema pattern grows with the prompt's characters, so only the short probes are bounded.
+    slack = []
     for prompt in ("red cup plate", "蓝色杯子", "cốc xanh"):
         work, _segments = runner._invocation(
             {"id": "budget", "format": "natural_language", "prompt": prompt}
@@ -882,8 +1041,13 @@ def test_the_v19_prompt_fits_the_slot_of_every_committed_profile(profile: Path) 
             include_source_image=planner["include_source_image"],
             max_atomic_excerpt_units=planner["max_atomic_excerpt_units"],
         )
+        assert len(rendered.system_text.encode("utf-8")) == V19_SYSTEM_BYTES, (profile.name, prompt)
         bound = len((rendered.system_text + rendered.user_text).encode("utf-8"))
         assert bound + output_limit + image_budget < slot_context, (profile.name, prompt)
+        slack.append(slot_context - bound - output_limit - image_budget)
+    # The exact bound, not only a positive one: a prompt that grows within the slack, or a
+    # profile that moves its context, output or image budget, fails here and is recorded.
+    assert min(slack) == V19_HEADROOM_BYTES, (profile.name, slack)
 
 
 # --- G. units are unchanged (the boundary rule must not move the unit count)
