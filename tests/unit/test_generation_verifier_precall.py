@@ -308,7 +308,8 @@ def test_property_a_claude_arm_session_reaches_neither_ledger_nor_transport_unle
         authorizing_decision="412",
     )
     source._transfers = None  # type: ignore[assignment]
-    source.new_record = lambda: SimpleNamespace(refusal=None, ledger_calls=None)  # type: ignore[method-assign]
+    record = SimpleNamespace(refusal=None, ledger_calls=None)
+    source.new_record = lambda: record  # type: ignore[method-assign]
 
     code, refusal = _session_outcome(source)
 
