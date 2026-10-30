@@ -50,7 +50,7 @@
       "reason": "Registry of the reviewed Gemini model ids inside the Gemini adapter module; a profile selects one, and an id outside the registry is refused."
     },
     {
-      "key": "image_correction/provider_windows.py::<module>::name-table::claude,gemini",
+      "key": "image_correction/provider_windows.py::<module>::name-table::claude",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",

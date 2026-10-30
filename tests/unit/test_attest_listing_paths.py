@@ -340,6 +340,8 @@ def test_writing_claude_into_the_list_moves_a_stack_by_that_one_leaf_only(
     dump = reverted.model_dump_json(
         exclude={"claude": {"escalation": {"primary_vlm_arm": {"granted_roles"}}}}
     )
-    previous = "7bb6770e4c546c0dfd300cd205c815b84fea15210093c3565ffa919d3b6f9914"
+    # The root claude-escalation pin before the attest leaf (with the untrusted ledger block);
+    # 7bb6770e... on the T-GEMINI-EDIT branch, before T-RETRIEVAL-UNTRUSTED joined it.
+    previous = "7c077693ee4cb11cf4cdf3554ea152ed2a2a2abbef6c7a45be5a779774ea57f8"
     expected = previous if stack is None else pins.RESOLVED_STACK_SHA256[stack]
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == expected
