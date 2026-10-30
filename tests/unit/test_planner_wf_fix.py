@@ -58,6 +58,7 @@ from image_correction.requirement_planner import (
     render_requirement_planner_prompt,
 )
 from scripts import wp13_qwen_live as runner
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_planner_contract_v3 import (
     ROOT,
     Item,
@@ -989,7 +990,7 @@ def test_the_illustrations_are_mixed_language_and_registered_set_prompts_nowhere
 
 def committed_profiles() -> list[Path]:
     found = []
-    for path in sorted((ROOT / "configs").glob("**/*.yaml")):
+    for path in tracked_configs(ROOT, "*.yaml"):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             continue

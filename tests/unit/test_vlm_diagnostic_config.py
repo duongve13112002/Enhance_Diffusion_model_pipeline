@@ -101,6 +101,8 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
         "r3-e2e-collector.example.yaml",
         # Per-job preflight gate settings (R3-RUN-PREFLIGHT, scripts/r3_e2e/preflight_check.py).
         "r3-preflight.example.yaml",
+        # Pre-run verdict gate settings (T-AUDIT-GATES G2, scripts/r3_e2e/previous_job_gate.py).
+        "r3-verdict-gate.example.yaml",
         # Harness settings of the pc_r2 measurement (R3-PCR2-MEASURE), not a profile.
         "r3-pcr2-measure.example.yaml",
     }

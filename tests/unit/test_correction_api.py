@@ -8,7 +8,6 @@ import io
 import json
 import math
 import threading
-import time
 
 import httpx
 import pytest
@@ -587,6 +586,10 @@ async def test_two_asgi_requests_overlap_real_pipeline_calls_without_global_lock
     active = 0
     peak = 0
     lock = threading.Lock()
+    # Both calls must be inside the runner at once: a serialized server never releases the
+    # barrier and the first call fails, while a fixed sleep let a loaded runner finish one call
+    # before the other started (Windows CI flake, run 41012752892).
+    both_inside = threading.Barrier(2, timeout=30)
 
     def runner(work: CorrectionPipelineInput):
         nonlocal active, peak
@@ -594,7 +597,7 @@ async def test_two_asgi_requests_overlap_real_pipeline_calls_without_global_lock
             active += 1
             peak = max(peak, active)
         try:
-            time.sleep(0.05)
+            both_inside.wait()
             return pipeline.run(work)
         finally:
             with lock:

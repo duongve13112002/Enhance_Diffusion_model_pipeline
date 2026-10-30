@@ -26,6 +26,7 @@ from image_correction.config import (
     load_runtime_settings,
 )
 from image_correction.generation_keyword_gate import KEYWORD_SCRIPTS
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_auto_reference_config import _client, _references
 from tests.unit.test_generation_retrieval import (
     KNOWLEDGE,
@@ -900,7 +901,7 @@ def test_no_overlay_merged_onto_a_profile_with_retrieval_on_drops_the_untrusted_
     from image_correction.vast_flow_profile import merge_overlay
 
     base = yaml.safe_load((ROOT / profile).read_text(encoding="utf-8"))
-    overlays = sorted((ROOT / "configs" / "overlays").glob("*.yaml"))
+    overlays = tracked_configs(ROOT, "*.yaml", subdir="configs/overlays", recursive=False)
     assert len(overlays) > 10, "the overlay directory is enumerated, not empty"
     checked = 0
     for path in overlays:
