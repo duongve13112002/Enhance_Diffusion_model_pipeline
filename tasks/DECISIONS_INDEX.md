@@ -118,4 +118,5 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 539 | 2026-10-30 | User "2. Bạn trace kỹ lý do sao xài token nhiều nha nếu cần tăng output token nha (cái này có config mà ta)" : trace first, raise the configured cap only if needed. [full](archive/DECISIONS_INDEX-condensed-rows-20261030.md) | applied: pending | scout T-PLANNER-TOKENS |
 | 540 | 2026-10-30 | User "Ok tui cho option A nha" (`q-20261030-planner-thinking`): output cap 16384 in every committed profile; per-role effort/thinking + thinking summaries in evidence; A/B 10 prompts x {medium, low}, at most 20 Haiku calls, own window, list shown first; low only if quality holds. [full](archive/DECISIONS_INDEX-condensed-rows-20261030.md) | applied: pending | T-PLANNER-EFFORT |
 | 541 | 2026-10-30 | User "1 A / 2 B nha": PM picks the 540 A/B list by a fixed rule and runs it; new reference assets after round 504. [full](archive/DECISIONS_INDEX-condensed-rows-20261030.md) | applied: pending | T-PLANNER-EFFORT A/B |
+| 542 | 2026-10-30 | User "Các gợi ý của bạn ok nha" (`q-20261030-test-ui`, 1A-5A): test UI is requirement R-267. | applied: pending | R3-TEST-UI |
 
