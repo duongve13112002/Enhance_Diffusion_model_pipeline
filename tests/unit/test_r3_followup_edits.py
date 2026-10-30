@@ -488,6 +488,9 @@ def test_prepare_refuses_followup_cases_that_differ_from_the_generation_plan(
     assert error.value.code == "followup_cases_differ_from_generation_plan"
 
 
+_GATE = "configs/evaluation/r3-verdict-gate.example.yaml"
+
+
 class _Driver:
     """Labelled double for the edit driver's live run: writes the edit evidence of each job."""
 
@@ -497,6 +500,15 @@ class _Driver:
     def __init__(self, root: Path, seconds: dict[str, float], status: str = "completed") -> None:
         self.root, self.seconds, self.status = root, seconds, status
         self.plans: list[Path] = []
+        self.gates: list[dict[str, Any]] = []
+        self.gate_refusal: str | None = None
+
+    def verdict_gate_refusal(self, paths: Any, gate: Path, **kwargs: Any) -> None:
+        """Records the gate call (the gate has its own tests); can be told to refuse."""
+
+        self.gates.append({"gate": gate, **kwargs})
+        if self.gate_refusal is not None:
+            raise self.E2EError(self.gate_refusal)
 
     async def run_live(self, **kwargs: Any) -> tuple[int, dict[str, Any]]:
         plan_path = kwargs["plan_path"]
@@ -534,6 +546,8 @@ def _run(
                 "fu-1",
                 "--preflight-profile",
                 "configs/preflight/none.yaml",
+                "--verdict-gate",
+                _GATE,
                 "--confirm-live",
             ]
         )
@@ -615,6 +629,8 @@ def test_the_runner_needs_confirm_live(tmp_path: Path, capsys: pytest.CaptureFix
             "run-1",
             "--preflight-profile",
             "configs/preflight/none.yaml",
+            "--verdict-gate",
+            _GATE,
         ]
     )
     assert code == 2

@@ -156,6 +156,55 @@ def test_a_skipped_retrieval_is_listed_with_its_reason_when_it_is_the_latest(
     assert row["retrieval_reason"] == "ledger_untrusted" and row["references"] is None
 
 
+UNRECORDED_COUNTS = [
+    pytest.param(None, id="missing"),
+    pytest.param(True, id="bool-true"),
+    pytest.param(False, id="bool-false"),
+    pytest.param(-1, id="negative"),
+    pytest.param("2", id="string"),
+    pytest.param(1.0, id="float"),
+    pytest.param([1], id="list"),
+    pytest.param({"n": 1}, id="object"),
+]
+
+
+@pytest.mark.parametrize("count", UNRECORDED_COUNTS)
+def test_a_count_that_is_not_a_recorded_non_negative_integer_never_counts_as_sent(
+    run: Path, count: Any
+) -> None:
+    retrieval: dict[str, Any] = {"status": "references"}
+    if count is not None:
+        retrieval["references"] = count
+    write_job(run, "req-gen-11", job_id="gen-11", retrieval=retrieval)
+
+    report = tool.summarize(run)
+
+    row = next(item for item in report["jobs"] if item["job_id"] == "gen-11")
+    assert row["cause"] == "references_unrecorded" and row["references"] is None
+    assert row["zero_reason"] is None
+    assert [i["cause"] for i in report["rerun_cases"] if i["case_id"] == "req-gen-11"] == [
+        "references_unrecorded"
+    ]
+
+
+def test_only_a_positive_integer_is_has_references(run: Path) -> None:
+    for number, count in enumerate((0, 1, 7), start=20):
+        write_job(
+            run,
+            f"req-gen-{number}",
+            job_id=f"gen-{number}",
+            retrieval={"status": "references", "references": count},
+        )
+
+    causes = {item["job_id"]: item["cause"] for item in tool.summarize(run)["jobs"]}
+
+    assert (causes["gen-20"], causes["gen-21"], causes["gen-22"]) == (
+        "no_reference_sent",
+        "has_references",
+        "has_references",
+    )
+
+
 def snapshot(root: Path) -> dict[str, bytes]:
     return {
         path.relative_to(root).as_posix(): path.read_bytes()
@@ -254,3 +303,61 @@ def test_a_linked_directory_is_never_walked(run: Path, tmp_path: Path) -> None:
     report = tool.summarize(run)
 
     assert "gen-99" not in {item["job_id"] for item in report["jobs"]}
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"),
+    [
+        # Skipped: a pipeline defect (S25), never an allowed reason.
+        ({"retrieval": {"status": "skipped", "reason": "ledger_untrusted"}}, None),
+        (
+            {
+                "retrieval": {"status": "text_only", "references": 0},
+                "merged_vlm": {"retrieval": {"status": "ok", "sent": 0}},
+            },
+            "no_concept_matched",
+        ),
+        (
+            {
+                "retrieval": {
+                    "status": "text_only",
+                    "references": 0,
+                    "reference_trim": {"dropped": [{"outcome": "dropped_by_cap"}]},
+                },
+                "merged_vlm": {"retrieval": {"status": "ok", "sent": 3}},
+            },
+            "all_references_dropped",
+        ),
+        ({"retrieval": {"status": "text_only", "references": 0}}, "reason_unrecorded"),
+        # Concepts were found but the merged retrieval was not ok: not "no concept".
+        (
+            {
+                "retrieval": {"status": "text_only", "references": 0},
+                "merged_vlm": {"retrieval": {"status": "failed", "sent": 0}},
+            },
+            "reason_unrecorded",
+        ),
+        ({"retrieval": "x", "merged_vlm": 3}, "reason_unrecorded"),
+    ],
+)
+def test_the_zero_reference_reason_is_read_from_the_record_alone(
+    record: dict[str, Any], expected: str | None
+) -> None:
+    assert tool.zero_reference_reason(record) == expected
+
+
+def test_the_row_of_a_zero_reference_job_carries_its_reason(run: Path) -> None:
+    rows = {row["case_id"]: row for row in tool.summarize(run)["jobs"] if row["job_id"] != "gen-8a"}
+
+    assert rows["req-gen-01"]["zero_reason"] == "reason_unrecorded"
+    assert rows["req-gen-02"]["zero_reason"] is None
+    skipped = tool.describe(
+        write_job(
+            run,
+            "req-gen-10",
+            job_id="gen-10",
+            retrieval={"status": "skipped", "reason": "ledger_untrusted"},
+        ),
+        run,
+    )
+    assert skipped["cause"] == "retrieval_skipped" and skipped["zero_reason"] is None

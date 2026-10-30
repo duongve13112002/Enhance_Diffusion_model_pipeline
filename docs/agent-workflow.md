@@ -46,19 +46,20 @@ Every tool, flag and rollback: [tools README](../tools/agent-workflow/README.md#
 Full rules: [.agents/ORCHESTRATION.md](../.agents/ORCHESTRATION.md) (not copied here). Mode `DELEGATE`: the PM hands work to agents; state in `.agents/registry.json`, log `.agents/log.md`.
 
 - **Reuse:** a warm agent inside its cache TTL (dev 1 h, QA 5 min) gets the next task before a new one starts; at most 8 running agents; retire with `cli_worker.py retire --name <w> --purge-transcript`.
-- **Worker limits:** profiles in `worker_profiles.json` (context window, nudges; `--profile`), `--mcp minimal`, tool allow and deny lists `TOOLS` / `DENIED_TOOLS` in `cli_worker.py`; no per-turn cost or time cap (510).
+- **Worker limits:** `worker_profiles.json` (`--profile`), `--mcp minimal`, `TOOLS` / `DENIED_TOOLS` in `cli_worker.py`; no per-turn cost or time cap (510).
 - **Review:** freeze a commit; Gemini first through a review workspace (`gemini-ws.ps1`, `-Sanitize` for path-lint-safe notes), otherwise Sonnet; high-risk work gets a pre-mortem and 2 reviewers; re-reviews cover the delta only.
 - **Push:** the PM push guard needs a clean `prepush_lint` marker for the HEAD ([`prepush_mark.py`](../tools/agent-workflow/README.md#tools)).
 - **After a reboot:** (1) CI visibility, (2) the supervisor, (3) `cli_worker.py status`, then `send` (a recorded PID counts only with the same creation time; `--pid-checked` after a manual check), (4) relaunch Gemini jobs.
 - **GPU peers:** other Claude sessions on this machine share the GPU. Run `nvidia-smi`, post a start and a free message, never kill another session's job ([PLATFORM_GPU_RULES](../tasks/PLATFORM_GPU_RULES.md)).
 
 - **Memory gates:** [rules, lint, gate, audit](../tools/agent-workflow/README.md#memory-gates-t-mem-2026-10-29).
+- **Run gate (S08, S25):** a GPU driver refuses to start while an earlier job lacks its `pm_verdict.py` record ([gate](../scripts/r3_e2e/README.md#pre-run-verdict-gate-previous_job_gatepy-pm_verdictpy-t-audit-gates-g2-r-261-r-028)). **Question guard** (S03, S06): [README](../tools/agent-workflow/README.md#question-guard-t-audit-gates-g4).
 
 ## Guard hooks
 
 ECC and claude-mem ideas re-implemented with the standard library; **neither installed**.
 
-Hook table, events and registration: [tools README](../tools/agent-workflow/README.md#guard-hooks). In short: process kills by name or pattern are blocked (literal PIDs pass); shell writes only below `.tmp/`, `runs/`; worker Git is read-only; pytest only through `test_slot.py`; no multi-line interpreter code; a harness-error streak flags `[tool-broken]`; workers get a progress block and nudges; the PM gets a snapshot and re-injected agreements, with documents over budget reported.
+Hook table, events and registration: [tools README](../tools/agent-workflow/README.md#guard-hooks). Shell writes only below `.tmp/`, `runs/`; worker Git is read-only; pytest only through `test_slot.py`.
 
 `eol_check.py`: line-ending lint (also CI). A safety net, not a sandbox (decisions 352-354, [tool audit](note/R3-tool-audit.md)).
 

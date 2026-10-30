@@ -2108,6 +2108,47 @@ async def run_live(
         runtime.close()
 
 
+def _previous_job_gate() -> Any:
+    """The sibling gate module (scripts are self-contained: import by package or sibling path)."""
+
+    if __package__:
+        from . import previous_job_gate as module
+    else:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import previous_job_gate as module  # type: ignore[no-redef]
+    return module
+
+
+def verdict_gate_refusal(
+    paths: ProjectPaths, gate_config: Path, *, output_root: str, run_id: str, runtime_profile: Path
+) -> None:
+    """S08 and S25 (T-AUDIT-GATES): refuse a run while an earlier job lacks its PM verdict.
+
+    Also refuses a latest generation attempt that sent no reference without an allowed reason when
+    the upcoming profile has retrieval on. Reads records only; prints the report on stderr.
+    """
+
+    try:
+        config = paths.resolve(gate_config, approved_directories={"configs"}, require_exists=True)
+    except ProjectPathError:
+        raise E2EError("verdict_gate_binding_refused") from None
+    try:
+        report = _previous_job_gate().enforce(
+            paths.root,
+            config,
+            output_root=output_root,
+            run_id=run_id,
+            runtime_profile=runtime_profile,
+        )
+    except ValueError as error:  # the gate's ToolError: bad config, unsafe path, too many jobs
+        raise E2EError("verdict_gate_unusable", reason=str(error)) from None
+    if report["verdict"] != "PASS":
+        # The closed code of the first finding; the full report is on stderr.
+        raise E2EError("verdict_gate_refused", reason=str(report["failures"][0]["code"]))
+
+
 def _preflight_refusal(args: argparse.Namespace, run_id: str) -> None:
     """Step 1 of every GPU run (decision 337(2)): the CPU preflight, before any service start."""
 
@@ -2127,6 +2168,13 @@ def _preflight_refusal(args: argparse.Namespace, run_id: str) -> None:
         run_dir = paths.resolve(plan.output_root, approved_directories={"runs"}) / run_id
     except ProjectPathError:
         raise E2EError("preflight_binding_refused") from None
+    verdict_gate_refusal(
+        paths,
+        args.verdict_gate,
+        output_root=plan.output_root,
+        run_id=run_id,
+        runtime_profile=profile,
+    )
     refused = enforce_preflight(
         paths.root,
         args.preflight_profile,
@@ -2176,6 +2224,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--confirm-live",
         action="store_true",
         help="required: the run starts real model stages and may call paid services",
+    )
+    parser.add_argument(
+        "--verdict-gate",
+        type=Path,
+        required=True,
+        help=(
+            "verdict-gate YAML under configs/ (configs/evaluation/r3-verdict-gate.example.yaml): "
+            "the run is refused while an earlier job has no PM verdict (S08) or sent no "
+            "reference without an allowed reason (S25)"
+        ),
     )
     add_preflight_argument(parser)
     return parser
