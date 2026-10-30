@@ -9,6 +9,7 @@ screening, never by a numeral list.
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -240,15 +241,29 @@ UNREADABLE = [
 ]
 
 
+def _glyphs(*codes: int) -> str:
+    return "".join(chr(code) for code in codes)
+
+
+# Test-only: Han "zero", an ordinary character inside words such as "part" and "snack".
+HAN_ZERO = chr(0x96F6)
+# Test-only: the reviewer's F1 strings, each holding a non-``Nd`` zero or a second number.
+THREE_PARTS = _glyphs(0x4E09, 0x4E2A, 0x96F6, 0x4EF6)
+A_BAG_OF_SNACKS = _glyphs(0x4E00, 0x5305, 0x96F6, 0x98DF)
+
+
 @pytest.mark.parametrize(
     "text",
-    # Zero in Arabic-Indic, Devanagari, fullwidth, Thai and CJK forms (code points, not glyphs).
+    # Zero in Arabic-Indic, Devanagari, fullwidth and Thai digits (code points, not glyphs).
     [
         "0",
         "00",
         "0.0",
         "0 cats",
-        *(chr(code) for code in (0x660, 0x966, 0xFF10, 0xE50, 0x96F6, 0x3007)),
+        "0 0",
+        "0% cola",
+        *(chr(code) for code in (0x660, 0x966, 0xFF10, 0xE50)),
+        _glyphs(0x660, 0x66B, 0x660),
     ],
 )
 def test_a_proven_zero_in_any_script_is_count_zero(text: str) -> None:
@@ -258,10 +273,45 @@ def test_a_proven_zero_in_any_script_is_count_zero(text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["1", "10", "2.0", "0.5", chr(0x663), chr(0xBD), "Một bát", "Several", "", "không có", "zero"],
+    [
+        "1",
+        "10",
+        "2.0",
+        "0.5",
+        "0,5",
+        "0.5 0",
+        _glyphs(0x660, 0x66B, 0x665),
+        _glyphs(0x660, 0x66C, 0x665),
+        chr(0x663),
+        chr(0xBD),
+        HAN_ZERO,
+        chr(0x3007),
+        chr(0x2160),
+        chr(0x2460),
+        THREE_PARTS,
+        A_BAG_OF_SNACKS,
+        "3 cats and 0 dogs",
+        "2 cans of 0% cola",
+        "1 0 cats",
+        "Một bát",
+        "Several",
+        "",
+        "không có",
+        "zero",
+    ],
 )
 def test_anything_that_is_not_a_zero_number_is_not_one(text: str) -> None:
     assert not _states_zero(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [THREE_PARTS, A_BAG_OF_SNACKS, "3 cats and 0 dogs", "2 cans of 0% cola", "1 0 cats", "0.5"],
+)
+def test_a_count_with_a_non_zero_number_or_a_zero_inside_a_word_excludes_nothing(
+    text: str,
+) -> None:
+    assert _exclusion_of(text) is None
 
 
 @pytest.mark.parametrize("text", UNREADABLE)
@@ -284,6 +334,28 @@ def test_property_only_a_zero_number_excludes_a_count(
     result = _exclusion_of(text)
     assert result == expected
     assert result != "count_unproven"
+
+
+MIXED_FAMILIES = ["latin", "fullwidth", "arabic_indic", "devanagari", "thai"]
+# Test-only words that hold Han zero inside an ordinary word (part, snack) next to the others.
+ZERO_IN_WORDS = [THREE_PARTS, A_BAG_OF_SNACKS, f"{HAN_ZERO}{HAN_ZERO}"]
+_number = st.builds(
+    lambda family, digits: "".join(DIGITS[family][value] for value in digits),
+    st.sampled_from(MIXED_FAMILIES),
+    st.lists(st.integers(min_value=0, max_value=9), min_size=1, max_size=3),
+)
+_word = st.sampled_from([*UNREADABLE, *ZERO_IN_WORDS])
+
+
+@given(numbers=st.lists(_number, min_size=1, max_size=3), words=st.lists(_word, max_size=3))
+def test_property_a_count_is_zero_only_when_every_number_is_zero(
+    numbers: list[str], words: list[str]
+) -> None:
+    # Numbers in any script, mixed with words (some holding Han zero), joined by spaces.
+    text = " ".join([*words[:1], *numbers, *words[1:]])
+    every_zero = all(unicodedata.decimal(digit) == 0 for number in numbers for digit in number)
+    assert _states_zero(text) is every_zero
+    assert _exclusion_of(text) == ("count_zero" if every_zero else None)
 
 
 @given(words=st.lists(st.sampled_from(UNREADABLE), min_size=1, max_size=3))

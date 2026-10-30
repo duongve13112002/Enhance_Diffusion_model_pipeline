@@ -10,10 +10,11 @@ keyword, and the reason is recorded.
    cannot be proven, no keyword is emitted at all.
 2. No reviewed REMOVE edit names it.
 3. No COUNT requirement that depends on it is a proven zero: a trusted exact count of zero,
-   or a numeral run whose every character is numerically zero in any script, is
-   ``count_zero``. A count the closed grammar cannot read (another language, "several")
-   excludes nothing (decision 538): the count stays a requirement the verifier checks, and
-   zero or negation spelled in words is caught by steps 1 and 4, never by a numeral list.
+   or a count text with at least one Unicode ``Nd`` decimal number in which every such
+   number is zero (any script), is ``count_zero``. A count the closed grammar cannot read
+   (another language, "several") excludes nothing (decision 538): the count stays a
+   requirement the verifier checks, and zero or negation spelled in words is caught by steps
+   1 and 4, never by a numeral list.
 4. Every planner segment holding its span or one of its query attribute spans is proven
    negation-free in a supported language (``auto_reference_negation``, T4); otherwise
    ``negation_scope_unproven``, which caps the job. With a ``negation_judge`` (option 4,
@@ -70,8 +71,6 @@ from image_correction.reviewed_ledger import ReviewedLedgerError, reviewed_negat
 
 KeywordStatus = Literal["request", "query_unsupported", "keyword_limit_exceeded"]
 Exclusion = Literal["negated", "removed", "count_zero", "negation_scope_unproven"]
-# Safety-bound: a decimal separator that keeps "2.0" and "0.5" one number, not a zero run.
-_DECIMAL_JOINERS = ".,"
 # Protocol-bound: the VLM negation verdicts (option 4); only ``affirmed`` proves T4.
 NEGATION_VERDICTS = ("affirmed", "negated", "unknown")
 _VERDICT_EXCLUSION: dict[str, Exclusion | None] = {
@@ -283,30 +282,22 @@ def _exclusion(
 
 
 def _states_zero(text: str) -> bool:
-    """Whether ``text`` holds a number whose every digit is zero, in any script.
+    """Whether ``text`` holds at least one decimal digit and every decimal digit is zero.
 
-    Reads the Unicode numeric value of each character (Latin, Arabic-Indic, Devanagari,
-    fullwidth and CJK digits alike), so no per-language numeral list is involved. A number is
-    a run of numeric characters, joined across one decimal separator ("2.0" and "0.5" are not
-    zero, "0.0" is).
+    Only Unicode ``Nd`` characters count (they alone have a decimal value): Latin, fullwidth,
+    Arabic-Indic, Devanagari and Thai digits alike, so no per-language numeral list is
+    involved. Other numeric characters (Han zero, Roman numerals, fractions, circled digits)
+    never prove a zero. Every number is zero exactly when every digit is, so "0.5", "0,5", "3
+    cats and 0 dogs" and "2 cans of 0% cola" leave the count unproven while "0", "00" and "0.0"
+    prove it.
     """
 
-    runs: list[list[float]] = [[]]
-    for position, character in enumerate(text):
-        value = unicodedata.numeric(character, None)
-        if value is not None:
-            runs[-1].append(value)
-            continue
-        following = text[position + 1 : position + 2]
-        joined = (
-            character in _DECIMAL_JOINERS
-            and bool(runs[-1])
-            and bool(following)
-            and unicodedata.numeric(following, None) is not None
-        )
-        if not joined and runs[-1]:
-            runs.append([])
-    return any(run and all(value == 0 for value in run) for run in runs)
+    digits = [value for value in map(_decimal_value, text) if value is not None]
+    return bool(digits) and not any(digits)
+
+
+def _decimal_value(character: str) -> int | None:
+    return unicodedata.decimal(character, None)
 
 
 def _clauses_proven(

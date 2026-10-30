@@ -13,10 +13,12 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
+from image_correction.auto_reference_evidence import ExclusionReason
+from image_correction.auto_reference_keywords import KeywordStatus
 from scripts.r3_e2e import list_zero_reference_jobs as tool
 
 
@@ -356,7 +358,29 @@ def test_the_zero_reference_reason_is_read_from_the_record_alone(
             [{"reason": "negated"}, {"reason": "count_zero"}, {"reason": "negated"}],
             ["count_zero", "negated"],
         ),
-        ([{"reason": 3}, "x", {"source": "original"}, {"reason": "removed"}], ["removed"]),
+        (
+            [{"reason": 3}, "x", {"source": "original"}, {"reason": "removed"}],
+            ["removed", "unknown"],
+        ),
+        # Only the closed set is echoed: a foreign, long or secret-looking string is "unknown".
+        (
+            [
+                {"reason": "negation_scope_unproven"},
+                {"reason": "query_unsupported"},
+                {"reason": "keyword_limit_exceeded"},
+                {"reason": "count_unproven"},
+                {"reason": "sk-ant-" + "x" * 500},
+                {"reason": "Count_Zero"},
+                {"reason": ""},
+            ],
+            [
+                "count_unproven",
+                "keyword_limit_exceeded",
+                "negation_scope_unproven",
+                "query_unsupported",
+                "unknown",
+            ],
+        ),
     ],
 )
 def test_the_excluded_reasons_are_read_from_the_record_and_are_not_a_zero_reason(
@@ -384,3 +408,8 @@ def test_the_row_of_a_zero_reference_job_carries_its_reason(run: Path) -> None:
         run,
     )
     assert skipped["cause"] == "retrieval_skipped" and skipped["zero_reason"] is None
+
+
+def test_the_excluded_reason_set_mirrors_the_service_literals() -> None:
+    statuses = set(get_args(KeywordStatus)) - {"request"}
+    assert set(tool.EXCLUDED_REASONS) == {*get_args(ExclusionReason), *statuses}
