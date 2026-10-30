@@ -656,19 +656,31 @@ def test_the_planner_issue_keeps_its_three_positional_fields() -> None:
     assert PlannerIssue("binding_unbound", 1, "x", 4).item == 4
 
 
-def test_the_repair_prompt_never_renders_the_item_index() -> None:
-    blocking = PlannerIssue("binding_fan_out", 0, "fixed sentence", 3)
+def test_the_repair_prompt_renders_the_item_index_and_its_excerpt() -> None:
+    # Defect 4 (decision 533): the repair feedback names the reply item, with its excerpt read
+    # from the previous reply; without a readable previous reply it names the index alone.
+    blocking = PlannerIssue("binding_fan_out", 0, "fixed sentence", 1)
     plain = PlannerIssue("binding_fan_out", 0, "fixed sentence")
+    previous = json.dumps({"requirements": [{"excerpt": "fox"}, {"excerpt": "red hat"}]})
     common: dict[str, Any] = {
         "attempt": PlannerAttemptKind.REPAIR,
-        "previous_content": "{}",
         "schema_error_codes": (),
         "include_source_image": False,
         "max_atomic_excerpt_units": UNITS,
     }
-    with_item = render_requirement_planner_prompt(invocation(), feedback=(blocking,), **common)
-    without = render_requirement_planner_prompt(invocation(), feedback=(plain,), **common)
-    assert with_item == without
+    with_item = render_requirement_planner_prompt(
+        invocation(), feedback=(blocking,), previous_content=previous, **common
+    )
+    without = render_requirement_planner_prompt(
+        invocation(), feedback=(plain,), previous_content=previous, **common
+    )
+    unreadable = render_requirement_planner_prompt(
+        invocation(), feedback=(blocking,), previous_content="{}", **common
+    )
+    assert "item 1 ('red hat')" in with_item.user_text
+    assert "item 1" not in without.user_text
+    assert "item 1" in unreadable.user_text
+    assert "('red hat')" not in unreadable.user_text
 
 
 def test_merged_binding_records_the_same_detail_as_the_standalone_path() -> None:

@@ -41,10 +41,14 @@ def texts(raw: str, prompt_format: PromptFormat | None = None) -> list[str]:
     ("raw", "excerpt", "ambiguous"),
     [
         ("cup cup", "cup", True),
-        ("cup CUP", "cup", True),
-        ("tea_cup tea cup", "tea cup", True),
-        ("aaaa", "aaa", True),
-        ("aaaa", "AAA", True),
+        # Decision 533: exact spelling wins, so a differently spelled twin is no second place.
+        ("cup CUP", "cup", False),
+        ("tea_cup tea cup", "tea cup", False),
+        ("tea_cup tea cup", "TEA CUP", True),
+        # Overlapping places still count; an excerpt inside a longer word is no place at all.
+        ("a_a_a", "a_a", True),
+        ("a_a_a", "A_A", True),
+        ("aaaa", "aaa", False),
         ("杯子杯子", "杯子", True),
         ("++ ++ cup", "++", True),
         ("cup plate", "cup", False),

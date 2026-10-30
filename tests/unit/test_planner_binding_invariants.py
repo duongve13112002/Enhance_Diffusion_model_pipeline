@@ -41,7 +41,7 @@ from image_correction.requirement_planner import (
 )
 from tests.config_factories import make_requirement_planner_service
 from tests.unit.test_planner_contract_v3 import (
-    CHALKBOARD,
+    CAT_CHAIR,
     VASE,
     VASE_ITEMS,
     Item,
@@ -154,7 +154,7 @@ def illustration_items(index: int) -> list[Item]:
     return [(text, kind, None if deps is None else list(deps)) for text, kind, deps in items]
 
 
-@pytest.mark.parametrize("index", [0, 1], ids=["vase", "chalkboard"])
+@pytest.mark.parametrize("index", [0, 1], ids=["vase", "cat-chair"])
 def test_every_prompt_illustration_is_a_trusted_ledger(index: int) -> None:
     # F1: the examples shown to the model must satisfy the contract they teach.
     _segment, sentence, _items = PLANNER_ILLUSTRATIONS[index]
@@ -164,7 +164,7 @@ def test_every_prompt_illustration_is_a_trusted_ledger(index: int) -> None:
 
 
 def test_prompt_illustrations_state_their_own_indexes() -> None:
-    assert [item[1] for item in PLANNER_ILLUSTRATIONS] == [VASE, CHALKBOARD]
+    assert [item[1] for item in PLANNER_ILLUSTRATIONS] == [VASE, CAT_CHAIR]
     prompt = render_requirement_planner_prompt(
         invocation(),
         attempt=PlannerAttemptKind.NORMAL,

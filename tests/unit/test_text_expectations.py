@@ -215,10 +215,12 @@ def test_pre_mortem_6_a_span_that_cuts_a_word_is_a_problem() -> None:
     assert plan_text_expectations(ledger=value, prompt=prompt, **LIMITS).status == (
         "planner_unavailable"
     )
-    # ... and, should a ledger be trusted anyway, the carrier check is the second line.
+    # ... and, should a ledger be trusted anyway, the carrier stays closed: since decision 533
+    # the ledger never binds the carrier inside the longer word (the same whole-word rule as
+    # ``on_unit_boundary``, tested in test_text_carriers.py), so the text is counted as unbound.
     forced = value.model_copy(update={"coverage_verdict": CoverageVerdict.TRUSTED})
     result = plan_text_expectations(ledger=forced, prompt=prompt, **LIMITS)
-    assert result.status == "problems" and result.problems == ("text_carrier_span_invalid",)
+    assert result.status == "planner_unavailable"
 
 
 def test_pre_mortem_17_one_text_present_and_absent_is_a_conflict() -> None:

@@ -77,6 +77,30 @@ Steps (after approval; high risk, so a pre-mortem and two reviewers, below):
 
 **High risk: yes** (evidence binding; decision 130): pre-mortem by a fresh other-family agent before code; two fresh reviewers by decision 377 (Gemini first, Sonnet if Gemini is out), single-pass, then delta re-review.
 
+### 4. Step 0 update after the Gemini pre-mortem and the PM rulings (attempt 1 go; supersedes U2, U4-U7, Q1-Q3 and plan steps 4, 5, 8 above)
+
+Written when attempt 1 started; the code was built after this text was decided, but the file edit was made mid-build (the PM asked for it first; stated here, not hidden).
+
+**Fail-closed invariant (allowlist).** An item binds only to a place whose text is the excerpt (exact spelling when any whole-word place has it, else a case- and separator-insensitive match) and whose edges cut no word of a separated script. A binding endpoint binds only a unique place, else `binding_ambiguous` (the ledger is emptied, as before). An item no binding names takes its place by reply order from one pool; a surplus item is `binding_ambiguous`; every case not named here is a refusal, never a pick. A script the neutral rule cannot judge keeps exactly its old matching. Coverage, decision 93 and the empties-the-ledger rule are untouched.
+
+**The neutral rule (P0).** A cut is "inside a word" only when both sides are cased letters or decimal digits (Unicode general categories Lu, Ll, Lt, Nd) or a combining mark follows such a base. Everything else (Thai, Lao, Khmer, Myanmar, CJK, Hangul, Arabic, Hebrew, Devanagari) is undecidable and is accepted as before. No East Asian width test, no script blocks, no per-language list (S27). Tests: every slice of a text in each of nine such scripts locates exactly as the old code did (`test_a_script_the_rule_cannot_judge_keeps_its_old_matching`); mixed Latin+Thai and Latin+CJK judged on the Latin side only. Limit, to tell the user: spaced uncased scripts (Arabic, Hebrew, Hindi, Korean) get no whole-word protection.
+
+| Finding | Disposition and how it is recorded |
+|---|---|
+| P0 unspaced scripts, marks, apostrophes | East Asian width exemption dropped for the category rule above. Combining marks stay with their base (NFD `phở` cannot be cut to `phơ`). Apostrophe, hyphen, soft hyphen, ZWNJ are separators like in `excerpt_units`; the pre-mortem wanted `don`/`t` refused, but `cat` for `cat's` is a natural excerpt and refusing it would be stricter than today, so not adopted (test `WHOLE_WORD_CASES`) |
+| P1 plan step 8 contradicts Q2 | Fixed by the PM ruling: order binding only for non-endpoints; P5a stays `binding_ambiguous` (`test_p5a_...`), P5b (no `depends_on`) becomes trusted (`test_p5b_...`); P5c (`Một`/`một`) is unique by exact case and trusted |
+| P1 claim per kind | Replaced by one global pool per set of places across kinds (`_repeated_places`); entity+identity on two places take one each (`test_two_kinds_on_a_repeated_name_...`) |
+| P1 `k > n` | Surplus item is `binding_ambiguous` with item index (`test_more_items_than_places_is_refused_not_guessed`); one place with several kinds unchanged (`test_k_greater_than_n_for_different_kinds_on_a_unique_place_binds_both`) |
+| P2 carrier vs `text_expectations` | Chosen: carriers use the same whole-word places as everything else (U2 reversed). For separated scripts the rule equals `on_unit_boundary`, so the ledger binds a carrier where the text check accepts it and `OPEN` in `REOPENED` is never a carrier place. Carriers keep the broader case-insensitive set (`prefer_exact=False`) and `_carrier_places`, so exact-text evidence is not weakened (R-262 tests green; `test_pre_mortem_6` second half now ends `planner_unavailable` because the in-word carrier is unbound and counted) |
+| P2 headroom | 15 committed profiles carry vision and a planner (the doc's 14 missed `external-sam3.example.yaml`); the V19 system text is 3705 bytes (V18 3423), headroom 25 bytes on all 15 (3713 and 17 before decision 534); test names every profile (`test_the_v19_prompt_fits_the_slot_of_every_committed_profile`); no `context_size`/`max_output_tokens` change (Q1) |
+| P3 `previous_content` parsing | One guarded parse per render (`_previous_excerpts`: `loads_bounded` at the stored depth limit; any failure leaves the index alone); tests with garbage, `[`x200000, wrong shapes |
+| Section 4 callers | `reviewed_ledger` refusal tested (`test_reviewed_excerpts_are_verbatim` gains an in-word case); generation/edit/reference consumers read spans only (grep shows no direct matcher call); the repeated-word edit case is covered by the ledger tests, no edit-planner test added (not_run: needs the edit service doubles) |
+| Section 5 evidence | merged splice anchors byte-exact (test); `MERGED_VLM_TEMPLATE_SHA256` test unchanged and green; repair user text moves (no test pins its digest; checked by the full importer run) |
+
+**Correction, decision 534 (user: users write in many languages, not only Vietnamese; supersedes the Vietnamese illustration of Q1/U9 above).** The prompt stays language-neutral: the join rule names articles, coordinators, particles, classifiers and case markers; the repeat rule says "a whole word in any script". The English chalkboard example is replaced by a Chinese one (an unspaced script with a classifier), so the worked examples are an English and Chinese pair, neither a registered set prompt (test scans `configs/evaluation/*.json`, `tests/fixtures/*.json`, `tasks/*.md`). Headroom grows from 17 to 25 bytes on the 15 profiles. Re-runs: Tables A and B and the probes unchanged in code; new probe P10 (`.tmp/planner-wf/probe/probe10.py`, before/after in `before|after/probe10.*`) adds Chinese, Japanese, Thai, Russian and Spanish plans.
+
+Plan changes: step 4 (`prompt_segments`) uses the category rule and `prefer_exact`; step 5 uses `_repeated_places` (non-endpoint, non-carrier items); step 8 expectations: P9 trusted; P5a unchanged (`binding_ambiguous`); P5b trusted; P5c trusted; P5d trusted; P5e unchanged (`nước` x2 endpoint); P5f trusted; P7a/P7c/P8/gen-vn-02 natural/gen-rel-02/2B rows/P4 unchanged; Table A e2e-027 changes only where `in` sat inside another word.
+
 ## Task brief
 
 - **Task name:** T-PLANNER-WF-FIX
@@ -101,14 +125,31 @@ Answered above for the code questions (callers, pins, scopes, headroom). Still t
 
 ## Steps
 
-(empty until approval)
+1. `prompt_segments.py`: category-based whole-word places, `prefer_exact`, mark-aware edges; callers pass `prefer_exact=False` for carriers. Existing suites updated for the intended behaviour change.
+2. `requirement_ledger.py`: `_repeated_places` pool (non-endpoint, non-carrier), surplus item `binding_ambiguous`; `PlannerIssue.item` comment.
+3. `requirement_planner.py`: item/excerpt feedback for the six codes, guarded `_previous_excerpts`; prompt V19 (3705 bytes, headroom 25 on 15 profiles), English and Chinese illustrations (decision 534), repair sentence.
+4. Tests: `tests/unit/test_planner_wf_fix.py` (105 cases: catalogue, scripts, claim order, feedback, prompt, 15-profile headroom, Hypothesis properties); old tests changed: `test_prompt_segments`, `test_planner_binding`, `test_planner_contract_v3` (UNI-02/05, revision, CAT_CHAIR), `test_planner_binding_invariants`, `test_requirement_planner`, `test_clarification_contract`, `test_planner_v7_interactions`, `test_text_expectations`.
+5. Docs (once): contract section "Word-edge matching and repeated words", V19 paragraph in prompt guidance, V18 mentions in `prompts/README.md`, `contracts/README.md`, `prompts/vlm/merged-vlm.md`, `implementation-notes.md` entry.
+6. Checks: importer run, `explore` Hypothesis run, Ruff, mypy, after-run, mutants: results in the Completion report.
 
 ## Completion report
 
-- **Work completed:** not started (Step 0 only).
+- **Work completed:** attempt 1 of defects 1, 3, 4 (decision 533); defects 2, 5, 6 and decision 93 untouched. Not committed (the PM commits).
 - **Result and evidence:**
+  - Importer run (every test file that imports a changed module, 192 files, `-n 2`, log `.tmp/planner-wf-fix/all2.log`): 17971 passed, 6 skipped, 4 failed. The four are fixed (below) and re-run: `test_generation_number_sense` passes; `test_json_depth`, `test_planner_attempt_detail`, `test_reviewed_ledger_attempt4`, `test_reviewed_ledger_simulation`, `test_planner_wf_fix` pass together (620 passed). The full suite was not run in the worktree (workflow rule 111; the Ubuntu CI of the push is canonical).
+  - `ruff format --check src tests`: "1448 files already formatted"; `ruff check src tests`: "All checks passed!"; mypy clean on the three changed `src` files (run once earlier, not repeated after the test-only edits).
+  - Hypothesis: `ci` profile inside the runs above; one `explore` run passed.
+  - After-run `.tmp/planner-wf/after/` against `before/`: Table A 2 of 53 rows change (both the Haiku e2e-027 `in` reply, now trusted); Table B 0 of 31 change; probes P5b, P5c, P5f and P9a-c change as intended; P7c (`chanh` dropped) stays refused; everything else identical (`diff_after.py`).
+  - Follow-up, decision 534 (same attempt): the Vietnamese illustration is replaced by a Chinese one and the rules name case markers and "any script". Re-run of the 70 test files that touch the planner prompt or the changed modules (`.tmp/planner-wf-fix/subset.txt`, `-n 2`): 8044 passed in 22m52s; `ruff format --check src tests`: "1448 files already formatted"; `ruff check`: "All checks passed!"; mypy on `requirement_planner.py`: "Success: no issues found in 1 source file". The earlier full importer run is not repeated (rule 111); mutants M1-M11 not re-run (no matching or feedback code changed, only prompt text and data). New probe P10 (offline, hand plans, not Vietnamese or English-only): Chinese, Japanese, Thai and Russian plans with unique endpoints stay trusted before and after; the Chinese repeated endpoint stays `binding_ambiguous` (unspaced script keeps old matching, by design); Russian bare `стул` endpoint inside `стулом` no longer `binding_ambiguous` (whole-word, Cyrillic); Spanish repeated same-case `gato` x2 changes from untrusted to trusted (pool), a repeated bound endpoint stays refused. Files `before|after/probe10.txt|json`; the before-run uses the three base-commit source files in a scratch copy.
+  - Mutants (decision 110, 11 on changed lines, scratch copy, focused tests): 11 of 11 killed. M4 first survived (equivalent in outcome), `test_an_endpoint_never_uses_up_the_places_of_the_pool` was added and M4 re-run: killed.
 - **Important changes and reasons:**
+  - `prompt_segments.py`: language-neutral whole-word places (Lu/Ll/Lt/Nd plus combining marks; other scripts keep old matching); exact case first. `requirement_ledger.py`: reply-order pool for repeated words no binding names; a surplus item or any repeated endpoint is `binding_ambiguous`. `requirement_planner.py`: prompt V19 (rules plus one Vietnamese illustration), `change_kind_conflict` text of its own, item index and excerpt in binding feedback via a guarded read of `previous_content`.
+  - Pins moved, each with its three-way proof: revision V18 to V19 (four tests assert the literal), implementation-hash lists of the four routes, the depth inventory row `_previous_excerpts` (`tests/fixtures/r3_depth_inventory.json`, class BOUNDED). `MERGED_VLM_TEMPLATE_SHA256` did not move.
+  - Old tests changed for intended behaviour: `test_the_repair_prompt_never_renders_the_item_index` is now `..._renders_the_item_index_and_its_excerpt`; reviewed-ledger case `digit_before_not` uses `logo 2not shown` (an excerpt cut inside `logo2not` is now refused earlier as `ledger_excerpt_not_exact`); in-word case `("a raincoat", "rain")` added to `test_reviewed_excerpts_are_verbatim`.
 - **Problems, risks and remaining work:**
+  - `not_run`: the edit-planner repeated-word test (no edit-planner route uses the ledger pool); live-model effect of V19 (no GPU, no paid calls); Ubuntu CI; the other registered prompts beyond the separation test; second reviewer rounds (PM dispatches).
+  - Prompt headroom is 25 bytes on 15 profiles; the next prompt sentence needs a profile change (Q1 ruling: none now).
+  - Mixed-script strings are judged by their Latin side; scripts outside the categories keep old matching, so an in-word cut there is still accepted (P0 ruling).
 
 ### Research evidence
 
@@ -120,20 +161,53 @@ Answered above for the code questions (callers, pins, scopes, headroom). Still t
 | What feedback does a repair get? | `requirement_planner.py:1780-1819,1919-1920` | raw | `change_kind_conflict` falls to the `words_uncovered` text; binding texts carry no item or excerpt; `previous_content` is in the payload | source-verified |
 | Which pins move? | `requirement_planner.py:85,1933`; `merged_vlm_contract.py:166`; `flux2_private_http.py:413` and three siblings; tests listed above | raw | digests are computed; revision literals asserted in four tests; merged template hash must not move | source-verified |
 | Prompt headroom | `prompts/vlm/requirement-planner.md` V18 paragraph; `test_planner_binding.py:350-385` | raw | 307 bytes per profile; the test covers `dev.yaml` and `linux-h200.yaml` | documented / source-verified |
-| `\w`, `IGNORECASE`, `east_asian_width` behaviour | installed Python (to record before code) | not yet | needed for U6-U8 | assumption until recorded |
+| `\w`, `IGNORECASE`, `east_asian_width`, general categories | installed Python 3.12.10, `unicodedata` 15.0.0, hypothesis 6.168.3; `.tmp/planner-wf-fix/facts.py` | raw run | Thai, Lao, Khmer, Myanmar, Arabic, Hebrew, Devanagari letters are `Lo`; Thai, Lao, Khmer, Myanmar, Arabic have width `N` (the pre-mortem P0 is right: width W/F cannot exempt them); Vietnamese letters incl. `ơ`, `đ` are `Ll`; digits `Nd`; combining marks `Mn` and `\w` does not match them; `re.IGNORECASE` matches `i` with `İ` (U+0130); apostrophe `Po`, soft hyphen and ZWNJ `Cf`, NBSP `Zs`, emoji `So` | experiment |
+| Which pins/profiles carry a planner? | `.tmp/planner-wf-fix/measure.py` over `configs/**/*.yaml` | raw run | 15 profiles carry `vision` (context, slots) and `requirement_planner`; V18 headroom 307, V19 headroom 25 on all (17 before decision 534); system text 3423 to 3705 bytes | experiment |
+| Before/after of the diagnosis | `.tmp/planner-wf/before/*.json`, `.tmp/planner-wf/after/*.json`, `.tmp/planner-wf-fix/diff_after.py` | raw | Table A: 2 of 53 rows change (both the Haiku e2e-027 `in` reply, now trusted); Table B: 0 of 31; probes: P5b, P5c, P5f change, P9a-c trusted (probe9), everything else identical | experiment |
 | Diagnosis evidence | `tasks/R3_PLANNER_WORKFLOW_DIAG_TASK.md`, `.tmp/planner-wf/probe/*.json` | raw | before-values for the after-run | experiment |
 
 ### Configuration audit
 
-Filled at handoff, row by row. Planned rows (all expected `protocol-bound`, no new configurable): word-boundary matching (override and refusal test: a fixture where the boundary decides; the refusal is `excerpt_not_found`); wide-script exemption (CJK test); claim order (k = n, k < n, k > n tests); prompt sentences and illustration (replay and separation tests); the headroom bytes (budget test on the 14 profiles); existing profile values (`max_atomic_excerpt_units`, thresholds) re-checked as unchanged with an override test on a non-default value.
+No operational value was added or changed: no schema, profile, default or `le` cap moved (Configuration impact). Every rule below is a parser or prompt-contract rule, so none has a profile value; "override" means the existing profile values still drive the behaviour. Every retained literal in the changed path is classified.
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
 |---|---|---|---|---|---|
-| (filled at handoff) |  |  |  |  | protocol-bound |
+| Atomic excerpt limit (units per excerpt) | `requirement_planner.max_atomic_excerpt_units` (`RequirementPlannerSettings`, `ge=1`, runtime guard 1..64) | unchanged | all committed profiles (4) | override: `units=` 4 and 8 in `test_planner_contract_v3.py`, `test_prompt_enhancement_modes.py`; refusal: existing `_require_atomic_limit` tests | configurable (unchanged) |
+| Uncovered-word thresholds (decision 93) | `requirement_planner.min_blocking_uncovered_run_units`, `max_uncovered_unit_fraction` | unchanged | committed 1 and 0.34 | `test_a_dropped_content_word_stays_uncovered_even_inside_a_covered_word` and the dropped-word property use the committed values; override and refusal tests unchanged in `test_requirement_ledger.py` | configurable (unchanged) |
+| Word-edge rule: categories Lu, Ll, Lt, Nd and combining marks (`_SEPARATED_CATEGORIES`) | none (parser rule) | `test_a_place_cuts_no_word_of_a_separated_script`, NFD cases, mutants M1, M2, M6, M11 | n/a | refusal: an in-word excerpt is `excerpt_not_found` / `ledger_excerpt_not_exact` (tests above and `test_reviewed_excerpts_are_verbatim`); override: none possible, the neutral rule has no per-deployment choice | protocol-bound (the same class as `_ALNUM_RUN` and `excerpt_units`; reason: language-neutral word identity, S27) |
+| Scripts outside those categories keep old matching | none | `test_a_script_the_rule_cannot_judge_keeps_its_old_matching` (nine scripts, every slice) | n/a | n/a (no value) | protocol-bound |
+| Exact spelling wins; carriers keep the broad set (`prefer_exact`) | none (argument, not a setting) | `test_case_fallback_...`, `test_a_count_on_the_unique_exact_case_word_is_not_ambiguous`, mutants M3, M9 | n/a | refusal: two equal-case places stay ambiguous | protocol-bound |
+| Reply-order pool for repeated words no binding names | none | `test_p5b_...`, `test_more_items_than_places_...`, property `test_property_repeats_take_the_first_places_in_reply_order`, mutants M4, M5 | n/a | refusal: surplus item and any endpoint give `binding_ambiguous` | protocol-bound |
+| Repair feedback texts; item and excerpt in them | none | `test_feedback_names_the_item_and_its_excerpt` (6 codes), `test_an_unreadable_previous_reply_only_drops_the_excerpt` (7 inputs), mutants M7, M10 | n/a | refusal: unreadable previous reply gives the index alone | protocol-bound; the depth bound is `MAX_STORED_JSON_DEPTH`, protocol-bound |
+| Prompt text V19 (revision string, rule sentences, repair sentence, English and Chinese examples) | `PLANNER_PROMPT_REVISION`, `_PLANNER_SYSTEM_TEXT`, `_PLANNER_REPAIR_TEXT`, `PLANNER_ILLUSTRATIONS` | `test_the_prompt_states_the_enforced_rules_in_short_sentences`, illustration replay and separation tests | n/a | `{max_units}` stays a profile value (system text rendered at 4 and used in profiles); refusal: the separation test rejects a registered prompt | protocol-bound (prompt contract); `max_units` configurable |
+| Prompt size vs the slot | `vision.context_size`, `server_parallel_slots`, `max_output_tokens` (untouched, Q1) | `test_the_v19_prompt_fits_the_slot_of_every_committed_profile` (15 profiles) and the existing two-profile budget test | the 15 committed profiles | override: the 15 profiles have different slot sizes only through `image_max_tokens`/`include_source_image`, all covered; refusal: the test fails at 0 headroom | configurable (unchanged) |
+| Test-only literals (vocabularies, scripts, prompts in `test_planner_wf_fix.py`) | n/a | n/a | n/a | n/a | test-only |
 
 ## Handoff
 
-- **Current status:** Step 0 done; waiting for the PM to read the plan and answer Q1-Q3. No source, test, prompt or config edit; no process running.
-- **What was already done:** the research above; this plan.
-- **What the next agent must do:** approve or change the plan; dispatch the pre-mortem; then steps 2-9 in order.
-- **What must not be repeated:** the diagnosis; the research of callers and pins (use the tables above).
+- **Current status:** attempt 1 built and checked, uncommitted in the worktree; waiting for the PM to commit and dispatch the reviewers. No process running; scratch cleaned except small cited reports.
+- **What was already done:** Step 0 and its pre-mortem update; steps 1-6 above; before/after diagnosis; 11 mutants; docs once.
+- **What the next agent must do:** review the delta (two reviewers, high-risk); run the Ubuntu CI of the push; decide on the `not_run` items.
+- **What must not be repeated:** the diagnosis; the research of callers and pins; the mutants M1-M11 unless the matching or feedback code changes; the importer run on the same bytes.
+
+## AUTO PROGRESS 2026-10-30T10:55:37+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-planner-wf):
+  - `## r3-planner-wf-20261030`
+  - `M contracts/README.md`
+  - `M contracts/REQUIREMENT_PLANNER.md`
+  - `M implementation-notes.md`
+  - `M prompts/README.md`
+  - `M prompts/vlm/merged-vlm.md`
+  - `M prompts/vlm/requirement-planner.md`
+  - `M src/image_correction/prompt_segments.py`
+  - `M src/image_correction/requirement_ledger.py`
+  - `M src/image_correction/requirement_planner.py`
+  - `M tasks/R3_PLANNER_WF_FIX_TASK.md`
+  - `M tests/unit/test_clarification_contract.py`
+  - `M tests/unit/test_generation_number_sense.py`
+  - `M tests/unit/test_planner_binding.py`
+  - `M tests/unit/test_planner_binding_invariants.py`
+  - `... 6 more lines`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-planner-wf/.tmp/planner-wf-fix/inv_diff.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-planner-wf/tests/unit/test_generation_number_sense.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-planner-wf/.tmp/planner-wf-fix/probe_ns.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-planner-wf/tasks/R3_PLANNER_WF_FIX_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-planner-wf/tests/unit/test_planner_wf_fix.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-planner-wf/.tmp/planner-wf-fix/facts.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-planner-wf/.tmp/planner-wf-fix/mutants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-planner-wf/.tmp/planner-wf-fix/diff_after.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-planner-wf/.tmp/planner-wf-fix/after_run.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-planner-wf/implementation-notes.md`
+- last assistant text: Status: the importer run (192 files) is still going in the background. I'm waiting on it before the final report, with the checks above already done.

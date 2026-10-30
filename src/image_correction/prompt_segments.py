@@ -14,6 +14,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
+from typing import Final
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.json_depth import decode_string_token, require_json_depth
@@ -363,25 +364,19 @@ def locate_excerpt(
     raw: str,
     segment: PromptSegment,
     excerpt: str,
+    *,
+    prefer_exact: bool = True,
 ) -> tuple[int, int] | None:
     """Locate a model excerpt inside one segment and return exact raw offsets.
 
-    Exact text is preferred, then a case-insensitive match, then a match that
-    ignores only non-alphanumeric separators (for example ``_`` versus a space).
-    The returned span always refers to the authoritative raw prompt.
+    The first eligible place of ``excerpt_occurrences``: a whole-word occurrence, spelled
+    exactly as the excerpt when one exists (``prefer_exact``), else a case-insensitive match
+    that ignores only non-alphanumeric separators (for example ``_`` versus a space). The
+    returned span always refers to the authoritative raw prompt.
     """
 
-    text = raw[segment.start : segment.end]
-    found = text.find(excerpt)
-    if found >= 0:
-        return segment.start + found, segment.start + found + len(excerpt)
-    pattern = _excerpt_pattern(excerpt)
-    if pattern is None:
-        return None
-    match = pattern.search(text)
-    if match is None:
-        return None
-    return segment.start + match.start(), segment.start + match.end()
+    found = excerpt_occurrences(raw, segment, excerpt, prefer_exact=prefer_exact)
+    return found[0] if found else None
 
 
 def _excerpt_pattern(excerpt: str) -> re.Pattern[str] | None:
@@ -391,43 +386,87 @@ def _excerpt_pattern(excerpt: str) -> re.Pattern[str] | None:
     return re.compile(r"[\W_]*".join(re.escape(run) for run in runs), re.IGNORECASE)
 
 
-def excerpt_is_ambiguous(raw: str, segment: PromptSegment, excerpt: str) -> bool:
-    """Reject multiple eligible occurrences, including normalized and overlapping ones."""
+# Protocol-bound word-edge rule. A cut inside a word is decided only where the characters on
+# both sides belong to a script that separates its words and has case or decimal digits
+# (Unicode general categories Lu, Ll, Lt, Nd: Latin, Cyrillic, Greek, Vietnamese, digits), and
+# where a combining mark stays with its base. Every other script (Thai, Lao, Khmer, Myanmar,
+# CJK, but also spaced Arabic, Hebrew, Hindi, Korean) cannot be told apart from a neutral
+# property, so its edges are never refused: those excerpts keep the matching they had before
+# the rule. Apostrophes, hyphens, underscores and format characters are separators, as for
+# ``excerpt_units``.
+_SEPARATED_CATEGORIES: Final = frozenset({"Lu", "Ll", "Lt", "Nd"})
 
-    text = raw[segment.start : segment.end]
-    first = text.find(excerpt)
-    if first >= 0 and text.find(excerpt, first + 1) >= 0:
-        return True
-    pattern = _excerpt_pattern(excerpt)
-    if pattern is None:
+
+def _is_mark(character: str) -> bool:
+    return unicodedata.category(character)[0] == "M"
+
+
+def _in_separated_word(text: str, index: int) -> bool:
+    """True when ``text[index]``, or the base it carries its marks for, is separated-script."""
+
+    while index >= 0 and _is_mark(text[index]):
+        index -= 1
+    return index >= 0 and unicodedata.category(text[index]) in _SEPARATED_CATEGORIES
+
+
+def _cuts_word(text: str, cut: int) -> bool:
+    """True when the cut before ``text[cut]`` falls inside a word of a separated script."""
+
+    if cut <= 0 or cut >= len(text) or not _in_separated_word(text, cut - 1):
         return False
-    match = pattern.search(text)
-    return match is not None and pattern.search(text, match.start() + 1) is not None
+    return _is_mark(text[cut]) or unicodedata.category(text[cut]) in _SEPARATED_CATEGORIES
 
 
-def excerpt_occurrences(
-    raw: str, segment: PromptSegment, excerpt: str
-) -> tuple[tuple[int, int], ...]:
-    """Every place an excerpt matches inside one segment, as sorted raw offsets.
+def _whole_word(text: str, start: int, end: int) -> bool:
+    return not (_cuts_word(text, start) or _cuts_word(text, end))
 
-    The same eligibility as ``excerpt_is_ambiguous`` (exact text, then case- and
-    separator-insensitive matches, overlapping ones included), so a single result means the
-    excerpt is not ambiguous.
-    """
 
-    text = raw[segment.start : segment.end]
-    found: set[tuple[int, int]] = set()
+def _bounded_occurrences(text: str, excerpt: str, *, prefer_exact: bool) -> list[tuple[int, int]]:
+    exact: set[tuple[int, int]] = set()
     at = text.find(excerpt) if excerpt else -1
     while at >= 0:
-        found.add((segment.start + at, segment.start + at + len(excerpt)))
+        if _whole_word(text, at, at + len(excerpt)):
+            exact.add((at, at + len(excerpt)))
         at = text.find(excerpt, at + 1)
+    if prefer_exact and exact:
+        return sorted(exact)
+    found = set(exact)
     pattern = _excerpt_pattern(excerpt)
     if pattern is not None:
         match = pattern.search(text)
         while match is not None:
-            found.add((segment.start + match.start(), segment.start + match.end()))
+            if _whole_word(text, match.start(), match.end()):
+                found.add((match.start(), match.end()))
             match = pattern.search(text, match.start() + 1)
-    return tuple(sorted(found))
+    return sorted(found)
+
+
+def excerpt_is_ambiguous(
+    raw: str, segment: PromptSegment, excerpt: str, *, prefer_exact: bool = True
+) -> bool:
+    """Reject multiple eligible occurrences, including normalized and overlapping ones."""
+
+    return len(excerpt_occurrences(raw, segment, excerpt, prefer_exact=prefer_exact)) > 1
+
+
+def excerpt_occurrences(
+    raw: str, segment: PromptSegment, excerpt: str, *, prefer_exact: bool = True
+) -> tuple[tuple[int, int], ...]:
+    """Every eligible place of an excerpt inside one segment, as sorted raw offsets.
+
+    A place is eligible when neither edge cuts a word of a separated script (``ở`` is no
+    occurrence inside ``phở``, ``in`` none inside ``raincoat``). Occurrences spelled exactly
+    as the excerpt win when any exists (``Một`` and ``một`` are two words) unless
+    ``prefer_exact`` is off, which a text carrier needs: its places stay every case- and
+    separator-insensitive match, overlapping ones included. A single result means the excerpt
+    is not ambiguous.
+    """
+
+    text = raw[segment.start : segment.end]
+    return tuple(
+        (segment.start + start, segment.start + end)
+        for start, end in _bounded_occurrences(text, excerpt, prefer_exact=prefer_exact)
+    )
 
 
 def excerpt_units(text: str) -> int:
@@ -478,6 +517,7 @@ __all__ = [
     "PromptSegment",
     "PromptSegmentationError",
     "excerpt_is_ambiguous",
+    "excerpt_occurrences",
     "excerpt_units",
     "locate_excerpt",
     "segment_prompt",

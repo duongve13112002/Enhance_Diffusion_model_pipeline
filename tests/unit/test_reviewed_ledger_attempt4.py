@@ -698,7 +698,9 @@ STRUCTURE_E2E: dict[str, tuple[str, PromptFormat, list[dict[str, Any]], str]] = 
 ROUND_FOUR_CUES: dict[str, tuple[str, str, str, str]] = {
     # name: (prompt, entity, negative clause, edited text); covered by attempt-3 tables too
     "cjk_before_no": ("杯子no logo", "杯子", "no logo", "logo"),
-    "digit_before_not": ("logo2not shown", "logo", "2not shown", "shown"),
+    # A space keeps "logo" a whole word: since decision 533 an excerpt cut inside "logo2not"
+    # is refused as ledger_excerpt_not_exact before any negation check can run.
+    "digit_before_not": ("logo 2not shown", "logo", "2not shown", "shown"),
     "cjk_around_not": ("标志not出现", "标志", "not出现", "出现"),
 }
 

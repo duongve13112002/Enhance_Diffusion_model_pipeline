@@ -2683,6 +2683,16 @@
     "reason": "Explicit MAX_STORED_JSON_DEPTH guard before validating the managed receipt; the response body is byte-bounded and strictly decoded first."
   },
   {
+    "file": "requirement_planner.py",
+    "function": "_previous_excerpts",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(previous_content, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Reads the planner reply of the failed first attempt only to quote item excerpts in the repair feedback; the content is the already byte-bounded model reply, and any parse refusal or wrong shape yields no excerpts (the feedback then names the index only)."
+  },
+  {
     "file": "reranker.py",
     "function": "load_reranker_profile",
     "parser": "yaml.load",
