@@ -10,8 +10,8 @@ module- or class-level dict keyed by a provider or model name must carry a revie
 reviewer reads its row; a row whose table is gone fails (stale), so a fix deletes its row; and the
 count of ``defect-pending`` rows may only fall.
 
-Decision 530 owns the removal of ``LEGACY_ARM_GRANTS``; until then it is the one ``defect-pending``
-row and is expected here, with its owner named.
+Decision 530 moved ``LEGACY_ARM_GRANTS`` into a sha-pinned data file, so its ``defect-pending`` row
+is gone and the ceiling is 0; the test below keeps it from coming back.
 """
 
 from __future__ import annotations
