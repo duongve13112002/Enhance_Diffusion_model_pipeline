@@ -81,6 +81,10 @@ from tests.registry_authority_fixtures import (
 from tests.unit.auto_reference_doubles import NOW, BuiltBundle, Ref, ScriptedJudge, build_bundle
 from tests.unit.auto_reference_placement_fixture import addition_fixture, attested_addition_store
 from tests.unit.test_auto_reference_stage import _references
+
+# Module level on purpose: this module defines @given tests, and importing it inside a
+# running @given body (property tests reach _support) fails Hypothesis' nested_given check.
+from tests.unit.test_reviewed_placement_authority import fixture_authority
 from tests.unit.test_support_assembly import _capabilities, _request
 
 # The shared registry fixture predates strict test typing. These explicit signatures
@@ -103,8 +107,6 @@ def _support(operation: EditOperationKind = EditOperationKind.ADD) -> SupportAss
         context = AuditPlanValidationContext(
             original_prompt=request.original_prompt, policy=request.policy
         )
-        from tests.unit.test_reviewed_placement_authority import fixture_authority
-
         authority = fixture_authority(
             proposal.plan_payload,
             context=context,
