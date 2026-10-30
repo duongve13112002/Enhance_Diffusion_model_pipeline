@@ -391,3 +391,9 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
   - `?? tasks/archive/DECISIONS_INDEX-applied-20261029e.md`
 - last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\tasks\R3_SMOKE_517_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\smoke517\cover_probe.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\smoke517\haiku_cases.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\smoke517\scan_claude.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\smoke517\job_planner.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\smoke517\start-services.ps1`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\smoke517\chain-requal-edit.ps1`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\smoke517\stale_probe.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\smoke517\serve_diag.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\smoke517\edit_gate.py`
 - last assistant text: Reading how the planner turns coverage into the 'incomplete_coverage' outcome and the "uncovered word segment" count. Then I'll write the CPU probe.
+
+## PM per-image verdict: gen-vn-02 (run `smoke517-gen2`, S08; recorded 2026-10-30 after audit AUDIT-1030-ASKS)
+
+- Image: `runs/r3-smoke517-gen2/smoke517-gen2/gen-vn-02/deliverable.png` (sent to the user 2026-10-30). Input: the verbatim prompt (81 chars, `prompt_sha256 dd9327d9…` matches); `enhanced_prompt_sha256` null; references 0.
+- Verdict: intent NOT met. No noodles in the bowl; cilantro instead of scallions; rare beef only partly shown; lime, table and street setting OK.
+- Cause: untrusted planner ledger (2B and Haiku) -> retrieval skipped, enhancement skipped, verifier not called. Per S25, references 0 is a pipeline bug: fixed by T-RETRIEVAL-UNTRUSTED (decisions 531, 532) before the rerun `smoke517-gen3`.
