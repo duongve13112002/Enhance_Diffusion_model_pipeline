@@ -697,7 +697,7 @@ def test_the_override_table_names_every_leaf_but_the_nested_price_tiers() -> Non
 
 
 def test_the_stage_vocabulary_is_exactly_the_adopted_stages() -> None:
-    assert GEMINI_VLM_STAGES == ("concept_select",)
+    assert GEMINI_VLM_STAGES == ("concept_select", "edit_planner", "edit_verifier")
     settings = build()
     assert settings.stage_limit("concept_select") == 20
     with pytest.raises(GeminiVlmError):
@@ -793,7 +793,9 @@ def test_the_example_overlay_is_a_fragment_that_validates_as_a_block() -> None:
 def test_the_example_overlay_names_every_field_of_the_block() -> None:
     block = example()["gemini_vlm"]
 
-    assert set(block) == set(GeminiVlmSettings.model_fields)
+    # ``edit_planner`` belongs to one stage only (decision 526): the route-A example omits it and
+    # the edit example (test_gemini_edit_profiles) declares it.
+    assert set(block) == set(GeminiVlmSettings.model_fields) - GeminiVlmSettings.stage_only_fields
     assert set(block["window"]) == set(raw_settings()["window"])
     assert set(block["usd"]) == set(raw_settings()["usd"])
     assert set(block["ledger"]) == set(raw_settings()["ledger"])

@@ -79,15 +79,27 @@ UNNAMED = [
     "claude-api ",
     "claude-api\x00",
     "claude-ap" + chr(0x131),  # dotless i
-    "gemini",
-    "gemini_flash_lite",
+    "Gemini",
+    "GEMINI",
+    " gemini",
+    "gemini ",
+    "gemini\n",
+    "gemini\x00",
+    "g" + chr(0x435) + "mini",  # Cyrillic small ie
+    "gemini_vlm",
+    "gemini-api",
     "openai-compatible",
     "vlm-role ",
     "codex",
 ]
 NOT_TEXT: list[Any] = [None, 0, 1.5, True, b"local", ("local",), ["local"], object()]
 # The retired spellings a stored record may still carry, and the current id each one means.
-STORED = {"qwen": "local", "vlm-role": "local", "claude-api": "claude"}
+STORED = {
+    "qwen": "local",
+    "vlm-role": "local",
+    "claude-api": "claude",
+    "gemini_flash_lite": "gemini",
+}
 LISTED = ("local",)
 
 
@@ -106,15 +118,16 @@ class _EqualStr(str):
 # --- the table ------------------------------------------------------------------------------
 
 
-def test_the_table_names_the_two_providers_with_a_verifier_and_cannot_be_edited() -> None:
-    assert set(VERIFIER_PROVIDER_RULES) == {"local", "claude"}
+def test_the_table_names_the_three_providers_with_a_verifier_and_cannot_be_edited() -> None:
+    assert set(VERIFIER_PROVIDER_RULES) == {"local", "claude", "gemini"}
     assert CLAUDE_PROVIDER_ID == "claude"
     assert VERIFIER_PROVIDER_RULES["local"] == VerifierProviderRule(False, "local_live")
     assert VERIFIER_PROVIDER_RULES["claude"] == VerifierProviderRule(True, "claude_live")
+    assert VERIFIER_PROVIDER_RULES["gemini"] == VerifierProviderRule(True, "gemini_live")
     assert isinstance(VERIFIER_PROVIDER_RULES, MappingProxyType)
     with pytest.raises(TypeError):
         rule = VerifierProviderRule(True, "claude_live")
-        VERIFIER_PROVIDER_RULES["gemini"] = rule  # type: ignore[index]
+        VERIFIER_PROVIDER_RULES["openai"] = rule  # type: ignore[index]
     with pytest.raises(dataclasses.FrozenInstanceError):
         VERIFIER_PROVIDER_RULES["claude"].cloud = False  # type: ignore[misc]
 
@@ -139,12 +152,16 @@ def test_the_named_providers_attest_only_when_the_profile_lists_them() -> None:
     assert require_verifier_provider("local").cloud is False
 
 
-def test_a_provider_the_vocabulary_names_but_no_verifier_runs_never_attests_even_when_listed() -> (
-    None
-):
-    assert verifier_provider_rule("gemini") is None
-    assert verifier_may_attest("gemini", ("gemini",)) is False
-    assert verifier_may_attest("gemini", ("local", "claude", "gemini")) is False
+def test_gemini_attests_only_when_the_profile_lists_it_and_never_by_another_spelling() -> None:
+    # Decision 526: the Gemini edit verifier is a named provider; listing is still required.
+    assert verifier_provider_rule("gemini") is VERIFIER_PROVIDER_RULES["gemini"]
+    assert verifier_may_attest("gemini", ("local",)) is False
+    assert verifier_may_attest("gemini", ()) is False
+    assert verifier_may_attest("gemini", ("local", "claude")) is False
+    assert verifier_may_attest("gemini", ("local", "claude", "gemini")) is True
+    # The route-A planner's window id is not a verifier provider id.
+    assert verifier_may_attest("gemini_vlm", ("gemini_vlm", "gemini")) is False
+    assert require_verifier_provider("gemini").cloud is True
 
 
 @pytest.mark.parametrize(("stored", "current"), sorted(STORED.items()))
@@ -156,7 +173,7 @@ def test_a_stored_retired_spelling_resolves_to_the_current_rule_on_the_read_side
     assert verifier_may_attest(stored, ()) is False
 
 
-KNOWN = ["local", "claude", "qwen", "claude-api", "vlm-role"]
+KNOWN = ["local", "claude", "gemini", "qwen", "claude-api", "vlm-role", "gemini_flash_lite"]
 
 
 @given(st.one_of(st.text(), st.sampled_from(KNOWN), st.none(), st.integers(), st.binary()))
@@ -225,7 +242,7 @@ def test_the_committed_primary_claude_arm_overlay_attests_nothing() -> None:
 
 @pytest.mark.usefixtures("no_merged_step")
 @pytest.mark.parametrize(
-    "provider", ["gemini", "Qwen", "qwen", "claude-api", "vlm-role", "Local", ""]
+    "provider", ["Gemini", "gemini_vlm", "Qwen", "qwen", "claude-api", "vlm-role", "Local", ""]
 )
 def test_an_unnamed_provider_composes_no_verifier_and_never_the_local_one(
     project_tmp: Path, provider: str
@@ -331,7 +348,7 @@ def test_a_gate_refuses_a_malformed_attesting_list(attesting: Any) -> None:
         )
 
 
-@pytest.mark.parametrize("provider", ["gemini", "Qwen", "Claude", ""])
+@pytest.mark.parametrize("provider", ["Gemini", "gemini_vlm", "Qwen", "Claude", ""])
 def test_a_report_of_an_unnamed_provider_is_refused_at_the_verdict_binding(provider: str) -> None:
     from tests.unit.generation_acceptance_doubles import JOB_ID
 
@@ -367,7 +384,7 @@ def test_a_report_of_an_unnamed_provider_is_refused_at_the_verdict_binding(provi
 
 
 def test_the_verifier_refuses_to_run_for_an_unnamed_provider() -> None:
-    settings = SimpleNamespace(verifier_provider_id="gemini")
+    settings = SimpleNamespace(verifier_provider_id="Gemini")
     # Labelled double: only the settings the method reads, no prompt files.
     verifier: Any = VisualVerifier.__new__(VisualVerifier)
     verifier._settings = settings
@@ -380,8 +397,10 @@ def test_the_verifier_refuses_to_run_for_an_unnamed_provider() -> None:
     assert verifier._evidence_source() == "local_live"
     settings.verifier_provider_id = "claude"
     assert verifier._evidence_source() == "claude_live"
+    settings.verifier_provider_id = "gemini"
+    assert verifier._evidence_source() == "gemini_live"
     # A retired spelling is a stored-record spelling, never a way to run a verifier.
-    for retired in ("qwen", "claude-api"):
+    for retired in ("qwen", "claude-api", "gemini_flash_lite"):
         settings.verifier_provider_id = retired
         with pytest.raises(VisualVerifierError):
             verifier._evidence_source()

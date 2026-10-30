@@ -17,6 +17,9 @@ R1 (decision 457) splits the table in two, because two different facts live here
 
 The committed profiles list ``local`` only, so the labelled primary Claude verifier of the
 412/429/439 arm keeps today's decision-309(3) behaviour: its report never attests a COUNT row.
+A listed cloud provider (``claude``, ``gemini``) attests an ordinary edit under the profile's
+``independence_scope`` (decisions 526, 528) and a COUNT row only through a bound qualification
+report of that same provider; a provider with none attests no COUNT row.
 """
 
 from __future__ import annotations
@@ -28,13 +31,14 @@ from typing import Final, Literal
 
 from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
     PROVIDER_LOCAL,
     is_provider_id,
     may_attest,
     stored_provider_id,
 )
 
-VerifierEvidenceSource = Literal["local_live", "claude_live"]
+VerifierEvidenceSource = Literal["local_live", "claude_live", "gemini_live"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,12 +53,15 @@ class UnknownVerifierProviderError(ValueError):
     """A verifier provider id the application has no verifier adapter for."""
 
 
-# Protocol-bound: the providers of this build that can run a visual verifier. ``gemini`` is in the
-# vocabulary but has no verifier adapter yet (R3), so it has no row and never verifies or attests.
+# Protocol-bound: the providers of this build that can run a visual verifier. ``gemini`` verifies
+# an edit inside its own ``gemini_vlm`` window (decision 526, stage ``edit_verifier``); route-A
+# concept selection (decisions 454, 456, 475) is a different surface of the same provider and
+# never attests. A provider without a row verifies nothing and attests nothing.
 VERIFIER_PROVIDER_RULES: Final[Mapping[str, VerifierProviderRule]] = MappingProxyType(
     {
         PROVIDER_LOCAL: VerifierProviderRule(cloud=False, evidence_source="local_live"),
         PROVIDER_CLAUDE: VerifierProviderRule(cloud=True, evidence_source="claude_live"),
+        PROVIDER_GEMINI: VerifierProviderRule(cloud=True, evidence_source="gemini_live"),
     }
 )
 

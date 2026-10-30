@@ -638,6 +638,16 @@ HTTP_IMPLEMENTATION_FILES = (
     "gemini_vlm_manifest.py",
     "gemini_vlm_settings.py",
     "job_manifest.py",
+    # T-GEMINI-EDIT-VLM (decision 526): the Gemini edit planner and verifier stages reach the
+    # provider, its ledger and the neutral window refusal from the merged step and the verifier.
+    "gemini_merged_primary.py",
+    "gemini_visual_transport.py",
+    "gemini_vlm_ledger.py",
+    "gemini_vlm_provider.py",
+    "gemini_vlm_usd.py",
+    "route_a_reply_capture.py",
+    "vlm_providers.py",
+    "window_refusal.py",
 )
 # Requirement and instruction text bound of the editor contract (protocol-bound).
 MAX_TEXT_LENGTH = MAX_TEXT

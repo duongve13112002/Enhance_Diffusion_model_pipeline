@@ -18,6 +18,7 @@ from contextlib import (
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
+from typing import Any
 
 from image_correction.audit_plan import AuditPlan
 from image_correction.audit_service import QwenAuditService
@@ -218,6 +219,7 @@ def requirement_audit_runtime_from_settings(
     async_managed_client_context_builder: AsyncManagedClientContextBuilder | None = None,
     gemini_client_factory: GeminiClientFactory | None = None,
     claude_client_factory: ClaudeClientFactory | None = None,
+    gemini_vlm_client_factory: Any | None = None,
     secret_loader: SecretLoader | None = None,
     pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
     auto_reference_client_factory: Callable[[], AutoReferenceKnowledgeClient] | None = None,
@@ -422,7 +424,8 @@ def requirement_audit_runtime_from_settings(
             # policy and mode "on", and refuses the planner roles beside it.
             escalation=_merged_claude_route(
                 resolved, claude_client=claude_client, claude_ledger=claude_ledger
-            ),
+            )
+            or _merged_gemini_route(resolved, client_factory=gemini_vlm_client_factory),
         )
         merged_step = MergedEditPlanner(
             service=merged_service,
@@ -781,6 +784,38 @@ def _merged_claude_route(
         )
         return ClaudeMergedPrimary(controller, manifest)
     return ClaudeMergedEscalation(controller)
+
+
+def _merged_gemini_route(
+    resolved: ResolvedRuntimeSettings, *, client_factory: Any | None
+) -> MergedEscalationRoute | None:
+    """The Gemini edit-planner route of the merged step (decision 526), or ``None``.
+
+    It exists exactly when the profile's enabled ``gemini_vlm`` window lists the stage
+    ``edit_planner``; the profile validator keeps it exclusive with the Claude routes. The
+    composition opens the window's ledger and the pinned job list but sends nothing and reads no
+    credential. The repair count is the profile's ``gemini_vlm.edit_planner.repair_attempts``.
+    """
+
+    block = resolved.settings.gemini_vlm
+    if block is None or not block.enabled or "edit_planner" not in block.stages:
+        return None
+    from image_correction.gemini_merged_primary import (
+        EDIT_PLANNER_CALL_PREFIX,
+        EDIT_PLANNER_STAGE,
+        GeminiMergedPrimary,
+    )
+    from image_correction.gemini_vlm_provider import gemini_provider_from_settings
+
+    provider = gemini_provider_from_settings(
+        resolved,
+        stage=EDIT_PLANNER_STAGE,
+        model_id=block.model,
+        call_prefix=EDIT_PLANNER_CALL_PREFIX,
+        client_factory=client_factory,
+    )
+    assert block.edit_planner is not None  # declared exactly when the stage is listed
+    return GeminiMergedPrimary(provider, repair_attempts=block.edit_planner.repair_attempts)
 
 
 def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescriptor:

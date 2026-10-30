@@ -88,7 +88,8 @@ def test_a_local_verifier_profile_may_still_meter_the_reference_check_through_cl
 
 
 def test_an_unknown_provider_has_no_adapter_and_is_refused() -> None:
-    with pytest.raises(ValidationError, match="provider_id"):
+    # Decision 526 gave gemini an edit verifier only; the reference verifier still has none.
+    with pytest.raises(ValidationError, match="gemini has no reference verifier adapter"):
         load(payload("gemini"))
 
 

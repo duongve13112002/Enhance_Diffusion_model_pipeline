@@ -21,8 +21,10 @@ Invariants (the fail-closed order of one call):
    counted at its worst case, as the Claude ledger does.
 
 ``identity_verified`` is true only when the response carries a ``model_version`` equal to the
-profile model byte for byte; the requested model name is never read back as proof. Gemini never
-attests a verifier verdict in this build (decision 475, S4).
+profile model byte for byte; the requested model name is never read back as proof. Route-A concept
+selection never attests (decision 475). The edit stages (``edit_planner``, ``edit_verifier``,
+decision 526) book in the same window; the verifier there attests only when the profile lists
+``gemini`` in ``verification.attesting_providers`` and under its ``independence_scope``.
 """
 
 from __future__ import annotations
@@ -363,6 +365,18 @@ class GeminiVlmProvider:
             f"GeminiVlmProvider(model_id={self.model_id!r}, stage={self._stage!r}, "
             "credentials=<none>)"
         )
+
+    @property
+    def job_mode(self) -> str:
+        """The manifest job mode of this provider's stage (``edit`` for the edit stages)."""
+
+        return self._mode
+
+    @property
+    def timeout_seconds(self) -> float:
+        """The profile's wall-clock bound of one call (the caller's deadline can shorten it)."""
+
+        return self._settings.timeout_seconds
 
     def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
         # Whatever the answer, the previous binding of this task is dropped first, so a refused job

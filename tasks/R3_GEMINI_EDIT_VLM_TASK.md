@@ -65,6 +65,30 @@ Written 2026-10-30 from code reading only (no edit, no run, no call; `ANTHROPIC_
 
 One edit job from a pre-registered v2 manifest (one `("edit", digest)` row), window size 4: at most 2 Gemini calls in the normal case (`edit_planner` 1 + `edit_verifier` 1), worst case 4 (one repair each), all in one ledger window. Cost bound = the profile's per-call worst-case guard (`GeminiUsdCall`: input upper + `max_output_tokens` + `thinking_tokens_upper`) times 4, inside `monthly_credit_usd`; the dollar figure is computed from your price rows once you give them (question 1), no number invented here. Local fallback none; outage ends `unverified`.
 
+### 7. Step 0 update after the Gemini pre-mortem (`.tmp/gemini-edit-vlm/PREMORTEM-gemini.md`) and the PM rulings
+
+Every claim was checked at file:line before acting (base `3deb7bda`). Verdicts: **V** verified, **P** partly right, **W** wrong (recorded as such).
+
+| Finding | Verdict and evidence | How it is closed |
+|---|---|---|
+| P0-1 legacy planner member `gemini` | **V.** `provider_windows.py:55-62` maps member `gemini` to provider `gemini`; filling the row would make `_hosted_provider_reason` approve it | PM Q2: refuse by surface. A closed set `LEGACY_UNMETERED_PLANNER_MEMBERS` is checked before any provider lookup; `PLANNER_MEMBER_PROVIDERS` loses the `gemini` key. Test: a granting `gemini_vlm` window never opens member `gemini`, `gemini_fallback`, `editor.gemini`, `vlm_diagnostic` |
+| P0-2 `claude_request_refused` only | **V.** `visual_composition.py:620`; `visual_verifier.py:1039-1046` maps only `ClaudeSetupError` | New neutral `window_refusal.py` (`WindowRefusedError`, closed verifier codes); `_dispatch` maps it to `<provider>_request_refused` + reason; `_verify` matches the closed code set. Claude path and codes unchanged |
+| P1-1 `minItems` / `type: null` | **P.** `minItems` at `merged_vlm_contract.py:431` is refused by the projection (probe `.tmp/gemini-edit-vlm/probe_schema.py`: merged schema REFUSED, verifier schema PROJECTED OK, no `null` type in either). The `null` half is **W** | `minItems` joins `_LOCAL_ONLY_SCHEMA_KEYWORDS` (the local parser re-enforces the exact id set); tests project both real schemas |
+| P1-2 same-model label / 502 | **P.** The relation is derived for every provider pair (`verification_contracts.py:367-372`, `visual_verifier.py:902-907`) and 502 is provider-blind (`placement_verification.py:291-299`); `different_model` does not exist, the scopes are `trust_all|model|provider` (`:363`). No new code, but nothing tested Gemini identities | Tests with Gemini identities for `same_model` label, `independence_scope` model/provider, automatic placement refusal |
+| P1-3 SDK retries | **W.** `gemini_vlm_provider.py:259-270` already sets `HttpRetryOptions(attempts=1)`; no profile field can raise it | No config key. Test pins `attempts == 1` on both the options and the call config |
+| P2-1/P2-3 slice order | **V** | `EDIT_ADAPTER_ROLES[gemini]` opens only after S2 and S3 exist in this attempt; dispatch moves into S3; S4 is overlay + docs |
+| P2-2 concurrency | **V** (no edit-window race test) | `asyncio.gather` test with two ledger objects on one file: one reservation, the other `window_exhausted` -> unverified |
+| P3-1 "never attests" text | **V.** `gemini_vlm_provider.py:24-25`; `config.py:11245` is about `model_memory_pass` confirmers, still true there but ambiguous | Reworded at acceptance with CLAUDE.md/AGENTS.md section 10 |
+| Gap 2 `allow_cloud` in dispatch | **V** (Claude branch checks it, `visual_composition.py:1017`) | The Gemini branch checks `allow_cloud is True` on the call and the profile; test |
+| Gap 3 COUNT rows | **P.** Already closed in code (`generation_acceptance.py:296-307` needs a bound qualification; `count_qualification.py:1987` needs the same provider) but untested for Gemini | Invariant restated; test: a Gemini report plus another provider's qualification, and no qualification, never attests a COUNT row |
+| Gap 5 ContextVar | **V.** `gemini_vlm_provider.py:275, 370, 377, 407` | Admission and `complete` run in one coroutine in both transports; tests with two concurrent jobs and a task switch |
+| Row 3 `gemini_vlm` vs `gemini` | **V** (`is_provider_id` exact match, `vlm_provider_ids.py:79`) | Parametrized spelling test on the rule table and the gate |
+| Doc/test gaps | `test_verifier_attestation.py` asserts `gemini` unnamed and rules == `{local, claude}` | Updated to the new vocabulary; a truly unnamed id stays refused |
+
+Deviation recorded (PM decision pending user review): no new required profile key. `stage_limits` must name exactly the **listed** `stages` (was: every stage of the source tuple), so a profile with `stages: [concept_select]` stays valid and the two new stages need their limit only when listed. The Gemini merged route has `repair_attempts = 0` (no repair path, no new key); the repair-call accounting is proven on the route with a test-constructed `repair_attempts = 1`.
+
+**Fail-closed allowlist invariant (restated, five gaps closed).** A Gemini edit call (planner or verifier) happens only if ALL hold: (1) `policy.allow_cloud` is true on the profile and `allow_cloud is True` on the call; (2) this build has an adapter row for `gemini` and the neutral role; (3) `gemini_vlm` is enabled with a ledgered, manifest-pinned window whose `stages` list the exact stage (`edit_planner` or `edit_verifier`); (4) the job `(edit, original_prompt_sha256)` is on the pinned manifest and admission binds it in the same coroutine that sends; (5) the reservation succeeds before dispatch and settles; (6) every other hosted surface of the profile is owned by a provider whose window grants its role, and the legacy Gemini surfaces (planner member `gemini`, `gemini_fallback`, `editor.gemini`, `vlm_diagnostic`) are refused by surface; (7) the reply proves the profile model (`identity_verified`). Attestation additionally needs `gemini` in `verification.attesting_providers` and the configured `independence_scope`; a COUNT row never attests without a bound qualification report of that provider (309, 316); automatic placement keeps 502. Anything unreadable, unknown, absent, another spelling or a `str` subclass means no; no fallback between providers, none to local.
+
 ## Task brief
 
 - **Task name:** T-GEMINI-EDIT-VLM
@@ -89,12 +113,23 @@ See Step 0, section 4.
 
 ## Steps
 
+Attempt 1 progress log (helper: `.tmp/gemini-edit-vlm/pt.sh` = pytest through the slot limiter; PYTHONPATH on Windows uses `;` not `:`; probe `.tmp/gemini-edit-vlm/probe_schema.py`).
+
+- S0 done: merged schema REFUSED by projection (`minItems`), verifier schema PROJECTED OK (see section 7).
+- Source edited so far: `gemini_flash_lite_planner.py` (`minItems` local-only), `gemini_vlm_settings.py` (stages `edit_planner`/`edit_verifier`, modes `edit`, `stage_limits` = exactly the listed stages), new `window_refusal.py` (+ `visual_verifier._dispatch`, `visual_composition._verify` neutral mapping), `verifier_attestation.py` (`gemini` rule row, `gemini_live`), new `gemini_visual_transport.py` (transport + `edit_gemini_transport`), `visual_composition.py` (Gemini dispatch + settings builder), `gemini_vlm_provider.py` (`timeout_seconds` property, docstring), `config.py` (`_validate_gemini_edit_stages`, `validate_merged_vlm` primary flag).
+- 2026-10-30 later: SOURCE DONE (not yet fully tested): `config.py` (`_validate_gemini_verifier`, `_validate_gemini_edit_stages`: edit_verifier listed <=> verification.provider_id gemini; edit_planner needs merged on, local_attempts null, structured_only, no Claude merged routes, no gemini_fallback; correction profile, no generation_pipeline, send_images; `_CLOUD_VERIFIER_ADAPTERS`), `gemini_merged_primary.py` (`GeminiMergedPrimary`, repair_attempts 0 from composition, `admits` binds digest then `complete` in same coroutine), `requirement_runtime._merged_gemini_route` (+ `gemini_vlm_client_factory` kwarg), `merged_vlm_service`/`merged_concept_evidence`/`merged_vlm_references` (route `gemini` additive via `CLOUD_MERGED_ROUTES`, `_cloud_route`), `provider_windows.py` (Gemini adapter rows, `LEGACY_UNMETERED_PLANNER_MEMBERS` refused first, route-A-only window = `no_window`), constants `GEMINI_EDIT_PLANNER_STAGE/VERIFIER_STAGE`. Existing tests updated: `test_provider_windows` (5 spots), `test_gemini_vlm_settings` (stage tuple). Note: my script edits must write LF (`write_bytes`); `eol_check.py --fix` repairs CRLF.
+- 2026-10-30 (latest): NEW TESTS DONE and green (run alone): `test_gemini_edit_profiles` (loader rules, overrides, refusals, composition), `test_gemini_edit_verifier` (35: same-window booking, refusals, no fallback, races incl. two ledger objects, per-task binding, vocabulary), `test_gemini_edit_planner` (17: route label, no local call, repair reservations, window/registration/identity refusals, schema projection), `test_gemini_edit_gate` (23: legacy surfaces, window mixing, spelling, Hypothesis properties); rig `tests/unit/gemini_edit_rig.py`. Existing tests updated for the new rule (gemini now has a verifier row): `test_verifier_attestation`, `test_provider_windows`, `test_vlm_provider_neutral`, `test_verifier_select`, `test_merged_vlm_references`, `test_merged_vlm_escalation_identity`, `test_gemini_vlm_settings`.
+- Defects found by the new tests and fixed in source: the verifier call carries a frozen (mappingproxy) schema that the Gemini projection refused (`gemini_visual_transport._thaw`); `gemini_vlm.edit_planner.repair_attempts` added as a profile value (declared exactly when the stage is listed; `GeminiVlmModel.stage_only_fields`) instead of a hidden 0 in the composition; `LEGACY_UNMETERED_PLANNER_MEMBERS` exported.
+- Example overlay `configs/overlays/gemini-edit-vlm.example.yaml` (ships `enabled: false`; with the block off the Gemini verifier selection is refused at load, by design).
+- 2026-10-30 (ratchets): evidence-scope tuples in `gemini_reference_smoke`, `flux2_private_http`, `qwen21_qualification`, `images_edit_served_evidence` gained the 8 modules the import closure now reaches (`gemini_merged_primary`, `gemini_visual_transport`, `gemini_vlm_ledger`, `gemini_vlm_provider`, `gemini_vlm_usd`, `route_a_reply_capture`, `vlm_providers`, `window_refusal`); closure equality re-checked by `.tmp/gemini-edit-vlm/scope_missing.py`. The 94 earlier errors in `test_r3_e2e_generation_driver` came from two pytest runs sharing one `--basetemp` (never run two at once); alone: 224 passed. CLAUDE.md/AGENTS.md section 10 updated (28680 chars of 29000, byte-identical). `config.py`/`configs/README.md` wording: route-A selection never attests; confirmers have no gemini adapter.
+- 2026-10-30 (closing): regression defect found by the sweep and fixed: the new `gemini` verifier row made `configured_verifier_rule("gemini")` non-None, so `automatic_add.post_edit_verification.verifiers` and `generation_pipeline.retrieval.reference_verification` silently accepted `gemini`. `config.py` now refuses it by name in both (no placement or reference adapter); tests `test_automatic_add_config` ("no verifier adapter", existing) and `test_reference_verifier_provider` (tightened). Mutant M6 survived once; `test_the_route_itself_refuses_a_repair_it_has_no_attempts_for` kills it. Lint wording fixes only (docstring wraps, `__all__` order, separators, raw `match=`).
+
 ## Completion report
 
-- **Work completed:**
-- **Result and evidence:**
-- **Important changes and reasons:**
-- **Problems, risks and remaining work:**
+- **Work completed:** S0-S5. Gemini plans an edit through the merged VLM call (stage `edit_planner`, route label `gemini`, no local call, no fallback) and attests the post-edit result through the verifier (stage `edit_verifier`, `gemini_live`), both booked in the one `gemini_vlm.window` (verifier call reserved before dispatch, a repair is its own call). Evidence names provider and model; every client goes through `gemini_client_pin`; the key is read by the existing project-local loader only. Applies to every configured provider through `provider_windows.py` (user decision 526); the "never attests" rule still binds Gemini route-A concept selection only.
+- **Result and evidence:** CPU tests with labelled doubles, no live call, no GPU, no network. Final regression of the named sets (124 files, scratch "tracked overlay" plugin): 13355 passed, 5 skipped (symlink privileges), 0 failed. New files: `test_gemini_edit_profiles` / `_verifier` / `_planner` / `_gate` (+ Hypothesis, `ci` profile and one `--hypothesis-profile=explore` run, 64 passed). 16 mutants on changed lines, all killed (M6 after the added test). ruff check clean; `ruff format --check`: "33 files already formatted"; mypy strict: "Success: no issues found in 450 source files". Claude evidence untouched: ledger/arm-window/manifest pins, frozen overlays and manifests green; stored literals unchanged.
+- **Important changes and reasons:** `window_refusal.py` (provider-neutral refusal mapping to `unverified`); `gemini_visual_transport.py`, `gemini_merged_primary.py` (adapters); `provider_windows.py` (`EDIT_ADAPTER_ROLES[gemini]`; legacy `gemini` planner member refused by surface even when a window grants it; a route-A-only window is `no_window`); `gemini_vlm_settings.py` (stages `edit_planner`/`edit_verifier`, `stage_limits` must name exactly the listed stages, `edit_planner.repair_attempts` profile value in {0,1}, `stage_only_fields`); `config.py` validators; `minItems` local-only in the Gemini projection (the merged schema was refused otherwise); frozen schema thawed before projection; four evidence-scope manifests gained 8 modules; overlay `configs/overlays/gemini-edit-vlm.example.yaml` (`enabled: false`).
+- **Problems, risks and remaining work:** (1) The paid smoke is `not_run` (per-run go, decision 365); real Gemini structured-output behaviour for the merged and verifier schemas with this model is an assumption. (2) `configs/evaluation/gemini-edit-vlm-jobs.json` is PM-registered: the overlay's manifest sha is the zero placeholder. (3) `test_r3_config_499` and the tracked-config sweep see the overlay only once the PM commits it (`git ls-files`); `CLOUD_OPT_IN_FILES` already lists it. (4) `linux-h200` with the overlay needs the concepts retrieval deadline adaptation (probe). (5) Not run: Windows plus Ubuntu CI dispatch, full suite (worktree rule).
 
 ### Research evidence
 
@@ -102,20 +137,61 @@ See Step 0, section 4.
 |---|---|---|---|---|
 | Client construction | `src/image_correction/gemini_client_pin.py` (base `3deb7bda`), `google-genai` 2.23.0 | raw | one pinned factory, origin and redirects fixed | source-verified |
 | Request/response API | `gemini_vlm_provider.py:395-502, 676-710` | raw | `generate_content` with inline parts, JSON schema config | source-verified |
-| Schema subset | `gemini_flash_lite_planner.py:400-449` | raw | restricted JSON Schema projection | source-verified |
-| Window/ledger | `gemini_vlm_settings.py:208,343`, `gemini_vlm_ledger.py:215` | raw | shared store, own tables, stages = granted roles | source-verified |
-| Claude merged/verifier build | `claude_merged_primary.py`, `requirement_runtime.py:753`, `edit_arm_verifier.py`, `claude_visual_transport.py` | raw | Gemini mirrors these | source-verified |
-| Model structured-output/image support | not read yet (no network) | none | the project's route A already runs it; model-specific limits unverified | assumption |
+| Schema subset | `gemini_flash_lite_planner.py` `_project_provider_json_schema`, probe `.tmp/gemini-edit-vlm/probe_schema.py` | raw + experiment | `minItems` is refused, `maxItems` accepted; only a plain `dict` is accepted (frozen schemas thawed) | experiment |
+| Window/ledger | `gemini_vlm_settings.py`, `gemini_vlm_ledger.py` | raw | shared store, own tables, stages = granted roles | source-verified |
+| Claude merged/verifier build | `claude_merged_primary.py`, `requirement_runtime.py`, `edit_arm_verifier.py`, `claude_visual_transport.py` | raw | Gemini mirrors these | source-verified |
+| Neutral gate | `provider_windows.py`, `window_refusal.py` | raw | adapter table plus closed refusal reasons | source-verified |
+| Model structured-output/image support | not read (no network) | none | route A already runs it; model-specific limits for these schemas unverified | assumption |
 
 ### Configuration audit
 
+Tests: P = `test_gemini_edit_profiles.py`, V = `test_gemini_edit_verifier.py`, L = `test_gemini_edit_planner.py`, G = `test_gemini_edit_gate.py`, S = `test_gemini_vlm_settings.py`. Every row is in the overlay `configs/overlays/gemini-edit-vlm.example.yaml`; override and refusal tests sit in the named file (a missing or invalid value fails the load).
+
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
 |---|---|---|---|---|---|
-| (filled in S5) |  |  |  |  | Configurable / protocol-bound / artifact-bound / safety-bound / test-only / defect |
+| Model family/variant | `gemini_vlm.model`, `verification.model_id` | approved, reviewed, priced; the two must be equal | overlay | P (other model), V (other-model reply refused) | Configurable |
+| Stages used | `gemini_vlm.stages` | closed vocabulary, `edit_verifier` <=> `verification.provider_id: gemini` | overlay | P (planner only / verifier only), P (mismatch refused) | Configurable; vocabulary protocol-bound |
+| Per-stage caps | `gemini_vlm.stage_limits` | exactly the listed stages, at most the day cap | overlay | S, P (missing stage refused) | Configurable |
+| Window (decision, arm id, size) | `gemini_vlm.window.*` | required; job count at most the window size | overlay | V (spent window, race), G (window mixing), P | Configurable |
+| Job manifest path and sha | `window.job_manifest_path`, `job_manifest_sha256` | sha-pinned, modes `generate`/`edit` | overlay (placeholder sha) | V (unregistered job refused), P | Configurable; mode names protocol-bound |
+| Ledger path and driver | `gemini_vlm.ledger.*` | under `runs/` or `.tmp/` | overlay | S, V (two ledger objects) | Configurable |
+| Key file | `gemini_vlm.api_key_file` | direct child of `.secrets` | overlay | existing key-file suites, P | Configurable |
+| Network trust | `gemini_vlm.transport.trust_env` | boolean, required | overlay | existing client-pin suites | Configurable |
+| Images | `gemini_vlm.send_images`, `images.*`, `max_images_per_call` | edit stages need images | overlay | P (images off refused), V (bytes-only refused) | Configurable |
+| Timeouts | `gemini_vlm.timeout_seconds`, `verification.timeout_seconds` | verifier timeout at least the call timeout | overlay | P, L (deadline outcome) | Configurable |
+| Call caps | `max_calls_per_job`, per-day, per-key | job cap holds plan + repair + verification | overlay | P (too small refused), V (job-cap refusal) | Configurable |
+| USD guard | `gemini_vlm.usd.*` | month present, prices for the model | overlay (placeholders) | V (USD-credit refusal), S | Configurable |
+| Repair count | `gemini_vlm.edit_planner.repair_attempts` | integer in {0,1}, declared exactly with the stage | overlay (0) | L (1 reserves its own call; 0 refused, incl. direct route call), P (2, bool, missing refused) | Configurable |
+| Verifier protocol / scope / attesters | `verification.protocol`, `independence_scope`, `attesting_providers` | `gemini` needs the window and the cloud policy | overlay | P, G, test_verifier_attestation | Configurable |
+| Merged call shape | `merged_vlm.local_attempts`, `candidate_check` | null attempts, `structured_only` for the Gemini planner | overlay | P (Claude routes / fallback / local attempts refused) | Configurable |
+| Retained literals | `EDIT_PLANNER_CALL_PREFIX`, `unverified-response-model`, `gemini_*` codes, `WINDOW_REFUSED_VERIFIER_CODES` | closed sets | n/a | G, V (vocabulary properties) | protocol-bound |
+| Lifecycle | transport `close()`, no process or model resident | cancels active tasks | n/a | V | protocol-bound |
 
 ## Handoff
 
-- **Current status:** Step 0 only; stopped for PM approval.
-- **What was already done:** research by code reading (above).
-- **What the next agent must do:** PM reads Step 0, answers questions 1-3, orders the pre-mortem; then S0-S5.
-- **What must not be repeated:** re-reading the neutral-gate task; no paid or network call before a per-run go.
+- **Current status:** attempt 1 complete and self-reviewed; uncommitted in the worktree (no Git writes); stopped for PM review.
+- **What was already done:** S0-S5, pre-mortem findings fixed or disproved, tests, mutants, ruff/mypy, docs once (CLAUDE.md = AGENTS.md, configs/prompts READMEs, `docs/note/R3-vlm-edit-neutral.md`, `implementation-notes.md`).
+- **What the next agent must do:** PM commits (the overlay and new files are untracked), registers `configs/evaluation/gemini-edit-vlm-jobs.json` and its sha, runs the Ubuntu CI; the section-6 smoke only after the user's per-run go (decision 365).
+- **What must not be repeated:** the pre-mortem, the schema probe, the mutant runs, the full-suite run; no paid or network call.
+
+## AUTO PROGRESS 2026-10-30T11:08:51+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-gemini-edit-vlm):
+  - `## r3-gemini-edit-vlm-20261030`
+  - `M AGENTS.md`
+  - `M CLAUDE.md`
+  - `M configs/README.md`
+  - `M docs/note/R3-vlm-edit-neutral.md`
+  - `M docs/note/README.md`
+  - `M prompts/README.md`
+  - `M src/image_correction/config.py`
+  - `M src/image_correction/flux2_private_http.py`
+  - `M src/image_correction/gemini_flash_lite_planner.py`
+  - `M src/image_correction/gemini_reference_smoke.py`
+  - `M src/image_correction/gemini_vlm_provider.py`
+  - `M src/image_correction/gemini_vlm_settings.py`
+  - `M src/image_correction/images_edit_served_evidence.py`
+  - `M src/image_correction/merged_concept_evidence.py`
+  - `... 26 more lines`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gemini-edit-vlm/.tmp/gemini-edit-vlm/mutate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gemini-edit-vlm/.tmp/gemini-edit-vlm/ptx.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gemini-edit-vlm/.tmp/gemini-edit-vlm/plug_tracked.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gemini-edit-vlm/.tmp/gemini-edit-vlm/scope_missing.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gemini-edit-vlm/tests/unit/test_gemini_edit_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gemini-edit-vlm/tests/unit/test_gemini_edit_planner.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gemini-edit-vlm/.tmp/gemini-edit-vlm/probe_verifier2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gemini-edit-vlm/.tmp/gemini-edit-vlm/probe_verifier.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gemini-edit-vlm/tests/unit/test_gemini_edit_verifier.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gemini-edit-vlm/tests/unit/gemini_edit_rig.py`
+- last assistant text: A real regression: the new 'gemini' rule row makes a 'gemini' reference verifier load silently, though Gemini has no generation or reference adapter. Checking every other consumer of the rule table.

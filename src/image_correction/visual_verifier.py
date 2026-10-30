@@ -96,6 +96,7 @@ from image_correction.vlm_provider_ids import (
     profile_provider_id,
     same_provider,
 )
+from image_correction.window_refusal import WindowRefusedError
 
 
 def _stored_verifier_provider(value: object) -> str:
@@ -1036,6 +1037,14 @@ class VisualVerifier:
             raise
         except ClaudeSpatialEvidenceError as error:
             raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
+        except WindowRefusedError as error:
+            # A window-bound transport of another provider refused the call before anything was
+            # sent (decision 526): the same closed code and reason as the Claude arm's.
+            raise VisualVerifierError(
+                error.verifier_code,
+                "The call window did not admit the request.",
+                reason=error.code,
+            ) from None
         except ClaudeSetupError as error:
             # A Claude request refused locally, before credentials, ledger and network: not an
             # outage, and the cause is a closed code, never the message.

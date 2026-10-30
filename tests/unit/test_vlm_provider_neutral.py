@@ -335,7 +335,23 @@ def test_an_invalid_attesting_providers_value_is_refused(value: Any) -> None:
         RuntimeSettings.model_validate(with_verification(attesting_providers=value))
 
 
-def test_listing_a_provider_without_a_verifier_adapter_is_refused_with_the_attester_code() -> None:
+def test_listing_a_provider_without_a_verifier_adapter_is_refused_with_the_attester_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Decision 526 gave ``gemini`` an adapter, so a listed ``gemini`` loads; the refusal is
+    # still the load-time rule for a current id whose adapter row is missing.
+    loaded = RuntimeSettings.model_validate(
+        with_verification(attesting_providers=["local", "gemini"])
+    )
+    assert loaded.verification.attesting_providers == ("local", "gemini")
+    from image_correction import config as config_module
+
+    real = config_module.verifier_provider_rule
+    monkeypatch.setattr(
+        config_module,
+        "verifier_provider_rule",
+        lambda provider: None if provider == "gemini" else real(provider),
+    )
     with pytest.raises(ValidationError, match=UNKNOWN_ATTESTER_CODE):
         RuntimeSettings.model_validate(with_verification(attesting_providers=["local", "gemini"]))
 
@@ -349,7 +365,9 @@ def test_a_retired_verifier_provider_in_a_new_profile_is_refused_with_the_legacy
 
 
 def test_a_verifier_provider_the_build_cannot_run_is_refused_by_name() -> None:
-    with pytest.raises(ValidationError, match="no verifier adapter in this build"):
+    # ``gemini`` verifies inside its own window: without the cloud policy and the window it
+    # is refused at load (the committed profiles keep the window absent).
+    with pytest.raises(ValidationError, match=r"verification\.provider_id gemini requires"):
         RuntimeSettings.model_validate(with_verification(provider_id="gemini"))
     with pytest.raises(ValidationError, match=UNKNOWN_ID_CODE):
         RuntimeSettings.model_validate(with_verification(provider_id="Local"))
@@ -997,8 +1015,10 @@ def test_a_stored_verification_provenance_keeps_its_spelling_and_unknown_ids_are
     from image_correction.visual_verifier import StoredVerifierProviderId
 
     adapter = TypeAdapter(StoredVerifierProviderId)
-    for spelling in ("qwen", "claude-api", "local", "claude"):
+    # Decision 526: ``gemini`` is a verifier provider; its retired planner spelling resolves to
+    # it on the read side like every other alias.
+    for spelling in ("qwen", "claude-api", "local", "claude", "gemini", "gemini_flash_lite"):
         assert adapter.validate_python(spelling) == spelling
-    for spelling in ("gemini", "gemini_flash_lite", "Claude", "claude ", "", 7, None):
+    for spelling in ("Gemini", "gemini ", "gemini_vlm", "Claude", "claude ", "", 7, None):
         with pytest.raises(ValidationError):
             adapter.validate_python(spelling)

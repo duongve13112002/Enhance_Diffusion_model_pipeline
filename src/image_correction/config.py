@@ -7131,7 +7131,8 @@ class PostEditVerifier(FrozenConfigModel):
         provider = profile_provider_id(
             value, field="automatic_add.post_edit_verification.verifiers.provider_id"
         )
-        if configured_verifier_rule(provider) is None:
+        # gemini verifies an ordinary edit (stage edit_verifier), not an automatic placement.
+        if provider == PROVIDER_GEMINI or configured_verifier_rule(provider) is None:
             raise ValueError(
                 f"post_edit_verification names provider {provider}, which has no verifier "
                 "adapter in this build"
@@ -9507,6 +9508,9 @@ class VerificationSettings(FrozenConfigModel):
 # Protocol-bound refusal texts (stable, searchable codes before the colon).
 GENERATION_CLAUDE_VERIFIER_CODE = "generation_claude_verifier"
 CLAUDE_VERIFIER_BESIDE_ARM_CODE = "claude_verifier_beside_primary_arm"
+# Protocol-bound: the cloud verifier providers whose loader validation exists in this build (a row
+# of ``VERIFIER_PROVIDER_RULES`` without a validator below would be accepted unchecked).
+_CLOUD_VERIFIER_ADAPTERS = frozenset({PROVIDER_CLAUDE, PROVIDER_GEMINI})
 GENERATION_VERIFICATION_ESCALATION_PROTOCOL = (
     "generation_verification_escalation_protocol: claude.escalation.roles.verification "
     "with an enabled generation_pipeline needs verification.protocol 'observation_first_v1' "
@@ -10121,9 +10125,9 @@ class ModelMemoryConfirmerSettings(FrozenConfigModel):
 
     ``local`` leases ``vlm_stage``'s role of the profile's VLM and needs it; ``claude`` books its
     calls in the primary Haiku arm window under the arm role ``model_memory_confirm`` and has no
-    stage (``null``). ``gemini`` never attests (decision 475) and is refused here; any other
-    provider has no image-capable adapter and is refused by name. ``model_id`` is ASCII, exact
-    and equals the served model: a reply from another model is no confirmation.
+    stage (``null``). ``gemini`` has no confirmer adapter (decisions 475, 526) and is refused
+    here; any other provider has no image-capable adapter and is refused by name. ``model_id``
+    is ASCII, exact and equals the served model: a reply from another model is no confirmation.
     """
 
     provider_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9-]*$")
@@ -11126,7 +11130,65 @@ class RuntimeSettings(FrozenConfigModel):
             others.append(self.claude.ledger.path)
         if own in {_normalized_project_path(path) for path in others}:
             raise ValueError("gemini_vlm needs its own durable call ledger")
+        self._validate_gemini_edit_stages(block)
         return self
+
+    def _validate_gemini_edit_stages(self, block: GeminiVlmSettings) -> None:
+        """Decision 526: the edit stages of an enabled ``gemini_vlm`` window are never inert.
+
+        A listed stage grants its role in the window, so the profile must really use it: the
+        planner stage is the merged step's one cloud route (no local call, no Claude route beside
+        it) and the verifier stage is the profile's verifier. Both carry images, belong to a
+        correction profile and exclude a generation pipeline (the Gemini stages register edit
+        jobs only).
+        """
+
+        planner_stage = "edit_planner" in block.stages
+        verifier_stage = "edit_verifier" in block.stages
+        if verifier_stage != (self.verification.provider_id == PROVIDER_GEMINI):
+            raise ValueError(
+                "gemini_vlm.stages lists edit_verifier exactly when verification.provider_id "
+                "is gemini (a granted role must be used, a used role must be granted)"
+            )
+        if not (planner_stage or verifier_stage):
+            return
+        pipeline = self.generation_pipeline
+        if self.correction is None or (pipeline is not None and pipeline.enabled):
+            raise ValueError(
+                "gemini_vlm edit stages need a correction profile and exclude an enabled "
+                "generation_pipeline"
+            )
+        if block.images is None:
+            raise ValueError("gemini_vlm edit stages carry images: send_images must be on")
+        if not planner_stage:
+            return
+        merged = self.merged_vlm
+        planner = self.requirement_planner
+        claude = self.claude
+        if merged is None or merged.mode != "on":
+            raise ValueError("gemini_vlm stage edit_planner requires merged_vlm.mode on")
+        if merged.local_attempts is not None or merged.candidate_check != "structured_only":
+            raise ValueError(
+                "gemini_vlm stage edit_planner makes no local VLM call: merged_vlm.local_attempts "
+                "and local_timeout_seconds must be null and candidate_check structured_only"
+            )
+        if claude is not None and (
+            claude.escalation.allows("merged_vlm_primary") or claude.escalation.allows("merged_vlm")
+        ):
+            raise ValueError(
+                "gemini_vlm stage edit_planner excludes the Claude merged_vlm routes "
+                "(one cloud route answers the merged call)"
+            )
+        if (
+            planner is None
+            or not planner.enabled
+            or planner.gemini_fallback.enabled
+            or (claude is not None and claude.roles.allows("planner"))
+        ):
+            raise ValueError(
+                "gemini_vlm stage edit_planner needs the enabled requirement planner without a "
+                "Claude planner role or Gemini planner fallback beside it"
+            )
 
     @model_validator(mode="after")
     def validate_concept_selection(self) -> RuntimeSettings:
@@ -11212,6 +11274,11 @@ class RuntimeSettings(FrozenConfigModel):
                 f"{UNKNOWN_ID_CODE}: generation_pipeline.retrieval.reference_verification."
                 f"provider_id {block.provider_id} has no verifier adapter in this build"
             )
+        if block.provider_id == PROVIDER_GEMINI:
+            raise ValueError(
+                f"{UNKNOWN_ID_CODE}: generation_pipeline.retrieval.reference_verification."
+                "provider_id gemini has no reference verifier adapter in this build"
+            )
         if block.provider_id != CLAUDE_PROVIDER_ID:
             return self
         claude = self.claude
@@ -11242,7 +11309,9 @@ class RuntimeSettings(FrozenConfigModel):
         ``local`` needs the profile's VLM block. ``claude`` books every call in the primary Haiku
         arm window under ``model_memory_confirm``, so it needs the Claude profile, the cloud
         policy, the window granting that role, an SDK without retries (the window counts calls,
-        not attempts) and the escalation model as its ``model_id``. Gemini never attests.
+        not attempts) and the escalation model as its ``model_id``. Gemini has no confirmer
+        adapter (route-A selection never attests; the edit verifier is another surface, decision
+        526).
         """
 
         pipeline = self.generation_pipeline
@@ -11430,14 +11499,41 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("Claude requires its own durable call ledger")
         return self
 
+    def _validate_gemini_verifier(self, selection: VerificationSettings) -> None:
+        """Decision 526: a ``gemini`` verifier books ``edit_verifier`` in the ``gemini_vlm`` window.
+
+        It needs the enabled window listing that stage (the loader of the block checks the rest of
+        the cloud boundary), the window's model as its own, an outer deadline that does not cut the
+        Gemini call short and a correction profile; it covers edits only, so an enabled generation
+        pipeline (which would need a generation verifier route) is refused.
+        """
+
+        block = self.gemini_vlm
+        pipeline = self.generation_pipeline
+        if block is None or not block.enabled or "edit_verifier" not in block.stages:
+            raise ValueError(
+                "verification.provider_id gemini requires an enabled gemini_vlm whose stages "
+                "list edit_verifier"
+            )
+        if self.correction is None or (pipeline is not None and pipeline.enabled):
+            raise ValueError(
+                "verification.provider_id gemini verifies edits: it needs a correction profile "
+                "and no enabled generation_pipeline"
+            )
+        if selection.model_id != block.model:
+            raise ValueError("verification.model_id must equal gemini_vlm.model for gemini")
+        if selection.timeout_seconds < block.timeout_seconds:
+            raise ValueError(
+                "verification.timeout_seconds cannot be below gemini_vlm.timeout_seconds"
+            )
+
     @staticmethod
     def _validate_attesting_providers(selection: VerificationSettings) -> None:
         """Decision 457: the profile may list only providers this build can verify with.
 
         The vocabulary check already ran in the field (current ids only, no duplicates); a listed
-        provider without a verifier adapter (``gemini`` today: R3 added its route-A concept
-        selection only, a verifier waits for S4) could never verify, so naming it is refused
-        instead of being silently inert.
+        provider without a verifier adapter could never verify, so naming it is refused instead of
+        being silently inert. ``gemini`` has one since decision 526 (stage ``edit_verifier``).
         """
 
         for provider in selection.attesting_providers:
@@ -11534,16 +11630,21 @@ class RuntimeSettings(FrozenConfigModel):
                     )
             return self
         rule = configured_verifier_rule(selection.provider_id)
-        if rule is None or not rule.cloud or selection.provider_id != PROVIDER_CLAUDE:
-            # Allowlist (R3-VLM-NEUTRAL R0/R1): only the providers the rule table lists can verify
-            # (``gemini`` is in the vocabulary but has no verifier adapter yet), and the cloud
-            # validation below is the Claude one. Never the Claude rules by elimination.
+        if rule is None or not rule.cloud or selection.provider_id not in _CLOUD_VERIFIER_ADAPTERS:
+            # Allowlist (R3-VLM-NEUTRAL R0/R1): only the providers the rule table lists can verify,
+            # and each cloud one has its own validation below. Never the Claude rules by
+            # elimination.
             raise ValueError(
                 "verification.provider_id has no verifier adapter in this build "
                 f"({', '.join(sorted(VERIFIER_PROVIDER_RULES))} only): {selection.provider_id}"
             )
         if not self.policy.allow_cloud:
-            raise ValueError("verification.provider_id claude requires policy.allow_cloud")
+            raise ValueError(
+                f"verification.provider_id {selection.provider_id} requires policy.allow_cloud"
+            )
+        if selection.provider_id == PROVIDER_GEMINI:
+            self._validate_gemini_verifier(selection)
+            return self
         # Verification inside the primary arm's window (decision 412) needs no evaluation role:
         # generation books it as ``verification_primary`` through its arm verifier, and an edit
         # books the same role through the edit verifier binding (decisions 526, 527) when the
@@ -13014,8 +13115,16 @@ class RuntimeSettings(FrozenConfigModel):
 
         merged = self.merged_vlm
         claude_block = self.claude
-        primary_arm = claude_block is not None and claude_block.escalation.allows(
-            "merged_vlm_primary"
+        gemini_block = self.gemini_vlm
+        # The cloud-first routes of the merged step make no local call: the Haiku arm (decision
+        # 412) and the Gemini edit planner (decision 526); the edit-stage validator keeps them
+        # exclusive.
+        primary_arm = (
+            claude_block is not None and claude_block.escalation.allows("merged_vlm_primary")
+        ) or (
+            gemini_block is not None
+            and gemini_block.enabled
+            and "edit_planner" in gemini_block.stages
         )
         if merged is None or merged.mode != "on":
             if merged is not None and merged.local_attempts is None:
@@ -13027,8 +13136,9 @@ class RuntimeSettings(FrozenConfigModel):
         if (merged.local_attempts is None) != primary_arm:
             raise ValueError(
                 "merged_vlm.local_attempts and local_timeout_seconds are null exactly when "
-                "claude.escalation.roles.merged_vlm_primary is on (a setting that is set there "
-                "would be ignored, and one that is null elsewhere leaves no local call)"
+                "claude.escalation.roles.merged_vlm_primary or the gemini_vlm stage edit_planner "
+                "is on (a setting that is set there would be ignored, and one that is null "
+                "elsewhere leaves no local call)"
             )
         correction = self.correction
         references = None if correction is None else correction.references

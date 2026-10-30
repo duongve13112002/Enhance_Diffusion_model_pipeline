@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from threading import RLock
-from typing import TYPE_CHECKING, Any, Literal, Protocol, Self
+from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 
 from pydantic import (
     Field,
@@ -25,7 +25,6 @@ from pydantic import (
 from image_correction.admitted_threads import OperationGroup, run_admitted_thread
 from image_correction.audit_plan import RequirementKind, RequirementStatus
 from image_correction.auto_reference_audit import inline_judgement
-from image_correction.claude_capabilities import ARM_WINDOW_REFUSAL_CODES
 from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.count_removal import CountBinding, count_bindings
@@ -67,7 +66,8 @@ from image_correction.visual_verifier import (
     VisualVerifierError,
     VisualVerifierSettings,
 )
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.window_refusal import is_window_refusal
 
 if TYPE_CHECKING:
     from image_correction.claude_escalation import ClaudeEscalationController
@@ -615,12 +615,11 @@ class PipelineVisualVerifier:
             try:
                 return await self._verifier.verify_live(request, **deadline)
             except VisualVerifierError as refused:
-                # An arm window that did not admit the call leaves the result unverified; the
-                # code is the closed one only the arm-bound transport raises (decision 527).
-                if refused.code == "claude_request_refused" and refused.reason in (
-                    ARM_WINDOW_REFUSAL_CODES
-                ):
-                    raise VisualVerificationUnverifiedError(refused.reason) from None
+                # A window that did not admit the call leaves the result unverified; the codes
+                # are the closed ones only a window-bound transport raises (decisions 526, 527),
+                # for whichever provider owns the window.
+                if is_window_refusal(refused.code, refused.reason):
+                    raise VisualVerificationUnverifiedError(cast("str", refused.reason)) from None
                 raise
         from image_correction.claude_visual_transport import local_verification_failed
 
@@ -934,6 +933,24 @@ def visual_verifier_settings_from_runtime(
             timeout_seconds=selection.timeout_seconds,
             max_response_bytes=vision.max_response_bytes,
         )
+    if selection.provider_id == PROVIDER_GEMINI:
+        block = settings.gemini_vlm
+        if (
+            block is None
+            or not block.enabled
+            or block.images is None
+            or "edit_verifier" not in block.stages
+        ):
+            raise ValueError("Gemini verification is not enabled by the runtime profile")
+        return VisualVerifierSettings(
+            independence_scope=selection.independence_scope,
+            verifier_provider_id=PROVIDER_GEMINI,
+            verifier_model_id=selection.model_id,
+            protocol=selected_protocol,
+            timeout_seconds=selection.timeout_seconds,
+            max_response_bytes=block.max_response_bytes,
+            max_images=block.images.max_images_per_call,
+        )
     raise ValueError("verification provider is not allowlisted")
 
 
@@ -1001,7 +1018,7 @@ def visual_pipeline_verifier_from_settings(
 ) -> PipelineVisualVerifier:
     """Compose the one verifier named by ``verification.provider_id``.
 
-    Allowlist dispatch: ``claude`` or ``local``, nothing else. There is no implicit
+    Allowlist dispatch: ``claude``, ``gemini`` or ``local``, nothing else. There is no implicit
     selection from the Claude role flags and no fallback to the other provider on any error.
     The only cloud path from ``local`` is the explicit, labelled decision-236 escalation,
     composed when the request allows cloud, a job id is given and the profile enables it.
@@ -1010,36 +1027,53 @@ def visual_pipeline_verifier_from_settings(
     """
 
     provider_id = resolved.settings.verification.provider_id
-    if provider_id == PROVIDER_CLAUDE:
-        from image_correction.claude_runtime import claude_stage_client_from_settings
-        from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
-
+    if provider_id in (PROVIDER_CLAUDE, PROVIDER_GEMINI):
         if allow_cloud is not True:
             raise ValueError("Request policy forbids cloud verification")
-        claude = resolved.settings.claude
         cloud_transport: VisualProviderTransport
-        if claude is not None and claude.roles.verification.enabled:
-            # The correction verifier on the evaluation budget; the loader refuses it beside a
-            # declared arm window, where the edit verifier below books inside the window.
-            cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
-            cloud_transport = ClaudeVisualVerifierTransport(
-                claude_stage_client_from_settings(resolved), evidence_store, allow_cloud=allow_cloud
-            )
-        else:
-            # Decisions 526, 527: inside the arm's window only, never an evaluation-purpose spend.
-            from image_correction.edit_arm_verifier import edit_arm_transport
+        if provider_id == PROVIDER_GEMINI:
+            # Decision 526: inside the ``gemini_vlm`` window only, booked as ``edit_verifier``.
+            from image_correction.gemini_visual_transport import edit_gemini_transport
 
-            if claude is None or escalation_job_id is None:
-                raise ValueError("the arm edit verifier needs the Claude profile and a job id")
-            cloud_transport = edit_arm_transport(
+            if resolved.settings.policy.allow_cloud is not True or escalation_job_id is None:
+                raise ValueError("the Gemini edit verifier needs the cloud policy and a job id")
+            cloud_transport = edit_gemini_transport(
                 resolved,
                 job_id=escalation_job_id,
                 original_prompt_sha256=context.original_prompt_sha256,
                 evidence_store=evidence_store,
             )
-            cloud_settings = visual_verifier_settings_from_runtime(
-                resolved.settings, arm_window=True
-            )
+            cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
+        else:
+            from image_correction.claude_runtime import claude_stage_client_from_settings
+            from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
+
+            claude = resolved.settings.claude
+            if claude is not None and claude.roles.verification.enabled:
+                # The correction verifier on the evaluation budget; the loader refuses it beside
+                # a declared arm window, where the edit verifier below books inside the window.
+                cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
+                cloud_transport = ClaudeVisualVerifierTransport(
+                    claude_stage_client_from_settings(resolved),
+                    evidence_store,
+                    allow_cloud=allow_cloud,
+                )
+            else:
+                # Decisions 526, 527: inside the arm's window only, never an evaluation-purpose
+                # spend.
+                from image_correction.edit_arm_verifier import edit_arm_transport
+
+                if claude is None or escalation_job_id is None:
+                    raise ValueError("the arm edit verifier needs the Claude profile and a job id")
+                cloud_transport = edit_arm_transport(
+                    resolved,
+                    job_id=escalation_job_id,
+                    original_prompt_sha256=context.original_prompt_sha256,
+                    evidence_store=evidence_store,
+                )
+                cloud_settings = visual_verifier_settings_from_runtime(
+                    resolved.settings, arm_window=True
+                )
         verifier = VisualVerifier(resolved.project_paths.root, cloud_settings, cloud_transport)
         return PipelineVisualVerifier(
             context=context,

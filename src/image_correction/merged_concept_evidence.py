@@ -37,7 +37,10 @@ RowDropCode = Literal[
     "rule_excluded", "vlm_excluded", "both_excluded", "vlm_unclear", "merged_vlm_unavailable"
 ]
 MergedStatus = Literal["applied", "unavailable"]
-MergedRoute = Literal["local", "claude"]
+MergedRoute = Literal["local", "claude", "gemini"]
+# Protocol-bound: the routes whose reply came from a metered cloud provider (the escalation label
+# names them; ``claude_calls`` and ``claude_failure`` keep their stored names for every one).
+CLOUD_MERGED_ROUTES: Final[frozenset[str]] = frozenset({"claude", "gemini"})
 # The labels of a merged call that went to Claude: the two decision-236 fallbacks and the primary
 # Haiku VLM arm of decision 412 (the count route's label is none of them).
 EscalationTrigger = Literal["per_request", "failure_rate_window", "primary_vlm_route"]
@@ -170,12 +173,12 @@ def check_escalation_label(
     if route is not None and not applied:
         raise ValueError("an unavailable call has no accepted route")
     if escalation is None:
-        if route == "claude":
-            raise ValueError("a Claude reply carries its escalation label")
+        if route in CLOUD_MERGED_ROUTES:
+            raise ValueError("a cloud reply carries its escalation label")
         return
     if escalation.claude_calls > calls:
         raise ValueError("the escalation label counts more calls than the call made")
-    claude_settled = applied and route == "claude"
+    claude_settled = applied and route in CLOUD_MERGED_ROUTES
     if claude_settled != (escalation.claude_failure is None):
         raise ValueError("a label names a Claude failure exactly when Claude did not settle it")
     if applied and route == "local" and escalation.trigger != "failure_rate_window":
@@ -362,6 +365,7 @@ def sorted_targets(targets: Sequence[str]) -> tuple[str, ...]:
 
 
 __all__ = [
+    "CLOUD_MERGED_ROUTES",
     "EDIT_MERGED_REASONS",
     "EDIT_REASON_BY_OUTCOME",
     "MAX_BOUND_TARGETS",

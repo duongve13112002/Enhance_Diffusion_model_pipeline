@@ -33,6 +33,7 @@ from image_correction.generation_references import (
     reference_record_ids,
 )
 from image_correction.merged_concept_evidence import (
+    CLOUD_MERGED_ROUTES,
     MERGED_CONCEPT_CONTRACT_VERSION,
     RULE_REASONS,
     MergedConceptEvidence,
@@ -65,7 +66,7 @@ if TYPE_CHECKING:
 _CONCEPT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _FAILURE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-_ROUTES: Final = frozenset({"local", "claude"})
+_ROUTES: Final = frozenset({"local", *CLOUD_MERGED_ROUTES})
 # Safety-bound precedence when several rule sources name one concept (the first wins; the
 # verdict is "excluded" whichever source speaks).
 _RULE_PRECEDENCE: Final = (
@@ -135,7 +136,7 @@ class MergedCallResult:
         if type(self.calls) is not int or self.calls < 0:
             raise ValueError("calls must be a non-negative integer")
         if self.route is not None and self.route not in _ROUTES:
-            raise ValueError("route must be local or claude")
+            raise ValueError("route must be local, claude or gemini")
         if self.model is not None and not 1 <= len(self.model) <= 256:
             raise ValueError("model must be a non-empty id")
         if any(
