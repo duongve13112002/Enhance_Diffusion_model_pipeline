@@ -66,6 +66,7 @@ from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import message
 from tests.unit.route_a_doubles import PoolDouble, concept, same, stage_for
 from tests.unit.test_generation_concept_selection import run
+from tests.unit.test_route_a_binding import CAT, HAT, apply_route
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
@@ -264,7 +265,6 @@ def _bound_record(requirement_ids: tuple[str, ...]) -> ConceptSelectionJobRecord
 
 
 def test_bound_assets_equal_the_final_bundles_assets_for_the_keyword() -> None:
-    from tests.unit.test_route_a_binding import CAT, HAT, apply_route
 
     binding = {"route_cat": ("cat-1", "cat-2"), "hat_c": ("hat-1",)}
     _, after = apply_route({"route_cat": "wanted", "hat_c": "wanted"}, binding)
@@ -292,7 +292,6 @@ def test_bound_assets_equal_the_final_bundles_assets_for_the_keyword() -> None:
 
 
 def test_a_vetoed_pick_records_only_the_assets_that_stayed_in_the_bundle() -> None:
-    from tests.unit.test_route_a_binding import CAT, apply_route
 
     binding = {"route_cat": ("cat-1", "cat-2"), "hat_c": ("hat-1",)}
     _, after = apply_route({"route_cat": "excluded", "hat_c": "wanted"}, binding)
@@ -304,7 +303,6 @@ def test_a_vetoed_pick_records_only_the_assets_that_stayed_in_the_bundle() -> No
 
 
 def test_a_refused_binding_and_an_unbound_pick_clear_every_asset() -> None:
-    from tests.unit.test_route_a_binding import CAT, HAT, apply_route
 
     _, after = apply_route({"hat_c": "wanted"}, {"hat_c": ("hat-1",)})
     refused = _bound_record((CAT, HAT))

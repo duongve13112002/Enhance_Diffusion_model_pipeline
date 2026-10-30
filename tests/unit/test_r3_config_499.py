@@ -52,6 +52,7 @@ from tests.knowledge_curator_support import (
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_non_runtime
 from tests.unit.test_knowledge_curator_import import NOW as IMPORT_NOW
+from tests.unit.test_knowledge_curator_import import _plan, _profile_in, _run, _two_images
 from tests.unit.test_reference_bundles import NOW, bundle_settings, ledger, result, retrieved
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -688,7 +689,6 @@ def test_cf6_a_second_import_under_another_cloud_use_never_rewrites_a_record(
     project_root: Path, project_tmp: Path
 ) -> None:
     from tests.knowledge_curator_support import make_store
-    from tests.unit.test_knowledge_curator_import import _plan, _profile_in, _run, _two_images
 
     folder = _two_images(project_tmp / "src")
     store = make_store(project_root, project_tmp)

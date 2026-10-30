@@ -207,6 +207,33 @@ def test_the_verifier_identity_and_deadline_are_the_windows() -> None:
     )
 
 
+def test_a_gemini_verifier_covers_edits_only_so_an_enabled_generation_pipeline_is_refused() -> None:
+    allowed = edit_raw()
+    assert allowed["generation_pipeline"]["enabled"] is False
+    assert load(allowed).generation_pipeline is not None
+    pipeline_on = with_path(edit_raw(), "generation_pipeline.enabled", True)
+    # A generator in qualification mode is enabled, so only the verifier rule can refuse.
+    pipeline_on["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (
+        "qualification"
+    )
+    # At load the window rule for the edit stages answers first (same invariant, older message).
+    refused(pipeline_on, "edit stages need a correction profile and exclude an enabled")
+
+
+def test_the_gemini_verifier_rule_itself_refuses_an_enabled_generation_pipeline() -> None:
+    # The verifier rule is a second line behind the window rule at load, so it is called directly
+    # on a loaded profile whose pipeline is switched on afterwards (no re-validation).
+    settings = load(edit_raw())
+    pipeline = settings.generation_pipeline
+    assert pipeline is not None and not pipeline.enabled
+    settings._validate_gemini_verifier(settings.verification)  # the allowed counterpart
+    on = settings.model_copy(
+        update={"generation_pipeline": pipeline.model_copy(update={"enabled": True})}
+    )
+    with pytest.raises(ValueError, match="no enabled generation_pipeline"):
+        on._validate_gemini_verifier(on.verification)
+
+
 def test_the_cloud_policy_and_images_are_required() -> None:
     refused(with_path(edit_raw(), "policy.allow_cloud", False), "allow_cloud")
     no_images = edit_raw()

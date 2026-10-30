@@ -47,6 +47,8 @@ from image_correction.vlm_selection import (
     role_settings,
     validate_role_call_identity,
 )
+from tests.unit.test_image_generation import client_settings, generated
+from tests.unit.test_image_generation import settings as generation_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 _origin = __import__("image_correction").__file__
@@ -506,8 +508,6 @@ async def test_generation_uses_plain_fallback_and_records_reason(
 ) -> None:
     from image_correction.image_generation import GenerationError, normalize_generation
     from image_correction.image_generation_client import AsyncImageGenerationClient
-    from tests.unit.test_image_generation import client_settings, generated
-    from tests.unit.test_image_generation import settings as generation_settings
 
     config = client_settings()
     sent = []

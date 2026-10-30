@@ -59,12 +59,16 @@ from tests.unit.test_missing_object_placement import (
     ABSENT,
     BENCH,
     CAT_PROMPT,
+    HIDDEN,
     LIMITS,
+    MISSING,
     SAT,
     WRONG,
+    add,
     approved,
     cat_ledger,
     cat_reply,
+    decide,
     verdicts,
 )
 from tests.unit.test_reviewed_ledger_simulation import _build, _envelope, _settings
@@ -530,7 +534,6 @@ def test_cancellation_during_placement_retains_reply_but_publishes_no_proposal()
 
 
 def test_a_plan_that_already_places_an_object_refuses_another_162b() -> None:
-    from tests.unit.test_missing_object_placement import MISSING, add, decide
 
     pairs = verdicts(SAT, SAT, MISSING, ABSENT)
     proposals = {2: add("cat")}
@@ -635,7 +638,6 @@ def test_a_taken_identifier_refuses_synthesis() -> None:
 
 
 def test_a_review_plan_or_a_cancelled_stage_never_changes_the_plan() -> None:
-    from tests.unit.test_missing_object_placement import HIDDEN
 
     review = _plan((SAT, HIDDEN, SAT, ABSENT))
     assert review.recommendation is Recommendation.REVIEW

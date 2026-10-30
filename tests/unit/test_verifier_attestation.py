@@ -43,6 +43,7 @@ from image_correction.verifier_attestation import (
 from image_correction.visual_verifier import VisualVerifier, VisualVerifierError
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import ROOT
+from tests.unit.test_count_routes import _generation_route
 from tests.unit.test_generation_verifier_select import (  # noqa: F401 (no_merged_step fixture)
     composed,
     load,
@@ -285,7 +286,6 @@ def _count_case() -> tuple[Any, Any, Any, Any, Any, str]:
 
 
 def _route_of(report: Any, provider: str) -> Any:
-    from tests.unit.test_count_routes import _generation_route
 
     return _generation_route(report, provider_id=provider)
 

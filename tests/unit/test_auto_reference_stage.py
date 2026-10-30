@@ -55,6 +55,7 @@ from tests.unit.test_correction_gate import (
     _gate_invocation,
     _reviewed_request,
 )
+from tests.unit.test_missing_object_placement import LIMITS
 from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
 
 PLANNER = planner_settings()
@@ -734,7 +735,6 @@ def test_audit_splits_reduce_the_placement_repair_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import image_correction.auto_reference_stage as stage_module
-    from tests.unit.test_missing_object_placement import LIMITS
 
     original, ledger = _ledger()
     harness = Harness(tmp_path, ledger, settings=_references(max_audit_reference_images=1))

@@ -31,6 +31,7 @@ from tests.config_factories import (
     generation_deadlines_payload,
     generation_store_payload,
 )
+from tests.unit.test_claude_escalation import overlaid
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = (
@@ -428,7 +429,6 @@ def test_enabling_the_pipeline_is_accepted_only_with_the_planner_and_a_qwen_veri
 
 
 def _escalated_payload(**roles: bool) -> dict[str, Any]:
-    from tests.unit.test_claude_escalation import overlaid
 
     payload = overlaid("dev")
     pipeline = payload["generation_pipeline"]

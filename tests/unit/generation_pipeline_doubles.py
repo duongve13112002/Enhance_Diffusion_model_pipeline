@@ -77,6 +77,7 @@ from tests.unit.generation_acceptance_doubles import (
     real_verifier,
     tags_ledger,
 )
+from tests.unit.test_generation_retrieval import PLANNER, _tags
 
 ROOT = Path(__file__).resolve().parents[2]
 GENERATOR = "flux2-klein"
@@ -226,8 +227,6 @@ class ScriptedStages:
         assert text == context.submission.prompt
         keyword_set = None
         if self.settings.retrieval.mode == "auto":
-            from tests.unit.test_generation_retrieval import PLANNER, _tags
-
             envelope, _ = _tags(text)
             enhanced = None
             if self.enhanced_tags is not None:
@@ -256,8 +255,6 @@ class ScriptedStages:
 
     def denied_texts(self, context: Any, plan: Any) -> tuple[str, ...] | None:
         if self.denied == "ledger":
-            from tests.unit.test_generation_retrieval import PLANNER
-
             return original_denied_texts(
                 plan.ledger,
                 original=original_prompt_envelope(context.job_id, context.submission.prompt),

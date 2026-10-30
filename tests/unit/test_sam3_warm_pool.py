@@ -37,6 +37,7 @@ from tests.config_factories import (
     managed_segmentation_settings,
     verification_settings,
 )
+from tests.unit.test_warm_pool_config import _pool
 
 GRACE = 0.4
 MIB = 1024 * 1024
@@ -516,7 +517,6 @@ def test_a_worker_is_warm_exactly_when_its_pool_fits_the_ram_budget(
 
 def _warm_settings(**overrides: Any) -> Any:
     payload = managed_segmentation_settings().model_dump(mode="python")
-    from tests.unit.test_warm_pool_config import _pool
 
     # B3: residency is ``resources.lifecycle`` (warm plus its idle timeout).
     payload["resources"]["lifecycle"] = {
@@ -543,7 +543,6 @@ def _resolved(project_tmp: Path, segmentation: Any) -> Any:
 
 
 def test_the_profile_values_reach_the_service_policy(project_tmp: Path) -> None:
-    from tests.unit.test_warm_pool_config import _pool
 
     pool = _pool(approval_decision="320b", profile_label="ops.warm-2")
     resolved = _resolved(project_tmp, _warm_settings(warm_pool=pool))

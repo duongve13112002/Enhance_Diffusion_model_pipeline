@@ -60,6 +60,7 @@ from tests.support.source_root import source_root
 from tests.unit.auto_reference_doubles import ScriptedJudge
 from tests.unit.test_auto_reference_execution import Stored, _prepare, _resolved, _support
 from tests.unit.test_auto_reference_revocation import revoke
+from tests.unit.test_auto_references import _passed
 from tests.unit.test_composite_pipeline import Editor, Visual, _profile, _strategy
 from tests.unit.test_correction_pipeline import technical_report
 from tests.unit.test_support_assembly import SamExecutor, _approved, _mask
@@ -472,8 +473,6 @@ def test_identity_split_calls_stop_once_a_revocation_commits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One dispatch covers every split identity call; none follows a committed revocation."""
-
-    from tests.unit.test_auto_references import _passed
 
     support = _support()
     stored = Stored(tmp_path, support)

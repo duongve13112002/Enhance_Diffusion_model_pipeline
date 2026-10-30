@@ -88,6 +88,8 @@ from tests.unit.test_generation_pipeline_runtime import (
     references_and_images,
     stages,
 )
+from tests.unit.test_generation_planner import EchoProvider
+from tests.unit.test_generation_planner import make_service as planner_service
 from tests.unit.test_generation_reference_verification import PAIR, retrieved
 from tests.unit.test_generation_retrieval import PLANNER
 from tests.unit.test_merged_vlm_references import GEN_BINDING
@@ -229,8 +231,6 @@ def test_merged_planning_errors_map_to_the_fixed_failure_codes(setup: str, code:
 
 def test_a_lone_surrogate_prompt_is_a_closed_input_refusal_in_every_mode() -> None:
     from image_correction.generation_pipeline import StageFailureError
-    from tests.unit.test_generation_planner import EchoProvider
-    from tests.unit.test_generation_planner import make_service as planner_service
 
     on, _step = merged_stages(TransportDouble(default=oracle({})))
     provider = EchoProvider()

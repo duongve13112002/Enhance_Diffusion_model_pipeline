@@ -71,6 +71,8 @@ from tests.unit.generation_pipeline_doubles import (
     resolved_submission,
 )
 from tests.unit.generation_retrieval_doubles import reference_record
+from tests.unit.test_generation_planner import EchoProvider
+from tests.unit.test_generation_planner import make_service as planner_service
 from tests.unit.test_generation_retrieval import PLANNER
 from tests.unit.test_planner_attempt_detail import PROMPT as DETAIL_PROMPT
 from tests.unit.test_planner_attempt_detail import analyse as detail_analyse
@@ -289,9 +291,6 @@ async def test_es01_every_planner_call_carries_the_job_id_as_the_escalation_id(
 @pytest.mark.asyncio
 async def test_a_tag_style_prompt_is_planned_by_the_model_and_names_its_planner() -> None:
     """Decision 247 (R-244): the planner-less shortcut would leave no identity and fail the job."""
-
-    from tests.unit.test_generation_planner import EchoProvider
-    from tests.unit.test_generation_planner import make_service as planner_service
 
     provider = EchoProvider()
     built, _, _ = stages(planner=planner_service(provider))

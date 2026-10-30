@@ -56,6 +56,7 @@ from tests.unit.generation_pipeline_doubles import (
     make_service,
     pipeline_settings,
 )
+from tests.unit.test_generation_correction_stage import StubCorrector
 from tests.unit.test_generation_pipeline_failures import ACTOR, manual_settings, until
 
 State = GenerationJobState
@@ -538,7 +539,6 @@ async def test_a_graceful_stop_during_a_correction_is_correction_interrupted_und
 ) -> None:
     from tests.unit.generation_acceptance_doubles import MISSING, ScriptedTransport
     from tests.unit.test_generation_correction_lifecycle import settings_for
-    from tests.unit.test_generation_correction_stage import StubCorrector
 
     settings = settings_for("auto", "always")
     stages = ScriptedStages(settings, transport=ScriptedTransport({"r0": MISSING}))

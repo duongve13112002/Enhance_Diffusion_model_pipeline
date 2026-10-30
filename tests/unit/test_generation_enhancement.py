@@ -59,6 +59,8 @@ from tests.unit.test_prompt_enhancement_modes import (
     ORIGINAL,
     GeneratorTokenizerDouble,
     enhancement_settings,
+    make_client,
+    plain_enhancer,
     reply,
     rewrite,
     tags_ledger,
@@ -1504,7 +1506,6 @@ async def test_wider_phrasing_in_a_trusted_prompt_a_label_or_the_original_is_ref
 async def test_the_legacy_client_refuses_a_generation_pipeline_enhancer_at_admission(
     tmp_path: Path, mode: str
 ) -> None:
-    from tests.unit.test_prompt_enhancement_modes import make_client
 
     client, sent = make_client(tmp_path, GenHarness(mode=mode).enhancer)
     async with client:
@@ -1518,7 +1519,6 @@ async def test_the_legacy_client_refuses_a_generation_pipeline_enhancer_at_admis
 
 @pytest.mark.asyncio
 async def test_the_legacy_client_still_admits_a_role_mode_enhancer(tmp_path: Path) -> None:
-    from tests.unit.test_prompt_enhancement_modes import make_client, plain_enhancer
 
     enhancer = plain_enhancer("caller_supplied")
     assert enhancer.generation_pipeline is False

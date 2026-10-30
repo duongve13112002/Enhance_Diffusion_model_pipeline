@@ -39,6 +39,7 @@ from image_correction.visual_composition import (
     PipelineVisualVerifier,
     visual_pipeline_verifier_from_settings,
 )
+from tests.unit import test_call_limit_null as pins
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
@@ -47,6 +48,7 @@ from tests.unit.generation_acceptance_doubles import (
     tags_ledger,
 )
 from tests.unit.test_claude_escalation import merged
+from tests.unit.test_generation_verifier_select import overlay_payload
 
 PROMPT, LEDGER = tags_ledger()
 KNOWN = tuple(VERIFIER_PROVIDER_RULES)
@@ -300,7 +302,6 @@ def test_the_arm_stacks_list_claude_with_the_tracked_overlay_and_their_count_beh
 ):
     # The 439 stack (Haiku plans and verifies, decisions 412, 439, 478, 491) after the attest
     # overlay: its verdicts attest, and its COUNT rows still need a bound qualification.
-    from tests.unit.test_generation_verifier_select import overlay_payload
 
     settings = RuntimeSettings.model_validate(overlay_payload())
     assert settings.verification.provider_id == "claude"
@@ -325,8 +326,6 @@ def test_writing_claude_into_the_list_moves_a_stack_by_that_one_leaf_only(
     # its list leaf is the previously pinned stack (decision 537: behaviour kept, evidence moved
     # recorded, nothing else).
     import hashlib
-
-    from tests.unit import test_call_limit_null as pins
 
     settings = pins.STACKS[attest_stack]()
     assert settings.verification.attesting_providers == ("local", "claude")

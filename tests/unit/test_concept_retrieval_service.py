@@ -34,6 +34,7 @@ from image_correction.config import KnowledgeConceptRetrievalSettings
 from image_correction.embedding_families import EmbeddingRunIdentity, qwen3_prompt_identity
 from image_correction.openai_embeddings import EmbeddingBatchResult
 from tests.unit.test_concept_catalog import NOW, rights_payload, simple_records, wrap
+from tests.unit.test_concept_model_pool import FakeSharedLeases, _paths, _warm
 from tests.unit.test_concept_retrieval_stack import (
     CONCEPTS,
     FOLDED,
@@ -537,7 +538,6 @@ def test_a_cold_warm_pool_fails_the_first_request_closed_and_serves_the_next(
 
     from image_correction.concept_model_pool import ConceptModelPool
     from image_correction.concept_pool_loaders import BoundedBackend, PoolModelLender
-    from tests.unit.test_concept_model_pool import FakeSharedLeases, _paths, _warm
 
     log: list[str] = []
     release = asyncio.Event()

@@ -38,6 +38,7 @@ from image_correction.config import (
     PostEditVerifier,
 )
 from image_correction.contracts import ImageSize
+from tests.unit import test_missing_object_placement as c2
 from tests.unit.reviewed_placement_fixtures import TEST_GUARD, PlacementFixture, placement_fixture
 
 LIMITS = AutomaticAddSettings(
@@ -260,7 +261,6 @@ def test_two_mugs_with_one_visible_adds_one_and_two_visible_is_refused() -> None
         placement_proposal_groups,
         validate_placement,
     )
-    from tests.unit import test_missing_object_placement as c2
 
     ledger = c2.make_ledger("two mugs", [("entity", "two mugs")], max_excerpt_units=16)
     limits_c2 = replace(c2.LIMITS, max_placements_per_audit=1)
@@ -359,7 +359,6 @@ def test_unestablished_total_is_terminal_whatever_the_model_named(text: str, tar
 def test_total_established_is_false_for_number_neutral_text(text: str, target: str) -> None:
     from image_correction.automatic_placement import _total_established
     from image_correction.observation_audit import PlacementGroup
-    from tests.unit import test_missing_object_placement as c2
 
     ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
     group = PlacementGroup(
@@ -391,7 +390,6 @@ def test_text_outside_the_english_grammar_is_terminal_with_a_specific_reason(tex
         automatic_reason_for_codes,
     )
     from image_correction.observation_audit import ledger_text_closed
-    from tests.unit import test_missing_object_placement as c2
 
     ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
     closed = text.isascii()
@@ -441,7 +439,6 @@ def test_total_one_is_used_only_when_the_text_certifies_it_property(
 ) -> None:
     from image_correction.automatic_placement import _total_established
     from image_correction.observation_audit import PlacementGroup, trusted_count, trusted_singular
-    from tests.unit import test_missing_object_placement as c2
 
     text = f"{lead}{noun}"
     ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
@@ -510,7 +507,6 @@ def test_ordinal_places_one_only_with_exactly_n_minus_one_visible_property(
 
 def test_ordinal_planner_stage_mismatch_maps_to_the_ordinal_reason() -> None:
     from image_correction.automatic_placement import automatic_reason_for_codes
-    from tests.unit import test_missing_object_placement as c2
 
     ordinal = c2.make_ledger("a second mug", [("entity", "a second mug")], max_excerpt_units=16)
     plain = c2.make_ledger("a mug", [("entity", "a mug")], max_excerpt_units=16)
@@ -612,7 +608,6 @@ _ORDINAL_FORMS = {
 @pytest.mark.parametrize(("word", "total"), sorted(_ORDINAL_FORMS.items(), key=lambda x: x[1]))
 def test_closed_ordinal_forms_are_read_from_ledger_text(word: str, total: int) -> None:
     from image_correction.observation_audit import ledger_ordinal
-    from tests.unit import test_missing_object_placement as c2
 
     text = f"a {word} mug"
     ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
@@ -622,7 +617,6 @@ def test_closed_ordinal_forms_are_read_from_ledger_text(word: str, total: int) -
 @pytest.mark.parametrize(("text", "total"), [("an eighth mug", 8), ("an 11th mug", 11)])
 def test_an_before_a_vowel_ordinal_is_read(text: str, total: int) -> None:
     from image_correction.observation_audit import ledger_ordinal
-    from tests.unit import test_missing_object_placement as c2
 
     ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
     assert ledger_ordinal(ledger) == total
@@ -632,7 +626,6 @@ def test_a_group_mixing_a_certified_singular_and_a_bare_plural_is_unestablished(
     # "a mug" certifies one, "mugs" does not: every requirement must certify the total.
     from image_correction.automatic_placement import _total_established
     from image_correction.observation_audit import PlacementGroup
-    from tests.unit import test_missing_object_placement as c2
 
     ledger = c2.make_ledger(
         "a mug and mugs", [("entity", "a mug"), ("entity", "mugs")], max_excerpt_units=16
@@ -653,7 +646,6 @@ def test_a_group_mixing_a_certified_singular_and_a_bare_plural_is_unestablished(
 )
 def test_text_outside_the_closed_ordinal_set_is_not_an_ordinal(text: str) -> None:
     from image_correction.observation_audit import ledger_ordinal
-    from tests.unit import test_missing_object_placement as c2
 
     ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
     expected = 2 if text == "second mug" else None
@@ -702,7 +694,6 @@ def _c2_group(text: str, target: str, *, ordinal_requests: bool) -> tuple[Any, A
     from dataclasses import replace
 
     from image_correction.observation_audit import placement_proposal_groups
-    from tests.unit import test_missing_object_placement as c2
 
     ledger = c2.make_ledger(text, [("entity", text)], max_excerpt_units=16)
     limits_c2 = replace(

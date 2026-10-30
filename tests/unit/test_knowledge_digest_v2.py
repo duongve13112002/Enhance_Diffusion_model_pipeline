@@ -40,6 +40,7 @@ from image_correction.openai_embeddings import (
     _OfficialAsyncEmbeddingTransport,
 )
 from tests.unit import test_embedding_role_header as wire
+from tests.unit import test_embedding_server_gemma2 as server
 from tests.unit import test_knowledge_auto_bundle_service as service
 from tests.unit import test_knowledge_auto_bundles as pure
 
@@ -585,7 +586,6 @@ def test_server_binds_opted_in_batches_without_changing_legacy_wire(
         EMBEDDING_IDENTITY_REQUEST_HEADER,
         EMBEDDING_IDENTITY_RESPONSE_HEADER,
     )
-    from tests.unit import test_embedding_server_gemma2 as server
 
     composition, _factory = server._compose(project_root, project_tmp)
     with TestClient(composition.app) as client:

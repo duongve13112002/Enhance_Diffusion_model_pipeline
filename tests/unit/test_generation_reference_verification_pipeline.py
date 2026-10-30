@@ -48,6 +48,7 @@ from tests.unit.test_generation_reference_verification import (
     ScriptedVerifier,
     retrieved,
     verdicts,
+    verify,
 )
 from tests.unit.test_generation_resume_pipeline import (
     CONFIG,
@@ -177,7 +178,6 @@ async def test_a_stage_result_that_is_not_this_bundles_verification_fails_closed
     def override(_bundle: Any) -> ReferenceVerificationResult:
         if kind == "exception":
             raise RuntimeError("stage bug")
-        from tests.unit.test_generation_reference_verification import verify
 
         return verify(
             ScriptedVerifier(), other, other_images, other_ledger, text="entity:cat, entity:dog"

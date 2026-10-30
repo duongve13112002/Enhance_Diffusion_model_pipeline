@@ -40,6 +40,7 @@ from image_correction.generation_untrusted_keywords import (
     judgement_record,
 )
 from image_correction.requirement_ledger import CoverageVerdict
+from tests.unit import test_generation_pipeline_runtime as runtime
 from tests.unit.auto_reference_doubles import NOW, Ref
 from tests.unit.generation_acceptance_doubles import count_ledger, tags_ledger
 from tests.unit.generation_pipeline_doubles import ScriptedStages, make_service, pipeline_settings
@@ -890,7 +891,6 @@ def test_the_prompt_contract_mirrors_the_code_owned_judge_template() -> None:
 
 @pytest.mark.asyncio
 async def test_the_runtime_appends_the_roster_and_never_runs_the_enhancer() -> None:
-    from tests.unit import test_generation_pipeline_runtime as runtime
 
     enhancer = runtime.FakeEnhancer()
     built, _, _ = runtime.stages(enhancer=enhancer)
@@ -907,7 +907,6 @@ async def test_the_runtime_appends_the_roster_and_never_runs_the_enhancer() -> N
 
 @pytest.mark.asyncio
 async def test_a_prompt_naming_an_image_index_drops_the_untrusted_references_with_one_cap() -> None:
-    from tests.unit import test_generation_pipeline_runtime as runtime
 
     built, _, _ = runtime.stages(enhancer=runtime.FakeEnhancer())
     records, images = runtime.references_and_images()

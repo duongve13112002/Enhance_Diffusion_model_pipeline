@@ -188,6 +188,9 @@ from image_correction.wp8_evaluation import (
 )
 from tests.registry_authority_fixtures import review_registry
 from tests.support.tracked_configs import copy_tracked_tree, tracked_configs
+from tests.unit import test_support_preview as plural_fixtures
+from tests.unit.test_plural_decision_codec import decision_document
+from tests.unit.test_reviewed_ledger_simulation import _build, _envelope, _settings
 from tests.unit.test_support_assembly import (
     PROMPT as VISIBLE_PROMPT,
 )
@@ -1367,7 +1370,6 @@ def test_area_caps(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _ledger(prompt: str, items: list[dict[str, Any]]) -> Any:
-    from tests.unit.test_reviewed_ledger_simulation import _build, _envelope
 
     original = _envelope(prompt)
     return original, _build(original, items)
@@ -1391,7 +1393,6 @@ def _plan_double(ledger: Any, hold_id: str) -> AuditPlan:
 
 
 def test_negative_scope_gate() -> None:
-    from tests.unit.test_reviewed_ledger_simulation import _settings
 
     affirmative = [
         {"segment": 0, "kind": "entity", "excerpt": "man"},
@@ -1437,7 +1438,6 @@ def test_negative_scope_gate() -> None:
 
 
 def _decision_document(version: int, relation: object = ...) -> dict[str, Any]:
-    from tests.unit.test_plural_decision_codec import decision_document
 
     document = decision_document(version=version)
     if relation is not ...:
@@ -1705,7 +1705,6 @@ def test_relation_mode_override_loads_from_a_profile(
 
 
 def _proposal_packet(decision: HumanPlanReview, config_sha256: str) -> bytes:
-    from tests.unit.test_plural_decision_codec import decision_document
 
     support = decision_document(decision, version=3)["support_evidence"]
     support |= {
@@ -1844,7 +1843,6 @@ async def test_proposal_cli_refuses_with_fixed_code_closes_runtime_and_writes_no
 
 def test_proposal_request_refuses_approval_fields_and_missing_preview() -> None:
     selection = base_case().selection.model_dump(mode="json")
-    from tests.unit.test_plural_decision_codec import decision_document
 
     support = decision_document(version=3)["support_evidence"]
     base = {
@@ -2688,7 +2686,6 @@ def test_hostile_str_subclass_cannot_change_relation_or_plural_authority() -> No
 def test_plural_evidence_owns_its_validated_decline() -> None:
     """Sol R3-F1 plural reproduction as a tracked regression."""
     from image_correction.audit_plan import EditOperationKind
-    from tests.unit import test_support_preview as plural_fixtures
 
     request, _, _ = plural_fixtures.frozen_request(operation=EditOperationKind.INTERACTION)
     assert request.evidence is not None
