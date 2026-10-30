@@ -144,6 +144,7 @@ async def test_a_local_job_record_carries_the_transfers_of_an_oversized_referenc
             real_verifier(visual),  # type: ignore[arg-type]
             provider_id="qwen",
             model_id="qwen-model",
+            attesting_providers=("local",),
             transfers=visual.image_transfers,
         ),
     )

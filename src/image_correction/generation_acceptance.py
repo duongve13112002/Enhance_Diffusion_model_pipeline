@@ -1177,6 +1177,10 @@ def judge_candidate(
             absent.append("visual_verification_missing")
         if verification_failure is not None:
             absent.append(f"verification_failed_{_code(verification_failure)}")
+            if verification_failure == VERIFIER_NOT_LISTED_REASON:
+                # Decision 537: the verifier was refused before any call; same visible reason as
+                # an unlisted report (``verifier_listed`` stays False).
+                absent.append(VERIFIER_NOT_LISTED_REASON)
     else:
         provenance = report_used.provenance
         if (

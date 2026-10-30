@@ -1589,6 +1589,7 @@ def build_production_stages(
             verifier,
             provider_id=qwen_settings.verifier_provider_id,
             model_id=qwen_settings.verifier_model_id,
+            attesting_providers=settings.verification.attesting_providers,
             transfers=transport.image_transfers,
         )
     retrieval = pipeline.retrieval
