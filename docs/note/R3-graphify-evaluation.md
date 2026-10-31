@@ -1,6 +1,6 @@
 # Graphify evaluation (agent tooling, not runtime)
 
-Status: desk research 2026-10-31 (README and release list read; nothing installed, nothing run). Source: <https://github.com/Graphify-Labs/graphify> (Apache-2.0; PyPI package `graphifyy`, double y; releases several per week, v0.9.99 on 2026-10-30).
+Status: desk research, then a PM trial on 2026-10-31 (decision 552; results below). The worker trial is still pending. Source: <https://github.com/Graphify-Labs/graphify> (Apache-2.0; PyPI package `graphifyy`, double y; releases several per week, v0.9.99 on 2026-10-30).
 
 ## What it is
 
@@ -24,3 +24,12 @@ A CLI plus assistant skill that turns a repository into a knowledge graph (`grap
 1. Project-local tools venv (for example `.venv-tools/`, Git-ignored), `python -m pip install graphifyy==<pinned>`; never the runtime `.venv` (it would add tree-sitter and may move `networkx` 3.6.1).
 2. `GRAPHIFY_BACKEND=none`, `GRAPHIFY_QUERY_LOG_DISABLE=1`, code-only extract of `src/`, `scripts/`, `tools/`; output under `.cache/graphify/`.
 3. Measure on 5 past questions (callers of a changed function, modules a change touches, etc.): answer correct vs grep, tokens and minutes. Adopt only if it is correct and clearly cheaper; then a brief line tells workers they may use it, grep still mandatory for string couplings.
+
+## PM trial result (v0.9.92, `.venv-tools/`, graph in `.tmp/graphify-trial/`)
+
+- Build: `extract . --code-only --max-workers 2`, 207 s, 2027 files, 72,903 nodes, 281,422 edges. Nothing was written to the user profile (no `~/.graphify`, no query log). A change needs `graphify update` before the graph is current again, and each worktree needs its own graph.
+- `explain "classify_planner_validation_error()"`: correct and complete, about 1.5K characters. It names the calling functions (`.complete()` at claude_client L942, `_validate_plan()` at merged_vlm_contract L653), which grep (about 0.7K characters) shows only as bare lines.
+- `explain "planner_schema_diagnostics.py"`: it found the 8 AST importers but **missed 5 of the 13 files** grep finds: the FLUX and evidence source lists (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`) and `test_evidence_hash_scopes`. Those 5 are exactly the files that trigger a FLUX requal.
+- `path ClaudeStageClient RequirementPlannerPayload`: a 3-hop path through an INFERRED edge; not useful.
+- `query` in plain language: keyword noise (unrelated tests, config modules). The FLUX-list question returned 976 nodes, truncated, with no answer.
+- Verdict so far: `explain` on a known symbol is a small gain (call structure in one call). It is not cheaper overall, and it misses this repository's riskiest couplings, so it can replace no grep. Not adopted as a default. It may be offered as an optional aid only if the worker trial shows a clear win.
