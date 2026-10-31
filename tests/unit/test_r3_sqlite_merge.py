@@ -152,18 +152,21 @@ def test_cancel_during_reference_worker_revokes_and_drains(tmp_path, monkeypatch
 
     async def run():
         task = asyncio.create_task(adapter.edit(request, compile_gemini_instruction(request)))
+        # A loaded CI runner can take long to reach the hand-off; a missed wait must fail as
+        # such, not as "DID NOT RAISE" after the uncancelled edit finishes normally.
+        reached = await asyncio.to_thread(entered.wait, 120)
         try:
-            async with asyncio.timeout(30):
-                while not entered.is_set():
-                    await asyncio.sleep(0)
+            assert reached, "the reference worker never reached the hand-off"
             task.cancel()
             assert not captured[0][1].live()
             await asyncio.sleep(0)
             assert not task.done()
         finally:
             resume.set()
-            with pytest.raises(asyncio.CancelledError):
-                await task
+            if not reached:
+                task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
     prepared.use.dispatch(lambda: asyncio.run(run()))
     release = captured[0][0]
