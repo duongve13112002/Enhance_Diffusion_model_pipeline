@@ -211,6 +211,30 @@ async def test_a_claude_ledger_that_is_also_untrusted_keeps_the_local_refusal(
 
 
 @pytest.mark.asyncio
+async def test_a_local_refusal_other_than_untrusted_makes_no_claude_call(tmp_path: Path) -> None:
+    controller, store, factory = controller_for(tmp_path, message(reply(FOX_ITEMS)))
+    # The local ledger covers everything but retypes the negation: a real rejection, not an
+    # untrusted one, so Claude must not be asked and cannot override it.
+    dropped = (
+        ("entity", "fox"),
+        ("attribute", "a red fox"),
+        ("attribute", "no hat"),
+        ("global", "twilight"),
+    )
+    local = LocalEnhancerDouble(
+        {REWRITE_STAGE: [rewrite(EQUIVALENT)], LEDGER_STAGE: [reply(dropped)]}
+    )
+    result = await run(build_enhancer(controller, local))
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] != "candidate_ledger_untrusted"
+    assert result.lineage["reason"] != "ledger_additive_verified"
+    assert result.lineage["verified"] is False
+    assert factory.calls == [] and factory.client.calls == []
+    assert "claude_ledger_recheck" not in result.lineage
+    assert store.escalation_counts(JOB)["successful_24h"] == 0
+
+
+@pytest.mark.asyncio
 async def test_a_claude_ledger_that_shows_a_real_difference_rejects_with_its_own_reason(
     tmp_path: Path,
 ) -> None:

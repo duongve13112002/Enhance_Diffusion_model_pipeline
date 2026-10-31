@@ -124,3 +124,50 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
   - `... 27 more lines`
 - last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-v20-enh\tests\unit\test_attest_listing_paths.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-v20-enh\tests\unit\test_vlm_provider_neutral.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-v20-enh\tests\unit\test_auto_reference_off_golden.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-v20-enh\tests\unit\test_object_fit_config.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-v20-enh\.tmp\t-v20-enh\pairs.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-v20-enh\.tmp\t-v20-enh\digests.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-v20-enh\tasks\R3_V20_ENH_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-v20-enh\tests\unit\test_claude_ledger_recheck.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-v20-enh\.tmp\t-v20-enh\mutants.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-v20-enh\tests\unit\test_planner_schema_diagnostics.py`
 - last assistant text: The full test run (579 files) is still going. The next steps are waiting on it: the mutants, a rerun of the two test files I edited, and the final reply.
+
+## Review R1 (decision 112; single pass; reviewer Sonnet 5.5; revision `38f36b43` vs base `a266cd91`; read-only, no Git write, no network, no live call, `.secrets/` untouched)
+
+**Verdict: no P0, P1 or P2 finding. Accept; three P3 items (one test gap with a surviving mutant) go to the PM as residuals.**
+
+### Findings
+
+| # | Sev | Where | Finding | Evidence |
+|---|---|---|---|---|
+| 1 | P3 (test gap) | `tests/unit/test_claude_ledger_recheck.py` (missing test); gate at `prompt_enhancement.py:1537` and `:1191-1195` | Nothing pins that a local refusal other than `candidate_ledger_untrusted` makes **no** paid call. Mutant A2 (both gates loosened: `verdict[0] is None` and `outcome[0] is None`) SURVIVES the 219 tests of `test_claude_ledger_recheck`, `test_prompt_enhancement_modes`, `test_generation_enhancement`. Impact if the gate regressed: a legitimately rejected rewrite (local ledger shows a dropped negation, reason `requirement_dropped`) costs one Claude call and is then ACCEPTED (`ledger_additive_verified`), overriding the local rejection. | reproduced: scratch test (local `LEDGER_STAGE` reply drops "no hat", Claude double returns the faithful ledger, switch on): real code gives `requirement_dropped`, 0 Claude calls, ledger `successful_24h == 0` (pass); mutant gives an accepted prompt and 1 call (fail). Minimal fix: add that test (about 12 lines, helpers already in the file). The single-gate mutants are equivalent (the slot gate and the `enhance` gate are redundant by design). |
+| 2 | P3 (unmeasured) | `requirement_planner.py:1752-1753` | The condensation (a) is not wording-only: "the change **repairing** its excerpt would make" became "the change its excerpt asks for". The repair framing is how `change_kind` feeds the edit side; the implementer's "same" is a judgement. Word-level diff of the rendered V19 vs V20 text otherwise matches the task file's list (a)-(g) exactly; no other V19 rule is dropped; "Use contract_version 3. " and "Return exactly one JSON object matching OUTPUT_SCHEMA." are byte-exact once each. | reproduced (difflib on the raw templates: 3186 to 3207 bytes, 11 opcodes, all listed); effect on live `change_kind` choice is `not_run`. Suggest: the retest reader also compares the `change_kind` values of the two cells with the V19 cells, or restore "repairing" if a byte can be found elsewhere. |
+| 3 | P3 (doc) | `contracts/REQUIREMENT_PLANNER.md` (V20 section), "One sentence (84 bytes)" | The sentence is 85 bytes without its trailing space (`wc -c`). | reproduced |
+
+No-action note: the `allow_cloud` clause of the new load check (`config.py:12519`) is unreachable behind the earlier "Claude requires policy.allow_cloud" rule (mutant dropping it SURVIVES, equivalent); it is harmless defence in depth.
+
+### Probes and mutants (all on `.tmp/r-v20-review/` copies, now deleted)
+- Headroom: `test_planner_wf_fix` 17 passed (15 profiles, system text 3726, min slack 4, `bound + output + image < slot` strict). Independent diff of old/new `_PLANNER_SYSTEM_TEXT`: see finding 2.
+- V20 shape through the real resolver (`ledger_from_planner_payload`): count/event/relation without `depends_on` next to a quoted identity gives `complete / trusted`, no diagnostics (3 prompts).
+- Digest pins: `dev.yaml` and `linux-h200.yaml` resolved payload with `claude_ledger_recheck` deleted reproduces the old pins `017c9759...` and `e3e0e0b6...` (True, True); `test_vlm_provider_neutral` deletes the key before comparing the older table. The key is the only cause of the 37 moves (two recomputed, the rest by the same mechanism and by the 488-test run below).
+- Schema codes: adversarial reply (model-controlled keys, kind and segment values, long strings) classifies to fixed labels only (`requirements.item.unknown`, `field_extra`, ...); no input text in the classification; `PlannerAttemptEvidence` refuses the labels on SUCCEEDED, on RESPONSE_FAILURE without digest and on PROVIDER_FAILURE. Repair accounting: `_primary_repair_due` still repairs only SCHEMA/DOMAIN/INCOMPLETE with a stored reply, so a Claude `RESPONSE_FAILURE` with codes triggers no repair and no extra paid call; `attempts[-1].schema_error_codes` feeds a repair prompt only after a stored-reply failure, as before.
+- Retest script: dry run `--design v20-e2e027` prints the 2 planned cells and nothing else (no runtime built, no file written, `git status` clean); `--live` without `--max-calls` is refused (`1 <= max_calls <= manifest.max_calls`) before any runtime exists; two caps in force: `order[:max_calls]` plus the window ledger `max_successful_calls == 2` in its own sqlite path, plus the one-call-per-cell observer. The `min(limit, max_calls)` role-limit loop cannot see a null (the base overlay sets all three limits to integers).
+- Focused runs: 488 passed (`test_claude_ledger_recheck`, `test_prompt_enhancement_modes`, `test_generation_enhancement`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`); 249 passed (`test_planner_effort_ab`, `test_planner_binding`, `test_planner_schema_diagnostics`, `test_claude_client`, `test_merged_vlm_plan_authority`).
+- Mutants (3): A2 recheck gates loosened SURVIVED (finding 1); C evidence validator without the outcome condition KILLED (`test_a_received_response_failure_may_carry_schema_labels_and_nothing_else_may`); D `allow_cloud` clause dropped SURVIVED, equivalent (see note). Unrun: further mutants (cap of 3).
+
+### Item 5: the 6 subprocess tests (reasoned, not run)
+`test_auto_reference_revocation` asserts in its child that `image_correction.__file__` lies under the worktree `source_root()`; the child gets the canonical editable install, so it fails in a worktree for that reason alone. `test_b3_cluster_smoke` and `test_r3_precision` spawn children that use `configs/services/*.example.yaml` and torch precision helpers, none of which contains `generation_pipeline` or the planner text, and none imports a changed module's changed behaviour. After the merge the canonical `src` is this change, so the child and the profile agree. Expected to pass on the PM's CI; not proven here.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| V20 prompt vs V19, headroom on 15 profiles | clean except P3 #2, #3 |
+| Schema codes: leakage, fail-closed, repair accounting (Claude planner + merged) | clean |
+| `claude_ledger_recheck` off = no change, on refusals, rewrite guard, budget, no attestation | clean; test gap P3 #1 |
+| Digest pins | clean (recomputed 2 with key reverted) |
+| Subprocess tests | reasoned, no blocker |
+| Retest script/overlay caps, nothing live without `--live` | clean |
+| Security/secrets, lifecycle/cleanup (recheck uses the existing controller, no new handle) | clean |
+| Docs (contracts, prompts, configs README) | one nit (#3) |
+| Configuration audit rows | consistent with the code; the "Which untrusted ledgers" row is protocol-bound but untested (finding 1) |
+
+## Fix P3 (T-V20-P3; Step 0: none, PM-specified)
+
+- Finding 1: added `test_a_local_refusal_other_than_untrusted_makes_no_claude_call` to `tests/unit/test_claude_ledger_recheck.py` (local ledger retypes "no hat"; asserts no Claude factory/client call, reason is neither `candidate_ledger_untrusted` nor `ledger_additive_verified`, ledger `successful_24h == 0`). Source unchanged; current code is correct.
+- Mutant A2 (`verdict[0] is None` at :1537 and `outcome[0] is None` at :1193) on a scratch copy: the new test FAILED (mutant killed), 20 others passed. Scratch deleted.
+- Finding 3: `contracts/REQUIREMENT_PLANNER.md` 84 -> 85 bytes; the only "84 bytes" V20 statement found by grep.
+- Focused run (`test_slot.py`, `-n 2`): `test_claude_ledger_recheck`, `test_prompt_enhancement_modes`, `test_generation_enhancement`: 220 passed. `ruff format --check`: "1 file already formatted"; `ruff check`: all checks passed.
