@@ -8,6 +8,9 @@ Own small FastAPI service, plain HTML, no heavy new library, loopback only (SSH 
 ## This attempt: Step 0 only (decision 336)
 Write `## Step 0` here: unknowns, at most 5 ranked questions (each with a recommended answer and why), and a plan with a checkable finish line: modules/files, how it reuses the e2e driver (`scripts/r3_e2e/`) and existing service clients instead of re-implementing them, profile listing/validation, paid-call ledger read (remaining calls) and confirm gate, label storage format and how R-261 reporting reads it, loopback bind + service-key handling, concurrency (two runs at once), lifecycle (no service left running), tests (CPU, labelled doubles), Configuration impact, Research evidence table. Then STOP; the PM reads the plan before any code.
 
+## User answers (2026-10-31, `q-20261031-test-ui-plan`)
+"Ok hết nha nhưng với 5 thì bạn cho tui 1 cái config dùng haiku nha tui sẽ cho chi phí sau nha": 1A (new HTTP edit client), 2A (full details: add read-only details to the services; FLUX requal + 2 reviewers), 3A (ledger read on the service host, unreadable = refused), 4A (labels in `runs/test-ui/`, R-261 only via export). 5: the 8 GB set PLUS one Haiku profile entry; its call count/cost comes from the user later, so the entry ships with no window granted and the paid gate refuses it (fail closed) until the user's go sets the window.
+
 ## Step 0 (2026-10-31, scout, read-only; nothing run, no code)
 
 Citations are `file:line` at base `a266cd91`. "Assumption" = not verified in code.
