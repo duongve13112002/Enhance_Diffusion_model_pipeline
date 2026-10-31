@@ -269,8 +269,8 @@ def escalation_label_admitted(role: str, trigger: str) -> bool:
 CLAUDE_USD_MONTH = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])")
 CLAUDE_MODEL_ID = re.compile(r"claude-[a-z0-9.-]{3,64}")
 CLAUDE_AUDIT_ESCALATION_UNSUPPORTED = (
-    "claude-audit-escalation-unsupported: Claude audit is unsupported until a "
-    "provider-neutral audit receipt exists (R-093, decision 202j)"
+    "claude-audit-escalation-unsupported: audit is a role selected by "
+    "requirement_planner.audit_provider_id and is never an escalation (R-093, decision 555)"
 )
 
 

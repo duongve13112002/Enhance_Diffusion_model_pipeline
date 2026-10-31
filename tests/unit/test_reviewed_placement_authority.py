@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import pickle
@@ -40,6 +41,7 @@ from image_correction.editor_contracts import (
     EditRequest,
     ImagePayload,
 )
+from image_correction.evaluation_replay import PlannerEvidenceSource
 from image_correction.placement_authority import (
     _PLACEMENT_RESOLUTION_KEY,
     RegistryResolvedPlacement,
@@ -566,3 +568,141 @@ async def test_registry_compares_every_lineage_leaf_to_frozen_counterpart(
         assert not calls
     finally:
         await composition.runtime.close()
+
+
+CLOUD_MODEL = "cloud-audit-model"
+
+
+def cloud_receipt_payload(provider: str, model: str = CLOUD_MODEL) -> dict[str, Any]:
+    """A v2 receipt as stored data only; no provider or response path is opened."""
+
+    return {
+        "schema_version": "audit-execution-v2",
+        "provider_id": provider,
+        "evidence_source": f"{provider}_live",
+        "request_id": "job-1",
+        "source_sha256": "1" * 64,
+        "original_prompt_sha256": "2" * 64,
+        "plan_sha256": "3" * 64,
+        "model_id": model,
+        "protocol": "observation_first_v1",
+        "calls": [
+            {
+                "stage": "observations",
+                "prompt_revision": "test-only",
+                "call_id_sha256": "a" * 64,
+                "request_sha256": "b" * 64,
+                "response_sha256": "e" * 64,
+                "response_artifact_relative_path": "test-only/audit.txt",
+                "answering_model_id": model,
+                "identity_verified": True,
+            }
+        ],
+    }
+
+
+# (stored provider, provenance provider, provenance model, provenance source, accepted)
+CLOUD_PROVENANCE_CASES = [
+    ("claude", "claude", CLOUD_MODEL, PlannerEvidenceSource.CLAUDE_LIVE, True),
+    ("gemini", "gemini", CLOUD_MODEL, PlannerEvidenceSource.GEMINI_LIVE, True),
+    ("claude", "gemini", CLOUD_MODEL, PlannerEvidenceSource.GEMINI_LIVE, False),
+    ("claude", "claude", CLOUD_MODEL, PlannerEvidenceSource.GEMINI_LIVE, False),
+    ("claude", "claude", "another-model", PlannerEvidenceSource.CLAUDE_LIVE, False),
+    ("claude", "local", CLOUD_MODEL, PlannerEvidenceSource.CLAUDE_LIVE, False),
+]
+
+
+@pytest.mark.parametrize("path", ["human", "automatic"])
+@pytest.mark.parametrize(
+    ("stored_provider", "provider", "model", "source", "accepted"),
+    CLOUD_PROVENANCE_CASES,
+    ids=[
+        "claude-ok",
+        "gemini-ok",
+        "provider-mismatch",
+        "source-mismatch",
+        "model-mismatch",
+        "local-provenance",
+    ],
+)
+def test_cloud_provenance_under_a_placement_authority_is_the_authoritys_own_receipt(
+    path: str,
+    stored_provider: str,
+    provider: str,
+    model: str,
+    source: PlannerEvidenceSource,
+    accepted: bool,
+    tmp_path: Path,
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Decision 555: Claude/Gemini provenance must name the receipt that placed this authority.
+
+    The stored side is a cloud audit of ``stored_provider`` (model ``cloud-audit-model``).
+    Labelled doubles replace only the reads of that stored receipt; the comparison itself is the
+    registry's.
+    """
+
+    from types import SimpleNamespace
+
+    import image_correction.reviewed_placement as placement_module
+    from tests.unit.test_reviewed_placement import integrated
+
+    composition, _fixture, _ = integrated(tmp_path, project_root, monkeypatch)
+    registry = composition.registry
+    authorization = SimpleNamespace(job_id="child-1", actor_id="actor-1")
+    provenance = SimpleNamespace(
+        planner_provider_id=provider, planner_model_id=model, evidence_source=source
+    )
+    authority = fixture_authority(
+        placement_payload(),
+        proposal_id="automatic-proposal-1" if path == "automatic" else "proposal-1",
+    )
+    receipt = cloud_receipt_payload(stored_provider)
+    if path == "human":
+        stored = SimpleNamespace(planner_provider_id=stored_provider, planner_model_id=CLOUD_MODEL)
+        monkeypatch.setattr(placement_module, "validate_stored_proposal", lambda *_a, **_k: stored)
+    else:
+        evidence = json.dumps({"placement_receipt": receipt}).encode()
+        monkeypatch.setattr(
+            registry,
+            "_verified_automatic",
+            lambda *_a, **_k: (SimpleNamespace(planning_evidence=evidence), None),
+        )
+    bind = cast(Any, registry)._bind_cloud_provenance
+    try:
+        if accepted:
+            bind(authorization, provenance, authority)
+        else:
+            with pytest.raises(ReviewedAuthorizationError, match="audit receipt binding changed"):
+                bind(authorization, provenance, authority)
+    finally:
+        asyncio.run(composition.runtime.close())
+
+
+@pytest.mark.parametrize("path", ["human", "automatic"])
+def test_cloud_provenance_is_refused_when_the_authoritys_receipt_cannot_be_read(
+    path: str, tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from tests.unit.test_reviewed_placement import integrated
+
+    composition, _fixture, _ = integrated(tmp_path, project_root, monkeypatch)
+    registry = composition.registry
+    authority = fixture_authority(
+        placement_payload(),
+        proposal_id="automatic-proposal-1" if path == "automatic" else "no-such-proposal",
+    )
+    provenance = SimpleNamespace(
+        planner_provider_id="claude",
+        planner_model_id=CLOUD_MODEL,
+        evidence_source=PlannerEvidenceSource.CLAUDE_LIVE,
+    )
+    try:
+        with pytest.raises(ReviewedAuthorizationError, match="audit receipt binding changed"):
+            cast(Any, registry)._bind_cloud_provenance(
+                SimpleNamespace(job_id="child-1", actor_id="actor-1"), provenance, authority
+            )
+    finally:
+        asyncio.run(composition.runtime.close())

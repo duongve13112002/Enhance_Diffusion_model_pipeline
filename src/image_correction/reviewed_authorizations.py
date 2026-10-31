@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Never, Self, get_type
 from weakref import WeakKeyDictionary
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+from image_correction.vlm_provider_ids import same_stored_identity
 from image_correction.vlm_selection import configured_planner_identity
 from image_correction.wait_limits import bounded_offset
 
@@ -1004,6 +1005,79 @@ class ReviewedExecutionRegistry:
             _key=_PLACEMENT_RESOLUTION_KEY,
         )
 
+    def _bind_cloud_provenance(
+        self,
+        authorization: ReviewedExecutionAuthorization,
+        provenance: ReviewedPlanProvenance,
+        authority: RegistryResolvedPlacement,
+    ) -> None:
+        """Decision 555: Claude/Gemini provenance names the audit receipt of this authority.
+
+        The bundle of a placement child holds no receipt, so the provider, model and evidence
+        source the provenance claims are compared with the stored planning evidence of the
+        authority itself: the proposal (human placement, whose stored receipt it already matched)
+        or the planning evidence's receipt (automatic placement).
+        """
+
+        from image_correction.audit_receipt import (
+            AUDIT_EVIDENCE_SOURCES,
+            AuditReceiptError,
+            audit_receipt_view,
+            parse_audit_receipt,
+        )
+        from image_correction.automatic_placement import AUTOMATIC_PROPOSAL_PREFIX
+        from image_correction.reviewed_placement import (
+            strict_placement_json,
+            validate_stored_proposal,
+        )
+
+        correction = (
+            self._resolved.settings.correction
+            if isinstance(self._resolved, ResolvedRuntimeSettings)
+            else None
+        )
+        if correction is None:
+            raise ReviewedAuthorizationError("authorization audit receipt binding changed")
+        limit = correction.service.max_metadata_bytes
+        source: str | None
+        try:
+            if authority.proposal_id.startswith(AUTOMATIC_PROPOSAL_PREFIX):
+                found = self._verified_automatic(
+                    authorization.job_id, actor_id=authorization.actor_id
+                )
+                if found is None:
+                    raise ValueError("automatic placement evidence is unavailable")
+                raw = strict_placement_json(found[0].planning_evidence, max_bytes=limit)
+                view = audit_receipt_view(parse_audit_receipt(raw.get("placement_receipt")))
+                provider, model, source = view.provider_id, view.model_id, view.evidence_source
+            else:
+                proposal = validate_stored_proposal(
+                    self._store,
+                    authority.proposal_id,
+                    config_sha256=self._config_sha256,
+                    evaluated_at=self._now(),
+                    max_metadata_bytes=limit,
+                )
+                provider, model = proposal.planner_provider_id, proposal.planner_model_id
+                source = AUDIT_EVIDENCE_SOURCES.get(provider)
+            expected_source = planner_evidence_source(source or "")
+        except (
+            AuditReceiptError,
+            ValueError,
+            TypeError,
+            KeyError,
+            CorrectionJobStoreError,
+        ) as error:
+            raise ReviewedAuthorizationError(
+                "authorization audit receipt binding changed"
+            ) from error
+        if (
+            not same_stored_identity(provenance.planner_provider_id, provider)
+            or provenance.planner_model_id != model
+            or provenance.evidence_source is not expected_source
+        ):
+            raise ReviewedAuthorizationError("authorization audit receipt binding changed")
+
     def _validate_automatic_support(
         self,
         authorization: ReviewedExecutionAuthorization,
@@ -1863,12 +1937,14 @@ class ReviewedExecutionRegistry:
             and provenance.evidence_source
             in {PlannerEvidenceSource.CLAUDE_LIVE, PlannerEvidenceSource.GEMINI_LIVE}
             and ledger_lineage is None
-            and self.resolve_placement(authorization.job_id, actor_id=authorization.actor_id)
-            is None
+            and type(self.resolve_placement(authorization.job_id, actor_id=authorization.actor_id))
+            is not RegistryResolvedPlacement
         ):
             # A cloud-audited plan with no receipt in its bundle is executable only under the
-            # registry placement authority whose own evidence holds the receipt (decision 555);
-            # a stripped bundle never keeps the live provenance.
+            # registry placement authority whose own evidence holds the receipt (decision 555),
+            # and ``_bind_cloud_provenance`` ties the provenance to that receipt. The editor-placed
+            # authority holds none (its receipt is the bundle's), so a stripped bundle never keeps
+            # the live provenance.
             raise ReviewedAuthorizationError("authorization audit receipt binding changed")
         if (
             support.job_id != authorization.job_id
@@ -2009,6 +2085,12 @@ class ReviewedExecutionRegistry:
             raise ReviewedAuthorizationError("authorization placement scope changed")
         from image_correction.automatic_placement import AUTOMATIC_PROPOSAL_PREFIX
 
+        if placement_authority is not None and provenance.evidence_source in {
+            PlannerEvidenceSource.CLAUDE_LIVE,
+            PlannerEvidenceSource.GEMINI_LIVE,
+        }:
+            # The QWEN_LIVE tolerance is unchanged (no receipt tie for a local audit here).
+            self._bind_cloud_provenance(authorization, provenance, placement_authority)
         if placement_authority is not None and placement_authority.proposal_id.startswith(
             AUTOMATIC_PROPOSAL_PREFIX
         ):

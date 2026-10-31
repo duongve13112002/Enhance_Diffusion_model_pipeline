@@ -336,6 +336,24 @@ def test_the_gemini_job_cap_must_hold_the_audit_beside_the_other_edit_stages() -
     RuntimeSettings.model_validate(gemini_audit(max_calls_per_job=4))
 
 
+@pytest.mark.parametrize(("calls", "fits"), [(1, False), (2, True), (None, True)])
+def test_the_gemini_window_limit_must_hold_an_observation_first_audit(
+    calls: int | None, fits: bool
+) -> None:
+    raw = gemini_audit()
+    raw["gemini_vlm"]["window"]["max_window_calls"] = calls
+    if fits:
+        RuntimeSettings.model_validate(raw)
+    else:
+        refused(raw, "window.max_window_calls cannot hold one audit")
+
+
+def test_the_gemini_window_limit_holds_one_full_plan_call() -> None:
+    raw = observation_first_only(gemini_audit())
+    raw["gemini_vlm"]["window"]["max_window_calls"] = 1
+    RuntimeSettings.model_validate(raw)
+
+
 def test_the_gemini_audit_needs_the_images_block() -> None:
     raw = gemini_audit()
     raw["gemini_vlm"]["send_images"] = False

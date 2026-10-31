@@ -12156,6 +12156,12 @@ class RuntimeSettings(FrozenConfigModel):
                 "gemini_vlm audit limits cannot hold one audit of the configured protocol "
                 f"({minimum} calls) beside the other edit stages of the job"
             )
+        # The window caps every stage together: it must hold at least one audit of the protocol.
+        if not fits_within(minimum, block.window.max_window_calls):
+            raise ValueError(
+                "gemini_vlm.window.max_window_calls cannot hold one audit of the configured "
+                f"protocol ({minimum} calls)"
+            )
         return self
 
     @model_validator(mode="after")

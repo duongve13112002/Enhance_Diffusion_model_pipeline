@@ -85,6 +85,7 @@ from image_correction.auto_reference_negation_judge import (
     run_negation_judgement,
 )
 from image_correction.auto_reference_synthesis import (
+    PLACEMENT_ALLOW_CLOUD,
     PLACEMENT_ORIGINAL_PROMPT_SHA256,
     PlacementSupport,
     PlacementTransport,
@@ -418,11 +419,12 @@ class AutoReferenceStage:
                 max_extra_calls=request.policy.extra_vlm_calls_left(audit_extra_spent),
             )
         )
-        # Decision 555: a cloud placement transport names the job by this digest (the audit that
-        # came first under the same policy already required the cloud to be allowed).
+        # Decision 555: a cloud placement transport names the job by this digest and is told the
+        # request policy's cloud permission itself (it refuses without it, whatever ran before).
         digest_token = PLACEMENT_ORIGINAL_PROMPT_SHA256.set(
             hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
         )
+        cloud_token = PLACEMENT_ALLOW_CLOUD.set(request.policy.allow_cloud is True)
         try:
             decided = plan_reference_edits(
                 planned,
@@ -439,6 +441,7 @@ class AutoReferenceStage:
                 cancelled=cancelled,
             )
         finally:
+            PLACEMENT_ALLOW_CLOUD.reset(cloud_token)
             PLACEMENT_ORIGINAL_PROMPT_SHA256.reset(digest_token)
         placement_replies = tuple(
             StoredReply(stage="placement", sha256=item.sha256, content=item.content)

@@ -84,6 +84,7 @@ from image_correction.vlm_provider_ids import same_stored_identity
 from image_correction.wait_limits import bounded_offset
 
 if TYPE_CHECKING:
+    from image_correction.audit_receipt import AuditReceiptView
     from image_correction.correction_jobs import (
         CandidateAttemptRecord,
         CorrectionArtifactRecord,
@@ -666,6 +667,34 @@ def validate_proposal_configuration(
         raise ValueError("placement configuration or implementation changed")
 
 
+def placement_replies_bound(receipt: AuditReceiptView, response_sha256s: tuple[str, ...]) -> bool:
+    """Whether the receipt's replies are the proposal's stored placement replies (decision 555).
+
+    A v1 (local) receipt binds the last reply alone. A v2 (cloud) receipt binds every call: the
+    whole sequence is one its protocol produces, every call was answered by the configured model,
+    and the placement-stage calls are exactly the stored placement replies, in order.
+    """
+
+    from image_correction.audit_receipt import STAGE_PLACEMENT, stage_sequence_valid
+
+    if not response_sha256s or not receipt.artifacts:
+        return False
+    if receipt.protocol is None:
+        return receipt.artifacts[-1][1] == response_sha256s[-1]
+    if not len(receipt.artifacts) == len(receipt.stages) == len(receipt.answering_models):
+        return False
+    return (
+        stage_sequence_valid(receipt.protocol, receipt.stages)
+        and all(item == receipt.model_id for item in receipt.answering_models)
+        and tuple(
+            digest
+            for (_, digest), stage in zip(receipt.artifacts, receipt.stages, strict=True)
+            if stage == STAGE_PLACEMENT
+        )
+        == response_sha256s
+    )
+
+
 def validate_stored_proposal(
     store: CorrectionJobStore,
     proposal_id: str,
@@ -771,7 +800,7 @@ def validate_stored_proposal(
         or receipt.plan_sha256 != proposal.stopped_plan_sha256
         or receipt.model_id != proposal.planner_model_id
         or not same_stored_identity(receipt.provider_id, proposal.planner_provider_id)
-        or receipt.artifacts[-1][1] != proposal.response_sha256s[-1]
+        or not placement_replies_bound(receipt, proposal.response_sha256s)
     ):
         raise ValueError("placement model provenance changed")
     for artifact_id, digest in zip(

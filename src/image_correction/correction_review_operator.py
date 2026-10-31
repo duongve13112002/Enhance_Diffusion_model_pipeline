@@ -3418,6 +3418,28 @@ def _verify_placement_lineage(
         )
     ):
         raise OperatorReviewError("placement lineage differs from immutable acceptance")
+    # Decision 555: the lineage's parent receipt is the stored placement receipt, and a cloud (v2)
+    # receipt is re-read in full: every call, its stored reply and the configured provider.
+    stopped_records = [
+        item
+        for item in store.artifacts_for_job(proposal.parent_job_id)
+        if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+    ]
+    if len(stopped_records) != 1:
+        raise OperatorReviewError("placement receipt is unavailable")
+    try:
+        stored_receipt = parse_audit_receipt(
+            _strict_json(store.read_artifact(stopped_records[0].artifact_id))["placement_receipt"]
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise OperatorReviewError("placement receipt is unavailable") from error
+    if lineage.parent.qwen_receipt != stored_receipt:
+        raise OperatorReviewError("placement lineage differs from immutable acceptance")
+    if isinstance(stored_receipt, AuditExecutionReceiptV2):
+        resolved = composition.resolved
+        if not isinstance(resolved, ResolvedRuntimeSettings):
+            raise OperatorReviewError("placement receipt is unavailable")
+        _verify_planner_receipt(resolved, stored_receipt, proposal.parent_request.output_dir)
     # R3: the acceptance must still bind one complete, valid human attestation.
     resolve_attested_decision(store, proposal, decision)
 

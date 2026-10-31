@@ -446,15 +446,31 @@ def test_a_reply_over_the_configured_size_is_refused(cloud: Made) -> None:
     assert cloud.verify(identity={"max_response_bytes": size + cloud.artifact(1).stat().st_size})
 
 
+def link_directory(link: Path, target: Path) -> None:
+    """A directory link without any privilege: a junction on Windows, a symlink elsewhere."""
+
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
 def test_a_linked_reply_leaf_is_refused(cloud: Made) -> None:
     target = cloud.artifact(0)
     copy = target.with_name("copy.bin")
     copy.write_bytes(target.read_bytes())
     target.unlink()
-    try:
+    if os.name == "nt":
+        # A file symlink needs a privilege on Windows; a junction in the leaf's place is the link
+        # an unprivileged writer can plant there.
+        copy.unlink()
+        copy_directory = target.with_name("copy-directory")
+        copy_directory.mkdir()
+        link_directory(target, copy_directory)
+    else:
         os.symlink(copy, target)
-    except (OSError, NotImplementedError):
-        pytest.skip("creating a symbolic link needs a privilege this account lacks")
     with pytest.raises(AuditReceiptError):
         cloud.verify()
 
@@ -463,11 +479,7 @@ def test_a_linked_vlm_directory_is_refused(cloud: Made, tmp_path: Path) -> None:
     vlm = cloud.artifact(0).parent
     moved = vlm.with_name("vlm-real")
     vlm.rename(moved)
-    try:
-        os.symlink(moved, vlm, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        moved.rename(vlm)
-        pytest.skip("creating a directory link needs a privilege this account lacks")
+    link_directory(vlm, moved)
     with pytest.raises(AuditReceiptError):
         cloud.verify()
 

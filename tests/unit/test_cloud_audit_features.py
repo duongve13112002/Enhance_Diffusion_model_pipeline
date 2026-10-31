@@ -321,12 +321,22 @@ def test_a_placement_replan_without_budget_spends_nothing(provider: str, tmp_pat
 
 
 def _auto_reference_placement(
-    audit: CloudAudit, invoked: AuditInvocation, provider: str, *, max_extra_calls: int = 0
+    audit: CloudAudit,
+    invoked: AuditInvocation,
+    provider: str,
+    *,
+    max_extra_calls: int = 0,
+    allow_cloud: bool | None = True,
 ) -> Any:
-    """Absent-object ADD synthesis whose one placement call is the provider's audit client."""
+    """Absent-object ADD synthesis whose one placement call is the provider's audit client.
+
+    ``allow_cloud`` is the request policy's permission the stage hands the transport; ``None``
+    leaves the context variable unset, as a caller that never told the transport would.
+    """
 
     from image_correction.audit_plan import EditOperationKind
     from image_correction.auto_reference_synthesis import (
+        PLACEMENT_ALLOW_CLOUD,
         PLACEMENT_ORIGINAL_PROMPT_SHA256,
         PlacementSupport,
         SynthesisSettings,
@@ -347,6 +357,7 @@ def _auto_reference_placement(
         max_extra_calls=max_extra_calls,
     )
     token = PLACEMENT_ORIGINAL_PROMPT_SHA256.set(prompt_digest(invoked))
+    cloud_token = PLACEMENT_ALLOW_CLOUD.set(allow_cloud) if allow_cloud is not None else None
     try:
         return _decide(
             [_keyword("K1", CAT_ID, "absent", query="cat")],
@@ -354,6 +365,8 @@ def _auto_reference_placement(
             placement=support,
         )
     finally:
+        if cloud_token is not None:
+            PLACEMENT_ALLOW_CLOUD.reset(cloud_token)
         PLACEMENT_ORIGINAL_PROMPT_SHA256.reset(token)
 
 
@@ -403,6 +416,21 @@ def test_an_auto_reference_placement_the_validator_refuses_is_billed_and_caps(
     assert result.placement_proposal is None
     assert audit_ledger_row_count(audit) == 1 and len(audit.sdk_calls()) == 1
     assert len(result.placement_replies) == 1
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("allowed", [False, None], ids=["policy-forbids", "never-told"])
+def test_a_cloud_placement_call_without_the_policys_permission_sends_nothing(
+    provider: str, allowed: bool | None, tmp_path: Path
+) -> None:
+    invoked = cat_invocation(tmp_path, reviewed(max_extra_vlm_calls=0))
+    audit = build(provider, tmp_path, invoked, [json.dumps(cat_reply())])
+
+    result = _auto_reference_placement(audit, invoked, provider, allow_cloud=allowed)
+
+    # The keyword is capped: no provider call, no ledger row, no proposal, no reply kept.
+    assert result.placement_proposal is None and result.placement_replies == ()
+    assert audit.sdk_calls() == [] and audit.ledger_rows() == []
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)

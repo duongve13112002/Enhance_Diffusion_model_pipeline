@@ -60,7 +60,8 @@ claude:
       # configs/overlays/claude-haiku-primary-arm.example.yaml.
       merged_vlm_primary:
         enabled: false
-      # Refused at load until a provider-neutral audit receipt exists (R-093, 202j).
+      # Audit is a role chosen by requirement_planner.audit_provider_id, never an escalation:
+      # enabling it here is refused at load (R-093, decision 555).
       audit:
         enabled: false
     triggers:

@@ -361,6 +361,8 @@ _ORIGINAL_PROMPT_SHA256: ContextVar[str | None] = ContextVar(
     "audit_original_prompt_sha256", default=None
 )
 
+_ALLOW_CLOUD: ContextVar[bool] = ContextVar("audit_allow_cloud", default=False)
+
 ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
 ServiceContextFactory = Callable[[], AbstractContextManager[object]]
 AuditProtocol = Literal["observation_first_v1", "full_audit_plan_v06"]
@@ -456,6 +458,8 @@ class QwenAuditService:
         _ORIGINAL_PROMPT_SHA256.set(
             hashlib.sha256(invocation.request.original_prompt.encode("utf-8")).hexdigest()
         )
+        # The client re-checks the same value on every call (fail closed: its default refuses).
+        _ALLOW_CLOUD.set(invocation.request.policy.allow_cloud is True)
         if not invocation.request.policy.allow_cloud:
             raise AuditExecutionError("audit-cloud-not-allowed")
         # A cloud audit spends no repair, but an unresolved extra-call policy still refuses here,
@@ -1272,7 +1276,10 @@ class QwenAuditService:
         if self._provider_id == PROVIDER_LOCAL:
             return client.request_validated(**arguments)
         return cast(Any, client).request_validated(
-            call_kind=kind, original_prompt_sha256=_ORIGINAL_PROMPT_SHA256.get(), **arguments
+            call_kind=kind,
+            original_prompt_sha256=_ORIGINAL_PROMPT_SHA256.get(),
+            allow_cloud=_ALLOW_CLOUD.get(),
+            **arguments,
         )
 
     def _client_failure(

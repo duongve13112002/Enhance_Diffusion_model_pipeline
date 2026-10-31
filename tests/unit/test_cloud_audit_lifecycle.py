@@ -208,6 +208,7 @@ def test_an_awkward_reply_is_a_refusal_and_never_a_crash(
     assert refused.value.code in {
         "response_validation_failed",
         "audit_reply_unstorable",
+        "audit_reply_text_block_invalid",
         "audit_provider_failure",
     }
     for path in (tmp_path / CAPTURE_DIRECTORY).glob("*.json"):

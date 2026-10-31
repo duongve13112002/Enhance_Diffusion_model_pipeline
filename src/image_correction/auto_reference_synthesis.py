@@ -170,6 +170,10 @@ class PlacementTransport(Protocol):
 PLACEMENT_ORIGINAL_PROMPT_SHA256: ContextVar[str | None] = ContextVar(
     "auto_reference_placement_original_prompt_sha256", default=None
 )
+# The request policy's cloud permission, set beside the digest; the default refuses (fail closed).
+PLACEMENT_ALLOW_CLOUD: ContextVar[bool] = ContextVar(
+    "auto_reference_placement_allow_cloud", default=False
+)
 
 
 def qwen_placement_transport(
@@ -205,6 +209,7 @@ def qwen_placement_transport(
                 timeout_seconds=timeout_seconds,
                 call_kind="placement",
                 original_prompt_sha256=PLACEMENT_ORIGINAL_PROMPT_SHA256.get(),
+                allow_cloud=PLACEMENT_ALLOW_CLOUD.get(),
             )
             return result
 
@@ -1326,6 +1331,7 @@ __all__ = [
     "ALWAYS_REFERENCE_OPERATIONS",
     "INSTRUCTION_TEMPLATES",
     "MISMATCH_OPERATIONS",
+    "PLACEMENT_ALLOW_CLOUD",
     "PLACEMENT_ORIGINAL_PROMPT_SHA256",
     "PlacementSupport",
     "PlacementTransport",

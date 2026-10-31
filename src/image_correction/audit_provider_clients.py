@@ -43,6 +43,7 @@ from image_correction.audit_reply_failure import (
     AuditReplyClassification,
     classify_audit_reply_error,
 )
+from image_correction.concept_selection_schema import REPLY_PROVIDER_CODES
 from image_correction.gemini_vlm_settings import GEMINI_AUDIT_STAGE
 from image_correction.image_transfer import MAX_SOURCE_READ_BYTES
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
@@ -83,6 +84,9 @@ _BUDGET_REFUSALS: Final = frozenset(
         PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
     }
 )
+# Protocol-bound: the provider reply-failure causes a cloud call can name (the route-A capture
+# vocabulary, ``model_mismatch`` has its own code); each ends the call as ``audit_reply_<cause>``.
+_REPLY_FAILURE_CAUSES: Final = frozenset(REPLY_PROVIDER_CODES) - {"model_mismatch"}
 _MEDIA_TYPES: Final = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
 _CANCELLED = "audit_cancelled"
 
@@ -180,6 +184,7 @@ class _CloudAuditClient:
         checked: Callable[[Mapping[str, Any]], Any],
         job_id: str,
         original_prompt_sha256: str | None,
+        allow_cloud: bool,
         timeout_seconds: float | None,
     ) -> _Answer:
         raise NotImplementedError
@@ -196,13 +201,20 @@ class _CloudAuditClient:
         expected_schema: Mapping[str, Any],
         call_kind: str,
         original_prompt_sha256: str | None = None,
+        allow_cloud: bool = False,
         repair_renderer: object = None,
         extra_call_budget: int | None = None,
         timeout_seconds: float | None = None,
     ) -> QwenValidatedResult[Any]:
         """One counted provider call; ``repair_renderer`` and ``extra_call_budget`` are accepted
-        for the seam's shape and unused: a cloud audit never repairs, so it spends no extra call."""
+        for the seam's shape and unused: a cloud audit never repairs, so it spends no extra call.
 
+        Safety-bound: ``allow_cloud`` is the request policy's value and defaults to refusing, so a
+        caller that never states it (the placement transport of the auto-reference stage) sends
+        nothing to a third party."""
+
+        if allow_cloud is not True:
+            raise _error("audit_cloud_not_allowed")
         if call_kind not in AUDIT_CALL_KINDS:
             raise _error("audit_call_kind_invalid")
         loaded = self._load_images(images)
@@ -250,6 +262,7 @@ class _CloudAuditClient:
                     checked=checked,
                     job_id=owner_run_id,
                     original_prompt_sha256=original_prompt_sha256,
+                    allow_cloud=allow_cloud,
                     timeout_seconds=timeout_seconds,
                 )
             )
@@ -417,6 +430,12 @@ def _prompt_revision(kind: str, prompt: RenderedVlmPrompt) -> str:
     return f"{kind}:{name}:{system}"
 
 
+def _reply_failure_code(code: str | None) -> str | None:
+    """``audit_reply_<code>`` for a closed provider reply-failure cause, else ``None``."""
+
+    return f"audit_reply_{code}" if code in _REPLY_FAILURE_CAUSES else None
+
+
 def _budget_or(error: PlannerProviderError, default: str) -> str:
     if error.escalation_failure_code in _BUDGET_REFUSALS:
         return "audit_budget_exhausted"
@@ -460,6 +479,7 @@ class ClaudeAuditClient(_CloudAuditClient):
         checked: Callable[[Mapping[str, Any]], Any],
         job_id: str,
         original_prompt_sha256: str | None,
+        allow_cloud: bool,
         timeout_seconds: float | None,
     ) -> _Answer:
         from image_correction.claude_capabilities import ClaudeSetupError
@@ -503,6 +523,9 @@ class ClaudeAuditClient(_CloudAuditClient):
                 ):
                     # A readable reply the validator refused: keep it as the call's evidence.
                     raise _RejectedError("response_validation_failed", seen.text, call_id) from None
+                reply_failure = _reply_failure_code(seen.code)
+                if reply_failure is not None:
+                    raise _error(reply_failure) from None
                 raise _error(_budget_or(error, "audit_provider_failure")) from None
             except ClaudeSetupError:
                 raise _error("audit_setup_refused") from None
@@ -541,6 +564,7 @@ class GeminiAuditClient(_CloudAuditClient):
         checked: Callable[[Mapping[str, Any]], Any],
         job_id: str,
         original_prompt_sha256: str | None,
+        allow_cloud: bool,
         timeout_seconds: float | None,
     ) -> _Answer:
         from image_correction.route_a_reply_capture import ReplyCapture
@@ -553,7 +577,7 @@ class GeminiAuditClient(_CloudAuditClient):
         if original_prompt_sha256 is None:
             raise _error("audit_job_not_admitted")
         refusal = self._provider.admission_refusal(
-            allow_cloud=True, original_prompt_sha256=original_prompt_sha256
+            allow_cloud=allow_cloud, original_prompt_sha256=original_prompt_sha256
         )
         if refusal is not None:
             raise _error("audit_job_not_admitted")
@@ -587,6 +611,9 @@ class GeminiAuditClient(_CloudAuditClient):
                 raise _RejectedError(
                     "response_validation_failed", seen.text, ledger_call_id
                 ) from None
+            reply_failure = _reply_failure_code(seen.code)
+            if reply_failure is not None:
+                raise _error(reply_failure) from None
             raise _error(_budget_or(error, "audit_provider_failure")) from None
         except ProviderSetupError:
             raise _error("audit_setup_refused") from None
