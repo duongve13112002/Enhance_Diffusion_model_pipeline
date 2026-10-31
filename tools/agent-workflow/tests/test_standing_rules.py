@@ -16,7 +16,7 @@ from hypothesis import strategies as st
 TOOLS = Path(__file__).resolve().parents[1]
 REPO = TOOLS.parents[1]
 HOOK = TOOLS / "hooks" / "standing_rules.py"
-PEER_SHA256 = "851C419611F8940036184DCD3C4743FEC578196BC858CE5692C23A0E8FCEAFDB"
+PEER_SHA256 = "5FB544E5BC890B81952301315C10BC8A1AC5852C6C2307BD57175EBCB877569D"
 GOOD = "S01 | rule | source | check\nS02 | other rule | decision 9 | remembered only\n"
 
 
