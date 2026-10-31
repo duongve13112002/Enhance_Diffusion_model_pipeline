@@ -250,6 +250,7 @@ Risks / notes for QA: ...
 - When resuming, keep the same working directory and the same flags and configuration as at creation.
 - Send only **what is new** (new task, new feedback). Never re-paste context the agent already has.
 - An agent that reports a nearly full context, or that has been compacted several times, is retired after its current work (section 4); the next task goes to another agent.
+- **Related tasks go to one agent (decisions 481, 550).** Tasks in the same code area (same files, modules or feature) go to one dev agent as one batch, with one Step 0, instead of one agent each: it keeps the warm cache and keeps the parts consistent. Limits: the review is always done by a different, fresh agent; split the batch when the agent's context would pass about 150K tokens or the tasks touch unrelated code; a high-risk part gets its own commit inside the batch; independent batches still run in parallel within the busy-worker limit.
 - Antigravity: `-p` mode may have a wait limit. Check `--help`; for long tasks raise the timeout so the agent is not cut off mid-task.
 
 ## 10. Checklist before every assignment (self-check, not printed)
