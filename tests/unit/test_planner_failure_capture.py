@@ -119,6 +119,8 @@ def _planner_raw() -> dict[str, Any]:
 def test_every_committed_profile_declares_the_switch_off() -> None:
     seen = 0
     for path in sorted((ROOT / "configs").rglob("*.yaml")):
+        if path.name.endswith(".local.yaml"):
+            continue  # Ignored machine-local profile; an operator may switch capture on there.
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         block = raw.get("requirement_planner") if isinstance(raw, dict) else None
         if not isinstance(block, dict) or "sqlite_driver" not in block:
