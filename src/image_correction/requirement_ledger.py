@@ -463,9 +463,16 @@ class PlannerAttemptEvidence(LedgerModel):
             raise ValueError("escalation failure code does not match planner outcome")
         if not qwen_failure_code_matches_outcome(self.qwen_failure_code, self.outcome):
             raise ValueError("Qwen failure code does not match planner outcome")
+        # A received reply that a provider's own validator refused (the Claude planner client)
+        # is a response failure with a digest; it keeps its outcome and may carry the labels.
+        received_response_failure = (
+            self.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
+            and self.response_sha256 is not None
+        )
         if (
             self.schema_error_category is not None
             and self.outcome is not PlannerAttemptOutcome.SCHEMA_FAILURE
+            and not received_response_failure
         ):
             raise ValueError("schema error category requires schema failure")
         if self.schema_error_locations and self.schema_error_category != "payload_validation":

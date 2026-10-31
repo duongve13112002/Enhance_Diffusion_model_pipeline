@@ -191,6 +191,11 @@ def enhancer_image_indexes(text: str) -> tuple[int, ...]:
 # Protocol-bound request-stage labels recorded by the VLM evidence sink.
 REWRITE_STAGE = "prompt_enhancement"
 LEDGER_STAGE = "prompt_enhancement_ledger"
+# Decision 547: the Claude recheck of an untrusted candidate ledger has its own stage name, so
+# its call id and prompt revision never equal those of a Claude rewrite's ledger call.
+LEDGER_RECHECK_STAGE = "prompt_enhancement_ledger_recheck"
+# The closed refusal a local candidate ledger that is incomplete or untrusted ends with.
+LEDGER_UNTRUSTED: Final = "candidate_ledger_untrusted"
 # Protocol-bound allowlist of redacted client failure codes that may enter lineage.
 _CLIENT_FAILURE_CODES = frozenset(
     {
@@ -407,9 +412,7 @@ def _untrusted_ledger(original: RequirementLedger, candidate: RequirementLedger)
             ledger.status != LedgerStatus.COMPLETE
             or ledger.coverage_verdict != CoverageVerdict.TRUSTED
         ):
-            return (
-                "candidate_ledger_untrusted" if ledger is candidate else "original_ledger_untrusted"
-            )
+            return LEDGER_UNTRUSTED if ledger is candidate else "original_ledger_untrusted"
     return None
 
 
@@ -1142,9 +1145,28 @@ class PromptEnhancer:
         }
         # Decision 236. Lineage top level always describes the attempt whose result is
         # returned (the local one when every attempt failed); ``escalation`` keeps the other.
-        escalation = None if merged else self._escalation
+        # Decision 547: a profile that sets ``claude_ledger_recheck`` spends the role on the
+        # candidate-ledger check only, so the Claude rewrite never runs under that switch.
+        recheck_enabled = generation is not None and generation.claude_ledger_recheck
+        escalation = None if merged or recheck_enabled else self._escalation
         # enhance() refused a missing id when escalation is composed; see its docstring.
         job_id = escalation_job_id or request_id
+        recheck_slot: dict[str, Any] | None = None
+        if recheck_enabled:
+            if merged:
+                lineage["claude_ledger_recheck"] = {
+                    "status": "not_applicable",
+                    "reason": "merged_candidate",
+                }
+            elif self._escalation is None:
+                # The loader refuses this profile; a hand-built enhancer fails closed, visibly.
+                lineage["claude_ledger_recheck"] = {
+                    "status": "unavailable",
+                    "reason": "claude_escalation_not_composed",
+                }
+            else:
+                recheck_slot = {}
+                call_kwargs["recheck"] = recheck_slot
         if merged and merged_structured_only:
             return await self._check_merged_structured(call_kwargs, lineage, result)
         if escalation is not None and sent_references:
@@ -1166,6 +1188,14 @@ class PromptEnhancer:
             lineage["escalation"] = label | {"claude_attempt": _attempt_snapshot(lineage, reason)}
             _restore_attempt(lineage, initial)
         outcome = await self._local(call_kwargs, lineage)
+        if (
+            recheck_slot is not None
+            and outcome == (None, LEDGER_UNTRUSTED)
+            and recheck_slot.get("candidate") is not None
+        ):
+            outcome = await self._claude_recheck(
+                recheck_slot["candidate"], call_kwargs, lineage, job_id
+            )
         model_failure = outcome[0] is None and outcome[1] in _LOCAL_MODEL_FAILURE_REASONS
         if escalation is not None and window is None and (outcome[0] is not None or model_failure):
             await escalation.record_local(job_id, "prompt_enhancement", failed=model_failure)
@@ -1429,6 +1459,7 @@ class PromptEnhancer:
         compose: Callable[[str], str] | None,
         timing: dict[str, Any] | None = None,
         structured_only: bool = False,
+        recheck: dict[str, Any] | None = None,
     ) -> tuple[str | None, str]:
         generation = self._generation
         candidate = supplied
@@ -1493,6 +1524,36 @@ class PromptEnhancer:
         )
         if extracted is None:
             return None, reason
+        verdict = self._judge_candidate(
+            candidate,
+            ledger,
+            extracted,
+            lineage=lineage,
+            compose=compose,
+            budget=budget,
+            generator_identity=generator_identity,
+            generator_limit=generator_limit,
+        )
+        if recheck is not None and verdict == (None, LEDGER_UNTRUSTED):
+            # Decision 547: the caller may ask Claude for this ledger once the lease is released.
+            recheck["candidate"] = candidate
+        return verdict
+
+    def _judge_candidate(
+        self,
+        candidate: str,
+        ledger: RequirementLedger,
+        extracted: RequirementLedger,
+        *,
+        lineage: dict[str, Any],
+        compose: Callable[[str], str] | None,
+        budget: GeneratorPromptBudget,
+        generator_identity: dict[str, str],
+        generator_limit: int,
+    ) -> tuple[str | None, str]:
+        """Compare the candidate's ledger with the original's and accept or refuse the candidate."""
+
+        generation = self._generation
         lineage["candidate_ledger_sha256"] = extracted.sha256
         if generation is not None and generation.ledger_check == "additive":
             mismatch = ledger_additive_mismatch(ledger, extracted)
@@ -1519,6 +1580,98 @@ class PromptEnhancer:
             lineage["added_details"] = added_details
         return candidate, accepted
 
+    async def _claude_recheck(
+        self,
+        candidate: str,
+        call_kwargs: dict[str, Any],
+        lineage: dict[str, Any],
+        job_id: str,
+    ) -> tuple[str | None, str]:
+        """Ask Claude for the candidate ledger the local role could not make trusted (decision 547).
+
+        One call, text only, after the local lease is released and under the label
+        ``per_request`` of the existing ``prompt_enhancement`` role, so the run's own Claude
+        ledger and budget count it. ``lineage["claude_ledger_recheck"]`` marks it as a ledger
+        check, never a rewrite: the rewrite stays the local role's. Any Claude failure keeps the
+        local refusal exactly as it was, so an unverifiable rewrite still falls back.
+        """
+
+        from .claude_call_ledger import ClaudeLedgerError
+        from .claude_capabilities import ClaudeSetupError
+        from .claude_escalation import ClaudeEnhancementClient
+        from .requirement_planner import PlannerProviderError
+
+        escalation = self._escalation
+        assert escalation is not None
+        local_refusal = _attempt_snapshot(lineage, LEDGER_UNTRUSTED)
+        record: dict[str, Any] = {
+            "kind": "candidate_ledger",
+            "trigger": "per_request",
+            "provider_id": escalation.provider_id,
+            "model_id": escalation.model_id,
+            "runtime_revision": escalation.runtime_revision,
+            "local_reason": LEDGER_UNTRUSTED,
+            "local_candidate_ledger_sha256": lineage.get("candidate_ledger_sha256"),
+            "status": "failed",
+            "reason": "",
+        }
+        lineage["claude_ledger_recheck"] = record
+
+        def keep_local_refusal(reason: str) -> tuple[str | None, str]:
+            record["reason"] = reason
+            _restore_attempt(lineage, local_refusal)
+            return None, LEDGER_UNTRUSTED
+
+        work_deadline = asyncio.get_running_loop().time() + self.settings.timeout_seconds
+        client = ClaudeEnhancementClient(
+            escalation, job_id=job_id, trigger="per_request", deadline=work_deadline
+        )
+        try:
+            async with asyncio.timeout_at(work_deadline):
+                extracted, reason = await self._candidate_ledger(
+                    client,
+                    candidate=candidate,
+                    original_format=call_kwargs["original_format"],
+                    request_id=call_kwargs["request_id"],
+                    work_deadline=work_deadline,
+                    lineage=lineage,
+                    stage=LEDGER_RECHECK_STAGE,
+                )
+        except TimeoutError:
+            return keep_local_refusal("timeout")
+        except PlannerProviderError as error:
+            code = error.escalation_failure_code
+            return keep_local_refusal(f"claude_{(code or error.outcome).value}")
+        except ClaudeSetupError:
+            return keep_local_refusal("claude_setup_refused")
+        except ClaudeLedgerError:
+            return keep_local_refusal("claude_ledger_refused")
+        except ValidationError:
+            return keep_local_refusal("invalid_output")
+        except Exception as error:
+            return keep_local_refusal(self._failure_reason(error))
+        if extracted is None:
+            return keep_local_refusal(reason)
+        lineage.pop("rejection_class", None)
+        try:
+            verdict = self._judge_candidate(
+                candidate,
+                call_kwargs["ledger"],
+                extracted,
+                lineage=lineage,
+                compose=call_kwargs["compose"],
+                budget=call_kwargs["budget"],
+                generator_identity=call_kwargs["generator_identity"],
+                generator_limit=call_kwargs["generator_limit"],
+            )
+        except Exception as error:
+            # A composer that raises is a fallback here as in the local attempt.
+            return keep_local_refusal(self._failure_reason(error))
+        record["status"] = "accepted" if verdict[0] is not None else "rejected"
+        record["reason"] = verdict[1]
+        record["candidate_ledger_sha256"] = extracted.sha256
+        return verdict
+
     async def _candidate_ledger(
         self,
         client: Any,
@@ -1530,6 +1683,7 @@ class PromptEnhancer:
         lineage: dict[str, Any],
         timing: dict[str, Any] | None = None,
         structured_only: bool = False,
+        stage: str = LEDGER_STAGE,
     ) -> tuple[RequirementLedger | None, str]:
         from .requirement_planner import render_requirement_planner_prompt_for_envelopes
 
@@ -1573,7 +1727,7 @@ class PromptEnhancer:
                 user_text=rendered.user_text,
                 images=(),
                 owner_run_id=request_id,
-                stage=LEDGER_STAGE,
+                stage=stage,
                 response_schema=rendered.response_schema,
                 timeout_seconds=self._remaining(work_deadline),
             ),

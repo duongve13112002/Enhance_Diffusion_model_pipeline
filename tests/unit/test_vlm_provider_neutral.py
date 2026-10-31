@@ -692,18 +692,18 @@ POST_R1_DIGESTS = {
 # a5d1ed08..., pc_r1 454a933f..., pc_r2 d9554ec9..., linux-h200+arm412 815474b2.... The test sets
 # the cap back to 8192 (``_revert_decision_540``) and every older pin still reproduces (checked).
 MERGED_DIGESTS = {
-    "dev+bare": "017c975976e94a8538175b2d4a8c0de2407c411fa5584e1387d015ab302680a6",
-    "dev+arm412": "524180ce16f13d84cec5bb359d1fb35509689ca9aa6b6d00b333525296049126",
-    "dev+base439": "0d315fdf98927d4ffafabee698425a1cd3aff6491af8f3c0af4453b1cd886d0a",
-    "dev+pc_r1": "f3b61a35fce3a8e8c1fcb20f84548a6edf6aa500d8fdf80a94a56b3900752efb",
-    "dev+pc_r2": "ddeefa075d507af622975a48c86a55a4ac9fee39461345159c175f488ffec939",
-    "dev+local": "1f5876edd0ca77a1ea4791d0d373b1d68929846cc04051cfc068e37d5b77e3ea",
+    "dev+bare": "4ba2789f075f39b2f3812e93097afe5094871cc922c2c7cb1c334c105e9aeded",
+    "dev+arm412": "52bc64bef2dc54b156d169d18737d2fc09ea6b76ab6ba3322face25d01fc21b2",
+    "dev+base439": "a74219a587e66dc3de0ed352ab96fb404eda1eac963054ce7dd82929096e52f5",
+    "dev+pc_r1": "44cad68a64557bb61b1f0a12868680e77d51f51b876d898c3dfadeb9d01cc2bb",
+    "dev+pc_r2": "86ecd380fc8d86fe2831d559e4432e269b984b3c8d077b4fc20d2bf6b5233610",
+    "dev+local": "c2afb6b6ce64f5f54a471c8428e9a5fa735ac7cd50d0bb985ac00fb774bcc044",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "e3e0e0b63988307beda5d306172a4806f4a5da4dfcc2f8ece3dbe524ee251306",
-    "linux-h200+arm412": "787023a6690f23ea143a9d014f746cba68b123a6ff8acf7b63f027cef5d2c187",
+    "linux-h200+bare": "a472872b15df3a2c6e0410af3777a695c0683843c06ef59827339942ad20f65c",
+    "linux-h200+arm412": "227ce459f74469a691d99c868f65023be3ae47360a5d402f09f4b0f531bdc6a2",
 }
 # The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition; since
 # decision 540 they still carry the per-role inference table (the test reverts it afterwards).
@@ -821,6 +821,9 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     # T-RETRIEVAL-UNTRUSTED (decisions 531, 532): the required untrusted-ledger block is the last
     # key; deleting it reproduces the digest the composition had before it.
     del payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]
+    # T-V20-ENH (decision 547): the required ledger-recheck switch (false) is deleted here too, so
+    # the PRE_UNTRUSTED digests below are the ones before both keys.
+    del payload["generation_pipeline"]["enhancement"]["claude_ledger_recheck"]
     assert canonical_sha256(payload) == PRE_UNTRUSTED_DIGESTS[key]
     # Decision 540: the per-role inference table and the 16384 cap are the only other keys.
     _revert_decision_540(payload)

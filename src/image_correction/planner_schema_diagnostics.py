@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -78,6 +78,20 @@ class PlannerSchemaClassification:
     codes: tuple[PlannerSchemaCode, ...] = ()
 
 
+def schema_evidence_fields(
+    classification: PlannerSchemaClassification | None,
+) -> dict[str, Any]:
+    """``PlannerAttemptEvidence`` keyword fields for a classification (none when absent)."""
+
+    if classification is None:
+        return {}
+    return {
+        "schema_error_category": classification.category,
+        "schema_error_locations": classification.locations,
+        "schema_error_codes": classification.codes,
+    }
+
+
 def _fixed_error_code(error_type: object, location: tuple[object, ...]) -> PlannerSchemaCode:
     if not location and isinstance(error_type, str) and error_type in _ROOT_CODES:
         return _ROOT_CODES[error_type]
@@ -124,25 +138,35 @@ def classify_failed_planner_text(
     try:
         RequirementPlannerPayload.model_validate(parsed)
     except ValidationError as error:
-        locations: list[str] = []
-        codes: list[PlannerSchemaCode] = []
-        seen_pairs: set[tuple[str, PlannerSchemaCode]] = set()
-        for item in error.errors(include_url=False, include_context=False, include_input=False):
-            parts = []
-            for part in item["loc"]:
-                if isinstance(part, int):
-                    parts.append("item")
-                elif isinstance(part, str) and part in _SAFE_FIELDS:
-                    parts.append(part)
-                else:
-                    parts.append("unknown")
-            label = ".".join(parts[:4]) or "root"
-            code = _fixed_error_code(item.get("type"), tuple(item["loc"]))
-            if (label, code) not in seen_pairs:
-                seen_pairs.add((label, code))
-                locations.append(label)
-                codes.append(code)
-            if len(locations) == 8:
-                break
-        return PlannerSchemaClassification("payload_validation", tuple(locations), tuple(codes))
+        return classify_planner_validation_error(error)
     raise ValueError("planner response is valid and cannot be classified as a schema failure")
+
+
+def classify_planner_validation_error(error: ValidationError) -> PlannerSchemaClassification:
+    """Fixed labels of a payload validation failure; never the input, a message or a value.
+
+    Shared by the local path (which re-validates the stored text) and the paths that hold only
+    the error (the Claude planner client, the merged reply's plan), so the code is evidence.
+    """
+
+    locations: list[str] = []
+    codes: list[PlannerSchemaCode] = []
+    seen_pairs: set[tuple[str, PlannerSchemaCode]] = set()
+    for item in error.errors(include_url=False, include_context=False, include_input=False):
+        parts = []
+        for part in item["loc"]:
+            if isinstance(part, int):
+                parts.append("item")
+            elif isinstance(part, str) and part in _SAFE_FIELDS:
+                parts.append(part)
+            else:
+                parts.append("unknown")
+        label = ".".join(parts[:4]) or "root"
+        code = _fixed_error_code(item.get("type"), tuple(item["loc"]))
+        if (label, code) not in seen_pairs:
+            seen_pairs.add((label, code))
+            locations.append(label)
+            codes.append(code)
+        if len(locations) == 8:
+            break
+    return PlannerSchemaClassification("payload_validation", tuple(locations), tuple(codes))

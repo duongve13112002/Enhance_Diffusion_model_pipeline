@@ -9597,12 +9597,20 @@ class GenerationEnhancementSettings(FrozenConfigModel):
     ``ledger_check`` ``additive`` admits non-mandatory details and is valid only here, in
     the generation block; ``strict`` keeps R-187 exactly. The call budgets and deadlines
     of the enhancer role stay in ``vlm.enhancement``.
+
+    ``claude_ledger_recheck`` (decision 547) lets the configured Claude escalation client
+    author the candidate ledger once per job when the local enhancer's own candidate ledger
+    came back untrusted (``candidate_ledger_untrusted``). It checks a rewrite; it never writes
+    one: the profile that sets it spends the ``prompt_enhancement`` Claude role on this check
+    only and the decision-236 Claude rewrite escalation stays off there. The call is counted
+    in the run's own Claude ledger and budget; a Claude failure keeps the plain-prompt fallback.
     """
 
     mode: Literal["off", "caller_supplied", "vlm", "caller_or_vlm"]
     # Verify a caller prompt with one ledger call (needs a mode that admits one).
     verify_caller_supplied: StrictBool
     ledger_check: Literal["strict", "additive"]
+    claude_ledger_recheck: StrictBool
     # One approved template ID per generator family (``GENERATION_ENHANCER_PROMPT_IDS``).
     prompt_ids: dict[str, StrictStr]
     # How many allocated references the enhancer role sees; 0 shows it none. The upper
@@ -12491,9 +12499,33 @@ class RuntimeSettings(FrozenConfigModel):
 
     def _validate_generation_enhancement(self) -> None:
         pipeline = self.generation_pipeline
-        if pipeline is None or pipeline.enhancement.mode == "off":
+        if pipeline is None:
             return
         enhancement = pipeline.enhancement
+        if enhancement.claude_ledger_recheck:
+            # Decision 547: refused rather than silently ignored when no check or no Claude
+            # route could ever run it.
+            if not (
+                enhancement.mode in {"vlm", "caller_or_vlm"} or enhancement.verify_caller_supplied
+            ):
+                raise ValueError(
+                    "generation_pipeline.enhancement.claude_ledger_recheck needs a mode that "
+                    "runs the ledger check"
+                )
+            claude = self.claude
+            if (
+                claude is None
+                or not claude.enabled
+                or self.policy.allow_cloud is not True
+                or not claude.escalation.allows("prompt_enhancement")
+            ):
+                raise ValueError(
+                    "generation_pipeline.enhancement.claude_ledger_recheck needs an enabled "
+                    "claude block, policy.allow_cloud and the claude.escalation "
+                    "prompt_enhancement role"
+                )
+        if enhancement.mode == "off":
+            return
         selection = self.vlm
         if selection is None or self.vision is None:
             raise ValueError("generation_pipeline.enhancement requires the vlm selection")

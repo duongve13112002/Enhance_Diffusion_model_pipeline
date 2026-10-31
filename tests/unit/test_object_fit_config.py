@@ -87,10 +87,10 @@ PRE_BLOCK_DIGESTS = {
     # thinking keys) and ``thinking_evidence`` moved both alone (dev 4122aece..., linux-h200
     # 58370e75... before; restoring max_output_tokens 8192 and the global keys and deleting the
     # other two from each resolved identity payload reproduces them).
-    "configs/dev.yaml": "017c975976e94a8538175b2d4a8c0de2407c411fa5584e1387d015ab302680a6",
+    "configs/dev.yaml": "4ba2789f075f39b2f3812e93097afe5094871cc922c2c7cb1c334c105e9aeded",
     # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
     # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
-    "configs/linux-h200.yaml": "e3e0e0b63988307beda5d306172a4806f4a5da4dfcc2f8ece3dbe524ee251306",
+    "configs/linux-h200.yaml": "a472872b15df3a2c6e0410af3777a695c0683843c06ef59827339942ad20f65c",
     "configs/services/correction.example.yaml": (
         "479beab1cdc96c7cdf659183052184c8278f7457fc50a77d95709968c52e8ad1"
     ),
