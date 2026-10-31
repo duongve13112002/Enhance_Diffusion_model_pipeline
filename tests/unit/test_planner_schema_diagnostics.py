@@ -102,6 +102,48 @@ def test_unknown_validation_type_collapses_to_one_fixed_code() -> None:
     assert _fixed_error_code("some_future_pydantic_type", ("requirements",)) == "other_validation"
 
 
+def test_a_received_response_failure_may_carry_schema_labels_and_nothing_else_may() -> None:
+    # Decision 547: a Claude reply the payload model refused is a response failure with a digest.
+    labels = {
+        "provider_id": "claude",
+        "model_id": "claude-haiku-5-5",
+        "attempt": "normal",
+        "outcome": "response_failure",
+        "schema_error_category": "payload_validation",
+        "schema_error_locations": ["requirements.item"],
+        "schema_error_codes": ["binding_target_kind"],
+    }
+    received = PlannerAttemptEvidence.model_validate({**labels, "response_sha256": "a" * 64})
+    assert received.schema_error_codes == ("binding_target_kind",)
+    with pytest.raises(ValidationError, match="requires schema failure"):
+        PlannerAttemptEvidence.model_validate(labels)  # no reply was received
+    with pytest.raises(ValidationError, match="requires schema failure"):
+        PlannerAttemptEvidence.model_validate(
+            {**labels, "outcome": "rate_limited", "response_sha256": "a" * 64}
+        )
+
+
+def test_the_validation_error_classifier_matches_the_text_classifier() -> None:
+    from image_correction.planner_schema_diagnostics import (
+        classify_planner_validation_error,
+        schema_evidence_fields,
+    )
+    from image_correction.requirement_ledger import RequirementPlannerPayload
+
+    reply = _reply(requirements=[{"segment": 0, "kind": "entity", "excerpt": "cat", "x": 1}])
+    with pytest.raises(ValidationError) as error:
+        RequirementPlannerPayload.model_validate(reply)
+    direct = classify_planner_validation_error(error.value)
+    assert direct == classify_failed_planner_text(json.dumps(reply), 65536)
+    assert direct.codes == ("field_extra",)
+    assert schema_evidence_fields(None) == {}
+    assert schema_evidence_fields(direct) == {
+        "schema_error_category": "payload_validation",
+        "schema_error_locations": direct.locations,
+        "schema_error_codes": ("field_extra",),
+    }
+
+
 def test_old_attempt_evidence_parses_and_codes_are_strictly_bounded() -> None:
     old = {
         "provider_id": "qwen-requirement-planner",

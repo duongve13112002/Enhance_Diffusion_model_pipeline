@@ -167,6 +167,30 @@ def test_plan_required_missing_plan_key_fails_closed_with_the_plan_code(
     assert outcome.plan_requested and not outcome.ledger_trusted and outcome.reply is None
 
 
+def test_a_plan_the_planner_model_refuses_keeps_its_fixed_schema_codes_as_evidence() -> None:
+    # Decision 547: the merged reply's plan_invalid is a schema failure whose code is evidence.
+    bound = {
+        "requirements": [
+            {"segment": 0, "excerpt": "red cat", "kind": "entity"},
+            {"segment": 0, "excerpt": "a", "kind": "identity"},
+            {"segment": 0, "excerpt": "sitting", "kind": "event", "depends_on": [1]},
+        ],
+        "non_visual": [],
+    }
+    transport = TransportDouble(default=oracle(GOLD, plan=bound))
+    outcome = _run(
+        service_for(transport, planning=fast_planning(), **FAST).run(
+            step_for(GEN_PROMPT, concepts=[CAT])
+        )
+    )
+    assert outcome.failure == "plan_invalid"
+    attempt = outcome.attempts[-1]
+    assert attempt.outcome is PlannerAttemptOutcome.SCHEMA_FAILURE
+    assert attempt.schema_error_category == "payload_validation"
+    assert attempt.schema_error_codes == ("binding_target_kind",)
+    assert attempt.schema_error_locations
+
+
 def test_structured_trusted_shortcut_discards_model_plan_and_preserves_trusted_ledger() -> None:
     standing = build_structured_requirement_ledger(
         tags(), None, max_atomic_excerpt_units=PLANNING.max_atomic_excerpt_units

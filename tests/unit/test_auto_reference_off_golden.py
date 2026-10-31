@@ -391,7 +391,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # ``claude.thinking_evidence`` block and ``claude.max_output_tokens`` 16384 are a change of
     # their own (4122aece... is the previous digest; test_vlm_provider_neutral's dev+bare digest
     # is the same payload and its test reverts exactly those keys and reproduces 4122aece...).
-    "configs/dev.yaml": "017c975976e94a8538175b2d4a8c0de2407c411fa5584e1387d015ab302680a6",
+    "configs/dev.yaml": "4ba2789f075f39b2f3812e93097afe5094871cc922c2c7cb1c334c105e9aeded",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -439,7 +439,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # T-RETRIEVAL-UNTRUSTED: as dev, the ``untrusted_ledger`` block alone (485334e3... is the
     # previous digest; deleting the key reproduces it).
     # Decision 540: as dev (58370e75... is the previous digest).
-    "configs/linux-h200.yaml": "e3e0e0b63988307beda5d306172a4806f4a5da4dfcc2f8ece3dbe524ee251306",
+    "configs/linux-h200.yaml": "a472872b15df3a2c6e0410af3777a695c0683843c06ef59827339942ad20f65c",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -571,8 +571,8 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
 # generation pipeline are the only pins it moved. Since decision 540 these still carry the
 # per-role Claude inference table (10eed5ea... and 485334e3... before it).
 UNTRUSTED_BLOCK_PREVIOUS = {
-    "configs/dev.yaml": "799b097be0afec0e5fa1b541a8eef1cd8a298429d3febe7bae12627c6d6d20be",
-    "configs/linux-h200.yaml": "da8acb08d65e4dd46b1da879ebc7a08addd44a54578e5675617ddc76ee307daa",
+    "configs/dev.yaml": "e2499940767552364805a88e65bf0f5a4fbbf32a493ff6757009412be53da0a0",
+    "configs/linux-h200.yaml": "8f392a542757de0d5e6a6a186f457c488c03bffac3a0658a8e579a7d8f72a88b",
 }
 
 

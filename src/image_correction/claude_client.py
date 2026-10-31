@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
 from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
+from pydantic import ValidationError
 
 from image_correction.claude_call_ledger import (
     ClaudeArmAdmission,
@@ -66,6 +67,7 @@ from image_correction.image_transfer import (
 from image_correction.immutables import deep_freeze
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
+from image_correction.planner_schema_diagnostics import classify_planner_validation_error
 from image_correction.qwen_client import QwenClientError, parse_single_json_object
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
@@ -929,6 +931,19 @@ class ClaudeStageClient:
                 if loaded.value in _canonical(payload).decode("utf-8"):
                     raise ValueError("Claude response contains credential material")
                 value = validator(payload)
+            except ValidationError as invalid:
+                # The planner's payload model refused the reply: keep its fixed labels (never
+                # the input) so the code is evidence. Another role's validator has no planner
+                # codes, and the outcome is the same response failure either way.
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.RESPONSE_FAILURE,
+                    response_sha256=digest,
+                    schema_classification=(
+                        classify_planner_validation_error(invalid)
+                        if request.role == "planner"
+                        else None
+                    ),
+                ) from None
             except (TypeError, ValueError, QwenClientError):
                 raise PlannerProviderError(
                     PlannerAttemptOutcome.RESPONSE_FAILURE, response_sha256=digest

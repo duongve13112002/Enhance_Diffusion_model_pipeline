@@ -23,7 +23,8 @@ from image_correction.claude_client import (
     _OfficialClaudeClient,
     official_claude_client,
 )
-from image_correction.requirement_ledger import PlannerAttemptOutcome
+from image_correction.planner_schema_diagnostics import PlannerSchemaClassification
+from image_correction.requirement_ledger import PlannerAttemptOutcome, RequirementPlannerPayload
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.secrets import SecretLoadError
 from tests.unit.claude_fixtures import (
@@ -806,3 +807,60 @@ def test_image_labels_are_included_in_the_context_bound_before_reservation(tmp_p
     with pytest.raises(ClaudeSetupError, match="context bound"):
         transport.prepare(request(images=(supplied,)))
     assert not factory.calls and budget.counts()["consumed_or_held"] == 0
+
+
+# Decision 547 (V20): a planner reply the payload model refuses keeps its fixed schema labels.
+
+IDENTITY_TEXT_BOUND = json.dumps(
+    {
+        "contract_version": "3",
+        "requirements": [
+            {"segment": 0, "kind": "entity", "excerpt": "sign"},
+            {"segment": 0, "kind": "identity", "excerpt": "BAKERY"},
+            {"segment": 0, "kind": "count", "excerpt": "single word", "depends_on": [1]},
+        ],
+    }
+)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_planner_reply_records_the_fixed_schema_codes(tmp_path: Path) -> None:
+    transport, ledger, _ = client(tmp_path, fake=FakeClient(message(IDENTITY_TEXT_BOUND)))
+    with pytest.raises(PlannerProviderError) as raised:
+        await transport.complete(request(role="planner"), RequirementPlannerPayload.model_validate)
+    error = raised.value
+    # The outcome stays a response failure, so routing and repair rules do not change.
+    assert error.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
+    assert error.response_sha256 == hashlib.sha256(IDENTITY_TEXT_BOUND.encode()).hexdigest()
+    assert error.schema_classification is not None
+    assert error.schema_classification.codes == ("binding_target_kind",)
+    assert IDENTITY_TEXT_BOUND not in repr(error.schema_classification)
+    assert ledger.counts()["successful"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["not JSON", "[]", '{"answer": 3}'])
+async def test_other_refusals_and_roles_record_no_planner_codes(tmp_path: Path, text: str) -> None:
+    transport, _, _ = client(tmp_path, fake=FakeClient(message(text)))
+    with pytest.raises(PlannerProviderError) as raised:
+        await transport.complete(
+            request(role="verification"), RequirementPlannerPayload.model_validate
+        )
+    assert raised.value.schema_classification is None and raised.value.response_sha256 is not None
+
+
+def test_a_schema_classification_needs_a_received_response_failure() -> None:
+    classification = PlannerSchemaClassification("payload_validation", ("requirements.item",), ())
+    PlannerProviderError(
+        PlannerAttemptOutcome.RESPONSE_FAILURE,
+        response_sha256="a" * 64,
+        schema_classification=classification,
+    )
+    for outcome, digest in (
+        (PlannerAttemptOutcome.RESPONSE_FAILURE, None),
+        (PlannerAttemptOutcome.RATE_LIMITED, "a" * 64),
+    ):
+        with pytest.raises(ValueError, match="needs a received response failure"):
+            PlannerProviderError(
+                outcome, response_sha256=digest, schema_classification=classification
+            )

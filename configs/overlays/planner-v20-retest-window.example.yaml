@@ -1,0 +1,14 @@
+# T-V20-ENH retest window (decision 547): the own Claude ledger window of the e2e-027 retest of
+# the V20 planner prompt (configs/evaluation/planner-v20-e2e027-retest-20261031.json).
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself.
+# scripts/planner_effort_ab.py --design v20-e2e027 deep-merges it after
+# configs/overlays/planner-effort-ab.example.yaml, which keeps the one-call-per-cell design (no
+# repair, no SDK retries, no escalation, summarized thinking beside the call evidence). It sets
+# only the two paths: a new ledger path is a new window, so the earlier effort A/B window (20
+# calls) is not touched and this window holds at most the manifest's 2 successful calls (the
+# script writes that cap from the manifest). It asks for no thinking text itself.
+claude:
+  ledger:
+    path: ./runs/claude-provider/call-ledger-planner-v20-e2e027-retest.sqlite3
+  evidence_directory: ./runs/claude-provider/evidence-planner-v20-e2e027-retest

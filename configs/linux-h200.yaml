@@ -1707,6 +1707,7 @@ generation_pipeline:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
     verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm
     ledger_check: additive  # strict (R-187) | additive (R-226: non-mandatory details allowed)
+    claude_ledger_recheck: false  # decision 547: true = one Claude candidate-ledger call per job when the local one is untrusted; needs claude.escalation.roles.prompt_enhancement
     prompt_ids:  # one approved template per generator family (prompts/vlm/)
       flux2: PROMPT_ENHANCER_GEN_FLUX2_V01
       qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01

@@ -54,6 +54,7 @@ from image_correction.merged_vlm_repair import (
     repair_text_refusal,
     repair_verdict_refusal,
 )
+from image_correction.planner_schema_diagnostics import schema_evidence_fields
 from image_correction.prompts import PromptEnvelope
 from image_correction.qwen_client import OwnedRawResponse, QwenClientError
 from image_correction.qwen_requirement_provider import (
@@ -1283,6 +1284,7 @@ class MergedVlmService:
                         PlannerQwenFailureCode.RESPONSE_TOO_LARGE if too_large and local else None
                     ),
                     escalation_trigger=trigger,
+                    **schema_evidence_fields(error.schema_classification),
                 )
             )
             return error.code

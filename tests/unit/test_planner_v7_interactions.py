@@ -268,7 +268,7 @@ def test_the_one_v17_prompt_carries_both_instructions_in_the_agreed_order() -> N
     asking_at = text.index("Add the clarification object only for a truly unclear prompt")
     assert removal < asking_at
     assert "Never out of caution" in text
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V19"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V20"
     assert rendered.response_schema["properties"]["clarification"]
     assert any(
         "requested_edit" in branch["properties"]
