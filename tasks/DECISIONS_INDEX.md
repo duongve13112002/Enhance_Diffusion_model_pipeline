@@ -126,5 +126,5 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 549 | 2026-10-31 | R-267 build: 1A-4A + one Haiku profile locked until the user sets its calls. [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: pending | R3-TEST-UI |
 | 550 | 2026-10-31 | Related tasks go to one worker; another agent reviews. [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: .agents/ORCHESTRATION.md | ORCHESTRATION s9 |
 | 551 | 2026-10-31 | Demo 2: specific schema codes + saved failing response first, then 1 rerun <= 2 calls. [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: pending | T-SCHEMA-DIAG |
-| 552 | 2026-10-31 | Graphify trial: pinned, project-local, code-only, no LLM or hooks; adopt only if measured better. [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: pending | T-GRAPHIFY-TRIAL |
+| 552 | 2026-10-31 | Graphify trial: pinned, project-local, code-only, no LLM or hooks; adopt only if measured better. [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: docs/note/R3-graphify-evaluation.md | not adopted (user "ko ok thì ko dùng") |
 
