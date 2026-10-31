@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
@@ -516,7 +518,6 @@ def test_purge_transcript_deletes_only_the_exact_session_file(tmp_path: Path) ->
     keep = [
         projects / "D--wt-a" / f"{SID}.jsonl.bak",
         projects / "D--wt-a" / f"x{SID}.jsonl",
-        projects / "D--wt-a" / SID / "tool.jsonl",
         projects / "D--wt-b" / "11111111-2222-3333-4444-555555555555.jsonl",
         tmp_path / f"{SID}.jsonl",
     ]
@@ -526,6 +527,187 @@ def test_purge_transcript_deletes_only_the_exact_session_file(tmp_path: Path) ->
     assert cw.purge_transcript(SID, projects) == [target.resolve()]
     assert not target.exists() and all(path.exists() for path in keep)
     assert cw.purge_transcript(SID, projects) == []  # idempotent: nothing left to delete
+
+
+def make_session(projects: Path, slug: str, other: bool = False) -> tuple[Path, Path]:
+    folder = projects / slug
+    (folder / SID / "subagents").mkdir(parents=True)
+    (folder / SID / "subagents" / "a.jsonl").write_text("{}", encoding="utf-8")
+    (folder / f"{SID}.jsonl").write_text("{}", encoding="utf-8")
+    if other:
+        (folder / "22222222-2222-3333-4444-555555555555.jsonl").write_text("{}", encoding="utf-8")
+    return folder, folder / SID
+
+
+def test_purge_transcript_removes_session_dir_and_the_emptied_slug_folder(tmp_path: Path) -> None:
+    projects = tmp_path / "projects"
+    folder, session_dir = make_session(projects, "D--wt-a")
+    removed = cw.purge_transcript(SID, projects)
+    assert folder.resolve() in removed and session_dir.resolve() in removed
+    assert (folder / f"{SID}.jsonl").resolve() in removed
+    assert not folder.exists() and projects.exists()
+
+
+def test_purge_transcript_keeps_a_slug_folder_with_another_session(tmp_path: Path) -> None:
+    projects = tmp_path / "projects"
+    folder, session_dir = make_session(projects, "D--wt-a", other=True)
+    (
+        projects / "D--wt-empty"
+    ).mkdir()  # an untouched empty folder of another project is not ours to remove
+    removed = cw.purge_transcript(SID, projects)
+    assert folder.resolve() not in removed and (projects / "D--wt-empty").is_dir()
+    assert (
+        not session_dir.exists()
+        and (folder / "22222222-2222-3333-4444-555555555555.jsonl").exists()
+    )
+
+
+def test_purge_transcript_keeps_the_main_project_folder_and_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = tmp_path / "main"
+    worktree = main / ".tmp" / "worktrees" / "wt"
+    monkeypatch.setattr(cw, "ROOT", worktree)
+    projects = tmp_path / "projects"
+    for slug in (cw.project_slug(main), cw.project_slug(worktree)):
+        make_session(projects, slug)
+    memory = projects / "memory"
+    memory.mkdir()
+    cw.purge_transcript(SID, projects)
+    assert (projects / cw.project_slug(main)).is_dir() and memory.is_dir()
+    assert not (projects / cw.project_slug(main) / SID).exists()
+    assert (projects / cw.project_slug(worktree)).is_dir()  # protected too: ROOT itself
+
+
+def test_purge_transcript_never_follows_links(tmp_path: Path) -> None:
+    projects = tmp_path / "projects"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("x", encoding="utf-8")
+    _, session_dir = make_session(projects, "D--wt-a")
+    other = projects / "D--wt-b"
+    other.mkdir()
+
+    def link_dir(link: Path) -> None:
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            if os.name != "nt":
+                pytest.skip("symlinks unavailable")
+            subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                check=True,
+                capture_output=True,
+            )
+
+    # a session dir that is itself a link is refused, a nested link is dropped without entering it
+    link_dir(session_dir / "lnk")
+    link_dir(other / SID)
+    cw.purge_transcript(SID, projects)
+    assert (outside / "keep.txt").exists() and not session_dir.exists()
+    assert cw.is_link(other / SID) and (other / SID).exists()
+
+
+def test_purge_transcript_keeps_a_slug_folder_that_still_has_memory(tmp_path: Path) -> None:
+    projects = tmp_path / "projects"
+    folder, _ = make_session(projects, "D--wt-a")
+    (folder / "memory").mkdir()
+    (folder / "memory" / "m.md").write_text("note", encoding="utf-8")
+    removed = cw.purge_transcript(SID, projects)
+    assert folder.resolve() not in removed and (folder / "memory" / "m.md").is_file()
+    assert not (folder / SID).exists() and not (folder / f"{SID}.jsonl").exists()
+
+
+def test_purge_transcript_never_removes_a_top_level_memory_folder(tmp_path: Path) -> None:
+    # the `memory` name guard matters: a transcript there empties the folder, which must still stay
+    projects = tmp_path / "projects"
+    (projects / "memory").mkdir(parents=True)
+    log = projects / "memory" / f"{SID}.jsonl"
+    log.write_text("{}", encoding="utf-8")
+    assert cw.purge_transcript(SID, projects) == [log.resolve()]
+    assert (projects / "memory").is_dir()
+
+
+def make_dir_link(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            pytest.skip("symlinks unavailable")
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True
+        )
+
+
+def test_purge_transcript_never_enters_a_linked_project_folder(tmp_path: Path) -> None:
+    projects = tmp_path / "projects"
+    real = tmp_path / "elsewhere" / "D--wt-real"
+    (real / SID).mkdir(parents=True)
+    (real / SID / "keep.txt").write_text("x", encoding="utf-8")
+    (real / f"{SID}.jsonl").write_text("{}", encoding="utf-8")
+    projects.mkdir()
+    make_dir_link(projects / "D--wt-alias", real)
+    assert cw.purge_transcript(SID, projects) == []
+    assert (real / SID / "keep.txt").is_file() and (real / f"{SID}.jsonl").is_file()
+    assert cw.is_link(projects / "D--wt-alias")
+
+
+def fail_unlink_of(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    original = Path.unlink
+
+    def unlink(self: Path, *args: object, **kwargs: object) -> None:
+        if self.name == name:
+            raise PermissionError(13, "Access is denied")
+        original(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+
+def test_purge_transcript_continues_past_a_failed_entry_and_reports_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    projects = tmp_path / "projects"
+    folder, session_dir = make_session(projects, "D--wt-a")
+    (session_dir / "locked.json").write_text("{}", encoding="utf-8")
+    (session_dir / "z.json").write_text("{}", encoding="utf-8")
+    fail_unlink_of(monkeypatch, "locked.json")
+    failed: list[str] = []
+    removed = cw.purge_transcript(SID, projects, failed=failed)
+    assert (session_dir / "locked.json").exists() and not (session_dir / "z.json").exists()
+    assert (folder / f"{SID}.jsonl").resolve() in removed  # the transcript itself still went
+    assert len(failed) == 1 and "locked.json" in failed[0] and "PermissionError" in failed[0]
+    assert session_dir.resolve() not in removed and folder.resolve() not in removed
+    assert folder.is_dir()  # not emptied by this call, so it stays
+
+
+def test_retire_purge_transcript_exits_non_zero_listing_both_kinds(
+    registry: tuple[Path, list[dict]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    msg, _ = registry
+    cli(monkeypatch, tmp_path, msg)
+    data = json.loads((tmp_path / "cli-workers.json").read_text(encoding="utf-8"))
+    data["w"]["session_id"] = SID
+    data["w"]["status"] = "idle"
+    for key in cw.PROCESS_KEYS:
+        data["w"].pop(key, None)  # the fake turn recorded this test process as the launcher
+    (tmp_path / "cli-workers.json").write_text(json.dumps(data), encoding="utf-8")
+    projects = tmp_path / "projects"
+    _, session_dir = make_session(projects, "D--wt-a")
+    (session_dir / "locked.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(cw, "CLAUDE_PROJECTS", projects)
+    fail_unlink_of(monkeypatch, "locked.json")
+    capsys.readouterr()
+    monkeypatch.setattr(
+        "sys.argv", ["cli_worker.py", "retire", "--name", "w", "--purge-transcript"]
+    )
+    assert cw.main() == 1
+    out = capsys.readouterr().out
+    assert f"deleted {(projects / 'D--wt-a' / f'{SID}.jsonl').resolve()}" in out
+    assert "NOT removed" in out and "locked.json" in out
+    assert stored(tmp_path)["status"] == "retired"
 
 
 @pytest.mark.parametrize(
