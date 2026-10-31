@@ -973,11 +973,50 @@ def as_pid(value: object) -> int | None:
     return pid if pid > 0 else None
 
 
-def purge_transcript(session_id: str, projects: Path | None = None) -> list[Path]:
-    """Delete exactly the Claude transcript `<session_id>.jsonl` of a retired worker (decision 501).
+def is_link(path: Path) -> bool:
+    return path.is_symlink() or os.path.isjunction(path)
 
-    Fail closed: the id must be a canonical lowercase UUID, and only a regular file (no link) directly inside
-    one project folder of `projects` is removed. Turn logs under `.tmp/cli-jobs` (cache_check.py input) stay.
+
+def remove_tree_no_follow(path: Path, removed: list[Path]) -> None:
+    """Delete a directory tree; a nested link or junction is removed itself, its target is never entered."""
+    with os.scandir(path) as it:
+        children = [Path(e.path) for e in it]
+    for child in children:
+        if is_link(child):
+            if child.is_symlink():
+                child.unlink()
+            else:
+                child.rmdir()  # a junction is dropped as a directory entry, its target stays
+            removed.append(child)
+        elif child.is_dir():
+            remove_tree_no_follow(child, removed)
+        else:
+            child.unlink()
+    path.rmdir()
+    removed.append(path)
+
+
+def project_slug(path: Path) -> str:
+    """Claude Code's project folder name for a working directory: every non-alphanumeric character becomes `-`."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def protected_project_slugs() -> set[str]:
+    """Folders of the main repository (the PM session lives there); a worktree of it maps back to its main root."""
+    roots = [ROOT]
+    if ROOT.parent.name == "worktrees" and ROOT.parent.parent.name == ".tmp":
+        roots.append(ROOT.parents[2])
+    return {project_slug(r).lower() for r in roots}
+
+
+def purge_transcript(session_id: str, projects: Path | None = None) -> list[Path]:
+    """Delete the Claude transcript `<session_id>.jsonl` of a retired worker, its `<session_id>/` directory
+    (tool results, subagents) and then its project folder when that is empty (decision 501).
+
+    Fail closed: the id must be a canonical lowercase UUID; only a regular file or a real directory (no link)
+    directly inside one project folder of `projects` is removed, and links inside the directory are never
+    followed. The project folder of the main repository and `memory/` stay. Turn logs under `.tmp/cli-jobs`
+    (cache_check.py input) stay. Returns every removed path.
     """
     try:
         canonical = str(uuid.UUID(session_id))
@@ -986,14 +1025,28 @@ def purge_transcript(session_id: str, projects: Path | None = None) -> list[Path
     if not session_id or canonical != session_id:
         raise SystemExit(f"session id {session_id!r} is not a canonical UUID; nothing deleted")
     base = (projects if projects is not None else CLAUDE_PROJECTS).resolve()
-    hits = [
-        path
-        for path in base.glob(f"*/{canonical}.jsonl")
-        if path.is_file() and not path.is_symlink() and path.resolve().parent.parent == base
-    ]
-    for path in hits:
-        path.unlink()
-    return hits
+    removed: list[Path] = []
+    protected = protected_project_slugs()
+    for folder in sorted(p for p in base.glob("*") if p.is_dir() and not is_link(p)):
+        if folder.resolve().parent != base:
+            continue
+        before = len(removed)
+        log = folder / f"{canonical}.jsonl"
+        if log.is_file() and not is_link(log):
+            log.unlink()
+            removed.append(log.resolve())
+        session_dir = folder / canonical
+        if session_dir.is_dir() and not is_link(session_dir):
+            remove_tree_no_follow(session_dir, removed)
+        if (
+            len(removed) > before
+            and folder.name.lower() not in protected
+            and folder.name != "memory"
+            and not any(folder.iterdir())
+        ):
+            folder.rmdir()
+            removed.append(folder)
+    return removed
 
 
 def live_processes(entry: dict[str, Any]) -> list[str]:
