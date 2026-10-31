@@ -289,24 +289,9 @@ Failure capture: the Claude client keeps a reply only for the planner (`claude_c
 | Retained literals in the changed path | `AUDIT_RECEIPT_MAX_CALLS = 64`; stage names and the allowed sequences; schema ids `audit-execution-v2` / `qwen-audit-execution-v1`; `_MAX_LOCATIONS = 8` and the 60-character slug of the capture classification; artifact file name `{stage}-{index:02d}-{sha16}.txt`; capture file name `<provider>-<sha256>.json`; `MAX_STORED_JSON_DEPTH` for the prompt-revision read; Gemini projection allowlist (`prefixItems`, integer `const`) | each is a wire/schema/artifact bound, none a deployment choice | - | binding, capture, depth-inventory and projection tests | protocol-bound (stages, sequences, schema ids, depth, projection, locations bound); artifact-bound (file names); safety-bound (`runs/` containment) |
 | Defects | none left open; two partial limits are reported, not hidden: C-6 (the verifier cannot cross-check that an edit call exists for a plan with violations) and no overlap check of the audit capture directory with `claude.evidence_directory` | - | - | documented in the note | reported residual |
 
-## AUTO PROGRESS 2026-10-31T21:33:36+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-10-31T22:01:31+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-audit-neutral):
   - `## r3-audit-neutral`
-  - `M README.md`
-  - `M configs/README.md`
-  - `M configs/overlays/claude-escalation.example.yaml`
-  - `M configs/overlays/claude-haiku-primary-arm.example.yaml`
-  - `M configs/overlays/claude-merged-escalation.example.yaml`
-  - `M src/image_correction/audit_provider_clients.py`
-  - `M src/image_correction/audit_service.py`
-  - `M src/image_correction/auto_reference_stage.py`
-  - `M src/image_correction/auto_reference_synthesis.py`
-  - `M src/image_correction/automatic_placement.py`
-  - `M src/image_correction/claude_settings.py`
-  - `M src/image_correction/config.py`
-  - `M src/image_correction/correction_review_operator.py`
-  - `M src/image_correction/reviewed_authorizations.py`
-  - `... 4 more lines`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-audit-neutral\tests\unit\test_audit_receipt_binding.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-audit-neutral\src\image_correction\correction_review_operator.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-audit-neutral\src\image_correction\reviewed_placement.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-audit-neutral\src\image_correction\reviewed_authorizations.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-audit-neutral\src\image_correction\automatic_placement.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-audit-neutral\tasks\R3_AUDIT_NEUTRAL_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-audit-neutral\src\image_correction\auto_reference_stage.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-audit-neutral\src\image_correction\auto_reference_synthesis.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-audit-neutral\src\image_correction\audit_service.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-audit-neutral\src\image_correction\audit_provider_clients.py`
-- last assistant text: Now reviewer 1's last item: the junction tests that skip on Windows.
+- last changed files: none recorded
+- last assistant text: No P0–P2 found. The receipt-binding design holds, and I found only P3 residuals, which I filed through ReportFindings. - **Fail-closed invariant (1):** every probe refused. - **Probed:** 'audit_receipt.py' 'verify_audit_receipt' and the consumers refuse each of these: - provider/model substitution: ':346-351'; - a v2 receipt with 'provider_id=local': the 'Literal' at ':153'; - evidence_source mismatch: ':172'/':348'; - dropped, reordered or extra calls: ':367-376'; - a path outside the run's 'vlm/' dir: ':379'; - hash or size mismatch: ':392'; - a missing receipt: ':342'; - a second receipt sl ...
