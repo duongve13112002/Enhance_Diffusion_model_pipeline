@@ -1,6 +1,6 @@
 # Graphify evaluation (agent tooling, not runtime)
 
-Status: desk research, then a PM trial on 2026-10-31 (decision 552; results below). The worker trial is still pending. Source: <https://github.com/Graphify-Labs/graphify> (Apache-2.0; PyPI package `graphifyy`, double y; releases several per week, v0.9.99 on 2026-10-30).
+Status: desk research, then a PM trial and a worker trial on 2026-10-31 (decision 552; results below). Verdict: not adopted as a default. Source: <https://github.com/Graphify-Labs/graphify> (Apache-2.0; PyPI package `graphifyy`, double y; releases several per week, v0.9.99 on 2026-10-30).
 
 ## What it is
 
@@ -33,3 +33,12 @@ A CLI plus assistant skill that turns a repository into a knowledge graph (`grap
 - `path ClaudeStageClient RequirementPlannerPayload`: a 3-hop path through an INFERRED edge; not useful.
 - `query` in plain language: keyword noise (unrelated tests, config modules). The FLUX-list question returned 976 nodes, truncated, with no answer.
 - Verdict so far: `explain` on a known symbol is a small gain (call structure in one call). It is not cheaper overall, and it misses this repository's riskiest couplings, so it can replace no grep. Not adopted as a default. It may be offered as an optional aid only if the worker trial shows a clear win.
+
+## Worker trial (T-SCHEMA-DIAG worker, same graph)
+
+- Callers of `classify_planner_validation_error()`: correct, with the enclosing functions. The worker would use it for this.
+- Importers of `merged_vlm_contract`: partial. It named 3 importers and summarised the rest as "and 12 more files"; one grep listed all 10 source files.
+- `path` from `_accept` to the classifier: misleading. It needed exact node ids (13 matches) and returned a type, contains and import chain, not the real `parse_merged_reply` -> `_validate_plan` -> classify chain.
+- Free-text `query`: 597 nodes, none relevant.
+- The graph cannot see worktree changes until it is rebuilt.
+- Conclusion (both trials): `explain "<function>()"` is a small aid for "who calls X", always cross-checked with grep. There is no clear win, so it is not added to briefs or rules and the caption project is not asked to adopt it. `.venv-tools/` and the trial graph stay for optional PM use, until the user says to remove them.
