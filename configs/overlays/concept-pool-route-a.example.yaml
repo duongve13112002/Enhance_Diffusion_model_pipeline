@@ -37,6 +37,8 @@ knowledge:
     # How long and how many pool results a request-v3 freeze may still cite.
     binding_ttl_seconds: 600.0
     binding_max_entries: 1024
+  # An overlay list replaces the earlier one: stacked after overlays/concept-retrieval*.example.yaml,
+  # each principal that calls the concept-retrieval route must keep concepts:retrieve here too.
   auto_bundle:
     enabled: true
     principals:

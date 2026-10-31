@@ -38,6 +38,7 @@ from image_correction.audit_service import (
     QwenAuditExecutionReceipt,
     QwenAuditService,
 )
+from image_correction.auto_reference_client import AutoReferenceClientError
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
 from image_correction.auto_reference_stage import (
     AutoReferenceStage,
@@ -45,7 +46,7 @@ from image_correction.auto_reference_stage import (
     FrozenBundleInput,
 )
 from image_correction.auto_reference_synthesis import verify_auto_plan
-from image_correction.concept_retrieval_client import IDENTITY_UNBOUND
+from image_correction.concept_retrieval_client import IDENTITY_UNBOUND, ConceptRetrievalClientError
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
@@ -109,6 +110,29 @@ from image_correction.support_assembly import SupportAssemblyRequest, policy_sha
 _REASON_DETAIL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 # Protocol-bound: the maximum length of ``PreEditorOutcome.reason_codes``.
 _MAX_REASON_CODES = 32
+# Protocol-bound (decision 553): the closed diagnostic vocabulary behind
+# ``auto_reference_stage_failed``. The detail ``auto_reference_failure:<site>:<class>`` names the
+# gate site that failed and a class derived from the exception type alone, never its message.
+AUTO_REFERENCE_FAILURE_PREFIX = "auto_reference_failure"
+AUTO_REFERENCE_FAILURE_SITES = ("concept_input", "stage_run", "stage_result")
+AUTO_REFERENCE_FAILURE_CLASSES = (
+    "http_401",
+    "http_403",
+    "http_4xx",
+    "http_5xx",
+    "timeout",
+    "client_error",
+    "value_error",
+    "type_error",
+    "lookup_error",
+    "os_error",
+    "runtime_error",
+    "inconsistent_result",
+    "other",
+)
+# Protocol-bound: the status codes a knowledge client names (``knowledge_http_<status>``).
+_HTTP_STATUS_CODE = re.compile(r"^knowledge_http_([45][0-9]{2})$")
+_TIMEOUT_CLIENT_CODES = frozenset({"knowledge_timeout", "deadline_exceeded"})
 
 
 class GateModel(BaseModel):
@@ -1131,10 +1155,11 @@ class RequirementAuditCoordinator:
         if merged_plan is not None and self._merged is not None:
             try:
                 merged_input = self._merged.concept_input(merged_plan, ledger)
-            except Exception:
+            except Exception as error:
                 return _blocked(
                     request.request_id,
                     "auto_reference_stage_failed",
+                    _auto_reference_failure_detail("concept_input", error),
                     ledger=ledger,
                     audit_plan_sha256=canonical_plan_sha256(plan),
                 )
@@ -1167,10 +1192,11 @@ class RequirementAuditCoordinator:
             with contextlib.suppress(Exception):
                 await wait_non_abandonable_task(task)
             raise
-        except Exception:
+        except Exception as error:
             return _blocked(
                 request.request_id,
                 "auto_reference_stage_failed",
+                _auto_reference_failure_detail("stage_run", error),
                 ledger=ledger,
                 audit_plan_sha256=canonical_plan_sha256(plan),
             )
@@ -1183,6 +1209,7 @@ class RequirementAuditCoordinator:
             return _blocked(
                 request.request_id,
                 "auto_reference_stage_failed",
+                _auto_reference_failure_detail("stage_result"),
                 ledger=ledger,
                 audit_plan_sha256=canonical_plan_sha256(plan),
             )
@@ -1445,6 +1472,54 @@ def _carries_references(invocation: CorrectionGateInvocation, plan: AuditPlan) -
         or invocation.curator_reference_bundle
         or any(edit.reference_ids for edit in plan.edits)
     )
+
+
+def _auto_reference_failure_detail(site: str, error: BaseException | None = None) -> str:
+    """The closed detail of a failed reference stage: ``<prefix>:<site>:<class>``.
+
+    ``site`` is one of ``AUTO_REFERENCE_FAILURE_SITES`` and the class comes from the fixed
+    vocabulary ``AUTO_REFERENCE_FAILURE_CLASSES``. Only an exception's type and, for the two
+    knowledge clients, their grammar-bound code are read, never its message, so no URL,
+    credential or input text can reach the evidence. An unknown type maps to ``other``.
+    """
+
+    if site not in AUTO_REFERENCE_FAILURE_SITES:
+        raise ValueError("unknown reference stage failure site")
+    if error is None:
+        failure_class = "inconsistent_result"
+    elif isinstance(error, AutoReferenceClientError | ConceptRetrievalClientError):
+        failure_class = _client_failure_class(error.code)
+    elif isinstance(error, TimeoutError):
+        failure_class = "timeout"
+    elif isinstance(error, ValueError):
+        failure_class = "value_error"
+    elif isinstance(error, TypeError):
+        failure_class = "type_error"
+    elif isinstance(error, LookupError):
+        failure_class = "lookup_error"
+    elif isinstance(error, OSError):
+        failure_class = "os_error"
+    elif isinstance(error, RuntimeError):
+        failure_class = "runtime_error"
+    else:
+        failure_class = "other"
+    return f"{AUTO_REFERENCE_FAILURE_PREFIX}:{site}:{failure_class}"
+
+
+def _client_failure_class(code: str) -> str:
+    """Map a knowledge client's fixed code to the status or transport class it names."""
+
+    if code == "service_identity_forbidden":
+        return "http_403"
+    match = _HTTP_STATUS_CODE.fullmatch(code)
+    if match is not None:
+        status = int(match.group(1))
+        if status in (401, 403):
+            return f"http_{status}"
+        return "http_4xx" if status < 500 else "http_5xx"
+    if code in _TIMEOUT_CLIENT_CODES:
+        return "timeout"
+    return "client_error"
 
 
 def _merged_unavailable_detail(error: Exception) -> str:
