@@ -155,7 +155,7 @@ def is_trusted(value: RequirementLedger) -> bool:
 
 
 def test_revision_and_prompt_carry_the_two_worked_examples() -> None:
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V20"
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V21"
     prompt = render_requirement_planner_prompt(
         invocation(),
         attempt=PlannerAttemptKind.NORMAL,

@@ -945,15 +945,20 @@ def system_text(attempt: PlannerAttemptKind = PlannerAttemptKind.NORMAL) -> str:
 
 def test_the_prompt_states_the_enforced_rules_in_short_sentences() -> None:
     text = system_text()
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V20"
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V21"
     for sentence in (
         # V20 (decision 547): the new sentence, then each condensed rule's kept wording.
         "A count, event or relation about quoted identity text has no entity: omit depends_on",
         "the change its excerpt asks for, from the prompt's own words",
         "A negative item normally means absence (no X, without X, never X)",
         "an existing thing removed or swapped",
+        # V21 (decision 554): the flag sits on the negative item only; V21 condensed the
+        # targets, array and absence wording, whose rules these fragments keep.
+        "on its negative item only, never on an event, relation or new item",
+        "('change X into Y' = flagged negative X, normal Y)",
+        "never for plain absence, keeping something",
+        "Targets must be existing, distinct entity items; no cycles",
         "Written text is copied exactly, one text per item",
-        "plain absence never gets that tag",
         "Split longer phrases at word boundaries into consecutive excerpts",
         "a short question in the prompt's language helps) or none",
         "or the prompt stays in review",
@@ -1017,7 +1022,8 @@ def committed_profiles() -> list[Path]:
 PROFILES = committed_profiles()
 # Measured on the 15 committed profiles (decisions 533, 534, 547): the system text and the
 # smallest slot slack over the three probe prompts. Every profile has the same slack today.
-# V19 was 3705 bytes with 25 bytes of headroom; V20 adds 21 bytes. The names keep their V19 prefix.
+# V19 was 3705 bytes with 25 bytes of headroom; V20 adds 21 bytes; V21 (decision 554) adds the
+# flag clause and condenses other wording to the same size. The names keep their V19 prefix.
 V19_SYSTEM_BYTES = 3726
 V19_HEADROOM_BYTES = 4
 
