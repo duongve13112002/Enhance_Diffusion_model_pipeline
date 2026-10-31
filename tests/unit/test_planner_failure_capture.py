@@ -43,6 +43,7 @@ from image_correction.requirement_planner import (
 )
 from tests.config_factories import make_requirement_planner_service
 from tests.support.merged_vlm_double import MergedVlmDouble
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import FakeClient, client, message, request
 from tests.unit.merged_vlm_service_doubles import (
     FAST,
@@ -118,9 +119,8 @@ def _planner_raw() -> dict[str, Any]:
 
 def test_every_committed_profile_declares_the_switch_off() -> None:
     seen = 0
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
-        if path.name.endswith(".local.yaml"):
-            continue  # Ignored machine-local profile; an operator may switch capture on there.
+    # Tracked profiles only: an ignored machine-local profile may switch capture on.
+    for path in tracked_configs(ROOT):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         block = raw.get("requirement_planner") if isinstance(raw, dict) else None
         if not isinstance(block, dict) or "sqlite_driver" not in block:
@@ -613,9 +613,11 @@ def test_the_replay_refuses_a_bad_path_record_or_missing_bound(
     record["response_text"] = BLANK
     tampered.write_text(json.dumps(record), encoding="utf-8")
     wrong_version = path.with_name("v.json")
-    wrong_version.write_text(json.dumps({**json.loads(path.read_bytes()), "schema_version": "x"}))
+    wrong_version.write_text(
+        json.dumps({**json.loads(path.read_bytes()), "schema_version": "x"}), encoding="utf-8"
+    )
     junk = path.with_name("j.json")
-    junk.write_text("{not json")
+    junk.write_text("{not json", encoding="utf-8")
     for target in (outside, tampered, wrong_version, junk, path.with_name("missing.json")):
         argv = [str(target.relative_to(tmp_path)), "--max-response-bytes", "10000"]
         assert script.main(argv, root=tmp_path) == 2
