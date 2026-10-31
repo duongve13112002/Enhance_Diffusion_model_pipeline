@@ -38,7 +38,8 @@ LOCK = REGISTRY.with_suffix(".lock")
 JOBS = ROOT / ".tmp" / "cli-jobs"
 # Same directory as hooks/ctx_nudge.py DEFAULT_INBOX (the hook's state root is <ROOT>/.tmp/pm-state).
 INBOX = ROOT / ".tmp" / "pm-state" / "inbox"
-# Claude Code keeps each session as <projects>/<cwd-slug>/<session_id>.jsonl; only `retire --purge-transcript` deletes one.
+# Claude Code keeps each session as <projects>/<cwd-slug>/<session_id>.jsonl plus a <session_id>/ directory;
+# only `retire --purge-transcript` deletes them.
 CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Registry critical sections last milliseconds: a lock file older than this belongs to a launcher that died.
@@ -1444,7 +1445,8 @@ def main() -> int:
     r.add_argument(
         "--purge-transcript",
         action="store_true",
-        help="also delete the worker's own Claude transcript <session_id>.jsonl (decision 501); turn logs stay",
+        help="also delete the worker's own Claude transcript <session_id>.jsonl, its <session_id>/ directory and "
+        "the emptied project folder (decision 501); turn logs stay",
     )
     a = ap.parse_args()
     if a.cmd == "start":
