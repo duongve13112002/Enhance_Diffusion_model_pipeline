@@ -283,11 +283,13 @@ def test_a_directory_that_resolves_outside_the_project_is_refused(tmp_path: Path
     with pytest.raises(ProjectPathError):
         _capture(root)  # Refused at composition.
     # A link planted after composition is caught at the write.
-    (root / "runs/planner-schema-failures").rmdir()
+    # A junction is removed with rmdir; a POSIX directory symlink only with unlink.
+    if sys.platform == "win32":
+        (root / "runs/planner-schema-failures").rmdir()
+    else:
+        (root / "runs/planner-schema-failures").unlink()
     capture = _capture(root)
-    (root / "runs/planner-schema-failures").symlink_to(outside) if sys.platform != "win32" else (
-        _link(root / "runs/planner-schema-failures", outside)
-    )
+    _link(root / "runs/planner-schema-failures", outside)
     assert capture.save(_failed(), max_bytes=10_000) == "failed"
     assert list(outside.iterdir()) == []
 
