@@ -668,3 +668,28 @@ def test_standalone_composite_depth_refusal_keeps_its_integrity_type(
     record.result_sha256 = hashlib.sha256(deep).hexdigest()
     with pytest.raises(StoredCompositeError, match="nesting is invalid"):
         verify_stored_composite(store, record, max_image_pixels=64)
+
+
+@pytest.mark.parametrize("provider", ["claude", "gemini"])
+def test_stored_review_bundle_with_audit_receipt_depth(provider: str, tmp_path: Path) -> None:
+    """Decision 555: a stored v2 receipt nests far below the bound; a deep one is refused first."""
+
+    from test_audit_receipt_binding import made
+
+    from image_correction.audit_receipt import AuditReceiptError, parse_audit_receipt
+    from image_correction.correction_review_operator import OperatorReviewError, _strict_json
+
+    stored = made(provider, tmp_path).receipt.model_dump(mode="json")
+    bundle = {"audit_receipt": stored, "pad": [{"pad": [{"pad": []}]}]}
+    assert nesting_exceeds(json.dumps(bundle), MAX_STORED_JSON_DEPTH) is False
+    assert _strict_json(json.dumps(bundle).encode())["audit_receipt"] == stored
+
+    deep: Any = 0
+    for _ in range(MAX_STORED_JSON_DEPTH + 1):
+        deep = [deep]
+    refused = json.dumps({"audit_receipt": {**stored, "calls": deep}}).encode()
+    with pytest.raises(OperatorReviewError, match="invalid JSON"):
+        _strict_json(refused)
+    # The receipt parser itself refuses a nested value as data, never as a recursion error.
+    with pytest.raises(AuditReceiptError):
+        parse_audit_receipt({**stored, "calls": deep})

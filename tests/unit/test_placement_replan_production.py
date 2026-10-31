@@ -146,7 +146,7 @@ def test_an_audit_failure_maps_to_a_named_gate(
 def test_a_replan_without_a_proposal_is_a_g02_refusal(tmp_path: Path) -> None:
     value = at_route_one(tmp_path)
     execution = SimpleNamespace(
-        placement_proposal=None, qwen_live_receipt=None, review_reason_codes=()
+        placement_proposal=None, qwen_live_receipt=None, audit_receipt=None, review_reason_codes=()
     )
     with pytest.raises(AutomaticRefusal) as raised:
         replan(value, scripted(execution))
@@ -221,6 +221,7 @@ def real_auditor(protocol: str = "observation_first_v1", placement: Any = _PLACE
     auditor = object.__new__(QwenAuditService)
     auditor._protocol = protocol  # type: ignore[attr-defined]
     auditor._placement = placement  # type: ignore[attr-defined]
+    auditor._provider_id = "local"  # type: ignore[attr-defined]
     return auditor
 
 

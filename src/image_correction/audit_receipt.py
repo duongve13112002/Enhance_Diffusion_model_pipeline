@@ -1,0 +1,397 @@
+"""The provider-neutral audit receipt and the one verifier every consumer shares (decision 555).
+
+A local (OpenAI-compatible) audit keeps its ``qwen-audit-execution-v1`` receipt byte for byte; a
+Claude or Gemini audit writes ``audit-execution-v2``, which binds EVERY call of the audit (the
+observation call, the edit call, each placement, count-selection or re-plan call), not only the
+last reply. Both are read through ``verify_audit_receipt``: it checks the receipt against the
+audit stage's configured identity and re-reads every stored reply of the run.
+
+Fail-closed allowlist invariant: a plan counts as audited by provider P only if the receipt names
+exactly the configured ``(provider, evidence source, model)``, every call artifact lies in the
+run's own ``vlm`` directory (or the namespace the caller names), re-hashes to its recorded digest
+within the configured size bound, and the request, source, prompt and plan digests bind the
+bundle. Anything else (unknown provider or version, a missing, extra or duplicate call, a
+mismatch) raises ``AuditReceiptError``; nothing downgrades.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator
+from pydantic import model_validator as pydantic_model_validator
+
+from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.evaluation_replay import PlannerEvidenceSource
+from image_correction.paths import ProjectPaths
+from image_correction.safe_artifact_io import read_at_most
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+
+if TYPE_CHECKING:
+    from image_correction.audit_service import QwenAuditExecutionReceipt
+
+AUDIT_RECEIPT_V2: Final = "audit-execution-v2"
+AuditProtocolName = Literal["observation_first_v1", "full_audit_plan_v06"]
+AuditEvidenceSource = Literal["local_live", "claude_live", "gemini_live"]
+# Protocol-bound: the evidence source each provider's audit carries (the same vocabulary as
+# ``verifier_attestation.VerifierEvidenceSource``). Exact match; there is no other mapping.
+AUDIT_EVIDENCE_SOURCES: Final[Mapping[str, AuditEvidenceSource]] = MappingProxyType(
+    {
+        PROVIDER_LOCAL: "local_live",
+        PROVIDER_CLAUDE: "claude_live",
+        PROVIDER_GEMINI: "gemini_live",
+    }
+)
+_PLANNER_SOURCES: Final[Mapping[str, PlannerEvidenceSource]] = MappingProxyType(
+    {
+        "local_live": PlannerEvidenceSource.QWEN_LIVE,
+        "claude_live": PlannerEvidenceSource.CLAUDE_LIVE,
+        "gemini_live": PlannerEvidenceSource.GEMINI_LIVE,
+    }
+)
+# Protocol-bound: the longest call sequence one receipt can carry. A count-reading placement
+# session is the widest audit (kinds batched by context, D4 chunks); the bound only keeps the
+# stored receipt finite, the call budget itself is the profile's.
+AUDIT_RECEIPT_MAX_CALLS: Final = 64
+# Protocol-bound: the call kinds of a cloud audit, and the order each protocol may spend them in.
+STAGE_FULL_AUDIT: Final = "full_audit"
+STAGE_OBSERVATIONS: Final = "observations"
+STAGE_EDIT_PROPOSALS: Final = "edit_proposals"
+STAGE_PLACEMENT: Final = "placement"
+STAGE_COUNT_SELECTION: Final = "count_selection"
+_STAGE_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_CONTROL_CHARACTERS = "\r\n\x00"
+
+
+class AuditReceiptError(ValueError):
+    """The receipt does not bind this run, request, plan or configured audit identity."""
+
+
+def audit_artifact_name(stage: str, index: int, sha256: str) -> str:
+    """The file name the audit service writes for call ``index`` (1-based) of a namespace.
+
+    One function for writer and verifier: a record cannot claim another stage or position.
+    """
+
+    return f"{stage}-{index:02d}-{sha256[:16]}.txt"
+
+
+def stage_sequence_valid(
+    protocol: str,
+    stages: tuple[str, ...],
+    *,
+    replan_route: int = 0,
+    region_attempt: int | None = None,
+) -> bool:
+    """Whether ``stages`` is a call sequence this protocol can have produced in this namespace.
+
+    Fail-closed allowlist: observation-first spends ``observations``, then (only when something
+    is violated) ``edit_proposals``, then any placement calls; a placement re-plan spends only
+    placement calls; a region re-plan only the edit call; the full-plan protocol one call.
+    """
+
+    if protocol == "full_audit_plan_v06":
+        return stages == (STAGE_FULL_AUDIT,) and replan_route == 0 and region_attempt is None
+    if protocol != "observation_first_v1":
+        return False
+    if region_attempt is not None:
+        return replan_route == 0 and stages == (STAGE_EDIT_PROPOSALS,)
+    if replan_route > 0:
+        return bool(stages) and all(item == STAGE_PLACEMENT for item in stages)
+    if not stages or stages[0] != STAGE_OBSERVATIONS:
+        return False
+    rest = stages[1:]
+    if not rest:
+        return True
+    return rest[0] == STAGE_EDIT_PROPOSALS and all(item == STAGE_PLACEMENT for item in rest[1:])
+
+
+def _clean_text(value: str, what: str) -> str:
+    if any(character in value for character in _CONTROL_CHARACTERS):
+        raise ValueError(f"{what} contains a control character")
+    return value
+
+
+class AuditCallRecord(BaseModel):
+    """One provider call of an audit and the stored reply it produced."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    stage: StrictStr = Field(min_length=1, max_length=64)
+    prompt_revision: StrictStr = Field(min_length=1, max_length=128)
+    # The ledger call id is hashed: the receipt proves which ledger row it came from without
+    # carrying a value that names a job.
+    call_id_sha256: Sha256Digest
+    request_sha256: Sha256Digest
+    response_sha256: Sha256Digest
+    response_artifact_relative_path: StrictStr = Field(min_length=1, max_length=2_048)
+    answering_model_id: StrictStr = Field(min_length=1, max_length=256)
+    identity_verified: StrictBool
+
+    @field_validator("stage")
+    @classmethod
+    def validate_stage(cls, value: str) -> str:
+        if _STAGE_NAME.fullmatch(value) is None:
+            raise ValueError("audit call stage is not a closed lower-case name")
+        return value
+
+    @field_validator("prompt_revision", "answering_model_id")
+    @classmethod
+    def validate_text(cls, value: str) -> str:
+        return _clean_text(value, "audit call text")
+
+
+class AuditExecutionReceiptV2(BaseModel):
+    """A Claude or Gemini audit: every call bound to one completed plan."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    schema_version: Literal["audit-execution-v2"] = AUDIT_RECEIPT_V2
+    provider_id: Literal["claude", "gemini"]
+    evidence_source: Literal["claude_live", "gemini_live"]
+    request_id: RegistryId
+    source_sha256: Sha256Digest
+    original_prompt_sha256: Sha256Digest
+    plan_sha256: Sha256Digest
+    model_id: StrictStr = Field(min_length=1, max_length=256)
+    protocol: AuditProtocolName
+    calls: tuple[AuditCallRecord, ...] = Field(min_length=1, max_length=AUDIT_RECEIPT_MAX_CALLS)
+
+    @field_validator("model_id")
+    @classmethod
+    def validate_model_id(cls, value: str) -> str:
+        return _clean_text(value, "audit model identity")
+
+    @pydantic_model_validator(mode="after")
+    def validate_binding(self) -> AuditExecutionReceiptV2:
+        if AUDIT_EVIDENCE_SOURCES[self.provider_id] != self.evidence_source:
+            raise ValueError("audit evidence source does not belong to the provider")
+        paths = [item.response_artifact_relative_path for item in self.calls]
+        calls = [item.call_id_sha256 for item in self.calls]
+        if len(set(paths)) != len(paths) or len(set(calls)) != len(calls):
+            raise ValueError("audit receipt repeats a call or a reply artifact")
+        if any(item.answering_model_id != self.model_id for item in self.calls):
+            raise ValueError("every audit call must be answered by the receipt model")
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class ConfiguredAuditIdentity:
+    """What the verifying profile says the audit stage is."""
+
+    provider_id: str
+    evidence_source: AuditEvidenceSource
+    model_id: str
+    max_response_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class AuditReceiptView:
+    """The same facts of either receipt version, for the shared binding and verification."""
+
+    provider_id: str
+    evidence_source: AuditEvidenceSource
+    request_id: str
+    source_sha256: str
+    original_prompt_sha256: str
+    plan_sha256: str
+    model_id: str
+    artifacts: tuple[tuple[str, str], ...]  # (relative path, sha256), in call order
+    # Cloud (v2) receipts only: the protocol and each call's stage and answering model. A v1
+    # receipt binds the last reply alone, so these stay empty and its file names are not derived.
+    protocol: str | None = None
+    stages: tuple[str, ...] = ()
+    answering_models: tuple[str, ...] = ()
+
+
+def audit_receipt_view(receipt: object) -> AuditReceiptView:
+    """The view of a v1 or v2 receipt; any other object (or a subclass) is refused."""
+
+    # Imported here: ``audit_service`` imports this module to write v2 receipts.
+    from image_correction.audit_service import QwenAuditExecutionReceipt
+
+    if type(receipt) is QwenAuditExecutionReceipt:
+        return AuditReceiptView(
+            provider_id=PROVIDER_LOCAL,
+            evidence_source="local_live",
+            request_id=receipt.request_id,
+            source_sha256=receipt.source_sha256,
+            original_prompt_sha256=receipt.original_prompt_sha256,
+            plan_sha256=receipt.plan_sha256,
+            model_id=receipt.model_id,
+            artifacts=((receipt.response_artifact_relative_path, receipt.response_sha256),),
+        )
+    if type(receipt) is AuditExecutionReceiptV2:
+        return AuditReceiptView(
+            provider_id=receipt.provider_id,
+            evidence_source=receipt.evidence_source,
+            request_id=receipt.request_id,
+            source_sha256=receipt.source_sha256,
+            original_prompt_sha256=receipt.original_prompt_sha256,
+            plan_sha256=receipt.plan_sha256,
+            model_id=receipt.model_id,
+            artifacts=tuple(
+                (item.response_artifact_relative_path, item.response_sha256)
+                for item in receipt.calls
+            ),
+            protocol=receipt.protocol,
+            stages=tuple(item.stage for item in receipt.calls),
+            answering_models=tuple(item.answering_model_id for item in receipt.calls),
+        )
+    raise AuditReceiptError("audit receipt has an unknown type")
+
+
+def planner_evidence_source(audit_source: str) -> PlannerEvidenceSource:
+    """The reviewed-plan provenance source a live audit of this evidence source gives (exact)."""
+
+    try:
+        return _PLANNER_SOURCES[audit_source]
+    except KeyError:
+        raise AuditReceiptError("audit evidence source is unknown") from None
+
+
+def parse_audit_receipt(raw: object) -> QwenAuditExecutionReceipt | AuditExecutionReceiptV2:
+    """Parse a stored receipt by its exact ``schema_version``; unknown versions are refused."""
+
+    from image_correction.audit_service import QwenAuditExecutionReceipt
+
+    version = raw.get("schema_version") if isinstance(raw, dict) else None
+    try:
+        if version == "qwen-audit-execution-v1":
+            return QwenAuditExecutionReceipt.model_validate(raw)
+        if version == AUDIT_RECEIPT_V2:
+            return AuditExecutionReceiptV2.model_validate(raw)
+    except ValueError as error:
+        raise AuditReceiptError("audit receipt is invalid") from error
+    raise AuditReceiptError("audit receipt has an unknown version")
+
+
+def configured_audit_identity(resolved: Any) -> ConfiguredAuditIdentity:
+    """The audit stage's identity in a resolved profile (no fallback to another provider)."""
+
+    from image_correction.vlm_selection import configured_planner_identity
+
+    settings = resolved.settings
+    planner = settings.requirement_planner
+    if planner is None:
+        raise AuditReceiptError("the profile has no requirement planner, so no audit stage")
+    provider = planner.audit_provider_id
+    if provider == PROVIDER_LOCAL:
+        return ConfiguredAuditIdentity(
+            provider,
+            "local_live",
+            configured_planner_identity(resolved)[1],
+            settings.require_vision().max_response_bytes,
+        )
+    if provider == PROVIDER_CLAUDE:
+        claude = settings.claude
+        if claude is None or not claude.enabled or not claude.roles.audit.enabled:
+            raise AuditReceiptError("the profile does not enable the Claude audit role")
+        return ConfiguredAuditIdentity(
+            provider, "claude_live", claude.model_id, claude.max_response_bytes
+        )
+    if provider == PROVIDER_GEMINI:
+        block = settings.gemini_vlm
+        if block is None or not block.enabled or "audit" not in block.stages:
+            raise AuditReceiptError("the profile does not enable the Gemini audit stage")
+        return ConfiguredAuditIdentity(
+            provider, "gemini_live", block.model, block.max_response_bytes
+        )
+    raise AuditReceiptError("the profile names an unknown audit provider")
+
+
+def bind_audit_receipt(
+    view: AuditReceiptView,
+    *,
+    request_id: str,
+    source_sha256: str,
+    original_prompt_sha256: str,
+    plan_sha256: str | None,
+) -> None:
+    """Refuse a receipt that belongs to another request, source, prompt or plan."""
+
+    if (
+        view.request_id != request_id
+        or view.source_sha256 != source_sha256
+        or view.original_prompt_sha256 != original_prompt_sha256
+        or (plan_sha256 is not None and view.plan_sha256 != plan_sha256)
+    ):
+        raise AuditReceiptError("audit receipt does not bind this request")
+
+
+def verify_audit_receipt(
+    paths: ProjectPaths,
+    receipt: object,
+    output_dir: str,
+    *,
+    expected: ConfiguredAuditIdentity,
+    replan_route: int = 0,
+    region_attempt: int | None = None,
+) -> AuditReceiptView:
+    """Verify the receipt against the configured audit identity and re-read every stored reply.
+
+    ``replan_route`` and ``region_attempt`` select the namespace directory under ``vlm`` that
+    the caller's evidence lives in (decision 287a and B4b); with neither, the first audit's.
+    """
+
+    if receipt is None:
+        raise AuditReceiptError("a validated live audit receipt is unavailable")
+    view = audit_receipt_view(receipt)
+    if (
+        view.provider_id != expected.provider_id
+        or view.evidence_source != expected.evidence_source
+        or AUDIT_EVIDENCE_SOURCES.get(view.provider_id) != view.evidence_source
+        or view.model_id != expected.model_id
+    ):
+        raise AuditReceiptError("a validated live audit receipt is unavailable")
+    if (
+        type(replan_route) is not int
+        or replan_route < 0
+        or (region_attempt is not None and (replan_route != 0 or type(region_attempt) is not int))
+        or (region_attempt is not None and region_attempt < 1)
+    ):
+        raise AuditReceiptError("audit artifact is outside the reviewed run")
+    try:
+        run_path = paths.resolve(output_dir, approved_directories={"runs"}, require_exists=True)
+        directory = run_path / "vlm"
+        if replan_route > 0:
+            directory = directory / f"replan-{replan_route:02d}"
+        elif region_attempt is not None:
+            # Fail closed: only the accepted attempt's own directory, never the first audit's.
+            directory = directory / f"replan-region-{region_attempt:02d}"
+        if view.protocol is not None and (
+            not stage_sequence_valid(
+                view.protocol,
+                view.stages,
+                replan_route=replan_route,
+                region_attempt=region_attempt,
+            )
+            or any(item != expected.model_id for item in view.answering_models)
+        ):
+            raise AuditReceiptError("audit call sequence is not one this protocol produces")
+        for index, (relative, digest) in enumerate(view.artifacts, start=1):
+            artifact = paths.resolve(relative, approved_directories={"runs"}, require_exists=True)
+            if artifact.parent != directory or artifact.is_symlink():
+                raise AuditReceiptError("audit artifact is outside the reviewed run")
+            if view.protocol is not None and artifact.name != audit_artifact_name(
+                view.stages[index - 1], index, digest
+            ):
+                raise AuditReceiptError("audit artifact does not bind its call")
+            with artifact.open("rb") as stream:
+                raw = read_at_most(stream, expected.max_response_bytes + 1)
+            if (
+                not raw
+                or len(raw) > expected.max_response_bytes
+                or hashlib.sha256(raw).hexdigest() != digest
+            ):
+                raise AuditReceiptError("audit artifact hash or size changed")
+    except AuditReceiptError:
+        raise
+    except (OSError, ValueError) as error:
+        raise AuditReceiptError("audit artifact is unavailable") from error
+    return view

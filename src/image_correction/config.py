@@ -90,7 +90,7 @@ from .gemini_models import (
     require_reviewed_gemini_model,
 )
 from .gemini_vlm_manifest import load_gemini_job_manifest
-from .gemini_vlm_settings import GeminiVlmSettings
+from .gemini_vlm_settings import GEMINI_AUDIT_STAGE, GeminiVlmSettings
 from .generation_registry import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES as GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
 )
@@ -5122,6 +5122,26 @@ class PlannerSchemaFailureCaptureSettings(FrozenConfigModel):
         return value
 
 
+def _directory_parts(value: str) -> tuple[str, ...]:
+    """The comparable parts of a validated ``runs/`` capture directory (``./`` and case folded)."""
+
+    parts = PurePosixPath(value.replace("\\", "/")).parts
+    if parts and parts[0] == ".":
+        parts = parts[1:]
+    return tuple(part.casefold() for part in parts)
+
+
+class AuditFailureCaptureSettings(PlannerSchemaFailureCaptureSettings):
+    """Opt-in saved copy of an audit reply that failed validation (decision 555), any provider.
+
+    Same rules as the planner capture (project-local ``runs/`` subdirectory, written once per
+    response digest, never read back) plus its own size cap: the cap bounds the saved record,
+    whose ASCII escaping makes it up to about three times the reply text.
+    """
+
+    max_bytes: StrictInt = Field(ge=1)
+
+
 class RequirementPlannerSettings(SqliteSettings):
     """Qwen-first requirement planning admission and fallback policy."""
 
@@ -5164,6 +5184,15 @@ class RequirementPlannerSettings(SqliteSettings):
     gemini_fallback: GeminiPlannerFallbackSettings
     # Decision 551: required, ``enabled: false`` in every committed profile.
     schema_failure_capture: PlannerSchemaFailureCaptureSettings
+    # Decision 555: the audit stage's provider (``local`` is any OpenAI-compatible deployment),
+    # and the opt-in capture of an audit reply that failed validation. Both required.
+    audit_provider_id: str
+    audit_failure_capture: AuditFailureCaptureSettings
+
+    @field_validator("audit_provider_id", mode="before")
+    @classmethod
+    def require_current_audit_provider_id(cls, value: object) -> str:
+        return profile_provider_id(value, field="requirement_planner.audit_provider_id")
 
     @model_validator(mode="before")
     @classmethod
@@ -5195,6 +5224,19 @@ class RequirementPlannerSettings(SqliteSettings):
             raise ValueError("Gemini planner repair needs the gemini chain member")
         if self.gemini_fallback.repair_attempts and kinds[0] != "gemini":
             raise ValueError("Gemini planner repair is implemented for a Gemini primary only")
+        return self
+
+    @model_validator(mode="after")
+    def validate_capture_directories_are_apart(self) -> RequirementPlannerSettings:
+        # A record of one capture must never overwrite, or be mistaken for, the other's.
+        planner = _directory_parts(self.schema_failure_capture.directory)
+        audit = _directory_parts(self.audit_failure_capture.directory)
+        shorter = min(len(planner), len(audit))
+        if planner[:shorter] == audit[:shorter]:
+            raise ValueError(
+                "requirement_planner.audit_failure_capture.directory and "
+                "schema_failure_capture.directory must not be equal or nested"
+            )
         return self
 
     @property
@@ -11280,7 +11322,9 @@ class RuntimeSettings(FrozenConfigModel):
                 "gemini_vlm.stages lists edit_verifier exactly when verification.provider_id "
                 "is gemini (a granted role must be used, a used role must be granted)"
             )
-        if not (planner_stage or verifier_stage):
+        # Decision 555: the audit stage is an edit-job stage too (images, a correction profile, no
+        # generation pipeline); its tie to ``audit_provider_id`` is ``validate_audit_provider``.
+        if not (planner_stage or verifier_stage or GEMINI_AUDIT_STAGE in block.stages):
             return
         pipeline = self.generation_pipeline
         if self.correction is None or (pipeline is not None and pipeline.enabled):
@@ -11579,9 +11623,12 @@ class RuntimeSettings(FrozenConfigModel):
         planner = self.requirement_planner
         if claude.roles.allows("planner") and planner is None:
             raise ValueError("Claude planner role requires requirement_planner")
-        if claude.roles.audit.enabled:
+        if claude.roles.audit.enabled and (
+            planner is None or planner.audit_provider_id != PROVIDER_CLAUDE
+        ):
+            # Decision 555: the audit role is the audit stage's provider, never a second route.
             raise ValueError(
-                "Claude audit is unsupported until a provider-neutral audit receipt exists"
+                "claude.roles.audit.enabled requires requirement_planner.audit_provider_id claude"
             )
         if (
             planner is not None
@@ -12045,8 +12092,76 @@ class RuntimeSettings(FrozenConfigModel):
         if planner is None or planner.audit_protocol != "observation_first_v1":
             # F2 offers ``remove_count`` and selects instances only in the observation-first audit.
             raise ValueError("automatic_count_removal requires the observation_first_v1 audit")
-        if self.claude is not None and self.claude.enabled and self.claude.roles.audit.enabled:
-            raise ValueError("automatic_count_removal requires the configured Qwen audit service")
+        return self
+
+    @model_validator(mode="after")
+    def validate_audit_provider(self) -> RuntimeSettings:
+        """Decision 555: the audit stage runs on exactly the provider the profile names.
+
+        ``requirement_planner.audit_provider_id`` is the one key; the Claude ``audit`` role and the
+        Gemini ``audit`` stage must be on exactly when it names that provider (a granted role must
+        be used, a used role must be granted). A cloud audit needs its block enabled, the cloud
+        policy, and a finite call limit that holds at least one audit of the configured protocol.
+        """
+
+        planner = self.requirement_planner
+        claude = self.claude
+        block = self.gemini_vlm
+        claude_role = claude is not None and claude.roles.audit.enabled
+        gemini_stage = block is not None and GEMINI_AUDIT_STAGE in block.stages
+        if planner is None:
+            if claude_role or gemini_stage:
+                raise ValueError("an audit provider role requires requirement_planner")
+            return self
+        provider = planner.audit_provider_id
+        if claude_role != (provider == PROVIDER_CLAUDE):
+            raise ValueError(
+                "claude.roles.audit.enabled exactly when requirement_planner.audit_provider_id "
+                "is claude"
+            )
+        if gemini_stage != (provider == PROVIDER_GEMINI):
+            raise ValueError(
+                "gemini_vlm.stages lists audit exactly when requirement_planner.audit_provider_id "
+                "is gemini"
+            )
+        if provider == PROVIDER_LOCAL:
+            return self
+        if self.policy.allow_cloud is not True:
+            raise ValueError(f"a {provider} audit requires policy.allow_cloud")
+        # Protocol-bound: the calls one audit must be able to make (observation-first reads, then
+        # proposes edits; the full plan is one call). Placement and selection calls come on top.
+        minimum = 2 if planner.audit_protocol == "observation_first_v1" else 1
+        if provider == PROVIDER_CLAUDE:
+            assert claude is not None
+            if not claude.enabled or not planner.enabled:
+                raise ValueError("a claude audit requires claude.enabled and the planner")
+            if not fits_within(minimum, claude.ledger.role_limits.audit):
+                raise ValueError(
+                    "claude.ledger.role_limits.audit cannot hold one audit of the configured "
+                    f"protocol ({minimum} calls)"
+                )
+            return self
+        assert block is not None
+        if not block.enabled or block.images is None or self.correction is None:
+            raise ValueError(
+                "a gemini audit requires an enabled gemini_vlm with images and a correction profile"
+            )
+        verifier_calls = 1 if "edit_verifier" in block.stages else 0
+        planner_calls = 0 if block.edit_planner is None else 1 + block.edit_planner.repair_attempts
+        needed_per_job = minimum + verifier_calls + planner_calls
+        if not fits_within(minimum, block.stage_limits[GEMINI_AUDIT_STAGE]) or not fits_within(
+            needed_per_job, block.max_calls_per_job
+        ):
+            raise ValueError(
+                "gemini_vlm audit limits cannot hold one audit of the configured protocol "
+                f"({minimum} calls) beside the other edit stages of the job"
+            )
+        # The window caps every stage together: it must hold at least one audit of the protocol.
+        if not fits_within(minimum, block.window.max_window_calls):
+            raise ValueError(
+                "gemini_vlm.window.max_window_calls cannot hold one audit of the configured "
+                f"protocol ({minimum} calls)"
+            )
         return self
 
     @model_validator(mode="after")
@@ -12192,9 +12307,6 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "automatic ADD editor_placed requires the observation-first Qwen audit"
             )
-        if self.claude is not None and self.claude.roles.audit.enabled:
-            # The Claude auditor never assembles editor-placed edits.
-            raise ValueError("automatic ADD editor_placed excludes the Claude audit role")
         if automatic_add.placement_fallback == "replan":
             raise ValueError("automatic ADD placement_fallback replan requires boxes")
         if automatic_add.multi_kind_mode == "sequential":

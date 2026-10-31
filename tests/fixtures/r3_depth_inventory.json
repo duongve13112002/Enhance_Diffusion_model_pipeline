@@ -45,6 +45,16 @@
     "byte_cap": "check_witness refuses a file larger than 4096 bytes before reading it"
   },
   {
+    "file": "audit_provider_clients.py",
+    "function": "_inline_protocol_revision",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(user_text, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The code-built user payload of an inline audit prompt (decision 555) is read only for its protocol_revision label; any refusal, wrong shape or depth leaves the label out (fail closed)."
+  },
+  {
     "file": "auto_reference_artifacts.py",
     "function": "decode_reply",
     "parser": "loads_bounded",

@@ -692,23 +692,28 @@ POST_R1_DIGESTS = {
 # a5d1ed08..., pc_r1 454a933f..., pc_r2 d9554ec9..., linux-h200+arm412 815474b2.... The test sets
 # the cap back to 8192 (``_revert_decision_540``) and every older pin still reproduces (checked).
 MERGED_DIGESTS = {
+    # T-AUDIT-NEUTRAL (decision 555): the required ``requirement_planner.audit_provider_id`` (local)
+    # and ``audit_failure_capture`` (off, a ``runs/`` directory, a byte cap) leaves moved all eight
+    # alone; the test deletes both first, so every older pin still reproduces (the digests before:
+    # dev+bare b6109fa4..., arm412 cd99f66e..., base439 6a23e585..., pc_r1 6ca29916..., pc_r2
+    # ace66331..., local 9ae723ec..., linux-h200+bare 26361440..., arm412 03dbb0b0...).
     # T-SCHEMA-DIAG (decision 551): the required ``requirement_planner.schema_failure_capture``
-    # leaf moved all eight alone; the test deletes it first, so every older pin still reproduces
+    # leaf moved all eight alone; the test deletes it next, so every older pin still reproduces
     # (the digests before: dev+bare 4ba2789f..., arm412 52bc64be..., base439 a74219a5...,
     # pc_r1 44cad68a..., pc_r2 86ecd380..., local c2afb6b6..., linux-h200+bare a472872b...,
     # arm412 227ce459...).
-    "dev+bare": "b6109fa4e646bf6e894d4e7fe2e3799665a2f639e2031a839bce16f011753789",
-    "dev+arm412": "cd99f66ed1f0bd98e304657a75981bd0794f93c311f7cbdfbeca35a23cb9e13a",
-    "dev+base439": "6a23e58594b178fcc12faa313f16191b68219f2edc3813645064ba1be8f03f03",
-    "dev+pc_r1": "6ca29916c3ff06234578a9ec1a88ec5be1c5179c4db81cee2357b0095e3a835a",
-    "dev+pc_r2": "ace663317c8ed43712de223e5ff06f801a3de41ab5515ad7a1afcb4d3447d5ce",
-    "dev+local": "9ae723ec8306885a689c54221e8151b5a70cea8615aca62d6c226380a5a332fd",
+    "dev+bare": "8e41519859a792aea354da298bbbaf498784490464bfff921af545950eaec305",
+    "dev+arm412": "d0622eec1a03313bd3f9ce55e83551a551ed6e4fb0fe704eae669e185567c682",
+    "dev+base439": "f12462ea7862a6f38be1cb4b05661798ea0a29631d3c2d4577b0b1cd6e8dfc3c",
+    "dev+pc_r1": "178eb5b4bfd82946aece57e4261169765faa408d319f5fc7df98e24194f7bca4",
+    "dev+pc_r2": "7acd37787e68bc43e9ce6a5fcec4b4a0cce0da0f42c66df75fe7f8f054f71a95",
+    "dev+local": "f1383856a7bf2aac9cdbd4b386472ae8af89166bb51a34a92b9340fb18301cd7",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "263614404d9f2d04d691cc2f60e6bad70c4913e90f8708381d1b7b751d987f18",
-    "linux-h200+arm412": "03dbb0b0c76b533bfdfa9fa7084fa4bbb2dfa037d25e663942151ef7869c8ba8",
+    "linux-h200+bare": "8a70712b96e96fb1e61dc96e1594aa0b07dd203403df057ad8245a61536765f8",
+    "linux-h200+arm412": "b9a72f8cca5153d7cf87591fcbcd318531b410265f0d36c4359cfc87bcf5cb5c",
 }
 # The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition; since
 # decision 540 they still carry the per-role inference table (the test reverts it afterwards).
@@ -827,6 +832,11 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     # is the last key of every composition that has a planner.
     planner = payload.get("requirement_planner")
     if planner is not None:
+        # T-AUDIT-NEUTRAL (decision 555): the audit provider (local) and the audit capture leaf
+        # (off) are the last keys; deleting both reproduces the pins of decision 551.
+        assert planner["audit_provider_id"] == "local"
+        assert planner["audit_failure_capture"]["enabled"] is False
+        del planner["audit_provider_id"], planner["audit_failure_capture"]
         assert planner["schema_failure_capture"]["enabled"] is False
         del planner["schema_failure_capture"]
     # T-RETRIEVAL-UNTRUSTED (decisions 531, 532): the required untrusted-ledger block is the last

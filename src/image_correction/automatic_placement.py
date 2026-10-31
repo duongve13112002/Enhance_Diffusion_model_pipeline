@@ -962,6 +962,8 @@ class VerifiedAutomaticPlacement:
     record: AutomaticPlacementRecord
     record_sha256: str
     derived: DerivedSelection
+    # The stored planning evidence the record was re-derived from (it holds the audit receipt).
+    planning_evidence: bytes
 
 
 def verify_stored_record(
@@ -1017,7 +1019,10 @@ def verify_stored_record(
     if record != expected:
         raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
     return VerifiedAutomaticPlacement(
-        record=record, record_sha256=record_sha256(record_bytes), derived=derived
+        record=record,
+        record_sha256=record_sha256(record_bytes),
+        derived=derived,
+        planning_evidence=planning_evidence,
     )
 
 

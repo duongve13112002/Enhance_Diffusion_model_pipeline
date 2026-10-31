@@ -1453,7 +1453,12 @@ PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
 # every committed planner profile. It is excluded
 # from these dumps so every pin below keeps meaning "unchanged apart from that leaf"; the leaf
 # itself is pinned per profile by test_planner_failure_capture.
-_CAPTURE_LEAF = {"requirement_planner": {"schema_failure_capture"}}
+# T-AUDIT-NEUTRAL (decision 555) added the required leaves ``requirement_planner.audit_provider_id``
+# and ``audit_failure_capture`` the same way; they are excluded too and pinned per stack by
+# test_the_audit_leaves_of_every_shipped_stack_are_the_local_defaults below.
+_CAPTURE_LEAF = {
+    "requirement_planner": {"schema_failure_capture", "audit_provider_id", "audit_failure_capture"}
+}
 _GRANTED_ROLES = {
     "claude": {"escalation": {"primary_vlm_arm": {"granted_roles"}}},
     **_CAPTURE_LEAF,
@@ -1466,6 +1471,19 @@ def test_the_resolved_settings_of_every_shipped_stack_are_unchanged(name: str) -
     dump = settings.model_dump_json(exclude=_GRANTED_ROLES)
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == RESOLVED_STACK_SHA256[name]
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_audit_leaves_of_every_shipped_stack_are_the_local_defaults(name: str) -> None:
+    planner = STACKS[name]().requirement_planner
+    assert planner is not None
+    assert planner.audit_provider_id == "local"
+    capture = planner.audit_failure_capture
+    assert (capture.enabled, capture.directory, capture.max_bytes) == (
+        False,
+        "./runs/audit-failure-capture",
+        262144,
+    )
 
 
 @pytest.mark.parametrize("name", sorted(PRE_UNTRUSTED_STACK_SHA256))

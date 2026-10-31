@@ -218,25 +218,26 @@ def test_editor_placed_requires_the_observation_first_audit() -> None:
     _refuse(payload, "editor_placed requires the observation-first Qwen audit")
 
 
-def test_the_claude_audit_role_is_refused() -> None:
-    # Profile load refuses a Claude audit role globally today ("until a provider-neutral
-    # audit receipt exists"); the mode-owned refusal must hold when that is lifted, so the
-    # check is exercised on a validated profile copied with the role switched on.
-    settings = resolved_from(editor_placed(dev_payload())).settings
-    assert settings.claude is not None and settings.correction is not None
-    roles = settings.claude.roles
-    claude = settings.claude.model_copy(
-        update={
-            "roles": roles.model_copy(
-                update={"audit": roles.audit.model_copy(update={"enabled": True})}
-            )
-        }
-    )
-    changed = settings.model_copy(update={"claude": claude})
-    add_settings = changed.correction.review.automatic_add  # type: ignore[union-attr]
-    assert add_settings is not None
-    with pytest.raises(ValueError, match="excludes the Claude audit role"):
-        changed._validate_editor_placed(add_settings)
+def test_the_claude_audit_provider_loads_with_editor_placed_add() -> None:
+    # Decision 555: the audit is provider-neutral, so editor-placed ADD (one observation-first
+    # audit, no placement call) runs on a Claude audit like on the local one.
+    payload = editor_placed(dev_payload())
+    payload["policy"]["allow_cloud"] = True
+    payload["claude"]["enabled"] = True
+    payload["claude"]["roles"]["audit"]["enabled"] = True
+    payload["requirement_planner"]["audit_provider_id"] = "claude"
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.requirement_planner is not None
+    assert settings.requirement_planner.audit_provider_id == "claude"
+    assert settings.correction is not None and settings.correction.editor_placed_mode
+
+
+def test_the_claude_role_without_the_provider_is_refused_in_editor_placed_mode() -> None:
+    payload = editor_placed(dev_payload())
+    payload["policy"]["allow_cloud"] = True
+    payload["claude"]["enabled"] = True
+    payload["claude"]["roles"]["audit"]["enabled"] = True
+    _refuse(payload, "claude.roles.audit.enabled requires requirement_planner.audit_provider_id")
 
 
 def test_editor_placed_settings_are_frozen_and_strict() -> None:

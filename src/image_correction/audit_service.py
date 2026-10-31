@@ -9,9 +9,10 @@ import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -25,6 +26,23 @@ from image_correction.audit_plan import (
     EditOperationKind,
     Recommendation,
     RequirementKind,
+)
+from image_correction.audit_receipt import (
+    AUDIT_EVIDENCE_SOURCES,
+    STAGE_COUNT_SELECTION,
+    STAGE_EDIT_PROPOSALS,
+    STAGE_FULL_AUDIT,
+    STAGE_OBSERVATIONS,
+    STAGE_PLACEMENT,
+    AuditCallRecord,
+    AuditExecutionReceiptV2,
+    audit_artifact_name,
+    stage_sequence_valid,
+)
+from image_correction.audit_reply_failure import (
+    AuditReplyCapture,
+    FailedAuditReply,
+    classify_audit_reply_error,
 )
 from image_correction.change_kinds import ChangeKindGate, ChangeKindGrant, grants_from_pairs
 from image_correction.contracts import (
@@ -89,6 +107,7 @@ from image_correction.requirement_reconciliation import (
 )
 from image_correction.safe_artifact_io import publish_no_clobber
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
+from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
@@ -98,10 +117,18 @@ if TYPE_CHECKING:
 class AuditExecutionError(RuntimeError):
     """Redacted audit failure with any safely retained raw-response artifacts."""
 
-    def __init__(self, code: str, artifacts: Sequence[ArtifactRecord] = ()) -> None:
-        super().__init__("Qwen audit did not produce a validated plan.")
+    def __init__(
+        self,
+        code: str,
+        artifacts: Sequence[ArtifactRecord] = (),
+        *,
+        detail: str | None = None,
+    ) -> None:
+        super().__init__("The audit did not produce a validated plan.")
         self.code = code
         self.artifacts = tuple(artifacts)
+        # Decision 555: the closed ``category:code`` line of a reply the contract refused.
+        self.detail = detail
 
 
 class QwenAuditExecutionReceipt(BaseModel):
@@ -269,6 +296,9 @@ class AuditExecution:
     repaired: bool
     reconciliation: ObservationReconciliation | None = None
     qwen_live_receipt: QwenAuditExecutionReceipt | None = None
+    # Decision 555: a Claude or Gemini audit's receipt (every call bound); exactly one of the
+    # two receipt fields is set on a completed live audit.
+    audit_receipt: AuditExecutionReceiptV2 | None = None
     # Non-sensitive placement reason codes that explain a REVIEW plan to the gate.
     review_reason_codes: tuple[str, ...] = ()
     placement_proposal: PlacementProposalEvidence | None = None
@@ -278,6 +308,17 @@ class AuditExecution:
     # Decision 502: the model identity that answered each call of this audit (audit, placement
     # and repair calls), in first-seen order without repeats. The receipt names only the last.
     answerers: tuple[str, ...] = ()
+
+
+def execution_audit_receipt(
+    execution: AuditExecution,
+) -> QwenAuditExecutionReceipt | AuditExecutionReceiptV2 | None:
+    """The one receipt of an execution; none (or two, which no service writes) is no proof."""
+
+    local, cloud = execution.qwen_live_receipt, execution.audit_receipt
+    if (local is None) == (cloud is None):
+        return None
+    return local if cloud is None else cloud
 
 
 def _policy_limit(policy: CorrectionPolicy) -> int | None:
@@ -315,13 +356,28 @@ _PLACEMENT_REPLY_FAILURES = frozenset(
 _NAMESPACE = re.compile(r"^count-removal-[0-9a-f]{32}$")
 
 
+# Set by ``_admit`` in the calling thread, read by ``_ask`` in the same thread (never shared).
+_ORIGINAL_PROMPT_SHA256: ContextVar[str | None] = ContextVar(
+    "audit_original_prompt_sha256", default=None
+)
+
+_ALLOW_CLOUD: ContextVar[bool] = ContextVar("audit_allow_cloud", default=False)
+
 ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
 ServiceContextFactory = Callable[[], AbstractContextManager[object]]
 AuditProtocol = Literal["observation_first_v1", "full_audit_plan_v06"]
 
 
 class QwenAuditService:
-    """Render, call, validate and retain one Qwen audit under owned lifecycles."""
+    """Render, call, validate and retain one audit under owned lifecycles.
+
+    Provider-neutral since decision 555 despite the historical name: ``provider_id`` selects what
+    the ``client_context`` factory yields (a Qwen/OpenAI-compatible client, or a Claude or Gemini
+    adapter with the same ``request_validated`` shape). Every feature (placement, counted
+    removal, region re-plan, editor-placed ADD) is the same code for every provider; only the
+    receipt differs: ``local`` writes the v1 Qwen receipt, a cloud provider the v2 receipt that
+    binds every call.
+    """
 
     def __init__(
         self,
@@ -335,7 +391,17 @@ class QwenAuditService:
         placement: PlacementLimits | None = None,
         editor_placed: bool = False,
         count_removal: CountRemovalLimits | None = None,
+        provider_id: str = PROVIDER_LOCAL,
+        configured_model_id: str | None = None,
+        failure_capture: AuditReplyCapture | None = None,
     ) -> None:
+        if provider_id not in AUDIT_EVIDENCE_SOURCES:
+            raise ValueError("audit provider is unsupported")
+        if (provider_id == PROVIDER_LOCAL) != (configured_model_id is None):
+            # A cloud receipt names the configured model; the local one reads the answering alias.
+            raise ValueError("a cloud audit names its configured model, a local audit does not")
+        if failure_capture is not None and not isinstance(failure_capture, AuditReplyCapture):
+            raise ValueError("audit failure capture has the wrong type")
         if protocol not in {"observation_first_v1", "full_audit_plan_v06"}:
             raise ValueError("Qwen audit protocol is unsupported")
         if type(editor_placed) is not bool:
@@ -359,6 +425,9 @@ class QwenAuditService:
         ):
             # Q4: several placement calls must be bounded by the configured planning budget.
             raise ValueError("count-reading placement requires a planning budget")
+        self._provider_id = provider_id
+        self._configured_model_id = configured_model_id
+        self._failure_capture = failure_capture
         self._protocol = protocol
         self._placement = placement
         self._editor_placed = editor_placed
@@ -375,9 +444,32 @@ class QwenAuditService:
     def protocol(self) -> AuditProtocol:
         return self._protocol
 
+    @property
+    def provider_id(self) -> str:
+        return self._provider_id
+
+    def _admit(self, invocation: AuditInvocation) -> None:
+        """Safety-bound: a cloud audit sends the prompt and images to a third party, so the
+        request's policy must allow the cloud before any client, credential or ledger is touched."""
+
+        if self._provider_id == PROVIDER_LOCAL:
+            return
+        # The Gemini window admits a job by its original prompt's digest; the same thread asks.
+        _ORIGINAL_PROMPT_SHA256.set(
+            hashlib.sha256(invocation.request.original_prompt.encode("utf-8")).hexdigest()
+        )
+        # The client re-checks the same value on every call (fail closed: its default refuses).
+        _ALLOW_CLOUD.set(invocation.request.policy.allow_cloud is True)
+        if not invocation.request.policy.allow_cloud:
+            raise AuditExecutionError("audit-cloud-not-allowed")
+        # A cloud audit spends no repair, but an unresolved extra-call policy still refuses here,
+        # before any reservation, exactly as the local audit does.
+        _policy_limit(invocation.request.policy)
+
     def audit(self, invocation: AuditInvocation) -> AuditExecution:
         """Execute one bounded audit and stop its owned service on every path."""
 
+        self._admit(invocation)
         if self._protocol == "observation_first_v1":
             return self._audit_observation_first(invocation)
         context = invocation.validation_context()
@@ -412,7 +504,9 @@ class QwenAuditService:
                         raise AuditExecutionError("duplicate-active-audit")
                     self._active_clients[request_id] = client
                 try:
-                    result = client.request_validated(
+                    result = self._ask(
+                        client,
+                        STAGE_FULL_AUDIT,
                         prompt=prompt,
                         images=invocation.images,
                         owner_run_id=request_id,
@@ -428,11 +522,7 @@ class QwenAuditService:
                     with self._active_lock:
                         self._active_clients.pop(request_id, None)
         except QwenClientError as error:
-            artifacts = self._persist_raw_responses_redacted(
-                invocation.request,
-                error.raw_responses,
-            )
-            raise AuditExecutionError(error.code, artifacts) from error
+            raise self._client_failure(invocation.request, error, ()) from error
         return self._finish(
             invocation,
             plan=result.value,
@@ -476,7 +566,9 @@ class QwenAuditService:
                         original_prompt=request.original_prompt,
                         source=source,
                     )
-                    observed = client.request_validated(
+                    observed = self._ask(
+                        client,
+                        STAGE_OBSERVATIONS,
                         prompt=prompt,
                         images=(invocation.source_image,),
                         owner_run_id=request.request_id,
@@ -498,7 +590,9 @@ class QwenAuditService:
                             source=source,
                             count_removal=count_removal,
                         )
-                        planned = client.request_validated(
+                        planned = self._ask(
+                            client,
+                            STAGE_EDIT_PROPOSALS,
                             prompt=prompt,
                             images=(invocation.source_image,),
                             owner_run_id=request.request_id,
@@ -549,13 +643,9 @@ class QwenAuditService:
                 context=context,
             )
         except QwenClientError as error:
-            artifacts = self._persist_raw_responses_redacted(
-                request, (*responses, *error.raw_responses)
-            )
-            raise AuditExecutionError(error.code, artifacts) from error
+            raise self._client_failure(request, error, responses) from error
         except (ObservationAuditError, ValidationError) as error:
-            artifacts = self._persist_raw_responses_redacted(request, responses)
-            raise AuditExecutionError("observation-audit-plan-invalid", artifacts) from error
+            raise self._plan_failure(request, error, responses) from error
         return self._finish(
             invocation,
             plan=plan,
@@ -585,6 +675,7 @@ class QwenAuditService:
         their own ``replan-region-<attempt>`` namespace.
         """
 
+        self._admit(invocation)
         ledger = invocation.trusted_requirement_ledger
         if (
             self._protocol != "observation_first_v1"
@@ -625,7 +716,9 @@ class QwenAuditService:
                         source=source,
                         region_hint=hint,
                     )
-                    planned = client.request_validated(
+                    planned = self._ask(
+                        client,
+                        STAGE_EDIT_PROPOSALS,
                         prompt=prompt,
                         images=(invocation.source_image,),
                         owner_run_id=request.request_id,
@@ -644,15 +737,9 @@ class QwenAuditService:
                 context=context,
             )
         except QwenClientError as error:
-            artifacts = self._persist_raw_responses_redacted(
-                request, (*responses, *error.raw_responses), region_attempt=attempt
-            )
-            raise AuditExecutionError(error.code, artifacts) from error
+            raise self._client_failure(request, error, responses, region_attempt=attempt) from error
         except (ObservationAuditError, ValidationError) as error:
-            artifacts = self._persist_raw_responses_redacted(
-                request, responses, region_attempt=attempt
-            )
-            raise AuditExecutionError("observation-audit-plan-invalid", artifacts) from error
+            raise self._plan_failure(request, error, responses, region_attempt=attempt) from error
         return self._finish(
             invocation,
             plan=plan,
@@ -681,6 +768,7 @@ class QwenAuditService:
         admitted call, or a reply that fails any check, leaves ``placement_proposal`` empty.
         """
 
+        self._admit(invocation)
         ledger = invocation.trusted_requirement_ledger
         if (
             self._protocol != "observation_first_v1"
@@ -747,15 +835,11 @@ class QwenAuditService:
                 context=invocation.validation_context(),
             )
         except QwenClientError as error:
-            artifacts = self._persist_raw_responses_redacted(
-                request, (*responses, *error.raw_responses), route_index=route_index
-            )
-            raise AuditExecutionError(error.code, artifacts) from error
+            raise self._client_failure(
+                request, error, responses, route_index=route_index
+            ) from error
         except (ObservationAuditError, ValidationError) as error:
-            artifacts = self._persist_raw_responses_redacted(
-                request, responses, route_index=route_index
-            )
-            raise AuditExecutionError("observation-audit-plan-invalid", artifacts) from error
+            raise self._plan_failure(request, error, responses, route_index=route_index) from error
         if not responses:
             # No placement call was spent (none fitted the remaining budget, or the plan
             # has nothing placeable): a named refusal without evidence.
@@ -795,6 +879,7 @@ class QwenAuditService:
         timeout and the job deadline. A resume holding every route grant skips it.
         """
 
+        self._admit(invocation)
         ledger = invocation.trusted_requirement_ledger
         limits = self._count_removal
         if (
@@ -830,7 +915,9 @@ class QwenAuditService:
                         raise AuditExecutionError("duplicate-active-audit")
                     self._active_clients[request.request_id] = client
                 try:
-                    selected = client.request_validated(
+                    selected = self._ask(
+                        client,
+                        STAGE_COUNT_SELECTION,
                         prompt=prompt,
                         images=(invocation.source_image,),
                         owner_run_id=request.request_id,
@@ -848,6 +935,7 @@ class QwenAuditService:
                 self._persist_raw_responses_redacted(
                     request, error.raw_responses, namespace=namespace
                 )
+                self._capture_failure(request, error)
             # A reply that fails validation is judged; an endpoint failure is not, but
             # either way no instance is chosen, so the authorization refuses by name.
             code = (
@@ -964,7 +1052,9 @@ class QwenAuditService:
                 return replies
 
             try:
-                placed = client.request_validated(
+                placed = self._ask(
+                    client,
+                    STAGE_PLACEMENT,
                     prompt=prompt,
                     images=(invocation.source_image,),
                     owner_run_id=request.request_id,
@@ -978,6 +1068,7 @@ class QwenAuditService:
                 if error.code not in _PLACEMENT_REPLY_FAILURES:
                     raise
                 responses.extend(error.raw_responses)
+                self._capture_failure(request, error)
                 if remaining_extra_calls is not None:
                     remaining_extra_calls -= max(0, len(error.raw_responses) - 1)
                 session.refuse(call, PlacementCode.RESPONSE_INVALID)
@@ -1054,26 +1145,40 @@ class QwenAuditService:
             raise AuditExecutionError("qwen-audit-response-artifact-missing")
         final_response = raw_responses[-1]
         final_artifact = artifacts[-1]
-        if (
-            final_response.owner_run_id != invocation.request.request_id
-            or final_response.sha256 != final_artifact.sha256
-            or final_artifact.owner_job_id != invocation.request.request_id
-            or final_artifact.run_directory != invocation.request.output_dir
-            or final_response.stage not in {"audit_plan", "schema_repair"}
-        ):
-            raise AuditExecutionError("qwen-audit-response-artifact-mismatch")
-        receipt = QwenAuditExecutionReceipt(
-            request_id=invocation.request.request_id,
-            source_sha256=invocation.request.source_sha256,
-            original_prompt_sha256=hashlib.sha256(
-                invocation.request.original_prompt.encode("utf-8")
-            ).hexdigest(),
-            plan_sha256=canonical_plan_sha256(plan),
-            model_id=final_response.model_identity or final_response.model,
-            response_stage=cast(Literal["audit_plan", "schema_repair"], final_response.stage),
-            response_sha256=final_artifact.sha256,
-            response_artifact_relative_path=final_artifact.relative_path,
-        )
+        original_prompt_sha256 = hashlib.sha256(
+            invocation.request.original_prompt.encode("utf-8")
+        ).hexdigest()
+        receipt: QwenAuditExecutionReceipt | None = None
+        cloud_receipt: AuditExecutionReceiptV2 | None = None
+        if self._provider_id == PROVIDER_LOCAL:
+            if (
+                final_response.owner_run_id != invocation.request.request_id
+                or final_response.sha256 != final_artifact.sha256
+                or final_artifact.owner_job_id != invocation.request.request_id
+                or final_artifact.run_directory != invocation.request.output_dir
+                or final_response.stage not in {"audit_plan", "schema_repair"}
+            ):
+                raise AuditExecutionError("qwen-audit-response-artifact-mismatch")
+            receipt = QwenAuditExecutionReceipt(
+                request_id=invocation.request.request_id,
+                source_sha256=invocation.request.source_sha256,
+                original_prompt_sha256=original_prompt_sha256,
+                plan_sha256=canonical_plan_sha256(plan),
+                model_id=final_response.model_identity or final_response.model,
+                response_stage=cast(Literal["audit_plan", "schema_repair"], final_response.stage),
+                response_sha256=final_artifact.sha256,
+                response_artifact_relative_path=final_artifact.relative_path,
+            )
+        else:
+            cloud_receipt = self._cloud_receipt(
+                invocation,
+                plan=plan,
+                original_prompt_sha256=original_prompt_sha256,
+                raw_responses=raw_responses,
+                artifacts=artifacts,
+                route_index=route_index,
+                region_attempt=region_attempt,
+            )
         reconciliation = (
             None
             if invocation.trusted_requirement_ledger is None
@@ -1086,12 +1191,177 @@ class QwenAuditService:
             repaired=repaired,
             reconciliation=reconciliation,
             qwen_live_receipt=receipt,
+            audit_receipt=cloud_receipt,
             review_reason_codes=review_reason_codes,
             placement_proposal=placement_proposal,
             observation=observation,
             answerers=tuple(
                 dict.fromkeys(item.model_identity or item.model for item in raw_responses)
             ),
+        )
+
+    def _cloud_receipt(
+        self,
+        invocation: AuditInvocation,
+        *,
+        plan: AuditPlan,
+        original_prompt_sha256: str,
+        raw_responses: tuple[OwnedRawResponse, ...],
+        artifacts: tuple[ArtifactRecord, ...],
+        route_index: int | None,
+        region_attempt: int | None,
+    ) -> AuditExecutionReceiptV2:
+        """The v2 receipt: every call of the audit, bound to its stored reply and ledger row."""
+
+        request = invocation.request
+        model_id = self._configured_model_id
+        if model_id is None or len(raw_responses) != len(artifacts):
+            raise AuditExecutionError("audit-response-artifact-mismatch")
+        calls: list[AuditCallRecord] = []
+        for index, (response, artifact) in enumerate(
+            zip(raw_responses, artifacts, strict=True), start=1
+        ):
+            answering = response.model_identity or response.model
+            if (
+                response.owner_run_id != request.request_id
+                or response.sha256 != artifact.sha256
+                or artifact.owner_job_id != request.request_id
+                or artifact.run_directory != request.output_dir
+                or response.provider_id != self._provider_id
+                or response.request_sha256 is None
+                or response.call_id_sha256 is None
+                or response.prompt_revision is None
+                or response.identity_verified is not True
+                or answering != model_id
+                or PurePosixPath(artifact.relative_path).name
+                != audit_artifact_name(response.stage, index, artifact.sha256)
+            ):
+                raise AuditExecutionError("audit-response-artifact-mismatch")
+            calls.append(
+                AuditCallRecord(
+                    stage=response.stage,
+                    prompt_revision=response.prompt_revision,
+                    call_id_sha256=response.call_id_sha256,
+                    request_sha256=response.request_sha256,
+                    response_sha256=artifact.sha256,
+                    response_artifact_relative_path=artifact.relative_path,
+                    answering_model_id=answering,
+                    identity_verified=True,
+                )
+            )
+        if not stage_sequence_valid(
+            self._protocol,
+            tuple(item.stage for item in calls),
+            replan_route=0 if route_index is None else route_index,
+            region_attempt=region_attempt,
+        ):
+            raise AuditExecutionError("audit-call-sequence-invalid")
+        return AuditExecutionReceiptV2(
+            provider_id=cast(Literal["claude", "gemini"], self._provider_id),
+            evidence_source=cast(
+                Literal["claude_live", "gemini_live"], AUDIT_EVIDENCE_SOURCES[self._provider_id]
+            ),
+            request_id=request.request_id,
+            source_sha256=request.source_sha256,
+            original_prompt_sha256=original_prompt_sha256,
+            plan_sha256=canonical_plan_sha256(plan),
+            model_id=model_id,
+            protocol=self._protocol,
+            calls=tuple(calls),
+        )
+
+    def _ask(self, client: QwenClient, kind: str, **arguments: Any) -> Any:
+        """One validated call; a cloud adapter is also told which call of the audit this is."""
+
+        if self._provider_id == PROVIDER_LOCAL:
+            return client.request_validated(**arguments)
+        return cast(Any, client).request_validated(
+            call_kind=kind,
+            original_prompt_sha256=_ORIGINAL_PROMPT_SHA256.get(),
+            allow_cloud=_ALLOW_CLOUD.get(),
+            **arguments,
+        )
+
+    def _client_failure(
+        self,
+        request: CorrectionRequest,
+        error: QwenClientError,
+        responses: Sequence[OwnedRawResponse],
+        *,
+        route_index: int | None = None,
+        region_attempt: int | None = None,
+    ) -> AuditExecutionError:
+        """Persist what was retained, capture a refused reply, and name the failure."""
+
+        artifacts = self._persist_raw_responses_redacted(
+            request,
+            (*responses, *error.raw_responses),
+            route_index=route_index,
+            region_attempt=region_attempt,
+        )
+        self._capture_failure(request, error)
+        validation = error.validation
+        detail = (
+            validation.summary()
+            if error.code in _PLACEMENT_REPLY_FAILURES and hasattr(validation, "summary")
+            else None
+        )
+        return AuditExecutionError(error.code, artifacts, detail=detail)
+
+    def _plan_failure(
+        self,
+        request: CorrectionRequest,
+        error: ObservationAuditError | ValidationError,
+        responses: Sequence[OwnedRawResponse],
+        *,
+        route_index: int | None = None,
+        region_attempt: int | None = None,
+    ) -> AuditExecutionError:
+        """The replies parsed but did not assemble into a valid plan (decision 555 capture)."""
+
+        artifacts = self._persist_raw_responses_redacted(
+            request, responses, route_index=route_index, region_attempt=region_attempt
+        )
+        classification = classify_audit_reply_error(error)
+        if responses:
+            self._save_capture(
+                request, responses[-1], "observation-audit-plan-invalid", classification
+            )
+        return AuditExecutionError(
+            "observation-audit-plan-invalid", artifacts, detail=classification.summary()
+        )
+
+    def _capture_failure(self, request: CorrectionRequest, error: QwenClientError) -> None:
+        if error.code in _PLACEMENT_REPLY_FAILURES and error.raw_responses:
+            validation = error.validation
+            self._save_capture(
+                request,
+                error.raw_responses[-1],
+                error.code,
+                validation if hasattr(validation, "summary") else None,
+            )
+
+    def _save_capture(
+        self,
+        request: CorrectionRequest,
+        response: OwnedRawResponse,
+        failure_code: str,
+        classification: Any,
+    ) -> None:
+        if self._failure_capture is None:
+            return
+        self._failure_capture.save(
+            FailedAuditReply(
+                content=response.content,
+                sha256=response.sha256,
+                provider_id=self._provider_id,
+                model_id=response.model_identity or response.model,
+                request_id=request.request_id,
+                call_id_sha256=response.call_id_sha256,
+                stage=response.stage,
+                failure_code=failure_code,
+                classification=classification,
+            )
         )
 
     def cancel(self, request_id: str) -> None:
@@ -1159,6 +1429,12 @@ class QwenAuditService:
             response_directory = response_directory / f"replan-{route_index:02d}"
             id_prefix = f"vlm-r{route_index}"
         response_directory.mkdir(parents=True, exist_ok=True)
+        # Decision 551 rule: resolve again after creation, so a link planted in the run between
+        # the first resolve and ``mkdir`` is caught instead of followed.
+        if self._paths.resolve(response_directory, approved_directories={"runs"}) != (
+            response_directory
+        ):
+            raise AuditExecutionError("raw-response-path-conflict")
         artifacts: list[ArtifactRecord] = []
         for index, response in enumerate(responses, start=1):
             if response.owner_run_id != request.request_id:
@@ -1198,6 +1474,8 @@ class QwenAuditService:
             ):
                 raise AuditExecutionError("raw-response-path-conflict")
 
+        if target.is_symlink():
+            raise AuditExecutionError("raw-response-path-conflict")
         if target.exists():
             require_same_content()
             return

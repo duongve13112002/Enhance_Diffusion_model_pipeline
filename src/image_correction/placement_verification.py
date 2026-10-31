@@ -498,7 +498,7 @@ def stored_placer_identities(
 
     from pydantic import ValidationError
 
-    from image_correction.audit_service import QwenAuditExecutionReceipt
+    from image_correction.audit_receipt import audit_receipt_view, parse_audit_receipt
     from image_correction.automatic_placement import (
         AUTOMATIC_PLACEMENT_MEDIA_TYPE,
         AutomaticPlacementError,
@@ -506,7 +506,7 @@ def stored_placer_identities(
         replan_artifacts,
     )
     from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobStoreError
-    from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID, RequirementLedger
+    from image_correction.requirement_ledger import RequirementLedger
 
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
@@ -557,7 +557,7 @@ def stored_placer_identities(
         )
         if not isinstance(raw, dict) or raw.get("status") != "needs_review":
             return None
-        receipt = QwenAuditExecutionReceipt.model_validate(raw["placement_receipt"])
+        receipt = audit_receipt_view(parse_audit_receipt(raw["placement_receipt"]))
         if (
             receipt.plan_sha256 != raw.get("audit_plan_sha256")
             or receipt.plan_sha256 != record.stopped_plan_sha256
@@ -571,7 +571,9 @@ def stored_placer_identities(
             or receipt.model_id not in answerers
         ):
             return None
-        identities = [_identity(LOCAL_PLANNER_PROVIDER_ID, item) for item in answerers]
+        # Decision 555: the placers answered under the provider the receipt names (local, Claude
+        # or Gemini), so a verifier of the same provider and model is not independent of them.
+        identities = [_identity(receipt.provider_id, item) for item in answerers]
         if any(item is None for item in identities):
             return None
         ledger = RequirementLedger.model_validate(raw["ledger"])

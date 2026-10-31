@@ -310,6 +310,10 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "audit_plan.py",
     "change_kinds.py",
     "audit_service.py",
+    # Decision 555: the provider-neutral audit receipt, reply capture and cloud adapters.
+    "audit_receipt.py",
+    "audit_reply_failure.py",
+    "audit_provider_clients.py",
     # R3-AUTO-ADD: the automatic ADD selection record and its offline review page.
     "automatic_add_review_page.py",
     "add_counts.py",

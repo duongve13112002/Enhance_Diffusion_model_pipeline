@@ -955,7 +955,11 @@ def _replan_automatic_placement(
     job deadline)`` and the repairs left by earlier plans. A resumed re-plan reuses its
     stored evidence. Every refusal is a named ``AutomaticRefusal``.
     """
-    from image_correction.audit_service import AuditExecutionError, QwenAuditService
+    from image_correction.audit_service import (
+        AuditExecutionError,
+        QwenAuditService,
+        execution_audit_receipt,
+    )
     from image_correction.automatic_placement import (
         PLACEMENT_REPLAN_UNAVAILABLE,
         PLACEMENT_ROUTE_BINDING_MISMATCH,
@@ -1055,7 +1059,8 @@ def _replan_automatic_placement(
                 if error.code == "placement-replan-deadline-exceeded"
                 else PLACEMENT_REPLAN_UNAVAILABLE,
             ) from None
-        if execution.placement_proposal is None or execution.qwen_live_receipt is None:
+        placement_receipt = execution_audit_receipt(execution)
+        if execution.placement_proposal is None or placement_receipt is None:
             raise AutomaticRefusal(
                 "G02",
                 automatic_reason_for_codes(execution.review_reason_codes, ledger)
@@ -1067,11 +1072,11 @@ def _replan_automatic_placement(
             request_id=request.request_id,
             ledger_sha256=ledger.sha256,
             ledger=ledger,
-            audit_plan_sha256=execution.qwen_live_receipt.plan_sha256,
+            audit_plan_sha256=placement_receipt.plan_sha256,
             placement_proposal=PendingPlacementEvidence.from_execution(
                 execution.placement_proposal
             ),
-            placement_receipt=execution.qwen_live_receipt,
+            placement_receipt=placement_receipt,
             placement_answerers=execution.answerers,
             placement_prompt_sha256=hashlib.sha256(
                 (execution.prompt.system_text + "\0" + execution.prompt.user_text).encode()

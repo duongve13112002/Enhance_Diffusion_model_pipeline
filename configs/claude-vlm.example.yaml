@@ -189,6 +189,11 @@ claude:
       repair_attempts: 0
     planner_fallback:
       enabled: false
+    # Decision 555: the audit stage runs on Claude exactly when this is true AND the profile's
+    # requirement_planner.audit_provider_id is claude (local = any OpenAI-compatible deployment,
+    # gemini = the gemini_vlm stage audit). It also needs policy.allow_cloud and a ledger
+    # role_limits.audit of at least 2 (observation_first_v1) or 1 (full_audit_plan_v06); every
+    # audit call (observation, edit, placement, count selection, re-plan) is one counted row.
     audit:
       enabled: false
     verification:

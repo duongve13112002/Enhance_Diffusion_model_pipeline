@@ -38,8 +38,9 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 from pydantic import ValidationError
 
@@ -98,6 +99,7 @@ from image_correction.qwen_client import (
 from image_correction.reference_prompt_compiler import _subject_noun, reference_subject
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
+from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 
 # Safety-bound: the edit operations that may carry an automatic reference.
 MISMATCH_OPERATIONS = frozenset({EditOperationKind.REPLACE, EditOperationKind.ATTRIBUTE})
@@ -163,11 +165,56 @@ class PlacementTransport(Protocol):
     ) -> QwenValidatedResult[PlacementReply]: ...
 
 
+# Set by the stage around its synthesis run in the calling thread and read by the cloud placement
+# transport in the same thread (never shared): the Gemini window admits a job by this digest.
+PLACEMENT_ORIGINAL_PROMPT_SHA256: ContextVar[str | None] = ContextVar(
+    "auto_reference_placement_original_prompt_sha256", default=None
+)
+# The request policy's cloud permission, set beside the digest; the default refuses (fail closed).
+PLACEMENT_ALLOW_CLOUD: ContextVar[bool] = ContextVar(
+    "auto_reference_placement_allow_cloud", default=False
+)
+
+
 def qwen_placement_transport(
     client_context: Callable[[], AbstractContextManager[QwenClient]],
     renderer: VlmPromptRenderer,
+    *,
+    provider_id: str = PROVIDER_LOCAL,
 ) -> PlacementTransport:
-    """Lease one audit client per placement call, as ``QwenAuditService`` places objects."""
+    """Lease one audit client per placement call, as ``QwenAuditService`` places objects.
+
+    Decision 555: with a Claude or Gemini ``provider_id`` the leased client is that provider's
+    audit adapter; it makes one counted call (no repair) and is told the call kind.
+    """
+
+    def cloud_call(
+        *,
+        prompt: RenderedVlmPrompt,
+        images: Sequence[LocalImageAttachment],
+        owner_run_id: str,
+        validator: Callable[[Mapping[str, Any]], PlacementReply],
+        expected_schema: Mapping[str, Any],
+        extra_call_budget: int,
+        timeout_seconds: float,
+    ) -> QwenValidatedResult[PlacementReply]:
+        with client_context() as client:
+            result: QwenValidatedResult[PlacementReply] = cast(Any, client).request_validated(
+                prompt=prompt,
+                images=images,
+                owner_run_id=owner_run_id,
+                validator=validator,
+                expected_schema=dict(expected_schema),
+                extra_call_budget=extra_call_budget,
+                timeout_seconds=timeout_seconds,
+                call_kind="placement",
+                original_prompt_sha256=PLACEMENT_ORIGINAL_PROMPT_SHA256.get(),
+                allow_cloud=PLACEMENT_ALLOW_CLOUD.get(),
+            )
+            return result
+
+    if provider_id != PROVIDER_LOCAL:
+        return cloud_call
 
     def call(
         *,
@@ -1284,6 +1331,8 @@ __all__ = [
     "ALWAYS_REFERENCE_OPERATIONS",
     "INSTRUCTION_TEMPLATES",
     "MISMATCH_OPERATIONS",
+    "PLACEMENT_ALLOW_CLOUD",
+    "PLACEMENT_ORIGINAL_PROMPT_SHA256",
     "PlacementSupport",
     "PlacementTransport",
     "PlannedKeyword",

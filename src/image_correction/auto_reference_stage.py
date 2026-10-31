@@ -31,17 +31,23 @@ and retrieves nothing.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
-from typing import cast
+from typing import Literal, cast
 
 from image_correction.audit_plan import (
     AuditPlan,
     AuditPlanValidationContext,
     EditOperationKind,
+)
+from image_correction.audit_receipt import (
+    AUDIT_EVIDENCE_SOURCES,
+    STAGE_PLACEMENT,
+    AuditCallRecord,
+    AuditExecutionReceiptV2,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.auto_reference_artifacts import StoredReply
@@ -79,6 +85,8 @@ from image_correction.auto_reference_negation_judge import (
     run_negation_judgement,
 )
 from image_correction.auto_reference_synthesis import (
+    PLACEMENT_ALLOW_CLOUD,
+    PLACEMENT_ORIGINAL_PROMPT_SHA256,
     PlacementSupport,
     PlacementTransport,
     PlannedKeyword,
@@ -111,10 +119,12 @@ from image_correction.prompts import PromptEnvelope
 from image_correction.qwen_client import (
     InlineImageAttachment,
     LocalImageAttachment,
+    OwnedRawResponse,
     QwenClientError,
 )
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.reviewed_placement import PendingPlacementEvidence
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
 
 # Protocol-bound retrieval-failure codes recorded in evidence (never exception text).
 EXPLICIT_REFERENCES_PRESENT = "explicit_references_present"
@@ -140,7 +150,7 @@ class AutoReferenceStageResult:
     blobs: Mapping[str, tuple[str, bytes]] = field(default_factory=lambda: MappingProxyType({}))
     replies: tuple[StoredReply, ...] = ()
     placement_proposal: PendingPlacementEvidence | None = None
-    placement_receipt: QwenAuditExecutionReceipt | None = None
+    placement_receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2 | None = None
     placement_prompt_sha256: str | None = None
 
 
@@ -409,20 +419,30 @@ class AutoReferenceStage:
                 max_extra_calls=request.policy.extra_vlm_calls_left(audit_extra_spent),
             )
         )
-        decided = plan_reference_edits(
-            planned,
-            plan=plan,
-            ledger=ledger,
-            bundle=bundle,
-            settings=self._synthesis,
-            context=context,
-            policy=request.policy,
-            has_editor_entries=lambda requirement_id: (
-                bundle is not None and bool(editor_entries(bundle, requirement_id))
-            ),
-            placement=placement,
-            cancelled=cancelled,
+        # Decision 555: a cloud placement transport names the job by this digest and is told the
+        # request policy's cloud permission itself (it refuses without it, whatever ran before).
+        digest_token = PLACEMENT_ORIGINAL_PROMPT_SHA256.set(
+            hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
         )
+        cloud_token = PLACEMENT_ALLOW_CLOUD.set(request.policy.allow_cloud is True)
+        try:
+            decided = plan_reference_edits(
+                planned,
+                plan=plan,
+                ledger=ledger,
+                bundle=bundle,
+                settings=self._synthesis,
+                context=context,
+                policy=request.policy,
+                has_editor_entries=lambda requirement_id: (
+                    bundle is not None and bool(editor_entries(bundle, requirement_id))
+                ),
+                placement=placement,
+                cancelled=cancelled,
+            )
+        finally:
+            PLACEMENT_ALLOW_CLOUD.reset(cloud_token)
+            PLACEMENT_ORIGINAL_PROMPT_SHA256.reset(digest_token)
         placement_replies = tuple(
             StoredReply(stage="placement", sha256=item.sha256, content=item.content)
             for item in decided.placement_replies
@@ -467,24 +487,32 @@ class AutoReferenceStage:
             if decided.placement_proposal is None
             else PendingPlacementEvidence.from_execution(decided.placement_proposal)
         )
-        receipt = None
+        receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2 | None = None
         prompt_digest = None
         if pending is not None:
             assert decided.placement_prompt is not None and decided.placement_replies
             response = decided.placement_replies[-1]
-            receipt = QwenAuditExecutionReceipt(
-                request_id=request.request_id,
-                source_sha256=request.source_sha256,
-                original_prompt_sha256=ledger.original_prompt_sha256,
-                plan_sha256=canonical_plan_sha256(plan),
-                model_id=response.model,
-                response_stage="schema_repair"
-                if response.stage == "schema_repair"
-                else "audit_plan",
-                response_sha256=response.sha256,
-                # Protocol-bound locator of the exact stored reply, not a filesystem path.
-                response_artifact_relative_path="auto-reference-reply/" + response.sha256,
-            )
+            if response.provider_id in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
+                receipt = _cloud_placement_receipt(
+                    request=request,
+                    ledger=ledger,
+                    plan=plan,
+                    responses=decided.placement_replies,
+                )
+            else:
+                receipt = QwenAuditExecutionReceipt(
+                    request_id=request.request_id,
+                    source_sha256=request.source_sha256,
+                    original_prompt_sha256=ledger.original_prompt_sha256,
+                    plan_sha256=canonical_plan_sha256(plan),
+                    model_id=response.model,
+                    response_stage="schema_repair"
+                    if response.stage == "schema_repair"
+                    else "audit_plan",
+                    response_sha256=response.sha256,
+                    # Protocol-bound locator of the exact stored reply, not a filesystem path.
+                    response_artifact_relative_path="auto-reference-reply/" + response.sha256,
+                )
             prompt_digest = hashlib.sha256(
                 (
                     decided.placement_prompt.system_text + "\0" + decided.placement_prompt.user_text
@@ -642,6 +670,61 @@ class AutoReferenceStage:
             )
         except (OSError, ValueError, ProjectPathError, QwenClientError):
             return None
+
+
+def _cloud_placement_receipt(
+    *,
+    request: CorrectionRequest,
+    ledger: RequirementLedger,
+    plan: AuditPlan,
+    responses: Sequence[OwnedRawResponse],
+) -> AuditExecutionReceiptV2:
+    """The v2 receipt of a Claude or Gemini placement: every call the stage made, in order.
+
+    Like the v1 receipt it names stored replies by a protocol-bound locator (the replies live in
+    the stage's own stored artifacts, not in a run directory), so it is bound by digest only.
+    """
+
+    first = responses[0]
+    provider = first.provider_id
+    if provider not in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
+        raise ValueError("placement replies carry no cloud audit provider")
+    calls: list[AuditCallRecord] = []
+    for index, response in enumerate(responses, start=1):
+        if (
+            response.provider_id != provider
+            or response.model != first.model
+            or response.request_sha256 is None
+            or response.call_id_sha256 is None
+            or response.prompt_revision is None
+            or response.identity_verified is not True
+        ):
+            raise ValueError("placement replies do not come from one verified cloud provider")
+        calls.append(
+            AuditCallRecord(
+                stage=STAGE_PLACEMENT,
+                prompt_revision=response.prompt_revision,
+                call_id_sha256=response.call_id_sha256,
+                request_sha256=response.request_sha256,
+                response_sha256=response.sha256,
+                response_artifact_relative_path=f"auto-reference-reply/{index:02d}-{response.sha256}",
+                answering_model_id=response.model,
+                identity_verified=True,
+            )
+        )
+    return AuditExecutionReceiptV2(
+        provider_id=cast(Literal["claude", "gemini"], provider),
+        evidence_source=cast(
+            Literal["claude_live", "gemini_live"], AUDIT_EVIDENCE_SOURCES[provider]
+        ),
+        request_id=request.request_id,
+        source_sha256=request.source_sha256,
+        original_prompt_sha256=ledger.original_prompt_sha256,
+        plan_sha256=canonical_plan_sha256(plan),
+        model_id=first.model,
+        protocol="observation_first_v1",
+        calls=tuple(calls),
+    )
 
 
 def _evidence(

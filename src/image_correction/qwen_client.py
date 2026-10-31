@@ -153,11 +153,15 @@ class QwenClientError(RuntimeError):
         *,
         retryable: bool = False,
         raw_responses: Sequence[Any] = (),
+        validation: Any = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.retryable = retryable
         self._raw_responses = tuple(raw_responses)
+        # Decision 555: the fixed-label diagnosis (``AuditReplyClassification``) of a reply the
+        # validator refused; None for a failure that is not about the reply's content.
+        self.validation = validation
 
     @property
     def raw_responses(self) -> tuple[Any, ...]:
@@ -503,6 +507,14 @@ class OwnedRawResponse:
     # One closed record per image sent (original and transfer size and sha256); empty when
     # the call carried no fitted image.
     image_transfers: tuple[Mapping[str, Any], ...] = ()
+    # Decision 555: set only by a cloud audit adapter (Claude, Gemini); the receipt binds them.
+    # ``request_sha256`` digests the provider-neutral request (prompt, schema, image identities),
+    # ``call_id_sha256`` the ledger call id, ``prompt_revision`` the prompt identity.
+    provider_id: str | None = None
+    request_sha256: str | None = None
+    call_id_sha256: str | None = None
+    prompt_revision: str | None = None
+    identity_verified: bool | None = None
 
     def __repr__(self) -> str:
         return (
@@ -853,17 +865,22 @@ class QwenClient:
                         str(error),
                         retryable=error.retryable,
                         raw_responses=(raw,),
+                        validation=_classify_reply_failure(error),
                     ) from error
+                diagnosis = _classify_reply_failure(error)
                 raise QwenClientError(
                     "response_validation_failed",
-                    "Qwen response validation failed.",
+                    _validation_message("Qwen response validation failed", diagnosis),
                     raw_responses=(raw,),
+                    validation=diagnosis,
                 ) from error
             if extra_call_budget < 1 or repair_renderer is None or expected_schema is None:
+                diagnosis = _classify_reply_failure(error)
                 raise QwenClientError(
                     "response_validation_failed",
-                    "Qwen response validation failed.",
+                    _validation_message("Qwen response validation failed", diagnosis),
                     raw_responses=(raw,),
+                    validation=diagnosis,
                 ) from error
             try:
                 repair_prompt = repair_renderer.render_schema_repair(
@@ -900,10 +917,12 @@ class QwenClient:
                 repaired = _parse_repair_envelope(envelope)
                 value = validator(repaired)
             except Exception as repair_error:
+                diagnosis = _classify_reply_failure(repair_error)
                 raise QwenClientError(
                     "repair_validation_failed",
-                    "Qwen structural repair did not validate.",
+                    _validation_message("Qwen structural repair did not validate", diagnosis),
                     raw_responses=(raw, repaired_raw),
+                    validation=diagnosis,
                 ) from repair_error
             return QwenValidatedResult(
                 value=value,
@@ -2160,6 +2179,20 @@ def _is_repairable_structure_error(error: Exception) -> bool:
     }
     errors = error.errors(include_url=False, include_context=False, include_input=False)
     return bool(errors) and all(item.get("type") in structural_types for item in errors)
+
+
+def _classify_reply_failure(error: BaseException) -> Any:
+    """The fixed-label diagnosis of a reply the validator refused (decision 555)."""
+
+    from image_correction.audit_reply_failure import classify_audit_reply_error
+
+    return classify_audit_reply_error(error)
+
+
+def _validation_message(text: str, diagnosis: Any) -> str:
+    """The fixed sentence plus the closed ``category:code`` summary; never a value or a message."""
+
+    return f"{text} ({diagnosis.summary()})."
 
 
 def _redacted_validation_errors(error: Exception) -> list[dict[str, Any]]:
