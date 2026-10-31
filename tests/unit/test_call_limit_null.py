@@ -1448,7 +1448,16 @@ PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
     "dev": "da98b3895f0c745c115918e9105d8fdf0d59ffa7f747050b45fac008016e13d4",
     "linux-h200": "36acea8d8b9630819da08cb6487b5cc657ebc167769cd35659be1a25f92c640b",
 }
-_GRANTED_ROLES = {"claude": {"escalation": {"primary_vlm_arm": {"granted_roles"}}}}
+# T-SCHEMA-DIAG (decision 551) added the required leaf
+# ``requirement_planner.schema_failure_capture`` (``enabled: false``, a ``runs/`` directory) to
+# every committed planner profile. It is excluded
+# from these dumps so every pin below keeps meaning "unchanged apart from that leaf"; the leaf
+# itself is pinned per profile by test_planner_failure_capture.
+_CAPTURE_LEAF = {"requirement_planner": {"schema_failure_capture"}}
+_GRANTED_ROLES = {
+    "claude": {"escalation": {"primary_vlm_arm": {"granted_roles"}}},
+    **_CAPTURE_LEAF,
+}
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))

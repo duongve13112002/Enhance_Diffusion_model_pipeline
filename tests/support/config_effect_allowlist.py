@@ -370,6 +370,11 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
     ("concept_cards", _RETRIEVAL),
     (
+        "planner_failure_replay",
+        "T-SCHEMA-DIAG offline replay of a saved failing planner reply (decision 551), driven by "
+        "scripts/replay_planner_schema_failure.py; no served path imports it",
+    ),
+    (
         "ocr_client",
         "R3 text-check OCR reader client (decisions 347, 348), built from text_verification; "
         "the coordinator stage that calls it lands in E2e, so no served module imports it yet",

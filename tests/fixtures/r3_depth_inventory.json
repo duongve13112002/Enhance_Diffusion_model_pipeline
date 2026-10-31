@@ -2237,6 +2237,16 @@
     "reason": "Stored planning artifact read stays behind the store artifact boundary; MAX_STORED_JSON_DEPTH bounds parsing and the unique object-pairs hook rejects duplicate keys before the placer identities are read."
   },
   {
+    "file": "planner_failure_replay.py",
+    "function": "load_saved_reply",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Offline replay of a record written by planner_failure_capture; the CLI reads it with a byte bound first, MAX_STORED_JSON_DEPTH bounds parsing, and the schema tag and digest are checked before any field is used."
+  },
+  {
     "file": "preservation_calibration.py",
     "function": "load_manifest",
     "parser": "validate_json_bounded",

@@ -611,6 +611,10 @@ editor:
       gemini_reference_evidence_sha256: null
       gemini_concurrency_evidence_sha256: null
 requirement_planner:
+  # Decision 551: save a schema-failing planner reply under runs/ (off in committed profiles).
+  schema_failure_capture:
+    enabled: false
+    directory: ./runs/planner-schema-failures
   sqlite_driver: pysqlite3
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null

@@ -82,6 +82,7 @@ from image_correction.observation_audit import (
     SemanticVetoTable,
 )
 from image_correction.outbound_tls import resolve_ca_bundle
+from image_correction.planner_failure_capture import planner_failure_capture_from_settings
 from image_correction.qwen_client import (
     AsyncManagedClientContextBuilder,
     AsyncManagedQwenClientPool,
@@ -405,6 +406,9 @@ def requirement_audit_runtime_from_settings(
         # Protocol-bound floor: without a local member the value is never read.
         local_attempts=max(1, planner_settings.local_attempts),
         max_attempts=planner_settings.max_attempts,
+        failure_capture=planner_failure_capture_from_settings(
+            resolved.project_paths, planner_settings
+        ),
     )
     merged_step: MergedEditPlanner | None = None
     merged_service: MergedVlmService | None = None
@@ -420,6 +424,9 @@ def requirement_audit_runtime_from_settings(
             ),
             settings=settings.merged_vlm,
             planning=MergedPlanningLimits.from_settings(planner_settings),
+            failure_capture=planner_failure_capture_from_settings(
+                resolved.project_paths, planner_settings
+            ),
             # Decision 236 for the merged role; the profile validator requires the key, the cloud
             # policy and mode "on", and refuses the planner roles beside it.
             escalation=_merged_claude_route(

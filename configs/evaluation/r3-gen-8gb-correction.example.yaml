@@ -1442,6 +1442,10 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
 requirement_planner:
+  # Decision 551: save a schema-failing planner reply under runs/ (off in committed profiles).
+  schema_failure_capture:
+    enabled: false
+    directory: ./runs/planner-schema-failures
   sqlite_driver: pysqlite3
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null

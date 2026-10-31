@@ -67,6 +67,11 @@ from image_correction.image_transfer import (
 from image_correction.immutables import deep_freeze
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
+from image_correction.planner_failure_capture import (
+    CaptureAttempt,
+    FailedReply,
+    PlannerFailureCapture,
+)
 from image_correction.planner_schema_diagnostics import classify_planner_validation_error
 from image_correction.qwen_client import QwenClientError, parse_single_json_object
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
@@ -403,6 +408,8 @@ class ClaudeStageRequest:
     user_text: str
     schema: Mapping[str, Any]
     images: tuple[ClaudeImage, ...] = ()
+    # Only labels a saved failing planner reply (decision 551); no effect on the call.
+    attempt: CaptureAttempt = "first"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "schema", deep_freeze(self.schema))
@@ -600,8 +607,11 @@ class ClaudeStageClient:
         *,
         allow_cloud: bool,
         client_factory: ClaudeClientFactory | None = None,
+        failure_capture: PlannerFailureCapture | None = None,
     ) -> None:
         self._paths = paths
+        # ``None`` is the switch off (``requirement_planner.schema_failure_capture.enabled``).
+        self._failure_capture = failure_capture
         self.settings = ClaudeSettings.model_validate(settings.model_dump())
         if allow_cloud is not True or not self.settings.enabled:
             raise ClaudeSetupError("Claude requires enabled configuration and allow_cloud")
@@ -935,14 +945,33 @@ class ClaudeStageClient:
                 # The planner's payload model refused the reply: keep its fixed labels (never
                 # the input) so the code is evidence. Another role's validator has no planner
                 # codes, and the outcome is the same response failure either way.
+                classified = (
+                    classify_planner_validation_error(invalid)
+                    if request.role == "planner"
+                    else None
+                )
+                saved = (
+                    self._failure_capture.save(
+                        FailedReply(
+                            content=content,
+                            sha256=digest,
+                            provider_id=CLAUDE_PROVIDER_ID,
+                            model_id=self.settings.model_id,
+                            call_id=request.call_id,
+                            attempt=request.attempt,
+                            path="claude",
+                            classification=classified,
+                        ),
+                        max_bytes=self.settings.max_response_bytes,
+                    )
+                    if classified is not None and self._failure_capture is not None
+                    else None
+                )
                 raise PlannerProviderError(
                     PlannerAttemptOutcome.RESPONSE_FAILURE,
                     response_sha256=digest,
-                    schema_classification=(
-                        classify_planner_validation_error(invalid)
-                        if request.role == "planner"
-                        else None
-                    ),
+                    schema_classification=classified,
+                    schema_capture=saved,
                 ) from None
             except (TypeError, ValueError, QwenClientError):
                 raise PlannerProviderError(
