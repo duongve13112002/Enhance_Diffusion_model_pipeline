@@ -127,5 +127,5 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 550 | 2026-10-31 | Related tasks go to one worker; another agent reviews. [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: .agents/ORCHESTRATION.md | ORCHESTRATION s9 |
 | 551 | 2026-10-31 | Demo 2: specific schema codes + saved failing response first, then 1 rerun <= 2 calls. [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: pending | T-SCHEMA-DIAG |
 | 552 | 2026-10-31 | Graphify trial: pinned, project-local, code-only, no LLM or hooks; adopt only if measured better. [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: docs/note/R3-graphify-evaluation.md | not adopted (user "ko ok thì ko dùng") |
-| 553 | 2026-10-31 | Grant `concepts:retrieve` to `correction_retrieval`; label the reference-stage failure; rerun <= 2 calls. [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: pending | T-REF-SCOPE |
+| 553 | 2026-10-31 | Grant `concepts:retrieve` to `correction_retrieval`; label the ref-stage failure; rerun <= 2 calls. [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: pending | T-REF-SCOPE |
 
