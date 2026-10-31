@@ -562,7 +562,10 @@ async def test_a_stage_error_blocks_the_job(tmp_path: Path) -> None:
     )
     outcome = await _gated(ScriptedAuditor(mode="edit"), broken).run(_gate_invocation(tmp_path))
     assert outcome.status is not PreEditorStatus.AWAITING_REVIEW
-    assert outcome.reason_codes == ("auto_reference_stage_failed",)
+    assert outcome.reason_codes == (
+        "auto_reference_stage_failed",
+        "auto_reference_failure:stage_run:runtime_error",
+    )
     assert outcome.review_bundle is None
 
 
