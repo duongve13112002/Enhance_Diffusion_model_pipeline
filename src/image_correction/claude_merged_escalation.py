@@ -151,6 +151,7 @@ class ClaudeMergedEscalation:
             content=completed.content,
             sha256=completed.sha256,
             model_id=self.descriptor.model_id if verified else _UNVERIFIED_MODEL,
+            call_id=request.call_id,
         )
 
 

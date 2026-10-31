@@ -77,6 +77,7 @@ class ClaudeRequirementPlannerProvider:
             user_text=prompt.user_text,
             schema=prompt.response_schema,
             images=_source_images(invocation, prompt),
+            attempt="repair" if attempt is PlannerAttemptKind.REPAIR else "first",
         )
         try:
             completion = await self._client.complete(
@@ -159,6 +160,7 @@ class ClaudeEscalationPlannerProvider:
             user_text=prompt.user_text,
             schema=prompt.response_schema,
             images=_source_images(invocation, prompt),
+            attempt="repair" if repair else "first",
         )
         try:
             completion = await self._controller.complete(

@@ -196,6 +196,7 @@ def client(
     configured: ClaudeSettings | None = None,
     fake: FakeClient | None = None,
     secret: DummySecretLoader | None = None,
+    failure_capture: Any = None,
 ) -> tuple[ClaudeStageClient, ClaudeCallLedger, FakeFactory]:
     configured = configured or settings()
     project_paths = paths(root)
@@ -208,12 +209,17 @@ def client(
         secret or DummySecretLoader(),
         allow_cloud=True,
         client_factory=factory,
+        failure_capture=failure_capture,
     )  # type: ignore[arg-type]
     return transport, ledger, factory
 
 
 def request(
-    *, role: str = "planner", call_id: str = "test-call", images: tuple[ClaudeImage, ...] = ()
+    *,
+    role: str = "planner",
+    call_id: str = "test-call",
+    images: tuple[ClaudeImage, ...] = (),
+    attempt: str = "first",
 ) -> ClaudeStageRequest:
     return ClaudeStageRequest(
         role,
@@ -228,6 +234,7 @@ def request(
             "properties": {"answer": {"type": "string"}},
         },
         images,
+        attempt,
     )  # type: ignore[arg-type]
 
 

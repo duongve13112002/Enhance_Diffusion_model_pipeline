@@ -9,6 +9,7 @@ from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeClientFactory, ClaudeStageClient
 from image_correction.claude_settings import CLAUDE_RUNTIME_REVISION, CLAUDE_SDK_VERSION
+from image_correction.planner_failure_capture import planner_failure_capture_from_settings
 from image_correction.secrets import SecretLoader
 
 if TYPE_CHECKING:
@@ -44,4 +45,7 @@ def claude_stage_client_from_settings(
         secret_loader or SecretLoader(resolved.project_paths),
         allow_cloud=resolved.settings.policy.allow_cloud,
         client_factory=client_factory,
+        failure_capture=planner_failure_capture_from_settings(
+            resolved.project_paths, resolved.settings.requirement_planner
+        ),
     )

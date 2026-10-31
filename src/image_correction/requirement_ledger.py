@@ -84,7 +84,17 @@ PlannerSchemaCode = Literal[
     "binding_kind",
     "binding_target_kind",
     "binding_segment",
+    "root_non_object",
+    "non_visual_item_non_object",
+    "clarification_non_object",
+    "excerpt_blank",
+    "requested_edit_not_negative",
+    "clarification_question_invalid",
+    "string_not_unicode",
 ]
+# Fixed result labels of the opt-in saved failing reply (decision 551): a write error or an
+# existing file is evidence, never a change of the planning outcome.
+PlannerCaptureLabel = Literal["written", "exists", "too_large", "failed"]
 
 
 class LedgerModel(BaseModel):
@@ -411,6 +421,11 @@ class PlannerAttemptEvidence(LedgerModel):
     no_detail_reason: NoDetailReason | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 551: what the opt-in saved-reply write of a schema-failing attempt did. Omitted
+    # while absent (switch off), so stored attempts keep their bytes.
+    schema_failure_capture: PlannerCaptureLabel | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_detail_evidence(self) -> Self:
@@ -475,6 +490,11 @@ class PlannerAttemptEvidence(LedgerModel):
             and not received_response_failure
         ):
             raise ValueError("schema error category requires schema failure")
+        if self.schema_failure_capture is not None and (
+            self.outcome is not PlannerAttemptOutcome.SCHEMA_FAILURE
+            and not received_response_failure
+        ):
+            raise ValueError("a saved failing reply requires a schema or received response failure")
         if self.schema_error_locations and self.schema_error_category != "payload_validation":
             raise ValueError("schema locations require payload validation failure")
         if self.schema_error_codes and (
@@ -646,7 +666,9 @@ class PlannerClarification(LedgerModel):
     @classmethod
     def question_is_one_visible_line(cls, value: str) -> str:
         if not question_text_is_safe(value):
-            raise ValueError("clarification question must be one visible line")
+            raise PydanticCustomError(
+                "planner_clarification_question", "clarification question must be one visible line"
+            )
         return value
 
 
@@ -852,13 +874,15 @@ class PlannerRequirementItem(LedgerModel):
     @classmethod
     def excerpt_is_not_blank(cls, value: str) -> str:
         if not value.strip():
-            raise ValueError("planner excerpt must not be blank")
+            raise PydanticCustomError("planner_excerpt_blank", "planner excerpt must not be blank")
         return value
 
     @model_validator(mode="after")
     def only_a_negative_item_is_flagged(self) -> Self:
         if self.requested_edit and self.kind is not RequirementKind.NEGATIVE:
-            raise ValueError("only a negative item may be flagged requested_edit")
+            raise PydanticCustomError(
+                "planner_item_flag", "only a negative item may be flagged requested_edit"
+            )
         return self
 
 

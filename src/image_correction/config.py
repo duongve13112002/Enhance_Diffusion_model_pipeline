@@ -5086,6 +5086,42 @@ class SqliteRuntimeIdentity(FrozenConfigModel):
         return self
 
 
+class PlannerSchemaFailureCaptureSettings(FrozenConfigModel):
+    """Opt-in saved copy of a planner or merged-VLM reply that failed the schema (decision 551).
+
+    The reply is model text about the user's prompt, so it is written once per response digest
+    under the ignored ``runs/`` tree and is never read back by the pipeline. The saved size is
+    bounded by the path's own ``max_response_bytes``; there is no separate size key.
+    """
+
+    enabled: StrictBool
+    directory: str = Field(min_length=1, max_length=512)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("schema failure capture must declare every setting explicitly")
+        return value
+
+    @field_validator("directory")
+    @classmethod
+    def validate_directory(cls, value: str) -> str:
+        normalized = PurePosixPath(value.replace("\\", "/"))
+        parts = normalized.parts
+        if parts and parts[0] == ".":
+            parts = parts[1:]
+        if (
+            normalized.is_absolute()
+            or len(parts) < 2
+            or parts[0] != "runs"
+            or ":" in value
+            or any(part in {"", ".", ".."} for part in parts)
+        ):
+            raise ValueError("schema failure capture directory must be a subdirectory of runs/")
+        return value
+
+
 class RequirementPlannerSettings(SqliteSettings):
     """Qwen-first requirement planning admission and fallback policy."""
 
@@ -5126,6 +5162,8 @@ class RequirementPlannerSettings(SqliteSettings):
         min_length=1, max_length=PLANNER_CHAIN_MAX_MEMBERS
     )
     gemini_fallback: GeminiPlannerFallbackSettings
+    # Decision 551: required, ``enabled: false`` in every committed profile.
+    schema_failure_capture: PlannerSchemaFailureCaptureSettings
 
     @model_validator(mode="before")
     @classmethod

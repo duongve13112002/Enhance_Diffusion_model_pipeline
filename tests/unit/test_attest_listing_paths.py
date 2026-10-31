@@ -336,9 +336,7 @@ def test_writing_claude_into_the_list_moves_a_stack_by_that_one_leaf_only(
             )
         }
     )
-    dump = reverted.model_dump_json(
-        exclude={"claude": {"escalation": {"primary_vlm_arm": {"granted_roles"}}}}
-    )
+    dump = reverted.model_dump_json(exclude=pins._GRANTED_ROLES)
     # The root claude-escalation pin before the attest leaf (with the untrusted ledger block);
     # 7bb6770e... on the T-GEMINI-EDIT branch, before T-RETRIEVAL-UNTRUSTED joined it.
     # Decision 540 moved it to 58cd75e5... by the per-role inference table and the 16384 cap alone

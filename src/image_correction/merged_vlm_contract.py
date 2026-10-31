@@ -657,6 +657,10 @@ def _validate_plan(plan: object) -> RequirementPlannerPayload:
     return parsed
 
 
+# The offline replay of a saved failing merged reply (decision 551) checks its plan this way.
+validate_merged_plan = _validate_plan
+
+
 def _validate_concepts(concepts: object, request: MergedRequest) -> tuple[ConceptJudgement, ...]:
     if not isinstance(concepts, list):
         raise MergedReplyError("concepts_shape")

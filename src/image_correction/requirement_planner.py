@@ -28,6 +28,7 @@ from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ChangeKind
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryId, Sha256Digest
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.planner_failure_capture import FailedReply, PlannerFailureCapture
 from image_correction.planner_schema_diagnostics import (
     PlannerSchemaClassification,
     classify_failed_planner_text,
@@ -57,6 +58,7 @@ from image_correction.requirement_ledger import (
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerCaptureLabel,
     PlannerEscalationFailureCode,
     PlannerIssue,
     PlannerQwenFailureCode,
@@ -307,12 +309,17 @@ class PlannerProviderError(RuntimeError):
         retry_safe: bool = False,
         escalation_failure_code: PlannerEscalationFailureCode | None = None,
         schema_classification: PlannerSchemaClassification | None = None,
+        schema_capture: PlannerCaptureLabel | None = None,
     ) -> None:
         if outcome is PlannerAttemptOutcome.SUCCEEDED:
             raise ValueError("provider failures cannot use a succeeded outcome")
         super().__init__("Requirement planner provider failed.")
         self.outcome = outcome
         self.response_sha256 = response_sha256
+        if schema_capture is not None and schema_classification is None:
+            raise ValueError("a saved failing reply needs its schema classification")
+        # What the opt-in saved-reply write did (decision 551); a label, never the reply.
+        self.schema_capture = schema_capture
         # Fixed labels of a reply the provider received and its validator refused (never text);
         # the outcome stays a response failure, so routing and repair rules do not change.
         if schema_classification is not None and (
@@ -432,6 +439,7 @@ class RequirementPlannerService:
         primary_repair_attempts: int,
         local_attempts: int,
         max_attempts: int,
+        failure_capture: PlannerFailureCapture | None = None,
     ) -> None:
         if type(max_attempts) is not int or not 1 <= max_attempts <= PLANNER_ATTEMPT_PROTOCOL_LIMIT:
             raise ValueError(
@@ -530,6 +538,8 @@ class RequirementPlannerService:
         self._timeout_seconds = float(timeout_seconds)
         self._cleanup_timeout_seconds = float(cleanup_timeout_seconds)
         self._max_response_bytes = max_response_bytes
+        # ``None`` is ``requirement_planner.schema_failure_capture.enabled: false`` (decision 551).
+        self._failure_capture = failure_capture
         self._state_lock = threading.Lock()
         self._admitted = 0
         self._completed = 0
@@ -1182,7 +1192,7 @@ class RequirementPlannerService:
                 escalation_trigger=escalation_trigger,
                 escalation_failure_code=error.escalation_failure_code,
                 no_detail_reason=unparsed_domain_reason(error.outcome),
-                **schema_evidence_fields(error.schema_classification),
+                **schema_evidence_fields(error.schema_classification, error.schema_capture),
             )
             _record_attempt(attempts, evidence)
             return error.outcome, None, previous_content, ()
@@ -1238,6 +1248,7 @@ class RequirementPlannerService:
             category = None
             locations: tuple[str, ...] = ()
             codes: tuple[PlannerSchemaCode, ...] = ()
+            saved: PlannerCaptureLabel | None = None
             if outcome is PlannerAttemptOutcome.SCHEMA_FAILURE and self._is_qwen_like(provider):
                 classified = classify_failed_planner_text(
                     completion.content, self._max_response_bytes
@@ -1245,6 +1256,20 @@ class RequirementPlannerService:
                 category = classified.category
                 locations = classified.locations
                 codes = classified.codes
+                if self._failure_capture is not None:
+                    saved = self._failure_capture.save(
+                        FailedReply(
+                            content=completion.content,
+                            sha256=completion.sha256,
+                            provider_id=provider.descriptor.provider_id,
+                            model_id=provider.descriptor.model_id,
+                            call_id=None,
+                            attempt=("repair" if attempt is PlannerAttemptKind.REPAIR else "first"),
+                            path="local",
+                            classification=classified,
+                        ),
+                        max_bytes=self._max_response_bytes,
+                    )
             _record_attempt(
                 attempts,
                 PlannerAttemptEvidence(
@@ -1263,6 +1288,7 @@ class RequirementPlannerService:
                     schema_error_category=category,
                     schema_error_locations=locations,
                     schema_error_codes=codes,
+                    schema_failure_capture=saved,
                     escalation_trigger=escalation_trigger,
                 ),
             )
