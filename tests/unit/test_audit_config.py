@@ -232,7 +232,8 @@ def test_the_audit_capture_may_not_share_the_planner_capture_directory(
 
 
 def test_the_claude_audit_loads_and_the_local_default_loads() -> None:
-    assert RuntimeSettings.model_validate(dev()).requirement_planner.audit_provider_id == "local"  # type: ignore[union-attr]
+    local = RuntimeSettings.model_validate(dev()).requirement_planner
+    assert local is not None and local.audit_provider_id == "local"
     parsed = RuntimeSettings.model_validate(claude_audit(dev()))
     assert parsed.requirement_planner is not None
     assert parsed.requirement_planner.audit_provider_id == "claude"
