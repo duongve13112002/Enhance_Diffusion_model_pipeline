@@ -14,15 +14,16 @@ import struct
 import zlib
 from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 from PIL import Image
 
-import image_correction.claude_audit as audit_module
+import image_correction.audit_provider_clients as audit_module
 import image_correction.qwen_client as qwen_module
-from image_correction.claude_audit import ClaudeAuditService
+from image_correction.audit_provider_clients import ClaudeAuditClient
 from image_correction.claude_capabilities import ClaudeImageTransferError, load_capabilities
 from image_correction.claude_client import (
     CLAUDE_RUNTIME_REVISION,
@@ -773,19 +774,16 @@ def test_the_audit_read_guard_accepts_its_bound_and_refuses_one_byte_over(
         width=60,
         height=40,
     )
-    service = ClaudeAuditService(
-        claude_paths(tmp_path),
-        None,  # type: ignore[arg-type]
-        None,  # type: ignore[arg-type]
-        "full_audit_plan_v06",
-    )
+    stage = SimpleNamespace(settings=SimpleNamespace(model_id="claude-haiku-5-5"))
+    client = ClaudeAuditClient(claude_paths(tmp_path), stage)  # type: ignore[arg-type]
     attachment = LocalImageAttachment(manifest=manifest, path=path)
     monkeypatch.setattr(audit_module, "MAX_SOURCE_READ_BYTES", len(data))
-    (image,) = service._images((attachment,))
+    (image,) = client._load_images((attachment,))
     assert image.data == data
     monkeypatch.setattr(audit_module, "MAX_SOURCE_READ_BYTES", len(data) - 1)
-    with pytest.raises(ValueError, match="exceeds its bound"):
-        service._images((attachment,))
+    with pytest.raises(QwenClientError) as refused:
+        client._load_images((attachment,))
+    assert refused.value.code == "audit_image_unreadable"
 
 
 # --- round 2: the value transform is a named field of the entry -------------------------------

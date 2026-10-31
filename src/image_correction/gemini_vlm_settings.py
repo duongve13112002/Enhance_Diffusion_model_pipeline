@@ -38,21 +38,25 @@ from image_correction.sqlite_driver import SqlitePolicy
 
 # Protocol-bound: stage names the ledger records and the manifest binds (``granted_roles`` of the
 # shared ``ArmLimits``). Each adopting step (S1 to S6, decision 475) extends the tuple.
-GeminiVlmStage = Literal["concept_select", "edit_planner", "edit_verifier"]
+GeminiVlmStage = Literal["concept_select", "edit_planner", "edit_verifier", "audit"]
 GEMINI_VLM_STAGES: Final[tuple[GeminiVlmStage, ...]] = (
     "concept_select",
     "edit_planner",
     "edit_verifier",
+    "audit",
 )
 # Protocol-bound: the manifest job mode a stage's jobs are registered under (route A runs on
 # generation jobs; the edit planner and the post-edit verifier run on edit jobs, decision 526).
 # A stage that adopts the provider names its mode here.
 GEMINI_EDIT_PLANNER_STAGE: Final = "edit_planner"
 GEMINI_EDIT_VERIFIER_STAGE: Final = "edit_verifier"
+# Decision 555: the observation-first audit of an edit job; it authors the plan, never attests.
+GEMINI_AUDIT_STAGE: Final = "audit"
 GEMINI_VLM_STAGE_MODES: Final[Mapping[str, str]] = {
     "concept_select": "generate",
     GEMINI_EDIT_PLANNER_STAGE: "edit",
     GEMINI_EDIT_VERIFIER_STAGE: "edit",
+    GEMINI_AUDIT_STAGE: "edit",
 }
 # Protocol-bound shapes: a window label, the decision number, a calendar month and a model id.
 GEMINI_VLM_ARM_ID: Final = re.compile(r"[a-z0-9_-]{3,64}")
@@ -396,6 +400,7 @@ class GeminiVlmSettings(GeminiVlmModel):
 
 
 __all__ = [
+    "GEMINI_AUDIT_STAGE",
     "GEMINI_EDIT_PLANNER_STAGE",
     "GEMINI_EDIT_VERIFIER_STAGE",
     "GEMINI_VLM_DATA_BOUNDARY",

@@ -1,0 +1,661 @@
+"""Claude and Gemini clients with the audit service's ``request_validated`` shape (decision 555).
+
+``QwenAuditService`` holds every audit feature (observation and edit calls, placement planning,
+counted removal, region re-plan, editor-placed ADD) and talks to its client only through
+``request_validated``. These adapters let a Claude or Gemini deployment sit behind that same seam,
+so each feature works with every provider by construction rather than by a copy of the logic.
+
+Each adapter spends exactly one counted provider call per ``request_validated`` and never repairs
+(the cloud ledgers count every call; a repair would be a second row). The ledger row is the
+provider's own (Claude role ``audit``, Gemini stage ``audit``), so budgets are profile values. The
+adapter returns an ``OwnedRawResponse`` that carries what the v2 receipt binds: provider, request
+digest, hashed ledger call id, prompt revision and whether the answering model was verified.
+
+The service calls from a worker thread, so a call runs its coroutine with ``asyncio.run`` (the
+precedent of the Claude visual and Gemini correction transports); ``close`` cancels the running task
+from any thread.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import json
+import re
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass
+from threading import Lock
+from typing import TYPE_CHECKING, Any, Final
+from uuid import uuid4
+
+from PIL import Image
+
+from image_correction.audit_receipt import (
+    STAGE_COUNT_SELECTION,
+    STAGE_EDIT_PROPOSALS,
+    STAGE_FULL_AUDIT,
+    STAGE_OBSERVATIONS,
+    STAGE_PLACEMENT,
+)
+from image_correction.audit_reply_failure import (
+    AuditReplyClassification,
+    classify_audit_reply_error,
+)
+from image_correction.gemini_vlm_settings import GEMINI_AUDIT_STAGE
+from image_correction.image_transfer import MAX_SOURCE_READ_BYTES
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.paths import ProjectPaths
+from image_correction.qwen_client import (
+    LocalImageAttachment,
+    OwnedRawResponse,
+    QwenClientError,
+    QwenValidatedResult,
+)
+from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
+from image_correction.requirement_planner import PlannerProviderError
+from image_correction.safe_artifact_io import read_at_most
+from image_correction.vlm_prompts import RenderedVlmPrompt
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
+
+if TYPE_CHECKING:
+    from image_correction.claude_client import ClaudeStageClient
+    from image_correction.gemini_vlm_provider import GeminiVlmProvider
+
+# Protocol-bound: the call kinds a cloud adapter accepts (the receipt's stage vocabulary).
+AUDIT_CALL_KINDS: Final = frozenset(
+    {
+        STAGE_FULL_AUDIT,
+        STAGE_OBSERVATIONS,
+        STAGE_EDIT_PROPOSALS,
+        STAGE_PLACEMENT,
+        STAGE_COUNT_SELECTION,
+    }
+)
+# Protocol-bound: the Gemini ledger call-id prefix of the audit stage (``[A-Za-z0-9._-]{1,64}``).
+GEMINI_AUDIT_CALL_PREFIX: Final = "gemini-audit"
+# Protocol-bound: the escalation codes meaning "the ledger refused before reserving".
+_BUDGET_REFUSALS: Final = frozenset(
+    {
+        PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+        PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED,
+        PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+    }
+)
+_MEDIA_TYPES: Final = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
+_CANCELLED = "audit_cancelled"
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _AuditImage:
+    label: str
+    image_id: str
+    media_type: str
+    width: int
+    height: int
+    sha256: str
+    data: bytes
+
+
+@dataclass(slots=True)
+class _Holder:
+    """What the wrapped validator saw, because the provider layers keep neither."""
+
+    value: Any = None
+    error: BaseException | None = None
+    accepted: bool = False
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _Answer:
+    content: str
+    sha256: str
+    identity_verified: bool
+    # The id of the provider ledger's row (the receipt binds its digest, not the adapter's id).
+    ledger_call_id: str
+
+
+class _RejectedError(Exception):
+    """A call that ended without a validated reply (``text`` is the reply when one was read)."""
+
+    def __init__(self, code: str, text: str, ledger_call_id: str) -> None:
+        super().__init__(code)
+        self.code = code
+        self.text = text
+        self.ledger_call_id = ledger_call_id
+
+
+def _thaw(node: object) -> Any:
+    if isinstance(node, Mapping):
+        return {key: _thaw(value) for key, value in node.items()}
+    if isinstance(node, (list, tuple)):
+        return [_thaw(item) for item in node]
+    return node
+
+
+def _canonical(value: object) -> bytes:
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+
+
+def _error(
+    code: str,
+    *,
+    raw: Sequence[OwnedRawResponse] = (),
+    validation: AuditReplyClassification | None = None,
+) -> QwenClientError:
+    return QwenClientError(
+        code, "The cloud audit call failed.", raw_responses=raw, validation=validation
+    )
+
+
+class _CloudAuditClient:
+    """Shared flow: images, request digest, ledger call id, one counted call, owned reply."""
+
+    provider_id: str
+
+    def __init__(self, paths: ProjectPaths, model_id: str) -> None:
+        self._paths = paths
+        self._model_id = model_id
+        self._lock = Lock()
+        self._closed = False
+        self._active: tuple[asyncio.AbstractEventLoop, asyncio.Task[Any]] | None = None
+
+    # -- provider specifics ---------------------------------------------------------------------
+
+    def _check_image(self, data: bytes) -> None:
+        """Refuse an image the provider cannot be sent as spatial evidence."""
+
+    async def _call(
+        self,
+        *,
+        kind: str,
+        call_id: str,
+        prompt_revision: str,
+        prompt: RenderedVlmPrompt,
+        schema: Mapping[str, Any],
+        images: tuple[_AuditImage, ...],
+        checked: Callable[[Mapping[str, Any]], Any],
+        job_id: str,
+        original_prompt_sha256: str | None,
+        timeout_seconds: float | None,
+    ) -> _Answer:
+        raise NotImplementedError
+
+    # -- the seam the audit service calls -------------------------------------------------------
+
+    def request_validated(
+        self,
+        *,
+        prompt: RenderedVlmPrompt,
+        images: Sequence[Any],
+        owner_run_id: str,
+        validator: Callable[[Mapping[str, Any]], Any],
+        expected_schema: Mapping[str, Any],
+        call_kind: str,
+        original_prompt_sha256: str | None = None,
+        repair_renderer: object = None,
+        extra_call_budget: int | None = None,
+        timeout_seconds: float | None = None,
+    ) -> QwenValidatedResult[Any]:
+        """One counted provider call; ``repair_renderer`` and ``extra_call_budget`` are accepted
+        for the seam's shape and unused: a cloud audit never repairs, so it spends no extra call."""
+
+        if call_kind not in AUDIT_CALL_KINDS:
+            raise _error("audit_call_kind_invalid")
+        loaded = self._load_images(images)
+        holder = _Holder()
+
+        def checked(payload: Mapping[str, Any]) -> Any:
+            try:
+                holder.value = validator(payload)
+            except Exception as error:
+                holder.error = error
+                raise ValueError("audit reply refused") from None
+            holder.accepted = True
+            return holder.value
+
+        schema = _thaw(expected_schema)
+        revision = _prompt_revision(call_kind, prompt)
+        request_sha256 = hashlib.sha256(
+            _canonical(
+                {
+                    "provider": self.provider_id,
+                    "model": self._model_id,
+                    "kind": call_kind,
+                    "revision": revision,
+                    "system": prompt.system_text,
+                    "user": prompt.user_text,
+                    "schema": schema,
+                    "images": [[item.label, item.image_id, item.sha256] for item in loaded],
+                }
+            )
+        ).hexdigest()
+        # The ledger row is unique per call: a repeated audit of one request is a new paid call.
+        call_id = (
+            f"audit-{self.provider_id}:{hashlib.sha256(owner_run_id.encode()).hexdigest()[:32]}:"
+            f"{call_kind.replace('_', '-')}-{uuid4().hex}"
+        )
+        try:
+            answer = asyncio.run(
+                self._guarded(
+                    kind=call_kind,
+                    call_id=call_id,
+                    prompt_revision=revision,
+                    prompt=prompt,
+                    schema=schema,
+                    images=loaded,
+                    checked=checked,
+                    job_id=owner_run_id,
+                    original_prompt_sha256=original_prompt_sha256,
+                    timeout_seconds=timeout_seconds,
+                )
+            )
+        except _RejectedError as rejected:
+            raw = self._owned(
+                rejected.text,
+                kind=call_kind,
+                owner=owner_run_id,
+                call_id=rejected.ledger_call_id,
+                request_sha256=request_sha256,
+                revision=revision,
+                identity_verified=True,
+            )
+            classification = (
+                classify_audit_reply_error(holder.error) if holder.error is not None else None
+            )
+            if rejected.code == "response_validation_failed" and classification is None:
+                classification = AuditReplyClassification(
+                    "json_structure", ("root",), ("reply_not_json_object",)
+                )
+            raise _error(
+                rejected.code, raw=(raw,) if raw is not None else (), validation=classification
+            ) from None
+        except asyncio.CancelledError:
+            raise _error(_CANCELLED) from None
+        if not holder.accepted:
+            raise _error("audit_internal_error")
+        raw = self._owned(
+            answer.content,
+            kind=call_kind,
+            owner=owner_run_id,
+            call_id=answer.ledger_call_id,
+            request_sha256=request_sha256,
+            revision=revision,
+            identity_verified=answer.identity_verified,
+        )
+        if raw is None or answer.sha256 != raw.sha256:
+            raise _error("audit_reply_unstorable")
+        return QwenValidatedResult(holder.value, (raw,), False)
+
+    def close(self) -> None:
+        """Cancel the running call (if any) from any thread; later calls are refused."""
+
+        with self._lock:
+            self._closed = True
+            active = self._active
+        if active is not None:
+            loop, task = active
+            loop.call_soon_threadsafe(task.cancel)
+
+    # -- internals ------------------------------------------------------------------------------
+
+    async def _guarded(self, **arguments: Any) -> _Answer:
+        task = asyncio.current_task()
+        assert task is not None
+        with self._lock:
+            if self._closed:
+                raise _error(_CANCELLED)
+            self._active = (asyncio.get_running_loop(), task)
+        try:
+            return await self._call(**arguments)
+        finally:
+            with self._lock:
+                self._active = None
+
+    def _load_images(self, attachments: Sequence[Any]) -> tuple[_AuditImage, ...]:
+        result: list[_AuditImage] = []
+        for attachment in attachments:
+            if not isinstance(attachment, LocalImageAttachment):
+                raise _error("audit_image_unsupported")
+            try:
+                path = self._paths.resolve(attachment.path, approved_directories={"runs"})
+                with path.open("rb") as stream:
+                    data = read_at_most(stream, MAX_SOURCE_READ_BYTES + 1)
+                if len(data) > MAX_SOURCE_READ_BYTES:
+                    raise ValueError("audit image exceeds its bound")
+                with Image.open(io.BytesIO(data)) as opened:
+                    media_type = _MEDIA_TYPES.get(opened.format or "")
+                if media_type is None:
+                    raise ValueError("audit image media type is unsupported")
+                manifest = attachment.manifest
+                if hashlib.sha256(data).hexdigest() != manifest.sha256:
+                    raise ValueError("audit image does not match its manifest")
+            except (OSError, ValueError):
+                raise _error("audit_image_unreadable") from None
+            self._check_image(data)
+            result.append(
+                _AuditImage(
+                    manifest.label,
+                    manifest.image_id,
+                    media_type,
+                    manifest.width,
+                    manifest.height,
+                    manifest.sha256,
+                    data,
+                )
+            )
+        return tuple(result)
+
+    def _owned(
+        self,
+        text: str | None,
+        *,
+        kind: str,
+        owner: str,
+        call_id: str,
+        request_sha256: str,
+        revision: str,
+        identity_verified: bool,
+    ) -> OwnedRawResponse | None:
+        """The owned reply, or ``None`` when there is no text or it cannot be stored as UTF-8."""
+
+        if text is None:
+            return None
+        try:
+            encoded = text.encode("utf-8")
+        except UnicodeEncodeError:
+            return None
+        return OwnedRawResponse(
+            owner_run_id=owner,
+            stage=kind,
+            content=text,
+            sha256=hashlib.sha256(encoded).hexdigest(),
+            utf8_bytes=len(encoded),
+            response_id=None,
+            model=self._model_id,
+            finish_reason="stop",
+            model_identity=self._model_id,
+            provider_id=self.provider_id,
+            request_sha256=request_sha256,
+            call_id_sha256=hashlib.sha256(call_id.encode()).hexdigest(),
+            prompt_revision=revision,
+            identity_verified=identity_verified,
+        )
+
+
+_PROTOCOL_REVISION = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+
+
+def _inline_protocol_revision(user_text: str) -> str | None:
+    """The ``protocol_revision`` an inline observation, edit or placement prompt states, if any.
+
+    Those prompts are built in code, not from a template file, and name their revision in the
+    user payload (OBSERVATION_AUDIT_OBSERVE_V02, ...); the receipt records it beside the stage.
+    """
+
+    try:
+        payload = loads_bounded(user_text, max_depth=MAX_STORED_JSON_DEPTH)
+    except ValueError:  # includes the depth and encoding refusals
+        return None
+    value = payload.get("protocol_revision") if isinstance(payload, dict) else None
+    if isinstance(value, str) and _PROTOCOL_REVISION.fullmatch(value):
+        return value
+    return None
+
+
+def _prompt_revision(kind: str, prompt: RenderedVlmPrompt) -> str:
+    """``<kind>:<template id>.<revision>:<system digest>``, inside both providers' id grammar."""
+
+    template = prompt.templates[0] if prompt.templates else None
+    name = "inline" if template is None else f"{template.prompt_id}.{template.revision}"
+    if template is None:
+        name = _inline_protocol_revision(prompt.user_text) or name
+    system = hashlib.sha256(prompt.system_text.encode("utf-8", errors="replace")).hexdigest()[:16]
+    return f"{kind}:{name}:{system}"
+
+
+def _budget_or(error: PlannerProviderError, default: str) -> str:
+    if error.escalation_failure_code in _BUDGET_REFUSALS:
+        return "audit_budget_exhausted"
+    return {
+        PlannerAttemptOutcome.DEADLINE_EXCEEDED: "audit_deadline_exceeded",
+        PlannerAttemptOutcome.SAFETY_BLOCKED: "audit_safety_blocked",
+    }.get(error.outcome, default)
+
+
+class ClaudeAuditClient(_CloudAuditClient):
+    """Claude role ``audit`` behind the seam; the call is counted in the Claude ledger."""
+
+    provider_id = PROVIDER_CLAUDE
+
+    def __init__(self, paths: ProjectPaths, stage_client: ClaudeStageClient) -> None:
+        super().__init__(paths, stage_client.settings.model_id)
+        self._stage = stage_client
+
+    def _check_image(self, data: bytes) -> None:
+        from image_correction.claude_capabilities import (
+            ClaudeSpatialEvidenceError,
+            refuse_noncanonical_spatial_exif,
+        )
+
+        try:
+            refuse_noncanonical_spatial_exif(data)
+        except ClaudeSpatialEvidenceError:
+            raise _error("audit_spatial_exif_not_canonical") from None
+        except (ValueError, OSError):
+            raise _error("audit_image_unreadable") from None
+
+    async def _call(
+        self,
+        *,
+        kind: str,
+        call_id: str,
+        prompt_revision: str,
+        prompt: RenderedVlmPrompt,
+        schema: Mapping[str, Any],
+        images: tuple[_AuditImage, ...],
+        checked: Callable[[Mapping[str, Any]], Any],
+        job_id: str,
+        original_prompt_sha256: str | None,
+        timeout_seconds: float | None,
+    ) -> _Answer:
+        from image_correction.claude_capabilities import ClaudeSetupError
+        from image_correction.claude_client import ClaudeImage, ClaudeStageRequest
+        from image_correction.route_a_reply_capture import capturing
+
+        try:
+            request = ClaudeStageRequest(
+                "audit",
+                call_id,
+                _claude_revision(prompt_revision),
+                prompt.system_text,
+                prompt.user_text,
+                schema,
+                tuple(
+                    ClaudeImage(
+                        item.label,
+                        item.image_id,
+                        item.media_type,
+                        item.width,
+                        item.height,
+                        item.sha256,
+                        item.data,
+                    )
+                    for item in images
+                ),
+            )
+        except ClaudeSetupError:
+            raise _error("audit_setup_refused") from None
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout_seconds is None else loop.time() + timeout_seconds
+        with capturing() as seen:
+            try:
+                completion = await self._stage.complete(request, checked, deadline=deadline)
+            except PlannerProviderError as error:
+                if seen.code == "model_mismatch":
+                    raise _error("model_mismatch") from None
+                if (
+                    error.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
+                    and seen.text is not None
+                ):
+                    # A readable reply the validator refused: keep it as the call's evidence.
+                    raise _RejectedError("response_validation_failed", seen.text, call_id) from None
+                raise _error(_budget_or(error, "audit_provider_failure")) from None
+            except ClaudeSetupError:
+                raise _error("audit_setup_refused") from None
+            except (OSError, RuntimeError):
+                raise _error("audit_provider_failure") from None
+        verified = completion.receipt.get("response_identity_verified") is True
+        if not verified:
+            raise _error("model_mismatch")
+        return _Answer(completion.content, completion.sha256, True, call_id)
+
+
+def _claude_revision(revision: str) -> str:
+    """Claude's revision grammar has no underscore; the receipt keeps the unmapped value."""
+
+    return revision.replace("_", "-")[:128]
+
+
+class GeminiAuditClient(_CloudAuditClient):
+    """Gemini stage ``audit`` behind the seam; the call is counted in the Gemini window ledger."""
+
+    provider_id = PROVIDER_GEMINI
+
+    def __init__(self, paths: ProjectPaths, provider: GeminiVlmProvider) -> None:
+        super().__init__(paths, provider.model_id)
+        self._provider = provider
+
+    async def _call(
+        self,
+        *,
+        kind: str,
+        call_id: str,
+        prompt_revision: str,
+        prompt: RenderedVlmPrompt,
+        schema: Mapping[str, Any],
+        images: tuple[_AuditImage, ...],
+        checked: Callable[[Mapping[str, Any]], Any],
+        job_id: str,
+        original_prompt_sha256: str | None,
+        timeout_seconds: float | None,
+    ) -> _Answer:
+        from image_correction.route_a_reply_capture import ReplyCapture
+        from image_correction.vlm_providers import (
+            ProviderImage,
+            ProviderRequest,
+            ProviderSetupError,
+        )
+
+        if original_prompt_sha256 is None:
+            raise _error("audit_job_not_admitted")
+        refusal = self._provider.admission_refusal(
+            allow_cloud=True, original_prompt_sha256=original_prompt_sha256
+        )
+        if refusal is not None:
+            raise _error("audit_job_not_admitted")
+        loop = asyncio.get_running_loop()
+        remaining = self._provider.timeout_seconds
+        if timeout_seconds is not None:
+            remaining = min(remaining, timeout_seconds)
+        seen = ReplyCapture()
+        ledger_call_id = await self._provider.call_id(job_id, call_id)
+        try:
+            request = ProviderRequest(
+                call_id=ledger_call_id,
+                prompt_revision=prompt_revision[:128],
+                system_text=prompt.system_text,
+                user_text=prompt.user_text,
+                schema=schema,
+                images=tuple(
+                    ProviderImage(item.label, item.media_type, item.data) for item in images
+                ),
+            )
+            reply = await self._provider.complete(
+                request,
+                checked,
+                job_id=job_id,
+                deadline=loop.time() + remaining,
+                role_cap=None,
+                seen=seen,
+            )
+        except PlannerProviderError as error:
+            if error.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE and seen.text is not None:
+                raise _RejectedError(
+                    "response_validation_failed", seen.text, ledger_call_id
+                ) from None
+            raise _error(_budget_or(error, "audit_provider_failure")) from None
+        except ProviderSetupError:
+            raise _error("audit_setup_refused") from None
+        if not reply.identity_verified:
+            # Billed, but a reply that does not prove the profile's model is no evidence.
+            raise _error("model_mismatch")
+        return _Answer(reply.content, reply.sha256, True, ledger_call_id)
+
+
+@contextmanager
+def claude_audit_client_context(
+    paths: ProjectPaths, stage_client: ClaudeStageClient
+) -> Iterator[ClaudeAuditClient]:
+    client = ClaudeAuditClient(paths, stage_client)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+@contextmanager
+def gemini_audit_client_context(
+    paths: ProjectPaths, provider: GeminiVlmProvider
+) -> Iterator[GeminiAuditClient]:
+    client = GeminiAuditClient(paths, provider)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+def gemini_audit_context_factory(
+    resolved: Any,
+    *,
+    client_factory: Any = None,
+    secret_loader: Any = None,
+) -> Callable[[], AbstractContextManager[GeminiAuditClient]]:
+    """A factory of one fresh audit client per audit on the profile's Gemini ``audit`` stage.
+
+    Composition is inert (no credential read, nothing sent); it opens the window's ledger and the
+    pinned job list. A profile without the enabled window, the stage or the cloud policy is
+    refused by ``gemini_provider_from_settings``; there is no other route to fall back to.
+    """
+
+    # Lazy: the module imports ``google-genai``; a missing SDK is a setup refusal, not an
+    # ImportError at import of this module.
+    from image_correction.gemini_vlm_provider import gemini_provider_from_settings
+
+    block = resolved.settings.gemini_vlm
+    if block is None or not block.enabled or GEMINI_AUDIT_STAGE not in block.stages:
+        raise ValueError("the profile does not enable the Gemini audit stage")
+    provider = gemini_provider_from_settings(
+        resolved,
+        stage=GEMINI_AUDIT_STAGE,
+        model_id=block.model,
+        call_prefix=GEMINI_AUDIT_CALL_PREFIX,
+        client_factory=client_factory,
+        secret_loader=secret_loader,
+    )
+    paths = resolved.project_paths
+    return lambda: gemini_audit_client_context(paths, provider)
+
+
+__all__ = [
+    "AUDIT_CALL_KINDS",
+    "GEMINI_AUDIT_CALL_PREFIX",
+    "ClaudeAuditClient",
+    "GeminiAuditClient",
+    "claude_audit_client_context",
+    "gemini_audit_client_context",
+    "gemini_audit_context_factory",
+]

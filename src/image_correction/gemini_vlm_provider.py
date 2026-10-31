@@ -797,10 +797,19 @@ class GeminiVlmProvider:
         if (
             type(text) is not str
             or not text.strip()
-            or len(text.encode()) > self._settings.max_response_bytes
+            or not _fits_in_bytes(text, self._settings.max_response_bytes)
         ):
             raise _ReplyDefectError(FAILURE_BAD_TEXT)
         return text
+
+
+def _fits_in_bytes(text: str, limit: int) -> bool:
+    """Whether ``text`` encodes to UTF-8 within ``limit``; a lone surrogate never encodes."""
+
+    try:
+        return len(text.encode()) <= limit
+    except UnicodeEncodeError:
+        return False
 
 
 def _provider_error(code: str, *, response_sha256: str | None = None) -> PlannerProviderError:

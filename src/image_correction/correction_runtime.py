@@ -721,6 +721,7 @@ class DurableCorrectionRuntime:
             or child.config_sha256 != self._settings.config_sha256
             or review_bundle.request_id != request.request_id
             or review_bundle.qwen_live_receipt is not None
+            or review_bundle.audit_receipt is not None
             or child.request_sha256
             != correction_request_sha256(
                 request, source_bytes=source_bytes, reference_bundle=reference_bundle
@@ -984,8 +985,8 @@ class DurableCorrectionRuntime:
             or child.config_sha256 != self._settings.config_sha256
         ):
             raise CorrectionRuntimeError("reviewed fork lineage names another child job")
-        if review_bundle.qwen_live_receipt is not None:
-            raise CorrectionRuntimeError("a reviewed fork bundle cannot carry a Qwen receipt")
+        if review_bundle.qwen_live_receipt is not None or review_bundle.audit_receipt is not None:
+            raise CorrectionRuntimeError("a reviewed fork bundle cannot carry an audit receipt")
         try:
             assets = self.load_request_assets(
                 job.job_id,

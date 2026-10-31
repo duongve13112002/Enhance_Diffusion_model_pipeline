@@ -801,10 +801,6 @@ class ClaudeStageClient:
         (timeout or connection failure) is ``no_response`` and counts toward nothing.
         """
 
-        if request.role == "audit":
-            raise ClaudeSetupError(
-                "Claude audit is unsupported until a provider-neutral audit receipt exists"
-            )
         if escalation is not None and not isinstance(escalation, ClaudeEscalationTicket):
             raise ClaudeSetupError("Claude escalation ticket is invalid")
         # CR6: the count role only under its primary-route label, that label only for it.

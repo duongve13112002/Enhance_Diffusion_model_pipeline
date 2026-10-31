@@ -24,7 +24,7 @@ from image_correction.correction_jobs import CorrectionArtifactKind
 from image_correction.correction_pipeline import SupportStatus
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.editor_contracts import ReferenceSupport
-from image_correction.evaluation_replay import ReviewedPlanProvenance
+from image_correction.evaluation_replay import PlannerEvidenceSource, ReviewedPlanProvenance
 from image_correction.reference_bundles import FrozenReferenceBundle, _digest
 from image_correction.references import BindingDecision, ReferenceBinding
 from image_correction.reviewed_authorizations import (
@@ -124,6 +124,77 @@ def test_optional_stored_qwen_receipt_binds_replay_identity(field):
             planner_provider_id="codex", planner_model_id="gpt-5.6-luna"
         )
         _replace_probe_payload(store, payload)
+    with pytest.raises(ReviewedAuthorizationError, match="audit receipt binding changed"):
+        registry.resolve_authority(authorization)
+
+
+def _cloud_audit_probe(provider, *, provenance_provider=None, provenance_model=None):
+    """A stored review whose audit is a v2 receipt of ``provider`` (test-only artifact paths).
+
+    The replay identity in the authorization payload is set to ``provenance_*`` (default: the
+    receipt's own provider and model), so one field at a time can disagree with the receipt.
+    """
+
+    model = "cloud-audit-model"
+    store, registry, authorization, raw = _stored_review_probe()
+    raw["audit_receipt"] = {
+        "schema_version": "audit-execution-v2",
+        "provider_id": provider,
+        "evidence_source": f"{provider}_live",
+        "request_id": "job-1",
+        "source_sha256": raw["source_sha256"],
+        "original_prompt_sha256": raw["original_prompt_sha256"],
+        "plan_sha256": raw["audit_plan_sha256"],
+        "model_id": model,
+        "protocol": "observation_first_v1",
+        "calls": [
+            {
+                "stage": "observations",
+                "prompt_revision": "test-only",
+                "call_id_sha256": "a" * 64,
+                "request_sha256": "b" * 64,
+                "response_sha256": "e" * 64,
+                "response_artifact_relative_path": "test-only/audit.txt",
+                "answering_model_id": model,
+                "identity_verified": True,
+            }
+        ],
+    }
+    # The test changes only data; no provider or response path is opened.
+    identity = {
+        "planner_provider_id": provenance_provider or provider,
+        "planner_model_id": provenance_model or model,
+    }
+    support = authorization.support_request
+    plan = support.reviewed_plan
+    provenance = plan.provenance.model_copy(
+        update={"evidence_source": PlannerEvidenceSource(f"{provider}_live"), **identity}
+    )
+    authorization = replace(
+        authorization,
+        support_request=replace(
+            support, reviewed_plan=plan.model_copy(update={"provenance": provenance})
+        ),
+        visual_context=authorization.visual_context.model_copy(update=identity),
+    )
+    return store, registry, _bind(store, authorization, raw)
+
+
+@pytest.mark.parametrize("provider", ["claude", "gemini"])
+def test_a_stored_cloud_audit_receipt_authorizes_only_its_own_replay_identity(provider):
+    _store, registry, authorization = _cloud_audit_probe(provider)
+    assert registry.resolve_authority(authorization)
+
+
+@pytest.mark.parametrize("provider", ["claude", "gemini"])
+@pytest.mark.parametrize("field", ["provider", "model"])
+def test_a_stored_cloud_audit_receipt_refuses_another_provider_or_model(provider, field):
+    changes = (
+        {"provenance_provider": "gemini" if provider == "claude" else "claude"}
+        if field == "provider"
+        else {"provenance_model": "another-model"}
+    )
+    _store, registry, authorization = _cloud_audit_probe(provider, **changes)
     with pytest.raises(ReviewedAuthorizationError, match="audit receipt binding changed"):
         registry.resolve_authority(authorization)
 

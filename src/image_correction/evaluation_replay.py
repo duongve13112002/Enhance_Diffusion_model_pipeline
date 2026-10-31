@@ -22,6 +22,10 @@ class ReplayModel(BaseModel):
 
 class PlannerEvidenceSource(StrEnum):
     QWEN_LIVE = "qwen_live"
+    # Decision 555: a plan audited live by the configured Claude or Gemini model. Like
+    # ``QWEN_LIVE`` it is registered only with a verified live audit receipt of that provider.
+    CLAUDE_LIVE = "claude_live"
+    GEMINI_LIVE = "gemini_live"
     # Historical v1 simulation label; it stays bound to the exact GPT-5.6 Luna identity.
     LUNA_AGENT_SIMULATION = "luna_agent_simulation"
     # Reviewed-fork plans (WP8 W2). Each names the actual author of the plan content and is

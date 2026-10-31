@@ -624,7 +624,7 @@ async def test_scripted_auditor_cannot_register_qwen_live_authorization(
         editor_seed=1729,
     )
     try:
-        with pytest.raises(OperatorReviewError, match="live Qwen audit receipt"):
+        with pytest.raises(OperatorReviewError, match="live audit receipt"):
             register_human_reviewed_plan(composition, decision, evaluated_at=datetime.now(UTC))
         assert runtime.store.get_authorization(decision.authorization_id) is None
     finally:

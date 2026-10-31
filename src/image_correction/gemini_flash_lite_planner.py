@@ -365,6 +365,9 @@ _CURRENT_PROVIDER_JSON_SCHEMA_KEYWORDS = frozenset(
         "description",
         "enum",
         "items",
+        # Documented in the responseJsonSchema subset (tuples); the full audit plan's boxes use it
+        # (decision 555), and no schema that was accepted before carries it.
+        "prefixItems",
         "maxItems",
         "minimum",
         "maximum",
@@ -421,9 +424,15 @@ def _project_provider_json_schema(
     projected: dict[str, Any] = {}
     for keyword, value in schema.items():
         if keyword == "const":
-            if not isinstance(value, str) or "enum" in schema:
+            if type(value) is int and not {"enum", "minimum", "maximum"} & set(schema):
+                # An integer constant (the audit placement reply's ``required_total``) becomes a
+                # one-value range: ``enum`` is documented for strings, the bounds for integers.
+                projected["minimum"] = value
+                projected["maximum"] = value
+            elif not isinstance(value, str) or "enum" in schema:
                 raise ValueError("Gemini planner schema constant must be a string")
-            projected["enum"] = [value]
+            else:
+                projected["enum"] = [value]
         elif keyword in _LOCAL_ONLY_SCHEMA_KEYWORDS:
             # These constraints remain enforced by RequirementPlannerPayload.
             continue
@@ -438,7 +447,7 @@ def _project_provider_json_schema(
             }
         elif keyword == "items":
             projected[keyword] = _project_provider_json_schema(value, definitions)
-        elif keyword == "anyOf":
+        elif keyword in {"anyOf", "prefixItems"}:
             if not isinstance(value, list):
                 raise ValueError("Gemini planner schema alternatives must be an array")
             projected[keyword] = [

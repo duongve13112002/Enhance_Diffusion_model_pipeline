@@ -21,6 +21,8 @@ from threading import Lock
 from typing import Any
 
 from image_correction.audit_plan import AuditPlan
+from image_correction.audit_provider_clients import gemini_audit_context_factory
+from image_correction.audit_reply_failure import audit_reply_capture_from_settings
 from image_correction.audit_service import QwenAuditService
 from image_correction.auto_reference_audit import qwen_inline_judge
 from image_correction.auto_reference_client import (
@@ -32,7 +34,7 @@ from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.auto_reference_synthesis import qwen_placement_transport
 from image_correction.call_limits import ledger_ceiling
 from image_correction.claude_arm_manifest import load_arm_job_manifest
-from image_correction.claude_audit import ClaudeAuditService
+from image_correction.claude_audit import claude_audit_context_factory
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_client import ClaudeClientFactory, ClaudeStageClient
 from image_correction.claude_escalation import ClaudeEscalationController
@@ -110,7 +112,7 @@ from image_correction.requirement_planner import (
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_prompts import VlmPromptRenderer
-from image_correction.vlm_provider_ids import PROVIDER_GEMINI
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 
 ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
 AsyncClientContextFactory = Callable[
@@ -125,7 +127,7 @@ class RequirementAuditRuntime:
 
     coordinator: RequirementAuditCoordinator
     planner: RequirementPlannerService
-    auditor: QwenAuditService | ClaudeAuditService
+    auditor: QwenAuditService
     gemini_call_ledger: GeminiCallLedger
     claude_call_ledger: ClaudeCallLedger | None = field(repr=False, default=None)
     # R3-MERGED-VLM (mode on): the one merged service and the concept source (the knowledge client
@@ -442,10 +444,38 @@ def requirement_audit_runtime_from_settings(
             candidate_check=settings.merged_vlm.candidate_check,
         )
     editor_placed = _editor_placed_enabled(resolved)
-    auditor: QwenAuditService | ClaudeAuditService = QwenAuditService(
+    # Decision 555: exactly one audit provider is composed, the profile's (no fallback across
+    # providers); the others are never instantiated, so no model loads and no client is built.
+    audit_provider = planner_settings.audit_provider_id
+    audit_client_context: Callable[[], AbstractContextManager[Any]] = client_context
+    audit_model_id: str | None = None
+    if audit_provider == PROVIDER_CLAUDE:
+        if claude_ledger is None or claude_settings is None:
+            raise ValueError("the Claude audit requires the enabled claude block")
+        audit_client_context = claude_audit_context_factory(
+            resolved,
+            ledger=claude_ledger,
+            client_factory=claude_client_factory,
+            secret_loader=secret_loader,
+        )
+        audit_model_id = claude_settings.model_id
+    elif audit_provider == PROVIDER_GEMINI:
+        gemini_block = settings.gemini_vlm
+        if gemini_block is None:
+            raise ValueError("the Gemini audit requires the enabled gemini_vlm block")
+        audit_client_context = gemini_audit_context_factory(
+            resolved, client_factory=gemini_vlm_client_factory, secret_loader=secret_loader
+        )
+        audit_model_id = gemini_block.model
+    elif audit_provider != PROVIDER_LOCAL:
+        raise ValueError("the audit provider is unsupported")
+    auditor = QwenAuditService(
         paths=resolved.project_paths,
         renderer=VlmPromptRenderer(resolved.project_paths.root),
-        client_context=client_context,
+        client_context=audit_client_context,
+        provider_id=audit_provider,
+        configured_model_id=audit_model_id,
+        failure_capture=audit_reply_capture_from_settings(resolved.project_paths, planner_settings),
         protocol=planner_settings.audit_protocol,
         # R3 S8: without a semantic guard no proposal can ever be attested, so the
         # placement call is not spent; the stop keeps ``placement_not_configured``.
@@ -465,17 +495,6 @@ def requirement_audit_runtime_from_settings(
         editor_placed=editor_placed,
         count_removal=_count_removal_limits(resolved),
     )
-    if (
-        claude_client is not None
-        and claude_settings is not None
-        and claude_settings.roles.audit.enabled
-    ):
-        auditor = ClaudeAuditService(
-            resolved.project_paths,
-            claude_client,
-            VlmPromptRenderer(resolved.project_paths.root),
-            planner_settings.audit_protocol,
-        )
     return RequirementAuditRuntime(
         coordinator=RequirementAuditCoordinator(
             planner=planner,
@@ -488,6 +507,8 @@ def requirement_audit_runtime_from_settings(
                 planner_settings=planner_settings,
                 client_context=client_context,
                 client_factory=auto_reference_client_factory,
+                placement_client_context=audit_client_context,
+                placement_provider_id=audit_provider,
             ),
             merged=merged_step,
             clarification_max_characters=_clarification_limit(resolved),
@@ -585,6 +606,8 @@ def auto_reference_stage_from_settings(
     planner_settings: RequirementPlannerSettings,
     client_context: ClientContextFactory,
     client_factory: Callable[[], AutoReferenceKnowledgeClient] | None = None,
+    placement_client_context: ClientContextFactory | None = None,
+    placement_provider_id: str = PROVIDER_LOCAL,
 ) -> AutoReferenceStage | None:
     """Compose the R3-A3 stage when ``correction.references.mode`` is ``auto``.
 
@@ -592,7 +615,9 @@ def auto_reference_stage_from_settings(
     one retrieval, and the audit judge leases the same Qwen client factory as the
     auditor (Qwen first; there is no other judge). Absent-object ADD synthesis
     (decision 162b) reuses the configured placement planning limits, prompt
-    renderer and Qwen client; with it off, no placement path is composed. Negation
+    renderer and the audit provider's client (decision 555: the supplied
+    ``placement_client_context`` when the audit runs on Claude or Gemini, else the Qwen
+    client); with it off, no placement path is composed. Negation
     judgement mode ``vlm`` composes the option-4 judge on the same audit-stage client.
     """
 
@@ -648,7 +673,9 @@ def auto_reference_stage_from_settings(
             None
             if placement_limits is None
             else qwen_placement_transport(
-                client_context, VlmPromptRenderer(resolved.project_paths.root)
+                client_context if placement_client_context is None else placement_client_context,
+                VlmPromptRenderer(resolved.project_paths.root),
+                provider_id=placement_provider_id,
             )
         ),
     )

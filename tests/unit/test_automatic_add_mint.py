@@ -17,6 +17,7 @@ import pytest
 from fastapi import FastAPI
 
 import image_correction.correction_review_operator as operator
+from image_correction.audit_receipt import audit_receipt_view
 from image_correction.automatic_placement import accept_automatic_placement, planning_inputs
 from image_correction.automatic_review import AutomaticRefusal
 from image_correction.config import (
@@ -199,8 +200,9 @@ class Minted:
     def stub_receipt_reread(self) -> None:
         """Labelled double of the on-disk response re-read (the fixture has no artifact)."""
 
-        def record(_resolved: Any, receipt: Any, _output_dir: str) -> None:
+        def record(_resolved: Any, receipt: Any, _output_dir: str) -> Any:
             self.verified.append(receipt)
+            return audit_receipt_view(receipt)  # what the real verifier returns
 
         self.monkeypatch.setattr(operator, "_verify_planner_receipt", record)
 

@@ -74,7 +74,6 @@ from image_correction.observation_audit import (
 )
 from image_correction.placement_authority import payload_edit_facts, plan_content
 from image_correction.requirement_ledger import (
-    LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     LedgerStatus,
     RequirementLedger,
@@ -509,7 +508,7 @@ def validate_placement_child_lineage(
     store: PlacementEvidenceReader, proposal: PlacementProposal
 ) -> None:
     """Registry rechecks durable lineage at every admission and dispatch resolution."""
-    from image_correction.audit_service import QwenAuditExecutionReceipt
+    from image_correction.audit_receipt import parse_audit_receipt
     from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
     from image_correction.reviewed_plan_lineage import (
         PLACEMENT_LINEAGE_MEDIA_TYPE,
@@ -594,7 +593,7 @@ def validate_placement_child_lineage(
             plan_sha256=proposal.stopped_plan_sha256,
             semantic_content_sha256=None,
             qwen_model_id=proposal.planner_model_id,
-            qwen_receipt=QwenAuditExecutionReceipt.model_validate(stopped["placement_receipt"]),
+            qwen_receipt=parse_audit_receipt(stopped["placement_receipt"]),
             failure_codes=tuple(stopped["reason_codes"]),
         ),
         child=LineageChild(
@@ -635,12 +634,16 @@ def validate_proposal_configuration(
     a masked job, decision 384), not the profile's configured first route.
     """
 
+    from image_correction.audit_receipt import AuditReceiptError, configured_audit_identity
     from image_correction.config import ResolvedRuntimeSettings
     from image_correction.reviewed_authorizations import runtime_config_sha256
-    from image_correction.vlm_selection import configured_planner_identity
 
     if not isinstance(resolved, ResolvedRuntimeSettings):
         raise ValueError("placement requires current resolved settings")
+    try:
+        audit_identity = configured_audit_identity(resolved)
+    except AuditReceiptError:
+        raise ValueError("placement configuration or implementation changed") from None
     settings = resolved.settings
     correction = settings.correction
     if correction is None or (
@@ -653,8 +656,8 @@ def validate_proposal_configuration(
         or correction.review.placement_editor_seed != proposal.editor_seed
         or _configured_sam_provenance(settings.segmentation) != proposal.expected_sam_provenance
         or settings.requirement_planner is None
-        or not same_stored_identity(proposal.planner_provider_id, LOCAL_PLANNER_PROVIDER_ID)
-        or configured_planner_identity(resolved)[1] != proposal.planner_model_id
+        or not same_stored_identity(proposal.planner_provider_id, audit_identity.provider_id)
+        or audit_identity.model_id != proposal.planner_model_id
         or not route_chain
         or route_chain[0] != proposal.service_id
         or proposal.implementation_sha256 != placement_implementation_sha256()
@@ -754,9 +757,9 @@ def validate_stored_proposal(
         )
     ):
         raise ValueError("placement planning payload differs from the proposal")
-    from image_correction.audit_service import QwenAuditExecutionReceipt
+    from image_correction.audit_receipt import audit_receipt_view, parse_audit_receipt
 
-    receipt = QwenAuditExecutionReceipt.model_validate(raw.get("placement_receipt"))
+    receipt = audit_receipt_view(parse_audit_receipt(raw.get("placement_receipt")))
     if (
         raw.get("status") != "needs_review"
         or raw.get("request_id") != parent.job_id
@@ -767,7 +770,8 @@ def validate_stored_proposal(
         or receipt.original_prompt_sha256 != proposal.ledger.original_prompt_sha256
         or receipt.plan_sha256 != proposal.stopped_plan_sha256
         or receipt.model_id != proposal.planner_model_id
-        or receipt.response_sha256 != proposal.response_sha256s[-1]
+        or not same_stored_identity(receipt.provider_id, proposal.planner_provider_id)
+        or receipt.artifacts[-1][1] != proposal.response_sha256s[-1]
     ):
         raise ValueError("placement model provenance changed")
     for artifact_id, digest in zip(
@@ -824,6 +828,7 @@ def publish_pending_placement(
     capability_id: str,
 ) -> PlacementProposal:
     """Freeze one deterministic destination after the parent has stopped for review."""
+    from image_correction.audit_receipt import audit_receipt_view
     from image_correction.correction_jobs import CorrectionArtifactKind, PlacementPublicationRecord
     from image_correction.correction_runtime import correction_request_sha256
     from image_correction.reviewed_authorizations import runtime_config_sha256
@@ -939,7 +944,7 @@ def publish_pending_placement(
         capability_id=capability_id,
         editor_seed=correction.review.placement_editor_seed,
         expected_sam_provenance=_configured_sam_provenance(settings.segmentation),
-        planner_provider_id=LOCAL_PLANNER_PROVIDER_ID,
+        planner_provider_id=audit_receipt_view(outcome.placement_receipt).provider_id,
         planner_model_id=outcome.placement_receipt.model_id,
         prompt_revision=PLACEMENT_REVISION,
         prompt_sha256=outcome.placement_prompt_sha256,

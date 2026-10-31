@@ -144,6 +144,14 @@ requirement_planner:
   schema_failure_capture:
     enabled: false
     directory: ./runs/planner-schema-failures
+  # Decision 555: the provider that runs the audit stage (local, claude or gemini); a cloud
+  # provider also needs its own audit role or stage (claude.roles.audit, gemini_vlm stage audit).
+  audit_provider_id: local
+  # Opt-in copy of an audit reply the contract refused, any provider (off in committed profiles).
+  audit_failure_capture:
+    enabled: false
+    directory: ./runs/audit-failure-capture
+    max_bytes: 262144
   sqlite_driver: pysqlite3
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null

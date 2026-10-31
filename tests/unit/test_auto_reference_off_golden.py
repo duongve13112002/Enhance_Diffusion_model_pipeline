@@ -391,7 +391,10 @@ EXPECTED_PROFILE_DIGESTS = {
     # ``claude.thinking_evidence`` block and ``claude.max_output_tokens`` 16384 are a change of
     # their own (4122aece... is the previous digest; test_vlm_provider_neutral's dev+bare digest
     # is the same payload and its test reverts exactly those keys and reproduces 4122aece...).
-    "configs/dev.yaml": "b6109fa4e646bf6e894d4e7fe2e3799665a2f639e2031a839bce16f011753789",
+    # T-AUDIT-NEUTRAL (decision 555): all nine pins moved by the two required
+    # ``requirement_planner`` leaves ``audit_provider_id`` and ``audit_failure_capture`` alone;
+    # AUDIT_LEAVES_PREVIOUS below holds the pins before them (dev b6109fa4...).
+    "configs/dev.yaml": "8e41519859a792aea354da298bbbaf498784490464bfff921af545950eaec305",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -439,7 +442,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # T-RETRIEVAL-UNTRUSTED: as dev, the ``untrusted_ledger`` block alone (485334e3... is the
     # previous digest; deleting the key reproduces it).
     # Decision 540: as dev (58370e75... is the previous digest).
-    "configs/linux-h200.yaml": "263614404d9f2d04d691cc2f60e6bad70c4913e90f8708381d1b7b751d987f18",
+    "configs/linux-h200.yaml": "8a70712b96e96fb1e61dc96e1594aa0b07dd203403df057ad8245a61536765f8",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -452,7 +455,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (45a1d69a... is the previous digest).
     "configs/services/correction.example.yaml": (
-        "10ef980c05886bcdaa6148c6bcee33d3cac0cc3310ca402f3d25f3e8324a0ded"
+        "faa03923bed862b0a35db60ed0bf48b3ff338bb63adcfe92fcb13301c36d927f"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the
@@ -466,7 +469,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (97d5a959... is the previous digest).
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "316d847fce6dea146ca8439db752078bf5c3244702b725054618bf0ab3ae864a"
+        "33119c8d6a953aa810da9f4b5c293508b95a18631af1677b4b3331c7a9e87490"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (6e976745... is the
@@ -480,7 +483,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (5fbd5f56... is the previous digest).
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "a74d028714d52139b2e73fc54a51e7c82533f1ec9d78e5fbf8622c584b93ef4f"
+        "d43f271a52f81f79d0f20fd277aaf33addeb589635fab2f9956baf93802b8b63"
     ),
     # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (e3bcf5c6... is the
@@ -494,7 +497,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (19c47965... is the previous digest).
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "ff5799728292925028e9a7ae54641fc5b2d7ed0dfe070e98e46b5b7dd584b59d"
+        "b789482ab70745af30b4be556e5cbbd31c566c150b52b8ca9cdfc7b200ccfaaf"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (e2318599... is the pre-change digest).
@@ -509,7 +512,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (aa3433f9... is the previous digest).
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "2f5f703f3d1a07aafb08645393b4fe591faacac3d085ecddea31b296b3778cbf"
+        "1e3598c8aa5c53da10c4a0e31ff245bdd1417fe67e92dfdb7bdf62c4bf19c3a4"
     ),
     # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (209e4582... is the
@@ -523,7 +526,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (a093483e... is the previous digest).
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "d543c1a01701bbb62271d9de1bdb8b7d53b801d44f42698bdcdd073f8944c6c0"
+        "3e53be4132e7f2de2209b42b429fb446b07ef490a3b480c7f25d9dbb88f6f63c"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (9c16a388... is the pre-change digest).
@@ -538,9 +541,39 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (92cc9863... is the previous digest).
     "configs/r1-white-mug-e2e.example.yaml": (
+        "d7bbacda07c2c9d1b2cf09aed607d457f15ca4bc65a03b901a49d73f2469ab5b"
+    ),
+}
+# T-AUDIT-NEUTRAL (decision 555): the pins before the two required ``requirement_planner``
+# leaves ``audit_provider_id`` (``local``) and ``audit_failure_capture`` (disabled, a ``runs/``
+# directory, a byte cap), which moved all nine pins above and nothing else. Deleting both leaves
+# from each resolved identity payload reproduces these (the previous EXPECTED_PROFILE_DIGESTS).
+AUDIT_LEAVES_PREVIOUS = {
+    "configs/dev.yaml": "b6109fa4e646bf6e894d4e7fe2e3799665a2f639e2031a839bce16f011753789",
+    "configs/linux-h200.yaml": "263614404d9f2d04d691cc2f60e6bad70c4913e90f8708381d1b7b751d987f18",
+    "configs/services/correction.example.yaml": (
+        "10ef980c05886bcdaa6148c6bcee33d3cac0cc3310ca402f3d25f3e8324a0ded"
+    ),
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
+        "316d847fce6dea146ca8439db752078bf5c3244702b725054618bf0ab3ae864a"
+    ),
+    "configs/external-vllm-omni-flux2-klein.example.yaml": (
+        "a74d028714d52139b2e73fc54a51e7c82533f1ec9d78e5fbf8622c584b93ef4f"
+    ),
+    "configs/r1-c06-three-route-evaluation.example.yaml": (
+        "ff5799728292925028e9a7ae54641fc5b2d7ed0dfe070e98e46b5b7dd584b59d"
+    ),
+    "configs/r1-gemini-planner-e2e.example.yaml": (
+        "2f5f703f3d1a07aafb08645393b4fe591faacac3d085ecddea31b296b3778cbf"
+    ),
+    "configs/r1-private-flux-evaluation.example.yaml": (
+        "d543c1a01701bbb62271d9de1bdb8b7d53b801d44f42698bdcdd073f8944c6c0"
+    ),
+    "configs/r1-white-mug-e2e.example.yaml": (
         "7a127fe7c03152878f4c18f500b4028ad51eba50f78694f0c649c33a6e705155"
     ),
 }
+_AUDIT_LEAVES = ("audit_provider_id", "audit_failure_capture")
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).
 # R3-FIX-282-A: only policy_sha256 changes: CorrectionPolicy max_edit_rounds and
 # max_reference_images default to None (deployment maximum, route capability; 282c, D7).
@@ -582,8 +615,11 @@ def test_the_untrusted_ledger_block_alone_moved_the_pinned_digest(profile: str) 
     payload = runtime_settings_identity_payload(settings)
     assert payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]["mode"] == "on"
     del payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]
-    # T-SCHEMA-DIAG (decision 551): these pins predate the capture leaf too.
+    # T-SCHEMA-DIAG (decision 551) and T-AUDIT-NEUTRAL (decision 555): these pins predate the
+    # capture leaf and the audit leaves too.
     del payload["requirement_planner"]["schema_failure_capture"]
+    for leaf in _AUDIT_LEAVES:
+        del payload["requirement_planner"][leaf]
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
     assert before == UNTRUSTED_BLOCK_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
 
@@ -628,8 +664,27 @@ def test_the_schema_failure_capture_leaf_alone_moved_the_pinned_digest(profile: 
         "directory": "./runs/planner-schema-failures",
     }
     del payload["requirement_planner"]["schema_failure_capture"]
+    for leaf in _AUDIT_LEAVES:
+        del payload["requirement_planner"][leaf]
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
     assert before == CAPTURE_LEAF_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
+
+
+@pytest.mark.parametrize("profile", sorted(AUDIT_LEAVES_PREVIOUS))
+def test_the_audit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
+    settings = load_runtime_settings(profile, ROOT).settings
+    payload = runtime_settings_identity_payload(settings)
+    planner = payload["requirement_planner"]
+    assert planner["audit_provider_id"] == "local"
+    assert planner["audit_failure_capture"] == {
+        "enabled": False,
+        "directory": "./runs/audit-failure-capture",
+        "max_bytes": 262144,
+    }
+    for leaf in _AUDIT_LEAVES:
+        del planner[leaf]
+    before = hashlib.sha256(_canonical_json(payload)).hexdigest()
+    assert before == AUDIT_LEAVES_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
 
 
 def test_the_sglang_profile_loads_with_its_runtime_specific_prompt_contract() -> None:

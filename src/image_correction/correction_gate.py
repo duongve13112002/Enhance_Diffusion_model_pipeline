@@ -31,12 +31,19 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import AuditPlan, RequirementKind
+from image_correction.audit_receipt import (
+    AuditExecutionReceiptV2,
+    AuditReceiptError,
+    audit_receipt_view,
+    bind_audit_receipt,
+)
 from image_correction.audit_service import (
     AuditExecution,
     AuditExecutionError,
     AuditInvocation,
     QwenAuditExecutionReceipt,
     QwenAuditService,
+    execution_audit_receipt,
 )
 from image_correction.auto_reference_client import AutoReferenceClientError
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
@@ -168,6 +175,11 @@ class CorrectionReviewBundle(GateModel):
     audit_plan: SkipValidation[AuditPlan]
     reconciliation: SkipValidation[ObservationReconciliation]
     qwen_live_receipt: QwenAuditExecutionReceipt | None = None
+    # Decision 555: the receipt of a Claude or Gemini audit. Omitted while absent, so every
+    # bundle of a local audit keeps its bytes; at most one of the two receipt slots is set.
+    audit_receipt: AuditExecutionReceiptV2 | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # R3-A3: planning-time automatic reference evidence; absent (and omitted, so
     # the bundle bytes are unchanged) when references are off.
     auto_references: AutoReferenceEvidence | None = Field(
@@ -208,7 +220,7 @@ class PreEditorOutcome(GateModel):
     audit_plan_sha256: Sha256Digest | None = None
     review_bundle: CorrectionReviewBundle | None = None
     placement_proposal: PendingPlacementEvidence | None = None
-    placement_receipt: QwenAuditExecutionReceipt | None = None
+    placement_receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2 | None = None
     placement_prompt_sha256: Sha256Digest | None = None
     placement_response_sha256s: tuple[Sha256Digest, ...] = ()
     placement_response_paths: tuple[str, ...] = ()
@@ -581,10 +593,15 @@ class RequirementAuditCoordinator:
             # The code is a fixed redacted identifier, never model text; retaining it is
             # the only way to tell a transport failure from an invalid reply afterwards.
             detail = f"audit_error:{error.code}"
+            # Decision 555: the closed ``category:code`` label of a refused reply, so the reason
+            # says which validation failed (never model text or a value).
+            reply_detail = (
+                f"audit_reply:{error.detail.replace(',', '.')}" if error.detail is not None else ""
+            )
             return _blocked(
                 invocation.request.request_id,
                 "audit_execution_failed",
-                *((detail,) if _REASON_DETAIL.fullmatch(detail) else ()),
+                *(item for item in (detail, reply_detail) if _REASON_DETAIL.fullmatch(item)),
                 ledger=ledger,
             )
         except Exception:
@@ -660,10 +677,8 @@ class RequirementAuditCoordinator:
             or not reconciliation.edit_authorized
         ):
             if execution.placement_proposal is not None:
-                if (
-                    execution.qwen_live_receipt is None
-                    or type(self._auditor) is not QwenAuditService
-                ):
+                placement_receipt = execution_audit_receipt(execution)
+                if placement_receipt is None or type(self._auditor) is not QwenAuditService:
                     return _blocked(
                         invocation.request.request_id,
                         "placement_provenance_missing",
@@ -680,7 +695,7 @@ class RequirementAuditCoordinator:
                     placement_proposal=PendingPlacementEvidence.from_execution(
                         execution.placement_proposal
                     ),
-                    placement_receipt=execution.qwen_live_receipt,
+                    placement_receipt=placement_receipt,
                     placement_answerers=execution.answerers,
                     placement_prompt_sha256=hashlib.sha256(
                         (execution.prompt.system_text + "\0" + execution.prompt.user_text).encode()
@@ -1115,6 +1130,9 @@ class RequirementAuditCoordinator:
             qwen_live_receipt=(
                 execution.qwen_live_receipt if type(self._auditor) is QwenAuditService else None
             ),
+            audit_receipt=(
+                execution.audit_receipt if type(self._auditor) is QwenAuditService else None
+            ),
             auto_references=None if auto is None else auto.evidence,
             region_replan=region_replan,
             edit_rewrite=edit_rewrite,
@@ -1417,14 +1435,20 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
             kinds.get(pair.original_id) is not pair.kind for pair in check.pairs
         ):
             raise ValueError("review bundle edit rewrite model check does not match the ledger")
-    receipt = bundle.qwen_live_receipt
-    if receipt is not None and (
-        receipt.request_id != bundle.request_id
-        or receipt.source_sha256 != bundle.source_sha256
-        or receipt.original_prompt_sha256 != bundle.original_prompt_sha256
-        or receipt.plan_sha256 != audited_plan_sha256
-    ):
-        raise ValueError("Qwen audit receipt does not match the frozen review bundle")
+    if bundle.qwen_live_receipt is not None and bundle.audit_receipt is not None:
+        raise ValueError("review bundle carries two audit receipts")
+    receipt = bundle.qwen_live_receipt if bundle.audit_receipt is None else bundle.audit_receipt
+    if receipt is not None:
+        try:
+            bind_audit_receipt(
+                audit_receipt_view(receipt),
+                request_id=bundle.request_id,
+                source_sha256=bundle.source_sha256,
+                original_prompt_sha256=bundle.original_prompt_sha256,
+                plan_sha256=audited_plan_sha256,
+            )
+        except AuditReceiptError as error:
+            raise ValueError("audit receipt does not match the frozen review bundle") from error
 
 
 def _validate_auto_reference_binding(

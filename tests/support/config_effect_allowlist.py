@@ -107,6 +107,7 @@ _RECORD_TOOL_MODULES = (
     "wp8_report",
 )
 _RECORD_CLASSES = (
+    "audit_receipt.AuditExecutionReceiptV2",
     "audit_service.QwenAuditExecutionReceipt",
     "automatic_placement.AutomaticPlacementRecord",
     "contracts.CorrectionRequest",

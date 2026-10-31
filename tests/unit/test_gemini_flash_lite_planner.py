@@ -702,8 +702,15 @@ def test_provider_projection_rejects_unknown_keyword_and_invalid_reference() -> 
         )
     with pytest.raises(ValueError, match="invalid"):
         _project_provider_json_schema({"$ref": "#/$defs/Missing"}, {})
+    # Decision 555: an integer constant is projected to minimum == maximum (the audit placement
+    # schema carries one); every other non-string constant stays refused.
+    for refused in (1.5, True, None, [1], {"a": 1}):
+        with pytest.raises(ValueError, match="constant"):
+            _project_provider_json_schema({"type": "number", "const": refused}, {})
     with pytest.raises(ValueError, match="constant"):
-        _project_provider_json_schema({"type": "integer", "const": 1}, {})
+        _project_provider_json_schema({"type": "integer", "const": 1, "minimum": 0}, {})
+    projected = _project_provider_json_schema({"type": "integer", "const": 3}, {})
+    assert (projected["minimum"], projected["maximum"]) == (3, 3) and "const" not in projected
 
 
 @pytest.mark.parametrize("value", [True, None, {}, {"type": "string"}])

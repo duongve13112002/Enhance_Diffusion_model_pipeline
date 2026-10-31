@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from dataclasses import replace
+import json
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -12,9 +12,8 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from image_correction.claude_audit import ClaudeAuditExecutionError, ClaudeAuditService
+from image_correction.audit_service import AuditExecutionError
 from image_correction.claude_capabilities import ClaudeSetupError
-from image_correction.claude_client import ClaudeStageCompletion
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.result_gate import apply_result_gate
 from image_correction.verification_contracts import VerificationProvenance
@@ -24,9 +23,9 @@ from image_correction.visual_verifier import (
     VisualVerifierError,
     VisualVerifierSettings,
 )
-from image_correction.vlm_prompts import VlmPromptRenderer
-from tests.unit.claude_fixtures import ROOT, DummySecretLoader, client, image, profile, request
-from tests.unit.test_observation_audit import _invocation
+from tests.unit.audit_provider_rig import claude_audit, cloud_invocation
+from tests.unit.claude_fixtures import ROOT, DummySecretLoader, client, request
+from tests.unit.test_observation_audit import _invocation, observations
 from tests.unit.test_observation_audit import ledger as trusted_ledger
 from tests.unit.test_result_gate import gate, visual_report
 from tests.unit.test_visual_verifier import verification_request as visual_request
@@ -172,57 +171,51 @@ def test_claude_example_loads() -> None:
     assert configured.settings.claude is not None and not configured.settings.claude.enabled
 
 
-def test_claude_audit_configuration_and_public_role_refuse_before_spend(tmp_path: Path) -> None:
+def test_claude_audit_configuration_loads_and_the_job_policy_refuses_before_spend(
+    tmp_path: Path,
+) -> None:
     import yaml
 
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["policy"]["allow_cloud"] = True
-    raw["claude"] = profile()
-    with pytest.raises(ValidationError, match="provider-neutral audit receipt"):
-        RuntimeSettings.model_validate(raw)
-    transport, budget, factory = client(tmp_path)
-    auditor = ClaudeAuditService(
-        transport._paths, transport, VlmPromptRenderer(ROOT), "observation_first_v1"
-    )
-    invoked = _invocation(tmp_path, trusted_ledger())
-    supplied = image(size=(64, 64))
-    Path(invoked.source_image.path).write_bytes(supplied.data)
-    invoked = replace(
-        invoked,
-        source_image=replace(
-            invoked.source_image,
-            manifest=replace(invoked.source_image.manifest, sha256=supplied.sha256),
-        ),
-        request=invoked.request.model_copy(
-            update={
-                "source_sha256": supplied.sha256,
-                "policy": invoked.request.policy.model_copy(update={"allow_cloud": True}),
-            }
-        ),
-    )
-    with pytest.raises(ClaudeAuditExecutionError, match="provider-neutral audit receipt"):
-        auditor.audit(invoked)
-    assert not factory.calls and budget.counts()["consumed_or_held"] == 0
+    raw["claude"]["enabled"] = True
+    raw["claude"]["roles"]["audit"]["enabled"] = True
+    raw["requirement_planner"]["audit_provider_id"] = "claude"
+    loaded = RuntimeSettings.model_validate(raw)
+    assert loaded.requirement_planner is not None
+    assert loaded.requirement_planner.audit_provider_id == "claude"
+
+    invoked = cloud_invocation(tmp_path, allow_cloud=False)
+    audit = claude_audit(tmp_path, ['{"answer":"ok"}'])
+    with pytest.raises(AuditExecutionError) as refused:
+        audit.service.audit(invoked)
+    assert refused.value.code == "audit-cloud-not-allowed"
+    assert not audit.sdk_calls() and audit.ledger_rows() == []
 
 
 def test_audit_persist_is_identical_only_idempotent(tmp_path: Path) -> None:
-    transport, _, _ = client(tmp_path)
-    auditor = ClaudeAuditService(
-        transport._paths, transport, VlmPromptRenderer(ROOT), "observation_first_v1"
+    invoked = cloud_invocation(tmp_path)
+    reply = json.dumps(
+        observations(
+            "yes - clearly shown",
+            "yes - clearly shown",
+            "yes - it is absent",
+            "yes - clearly shown",
+        )
     )
-    invoked = _invocation(tmp_path, trusted_ledger())
-    content = '{"answer":"ok"}'
-    completion = ClaudeStageCompletion(
-        {}, content, hashlib.sha256(content.encode()).hexdigest(), {}
-    )
-    first = auditor._persist(invoked, completion, "observe")
-    assert auditor._persist(invoked, completion, "observe") == first
-    path = tmp_path / first.relative_path
-    path.write_bytes(b"different")
-    with pytest.raises(ClaudeAuditExecutionError) as refused:
-        auditor._persist(invoked, completion, "observe")
-    assert refused.value.code == "claude-audit-artifact-collision"
-    assert path.read_bytes() == b"different"
+    first = claude_audit(tmp_path, [reply]).service.audit(invoked)
+    stored = tmp_path / first.raw_response_artifacts[0].relative_path
+    assert stored.read_bytes() == reply.encode()
+
+    # A fresh service (a retried run) writing the same bytes to the same name is idempotent ...
+    again = claude_audit(tmp_path, [reply]).service.audit(invoked)
+    assert again.raw_response_artifacts[0].sha256 == first.raw_response_artifacts[0].sha256
+    # ... but different bytes planted at that name are a conflict and are never overwritten.
+    stored.write_bytes(b"different")
+    with pytest.raises(AuditExecutionError) as refused:
+        claude_audit(tmp_path, [reply]).service.audit(invoked)
+    assert refused.value.code == "raw-response-path-conflict"
+    assert stored.read_bytes() == b"different"
 
 
 def test_claude_composition_denies_job_cloud_before_factory(

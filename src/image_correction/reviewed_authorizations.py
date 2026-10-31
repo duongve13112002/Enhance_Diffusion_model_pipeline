@@ -46,6 +46,7 @@ from image_correction.audit_plan import (
     RegionSelection,
     RequirementStatus,
 )
+from image_correction.audit_receipt import planner_evidence_source
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
     AutoReferenceBlob,
@@ -1829,7 +1830,7 @@ class ReviewedExecutionRegistry:
         if ledger_lineage is not None and (
             provenance.planner_provider_id != ledger_lineage.planner_provider_id
             or provenance.planner_model_id != ledger_lineage.planner_model_id
-            or provenance.evidence_source is not ledger_lineage.plan_source.evidence_source
+            or provenance.evidence_source is not ledger_lineage.evidence_source
             or provenance.reviewed_by != ledger_lineage.reviewer_id
             or authorization.service_id != ledger_lineage.child.service_id
             or authorization.capability_id != ledger_lineage.child.capability_id
@@ -1841,10 +1842,33 @@ class ReviewedExecutionRegistry:
         if capabilities is None:
             raise ReviewedAuthorizationError("authorization requires an editor capability")
         receipt = review_binding["qwen_live_receipt"]
+        cloud_receipt = review_binding.get("cloud_audit_receipt")
+        if receipt is not None and cloud_receipt is not None:
+            raise ReviewedAuthorizationError("authorization audit receipt binding changed")
         if receipt is not None and (
             provenance.planner_model_id != receipt.model_id
             or provenance.evidence_source is not PlannerEvidenceSource.QWEN_LIVE
         ):
+            raise ReviewedAuthorizationError("authorization audit receipt binding changed")
+        if cloud_receipt is not None and (
+            provenance.planner_model_id != cloud_receipt.model_id
+            or provenance.planner_provider_id != cloud_receipt.provider_id
+            or provenance.evidence_source
+            is not planner_evidence_source(cloud_receipt.evidence_source)
+        ):
+            raise ReviewedAuthorizationError("authorization audit receipt binding changed")
+        if (
+            receipt is None
+            and cloud_receipt is None
+            and provenance.evidence_source
+            in {PlannerEvidenceSource.CLAUDE_LIVE, PlannerEvidenceSource.GEMINI_LIVE}
+            and ledger_lineage is None
+            and self.resolve_placement(authorization.job_id, actor_id=authorization.actor_id)
+            is None
+        ):
+            # A cloud-audited plan with no receipt in its bundle is executable only under the
+            # registry placement authority whose own evidence holds the receipt (decision 555);
+            # a stripped bundle never keeps the live provenance.
             raise ReviewedAuthorizationError("authorization audit receipt binding changed")
         if (
             support.job_id != authorization.job_id
@@ -2375,6 +2399,9 @@ class ReviewedExecutionRegistry:
             if audit_context.reference_ids != frozenset(expected_references):
                 raise ReviewedAuthorizationError("authorization reference identities changed")
             result["qwen_live_receipt"] = bundle.qwen_live_receipt
+            if bundle.audit_receipt is not None:
+                # Decision 555: the key exists only for a Claude or Gemini audit.
+                result["cloud_audit_receipt"] = bundle.audit_receipt
             # The admitted ledger, for the relation negative-scope gate (N055 gate 2).
             result["ledger"] = bundle.ledger
             result["audit_plan"] = plan
