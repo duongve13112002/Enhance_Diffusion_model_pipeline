@@ -73,44 +73,46 @@ DOG_ROWS = (
 
 def test_event_overlapping_an_entity_is_kept_on_an_edit_job() -> None:
     # "catching a ball" overlaps the entity "a ball" without containing it; any overlap keeps it.
-    folded = on(DOG, *DOG_ROWS, ("catching a", "event", "object_add", False, (0, 1)))
+    folded = on(DOG, *DOG_ROWS, ("catching a", "event", "object_add", True, (0, 1)))
     assert ("event", "catching a") in texts(folded)
     assert folded.folded_fragments == ()
 
 
 def test_event_contained_by_or_equal_to_an_entity_is_kept_on_an_edit_job() -> None:
-    folded = on(DOG, *DOG_ROWS, ("ball", "event", "object_add", False, (0, 1)))
+    folded = on(DOG, *DOG_ROWS, ("ball", "event", "object_add", True, (0, 1)))
     assert ("event", "ball") in texts(folded)
     assert folded.folded_fragments == ()
 
 
-def test_a_content_bearing_action_between_two_entities_is_dropped_on_an_edit_job_only() -> None:
-    # PINNED RESIDUAL (needs a product choice, reported with decision 559): the bare action word
-    # "catching" sits between two entities with a declared binding to both, exactly the structure
-    # of the demo-2 verb "thành" (EDIT10). No language-neutral structure tells them apart, so an
-    # edit job drops it; the words stay covered, and the generation job keeps it untouched.
-    rows = (*DOG_ROWS, ("catching", "event", "object_add", False, (0, 1)))
+def test_a_depicted_action_between_two_entities_is_kept_on_an_edit_job() -> None:
+    # B10/B11 closed (decision 561): the bare action word "catching" has the structure of the
+    # demo-2 verb "thanh" (between two entities, bound to both); only the planner's V22 flag tells
+    # them apart. Unflagged, it is a depicted action and stays on an edit job too.
+    folded = on(DOG, *DOG_ROWS, ("catching", "event", "object_add", False, (0, 1)))
+    assert ("event", "catching") in texts(folded)
+    assert folded.folded_fragments == ()
+
+
+def test_the_flagged_command_event_is_dropped_on_an_edit_job_only() -> None:
+    # The same structure with the (SIMULATED) V22 flag is the edit command: dropped, its words
+    # stay covered; a job that is not typed as an edit job keeps it and the same ledger digest.
+    rows = (*DOG_ROWS, ("catching", "event", "object_add", True, (0, 1)))
     folded = on(DOG, *rows)
     assert ("event", "catching") not in texts(folded)
     assert [f.reason for f in folded.folded_fragments] == ["edit_verb_event"]
-    kept = shapes.ledger(
-        DOG,
-        tuple(
-            (
-                "event" if i == 2 else r[1],
-                DOG.index(r[0]),
-                DOG.index(r[0]) + len(r[0]),
-                r[2],
-                False,
-                r[4],
-            )
-            for i, r in enumerate(rows)
-        ),
-        edit_instruction=False,
+    items = tuple(
+        (r[1], DOG.index(r[0]), DOG.index(r[0]) + len(r[0]), r[2], r[3], r[4]) for r in rows
+    )
+    kept = shapes.ledger(DOG, items, edit_instruction=False)
+    unflagged = shapes.ledger(
+        DOG, tuple((*i[:4], False, i[5]) for i in items), edit_instruction=False
     )
     assert ("event", "catching") in texts(kept)
     assert kept.coverage_verdict is folded.coverage_verdict  # the dropped words stay covered
     assert kept.folded_fragments == ()
+    # The event's flag never reaches a ledger requirement: the digest is the unflagged one.
+    assert kept.model_dump_json() == unflagged.model_dump_json()
+    assert not any(item.requested_edit for item in kept.requirements)
 
 
 # --- B2: a negative that qualifies its object keeps its span. ----------------------------------
@@ -323,23 +325,57 @@ def test_the_fold_module_holds_no_word_list() -> None:
     assert all(re.fullmatch(r"[a-z_]+", s) or " " in s or s == "" for s in strings), strings
 
 
-def test_every_caller_passes_a_literal_false_and_no_one_passes_true() -> None:
-    # C6: no production caller can know the job kind today, so each says so explicitly. A caller
-    # that starts passing True must change this test with the typed job-kind marker it needs.
-    seen = 0
+# Decision 561 (C6): the callers that know the job kind pass it through; every other caller says
+# False in a literal. No caller passes a literal True.
+LITERAL_FALSE = {
+    ("prompt_enhancement.py", "ledger_from_planner_payload"),
+    ("reviewed_ledger.py", "ledger_from_planner_payload"),
+    ("vlm_diagnostic.py", "ledger_from_planner_payload"),
+    ("vlm_diagnostic.py", "RequirementPlanningInvocation"),
+    ("generation_planning.py", "RequirementPlanningInvocation"),
+    ("merged_vlm_generation.py", "MergedStep"),
+}
+CALLEES = {
+    "ledger_from_planner_payload",
+    "bind_merged_plan",
+    "MergedStep",
+    "RequirementPlanningInvocation",
+}
+
+
+def _edit_instruction_arguments() -> list[tuple[str, str, ast.expr]]:
+    found = []
     for path in sorted(SRC.rglob("*.py")):
         tree = ast.parse(path.read_text("utf-8"))
         for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Call)
-                and getattr(node.func, "id", "") == "ledger_from_planner_payload"
-            ):
-                keyword = next(k for k in node.keywords if k.arg == "edit_instruction")
-                assert isinstance(keyword.value, ast.Constant) and keyword.value.value is False, (
-                    path
-                )
-                seen += 1
-    assert seen >= 5
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") in CALLEES:
+                keywords = {k.arg: k.value for k in node.keywords}
+                assert "edit_instruction" in keywords, (path.name, node.lineno)
+                found.append((path.name, node.func.id, keywords["edit_instruction"]))  # type: ignore[attr-defined]
+    return found
+
+
+def test_every_caller_passes_the_job_kind_through_or_a_literal_false() -> None:
+    seen = _edit_instruction_arguments()
+    assert len(seen) >= 11
+    passed: dict[tuple[str, str], list[str]] = {}
+    for name, callee, value in seen:
+        assert not (isinstance(value, ast.Constant) and value.value is True), (name, callee)
+        if isinstance(value, ast.Constant):
+            assert value.value is False and (name, callee) in LITERAL_FALSE, (name, callee)
+        else:
+            passed.setdefault((name, callee), []).append(ast.unparse(value))
+    flat = {(n, c): set(v) for (n, c), v in passed.items()}
+    expected = {
+        ("requirement_planner.py", "ledger_from_planner_payload"): {
+            "invocation.edit_instruction",
+            "edit_instruction",
+        },
+        ("merged_vlm_service.py", "bind_merged_plan"): {"step.edit_instruction"},
+        ("merged_vlm_edit.py", "MergedStep"): {"planning.edit_instruction"},
+        ("correction_production.py", "RequirementPlanningInvocation"): {"request.edit_instruction"},
+    }
+    assert flat == expected
 
 
 def test_only_the_reconciliation_module_names_the_conflict_code() -> None:

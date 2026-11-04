@@ -186,6 +186,8 @@ async def plan_case(runtime, case: PromptCase, data_root: Path, request_id: str,
             request_id=request_id, role=PromptRole.ORIGINAL, raw_content=case.text, evidence=None
         ),
         enhanced_prompt=None,
+        # A planner-only measurement has no job kind (decision 561): the fold stays off.
+        edit_instruction=False,
         source_image=PlannerImage(
             image_id=f"{request_id}-source",
             sha256=sha256_bytes(data),

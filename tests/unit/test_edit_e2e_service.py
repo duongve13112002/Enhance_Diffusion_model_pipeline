@@ -313,6 +313,8 @@ def test_a_submission_sends_the_case_request_once() -> None:
     assert "policy" in request.model_fields_set and request.policy.max_extra_vlm_calls == 0
     assert request.output_dir == "runs/e2e-edit/run-1/edit-a/correction"
     assert dict(request.upstream_metadata)["case_id"] == "edit-a"
+    # Decision 561: the Images Edit entry types its job as an edit job.
+    assert request.edit_job == "edit-v1" and request.edit_instruction is True
 
 
 @pytest.mark.parametrize(

@@ -303,7 +303,9 @@ _VALIDATORS: dict[str, frozenset[str]] = {
         }
     ),
     "PlannerRequirementItem.excerpt_is_not_blank": frozenset({"planner_excerpt_blank"}),
-    "PlannerRequirementItem.only_a_negative_item_is_flagged": frozenset({"planner_item_flag"}),
+    "PlannerRequirementItem.only_a_negative_or_event_item_is_flagged": frozenset(
+        {"planner_item_flag"}
+    ),
     "PlannerClarification.question_is_one_visible_line": frozenset(
         {"planner_clarification_question"}
     ),

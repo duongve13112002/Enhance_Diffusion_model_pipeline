@@ -177,6 +177,7 @@ class MergedGenerationStep:
                 target=target,
                 allow_cloud=allow_cloud,
                 escalation_job_id=escalation_job_id,
+                edit_instruction=False,
             )
         )
         return MergedGenerationPlan(

@@ -1557,6 +1557,8 @@ def _planning_invocation(
         allow_cloud=request.policy.allow_cloud,
         original_prompt=original,
         enhanced_prompt=enhanced,
+        # The request's typed edit-job marker (decision 561).
+        edit_instruction=request.edit_instruction,
         source_image=PlannerImage(
             image_id=request.source_image_id,
             sha256=request.source_sha256,

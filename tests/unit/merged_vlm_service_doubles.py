@@ -280,8 +280,10 @@ def step_for(
     target: MergedTarget = TARGET,
     allow_cloud: bool = False,
     escalation_job_id: str | None = None,
+    edit_instruction: Any = False,
 ) -> MergedStep:
     return MergedStep(
+        edit_instruction=edit_instruction,
         mode=mode,
         job_id=job_id,
         original=original if original is not None else natural(text),

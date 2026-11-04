@@ -84,11 +84,11 @@ STORED_ANSWERS = {
 
 
 def edit10(*, fold: bool) -> RequirementLedger:
-    return shapes.ledger(shapes.EDIT_PROMPT, shapes.EDIT10, edit_instruction=fold)
+    return shapes.ledger(shapes.EDIT_PROMPT, shapes.EDIT10_V22, edit_instruction=fold)
 
 
 def edit9(*, fold: bool) -> RequirementLedger:
-    return shapes.ledger(shapes.EDIT_PROMPT, shapes.EDIT9, edit_instruction=fold)
+    return shapes.ledger(shapes.EDIT_PROMPT, shapes.EDIT9_V22, edit_instruction=fold)
 
 
 def texts(ledger: RequirementLedger) -> list[tuple[str, str]]:
@@ -188,7 +188,7 @@ def test_demo_two_edit9_drops_both_verb_events() -> None:
     assert [f.reason for f in folded.folded_fragments] == ["edit_verb_event", "edit_verb_event"]
     # The negative already sits on its entity's span: nothing to narrow, it stays as it is.
     assert ("negative", "bát mì") in texts(folded)
-    assert len(folded.requirements) == len(shapes.EDIT9) - 2
+    assert len(folded.requirements) == len(shapes.EDIT9_V22) - 2
 
 
 def test_the_folded_negative_stays_audited_and_is_never_exempted() -> None:
@@ -495,7 +495,7 @@ BASE = [
 def test_a_matching_event_and_negative_fold_in_plain_english() -> None:
     items = rows(
         *BASE,
-        ("Replace", "event", "object_replace", False, (0,)),
+        ("Replace", "event", "object_replace", True, (0,)),
         ("Replace the noodle bowl", "negative", "object_replace", True, (0,)),
     )
     folded = fold(items)
@@ -507,9 +507,10 @@ def test_a_matching_event_and_negative_fold_in_plain_english() -> None:
 @pytest.mark.parametrize(
     "event",
     [
-        ("Replace", "event", "attribute", False, (0,)),  # not an object-level change kind
-        ("Replace", "event", "object_replace", False, None),  # no declared binding
-        ("Replace the noodle bowl", "event", "object_replace", False, (0,)),  # holds an entity
+        ("Replace", "event", "attribute", True, (0,)),  # not an object-level change kind
+        ("Replace", "event", "object_replace", True, None),  # no declared binding
+        ("Replace the noodle bowl", "event", "object_replace", True, (0,)),  # holds an entity
+        ("Replace", "event", "object_replace", False, (0,)),  # a depicted action: no flag
     ],
 )
 def test_an_event_that_does_not_match_the_shape_stays(event: tuple[Any, ...]) -> None:
@@ -521,7 +522,7 @@ def test_an_event_that_does_not_match_the_shape_stays(event: tuple[Any, ...]) ->
 def test_an_event_sharing_its_span_with_another_item_stays() -> None:
     items = rows(
         *BASE,
-        ("Replace", "event", "object_replace", False, (0,)),
+        ("Replace", "event", "object_replace", True, (0,)),
         ("Replace", "attribute", "attribute", False, (0,)),
     )
     folded = fold(items)
@@ -536,7 +537,7 @@ def test_an_event_another_item_depends_on_stays() -> None:
     original = shapes.envelope(PROMPT)
     bound, _, credited = resolve_planner_credit(
         original,
-        shapes.payload(PROMPT, rows(*BASE, ("Replace", "event", "object_replace", False, (0,)))),
+        shapes.payload(PROMPT, rows(*BASE, ("Replace", "event", "object_replace", True, (0,)))),
         max_atomic_excerpt_units=4,
     )
     event = next(item for item in bound if item.kind is RequirementKind.EVENT)
@@ -586,7 +587,7 @@ def test_a_narrowed_negative_never_collides_with_an_existing_one() -> None:
 
 
 def test_a_fold_never_empties_the_ledger() -> None:
-    folded = fold(rows(("Replace", "event", "object_replace", False, None)))
+    folded = fold(rows(("Replace", "event", "object_replace", True, None)))
     assert folded.requirements and folded.folded_fragments == ()
 
 
@@ -601,7 +602,9 @@ def test_no_profile_value_reaches_the_fold() -> None:
         {"min_blocking_uncovered_run_units": 3},
         {"max_uncovered_unit_fraction": 0.9},
     ):
-        other = shapes.ledger(shapes.EDIT_PROMPT, shapes.EDIT10, edit_instruction=True, **overrides)
+        other = shapes.ledger(
+            shapes.EDIT_PROMPT, shapes.EDIT10_V22, edit_instruction=True, **overrides
+        )
         assert other.folded_fragments == base.folded_fragments
         assert texts(other) == texts(base)
     assert {
@@ -668,7 +671,7 @@ def shaped_rows(draw: st.DrawFn) -> tuple[shapes.Row, ...]:
                     OFFSETS[word][0],
                     OFFSETS[word][1],
                     draw(st.sampled_from(CHANGES)),
-                    False,
+                    draw(st.booleans()),
                     deps,
                 )
             )
@@ -719,12 +722,14 @@ def test_fold_invariants_hold_for_any_planner_reply(items: tuple[shapes.Row, ...
     entity_spans = {
         (i.source.start, i.source.end) for i in off.requirements if i.kind is RequirementKind.ENTITY
     }
+    flagged_events = {(row[1], row[2]) for row in items if row[0] == "event" and row[4]}
     assert len(removed) <= len(on.folded_fragments)
     for item in removed:
-        # Only an event of an object-level kind goes, or a negative that was narrowed.
+        # Only a flagged event of an object-level kind goes, or a negative that was narrowed.
         assert item.kind in {RequirementKind.EVENT, RequirementKind.NEGATIVE}
         if item.kind is RequirementKind.EVENT:
             assert item.change_kind in _EDIT_VERB_CHANGE_KINDS and not item.requested_edit
+            assert (item.source.start, item.source.end) in flagged_events
         else:
             assert item.requested_edit
     for item in added:

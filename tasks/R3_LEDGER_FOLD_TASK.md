@@ -146,6 +146,77 @@ Not covered (reported, not claimed): D3 (old stored plan re-reconciled at `corre
 
 **Not run:** GPU/paid demo; post-edit verifier with a folded ledger on a real candidate; D3 explicit stored-plan test; `explore` Hypothesis rerun on the final bytes; FLUX source-hash lists name `requirement_ledger.py`, `requirement_reconciliation.py`, `observation_audit.py` (`flux2_private_http.py:411,430-432` and three other files), all changed here: FLUX requal and evidence manifests are affected (PM).
 
+### 0.14 Attempt 2 (user 2026-11-05 "Option A nha", decision 561): design, decisions, state
+
+**Brief:** (1) planner prompt V22: a model-chosen flag on an `event` item that is the edit order itself, in the style of `requested_edit` (decision 516); (2) typed edit-job marker on the request contract, set by the Images Edit entry only, passed to the callers of `ledger_from_planner_payload`; (3) E folds only a flagged event on an edit job that also passes the structural allowlist; Q2A needs only the marker + `requested_edit`; Q1A unchanged; B10/B11 re-pinned closed; (4) V21->V22 regression suites, no paid call; (5) replay of EDIT10/EDIT9 with production flags ON, generation ledgers byte-identical, tests/Ruff/mypy/Hypothesis/3-10 mutants, Configuration audit; docs in this file only.
+
+**PM decisions pending user review (conservative, reversible; each logged as the brief asks):**
+
+1. **The flag REUSES the wire boolean `requested_edit`, allowed on `negative` or `event` items** (no new wire field, wire stays `requirement-planner-wire-v7`, payload `contract_version` "3", schema bytes unchanged). First design was a separate `edit_command` field plus wire v8; dropped because it adds ~34 schema bytes plus ~100 prompt bytes against a 4-byte slot headroom, and the Q1 ruling forbids moving any profile context. Safety of the reuse: at binding, an event's flag becomes `BoundRequirement.edit_command` and is NEVER copied to the ledger requirement's `requested_edit`, so `ChangeKindGate.requested_edit_requirement_ids`, carrier roles, ledger validators, the equivalence judge and every ledger digest are unaffected (test: the flagged and unflagged ledgers serialise identically). Only the edit-fragment fold reads it. Reversible: a later separate field is a wire-v8 change.
+2. Prompt `REQUIREMENT_LEDGER_V21` -> `V22`. Flag clause now: "on its negative item and on the event that is the order itself, never on a depicted action, relation or new item ('change X into Y' = flagged negative X, flagged event 'change', normal Y)". Paid for by condensing: "of the image prompt, split in" -> "of", "(its number)" -> "(number)", "from that segment" -> "from it", "(any language/format)" -> "(any language)", the `none` clarification gloss "nothing can be carried out, ", "erase". System text 3720 bytes (V21 3726), headroom 10 bytes on the 15 profiles (was 4); `V19_SYSTEM_BYTES`/`V19_HEADROOM_BYTES` re-pinned. Pinned fragments kept ("Targets must be existing...", "Use contract_version 3. ", the single "Return exactly one JSON object matching OUTPUT_SCHEMA.", "Entity and global items must omit depends_on entirely, even an empty array").
+3. Marker: optional field `edit_job: Literal["edit-v1"] | None` on `_CorrectionRequestBase` (so `CorrectionRequest` 0.5 and `CorrectionRequestV06`), default None, omitted from dumps while None (stored requests and digests keep their bytes; test), read through the property `edit_instruction`. The literal carries the version: a different semantics needs a new literal. Only `edit_e2e_service.py` sets it (AST test: no other `CorrectionRequest(...)` call names `edit_job`; `generation_correction.py` does not). `_planning_request` (0.6 -> 0.5) keeps it through `model_dump`. Risk noted: the generic correction-jobs submit route also accepts a request carrying the field; it can only switch the fold on for that caller's own job, and the fold still needs the planner's flag.
+4. `RequirementPlanningInvocation.edit_instruction` and `MergedStep.edit_instruction` are required strict bools (no default; a generate step with True is refused); `bind_merged_plan` takes a required keyword.
+5. Repair hold: a repair may keep a fold of an event the first reply flagged, never raise one: `repair_raises_edit_command` (a repaired `edit_verb_event` fold outside every first-reply flagged event span) joins `repair_raises_edit_flag` in the planner service (`FirstReplyBindings.flagged_events`) and in `repair_flag_refusal` (merged route, existing `repair_raised_edit_flag` code).
+6. Doc edit outside this file (deviation from "docs only here"): `prompts/vlm/requirement-planner.md` heading -> `V22`, the flag sentence and a V22 paragraph, because `test_clarification_contract.py::test_the_prompt_text_asks_for_a_question_only_when_truly_unclear` pins the heading to `PLANNER_PROMPT_REVISION` and the doc must not contradict the code. `prompts/README.md` and `contracts/REQUIREMENT_PLANNER.md` still say V21 (no test pins them): the PM updates them at acceptance (proposed text below).
+7. The local code `requested_edit_not_negative` (diagnostic label of `planner_item_flag`) keeps its name: it is a stored/captured protocol label (`planner_failure_capture`), renaming would break stored captures; it now also means "the flag sits on a kind other than negative or event".
+
+**Callers of `ledger_from_planner_payload` / planning invocation and what they pass:**
+
+| Caller | Value | Why |
+|---|---|---|
+| `requirement_planner.py` planner service | `invocation.edit_instruction` | the request's marker |
+| `requirement_planner.bind_merged_plan` | its required `edit_instruction` | from `MergedStep` |
+| `merged_vlm_service.py` (the one `bind_merged_plan` call) | `step.edit_instruction` | |
+| `merged_vlm_edit.py` `MergedStep(mode="edit")` | `planning.edit_instruction` | generate-then-correct also uses mode edit but its request has no marker -> False |
+| `merged_vlm_generation.py` `MergedStep(mode="generate")` | literal `False` | generation never edits |
+| `correction_production.py` invocation | `request.edit_instruction` | typed marker |
+| `generation_planning.py` invocation | literal `False` | generation |
+| `prompt_enhancement.py` (generation candidate extraction) | literal `False` | generation |
+| `reviewed_ledger.py` (replay bound to a saved digest) | literal `False` | the saved digest was built without the fold; a replay must reproduce it |
+| `vlm_diagnostic.py` (ledger call, invocation) | literal `False` | diagnostic harness has no job kind |
+| `scripts/r3_a0/planner_only.py`, `scripts/wp13_qwen_live.py` | literal `False` | planner-only measurements |
+| `scripts/wp10_vlm_live_requalification.py` | `request.edit_instruction` | rebuilds the stored request |
+
+**Proposed doc text for the PM (not edited):**
+
+- `contracts/REQUIREMENT_PLANNER.md` (new section after "Where `requested_edit` goes (decision 554; V21)", and the header line "prompt `REQUIREMENT_LEDGER_V22`"): "**The command event (decision 561; V22).** `requested_edit` may also sit on an `event` item that is itself the order to edit (the command in the user's own words, never an action the image shows, never a relation or new item). At binding it becomes `BoundRequirement.edit_command` and never a ledger `requested_edit`, so ledger digests are unchanged. Only the edit-fragment fold reads it, and only when the request carries `edit_job: "edit-v1"` (typed field of `CorrectionRequest`, set by the Images Edit entry only). A repair may keep a fold of a flagged event, never raise one (`repair_raised_edit_flag`). The live effect of the V22 wording is `not_run`."
+- `prompts/README.md`: replace the `REQUIREMENT_LEDGER_V21` row id with `REQUIREMENT_LEDGER_V22` and append "V22 (decision 561): the flag may also sit on the event that is the edit order itself".
+- `contracts/DATA_MODEL.md`: `CorrectionRequest.edit_job` optional `"edit-v1"`.
+
+**Checks, replay, mutants and audit:** see 0.15.
+
+### 0.15 Attempt 2: checks, replay, mutants, Configuration audit (2026-11-05)
+
+**Replay (CPU, `.tmp/ledger-fold/replay_full.py`, no model call), production flags ON:** the reply rows go through the real `RequirementPlannerService` with `RequirementPlanningInvocation(edit_instruction=request.edit_instruction)` where `request = CorrectionRequest(edit_job="edit-v1")`. SIMULATED (labelled, not stored model output): the V22 flags on the event rows (the saved V21 replies carry none), the re-spanned negative's answer and its edit proposal, edit9's audit answers.
+
+- EDIT10: planner decision `complete`, ledger trusted, 7 -> 6 items, folded `requested_edit_negative_respan` (0,10 -> 4,10) + `edit_verb_event` (20,25); reconcile `edit`; `assemble_correction_pipeline_input`: `support_status ready`, `edit_request True`, `request_binding_problem None`.
+- EDIT9: same path, folded both `edit_verb_event` (0,3) and (20,25); `edit_request True`, `request_binding_problem None`.
+- Generation ledgers byte-identical: fold-off digests EDIT10 `1456a460...`, EDIT9 `6f602813...`, GENERATION `56a59fcc...` unchanged, also with the V22 flags set on the events (pinned test) and for GENERATION with `edit_instruction=True`. With the saved UNFLAGGED V21 rows and the marker ON, only Q2A folds (EDIT10: negative respan; EDIT9: nothing), the events stay: this is what production does until the planner emits the V22 flag.
+
+**V21 -> V22 planner regression (`not_run` live):** suites run: `test_planner_*`, `test_merged_vlm_*`, `test_requirement_*`, `test_removal_*`, `test_clarification_contract`, `test_gemini_*planner*`, broad list below. Changes found and fixed: (a) the 6 prompt-revision pins V21 -> V22; (b) `test_planner_wf_fix` budget constants 3726/4 -> 3720/10 and the flag fragments; (c) the saved demo-2 edit8 reply (flag on the event `Đổi`) was REFUSED under V21 (`requested_edit_not_negative`) and now VALIDATES (it is exactly the shape decision 561 wants): `test_planner_flag_replay.py` rewritten, the flag on a new-object/relation item is still refused; (d) `test_planner_schema_codes` validator name; (e) `test_removal_requested_edit` pre-mortem 2.1: the event is no longer in the refused kinds. No other behavioural change in any planner replay/regression suite. A live Qwen/Haiku run of V22 is the PM's demo (`not_run` here).
+
+**Checks (once, on the final bytes):** Ruff `check`: `All checks passed!`; `ruff format --check` on 39 changed/new `.py` files: `39 files already formatted`; mypy (project config, `src/image_correction`): `Success: no issues found in 456 source files`. Hypothesis `explore` profile on `test_ledger_fold.py`, `test_ledger_fold_classes.py`, `test_ledger_fold_marker.py`: 89 passed (property extended: event rows now draw the flag; removed events must be flagged). `ci` profile inside the broad run.
+
+**Mutants (11, scratch copy, focused 5 test files, `-x`; all KILLED):** N1 fold ignores the event flag; N2 an event flag leaks into the ledger requirement; N3 the event flag is never read; N4 planner ignores the job kind; N5 planner repair hold drops the event check; N6 the hold treats a fold inside a flagged span as raised; N7 the request marker defaults to an edit job; N8 the Images Edit entry does not set the marker; N9 the merged hold drops the event check; N10 `correction_production` drops the marker; N11 a relation may carry the flag. Baseline (unmutated copy, configs/prompts copied in): 231 passed.
+
+**Broad regression on the final bytes** (247 test files that import the changed modules, `-n 2`): `1 failed, 20637 passed, 7 skipped in 1942.32s`; the one failure is the date-dependent `test_claude_usd_budget.py::test_the_status_script_prints_amounts_only` (fixture month 2026-10, today 2026-11-05; unrelated, same as attempt 1). The 7 skips are host-capability skips (symlinks, open-file replace, pinned research converter).
+
+**New/changed tests:** `tests/unit/test_ledger_fold_marker.py` (31 tests: event flag binding, refusal on other kinds, conflicting duplicate flags, flag x marker matrix on the ledger and through the planner service, marker serialization/round trip/refusal, only the Images Edit entry sets it, strict required job kind on the invocation and `MergedStep`, planner hold and merged hold); `test_ledger_fold_classes.py` (B10/B11 rewritten: unflagged depicted action kept on an edit job; flagged command dropped on an edit job only; caller AST test now checks each caller's argument); `test_ledger_fold.py`/`ledger_fold_shapes.py` (`flag_events`, `EDIT10_V22`/`EDIT9_V22` = SIMULATED flags); `test_edit_e2e_service.py` (marker assertion).
+
+**Configuration audit (new field and flag):**
+
+| Item | Class | Config / test |
+|---|---|---|
+| `CorrectionRequest.edit_job` `"edit-v1"` or None | protocol-bound (versioned wire literal; set by code at the Images Edit entry, not a deployment choice); None default is the generate-then-correct meaning and keeps old bytes | non-default (`"edit-v1"`) round trip, refusal of `"edit-v2"`, `""`, `True`, `1`, `"EDIT-V1"`; omitted while None; `test_only_the_images_edit_entry_sets_the_marker`; edit service asserts it |
+| `RequirementPlanningInvocation.edit_instruction`, `MergedStep.edit_instruction`, `bind_merged_plan(edit_instruction=)` | typed required bool, no default | missing -> `ValidationError`; `"yes"`, `1`, None refused; non-bool `MergedStep` -> `TypeError`; generate + True refused; AST test of every caller |
+| `requested_edit` on an `event` item (wire v7 boolean already advertised on the dependent branch) | protocol-bound; `_FLAGGABLE_KINDS` = {negative, event} | relation/entity/attribute/count/identity/global refused; event accepted; flag never reaches the ledger requirement |
+| Fold gate (flag AND marker AND allowlist) | structural, no profile value (decision 559 Q4) | `test_no_profile_value_reaches_the_fold` still passes; marker x flag matrix |
+| Prompt `REQUIREMENT_LEDGER_V22`, 3720-byte system text | artifact-bound; byte budget | `test_planner_wf_fix` over the 15 committed profiles (headroom 10) |
+| Atomic credit limit | `configurable`: existing `max_atomic_excerpt_units`, reused | unchanged tests of that key |
+| Defects | none open | n/a |
+
+**PM follow-ups / not run:** live V22 behaviour of Qwen/Haiku (PM demo, paid call); post-edit verifier with a folded ledger on a real candidate; `prompts/README.md`, `contracts/REQUIREMENT_PLANNER.md`, `contracts/DATA_MODEL.md` still V21 (proposed text in 0.14); FLUX source-hash lists name `requirement_ledger.py`, `requirement_reconciliation.py`, `observation_audit.py` and `planner_wire_schema.py` (comment-only change this attempt), all changed: FLUX requal/evidence manifests affected; `test_claude_usd_budget` is date-dependent and the lifecycle auto-cancel test is a timing race (both unrelated, seen in attempt 1).
+
 ### 0.9 Plan and finish line
 
 1. (After go) read V21 text and `change_kind` use for generation (U2); run the U1 offline replay.
@@ -154,24 +225,24 @@ Not covered (reported, not claimed): D3 (old stored plan re-reconciled at `corre
 4. Test sets from the brief once through `test_slot.py -n 2`; Ruff + mypy once; 3-10 mutants on the fold predicate (drop each clause in turn); fill the Configuration audit.
 5. Finish line: edit10's saved planner reply yields a trusted 6-item ledger with r4 folded and covered; the stored audit replies reconciled against it leave exactly r0 (NOT_APPLICABLE) and r5 (dependency conflict) open, which Q1/Q2 decide; all brief test sets pass; Ruff, mypy, mutants reported. The attested-edit outcome of edit-vn-02 is `not_run` (needs the paid/GPU run) and cannot be claimed from this task.
 
-## AUTO PROGRESS 2026-11-04T23:21:48+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-11-05T01:07:48+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-ledger-fold):
   - `## r3-ledger-fold`
-  - `M src/image_correction/observation_audit.py`
-  - `M src/image_correction/prompt_enhancement.py`
+  - `M prompts/vlm/requirement-planner.md`
+  - `M scripts/r3_a0/planner_only.py`
+  - `M scripts/wp10_vlm_live_requalification.py`
+  - `M scripts/wp13_qwen_live.py`
+  - `M src/image_correction/contracts.py`
+  - `M src/image_correction/correction_production.py`
+  - `M src/image_correction/edit_e2e_service.py`
+  - `M src/image_correction/generation_planning.py`
+  - `M src/image_correction/merged_vlm_edit.py`
+  - `M src/image_correction/merged_vlm_generation.py`
+  - `M src/image_correction/merged_vlm_repair.py`
+  - `M src/image_correction/merged_vlm_service.py`
+  - `M src/image_correction/planner_wire_schema.py`
   - `M src/image_correction/requirement_ledger.py`
-  - `M src/image_correction/requirement_planner.py`
-  - `M src/image_correction/requirement_reconciliation.py`
-  - `M src/image_correction/reviewed_ledger.py`
-  - `M src/image_correction/vlm_diagnostic.py`
-  - `M tests/unit/generation_acceptance_doubles.py`
-  - `M tests/unit/test_change_kind_plan.py`
-  - `M tests/unit/test_clarification_contract.py`
-  - `M tests/unit/test_count_refs_538.py`
-  - `M tests/unit/test_generation_number_sense.py`
-  - `M tests/unit/test_generation_retrieval_attacks.py`
-  - `M tests/unit/test_mint_two_route.py`
-  - `... 24 more lines`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/src/image_correction/requirement_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/mutants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/tasks/R3_LEDGER_FOLD_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/tests/unit/ledger_fold_shapes.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/tests/unit/test_ledger_fold.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/replay_full.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/golden.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/tests/unit/test_text_expectations.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/tests/unit/test_requirement_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/tests/unit/test_observation_audit.py`
-- last assistant text: The run is at 83%. I'm waiting for the summary line.
+  - `... 27 more lines`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/a2_taskfile3.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/a2_taskfile2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/src/image_correction/planner_wire_schema.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/src/image_correction/requirement_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/a2_taskfile.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/mk_mut_a2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/a2_append.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/a2_replay_patch.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/a2_marker_fix5.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/probe2.py`
+- last assistant text: Only the known date-dependent test failed. Record this in the task file, then clean scratch.

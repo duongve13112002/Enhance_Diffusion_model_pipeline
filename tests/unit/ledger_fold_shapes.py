@@ -1,6 +1,7 @@
 """Planner-reply shapes for the ledger-fold tests (T-LEDGER-FOLD, decision 559).
 
-``EDIT10`` and ``EDIT9`` are the saved Haiku 5.5 planner replies of the demo-2 runs
+``EDIT10`` and ``EDIT9`` are the saved Haiku 5.5 planner replies (prompt V21, no flag on an
+event) of the demo-2 runs
 ``smoke517-edit10-edit-vn-02`` and ``smoke517-edit9-edit-vn-02``, rebuilt from their stored
 attempt detail (kind, offsets, change kind, flag, bindings) over the verbatim prompt. The other
 shapes are labelled generated stand-ins, never live planner evidence.
@@ -42,6 +43,23 @@ EDIT9: tuple[Row, ...] = (
     ("count", 26, 29, "count", False, (5,)),
     ("event", 20, 25, "object_replace", False, (5,)),
 )
+
+
+def flag_events(rows: tuple[Row, ...]) -> tuple[Row, ...]:
+    """SIMULATED V22 flags (decision 561): every event row of a saved V21 reply carries the flag.
+
+    The saved replies predate the flag, so the live Haiku/Qwen behaviour under V22 is not_run;
+    these variants only prove what the ledger does once the planner sets it.
+    """
+
+    return tuple(
+        (kind, start, end, change, flagged or kind == "event", deps)
+        for kind, start, end, change, flagged, deps in rows
+    )
+
+
+EDIT10_V22: tuple[Row, ...] = flag_events(EDIT10)
+EDIT9_V22: tuple[Row, ...] = flag_events(EDIT9)
 
 GENERATION_PROMPT = "A cat holding a red umbrella."
 

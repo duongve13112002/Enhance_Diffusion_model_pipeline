@@ -901,6 +901,10 @@ class RequirementLedger(LedgerModel):
 PLANNER_PAYLOAD_CONTRACT_VERSION: Literal["3"] = "3"
 
 
+# Protocol-bound: the two kinds the wire flag ``requested_edit`` may sit on (decision 561).
+_FLAGGABLE_KINDS: Final = frozenset({RequirementKind.NEGATIVE, RequirementKind.EVENT})
+
+
 class PlannerRequirementItem(LedgerModel):
     """One model-proposed obligation bound to an application-owned segment index."""
 
@@ -915,7 +919,10 @@ class PlannerRequirementItem(LedgerModel):
     # R-259: a closed enum chosen by the planner for this excerpt; the grammar requires it, the
     # model leaves it optional so an old reply parses as untagged (and authorises nothing).
     change_kind: ChangeKind | None = Field(default=None, exclude_if=lambda value: value is None)
-    # F-REMOVAL (wire-v7): true only on a negative item that instructs an edit; strict boolean.
+    # F-REMOVAL (wire-v7): true on a negative item that instructs an edit; strict boolean.
+    # Decision 561 (V22): also true on an event item that IS the edit operation the user orders
+    # (the command, not an action the image must show); on an event only the edit-fragment fold
+    # reads it (``BoundRequirement.edit_command``), and only on an edit job.
     requested_edit: StrictBool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("excerpt")
@@ -926,10 +933,11 @@ class PlannerRequirementItem(LedgerModel):
         return value
 
     @model_validator(mode="after")
-    def only_a_negative_item_is_flagged(self) -> Self:
-        if self.requested_edit and self.kind is not RequirementKind.NEGATIVE:
+    def only_a_negative_or_event_item_is_flagged(self) -> Self:
+        if self.requested_edit and self.kind not in _FLAGGABLE_KINDS:
             raise PydanticCustomError(
-                "planner_item_flag", "only a negative item may be flagged requested_edit"
+                "planner_item_flag",
+                "only a negative or an event item may be flagged requested_edit",
             )
         return self
 
@@ -1035,6 +1043,7 @@ class BoundRequirement:
     binding_evidence: Literal["explicit_agrees", "explicit_no_inference"] | None = None
     change_kind: ChangeKind | None = None
     requested_edit: bool = False
+    edit_command: bool = False
 
 
 # Protocol-bound ceiling shared with RequirementPlannerSettings.max_atomic_excerpt_units.
@@ -1358,7 +1367,10 @@ def _resolve_planner_reply(
         # as an instruction to edit with a removal-type kind (F-REMOVAL); any other flagged or
         # kind-bearing negative keeps neither, so it can only lose authority here.
         change_kind: ChangeKind | None = requirement.change_kind
-        requested_edit = requirement.requested_edit
+        # An event's flag is the edit command (decision 561): it never reaches the ledger
+        # requirement, only the fold reads it.
+        edit_command = requirement.requested_edit and requirement.kind is RequirementKind.EVENT
+        requested_edit = requirement.requested_edit and not edit_command
         if requirement.kind is RequirementKind.NEGATIVE:
             lifted = requested_edit and change_kind in ALLOWED_NEGATIVE_CHANGE_KINDS
             change_kind = change_kind if lifted else None
@@ -1370,7 +1382,11 @@ def _resolve_planner_reply(
         if (
             existing is not None
             and existing.provider_authored
-            and (existing.change_kind != change_kind or existing.requested_edit != requested_edit)
+            and (
+                existing.change_kind != change_kind
+                or existing.requested_edit != requested_edit
+                or existing.edit_command != edit_command
+            )
         ):
             issues.append(
                 PlannerIssue(
@@ -1395,6 +1411,7 @@ def _resolve_planner_reply(
                 True,
                 change_kind=change_kind,
                 requested_edit=requested_edit,
+                edit_command=edit_command,
             ),
         )
         covering[segment.index].append((start, end))
@@ -1968,6 +1985,47 @@ def flagged_negative_spans(
     )
 
 
+def flagged_event_spans(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload | None,
+    *,
+    max_atomic_excerpt_units: int,
+) -> frozenset[tuple[int, int]]:
+    """The source spans of the payload's event items that carry ``edit_command``.
+
+    Read through the same binding as a ledger, like ``flagged_negative_spans``. None (no readable
+    reply or no plan) has none.
+    """
+
+    if payload is None:
+        return frozenset()
+    bound, _ = resolve_planner_payload(
+        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
+    )
+    return frozenset(
+        (item.start, item.end)
+        for item in bound
+        if item.provider_authored and item.kind is RequirementKind.EVENT and item.edit_command
+    )
+
+
+def repair_raises_edit_command(
+    flagged: frozenset[tuple[int, int]], folded: Iterable[FoldedFragment]
+) -> bool:
+    """True when a repaired ledger folds an event the first reply did not flag ``edit_command``.
+
+    The fold drops only a flagged event, so a dropped event outside every first-reply flagged
+    span means the repair turned the flag on (decision 561), the same hold as the edit flag of a
+    negative. ``flagged`` is empty when the first reply was unreadable or had no plan.
+    """
+
+    return any(
+        fragment.reason == "edit_verb_event"
+        and not any(start <= fragment.start and fragment.end <= end for start, end in flagged)
+        for fragment in folded
+    )
+
+
 def repair_raises_edit_flag(
     flagged: frozenset[tuple[int, int]], requirements: Iterable[LedgerRequirement]
 ) -> bool:
@@ -2107,12 +2165,13 @@ def fold_edit_fragments(
     it holds in every language. Two fail-closed classes, each matched exactly, any miss keeps
     the item as it is:
 
-    * ``edit_verb_event``: a provider event tagged with an object-level change kind, with a
-      declared non-empty ``depends_on``, overlapping no entity span, sharing its span with no
-      other item. Dropped; its span is credited so the words stay covered. Known residual: a
-      content-bearing action ("add a dog catching a ball") has the same structure and is
-      dropped on an edit job; no language-neutral structure tells them apart (a product
-      choice, reported with decision 559).
+    * ``edit_verb_event``: a provider event the planner flagged ``requested_edit`` (bound as
+      ``edit_command``, decision 561: the event IS the edit operation, not an action the image
+      shows; it never reaches the ledger requirement), tagged
+      with an object-level change kind, with a declared non-empty ``depends_on``, overlapping
+      no entity span, sharing its span with no other item. Dropped; its span is credited so
+      the words stay covered. An event without the flag is kept: a depicted action ("add a
+      dog catching a ball") is never dropped, on an edit job or any other.
     * ``requested_edit_negative_respan``: a provider negative flagged ``requested_edit`` whose
       only dependency (declared, else the entities inside its span) is one entity strictly
       inside its span, and whose span holds no count, attribute, relation or identity item.
@@ -2158,6 +2217,7 @@ def fold_edit_fragments(
         contained = inside(item)
         if (
             item.kind is RequirementKind.EVENT
+            and item.edit_command
             and change in _EDIT_VERB_CHANGE_KINDS
             and item.explicit_dependencies
             and not item.requested_edit

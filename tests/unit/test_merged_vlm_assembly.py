@@ -73,6 +73,7 @@ def _run(coro: Any) -> Any:
 
 def _step(count: int = 1, text: str = "a red cat") -> MergedStep:
     return MergedStep(
+        edit_instruction=False,
         mode="generate",
         job_id="job-1",
         original=natural(text),

@@ -319,6 +319,7 @@ def _gate_invocation(tmp_path: Path) -> CorrectionGateInvocation:
         declared_format=PromptFormat.TAGS,
     )
     planning = RequirementPlanningInvocation(
+        edit_instruction=False,
         request_id=request.request_id,
         allow_cloud=request.policy.allow_cloud,
         original_prompt=original,

@@ -1890,6 +1890,8 @@ def case_planning_invocation(
         allow_cloud=True,
         original_prompt=original,
         enhanced_prompt=None,
+        # The diagnostic harness has no job kind (decision 561): the fold stays off.
+        edit_instruction=False,
         source_image=PlannerImage(
             image_id=source.image_id,
             sha256=source.sha256,

@@ -1,9 +1,10 @@
-"""Decision 554: the saved demo-2 edit8 reply, replayed through the live validator.
+"""Decisions 554, 561: the saved demo-2 edit8 reply, replayed through the live validator.
 
 Haiku put ``requested_edit`` on the event item ``Đổi`` of "Thay bát mì trên bàn bằng một bát phở
 bò." (registered case ``edit-vn-02``). The fixture is that reply verbatim (model output about a
-committed prompt, no credentials). The V21 prompt states where the flag goes; the validator is
-unchanged, so the reply must still be refused and the corrected shape must pass.
+committed prompt, no credentials). V21 refused the flag on an event; V22 (decision 561) makes it
+the edit-command flag of an event item, so this reply now validates and the flag on a new object
+or a relation item is still refused.
 """
 
 from __future__ import annotations
@@ -38,19 +39,10 @@ def _with_text(reply: dict[str, Any]) -> Any:
     )
 
 
-def test_the_saved_edit8_reply_is_refused_with_the_flag_code_at_the_event_item() -> None:
+def test_the_saved_edit8_reply_with_the_flag_on_the_event_item_validates_under_v22() -> None:
     saved = _saved()
     report = replay_saved_reply(saved, max_response_bytes=MAX_RESPONSE_BYTES)
-    assert report.category == "payload_validation"
-    assert report.classification is not None
-    assert report.classification.codes == ("requested_edit_not_negative",)
-    assert [(d.error_type, d.location, d.code) for d in report.details] == [
-        (
-            "planner_item_flag",
-            f"requirements.{FLAGGED_EVENT_INDEX}",
-            "requested_edit_not_negative",
-        )
-    ]
+    assert (report.category, report.classification, report.details) == ("valid", None, ())
     item = json.loads(saved.response_text)["plan"]["requirements"][FLAGGED_EVENT_INDEX]
     assert item["kind"] == "event" and item["requested_edit"] is True
 
@@ -81,11 +73,12 @@ def test_the_flag_moved_to_the_new_object_or_relation_item_is_still_refused() ->
         assert report.classification.codes == ("requested_edit_not_negative",), index
 
 
-def test_the_planner_text_puts_the_flag_on_the_negative_item_only() -> None:
-    # The wording V21 added for this failure; the live effect on a model is not_run.
+def test_the_planner_text_puts_the_flag_on_the_negative_and_the_command_event() -> None:
+    # The wording V22 (decision 561) states; the live effect on a model is not_run.
     for fragment in (
-        "on its negative item only, never on an event, relation or new item",
-        "('change X into Y' = flagged negative X, normal Y)",
+        "on its negative item and on the event that is the order itself",
+        "never on a depicted action, relation or new item",
+        "('change X into Y' = flagged negative X, flagged event 'change', normal Y)",
     ):
         assert fragment in _PLANNER_SYSTEM_TEXT
 

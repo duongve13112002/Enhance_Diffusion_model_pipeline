@@ -47,6 +47,7 @@ _CONTENT = '{"stage":"requirement_planning"}'
 
 def _invocation() -> RequirementPlanningInvocation:
     return RequirementPlanningInvocation(
+        edit_instruction=False,
         request_id="provider-request",
         allow_cloud=False,
         original_prompt=build_prompt_envelope(

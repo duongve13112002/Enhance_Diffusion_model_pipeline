@@ -329,6 +329,13 @@ class _CorrectionRequestBase(ContractModel):
     provider_profile_id: RegistryId
     output_dir: str = Field(min_length=1, max_length=4_096)
     upstream_metadata: FrozenJsonMapping = Field(repr=False)
+    # T-LEDGER-FOLD (decision 561): ``edit-v1`` marks the job as an edit job (the Images Edit
+    # entry sets it; generate-then-correct never does). Only the planner's edit-fragment
+    # fold reads it. Omitted from dumps while None, so every stored request keeps its bytes;
+    # a later revision of the semantics takes a new literal.
+    edit_job: Literal["edit-v1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("original_prompt", "enhanced_prompt")
     @classmethod
@@ -388,6 +395,12 @@ class _CorrectionRequestBase(ContractModel):
             source_size=self.source_size,
             upstream_metadata=self.upstream_metadata,
         )
+
+    @property
+    def edit_instruction(self) -> bool:
+        """True when the request is typed as an edit job (``edit_job`` is set)."""
+
+        return self.edit_job is not None
 
     @property
     def enhanced_prompt_is_authoritative(self) -> Literal[False]:
