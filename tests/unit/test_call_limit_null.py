@@ -1456,8 +1456,13 @@ PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
 # T-AUDIT-NEUTRAL (decision 555) added the required leaves ``requirement_planner.audit_provider_id``
 # and ``audit_failure_capture`` the same way; they are excluded too and pinned per stack by
 # test_the_audit_leaves_of_every_shipped_stack_are_the_local_defaults below.
+# T-VLM-GAPS-1A (decision 555) added the required leaf ``vlm.enhancement.provider_id`` (``local``
+# in every committed profile) the same way: excluded here, pinned per stack by
+# test_the_enhancement_provider_of_every_shipped_stack_is_local below. Proof (to be re-checked once
+# the suite runs): excluding that one path reproduces the previous pin of every stack.
 _CAPTURE_LEAF = {
-    "requirement_planner": {"schema_failure_capture", "audit_provider_id", "audit_failure_capture"}
+    "requirement_planner": {"schema_failure_capture", "audit_provider_id", "audit_failure_capture"},
+    "vlm": {"enhancement": {"provider_id"}},
 }
 _GRANTED_ROLES = {
     "claude": {"escalation": {"primary_vlm_arm": {"granted_roles"}}},
@@ -1484,6 +1489,13 @@ def test_the_audit_leaves_of_every_shipped_stack_are_the_local_defaults(name: st
         "./runs/audit-failure-capture",
         262144,
     )
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_enhancement_provider_of_every_shipped_stack_is_local(name: str) -> None:
+    selection = STACKS[name]().vlm
+    assert selection is not None
+    assert selection.enhancement.provider_id == "local"
 
 
 @pytest.mark.parametrize("name", sorted(PRE_UNTRUSTED_STACK_SHA256))

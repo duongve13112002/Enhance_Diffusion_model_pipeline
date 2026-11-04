@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
@@ -71,6 +71,11 @@ from image_correction.auto_reference_evidence import (
     DecisionReason,
     ReferenceConsistency,
     cap_reasons_for,
+)
+from image_correction.auto_reference_judge_receipt import (
+    KIND_AUDIT,
+    KIND_NEGATION,
+    verify_judge_receipt,
 )
 from image_correction.auto_reference_keywords import (
     KeywordCandidate,
@@ -122,6 +127,7 @@ from image_correction.qwen_client import (
     OwnedRawResponse,
     QwenClientError,
 )
+from image_correction.reference_judge_providers import GeminiReferenceJudge, bound_judge_session
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.reviewed_placement import PendingPlacementEvidence
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
@@ -181,16 +187,35 @@ class AutoReferenceStage:
         settings: CorrectionReferenceSettings,
         planner_settings: RequirementPlannerSettings,
         client_factory: Callable[[], AutoReferenceKnowledgeClient],
-        judge: JudgeCallable,
+        judge: JudgeCallable | None = None,
         project_root: Path,
         max_source_bytes: int,
         placement_limits: PlacementLimits | None = None,
         placement_transport: PlacementTransport | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         negation_judge: NegationJudgeCallable | None = None,
+        cloud_judge: GeminiReferenceJudge | None = None,
     ) -> None:
         if not isinstance(settings, CorrectionReferenceSettings) or settings.mode != "auto":
             raise ValueError("the automatic reference stage needs references mode auto")
+        # Decision 555 (1A): the profile's ``judge_provider_id`` decides which judge runs, and the
+        # stage holds exactly that one. A cloud judge brings its own audit and negation callables.
+        if (settings.judge_provider_id == PROVIDER_GEMINI) != (cloud_judge is not None):
+            raise ValueError(
+                "the cloud judge must be the provider references.judge_provider_id names"
+            )
+        if (cloud_judge is None) == (judge is None) or (
+            cloud_judge is not None and negation_judge is not None
+        ):
+            raise ValueError("the stage takes either the local judges or one cloud judge")
+        if cloud_judge is not None:
+            judge = cloud_judge.audit_judge()
+            negation_judge = (
+                cloud_judge.negation_judge() if settings.negation_judgement.mode == "vlm" else None
+            )
+        assert judge is not None
+        self._cloud = cloud_judge
+        self._destination: Literal["local", "cloud"] = "local" if cloud_judge is None else "cloud"
         if type(max_source_bytes) is not int or max_source_bytes < 1:
             raise ValueError("the automatic reference source bound must be positive")
         if (placement_limits is None) != (placement_transport is None):
@@ -230,6 +255,75 @@ class AutoReferenceStage:
         cancelled: Callable[[], bool] = lambda: False,
         frozen: FrozenBundleInput | None = None,
         merged: MergedConceptInput | None = None,
+    ) -> AutoReferenceStageResult:
+        cloud = self._cloud
+        if cloud is None:
+            return self._run(
+                request=request,
+                original=original,
+                source=source,
+                explicit_references=explicit_references,
+                ledger=ledger,
+                plan=plan,
+                context=context,
+                cancelled=cancelled,
+                frozen=frozen,
+                merged=merged,
+            )
+        prompt_sha256 = hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
+        if prompt_sha256 != ledger.original_prompt_sha256:
+            raise ValueError("the request prompt differs from its ledger")
+        session = cloud.new_session(
+            request_id=request.request_id,
+            ledger_sha256=ledger.sha256,
+            original_prompt_sha256=prompt_sha256,
+            allow_cloud=request.policy.allow_cloud is True,
+        )
+        with bound_judge_session(session):
+            result = self._run(
+                request=request,
+                original=original,
+                source=source,
+                explicit_references=explicit_references,
+                ledger=ledger,
+                plan=plan,
+                context=context,
+                cancelled=cancelled,
+                frozen=frozen,
+                merged=merged,
+            )
+        receipt = cloud.finish(session)
+        evidence = result.evidence
+        negation = evidence.negation_judgement
+        # The ledger rows were checked by ``finish``; the shared verifier binds the rest.
+        verify_judge_receipt(
+            receipt,
+            expected=cloud.identity,
+            request_id=request.request_id,
+            ledger_sha256=ledger.sha256,
+            original_prompt_sha256=prompt_sha256,
+            reply_digests={
+                KIND_AUDIT: evidence.audit_response_sha256s,
+                KIND_NEGATION: () if negation is None else negation.reply_sha256s,
+            },
+        )
+        payload = evidence.model_dump(mode="python")
+        payload.update(destination="cloud", judge_receipt=receipt)
+        return replace(result, evidence=AutoReferenceEvidence.model_validate(payload))
+
+    def _run(
+        self,
+        *,
+        request: CorrectionRequest,
+        original: PromptEnvelope,
+        source: LocalImageAttachment,
+        explicit_references: bool,
+        ledger: RequirementLedger,
+        plan: AuditPlan,
+        context: AuditPlanValidationContext,
+        cancelled: Callable[[], bool],
+        frozen: FrozenBundleInput | None,
+        merged: MergedConceptInput | None,
     ) -> AutoReferenceStageResult:
         settings = self._settings
         if merged is not None:
@@ -579,7 +673,7 @@ class AutoReferenceStage:
             request_version="auto-bundle-request-v1",
             job_id=request.request_id,
             ledger_sha256=ledger.sha256,
-            destination="local",
+            destination=self._destination,
             keywords=tuple(
                 AutoBundleKeyword(
                     requirement_id=item.requirement_id,
@@ -621,7 +715,7 @@ class AutoReferenceStage:
             bundle.owner_principal != frozen.owner_principal
             or bundle.job_id != frozen.job_id
             or bundle.ledger_sha256 != ledger.sha256
-            or bundle.destination != "local"
+            or bundle.destination != self._destination
             or bundle.request_sha256 != frozen.request_sha256
         ):
             return None, "bundle_binding_mismatch"

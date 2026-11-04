@@ -548,6 +548,10 @@ IMPLEMENTATION_FILES = (
     "job_manifest.py",
     # T-GEMINI-EDIT-VLM (decision 526): the Gemini edit planner and verifier stages reach the
     # provider, its ledger and the neutral window refusal from the merged step and the verifier.
+    "gemini_count_route.py",
+    "auto_reference_judge_receipt.py",
+    "capture_directory_guard.py",
+    "reference_judge_providers.py",
     "gemini_merged_primary.py",
     "gemini_visual_transport.py",
     "gemini_vlm_ledger.py",

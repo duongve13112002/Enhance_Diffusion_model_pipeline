@@ -71,6 +71,7 @@ def _references(**updates: Any) -> CorrectionReferenceSettings:
         "max_keywords": 8,
         "max_audit_reference_images": 2,
         "max_identity_reference_images": 2,
+        "judge_provider_id": "local",
         "synthesize_mismatch_edits": False,
         "mismatch_edit_operation": "replace",
         "synthesize_absent_add": False,

@@ -81,12 +81,27 @@ _SHA256: Final = re.compile(r"[0-9a-f]{64}")
 SAM_CROSS_CHECK: Final = "sam_cross_check"
 VLM_CROSS_CHECK: Final = "vlm_cross_check"
 CLAUDE_CROSS_CHECK: Final = "claude_cross_check"
+GEMINI_CROSS_CHECK: Final = "gemini_cross_check"
 UNVERIFIED: Final = "unverified"
 CROSS_CHECK_COUNTERS: Final[Mapping[str, str]] = MappingProxyType(
-    {SAM_CROSS_CHECK: "sam", VLM_CROSS_CHECK: "vlm", CLAUDE_CROSS_CHECK: "claude"}
+    {
+        SAM_CROSS_CHECK: "sam",
+        VLM_CROSS_CHECK: "vlm",
+        CLAUDE_CROSS_CHECK: "claude",
+        GEMINI_CROSS_CHECK: "gemini",
+    }
 )
-RELATIVE_COUNT_METHODS: Final = (SAM_CROSS_CHECK, VLM_CROSS_CHECK, CLAUDE_CROSS_CHECK, UNVERIFIED)
-SourceCounterKind = Literal["vlm", "claude"]
+RELATIVE_COUNT_METHODS: Final = (
+    SAM_CROSS_CHECK,
+    VLM_CROSS_CHECK,
+    CLAUDE_CROSS_CHECK,
+    GEMINI_CROSS_CHECK,
+    UNVERIFIED,
+)
+SourceCounterKind = Literal["vlm", "claude", "gemini"]
+# Protocol-bound: the call-based SOURCE counters a stored record may name (an exact allowlist; a
+# retired or differently spelled kind is never reusable).
+SOURCE_COUNTER_KINDS: Final[tuple[SourceCounterKind, ...]] = ("vlm", "claude", "gemini")
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +116,7 @@ class SourceCounterIdentity:
     sha256: str
 
     def __post_init__(self) -> None:
-        if self.kind not in ("vlm", "claude") or not (
+        if self.kind not in SOURCE_COUNTER_KINDS or not (
             isinstance(self.sha256, str) and _SHA256.fullmatch(self.sha256)
         ):
             raise ValueError("source counter identity is invalid")
@@ -205,10 +220,8 @@ class CountSourceRecord(BaseModel):
     reused: StrictBool
     # Monotonic seconds of the SAM call (shared by the queries of one batch) or of the reuse.
     elapsed_seconds: StrictFloat = Field(ge=0)
-    # A vlm or claude counter only (decision 317(3)); omitted from a SAM record's dump.
-    counter: Literal["vlm", "claude"] | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    # A vlm, claude or gemini counter only (decision 317(3)); omitted from a SAM record's dump.
+    counter: SourceCounterKind | None = Field(default=None, exclude_if=lambda value: value is None)
     counter_identity_sha256: Sha256Digest | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -789,8 +802,10 @@ __all__ = [
     "CLAUDE_CROSS_CHECK",
     "COUNT_SOURCE_SCHEMA",
     "CROSS_CHECK_COUNTERS",
+    "GEMINI_CROSS_CHECK",
     "RELATIVE_COUNT_METHODS",
     "SAM_CROSS_CHECK",
+    "SOURCE_COUNTER_KINDS",
     "UNVERIFIED",
     "VLM_CROSS_CHECK",
     "CountSourceRecord",

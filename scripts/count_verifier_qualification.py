@@ -9,7 +9,8 @@
     Run every claim of the registered set once through the configured count route
     (``--route`` must equal ``count_verification.route``; this build qualifies ``vlm``, the
     Qwen ``VisualVerifier.verify_live``; ``claude``, one labelled ``primary_count_route``
-    Claude call per claim; and ``sam``, SAM 3 counts of each claim's English concept) and
+    Claude call per claim; ``gemini``, one ledger-budgeted ``count`` stage call of the
+    ``gemini_vlm`` window per claim; and ``sam``, SAM 3 counts of each claim's English concept) and
     write the hash-bound ``/2`` report to a new file under ``runs/``. Prints one JSON line
     with the report path, its ``report_sha256``, the verdict and the run's false-attestation
     count. Requires ``--confirm-live``.
@@ -65,6 +66,7 @@ _ROUTE_GROUPS: dict[str, tuple[str, ...]] = {
     "vlm": ("vlm_qwen_gguf",),
     "sam": ("sam3", "vlm_qwen_gguf"),
     "claude": (),
+    "gemini": (),
 }
 
 
@@ -115,6 +117,44 @@ def _claude_reader(
         if capacity.refusal is not None:
             raise CountQualificationError(
                 "the Claude budget cannot run the whole batch before its first call: "
+                + json.dumps(capacity.as_record(), sort_keys=True)
+            )
+        record = {"preflight": capacity.as_record(), "run_id": run_id}
+        print(json.dumps(record, sort_keys=True), file=sys.stderr)
+
+    return reader, preflight
+
+
+def _gemini_reader(
+    resolved: ResolvedRuntimeSettings, set_sha256: str
+) -> tuple[CountVerifier, Callable[[tuple[VisualVerificationRequest, ...]], None]]:
+    """The gemini counter and its whole-batch preflight (decision 555 part 1A).
+
+    Read-only and advisory: every claim must be on the pinned job manifest (else its call is
+    refused at admission) and the window, day, stage and USD caps must hold the whole batch;
+    each call's reservation stays authoritative.
+    """
+
+    from image_correction.count_qualification import CountQualificationError
+    from image_correction.gemini_count_route import gemini_count_reader_from_settings
+
+    run_id = secrets.token_hex(6)
+    reader = gemini_count_reader_from_settings(
+        resolved,
+        job_id_of=lambda request: f"count-qual.{set_sha256[:12]}.{run_id}.{request.request_id}",
+    )
+
+    def preflight(requests: tuple[VisualVerificationRequest, ...]) -> None:
+        missing = reader.unregistered(requests)
+        if missing:
+            raise CountQualificationError(
+                f"{len(missing)} claim(s) are not on the pinned gemini job manifest, "
+                f"first: {missing[0]}"
+            )
+        capacity = reader.batch_capacity(requests)
+        if capacity.refusal is not None:
+            raise CountQualificationError(
+                "the Gemini window cannot run the whole batch before its first call: "
                 + json.dumps(capacity.as_record(), sort_keys=True)
             )
         record = {"preflight": capacity.as_record(), "run_id": run_id}
@@ -174,6 +214,7 @@ def command_run(args: argparse.Namespace) -> int:
     )
     from image_correction.gpu_preflight import RunBinding, enforce_preflight, runtime_gpu_ids
     from image_correction.visual_composition import qwen_visual_verifier_from_settings
+    from image_correction.vlm_providers import ProviderSetupError
 
     if not args.confirm_live:
         return _refused(ValueError("run makes live verifier calls; pass --confirm-live"))
@@ -213,18 +254,22 @@ def command_run(args: argparse.Namespace) -> int:
         # the run with nothing else in flight; a local route names its concurrency.
         concurrency = args.concurrency
         if concurrency is None:
-            if args.route != "claude":
+            if args.route not in ("claude", "gemini"):
                 raise CountQualificationError("--concurrency (at least 1) is required")
             concurrency = 1
         # Refuses an unqualifiable route by name before any server starts.
         route_identity(resolved.settings)
         preflight = None
         verifier: CountVerifier
-        if args.route == "claude":
+        if args.route in ("claude", "gemini"):
             qualification = block.qualification if block is not None else None
             if qualification is None:
                 raise CountQualificationError("count_verification.qualification is not configured")
-            verifier, preflight = _claude_reader(resolved, qualification.set_sha256)
+            verifier, preflight = (
+                _claude_reader(resolved, qualification.set_sha256)
+                if args.route == "claude"
+                else _gemini_reader(resolved, qualification.set_sha256)
+            )
         elif args.route != "sam":
             verifier, transport = qwen_visual_verifier_from_settings(resolved)
             close = transport.close
@@ -233,6 +278,7 @@ def command_run(args: argparse.Namespace) -> int:
         ConfigurationError,
         ClaudeSetupError,
         ClaudeLedgerError,
+        ProviderSetupError,
         ValueError,
     ) as error:
         return _refused(error)
@@ -251,7 +297,13 @@ def command_run(args: argparse.Namespace) -> int:
                 )
             )
         digest = write_report(report, output)
-    except (CountQualificationError, ClaudeSetupError, ClaudeLedgerError, ValueError) as error:
+    except (
+        CountQualificationError,
+        ClaudeSetupError,
+        ClaudeLedgerError,
+        ProviderSetupError,
+        ValueError,
+    ) as error:
         return _refused(error)
     finally:
         if close is not None:
@@ -364,7 +416,7 @@ def _parser() -> argparse.ArgumentParser:
         "--route",
         required=True,
         choices=REPORT_ROUTE_KINDS,
-        help="the profile's count_verification.route (run qualifies vlm, claude, sam)",
+        help="the profile's count_verification.route (run qualifies vlm, claude, gemini, sam)",
     )
     run.add_argument("--set", required=True, help="project-relative registered set file")
     run.add_argument("--output", required=True, help="new report file under runs/")
@@ -372,7 +424,7 @@ def _parser() -> argparse.ArgumentParser:
         "--concurrency",
         type=int,
         default=None,
-        help="calls in flight (at least 1); required for local routes, default 1 for claude",
+        help="calls in flight (at least 1); required for local routes, default 1 for cloud",
     )
     run.add_argument("--confirm-live", action="store_true")
     add_preflight_argument(run)

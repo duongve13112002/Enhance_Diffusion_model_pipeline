@@ -159,7 +159,12 @@ class AutoReferenceKnowledgeClient:
     ) -> RetrievedBundle:
         """Freeze or reread the job's bundle and download every member blob."""
 
-        if not isinstance(request, AutoBundleRequest) or request.destination != "local":
+        # ``cloud`` (decision 555, 1A): a Claude or Gemini reference judge looks at the bundle, so
+        # the service freezes it under the cloud rights (``SEND_TO_CLOUD`` / ``CLOUD_VLM``).
+        if not isinstance(request, AutoBundleRequest) or request.destination not in {
+            "local",
+            "cloud",
+        }:
             raise AutoReferenceClientError("request_invalid")
         try:
             keywords = normalize_auto_bundle_request(

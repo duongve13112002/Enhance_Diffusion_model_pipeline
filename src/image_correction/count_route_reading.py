@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from image_correction.claude_count_route import ClaudeCountReader
     from image_correction.correction_jobs import CorrectionJobStore
     from image_correction.editor_contracts import ImagePayload
+    from image_correction.gemini_count_route import GeminiCountReader
     from image_correction.sam_count_route import (
         ConceptClient,
         SamConceptRecord,
@@ -41,12 +42,14 @@ if TYPE_CHECKING:
 
 # Protocol-bound closed reasons a route reading adds to an unverified exit (R-256, CR5).
 COUNT_ROUTE_CLAUDE_BUDGET_REFUSED: Final = "count_route_claude_budget_refused"
+COUNT_ROUTE_GEMINI_BUDGET_REFUSED: Final = "count_route_gemini_budget_refused"
 COUNT_ROUTE_CLOUD_FORBIDDEN: Final = "count_route_cloud_forbidden"
 COUNT_ROUTE_CALL_FAILED: Final = "count_route_call_failed"
 COUNT_ROUTE_ROW_UNMEASURED: Final = "count_route_row_unmeasured"
 COUNT_ROUTE_REASONS: Final = frozenset(
     {
         COUNT_ROUTE_CLAUDE_BUDGET_REFUSED,
+        COUNT_ROUTE_GEMINI_BUDGET_REFUSED,
         COUNT_ROUTE_CLOUD_FORBIDDEN,
         COUNT_ROUTE_CALL_FAILED,
         COUNT_ROUTE_ROW_UNMEASURED,
@@ -136,6 +139,7 @@ class CountRouteReader(Protocol):
         planner_model_id: str,
         allow_cloud: bool,
         deadline_monotonic: float | None = None,
+        original_prompt_sha256: str | None = None,
     ) -> CountRouteReadings: ...
 
 
@@ -280,7 +284,9 @@ class ClaudeCountRouteReader:
         planner_model_id: str,
         allow_cloud: bool,
         deadline_monotonic: float | None = None,
+        original_prompt_sha256: str | None = None,
     ) -> CountRouteReadings:
+        del original_prompt_sha256  # The Claude window is not keyed on the job's prompt.
         from image_correction.claude_call_ledger import ClaudeLedgerError
         from image_correction.claude_count_route import ClaudeCountBudgetRefusedError
         from image_correction.count_qualification import CountRouteStopError
@@ -318,6 +324,84 @@ class ClaudeCountRouteReader:
             except ClaudeCountBudgetRefusedError:
                 return CountRouteReadings(tuple(readings), COUNT_ROUTE_CLAUDE_BUDGET_REFUSED)
             except (CountRouteStopError, VisualVerifierError):
+                return CountRouteReadings(tuple(readings), COUNT_ROUTE_CALL_FAILED)
+            readings.append(CountRouteReading(row, request, report))
+        return CountRouteReadings(tuple(readings))
+
+
+class GeminiCountRouteReader:
+    """The ``gemini`` route: one labelled ``count`` stage call per row, in order.
+
+    The Claude route's twin on the Gemini ledger (decision 555 part 1A). No call is made when
+    the job forbids the cloud or when the job's remaining count calls cannot read every row (a
+    partial reading never attests, so it would only spend budget). A window refusal mid-job (any
+    cap, the error stop, the USD guard, an unregistered job or digest) stops the reading with
+    ``count_route_gemini_budget_refused``; a failed call or a setup failure stops it with
+    ``count_route_call_failed``. The job's ORIGINAL prompt digest is required: the pinned job
+    manifest is keyed on it, so a missing digest is a refusal, never a guess.
+    """
+
+    def __init__(self, reader: GeminiCountReader) -> None:
+        self._reader = reader
+
+    @property
+    def route_kind(self) -> str:
+        return "gemini"
+
+    async def read(
+        self,
+        *,
+        job_id: str,
+        service_id: str,
+        rows: Sequence[CountRouteRow],
+        source: ImagePayload,
+        candidate: ImagePayload,
+        planner_provider_id: str,
+        planner_model_id: str,
+        allow_cloud: bool,
+        deadline_monotonic: float | None = None,
+        original_prompt_sha256: str | None = None,
+    ) -> CountRouteReadings:
+        from image_correction.gemini_count_route import (
+            GeminiCountBudgetRefusedError,
+            GeminiCountSetupRefusedError,
+        )
+        from image_correction.visual_verifier import VisualVerifierError
+
+        items = tuple(rows)
+        if not items:
+            return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
+        if allow_cloud is not True:
+            return CountRouteReadings((), COUNT_ROUTE_CLOUD_FORBIDDEN)
+        if type(original_prompt_sha256) is not str or not original_prompt_sha256:
+            return CountRouteReadings((), COUNT_ROUTE_GEMINI_BUDGET_REFUSED)
+        spent = await self._reader.calls_spent(job_id)
+        if spent is None or not admits(
+            spent + len(items) * self._reader.attempts_per_call, self._reader.max_calls_per_job
+        ):
+            return CountRouteReadings((), COUNT_ROUTE_GEMINI_BUDGET_REFUSED)
+        readings: list[CountRouteReading] = []
+        for row in items:
+            request = route_row_request(
+                row,
+                job_id=job_id,
+                service_id=service_id,
+                source=source,
+                candidate=candidate,
+                planner_provider_id=planner_provider_id,
+                planner_model_id=planner_model_id,
+                allow_cloud=True,
+            )
+            try:
+                report = await self._reader.verify_for_job(
+                    request,
+                    job_id=job_id,
+                    original_prompt_sha256=original_prompt_sha256,
+                    deadline_monotonic=deadline_monotonic,
+                )
+            except GeminiCountBudgetRefusedError:
+                return CountRouteReadings(tuple(readings), COUNT_ROUTE_GEMINI_BUDGET_REFUSED)
+            except (GeminiCountSetupRefusedError, VisualVerifierError):
                 return CountRouteReadings(tuple(readings), COUNT_ROUTE_CALL_FAILED)
             readings.append(CountRouteReading(row, request, report))
         return CountRouteReadings(tuple(readings))
@@ -371,8 +455,10 @@ class SamCountRouteReader:
         planner_model_id: str,
         allow_cloud: bool,
         deadline_monotonic: float | None = None,
+        original_prompt_sha256: str | None = None,
     ) -> CountRouteReadings:
         del planner_provider_id, planner_model_id, allow_cloud  # Local counter, no planner.
+        del original_prompt_sha256
         items = tuple(rows)
         if not items:
             return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
@@ -508,6 +594,7 @@ class AgreementCountRouteReader:
         planner_model_id: str,
         allow_cloud: bool,
         deadline_monotonic: float | None = None,
+        original_prompt_sha256: str | None = None,
     ) -> CountRouteReadings:
         readings: list[CountRouteReading | SamRouteReading] = []
         for member in self._members:
@@ -521,6 +608,7 @@ class AgreementCountRouteReader:
                 planner_model_id=planner_model_id,
                 allow_cloud=allow_cloud,
                 deadline_monotonic=deadline_monotonic,
+                original_prompt_sha256=original_prompt_sha256,
             )
             readings.extend(result.readings)
             if result.refusal is not None:
@@ -532,6 +620,7 @@ __all__ = [
     "COUNT_ROUTE_CALL_FAILED",
     "COUNT_ROUTE_CLAUDE_BUDGET_REFUSED",
     "COUNT_ROUTE_CLOUD_FORBIDDEN",
+    "COUNT_ROUTE_GEMINI_BUDGET_REFUSED",
     "COUNT_ROUTE_REASONS",
     "COUNT_ROUTE_ROW_UNMEASURED",
     "AgreementCountRouteReader",
@@ -540,6 +629,7 @@ __all__ = [
     "CountRouteReading",
     "CountRouteReadings",
     "CountRouteRow",
+    "GeminiCountRouteReader",
     "SamCountRouteReader",
     "SamRouteReading",
     "candidate_payload",

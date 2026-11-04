@@ -1,8 +1,8 @@
-"""Method B's vlm and claude SOURCE counters (decision 317(3); R3-COUNT-ROUTES slice 2e).
+"""Method B's vlm, claude and gemini SOURCE counters (decision 317(3); R3-COUNT-ROUTES 2e).
 
 A relative COUNT ("add two more mugs") passes method B only when an independent counter
 reads the same SOURCE count M >= 1 as the route (``count_source.cross_check_attests``). With
-``relative_count.source_counter: vlm`` or ``claude`` that counter reads M at automatic
+``relative_count.source_counter: vlm``, ``claude`` or ``gemini`` that counter reads M at automatic
 authorization, before any edit, so both the editor route's F1 lift and F4 compare with the
 same stored record. The verification request cannot carry it (a candidate must differ from
 the source), so the counter makes its own single-image call, ``SOURCE_ENTITY_COUNT_V01``: the
@@ -12,7 +12,9 @@ The call is not qualified: its count can only refuse (the route's own qualified 
 it). Every outcome is a ``CountSourceRecord`` naming the counter, its identity digest and,
 when a reply arrived, the reply digest; nothing here raises for a provider outcome. A
 Claude count is a labelled ``count`` call (trigger ``primary_count_route``) charged to the
-job's count cap and the shared ledger budget, and needs the job's ``policy.allow_cloud``.
+job's count cap and the shared ledger budget, and needs the job's ``policy.allow_cloud``. A
+Gemini count is a ``count`` stage call of the ``gemini_vlm`` window, charged to the same stage,
+the job's count cap and the window, and also needs the job's original prompt digest.
 An earlier answered record of the same job, source, requirement, entity and counter
 identity is reused (decision 305.3), so a re-mint never pays twice.
 """
@@ -46,6 +48,7 @@ from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 if TYPE_CHECKING:
     from image_correction.claude_escalation import ClaudeEscalationController
     from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
+    from image_correction.gemini_vlm_provider import GeminiVlmProvider
     from image_correction.qwen_client import (
         LocalImageAttachment,
         QwenClient,
@@ -138,7 +141,11 @@ def source_counter_identity(settings: RuntimeSettings) -> SourceCounterIdentity 
     Claude count reader's identity (model, SDK revision, label, client settings).
     """
 
-    from image_correction.count_qualification import _translator_identity, claude_route_identity
+    from image_correction.count_qualification import (
+        _translator_identity,
+        claude_route_identity,
+        gemini_route_identity,
+    )
     from image_correction.vlm_selection import identity_digest
 
     block = settings.count_verification
@@ -149,6 +156,8 @@ def source_counter_identity(settings: RuntimeSettings) -> SourceCounterIdentity 
         reader = _translator_identity(settings)
     elif kind == "claude":
         reader = claude_route_identity(settings)
+    elif kind == "gemini":
+        reader = gemini_route_identity(settings)
     else:
         return None
     identity = {
@@ -224,6 +233,7 @@ class SourceCounter(Protocol):
         allow_cloud: bool,
         deadline_monotonic: float,
         attempts: Mapping[str, int] | None = None,
+        original_prompt_sha256: str | None = None,
     ) -> tuple[CountSourceRecord, ...]: ...
 
 
@@ -319,8 +329,10 @@ class VlmSourceCounter:
         allow_cloud: bool,
         deadline_monotonic: float,
         attempts: Mapping[str, int] | None = None,
+        original_prompt_sha256: str | None = None,
     ) -> tuple[CountSourceRecord, ...]:
-        del allow_cloud, attempts  # A local call: no cloud permission and no ledger call id.
+        # A local call: no cloud permission, no ledger call id and no pinned job.
+        del allow_cloud, attempts, original_prompt_sha256
         items = tuple(targets)
         if not items:
             return ()
@@ -482,7 +494,9 @@ class ClaudeSourceCounter:
         allow_cloud: bool,
         deadline_monotonic: float,
         attempts: Mapping[str, int] | None = None,
+        original_prompt_sha256: str | None = None,
     ) -> tuple[CountSourceRecord, ...]:
+        del original_prompt_sha256  # The Claude window is not keyed on the job's prompt.
         items = tuple(targets)
         if not items:
             return ()
@@ -590,6 +604,185 @@ class ClaudeSourceCounter:
         return record(target, _answered(count), count=count, response_sha256=completed.sha256)
 
 
+class GeminiSourceCounter:
+    """``source_counter: gemini``: one ledger-budgeted ``count`` stage call per target, in order.
+
+    The Claude counter's twin on the Gemini ledger (decision 555 part 1A). No call is made
+    when the job forbids the cloud, when the job's ORIGINAL prompt digest is missing (the
+    pinned job manifest is keyed on it), or inside a running event loop: ``counter_refused``.
+    The ledger reserves each call before dispatch under the stage and window caps and the
+    count per-job cap (``count_verification.gemini.max_calls_per_job``); a refusal there, or
+    a credential or setup failure, is ``counter_refused`` and every later target is refused
+    too (a partial read never attests). There is no repair and no retry. A provider failure,
+    a reply that does not validate, an unproven model identity or a late answer is
+    ``counter_failed``. Admission and send run in ONE task (the provider binds the admitted
+    job to the running task).
+    """
+
+    def __init__(
+        self,
+        identity: SourceCounterIdentity,
+        provider: GeminiVlmProvider,
+        *,
+        max_calls_per_job: int | None,
+        timeout_seconds: float,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        from image_correction.gemini_vlm_provider import GeminiVlmProvider
+
+        if identity.kind != "gemini":
+            raise ValueError("the gemini source counter needs a gemini identity")
+        if not isinstance(provider, GeminiVlmProvider):
+            raise ValueError("the gemini source counter needs a Gemini provider")
+        if not valid_limit(max_calls_per_job):
+            raise ValueError("the Gemini count per-job cap must be a positive integer or null")
+        if (
+            type(timeout_seconds) is not float
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
+            raise ValueError("the Gemini source count timeout must be finite and positive")
+        self._identity = identity
+        self._provider = provider
+        self._max_calls_per_job = max_calls_per_job
+        self._timeout = timeout_seconds
+        self._monotonic = monotonic
+
+    @property
+    def identity(self) -> SourceCounterIdentity:
+        return self._identity
+
+    def count(
+        self,
+        targets: Sequence[tuple[str, str]],
+        *,
+        job_id: str,
+        source: SourceImage,
+        allow_cloud: bool,
+        deadline_monotonic: float,
+        attempts: Mapping[str, int] | None = None,
+        original_prompt_sha256: str | None = None,
+    ) -> tuple[CountSourceRecord, ...]:
+        items = tuple(targets)
+        if not items:
+            return ()
+        started = self._monotonic()
+
+        def record(target: tuple[str, str], status: CountSourceStatus, **extra: Any) -> Any:
+            return _record(
+                self._identity,
+                job_id=job_id,
+                source_sha256=source.sha256,
+                target=target,
+                status=status,
+                started=started,
+                monotonic=self._monotonic,
+                **extra,
+            )
+
+        if (
+            allow_cloud is not True
+            or type(original_prompt_sha256) is not str
+            or not original_prompt_sha256
+        ):
+            return tuple(record(target, "counter_refused") for target in items)
+        records: list[CountSourceRecord] = []
+        for index, target in enumerate(items):
+            outcome = self._one(
+                target,
+                job_id,
+                source,
+                deadline_monotonic,
+                record,
+                0 if attempts is None else attempts.get(target[0], 0),
+                original_prompt_sha256,
+            )
+            records.append(outcome)
+            if outcome.status == "counter_refused":
+                records.extend(record(item, "counter_refused") for item in items[index + 1 :])
+                break
+        return tuple(records)
+
+    def _one(
+        self,
+        target: tuple[str, str],
+        job_id: str,
+        source: SourceImage,
+        deadline_monotonic: float,
+        record: Callable[..., CountSourceRecord],
+        attempt: int,
+        original_prompt_sha256: str,
+    ) -> CountSourceRecord:
+        from image_correction.gemini_count_route import (
+            GeminiCountBudgetRefusedError,
+            gemini_source_refusal,
+        )
+        from image_correction.route_a_reply_capture import ReplyCapture
+        from image_correction.vlm_providers import ProviderImage, ProviderRequest
+
+        remaining = _remaining(deadline_monotonic, self._monotonic)
+        if remaining is None:
+            return record(target, "counter_unavailable")
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            # A synchronous counter inside a running loop would block it for the whole call.
+            return record(target, "counter_refused")
+        # The first ask keeps the plain id; a re-ask of an unanswered target is a new ledger
+        # call, counted under the same per-job cap, so a retry cannot exceed the budget.
+        id_parts: tuple[str, ...] = (source.sha256, target[0])
+        if attempt > 0:
+            id_parts += (f"attempt-{attempt}",)
+        budget = min(remaining, self._timeout)
+        user_text = source_count_user_text(target[1])
+
+        async def call() -> Any:
+            provider = self._provider
+            refusal = provider.admission_refusal(
+                allow_cloud=True, original_prompt_sha256=original_prompt_sha256
+            )
+            if refusal is not None:
+                raise GeminiCountBudgetRefusedError(refusal)
+            request = ProviderRequest(
+                call_id=await provider.call_id(
+                    job_id, hashlib.sha256("\x00".join(id_parts).encode("utf-8")).hexdigest()
+                ),
+                prompt_revision=SOURCE_COUNT_REVISION,
+                system_text=_SYSTEM_TEXT,
+                user_text=user_text,
+                schema=dict(SOURCE_COUNT_SCHEMA),
+                images=(ProviderImage(_SOURCE_LABEL, source.media_type, source.data),),
+            )
+            deadline = asyncio.get_running_loop().time() + budget
+            return await provider.complete(
+                request,
+                parse_source_count,
+                job_id=job_id,
+                deadline=deadline,
+                role_cap=self._max_calls_per_job,
+                seen=ReplyCapture(),
+            )
+
+        try:
+            reply = asyncio.run(call())
+        except Exception as error:  # Classified below; never a crash.
+            return record(
+                target, "counter_refused" if gemini_source_refusal(error) else "counter_failed"
+            )
+        if _remaining(deadline_monotonic, self._monotonic) is None:
+            return record(target, "counter_failed")
+        if not reply.identity_verified:
+            # Billed, but a reply that does not prove the profile's model is no evidence.
+            return record(target, "counter_failed")
+        try:
+            count = parse_source_count(json.loads(reply.content))
+        except Exception:
+            return record(target, "counter_failed", response_sha256=reply.sha256)
+        return record(target, _answered(count), count=count, response_sha256=reply.sha256)
+
+
 def run_counter_sources(
     counter: SourceCounter,
     *,
@@ -600,6 +793,7 @@ def run_counter_sources(
     deadline_monotonic: float,
     prior: Iterable[CountSourceRecord] = (),
     monotonic: Callable[[], float] = time.monotonic,
+    original_prompt_sha256: str | None = None,
 ) -> tuple[CountSourceRecord, ...]:
     """Count each target with ``counter``, or reuse an equal earlier answered record.
 
@@ -642,6 +836,7 @@ def run_counter_sources(
             source=source,
             allow_cloud=allow_cloud,
             deadline_monotonic=deadline_monotonic,
+            original_prompt_sha256=original_prompt_sha256,
             attempts={
                 target[0]: sum(
                     1
@@ -708,6 +903,22 @@ def source_counter_from_settings(resolved: ResolvedRuntimeSettings) -> SourceCou
         return None
     if identity.kind == "vlm":
         return VlmSourceCounter(identity, verification_client_context(resolved))
+    if identity.kind == "gemini":
+        # Lazy: the Gemini provider imports the SDK, so only a gemini counter pays for it.
+        from image_correction.gemini_count_route import (
+            GEMINI_COUNT_SOURCE_CALL_PREFIX,
+            gemini_count_provider,
+        )
+
+        gemini = block.gemini
+        if gemini is None:  # Unreachable: the validator requires the block for this counter.
+            raise ValueError("count_verification.gemini is not configured")
+        return GeminiSourceCounter(
+            identity,
+            gemini_count_provider(resolved, call_prefix=GEMINI_COUNT_SOURCE_CALL_PREFIX),
+            max_calls_per_job=gemini.max_calls_per_job,
+            timeout_seconds=float(gemini.timeout_seconds),
+        )
     from image_correction.claude_escalation import escalation_controller_from_settings
     from image_correction.claude_settings import CLAUDE_COUNT_ROLE
 
@@ -733,6 +944,7 @@ __all__ = [
     "SOURCE_COUNT_REVISION",
     "SOURCE_COUNT_SCHEMA",
     "ClaudeSourceCounter",
+    "GeminiSourceCounter",
     "SourceCounter",
     "SourceImage",
     "VlmSourceCounter",

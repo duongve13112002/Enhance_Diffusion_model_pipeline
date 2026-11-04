@@ -340,6 +340,7 @@ vlm:
   enhancement:
     mode: "off"  # off | caller_supplied | vlm (R-184, R-187, R-188); quote off
     verify_caller_supplied: false
+    provider_id: local
     calls_per_request: 1
     verification_calls_per_request: 1
     call_timeout_seconds: 30.0

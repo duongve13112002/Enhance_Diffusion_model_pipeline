@@ -61,6 +61,16 @@ _RESERVATION_REFUSALS: Final = frozenset(
 )
 
 
+def reservation_refused(error: BaseException) -> bool:
+    """Whether ``error`` is the ledger's refusal of a reservation for a ceiling (window, USD or
+    call caps): nothing was sent and nothing was counted."""
+
+    return (
+        isinstance(error, PlannerProviderError)
+        and error.escalation_failure_code in _RESERVATION_REFUSALS
+    )
+
+
 def _accept_any(payload: Mapping[str, Any]) -> None:
     """The verifier parses and validates its own output; the provider only reads JSON."""
 
@@ -78,13 +88,19 @@ class GeminiVisualVerifierTransport:
         allow_cloud: bool,
         job_id: str,
         original_prompt_sha256: str,
+        role_cap: int | None = None,
     ) -> None:
+        from image_correction.call_limits import valid_limit
         from image_correction.visual_composition import VisualEvidenceStore
 
         if not isinstance(provider, GeminiVlmProvider):
             raise ValueError("the Gemini verifier transport needs a Gemini provider")
         if type(job_id) is not str or not job_id or type(original_prompt_sha256) is not str:
             raise ValueError("the Gemini verifier transport needs the job's identity")
+        if not valid_limit(role_cap):
+            raise ValueError("the Gemini verifier stage cap must be a positive integer or null")
+        # The stage's own per-job cap in the ledger reservation (``None``: no per-stage cap).
+        self._role_cap = role_cap
         self._provider = provider
         self._allow_cloud = allow_cloud is True
         self._job_id = job_id
@@ -124,16 +140,8 @@ class GeminiVisualVerifierTransport:
                 raise WindowRefusedError(PROVIDER_GEMINI, "arm_job_not_registered")
             if refusal is not None:
                 raise ValueError("Request policy forbids cloud verification")
-            request = ProviderRequest(
-                call_id=await self._provider.call_id(self._job_id, call.request_id),
-                prompt_revision=str(call.prompt_revision),
-                system_text=call.system_text,
-                user_text=call.user_text,
-                schema=_thaw(call.response_schema),
-                images=tuple(
-                    ProviderImage(image.label, image.media_type, _bytes(image.content))
-                    for image in call.images
-                ),
+            request = visual_provider_request(
+                call, await self._provider.call_id(self._job_id, call.request_id)
             )
             loop = asyncio.get_running_loop()
             remaining = self._provider.timeout_seconds
@@ -145,11 +153,11 @@ class GeminiVisualVerifierTransport:
                     _accept_any,
                     job_id=self._job_id,
                     deadline=loop.time() + remaining,
-                    role_cap=None,
+                    role_cap=self._role_cap,
                     seen=ReplyCapture(),
                 )
             except PlannerProviderError as error:
-                if error.escalation_failure_code in _RESERVATION_REFUSALS:
+                if reservation_refused(error):
                     # The ledger refused before reserving: no call was made.
                     raise WindowRefusedError(PROVIDER_GEMINI, WINDOW_EXHAUSTED_CODE) from None
                 raise
@@ -202,6 +210,22 @@ class GeminiVisualVerifierTransport:
             self._closed = True
             for task, loop in self._active.items():
                 loop.call_soon_threadsafe(task.cancel)
+
+
+def visual_provider_request(call: VisualVerifierCall, call_id: str) -> ProviderRequest:
+    """The provider request one verifier call sends (shared with the read-only pre-pricing)."""
+
+    return ProviderRequest(
+        call_id=call_id,
+        prompt_revision=str(call.prompt_revision),
+        system_text=call.system_text,
+        user_text=call.user_text,
+        schema=_thaw(call.response_schema),
+        images=tuple(
+            ProviderImage(image.label, image.media_type, _bytes(image.content))
+            for image in call.images
+        ),
+    )
 
 
 def _thaw(node: object) -> Any:
@@ -260,4 +284,6 @@ __all__ = [
     "GEMINI_EVIDENCE_SOURCE",
     "GeminiVisualVerifierTransport",
     "edit_gemini_transport",
+    "reservation_refused",
+    "visual_provider_request",
 ]

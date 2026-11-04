@@ -15,6 +15,11 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
 
+from image_correction.capture_directory_guard import (
+    NO_NEIGHBOURS,
+    CaptureNeighbours,
+    write_site_refusal,
+)
 from image_correction.paths import ProjectPaths
 from image_correction.planner_schema_diagnostics import PlannerSchemaClassification
 from image_correction.requirement_ledger import PlannerCaptureLabel
@@ -59,23 +64,38 @@ def reply_sha256(content: str) -> str:
 class PlannerFailureCapture:
     """Writes a failing reply once; a failure to write is a label, never an exception."""
 
-    def __init__(self, paths: ProjectPaths, directory: str) -> None:
+    def __init__(
+        self,
+        paths: ProjectPaths,
+        directory: str,
+        neighbours: CaptureNeighbours = NO_NEIGHBOURS,
+    ) -> None:
         self._paths = paths
         self._directory = directory
+        self._neighbours = neighbours
         # Refuse an outside or non-``runs`` directory at composition, before any reply exists.
         paths.resolve(directory, approved_directories={"runs"})
 
-    def save(self, reply: FailedReply, *, max_bytes: int) -> PlannerCaptureLabel:
-        """Write ``<response sha256>.json`` with ``xb``; an existing file is left untouched."""
+    def save(
+        self, reply: FailedReply, *, max_bytes: int, output_directory: str | None = None
+    ) -> PlannerCaptureLabel:
+        """Write ``<response sha256>.json`` with ``xb``; an existing file is left untouched.
+
+        ``output_directory`` is a request's run directory when the caller knows one (planning
+        does not); a capture directory that equals, contains or sits inside it, or any configured
+        neighbour, writes nothing.
+        """
 
         try:
-            label = self._write(reply, max_bytes)
+            label = self._write(reply, max_bytes, output_directory)
         except Exception:  # Any write error: planning continues exactly as without capture.
             label = "failed"
         _LOG.info("planner schema failure capture: %s", label)
         return label
 
-    def _write(self, reply: FailedReply, max_bytes: int) -> PlannerCaptureLabel:
+    def _write(
+        self, reply: FailedReply, max_bytes: int, output_directory: str | None
+    ) -> PlannerCaptureLabel:
         if SHA256_PATTERN.fullmatch(reply.sha256) is None or reply_sha256(reply.content) != (
             reply.sha256
         ):
@@ -85,9 +105,18 @@ class PlannerFailureCapture:
         if len(record) > max_bytes:
             return "too_large"
         directory = self._paths.resolve(self._directory, approved_directories={"runs"})
+        root = self._paths.root
+        if write_site_refusal(
+            root, directory, neighbours=self._neighbours, output_directory=output_directory
+        ):
+            return "failed"
         directory.mkdir(parents=True, exist_ok=True)
         # Resolve again after creation so a link planted in the directory is caught.
         directory = self._paths.resolve(directory, approved_directories={"runs"})
+        if write_site_refusal(
+            root, directory, neighbours=self._neighbours, output_directory=output_directory
+        ):
+            return "failed"
         target = self._paths.resolve(
             directory / f"{reply.sha256}.json", approved_directories={"runs"}
         )
@@ -130,10 +159,16 @@ def _record(reply: FailedReply) -> bytes:
 
 
 def planner_failure_capture_from_settings(
-    paths: ProjectPaths, planner: RequirementPlannerSettings | None
+    paths: ProjectPaths,
+    planner: RequirementPlannerSettings | None,
+    neighbours: CaptureNeighbours = NO_NEIGHBOURS,
 ) -> PlannerFailureCapture | None:
-    """The writer a profile selects, or ``None`` when the switch is off or there is no planner."""
+    """The writer a profile selects, or ``None`` when the switch is off or there is no planner.
+
+    ``neighbours`` are the profile's other owned directories (``RuntimeSettings
+    .capture_neighbours()``); the writer compares them by resolved path at every write.
+    """
 
     if planner is None or not planner.schema_failure_capture.enabled:
         return None
-    return PlannerFailureCapture(paths, planner.schema_failure_capture.directory)
+    return PlannerFailureCapture(paths, planner.schema_failure_capture.directory, neighbours)

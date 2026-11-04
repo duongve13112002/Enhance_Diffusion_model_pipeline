@@ -702,18 +702,23 @@ MERGED_DIGESTS = {
     # (the digests before: dev+bare 4ba2789f..., arm412 52bc64be..., base439 a74219a5...,
     # pc_r1 44cad68a..., pc_r2 86ecd380..., local c2afb6b6..., linux-h200+bare a472872b...,
     # arm412 227ce459...).
-    "dev+bare": "8e41519859a792aea354da298bbbaf498784490464bfff921af545950eaec305",
-    "dev+arm412": "d0622eec1a03313bd3f9ce55e83551a551ed6e4fb0fe704eae669e185567c682",
-    "dev+base439": "f12462ea7862a6f38be1cb4b05661798ea0a29631d3c2d4577b0b1cd6e8dfc3c",
-    "dev+pc_r1": "178eb5b4bfd82946aece57e4261169765faa408d319f5fc7df98e24194f7bca4",
-    "dev+pc_r2": "7acd37787e68bc43e9ce6a5fcec4b4a0cce0da0f42c66df75fe7f8f054f71a95",
-    "dev+local": "f1383856a7bf2aac9cdbd4b386472ae8af89166bb51a34a92b9340fb18301cd7",
+    # T-VLM-GAPS-1A (decision 555 part 1A): the required ``vlm.enhancement.provider_id`` (local)
+    # moved all eight alone; the test deletes it first, so every older pin still reproduces (the
+    # digests before: dev+bare 8e415198..., arm412 d0622eec..., base439 f12462ea..., pc_r1
+    # 178eb5b4..., pc_r2 7acd3778..., local f1383856..., linux-h200+bare 8a70712b..., arm412
+    # b9a72f8c...).
+    "dev+bare": "9ce1b28807e1fd2d7f5611734367884447f59fa909cf04db9bcb513f929461fa",
+    "dev+arm412": "7253b3f1380f5c818b8be748ee97d80b3f513e330560e171ee1b6200c83aa50b",
+    "dev+base439": "343bc25d115701132fc092721561ef9cad287c61ec58691091fd769085033ba2",
+    "dev+pc_r1": "37bc099bbceb37d0281b1a93bbbb1392fedb91b64f9bebf65a65f746e1ce0d50",
+    "dev+pc_r2": "413b59bdd4a5babd624eceb1c685b06f5bcbe6c556f036645996689c3d4f3223",
+    "dev+local": "f44591902f4e81ccbce5eb59a5e65503cfc6b86235234111da799239fce37e7e",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "8a70712b96e96fb1e61dc96e1594aa0b07dd203403df057ad8245a61536765f8",
-    "linux-h200+arm412": "b9a72f8cca5153d7cf87591fcbcd318531b410265f0d36c4359cfc87bcf5cb5c",
+    "linux-h200+bare": "153a7e4eab45ef15b6954ea2c5277ae27a7d241e4849868494cc43ae7fe1df83",
+    "linux-h200+arm412": "d63d4ee3f2add6bf5feaf0997ef9153e3dd75eba4f4ded2c00c789733433c780",
 }
 # The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition; since
 # decision 540 they still carry the per-role inference table (the test reverts it afterwards).
@@ -828,6 +833,9 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
     payload = runtime_settings_identity_payload(settings)
+    # T-VLM-GAPS-1A (decision 555 part 1A): the enhancement provider (local) is the last key.
+    assert payload["vlm"]["enhancement"]["provider_id"] == "local"
+    del payload["vlm"]["enhancement"]["provider_id"]
     # T-SCHEMA-DIAG (decision 551): the required planner capture leaf (off, a ``runs/`` directory)
     # is the last key of every composition that has a planner.
     planner = payload.get("requirement_planner")

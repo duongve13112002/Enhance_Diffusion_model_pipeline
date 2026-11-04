@@ -21,7 +21,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import tzinfo
@@ -169,6 +169,33 @@ class GeminiVlmWindowStatus:
     @property
     def limit_label(self) -> str:
         return limit_label(self.ceiling)
+
+
+@dataclass(frozen=True, slots=True)
+class GeminiBatchCapacity:
+    """What ``batch_capacity`` found: the planned batch, what the ledger already counts and the
+    first limit the batch would pass (``refusal`` is ``None`` when it fits). Advisory only."""
+
+    calls: int
+    attempts: int
+    window_used: int
+    day_attempts_used: int
+    stage_attempts_used: int
+    errors_held: int
+    usd_worst_case: float
+    refusal: str | None
+
+    def as_record(self) -> dict[str, object]:
+        return {
+            "calls": self.calls,
+            "attempts": self.attempts,
+            "window_used": self.window_used,
+            "day_attempts_used": self.day_attempts_used,
+            "stage_attempts_used": self.stage_attempts_used,
+            "errors_held": self.errors_held,
+            "usd_worst_case": self.usd_worst_case,
+            "refusal": self.refusal,
+        }
 
 
 def _admission(settings: GeminiVlmSettings, manifest: GeminiJobManifest) -> GeminiWindowAdmission:
@@ -605,6 +632,91 @@ class GeminiVlmCallLedger:
             state = self._windows.status(connection, decision)
         return None if state is None else GeminiVlmWindowStatus(decision, *state)
 
+    def batch_capacity(self, stage: str, calls: Sequence[GeminiUsdCall]) -> GeminiBatchCapacity:
+        """Read-only advisory: whether ``calls`` of ``stage`` would fit the window, the day caps,
+        the stage limit, the API-error stop and the USD guard if they were reserved now.
+
+        Nothing is reserved or written. The reservation of each call stays authoritative (it checks
+        again inside its own transaction, and another runner can take the room in between), so a
+        batch that fits here can still be refused later and a refusal here is never a pass.
+        The per-job caps are not part of it: they belong to the job ids the reservations name.
+        """
+
+        if (
+            stage not in GEMINI_VLM_STAGES
+            or stage not in self._settings.stages
+            or not calls
+            or any(
+                not isinstance(item, GeminiUsdCall) or item.model_id != self._settings.model
+                for item in calls
+            )
+        ):
+            raise GeminiVlmLedgerError()
+        settings = self._settings
+        now = self._now()
+        since = now - settings.day_window_seconds
+        try:
+            zone = resolve_time_zone(settings.usd.time_zone)
+            price = price_for(settings.usd, settings.model)
+            worst_case = sum((worst_case_cost(price, item) for item in calls), Fraction(0))
+        except GeminiVlmError:
+            raise GeminiVlmLedgerError() from None
+        spend = ",".join("?" for _ in _SPEND_STATES)
+        held = ",".join("?" for _ in _ERROR_HELD_STATES)
+        with self._transaction() as connection:
+            self._check_rows(connection)
+            window = self._windows.status(connection, self._admission.authorizing_decision)
+            day_spent = int(
+                connection.execute(
+                    "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
+                    f"WHERE reserved_at > ? AND state IN ({spend})",
+                    (since, *_SPEND_STATES),
+                ).fetchone()[0]
+            )
+            stage_spent = int(
+                connection.execute(
+                    "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
+                    f"WHERE reserved_at > ? AND stage=? AND state IN ({spend})",
+                    (since, stage, *_SPEND_STATES),
+                ).fetchone()[0]
+            )
+            errors_held = int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM gemini_vlm_reservations "
+                    f"WHERE reserved_at > ? AND state IN ({held})",
+                    (since, *_ERROR_HELD_STATES),
+                ).fetchone()[0]
+            )
+            status = usd_budget.evaluate_usd(
+                settings.usd, zone, now, self._usd_spends(connection), worst_case
+            )
+        weight = sum(item.attempts for item in calls)
+        ceiling = self._admission.ceiling if window is None else window[1]
+        window_used = 0 if window is None else window[2]
+        refusal: str | None = None
+        if not admits(window_used + len(calls), ceiling):
+            refusal = "window_short"
+        elif not admits(day_spent + weight, settings.max_calls_per_day) or not admits(
+            day_spent + weight, settings.max_calls_per_key_per_day
+        ):
+            refusal = "day_calls_short"
+        elif not admits(stage_spent + weight, settings.stage_limit(stage)):
+            refusal = "stage_calls_short"
+        elif errors_held >= settings.max_api_errors:
+            refusal = "api_error_stop"
+        elif status.refusal is not None:
+            refusal = str(status.refusal)
+        return GeminiBatchCapacity(
+            calls=len(calls),
+            attempts=weight,
+            window_used=window_used,
+            day_attempts_used=day_spent,
+            stage_attempts_used=stage_spent,
+            errors_held=errors_held,
+            usd_worst_case=float(worst_case),
+            refusal=refusal,
+        )
+
     def limit_history(self) -> list[dict[str, object]]:
         """Read-only: every limit the window was opened or changed to, oldest first."""
 
@@ -648,18 +760,51 @@ class GeminiVlmCallLedger:
             ).fetchall()
         return {str(state): int(count) for state, count in rows}
 
-    def job_calls(self, job_id: str) -> int:
+    def job_calls(self, job_id: str, *, stage: str | None = None) -> int:
         """Read-only: every row the job holds, whatever its state (a stage treats a job that holds
-        rows as a resumed run and never spends its calls twice)."""
+        rows as a resumed run and never spends its calls twice).
 
-        if not isinstance(job_id, str) or not _IDENTIFIER.fullmatch(job_id):
+        ``stage`` restricts the count to that stage's rows: a stage's resumed-run test must not
+        be moved by the rows another stage booked under the same job id."""
+
+        if (
+            not isinstance(job_id, str)
+            or not _IDENTIFIER.fullmatch(job_id)
+            or not (stage is None or stage in GEMINI_VLM_STAGES)
+        ):
             raise GeminiVlmLedgerError()
         with self._transaction() as connection:
             self._check_rows(connection)
-            row = connection.execute(
-                "SELECT COUNT(*) FROM gemini_vlm_reservations WHERE job_id=?", (job_id,)
-            ).fetchone()
+            if stage is None:
+                row = connection.execute(
+                    "SELECT COUNT(*) FROM gemini_vlm_reservations WHERE job_id=?", (job_id,)
+                ).fetchone()
+            else:
+                row = connection.execute(
+                    "SELECT COUNT(*) FROM gemini_vlm_reservations WHERE job_id=? AND stage=?",
+                    (job_id, stage),
+                ).fetchone()
         return int(row[0])
+
+    def job_call_ids(self, job_id: str, *, stage: str) -> tuple[str, ...]:
+        """Read-only: the call id of every row ``stage`` booked under ``job_id``, in any state.
+
+        A receipt that names a call must name one of these rows (decision 555, 1A): a call id of
+        another job, another stage or no row at all is not evidence of a ledger-counted call."""
+
+        if (
+            not isinstance(job_id, str)
+            or not _IDENTIFIER.fullmatch(job_id)
+            or stage not in GEMINI_VLM_STAGES
+        ):
+            raise GeminiVlmLedgerError()
+        with self._transaction() as connection:
+            self._check_rows(connection)
+            rows = connection.execute(
+                "SELECT call_id FROM gemini_vlm_reservations WHERE job_id=? AND stage=?",
+                (job_id, stage),
+            ).fetchall()
+        return tuple(str(row[0]) for row in rows)
 
     def dispatch(self, reservation: GeminiVlmReservation) -> None:
         with self._transaction() as connection:
@@ -745,6 +890,7 @@ def _usage_of(receipt_json: object) -> GeminiUsage | None:
 
 
 __all__ = [
+    "GeminiBatchCapacity",
     "GeminiVlmBudgetExhaustedError",
     "GeminiVlmCallLedger",
     "GeminiVlmCallState",
