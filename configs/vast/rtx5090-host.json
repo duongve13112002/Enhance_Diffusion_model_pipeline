@@ -107,7 +107,7 @@
       {
         "id": "embedding-qwen3",
         "manifests": [
-          "configs/artifacts/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3.json"
+          "configs/artifacts/qwen3-vl-embedding-2b-9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda.json"
         ],
         "weights_bytes": 0,
         "activation_mib": 1024,
@@ -233,7 +233,7 @@
     "flux_transformer_gguf_manifest": "configs/artifacts/flux2-klein-transformer-q4-k-m-0084d1df98e2e2137fe776d55170bc4792ec1d66.json",
     "flux_transformer_gguf": "models/editors/flux2-klein-native-mask/transformer/flux-2-klein-4b-Q4_K_M.gguf",
     "sdxl_manifest": "configs/artifacts/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e.json",
-    "embedding_manifest": "configs/artifacts/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3.json",
+    "embedding_manifest": "configs/artifacts/qwen3-vl-embedding-2b-9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda.json",
     "vlm_fp8_snapshot_manifest": "configs/artifacts/qwen3.8-27b-fp8-017b9c7af6b5689d5dd426a76e0bc077eb5ca20a.json",
     "vlm_fp8_snapshot_dir": "models/external/qwen3.8-27b-fp8",
     "restorer_manifest": "configs/artifacts/vn-diacritic-vit5-base-30ea5a9e4a0b9436e18915fd4dbb5876eaee7325.json",
@@ -329,7 +329,7 @@
     {"id": "editor-deps", "phase": "bootstrap", "title": "Install the editor profile, WeeLLM (--no-deps) and re-check the package", "minutes": 8, "timeout_minutes": 40, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--host-profile", "{host_profile}", "--only", "editor-deps"], "requires_files": [], "requires_credentials": [], "depends_on": ["profile"], "blocking": false, "fallback": "managed FLUX.2, Qwen-Image and SDXL steps become not_run; VLM, SAM3 and embedding steps still run"},
     {"id": "artifacts-vlm", "phase": "bootstrap", "title": "Download Qwen3.8-27B + projector and build llama.cpp b10883 (sm_89)", "minutes": 22, "timeout_minutes": 70, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--host-profile", "{host_profile}", "--only", "artifacts-vlm"], "requires_files": [], "requires_credentials": [], "depends_on": ["profile"], "blocking": true, "fallback": "stop: no VLM, no planner; report cmake or hash error", "parallel_group": "fetch"},
     {"id": "artifacts-sam3", "phase": "bootstrap", "title": "Download the facebook/sam3 bf16 snapshot (gated, HF token)", "minutes": 5, "timeout_minutes": 40, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--host-profile", "{host_profile}", "--only", "artifacts-sam3"], "requires_files": [], "requires_credentials": [".secrets/huggingface.token"], "depends_on": ["profile"], "blocking": false, "fallback": "SAM3 steps become not_run", "parallel_group": "fetch"},
-    {"id": "artifacts-embedding", "phase": "bootstrap", "title": "Download the Qwen3-Embedding-0.6B snapshot (run in bf16)", "minutes": 3, "timeout_minutes": 30, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--host-profile", "{host_profile}", "--only", "artifacts-embedding"], "requires_files": [], "requires_credentials": [], "depends_on": ["profile"], "blocking": false, "fallback": "embedding steps become not_run", "parallel_group": "fetch"},
+    {"id": "artifacts-embedding", "phase": "bootstrap", "title": "Download the Qwen3-VL-Embedding-2B snapshot (run in bf16)", "minutes": 6, "timeout_minutes": 30, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--host-profile", "{host_profile}", "--only", "artifacts-embedding"], "requires_files": [], "requires_credentials": [], "depends_on": ["profile"], "blocking": false, "fallback": "embedding steps become not_run", "parallel_group": "fetch"},
     {"id": "artifacts-sdxl", "phase": "bootstrap", "title": "Download the SDXL inpainting snapshot", "minutes": 8, "timeout_minutes": 40, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--host-profile", "{host_profile}", "--only", "artifacts-sdxl"], "requires_files": [], "requires_credentials": [], "depends_on": ["profile"], "blocking": false, "fallback": "SDXL steps become not_run", "parallel_group": "fetch"},
     {"id": "artifacts-flux", "phase": "bootstrap", "title": "Download FLUX.2 Klein 4B components, Q4_K_M transformer, Q5_K_M text encoder", "minutes": 8, "timeout_minutes": 40, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--host-profile", "{host_profile}", "--only", "artifacts-flux"], "requires_files": [], "requires_credentials": [], "depends_on": ["editor-deps"], "blocking": false, "fallback": "FLUX.2 managed steps and the vLLM FLUX GGUF step become not_run", "parallel_group": "fetch"},
     {"id": "artifacts-qwen21", "phase": "bootstrap", "title": "Download Qwen-Image-2.1 package (metadata, Q4_K_M, int8 text encoder, F32 VAE)", "minutes": 14, "timeout_minutes": 60, "gpu": false, "heavy": null, "command": ["bash", "scripts/vast/bootstrap.sh", "--host-profile", "{host_profile}", "--only", "artifacts-qwen21"], "requires_files": [], "requires_credentials": [], "depends_on": ["editor-deps"], "blocking": false, "fallback": "Qwen-Image managed steps and the SGLang GGUF transformer become not_run", "parallel_group": "fetch"},

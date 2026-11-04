@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import json
 import struct
 from collections.abc import Callable, Sequence
@@ -540,8 +541,14 @@ def create_managed_embedding_app(
                     )
                 assert image_limits is not None
                 try:
+                    # The Qwen3-VL card composites alpha onto white; no other family does.
                     images = await asyncio.to_thread(
-                        decode_embedding_images, parsed.images, image_limits
+                        functools.partial(
+                            decode_embedding_images,
+                            parsed.images,
+                            image_limits,
+                            alpha_on_white=family == QWEN3_VL_EMBEDDING_FAMILY,
+                        )
                     )
                 except EmbeddingInputError as error:
                     return _input_error_response(error)

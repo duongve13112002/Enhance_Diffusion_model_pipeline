@@ -146,25 +146,18 @@ def test_a_profile_without_the_image_channel_key_is_refused(path: str) -> None:
 
 
 def test_the_committed_text_binding_is_vl_2b_at_1024_where_a_service_serves_it() -> None:
-    # Decision 560: every external-client profile binds Qwen3-VL-Embedding-2B (text only, 1024
-    # wide, channel off), except the services example set (knowledge.example.yaml with
-    # embedding.example.yaml and the B3 variants), which keeps the 0.6B pair its live smoke and
-    # cluster smoke qualify. The in-process managed runtime supports only qwen3_embedding
-    # (knowledge_production.py), so a managed_local profile keeps the 0.6B model.
+    # Decision 560: one default everywhere. Every profile (external client, services example
+    # set, in-process managed_local) binds Qwen3-VL-Embedding-2B, text only, 1024 wide.
     for path in KNOWLEDGE_PROFILES:
         embedding = _raw(path)["knowledge"]["embedding"]
-        if path == KNOWLEDGE_PROFILE:
-            assert embedding["family"] == "qwen3_embedding"
-            assert embedding["model"] == "Qwen/Qwen3-Embedding-0.6B"
-        elif embedding["provider"] == "openai_embeddings":
-            assert embedding["family"] == "qwen3_vl_embedding"
-            assert embedding["model"] == "Qwen/Qwen3-VL-Embedding-2B"
-            assert embedding["dimensions"] == 1024
-            assert embedding["modalities"] == ["text"]
-            assert embedding["prompt_owner"] == "server"
+        assert embedding["family"] == "qwen3_vl_embedding", path
+        assert embedding["model"] == "Qwen/Qwen3-VL-Embedding-2B", path
+        assert embedding["dimensions"] == 1024, path
+        assert embedding["modalities"] == ["text"], path
+        if embedding["provider"] == "openai_embeddings":
+            assert embedding["prompt_owner"] == "server", path
         else:
-            assert embedding["provider"] == "managed_local"
-            assert embedding["family"] == "qwen3_embedding"
+            assert embedding["provider"] == "managed_local", path
 
 
 def test_the_overlay_is_a_fragment_and_validates_on_the_knowledge_profile() -> None:

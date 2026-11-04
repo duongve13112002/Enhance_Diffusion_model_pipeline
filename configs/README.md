@@ -243,7 +243,7 @@ The serve commands load their profile with `load_service_settings` and refuse a 
 | `editor-sdxl.example.yaml` | SDXL editor route `sdxl` | same | `dedicated`, GPU 1 |
 | `vlm.example.yaml` | Qwen VLM gateway (`vision.service`) in front of loopback `llama-server` replicas | same, Bearer key | `dedicated`, GPU 2 |
 | `vlm-attached-vllm.example.yaml`, `vlm-attached-sglang.example.yaml` | Qwen VLM gateway in front of an operator-started vLLM v0.30.0 or SGLang v0.5.20 on loopback (S5) | same, Bearer key | `dedicated`, GPU 0, admitted as a `resident` member of [hosts/gpu-host-attached-vlm.example.yaml](hosts/gpu-host-attached-vlm.example.yaml) (SGLang: [hosts/gpu-host-attached-vlm-sglang.example.yaml](hosts/gpu-host-attached-vlm-sglang.example.yaml)) |
-| `embedding.example.yaml` | managed Qwen3 embedding (standalone `embedding` section, `embedding.api` listener) | same, Bearer key | `exclusive` (`dedicated` lease), GPU 3 |
+| `embedding.example.yaml` | managed Qwen3-VL-Embedding-2B text embedding at 1024 dimensions, the project default (decision 560; image-capable variant `embedding-qwen3-vl.example.yaml`; standalone `embedding` section, `embedding.api` listener) | same, Bearer key | `exclusive` (`dedicated` lease), GPU 3 |
 | `knowledge.example.yaml` | knowledge curator API | same, Bearer key mapped to `gateway_actor_id: knowledge-gateway` | none (external HTTPS embedding) |
 | `correction.example.yaml` | correction jobs API | same, Bearer key mapped to the correction gateway actor | none (every downstream is an HTTPS endpoint with its own key and identity) |
 

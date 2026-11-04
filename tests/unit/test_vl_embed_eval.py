@@ -241,6 +241,30 @@ def test_a_frozen_file_is_never_rewritten(tmp_path: Path) -> None:
         ev._write_readonly(target, b"{}")
 
 
+def test_the_knowledge_heads_are_read_through_the_qualified_sqlite_driver(tmp_path: Path) -> None:
+    from image_correction.sqlite_driver import SqliteDriver, SqlitePolicy
+
+    # A fixture-only policy: the stdlib engine with an explicit accepted-risk reason.
+    policy = SqlitePolicy("stdlib", "3.0.0", "unit fixture, not a deployment policy")
+    database = tmp_path / "knowledge.sqlite3"
+    connection = SqliteDriver(policy).connect(str(database))
+    connection.executescript(
+        "CREATE TABLE knowledge_heads (version_id INTEGER);"
+        "CREATE TABLE knowledge_records (version_id INTEGER, record_kind TEXT, record_json TEXT);"
+        "INSERT INTO knowledge_heads VALUES (1);"
+        "INSERT INTO knowledge_records VALUES (1, 'concept', '{\"record_id\": \"c1\"}');"
+        "INSERT INTO knowledge_records VALUES (2, 'concept', '{\"record_id\": \"stale\"}');"
+    )
+    connection.commit()
+    connection.close()
+
+    heads = ev._load_heads(database, policy)
+
+    assert heads == {"concept": [{"record_id": "c1"}]}
+    with pytest.raises(ev.EvaluationError, match="missing"):
+        ev._load_heads(tmp_path / "absent.sqlite3", policy)
+
+
 def test_the_fusion_grid_and_protocol_are_frozen_values() -> None:
     assert len(ev._grid()) == 27
     assert ev.PROTOCOL_PARAMETERS["fusion_grid"] == ev.FUSION_GRID

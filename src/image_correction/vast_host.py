@@ -1654,7 +1654,6 @@ def render_vast_profile(
     )
     # The knowledge embedding block is a client of the embedding service (decision 426) and
     # carries no dtype; the host's dtype lives in the service profile rendered below.
-    text = pin_vast_embedding_identity(text)
     profile_name = f"dev_vast_{profile.host_id.replace('-', '_')}"
     if text.count("\nprofile: dev_gemini_8gb\n") != 1:
         raise VastHostError("base profile name line did not match exactly once")
@@ -1669,41 +1668,22 @@ _EMBEDDING_CLIENT_KEY = re.compile(
 )
 
 
-# artifact-bound: decision 560 moved the committed knowledge client of dev.yaml to
-# Qwen3-VL-Embedding-2B, but the Vast host plan still serves the Qwen3-Embedding-0.6B service of
-# configs/services/embedding.example.yaml (embedding-live-smoke supports only qwen3_embedding, and
-# the host profiles name the 0.6B manifest). The derived profile therefore pins the client's
-# identity (family, model, backend revision; the port stays the base profile's) back to the
-# service it is paired with, so the pair stays coherent. Moving the host to the VL service is a
-# separate task (tasks/R3_VL_EMBED_TASK.md, pending decision).
-_VAST_EMBEDDING_IDENTITY = (
-    (
-        "\n    family: qwen3_vl_embedding\n    model: Qwen/Qwen3-VL-Embedding-2B\n",
-        "\n    family: qwen3_embedding\n    model: Qwen/Qwen3-Embedding-0.6B\n",
-    ),
-    (
-        "\n    backend_revision: qwen3-vl-embedding-service-2026-11-04\n",
-        "\n    backend_revision: qwen3-embedding-service-2026-09-19\n",
-    ),
-)
+_ENGINE_IDENTITY = re.compile(r"^    family: (\w+)\n    model: (\S+)$", re.MULTILINE)
 
 
-def pin_vast_embedding_identity(base_text: str) -> str:
-    """Pin the base profile's knowledge embedding client to the service the Vast host serves."""
+def _embedding_pair_identity(text: str, start: str, end: str, label: str) -> tuple[str, str]:
+    """``(family, model)`` of one embedding block, so client and service can be compared."""
 
     try:
-        begin = base_text.index(_EMBEDDING_CLIENT_START)
-        end = base_text.index(_EMBEDDING_CLIENT_END, begin)
+        begin = text.index(start)
+        block = text[begin : text.index(end, begin)]
     except ValueError as error:
-        raise VastHostError("base profile has no openai_embeddings knowledge client") from error
-    block = base_text[begin:end]
-    for committed, served in _VAST_EMBEDDING_IDENTITY:
-        if block.count(committed) != 1:
-            raise VastHostError(
-                "base profile knowledge.embedding is not the committed Qwen3-VL-Embedding-2B client"
-            )
-        block = block.replace(committed, served)
-    return base_text[:begin] + block + base_text[end:]
+        raise VastHostError(f"{label} has no embedding block") from error
+    matches = _ENGINE_IDENTITY.findall(block)
+    if len(matches) != 1:
+        raise VastHostError(f"{label} embedding block needs exactly one family and model")
+    family, model = matches[0]
+    return family, model
 
 
 def _embedding_client(base_text: str) -> tuple[int, str]:
@@ -1735,8 +1715,8 @@ def render_vast_embedding_profile(service_text: str, base_text: str, profile: Ho
     """Derive the host's embedding service profile from ``configs/services/embedding.example.yaml``.
 
     Decision 426 moved the embedding model out of ``dev.yaml`` into its own service, so the
-    host's dtype (user decision 222: bfloat16, a deliberate difference from the float16 of the
-    example, N079) lives in this standalone ``embedding`` section, not in the dev-derived
+    host's dtype (user decision 222: bfloat16; the Qwen3-VL-Embedding-2B example is bfloat16
+    too, decision 560) lives in this standalone ``embedding`` section, not in the dev-derived
     profile. Overrides, and nothing else: ``engine.dtype``; the GPU index (``gpu_ids`` and its
     budget key); and the loopback pairing of an SSH-tunnelled service (decision 265: the tunnel
     is the encrypted channel, the key stays required): ``api.bind_host`` loopback, the host
@@ -1785,6 +1765,20 @@ def render_vast_embedding_profile(service_text: str, base_text: str, profile: Ho
     text = _replace_block_values(
         text, "\n    tls:\n", "\n    server_header_enabled:", tls_values, "      "
     )
+    # One embedding model on the host (decision 560): the knowledge client must name the
+    # family and model the rendered service serves. Checked after the structural renders so a
+    # malformed service profile keeps its own refusal message.
+    client_identity = _embedding_pair_identity(
+        base_text, _EMBEDDING_CLIENT_START, _EMBEDDING_CLIENT_END, "base profile knowledge"
+    )
+    service_identity = _embedding_pair_identity(
+        service_text, "\nembedding:\n  engine:\n", "\n  api:\n", "embedding service profile"
+    )
+    if client_identity != service_identity:
+        raise VastHostError(
+            "the knowledge embedding client and the embedding service profile name different "
+            "embedding models"
+        )
     name = f"dev_vast_{profile.host_id.replace('-', '_')}_embedding"
     if text.count("\nprofile: embedding_service_example\n") != 1:
         raise VastHostError("embedding service profile name line did not match exactly once")

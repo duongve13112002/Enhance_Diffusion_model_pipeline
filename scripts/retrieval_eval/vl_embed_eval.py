@@ -29,7 +29,6 @@ import json
 import math
 import os
 import random
-import sqlite3
 import stat
 import sys
 import time
@@ -108,12 +107,15 @@ def spec_document() -> str:
 # ---------------------------------------------------------------- freeze
 
 
-def _load_heads(database: Path) -> dict[str, list[dict[str, Any]]]:
+def _load_heads(database: Path, policy: Any) -> dict[str, list[dict[str, Any]]]:
+    # The qualified driver of the profile's knowledge store is the only SQLite chokepoint.
+    from image_correction.sqlite_driver import SqliteDriver
+
     if not database.is_file():
         raise EvaluationError("the knowledge database is missing")
     uri = f"file:{database.as_posix()}?mode=ro&immutable=1"
     records: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    connection = sqlite3.connect(uri, uri=True)
+    connection = SqliteDriver(policy).connect(uri, uri=True)
     try:
         for kind, raw in connection.execute(
             "SELECT r.record_kind, r.record_json FROM knowledge_heads h "
@@ -136,13 +138,13 @@ def _rights_uses(path: Path) -> Mapping[str, frozenset[Any]]:
     }
 
 
-def export_corpus(data_root: Path, rights_path: Path) -> dict[str, Any]:
+def export_corpus(data_root: Path, rights_path: Path, policy: Any) -> dict[str, Any]:
     """The approved-active assets with their concept, production document text and licence."""
 
     from image_correction.knowledge_text_projection import AssertionTextFacts, semantic_text_v3
     from image_correction.rights_classes import RightsClassUse, license_class_permits
 
-    records = _load_heads(data_root / "knowledge.sqlite3")
+    records = _load_heads(data_root / "knowledge.sqlite3", policy)
     uses = _rights_uses(rights_path)
     concepts = {item["record_id"]: item["payload"]["concept"] for item in records["concept"]}
     assertions = {item["record_id"]: item["payload"]["assertion"] for item in records["assertion"]}
@@ -209,7 +211,14 @@ def command_freeze(arguments: argparse.Namespace) -> dict[str, Any]:
     out = Path(arguments.out_dir)
     if out.exists():
         raise EvaluationError("the run directory exists; freeze writes a new directory only")
-    corpus = export_corpus(Path(arguments.data_root), Path(arguments.rights_class_uses))
+    from image_correction.config import load_runtime_settings
+
+    knowledge = load_runtime_settings(arguments.profile, Path(arguments.root)).settings.knowledge
+    if knowledge is None:
+        raise EvaluationError("the profile has no knowledge section")
+    corpus = export_corpus(
+        Path(arguments.data_root), Path(arguments.rights_class_uses), knowledge.store.sqlite_policy
+    )
     concepts = corpus["concepts"]
     rows = build_rows()
     labels = {item["concept_id"]: [item["preferred_label"], *item["labels"]] for item in concepts}
@@ -829,6 +838,10 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     freeze = commands.add_parser("freeze", help="export the corpus and freeze the query set")
     freeze.add_argument("--data-root", required=True, help="directory with knowledge.sqlite3")
+    freeze.add_argument(
+        "--profile", required=True, help="profile whose knowledge.store SQLite policy opens it"
+    )
+    freeze.add_argument("--root", required=True, help="project root of that profile")
     freeze.add_argument("--out-dir", required=True)
     freeze.add_argument("--rights-class-uses", required=True, help="local JSON class -> uses")
     freeze.add_argument("--seed", type=int, required=True)

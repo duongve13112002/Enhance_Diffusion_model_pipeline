@@ -25,8 +25,10 @@ from image_correction.config import KnowledgeAutoBundleSettings
 from image_correction.embedding_families import (
     IMAGE_EMBEDDING_FAMILIES,
     QWEN3_EMBEDDING_FAMILY,
+    QWEN3_VL_EMBEDDING_FAMILY,
     EmbeddingRunIdentity,
     qwen3_prompt_identity,
+    qwen3_vl_prompt_identity,
 )
 from image_correction.gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS
 from image_correction.json_depth import (
@@ -271,6 +273,17 @@ class _ManagedEmbeddingRuntime:
         settings = self._service.settings
         if settings.instruction is None:
             raise KnowledgeRuntimeConfigurationError("Qwen prompt instruction is unavailable")
+        if settings.family == QWEN3_VL_EMBEDDING_FAMILY:
+            return EmbeddingRunIdentity.model_validate(
+                qwen3_vl_prompt_identity(
+                    instruction=settings.instruction,
+                    dtype=settings.dtype,
+                    allow_tf32=settings.allow_tf32,
+                    max_length_tokens=settings.max_length_tokens,
+                    dimensions=settings.dimensions,
+                    modalities=settings.modalities,
+                ).as_dict()
+            )
         return EmbeddingRunIdentity.model_validate(
             qwen3_prompt_identity(
                 instruction=settings.instruction,
@@ -550,18 +563,36 @@ def compose_production_embedding_runtime(
     if runtime.managed_embedding is not None:
         if runtime.external_embedding is not None:
             raise KnowledgeRuntimeConfigurationError("embedding providers are not disjoint")
-        if runtime.managed_embedding.family != QWEN3_EMBEDDING_FAMILY:
+        managed_family = runtime.managed_embedding.family
+        if managed_family not in (QWEN3_EMBEDDING_FAMILY, QWEN3_VL_EMBEDDING_FAMILY):
             # embeddinggemma2 needs transformers 5.19.0 from .venv-embedding-gemma2, which
             # the knowledge service's .venv cannot host (decision 160a). It runs only as
-            # its own embed-serve, reached through the external provider. The Qwen3-VL
-            # family is role-aware too (instruction per role, image role), so it takes the
-            # same route.
+            # its own embed-serve, reached through the external provider.
             raise KnowledgeRuntimeConfigurationError(
-                "the in-process managed embedding supports only qwen3_embedding; run "
-                "embeddinggemma2 or qwen3_vl_embedding as embed-serve and reach it "
+                "the in-process managed embedding supports only qwen3_embedding and "
+                "qwen3_vl_embedding; run embeddinggemma2 as embed-serve and reach it "
                 "through openai_embeddings"
             )
-        backend_factory = managed_backend_factory or TransformersQwenEmbeddingBackendFactory()
+        if managed_family == QWEN3_VL_EMBEDDING_FAMILY and (
+            "image" in runtime.managed_embedding.modalities
+        ):
+            # Text retrieval runs in-process (decision 560); the image channel needs the
+            # image-capable embed-serve reached through openai_embeddings.
+            raise KnowledgeRuntimeConfigurationError(
+                "the in-process qwen3_vl_embedding serves text only; run embed-serve for images"
+            )
+        backend_factory: ManagedEmbeddingBackendFactory
+        if managed_backend_factory is not None:
+            backend_factory = managed_backend_factory
+        elif managed_family == QWEN3_VL_EMBEDDING_FAMILY:
+            # The backend module imports torch and transformers only when a worker loads.
+            from image_correction.qwen3_vl_embedding_backend import (
+                TransformersQwen3VLEmbeddingBackendFactory,
+            )
+
+            backend_factory = TransformersQwen3VLEmbeddingBackendFactory()
+        else:
+            backend_factory = TransformersQwenEmbeddingBackendFactory()
         service = ManagedEmbeddingService(runtime.managed_embedding, backend_factory)
         return _ManagedEmbeddingRuntime(service, backend_factory)
     external = runtime.external_embedding

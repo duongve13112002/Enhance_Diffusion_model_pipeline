@@ -50,7 +50,6 @@ from image_correction.vast_host import (
     load_host_profile,
     parse_host_profile,
     parse_nvidia_smi_csv,
-    pin_vast_embedding_identity,
     plan_residency,
     probe_images,
     render_vast_embedding_profile,
@@ -818,21 +817,17 @@ def test_derived_profile_changes_only_the_vlm_and_runtime_keys() -> None:
         "checkpoint",
         "projector",
     }
-    # The dev-derived profile touches the embedding client only to pin its identity back to the
-    # 0.6B service the host serves (decision 560): model and backend_revision; the host's dtype
-    # lives in the embedding service profile.
-    assert changed <= allowed | {"model", "backend_revision"}, changed - allowed
-    assert {"model", "backend_revision"} <= changed
+    # The dev-derived profile leaves the embedding client alone (decision 560: the host serves
+    # the same Qwen3-VL-Embedding-2B the client names); the dtype lives in the service profile.
+    assert changed <= allowed, changed - allowed
 
 
-def test_the_derived_profile_pins_the_knowledge_client_back_to_the_served_0_6b_service() -> None:
+def test_the_derived_profile_keeps_the_committed_vl_knowledge_client() -> None:
     derived = render_vast_profile(_base_text(), _profile())
     block = derived[derived.index("\n  embedding:\n    provider: openai_embeddings\n") :]
     block = block[: block.index("\n  embedding_service:\n")]
-    assert "    family: qwen3_embedding\n    model: Qwen/Qwen3-Embedding-0.6B\n" in block
-    assert "    backend_revision: qwen3-embedding-service-2026-09-19\n" in block
-    assert "qwen3_vl" not in block and "VL" not in block
-    # The port is the base profile's; only the identity is pinned.
+    assert "    family: qwen3_vl_embedding\n    model: Qwen/Qwen3-VL-Embedding-2B\n" in block
+    assert "    backend_revision: qwen3-vl-embedding-service-2026-11-04\n" in block
     assert "    - url: http://127.0.0.1:8099/v1\n" in block
 
 
@@ -840,18 +835,42 @@ def test_the_derived_profile_pins_the_knowledge_client_back_to_the_served_0_6b_s
     "drift",
     [
         ("    family: qwen3_vl_embedding\n", "    family: qwen3_embedding\n"),
-        ("    model: Qwen/Qwen3-VL-Embedding-2B\n", "    model: Qwen/Qwen3-Embedding-0.6B\n"),
-        (
-            "    backend_revision: qwen3-vl-embedding-service-2026-11-04\n",
-            "    backend_revision: other\n",
-        ),
+        ("    model: Qwen/Qwen3-VL-Embedding-2B\n", "    model: Qwen/Qwen3-VL-Embedding-8B\n"),
     ],
 )
-def test_the_pin_refuses_a_base_profile_that_is_not_the_committed_vl_client(
+def test_the_host_refuses_a_client_and_service_that_name_different_embedding_models(
     drift: tuple[str, str],
 ) -> None:
-    with pytest.raises(VastHostError, match="not the committed Qwen3-VL-Embedding-2B client"):
-        pin_vast_embedding_identity(_swap(_base_text(), *drift))
+    with pytest.raises(VastHostError, match="different embedding models"):
+        render_vast_embedding_profile(_embedding_text(), _swap(_base_text(), *drift), _profile())
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        ("    family: qwen3_vl_embedding\n", "    family: qwen3_embedding\n"),
+        ("    model: Qwen/Qwen3-VL-Embedding-2B\n", "    model: Qwen/Qwen3-VL-Embedding-8B\n"),
+    ],
+)
+def test_the_host_refuses_a_service_profile_that_names_another_model_than_the_client(
+    drift: tuple[str, str],
+) -> None:
+    with pytest.raises(VastHostError, match="different embedding models"):
+        render_vast_embedding_profile(_swap(_embedding_text(), *drift), _base_text(), _profile())
+
+
+def test_the_committed_host_plans_download_and_check_the_vl_embedding_manifest() -> None:
+    for path in (L40S_PROFILE, RTX5090_PROFILE):
+        profile = _profile(path)
+        manifest = profile.artifacts["embedding_manifest"]
+        assert manifest == (
+            "configs/artifacts/qwen3-vl-embedding-2b-9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda.json"
+        )
+        assert (ROOT / manifest).is_file()
+        residency = [
+            item for item in profile.resident_services if item.service_id == "embedding-qwen3"
+        ]
+        assert len(residency) == 1 and residency[0].manifests == (manifest,)
 
 
 # --------------------------------------------------------------------------------------
@@ -881,7 +900,8 @@ def test_committed_dev_and_embedding_example_render_the_host_embedding_service_i
 
     profile = _profile(path)
     example = load_runtime_settings(EMBEDDING_EXAMPLE, ROOT).settings.embedding
-    assert example is not None and example.engine.dtype == "float16"
+    assert example is not None and example.engine.dtype == "bfloat16"
+    assert example.engine.family == "qwen3_vl_embedding"
     rendered = _load_embedding_text(
         tmp_path, render_vast_embedding_profile(_embedding_text(), _base_text(), profile)
     )
@@ -911,12 +931,11 @@ def test_embedding_profile_changes_only_the_dtype_the_gpu_and_the_loopback_pairi
         for before, line in zip(old, new, strict=True)
         if before != line
     }
-    # `port` is present: the committed host port is the VL service's (8099, decision 560) while
-    # the 0.6B example listens on 8093.
+    # `port` is present: the committed host port is the client's (8099, decision 560) while
+    # the service example listens on 8093. The example is bfloat16 already, so dtype is unchanged.
     assert changed == {
         "profile",
         "port",
-        "dtype",
         "gpu_ids",
         "0",
         "bind_host",
@@ -926,7 +945,7 @@ def test_embedding_profile_changes_only_the_dtype_the_gpu_and_the_loopback_pairi
         "certificate_file",
         "private_key_file",
     }
-    assert "    dtype: bfloat16" in new and "    dtype: float16" in old
+    assert "    dtype: bfloat16" in new and "    dtype: bfloat16" in old
 
 
 def test_embedding_profile_takes_non_default_host_values(tmp_path: Path) -> None:
@@ -959,7 +978,7 @@ def _swap(text: str, old: str, new: str) -> str:
 EMBEDDING_SERVICE_DRIFT = [
     ("\nembedding:\n  engine:\n", "\nembedding_x:\n  engine:\n", "was not found"),
     ("\n  api:\n", "\n  api_x:\n", "was not found"),
-    ("    dtype: float16\n", "    dtype_x: float16\n", "dtype matched 0 times"),
+    ("    dtype: bfloat16\n", "    dtype_x: bfloat16\n", "dtype matched 0 times"),
     ("      gpu_ids: [3]\n", "      gpu_ids_x: [3]\n", "gpu_ids matched 0 times"),
     ("        3: 6442450944\n", "        4: 6442450944\n", "disagree"),
     ("    bind_host: 0.0.0.0\n", "    bind_x: 0.0.0.0\n", "bind_host matched 0 times"),

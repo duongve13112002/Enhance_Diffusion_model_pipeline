@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
+import math
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -102,6 +103,61 @@ _IMAGE_KEYS: Final = frozenset(
     {"input_ids", "attention_mask", "pixel_values", "image_grid_thw", "mm_token_type_ids"}
 )
 _FLOATING_KEYS: Final = frozenset({"pixel_values"})
+# Card image path (``scripts/qwen3_vl_embedding.py``: ``process_vision_info(...,
+# image_patch_size=16)`` then ``processor(..., do_resize=False)``): the resize grid is a
+# multiple of patch 16 x spatial merge 2, and the aspect ratio is bounded.
+QWEN3_VL_RESIZE_FACTOR: Final = 32
+_MAX_ASPECT_RATIO: Final = 200
+
+
+# The helpers below reproduce ``smart_resize`` (with its rounding helpers) and the resize step
+# of ``fetch_image`` from qwen-vl-utils 0.0.14 (``qwen_vl_utils/vision_process.py``, Apache
+# License 2.0, Alibaba Cloud / the Qwen team), so the service gives the same pixel grid and the
+# same Pillow resampling as the model card without a runtime dependency.
+# ``tests/unit/test_qwen3_vl_image_preprocessing.py`` compares them with the pinned package.
+def _round_by_factor(number: float, factor: int) -> int:
+    return round(number / factor) * factor
+
+
+def _ceil_by_factor(number: float, factor: int) -> int:
+    return math.ceil(number / factor) * factor
+
+
+def _floor_by_factor(number: float, factor: int) -> int:
+    return math.floor(number / factor) * factor
+
+
+def card_smart_resize(
+    height: int, width: int, *, min_pixels: int, max_pixels: int
+) -> tuple[int, int]:
+    """The card's target ``(height, width)``: factor-aligned, within the pixel bounds."""
+
+    factor = QWEN3_VL_RESIZE_FACTOR
+    if height < 1 or width < 1 or max_pixels < min_pixels:
+        raise ValueError("invalid image size or pixel bounds")
+    if max(height, width) / min(height, width) > _MAX_ASPECT_RATIO:
+        raise ValueError("image aspect ratio is above the card limit")
+    h_bar = max(factor, _round_by_factor(height, factor))
+    w_bar = max(factor, _round_by_factor(width, factor))
+    if h_bar * w_bar > max_pixels:
+        beta = math.sqrt((height * width) / max_pixels)
+        h_bar = _floor_by_factor(height / beta, factor)
+        w_bar = _floor_by_factor(width / beta, factor)
+    elif h_bar * w_bar < min_pixels:
+        beta = math.sqrt(min_pixels / (height * width))
+        h_bar = _ceil_by_factor(height * beta, factor)
+        w_bar = _ceil_by_factor(width * beta, factor)
+    return h_bar, w_bar
+
+
+def card_resize_image(image: Any, *, min_pixels: int, max_pixels: int) -> Any:
+    """Resize a decoded RGB image like the card: ``smart_resize`` then Pillow's default resize."""
+
+    width, height = image.size
+    resized_height, resized_width = card_smart_resize(
+        height, width, min_pixels=min_pixels, max_pixels=max_pixels
+    )
+    return image.resize((resized_width, resized_height))
 
 
 class Qwen3VLEmbeddingBackendError(EmbeddingGemma2BackendError):
@@ -424,15 +480,23 @@ class Qwen3VLEmbeddingBackend:
                 if role == "image":
                     max_tokens = self._settings.image_max_soft_tokens
                     assert max_tokens is not None
-                    # Images are never truncated (it would cut placeholder tokens); the
-                    # processor resizes to at most ``max_tokens`` visual tokens.
+                    # Images are never truncated (it would cut placeholder tokens). They are
+                    # resized here exactly like the card (at most ``max_tokens`` visual
+                    # tokens) and the processor then runs with ``do_resize=False``.
+                    resized = [
+                        card_resize_image(
+                            cast(EmbeddingImage, item).pixels,
+                            min_pixels=QWEN3_VL_MIN_IMAGE_PIXELS,
+                            max_pixels=max_tokens * QWEN3_VL_PIXELS_PER_TOKEN,
+                        )
+                        for item in inputs
+                    ]
                     encoded = cast(Any, processor)(
                         text=prompts,
-                        images=[cast(EmbeddingImage, item).pixels for item in inputs],
+                        images=resized,
                         padding=True,
                         return_tensors="pt",
-                        min_pixels=QWEN3_VL_MIN_IMAGE_PIXELS,
-                        max_pixels=max_tokens * QWEN3_VL_PIXELS_PER_TOKEN,
+                        do_resize=False,
                     )
                     required = _IMAGE_KEYS
                 else:

@@ -103,22 +103,22 @@ PRE_BLOCK_DIGESTS = {
         "faa03923bed862b0a35db60ed0bf48b3ff338bb63adcfe92fcb13301c36d927f"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "73cecf9f98d2ff0d45b6f3d8386f245cd4826c16db36c4ed3cb4596c3e934691"
+        "8a5e59da00ce1e26a0c2dd0ddc5321a8ce40c5f71b37aa8ee52f61ef0d2df734"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "71c4a49688c2223327524b0f8155af62a2de8afe2d8b423f4efd77035a80fcb7"
+        "688d2a039be2f30a1f0e268d5d23cafd815a38dd2d0e5d9d7a8bd8cb21358de5"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "16ee7022e8f2f846685edbf8a1d740962184683a7cec1ccc2ead8345be81736a"
+        "df67f4b5adae511314949bae6b50d0e88663298284f4b38adb617266d467588d"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "757661fa555b9ffd7081821ca8c493d1a120c8f093aa16de9c943a802eb81f75"
+        "906214eb45321e7436bca1874bdb9de412c570e9201aa0c8d295e92481ee688f"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "270bac3379d648a7c92b551c189ca066b70b0c3395748c027bf5635af6ef430f"
+        "8f39605bfcae477c58320b055895c946fff75a4dfb73b729999bc3961dbb6c9a"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "e7ce85748c24e26d306673bd60d9b4372eb7206e2e75faf8e3e38766c8d28fbe"
+        "f5bbb9232174a2f613ac63d5896ca475db44bf13b20cd8784a852c1d00b9b9ae"
     ),
 }
 OFF = {"enabled": False, "factor": None, "per_side_cap_px": None, "keep_aspect": None}
