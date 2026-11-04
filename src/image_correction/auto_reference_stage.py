@@ -707,7 +707,9 @@ def _cloud_placement_receipt(
                 call_id_sha256=response.call_id_sha256,
                 request_sha256=response.request_sha256,
                 response_sha256=response.sha256,
-                response_artifact_relative_path=f"auto-reference-reply/{index:02d}-{response.sha256}",
+                response_artifact_relative_path=(
+                    f"auto-reference-reply/{index:02d}-{response.sha256}"
+                ),
                 answering_model_id=response.model,
                 identity_verified=True,
             )
