@@ -819,7 +819,7 @@ def _assert_linear_growth(unit: str, expected: str | None) -> None:
     assert ratio < SCAN_RATIO_LIMIT, f"a {SCAN_GROWTH}x input cost {ratio:.1f}x (linear: ~4x)"
 
 
-SCAN_UNITS = 2_500  # repetitions of the unit in the small input
+SCAN_UNITS = 1_250  # repetitions of the unit in the small input
 
 
 @pytest.mark.parametrize("unit", ["k h ô n g ", "đ-ừ-n-g ", "c h ư a "])

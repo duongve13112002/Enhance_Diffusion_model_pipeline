@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from image_correction import audit_service
 from image_correction.audit_plan import RegionKind
 from image_correction.audit_receipt import ConfiguredAuditIdentity, verify_audit_receipt
 from image_correction.audit_service import (
@@ -39,6 +40,7 @@ from tests.unit.audit_provider_rig import (
     cloud_audit,
     cloud_invocation,
 )
+from tests.unit.test_auto_reference_synthesis import CAT_ID, LEDGER, UNCHANGED, _decide, _keyword
 from tests.unit.test_count_removal import (
     COUNT_REGION,
     T1_PROMPT,
@@ -267,6 +269,61 @@ def _cat_readings() -> tuple[Any, dict[int, EditProposal]]:
     return observed, proposals
 
 
+class _AdvancingClock:
+    """Labelled stand-in for ``time.monotonic``: every reading is a little later than the last.
+
+    A real Linux clock has nanosecond resolution, so ``elapsed`` is never zero; the 15.6 ms tick
+    of a Windows clock often reads zero. Pinning an advancing clock makes the budget-edge tests
+    behave the same on both (R3-CI-FIX11: the original budget equalled the worst case exactly).
+    """
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def monotonic(self) -> float:
+        self.now += 0.001
+        return self.now
+
+
+@pytest.fixture
+def advancing_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(audit_service, "time", _AdvancingClock())
+
+
+def _placement_worst_case(extra_call_budget: int) -> float:
+    """Worst case of one placement call: the call and its repairs at the full timeout."""
+
+    repairs = min(PLACEMENT_LIMITS.max_schema_repairs, extra_call_budget)
+    return (1 + repairs) * PLACEMENT_LIMITS.request_timeout_seconds
+
+
+@pytest.mark.usefixtures("advancing_clock")
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_replan_budget_equal_to_the_worst_case_is_refused_and_spends_nothing(
+    provider: str, tmp_path: Path
+) -> None:
+    # The runtime rule is strict: the worst case must fit after the time already spent.
+    invoked = cat_invocation(tmp_path, reviewed(max_extra_vlm_calls=1))
+    audit = build(provider, tmp_path, invoked, _scripted_cat_calls(), placement=PLACEMENT_LIMITS)
+    audit.service.audit(invoked)
+    observed, proposals = _cat_readings()
+    spent = audit_ledger_row_count(audit)
+
+    with pytest.raises(AuditExecutionError) as refused:
+        audit.service.replan_placement(
+            invoked,
+            verdicts=observed,
+            proposals=proposals,
+            route_index=1,
+            budget_seconds=_placement_worst_case(1),
+            extra_call_budget=1,
+        )
+
+    assert refused.value.code == "placement-replan-deadline-exceeded"
+    assert audit_ledger_row_count(audit) == spent
+
+
+@pytest.mark.usefixtures("advancing_clock")
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_a_placement_replan_spends_fresh_calls_and_binds_its_route_receipt(
     provider: str, tmp_path: Path
@@ -287,7 +344,7 @@ def test_a_placement_replan_spends_fresh_calls_and_binds_its_route_receipt(
         verdicts=observed,
         proposals=proposals,
         route_index=1,
-        budget_seconds=60.0,
+        budget_seconds=_placement_worst_case(1) + 30.0,  # headroom: the worst case fits
         extra_call_budget=1,
     )
 
@@ -344,7 +401,6 @@ def _auto_reference_placement(
     )
     from image_correction.vlm_prompts import VlmPromptRenderer
     from tests.unit.audit_provider_rig import ROOT, prompt_digest
-    from tests.unit.test_auto_reference_synthesis import CAT_ID, _decide, _keyword
 
     support = PlacementSupport(
         limits=PLACEMENT_LIMITS,
@@ -376,7 +432,6 @@ def test_auto_reference_placement_is_one_counted_provider_call_with_a_v2_receipt
 ) -> None:
     from image_correction.audit_receipt import AuditExecutionReceiptV2, parse_audit_receipt
     from image_correction.auto_reference_stage import _cloud_placement_receipt
-    from tests.unit.test_auto_reference_synthesis import LEDGER, UNCHANGED
 
     invoked = cat_invocation(tmp_path, reviewed(max_extra_vlm_calls=0))
     audit = build(provider, tmp_path, invoked, [json.dumps(cat_reply())])
@@ -440,7 +495,6 @@ def test_the_cloud_placement_receipt_refuses_replies_that_are_not_one_verified_p
     from dataclasses import replace as replace_reply
 
     from image_correction.auto_reference_stage import _cloud_placement_receipt
-    from tests.unit.test_auto_reference_synthesis import LEDGER, UNCHANGED
 
     invoked = cat_invocation(tmp_path, reviewed(max_extra_vlm_calls=0))
     audit = build(provider, tmp_path, invoked, [json.dumps(cat_reply())])

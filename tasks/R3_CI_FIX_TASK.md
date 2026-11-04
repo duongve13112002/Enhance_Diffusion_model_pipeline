@@ -1,95 +1,71 @@
-# R3-CI-FIX, attempt 1: make CI run 38386948404 green
+# T-CI-FIX: CI run 41845749650 (revision 3acd1191), six red tests
 
-- **Role / model:** implementer `opus-ci-fix`, Claude Opus 5.5, effort high (set by the brief).
-- **Worktree / base:** `.tmp/worktrees/r3-ci-fix`, branch `r3-ci-fix-20261013` at `ac27f1fd`. No git writes; the PM commits.
-- **Evidence input:** `.tmp/ci-logs/*-shard-{1,2}.txt` (run 38386948404 on `f13a2ad3`).
-- **Requirements:** R3 CI hygiene; no new R-ID. **Research required before code:** answered below.
-- **Configuration impact:** None. Test-only diff (7 files under `tests/unit/`); no source, profile, schema or default changed.
+Closed history: [attempt 1 of R3-CI-FIX (run 38386948404)](archive/R3_CI_FIX_TASK-attempt1.md).
 
-## Result
+- **Goal:** all failing CI tests green with root-cause fixes, no gate weakened. R-IDs: R-261.
+- **Done check:** the listed test sets pass once through `test_slot.py` (`-n 2`); Ruff and mypy clean on changed files; mutants fail the new tests.
+- **Scope:** `tests/unit/test_cloud_audit_features.py`, `tests/unit/test_claude_usd_budget.py`, `tests/unit/test_generation_keyword_gate_{nofamily,compounds,spaced_vi}.py`. No `src/` change planned.
+- **Run limit:** CPU only, no GPU, no paid calls, no Git writes, no `.secrets/`, no `*.local.yaml`.
+- **Trivial:** no.
 
-All 6 failure groups fixed in tests only; no validation rule or gate relaxed; every intended refusal stays reachable. Five are stale fixtures from today's merges (MASKFREE-ROUTES, COUNT-REMOVE, EDIT-BATCHING, METHOD-METRICS); one (`KeyError: 'cloud_generation'`) is a load-dependent timing flake in a shared helper, reproduced and fixed for its whole class.
+## Step 0
 
-## Research evidence
+### Research evidence (read-only; log `gh run view 41845749650 --log-failed`, saved in `.tmp/r3-ci-fix/failed.log`)
 
-| Question | Source | Raw/summary | Finding | Class |
+| # | Failure | Root cause (evidence) | Fix | Source / FLUX-hash / evidence-manifest impact |
 |---|---|---|---|---|
-| Is `method_comparison._resolve` a reader? | `src/image_correction/method_comparison.py:391-397`, imports `:33-56` | raw | Project-path containment helper returning `Path`; module imports nothing from `auto_reference_access`. | source-verified |
-| Which rule refuses the wp8 1000 s window? | `src/image_correction/config.py:6403-6425`, `SHORTEST_EDIT_BATCH_CHAIN_PASSES = 2` (`:6054`); `configs/dev.yaml:2087-2089, 2289-2296` | raw | support 300 + 2·2·270 + cleanup 20 = 1400 > 1000. | source-verified |
-| Why does the A2 planner refusal not fire? | `config.py:7670-7678` `validate_count_removal` | raw | dev enables `automatic_count_removal`, which requires the planner's `observation_first_v1` audit; it fires before the enhancement check once the planner is `None`. | source-verified |
-| What binds a FLUX route to the listener? | `config.py:3821-3850` (by `base_url`); dev routes via `yaml.safe_load` | experiment | `flux2-klein-images-edit` and `flux2-klein-global-images-edit` (added in `1b9cb7b5`) both use `http://127.0.0.1:8101/v1`. | source-verified |
-| Why "cannot serve two model identities"? | `config.py:3786-3816` | raw | Identity = model, variant, provider, runtime id, `runtime_revision`, keyed per endpoint; relabelling one of two routes on one endpoint is refused. | source-verified |
-| Where does dev name the WeeLLM pin? | line scan of `configs/dev.yaml` for `WEELLM_REVISION` | experiment | 5 route labels (lines 249, 309, 364, 429, 486) + 3 services (766, 901, 1100) = 8; line 309 is the global FLUX route. | experiment |
-| When is `cloud_generation` written? | `generation_pipeline_runtime.py:798-836`, `generation_pipeline.py:1111-1112, 1496` | raw | Entry is registered at `_generate_hosted` start, before the provider call; no hosted call, no entry. The job deadline is set at submit from the injected clock. | source-verified |
-| Pre-hook time and margin | timing probe on a scratch copy | experiment | Locally submit→`on_prepare` jump 0.06-0.11 s; jump→record 0.016 s; the fixed 4.3 s jump leaves 0.7 s **minus** pre-hook time. | experiment |
+| 1 | `test_no_lazy_given_test_imports` | `test_cloud_audit_features.py:347,379,443` import `tests.unit.test_auto_reference_synthesis` (defines `@given`) inside a function (source-verified, CI log line 1096ff). | Move the three imports (`CAT_ID, _decide, _keyword, LEDGER, UNCHANGED`) to module level. Import only the helper names, so no test function is collected twice. | Test only. |
+| 1b | xdist `worker 'gw1' crashed` in `test_no_code_point_with_an_empty_skeleton_ends_a_letter_run` | **Not the lazy import.** The log shows `Timeout (0:10:00)!` with the stack in `nofamily.py:567`. `.github/workflows/cpu-ci.yml:172` runs Linux with `-o faulthandler_timeout=600 -o faulthandler_exit_on_timeout=true`, so a test longer than 600 s kills its worker. The test makes about 1.1 M `_tokens` calls plus about 137 k `denial_refusal` calls (probe on this machine: ~16 us and ~289 us per call, so about 60 s here). Windows CI needed 227 s. Ubuntu CI runs `--cov` (cpu-ci.yml:162), which slows pure-Python loops about 4.6x (the neighbouring `combining_mark[without]` test took 186 s on Ubuntu and 40 s on Windows). Result: above 600 s on Ubuntu (experiment + code inspection). | Split the sweep into 32 interleaved parametrized slices (`code % 32 == k`): same exhaustive coverage, about 20-30 s per slice on Ubuntu with coverage, balanced across the two workers. The `checked > 1000` assertion becomes a per-slice floor. | Test only. |
+| 2 | `test_a_placement_replan_spends_fresh_calls...[claude\|gemini]` | Boundary equality in the test, not shared state. `audit_service.py:1024-1025` refuses a placement call when `elapsed + (1 + repairs) * request_timeout_seconds > budget`. The test passes `budget_seconds=60.0` (`test_cloud_audit_features.py:290`), `extra_call_budget=1`, and `LIMITS` has `max_schema_repairs=1`, `request_timeout_seconds=30.0` (`test_missing_object_placement.py:155-156`). So `worst == 60.0 == budget` and any `elapsed > 0` refuses; the refusal ends in `placement-replan-deadline-exceeded` (line 846, message "did not produce a validated plan"). Linux `time.monotonic` is nanosecond-resolution, so `elapsed > 0` always; the Windows tick (about 15.6 ms) makes `elapsed == 0` pass often locally, hence "intermittent". The test fails in 0.1 s, so it is not a slow-runner effect, and it passes in isolation here (2 passed, 12.95 s) for the same reason (source-verified; the CI Linux failure is derived, not re-run on Linux). | Budget with headroom: `budget_seconds=2 * LIMITS.request_timeout_seconds + 30.0`-style (derived from `PLACEMENT_LIMITS`, not a literal). The source rule (strict `>`, worst case must fit) is correct and stays. Add a sibling boundary test: a budget exactly equal to the worst case with a monkeypatched advancing clock is refused with `placement-replan-deadline-exceeded`, so the behaviour is pinned on both platforms. | Test only. `audit_service.py` unchanged. |
+| 3 | `test_the_status_script_prints_amounts_only` (`'0.000000' == '1.000000'`) | Date dependence. `scripts/claude_usd_status.py:23` builds `ClaudeCallLedger(paths, settings)` with the default `clock=time.time` (`claude_call_ledger.py:237`). The test funds only `{"2026-10": 31.0}` and reserves at the fake clock 2026-10-01 (`test_claude_usd_budget.py:961-963`). On 2026-11-04 the real "now" is month 2026-11, so month-to-date is 0 (source-verified). | Test-only: monkeypatch `scripts.claude_usd_status.ClaudeCallLedger` to a factory that passes the test's `Clock(at(1, 9))`. Add a second assertion that a real-month "now" reports 0, so the month dependence is pinned on purpose. Sweep the other real-clock ledger builders for the same trap (`audit_provider_rig.py:126`, `claude_fixtures.py:203`, `route_a_doubles.py:185`, `test_claude_usd_all_calls.py:553`, `test_generation_verifier_select.py:1145`) and fix any that read a month-keyed credit. | Test only. A source `clock` parameter on `usd_report` would also work but is not needed. |
+| 4a | `compounds::test_the_phrase_scan_is_linear_on_big_input` | The assertion is an absolute wall bound (`< 120`, line 686) over four scans of 110-150 k characters. The scans are linear (probe: x2.0 per doubling at 2.5 k-20 k units for all five inputs, so no code defect). On Ubuntu with coverage the elapsed time was over 118 s (heartbeat) against 31 s on Windows. It measures the runner, not the algorithm (experiment). | Replace the absolute bound with the shared CPU-time ratio check (`_scan_cost_ratio` / `SCAN_RATIO_LIMIT`), one per scan input at 1/4 and full size. Results stay asserted. This detects quadratic growth (16x) and is independent of runner speed. | Test only. |
+| 4b | `spaced_vi::test_the_spaced_scan_is_linear_on_big_input` (8.1x vs limit 8.0) | The scan is linear (probe: x2.0 per doubling). The ratio uses best-of-two for the small input but a **single** run for the large one, so one noisy sample on a 2-core `-n 2` runner moved 4x to 8.1x (limit is the 4x/16x midpoint). Not super-linear code (experiment). | Best-of-3 on both sizes in `_scan_cost_ratio` and half the sizes, so the cost is about the same. Quadratic detection is unchanged (16x vs limit 8.0); the helper's own linear/quadratic test is extended. | Test only. |
 
-## Failures
+### Unknowns and failure modes
+- The Linux failure of #2 is derived from the code and the Windows-tick difference, not reproduced here. Mitigation: the sibling boundary test uses a monkeypatched clock that behaves like Linux.
+- The sweep slices must keep full coverage (the interleave `code % 32` is complete by construction; a test asserts the union of slice bounds).
+- Timing tests stay environment-sensitive; the ratio method cancels runner speed but not single-sample noise (hence best-of-3).
 
-| # | Test(s) | Root cause | Stale test or code? | Fix |
-|---|---|---|---|---|
-| 1 | `test_auto_reference_reader_inventory` (13) | METHOD-METRICS added `method_comparison._resolve` (path helper); the reference inventory counts every `_resolve` name (4 refs: `read_spec` 1, `_labels` 1, `load_run` 2). Name collision, not a producer reader. | Stale inventory | Added the 4 entries under a "Name collision, not a reader" comment, as for `generation_pipeline._resolve`. No new real reader appeared; the other inventory Counters were equal (the diff only reordered them). |
-| 2 | `test_generation_pipeline_gemini_evidence::test_f1_the_job_deadline…[1-rights_checked]` (Ubuntu shard 2) | `time_travel(at="on_prepare", seconds=4.3)` jumps by a fixed amount, so the job window left (5 − 4.3 = 0.7 s) also pays for planning, retrieval, cold imports and runner load **before** the hook. A loaded runner can spend it all, the job deadline ends before dispatch, and no `cloud_generation` entry exists. That is correct code behaviour (no call reached the provider). Not a merge effect: no listed merge touched `generation_pipeline*.py`. | Flaky test helper (bug class: fixed clock jump vs. variable pre-hook work) | `time_travel` gains `leave=`: at `on_prepare` it jumps to exactly `leave` seconds before `context.deadline_monotonic`. All 4 `on_prepare` callers use `leave=0.7` (same nominal window): gemini F1 deadline, `dl03`, `dl01`, `cl06[timeout]`. `at="limits"` keeps `seconds=` (it runs right after submit). |
-| 3 | `test_vlm_selection_a2::test_verification_needs_the_planner_profile_at_load` | COUNT-REMOVE made dev enable `automatic_count_removal`, whose planner-audit check fires first. | Stale fixture | Disable `automatic_count_removal` beside the already-disabled `automatic_add`; the asserted refusal is reached again. |
-| 4 | `test_wp8_live_process::test_production_facts_preserve_the_configured_candidate_window` | EDIT-BATCHING: the shortest chain needs 1400 s; the test sets a 1000 s candidate window. | Stale fixture | Also set `edit_batching.pass_timeout_seconds = 170` (300 + 4·170 + 20 = 1000, exact boundary); the asserted 1000/1420 facts do not depend on it (`wp8_live_process.py:767`). |
-| 5 | `test_flux_correction_prompt_budget::test_non_default_budget_and_route_listener_identity_mismatch` | MASKFREE-ROUTES added a second FLUX route on the listener; the test raised only one route to 384 tokens. | Stale fixture | Raise every route served by the listener's `base_url` (asserted to be 2); the mismatch case still changes one route and is refused. |
-| 6a | `test_weellm_runtime_pin::test_tracked_profiles_name_only_the_current_runtime_pins` | The global FLUX route writes a fifth WeeLLM route label. | Stale count | `7 → 8`, with the comment updated. |
-| 6b | `…::test_images_edit_profile_keeps_other_runtime_prefixes_and_the_pinned_label` (4) | Relabelling only one of two routes on one endpoint now trips the one-identity-per-endpoint rule. | Stale fixture | Relabel every route on the FLUX endpoint (asserted to be 2) and assert both keep the label. |
+### Questions (with proposed answers)
+1. Slice the 1.1 M-code-point sweep (proposed), or cut its range? Proposed: slice, so exhaustiveness is kept.
+2. `usd_report` clock: test-side monkeypatch (proposed) or a source `clock` parameter? Proposed: test-side.
 
-### Failure 2 reproduction (scratch copy, `.tmp/r3-ci-fix/scratch`)
+### Plan and finish checks
+1. Edit the five test files as above (two task-file lines per step under `## Steps`).
+2. Run once through `test_slot.py` (`-n 2`, basetemp under `.tmp/r3-ci-fix/`): the five files, the configs sweep, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, the digest-pin suites, and every test importing a changed module (`test_call_limit_null.py` imports from `test_claude_usd_budget.py`; the keyword-gate suites import from `nofamily`).
+3. Ruff + mypy once on the changed files.
+4. Mutants (3-10), each on a scratch copy: revert the budget to `60.0` (#2 test must fail); make `usd_report` use the real clock (#3 must fail); quadratic `denial_refusal` wrapper (4a and 4b must fail); drop one slice (coverage-union test must fail); re-add a lazy import (#1 must fail).
 
-- Leaving no time (`seconds=4.99`): all 4 gemini F1 cases fail with `KeyError: 'cloud_generation'` (the exact CI symptom).
-- Simulated slow runner (`time.sleep(0.65)` inside the hook before the jump):
-  - old helper: 5 failed (4 gemini F1 cases plus `dl03`);
-  - new helper: 11 passed (gemini F1 cases plus `dl01`, `dl03` and the `cl06` cases).
-- The scratch copy and probes have been deleted.
+## Configuration impact
 
-## Checks
+None. Test-infrastructure fixes only; no profile, schema, default or runtime value changes. Retained literals in changed tests (slice count 32, sizes, ratio limit 8.0) are `test-only`.
 
-Environment:
-- canonical `.venv` (`D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`);
-- `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH` and `-o pythonpath` set to the worktree `src`;
-- `image_correction` was imported from `.tmp/worktrees/r3-ci-fix/src/image_correction/__init__.py`;
-- every pytest ran through `tools/agent-workflow/test_slot.py`, `-n 2` at most.
+## Steps
 
-| Check | Result |
-|---|---|
-| The 6 CI failure modules (before the fixes) | Reproduced locally: 8 failed. The gemini F1 case passed (load-dependent). |
-| Targeted reruns after each fix | All pass (`test_weellm_runtime_pin.py` 56 passed). |
-| Class sweep: 196 modules from `rg -l "RuntimeSettings.model_validate\|load_runtime_settings\|resolve_runtime_settings" tests` that match `test_*.py`, plus the inventory and the two generation-deadline modules, `-n 2` | 14171 passed, 119 skipped, 196 failed, 43 errors (see note) |
-| Rerun of exactly those 239 failed/errored node IDs, own basetemp, `-n 2` | **239 passed** |
-| Rest of `tests/unit` (sweep files ignored), `-m "not serial_lifecycle" -n 2` | **15041 passed, 55 skipped, 0 failed** |
-| Rest of `tests/unit`, `-m serial_lifecycle` (serial) | 555 passed, 30 skipped |
-| `ruff check src tests scripts` | `All checks passed!` |
-| `ruff format --check src tests scripts` (the CI form) | `857 files already formatted` |
-| `ruff format --check` (bare, as briefed) | `69 files would be reformatted, 1809 files already formatted`. All 69 are pre-existing Markdown under `docs/` and `tasks/` (plus my now-deleted `.tmp` scratch); no `.py` file in the diff. Not in the CI gate. |
-| `flake8 src tests` | exit 0, no output |
-| `mypy` (win32) / `mypy --platform linux` | `Success: no issues found in 281 source files` (both) |
+1. Moved the three lazy `test_auto_reference_synthesis` imports to module level; added `advancing_clock`, a worst-case-equals-budget refusal test, and headroom in the replan test (derived from `PLACEMENT_LIMITS`).
+2. `test_claude_usd_budget.py`: pinned the script's ledger clock (`_script_ledger_at`), plus a test that a month without credit reads 0. Sweep of other real-clock ledger builders: `claude_fixtures.py:40` and `test_claude_usd_all_calls.py:406` derive their credit months from today; the rest of the hard-coded `2026-10` budgets use injected clocks. No other month trap found.
+3. Keyword-gate timing: `_scan_cost_ratio` is best-of-3 on both sizes; sizes halved (3_125 / 1_250 units); `compounds` now uses the ratio check per scan instead of the 120 s wall bound; the empty-skeleton sweep is 32 slices via `_sweep_slice`, with a partition test.
 
-**Sweep note:**
-- **Cause of the 239 failures (environment, not code):** I started the rest-of-suite run with the same `--basetemp` while the sweep was running. pytest reset the shared basetemp mid-run, which deleted the sweep's generated dummy key and TLS material (`ServedReportError: … TLS material is unavailable`, `SecretLoadError`, `CuratorPinError`, `FileNotFoundError`). With several pytest runs at once, Windows child processes also failed to start (exit `3221225794` = `0xC0000142`).
-- **Evidence:** all 239 pass when rerun in isolation; none is in a module this diff touches; none is in the CI failure list.
-- **Local-only profiles:** no ignored `*.local.yaml` profile exists in this worktree (`git status --ignored` shows only `.tmp/`), so no local-only failure applies. The wp8 tests write their profiles into `project_tmp`.
-- **Proposed lesson for the PM:** give every concurrent pytest run its own `--basetemp`.
+## Results
 
-**Mutants:** the failure-2 counterfactual (old helper vs. new under a 0.65 s pre-hook delay) is the targeted mutant of the only behavioural test change: it was killed by 5 tests under the old helper and survived in none under the new one. For the five stale-fixture fixes, each original CI failure is the killing run of its fixture mutant. No further mutants were run (`not_run`: test-only data edits; the original CI failures already show each fixture change is needed).
+- Test sets (once, `test_slot.py`, `-n 2`): the five changed files, `test_generation_keyword_gate_accent`, `test_no_lazy_given_test_imports`, `test_call_limit_null`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, `test_object_fit_config`, `test_auto_reference_off_golden`: 2056 passed (414 s). After the later `_sweep_slice` refactor and the ruff reformat, `nofamily` + `test_claude_usd_budget` + `test_call_limit_null` re-run once: 965 passed (118 s). Slowest changed test: 12 s locally; no sweep slice reached the top 12.
+- Ruff check and format clean on the five files. mypy (CI checks `src/image_correction` only): my changed lines add no error; the remaining errors in these test files are older (`spaced_vi.py:99,502,543`, `compounds.py:159,160`, `usd_budget.py:788,946`).
+- Mutants (scratch copy): M1 budget equals worst case, M2 status script on the wall clock, M3 quadratic `denial_refusal` (src, scratch only), M4 slice stride off by one, M5 lazy given import back, M6 `SCAN_RUNS = 1`, M7 clock does not advance: 7 of 7 killed.
+- `not_run`: the full "configs sweep" (368 test files mention `configs/`). No `src/`, `configs/` or profile file changed, so it cannot be affected; running it is the CI shards' job. Linux itself was not run here (the CI failure of #2 is derived from the code and the clock-resolution difference, then pinned by M7).
 
-`not_run`:
-- Windows/Ubuntu CI: the PM pushes and runs it.
-- `--hypothesis-profile=explore`: no grammar or parser change.
+## Follow-up (QA feedback 2): validator edge fixed, attempt-1 record archived
+
+- **Fix:** `config.py` (placement worst case vs `correction.service.planning_timeout_seconds`) now refuses `>=` and says "must stay below the correction planning stage deadline"; the comment cites the runtime rule (`audit_service.py` `_place_missing_objects`). `configs/README.md` line 60 states the strict bound. No profile changes: the real profiles are far below the edge (`dev` 180 < 720, `linux-h200` 120 < 600).
+- **Tests:** new `test_the_placement_worst_case_must_stay_strictly_below_the_planning_stage` (dev profile: worst case + 1 accepted, exactly worst case refused, below refused). The existing `test_placement_worst_case_must_fit_the_planning_stage_deadline` pinned the old edge ("widest call fills the stage exactly", 1 x 2 x 120 = 240 accepted); it now expects 240 refused and 241 accepted. This was the only failure of the sweep.
+- **Source impact:** `config.py` is in the FLUX/evidence hash closure (`flux2_private_http.py:168`, `images_edit_served_evidence.py:236`, `qwen21_qualification.py:296`, the smokes), so those source digests change; any frozen manifest that lists `config.py` needs re-freezing by the PM.
+- **Checks:** configs sweep (355 files from `rg -l "configs/" tests` plus the named suites, `-m "not serial_lifecycle"`, `-n 2`, once): 29357 passed, 89 skipped, 1 failed (the stale test above, fixed afterwards; `test_missing_object_placement.py` rerun whole: 3689 passed). Ruff check/format clean; `mypy` (CI config): `Success: no issues found in 456 source files`. Mutants on a scratch copy (A `>` again, B too lenient, C check removed, D too strict): 4 of 4 killed. `serial_lifecycle` tests not run (no lifecycle code touched).
+- **Archive:** the attempt-1 record of `e5b64a34` (which my first Write overwrote at this path) is restored verbatim in `tasks/archive/R3_CI_FIX_TASK-attempt1.md` (byte-identical to the blob, `cmp`).
+- **Configuration impact (updated):** one validated-profile rule tightened (`correction.service.planning_timeout_seconds` must exceed the placement worst case); no key, default or literal added. Override and refusal tests are the two above; committed profiles unchanged and accepted.
+
+## Finding (fixed in the follow-up above; original note kept)
+
+P3, `audit_service.py:1024-1025` + `config.py:12246-12251`: the config check allowed `max_placements * (1 + repairs) * request_timeout == correction.service.planning_timeout_seconds` (it refuses only `>`), but the runtime refuses a placement call once `elapsed + worst >= budget` with any elapsed time above zero. A profile at exact equality would pass validation and then always end in `placement-replan-deadline-exceeded` (and the same for a count-reading first plan). Real profiles are not at the edge: `dev.yaml` 2 x 90 = 180 against 720; `linux-h200.yaml` 2 x 60 = 120 against 600. The runtime rule itself (worst case must fit) is intended. A fix would be `>=` in the validator or a documented headroom; it needs a PM decision.
 
 ## Configuration audit
 
-Configuration impact: None (test-only). No new or changed service, backend or setting.
-
-| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
-|---|---|---|---|---|---|
-| `pass_timeout_seconds = 170.0` in the wp8 fixture | `correction.edit_batching.pass_timeout_seconds` | `config.py:6403-6425` | `configs/dev.yaml:2296` (270) | this test (a non-default override that fits the boundary) | test-only |
-| `leave=0.7` job window | n/a (test clock) | n/a | n/a | the 4 deadline tests | test-only |
-| `max_tokens = 384`, route count 2, pin count 8 | `editor.openai_images_routes.*`, dev profile | `config.py:3821-3850`, `3786-3816` | `configs/dev.yaml` | existing refusal cases in the same tests | test-only |
-
-## Handoff
-
-- **Current status:** done. Uncommitted test-only diff in 7 files plus this task file; nothing running; scratch `.tmp/r3-ci-fix/` deleted.
-- **What was already done:** per-failure root cause and fix (Failures); the RuntimeSettings sweep and the full unit suite, with every test green after an isolated rerun (Checks); lint, format and mypy for both platforms.
-- **What the next agent must do:** PM: review the diff, commit, push; the Ubuntu CI of that push is the canonical check. No docs change is needed (test fixtures only); optionally record the basetemp lesson.
-- **What must not be repeated:** the local full-suite run; the root-cause analysis; the failure-2 reproduction.
+None: no operational value, profile or default changed. Retained literals in the changed tests (32 slices, 3 runs, size units, ratio limit 8.0, `+ 30.0` headroom, 0.001 s tick): `test-only`.

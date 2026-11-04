@@ -29,6 +29,7 @@ import re
 import string
 import time
 import unicodedata
+from collections.abc import Callable
 
 import pytest
 from hypothesis import given
@@ -50,6 +51,11 @@ from image_correction.generation_keyword_gate import (
 from image_correction.generation_keywords import _segment_cues
 from image_correction.generation_retrieval import GenerationKeywordSet
 from image_correction.knowledge_auto_bundles import normalize_ingress_text
+from tests.unit.test_generation_keyword_gate_nofamily import (
+    SCAN_GROWTH,
+    SCAN_RATIO_LIMIT,
+    _scan_cost_ratio,
+)
 from tests.unit.test_generation_retrieval_attacks import Item, _prose, _reasons, _set
 
 LATIN = KeywordGate(max_characters=128, scripts=frozenset({"latin"}))
@@ -677,13 +683,36 @@ def test_a_ledger_segment_slice_is_judged_against_the_whole_text() -> None:
 # --- 8: size and time -------------------------------------------------------------------------
 
 
-def test_the_phrase_scan_is_linear_on_big_input() -> None:
-    started = time.monotonic()
-    assert denial_refusal("không " * 25_000) == NEGATION_CUE
-    assert _admitted("không gian " * 10_000)
-    assert denial_refusal("không gian " * 10_000 + "không") == NEGATION_CUE
-    assert _admitted("không" + " " * 10_000 + "gian")
-    assert time.monotonic() - started < 120
+# (name, text of size n, expected refusal, n of the small input). The ratio of the CPU time of
+# a 4x input to the small one is the same on a fast or a slow, coverage-traced runner; an absolute
+# wall bound of 120 s measured the runner, and an Ubuntu run with ``--cov`` exceeded it
+# (R3-CI-FIX11). Quadratic growth costs 16x against the 8x limit.
+_PHRASE_SCANS = [
+    ("repeated-cue", lambda n: "không " * n, NEGATION_CUE, 1_250),
+    ("compound-only", lambda n: "không gian " * n, None, 625),
+    ("compound-then-cue", lambda n: "không gian " * n + "không", NEGATION_CUE, 625),
+    ("long-gap", lambda n: "không" + " " * (10 * n) + "gian", None, 625),
+]
+
+
+@pytest.mark.parametrize(
+    ("build", "expected", "small"),
+    [case[1:] for case in _PHRASE_SCANS],
+    ids=[case[0] for case in _PHRASE_SCANS],
+)
+def test_the_phrase_scan_is_linear_on_big_input(
+    build: Callable[[int], str], expected: str | None, small: int
+) -> None:
+    def cost(units: int) -> float:
+        text = build(units)
+        started = time.process_time()
+        refusal = denial_refusal(text)
+        elapsed = time.process_time() - started
+        assert refusal == expected
+        return elapsed
+
+    ratio = _scan_cost_ratio(cost, small)
+    assert ratio < SCAN_RATIO_LIMIT, f"a {SCAN_GROWTH}x input cost {ratio:.1f}x (linear: ~4x)"
 
 
 def test_the_boundaries_never_raise() -> None:
