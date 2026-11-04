@@ -60,6 +60,7 @@ def with_clarification(interpretation: str = "usable", question: str = QUESTION)
 
 def ledger(body: dict[str, Any]):  # type: ignore[no-untyped-def]
     return ledger_from_planner_payload(
+        edit_instruction=False,
         original=env(VASE),
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(body),

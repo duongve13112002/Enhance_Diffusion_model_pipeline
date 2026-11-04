@@ -260,6 +260,7 @@ def test_pre_mortem_4_4_conflicting_duplicate_flags_block_the_ledger() -> None:
     _, issues = resolve_planner_payload(original, payload, max_atomic_excerpt_units=4)
     assert "change_kind_conflict" in {issue.code for issue in issues}
     ledger = ledger_from_planner_payload(
+        edit_instruction=False,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.5,
         original=original,

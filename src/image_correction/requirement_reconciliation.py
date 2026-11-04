@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Collection, Mapping
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
@@ -114,6 +115,57 @@ class ObservationReconciliation(ReconciliationModel):
         return self
 
 
+def pending_recheck_ids(
+    ledger: RequirementLedger,
+    statuses: Mapping[str, RequirementStatus],
+    edit_ids: Collection[str],
+) -> frozenset[str]:
+    """Requirements judged SATISFIED only because their violated dependency is not yet edited.
+
+    T-LEDGER-FOLD, decision 559 (Q1=A): a SATISFIED dependent whose every non-SATISFIED
+    dependency is VIOLATED and slated for edit (``edit_ids``) is not a dependency conflict: the
+    checker saw only the dependent's own words in the source image, and the edit changes its
+    dependency. It is never attested from the source image; the post-edit verification still
+    judges it (count route, decisions 309 and 316). Any other non-SATISFIED dependency (violated
+    but not slated, unverifiable, not applicable) keeps the conflict. The rule is transitive: a
+    SATISFIED item resting on a pending item is pending too (its truth rests on the same edit).
+    A negative is never pending: "nothing of this kind" judged from the source image stays an
+    ordinary conflict. A pure function of ledger, statuses and edit ids, shared by reconciliation
+    and plan assembly so every recompute site agrees; a missing status counts as unresolved.
+    """
+
+    satisfied = RequirementStatus.SATISFIED
+    candidates = [
+        item
+        for item in ledger.requirements
+        if item.kind is not RequirementKind.NEGATIVE
+        and statuses.get(item.id) is satisfied
+        and item.depends_on
+    ]
+    pending: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for item in candidates:
+            if item.id in pending:
+                continue
+            seeded = False
+            usable = True
+            for dependency in item.depends_on:
+                status = statuses.get(dependency)
+                if dependency in pending or (
+                    status is RequirementStatus.VIOLATED and dependency in edit_ids
+                ):
+                    seeded = True
+                elif status is not satisfied:
+                    usable = False
+                    break
+            if seeded and usable:
+                pending.add(item.id)
+                changed = True
+    return frozenset(pending)
+
+
 def reconcile_qwen_observations(
     ledger: RequirementLedger,
     payload: object,
@@ -152,6 +204,11 @@ def reconcile_qwen_observations(
 
     requirement_by_id = {item.id: item for item in ledger.requirements}
     binding_by_id = {item.requirement_id: item for item in report.observations}
+    pending = pending_recheck_ids(
+        ledger,
+        {identifier: binding.status for identifier, binding in binding_by_id.items()},
+        report.edit_requirement_ids,
+    )
     for requirement_id in expected:
         requirement = requirement_by_id[requirement_id]
         binding = binding_by_id[requirement_id]
@@ -162,9 +219,13 @@ def reconcile_qwen_observations(
             RequirementStatus.NOT_APPLICABLE,
         }:
             reasons.append("observation_unresolved")
-        if binding.status is RequirementStatus.SATISFIED and any(
-            binding_by_id[dependency].status is not RequirementStatus.SATISFIED
-            for dependency in requirement.depends_on
+        if (
+            binding.status is RequirementStatus.SATISFIED
+            and requirement_id not in pending
+            and any(
+                binding_by_id[dependency].status is not RequirementStatus.SATISFIED
+                for dependency in requirement.depends_on
+            )
         ):
             reasons.append("observation_dependency_conflict")
     if reasons:

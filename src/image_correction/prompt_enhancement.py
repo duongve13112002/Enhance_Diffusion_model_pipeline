@@ -713,6 +713,8 @@ def candidate_ledger_from_reply(
             max_atomic_excerpt_units=max_atomic_excerpt_units,
             min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
             max_uncovered_unit_fraction=max_uncovered_unit_fraction,
+            # T-LEDGER-FOLD: a prompt-enhancement candidate describes an image to generate.
+            edit_instruction=False,
         )
     except (ValueError, ValidationError):
         return None, "candidate_ledger_invalid"

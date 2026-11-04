@@ -161,6 +161,7 @@ async def counted_harness(
     def planner_ledger(envelope: Any, *, max_atomic_excerpt_units: int) -> Any:
         # The fake Qwen transport replays this ledger's plan; it must be the planner's own.
         return ledger_from_planner_payload(
+            edit_instruction=False,
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
             original=envelope,

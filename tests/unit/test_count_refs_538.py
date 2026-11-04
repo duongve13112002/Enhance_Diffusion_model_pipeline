@@ -92,6 +92,7 @@ def _ledger(raw: str, items: Sequence[Item]) -> tuple[PromptEnvelope, Requiremen
         }
     )
     ledger = ledger_from_planner_payload(
+        edit_instruction=False,
         original=envelope,
         enhanced=None,
         payload=payload,

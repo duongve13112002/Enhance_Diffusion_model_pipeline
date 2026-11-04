@@ -1627,6 +1627,8 @@ def planner_stage(
                 max_atomic_excerpt_units=max_atomic_excerpt_units,
                 min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
                 max_uncovered_unit_fraction=max_uncovered_unit_fraction,
+                # T-LEDGER-FOLD: a diagnostic case carries no job kind; the fold stays off.
+                edit_instruction=False,
             )
             return PlannerStageValue(
                 ledger=ledger,

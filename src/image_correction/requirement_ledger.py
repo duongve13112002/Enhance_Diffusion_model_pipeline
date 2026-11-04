@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -621,6 +622,46 @@ class LedgerRequirement(LedgerModel):
         return value
 
 
+FoldReason = Literal["edit_verb_event", "requested_edit_negative_respan"]
+
+
+class FoldedFragment(LedgerModel):
+    """A planner item an edit job did not keep as an audited requirement (T-LEDGER-FOLD).
+
+    Offsets into the original prompt only (the prompt digest is already on the ledger), so
+    nothing leaves the ledger silently and no prompt text is repeated. ``edit_verb_event``: a
+    verb-only event dropped; its words stay covered. ``requested_edit_negative_respan``: a flagged
+    negative narrowed from ``[start, end)`` to the one entity it names, ``[kept_start, kept_end)``.
+    """
+
+    reason: FoldReason
+    kind: RequirementKind
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(ge=1)
+    kept_start: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    kept_end: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    change_kind: ChangeKind
+
+    @model_validator(mode="after")
+    def span_follows_the_reason(self) -> Self:
+        if self.end <= self.start:
+            raise ValueError("folded fragment offsets must identify a non-empty span")
+        respan = self.reason == "requested_edit_negative_respan"
+        if self.kind is not (RequirementKind.NEGATIVE if respan else RequirementKind.EVENT):
+            raise ValueError("the folded kind must be the one the reason folds")
+        if respan != (self.kept_start is not None and self.kept_end is not None) or (
+            (self.kept_start is None) != (self.kept_end is None)
+        ):
+            raise ValueError("only a re-spanned negative names the span it kept")
+        if (
+            self.kept_start is not None
+            and self.kept_end is not None
+            and not (self.start <= self.kept_start < self.kept_end <= self.end)
+        ):
+            raise ValueError("the kept span must lie inside the folded span")
+        return self
+
+
 # Protocol-bound wire vocabulary of ``PlannerClarification.interpretation`` (planner wire v7).
 CLARIFICATION_USABLE: Final = "usable"
 CLARIFICATION_NONE: Final = "none"
@@ -712,6 +753,12 @@ class RequirementLedger(LedgerModel):
     # segment, ambiguous). Omitted while zero so every stored ledger digest keeps its bytes. A
     # non-zero count means the text result of the job can never read "no text was asked".
     unbound_text_items: StrictInt = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
+    # T-LEDGER-FOLD: the planner items an edit job narrowed or dropped before auditing. Omitted
+    # while empty (every generation ledger and every stored digest keeps its bytes); part of
+    # ``sha256`` once present, so an audit stays bound to the exact folded ledger.
+    folded_fragments: tuple[FoldedFragment, ...] = Field(
+        default=(), max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -736,6 +783,7 @@ class RequirementLedger(LedgerModel):
                 "reviewed_proposal_sha256",
                 "clarification",
                 "unbound_text_items",
+                "folded_fragments",
             }
             if set(value) - v1_fields:
                 raise ValueError("v1 ledger contains fields outside the v1 schema")
@@ -1955,15 +2003,32 @@ def ledger_from_planner_payload(
     max_atomic_excerpt_units: int,
     min_blocking_uncovered_run_units: int,
     max_uncovered_unit_fraction: float,
+    edit_instruction: bool,
 ) -> RequirementLedger:
-    """Bind a provider reply to exact source spans and mint stable application IDs."""
+    """Bind a provider reply to exact source spans and mint stable application IDs.
+
+    ``edit_instruction`` (T-LEDGER-FOLD, decision 559) says the prompt is an instruction to edit
+    an existing image, not a description of one; required, no default, so a caller that cannot
+    know passes ``False`` and keeps the unfolded ledger. Only an edit instruction folds
+    (``fold_edit_fragments``): a generation or described-image ledger is built exactly as before.
+    """
 
     _validate_prompt_roles(original, enhanced)
     if extraction_method is ExtractionMethod.STRUCTURED:
         raise ValueError("provider payloads require a provider extraction method")
+    if type(edit_instruction) is not bool:
+        raise ValueError("edit_instruction must be a boolean")
     requirements, issues, credited = resolve_planner_credit(
         original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
+    folded: tuple[FoldedFragment, ...] = ()
+    if edit_instruction:
+        requirements, credited, folded = fold_edit_fragments(
+            original,
+            requirements,
+            credited,
+            max_atomic_excerpt_units=max_atomic_excerpt_units,
+        )
     coverage_verdict = assess_coverage(
         original,
         requirements,
@@ -2004,7 +2069,170 @@ def ledger_from_planner_payload(
         planner_payload_version="3" if payload.contract_version == "3" else None,
         clarification=payload.clarification,
         unbound_text_items=sum(item.code == "text_unbound" for item in issues),
+        folded_fragments=folded,
     )
+
+
+# Protocol-bound: the change kinds that mark an event as a verb ordering an object-level edit
+# ("replace", "add", "remove" in any language). A subset of ``ChangeKind``, the same class as
+# ``ALLOWED_NEGATIVE_CHANGE_KINDS``; not a deployment choice.
+_EDIT_VERB_CHANGE_KINDS: Final = frozenset(
+    {ChangeKind.OBJECT_ADD, ChangeKind.OBJECT_REMOVE, ChangeKind.OBJECT_REPLACE}
+)
+
+
+# Protocol-bound: the kinds that qualify an entity (a number, a property, a relation, a name). A
+# negative holding one of them states more than "this object": narrowing it would loosen or change
+# the check ("no more than two dogs"), so such a negative keeps its span.
+_QUALIFYING_KINDS: Final = frozenset(
+    {
+        RequirementKind.COUNT,
+        RequirementKind.ATTRIBUTE,
+        RequirementKind.RELATION,
+        RequirementKind.IDENTITY,
+    }
+)
+
+
+def fold_edit_fragments(
+    original: PromptEnvelope,
+    requirements: tuple[BoundRequirement, ...],
+    credited: tuple[CreditedSpan, ...],
+    *,
+    max_atomic_excerpt_units: int,
+) -> tuple[tuple[BoundRequirement, ...], tuple[CreditedSpan, ...], tuple[FoldedFragment, ...]]:
+    """Keep edit-instruction fragments that name no visible thing out of the audited ledger.
+
+    Only structure decides (kind, change kind, declared bindings, spans), never a word list, so
+    it holds in every language. Two fail-closed classes, each matched exactly, any miss keeps
+    the item as it is:
+
+    * ``edit_verb_event``: a provider event tagged with an object-level change kind, with a
+      declared non-empty ``depends_on``, overlapping no entity span, sharing its span with no
+      other item. Dropped; its span is credited so the words stay covered. Known residual: a
+      content-bearing action ("add a dog catching a ball") has the same structure and is
+      dropped on an edit job; no language-neutral structure tells them apart (a product
+      choice, reported with decision 559).
+    * ``requested_edit_negative_respan``: a provider negative flagged ``requested_edit`` whose
+      only dependency (declared, else the entities inside its span) is one entity strictly
+      inside its span, and whose span holds no count, attribute, relation or identity item.
+      Narrowed to that entity's span (kind, flag and change kind unchanged, no explicit
+      binding, as the planner's own clean form); the original span is credited. It stays an
+      audited requirement; nothing is exempted (F1, decision 516).
+
+    A fold that would leave no requirement is not applied. Everything is decided on the input
+    list, never on earlier folds, so the result does not depend on order.
+    """
+
+    raw = original.raw_content
+    entities = [item for item in requirements if item.kind is RequirementKind.ENTITY]
+    occupied = Counter((item.start, item.end) for item in requirements)
+    keys = {(item.start, item.end, item.kind) for item in requirements}
+    # An item another item declares a dependency on keeps its key: dropping or re-spanning it
+    # would leave that declared binding pointing at nothing.
+    referenced = {key for item in requirements for key in item.explicit_dependencies or ()}
+
+    def inside(item: BoundRequirement) -> list[BoundRequirement]:
+        return [
+            entity
+            for entity in entities
+            if entity.segment.index == item.segment.index
+            and item.start <= entity.start
+            and entity.end <= item.end
+            and (entity.start, entity.end) != (item.start, item.end)
+        ]
+
+    dropped: list[BoundRequirement] = []
+    respanned: dict[BoundRequirement, BoundRequirement] = {}
+    change_of: dict[BoundRequirement, ChangeKind] = {}
+    new_keys: set[tuple[int, int, RequirementKind]] = set()
+    for item in requirements:
+        change = item.change_kind
+        if (
+            not item.provider_authored
+            or change is None
+            or (item.start, item.end, item.kind) in referenced
+        ):
+            continue
+        change_of[item] = change
+        contained = inside(item)
+        if (
+            item.kind is RequirementKind.EVENT
+            and change in _EDIT_VERB_CHANGE_KINDS
+            and item.explicit_dependencies
+            and not item.requested_edit
+            and not any(
+                entity.segment.index == item.segment.index
+                and entity.start < item.end
+                and item.start < entity.end
+                for entity in entities
+            )
+            and occupied[(item.start, item.end)] == 1
+        ):
+            dropped.append(item)
+        elif (
+            item.kind is RequirementKind.NEGATIVE
+            and item.requested_edit
+            and len(contained) == 1
+            and not any(
+                other.kind in _QUALIFYING_KINDS
+                and other.segment.index == item.segment.index
+                and item.start <= other.start
+                and other.end <= item.end
+                for other in requirements
+            )
+        ):
+            target = contained[0]
+            target_key = (target.start, target.end, RequirementKind.ENTITY)
+            declared = item.explicit_dependencies
+            new_key = (target.start, target.end, RequirementKind.NEGATIVE)
+            if (declared is not None and set(declared) != {target_key}) or (
+                new_key in keys or new_key in new_keys
+            ):
+                continue
+            new_keys.add(new_key)
+            respanned[item] = replace(
+                item,
+                start=target.start,
+                end=target.end,
+                explicit_dependencies=None,
+                binding_evidence=None,
+            )
+    if not dropped and not respanned:
+        return requirements, credited, ()
+    if len(dropped) >= len(requirements):
+        return requirements, credited, ()
+    folded: list[FoldedFragment] = []
+    extra: list[CreditedSpan] = []
+    for item in dropped:
+        folded.append(
+            FoldedFragment(
+                reason="edit_verb_event",
+                kind=item.kind,
+                start=item.start,
+                end=item.end,
+                change_kind=change_of[item],
+            )
+        )
+    for item, kept in respanned.items():
+        folded.append(
+            FoldedFragment(
+                reason="requested_edit_negative_respan",
+                kind=item.kind,
+                start=item.start,
+                end=item.end,
+                kept_start=kept.start,
+                kept_end=kept.end,
+                change_kind=change_of[item],
+            )
+        )
+    for item in (*dropped, *respanned):
+        if excerpt_units(raw[item.start : item.end]) <= max_atomic_excerpt_units:
+            extra.append((item.segment.index, item.start, item.end))
+    kept_items = [respanned.get(item, item) for item in requirements if item not in dropped]
+    ordered = tuple(sorted(kept_items, key=lambda item: (item.start, item.end, item.kind.value)))
+    folded.sort(key=lambda fragment: (fragment.start, fragment.end, fragment.reason))
+    return ordered, (*credited, *extra), tuple(folded)
 
 
 def assess_coverage(
@@ -2104,6 +2332,7 @@ def _ledger(
     planner_payload_version: Literal["3"] | None = None,
     clarification: PlannerClarification | None = None,
     unbound_text_items: int = 0,
+    folded_fragments: tuple[FoldedFragment, ...] = (),
 ) -> RequirementLedger:
     raw = original.raw_content
     minted: list[tuple[BoundRequirement, str, str]] = []
@@ -2167,6 +2396,7 @@ def _ledger(
         planner_attempts=attempts,
         clarification=clarification,
         unbound_text_items=unbound_text_items,
+        folded_fragments=folded_fragments,
     )
 
 

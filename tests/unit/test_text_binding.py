@@ -82,6 +82,7 @@ def ledger(text: str, items: list[Item], *, segment: int = 0) -> RequirementLedg
     # Relaxed coverage so that a handful of items per prompt yields a trusted ledger: these tests
     # are about the text items, not about word coverage.
     return ledger_from_planner_payload(
+        edit_instruction=False,
         original=env(text),
         enhanced=None,
         payload=payload(items, segment=segment),

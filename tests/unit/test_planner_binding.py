@@ -50,6 +50,7 @@ def ledger(reply: dict, prompt: str = "red cup plate") -> RequirementLedger:
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
     return ledger_from_planner_payload(
+        edit_instruction=False,
         original=original,
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(reply),

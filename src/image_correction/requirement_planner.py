@@ -1326,6 +1326,9 @@ class RequirementPlannerService:
                 max_atomic_excerpt_units=self._max_atomic_excerpt_units,
                 min_blocking_uncovered_run_units=self._min_blocking_uncovered_run_units,
                 max_uncovered_unit_fraction=self._max_uncovered_unit_fraction,
+                # T-LEDGER-FOLD: the invocation carries no job kind (generation and edit both
+                # reach this planner), so the edit-fragment fold stays off until it does.
+                edit_instruction=False,
             )
         except (ValueError, ValidationError):
             outcome = PlannerAttemptOutcome.DOMAIN_FAILURE
@@ -2114,6 +2117,8 @@ def bind_merged_plan(
             max_atomic_excerpt_units=max_atomic_excerpt_units,
             min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
             max_uncovered_unit_fraction=max_uncovered_unit_fraction,
+            # T-LEDGER-FOLD: the merged plan carries no job kind; the fold stays off.
+            edit_instruction=False,
         )
     except (ValueError, ValidationError):
         return MergedPlanBinding(

@@ -215,6 +215,7 @@ def test_review_rebuild_preserves_legacy_upgrade_provenance() -> None:
 
     work = invocation()
     legacy = ledger_from_planner_payload(
+        edit_instruction=False,
         original=work.original_prompt,
         enhanced=work.enhanced_prompt,
         payload=RequirementPlannerPayload.model_validate_json(valid_payload()),

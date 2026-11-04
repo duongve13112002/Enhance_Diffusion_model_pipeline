@@ -156,6 +156,7 @@ def provider_ledger(
     original: Envelope, payload: Payload, *, units: int = ATOMIC_UNITS
 ) -> RequirementLedger:
     return ledger_from_planner_payload(
+        edit_instruction=False,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         original=original,
@@ -437,6 +438,7 @@ def test_non_default_coverage_threshold_changes_only_the_authorization_verdict()
     original = envelope("red mug beside two plates", PromptFormat.NATURAL_LANGUAGE)
     payload = reply((0, "attribute", "red mug"), (0, "entity", "plates"))
     strict = ledger_from_planner_payload(
+        edit_instruction=False,
         original=original,
         enhanced=None,
         payload=payload,
@@ -448,6 +450,7 @@ def test_non_default_coverage_threshold_changes_only_the_authorization_verdict()
         max_uncovered_unit_fraction=0.9,
     )
     relaxed = ledger_from_planner_payload(
+        edit_instruction=False,
         original=original,
         enhanced=None,
         payload=payload,
@@ -462,6 +465,7 @@ def test_non_default_coverage_threshold_changes_only_the_authorization_verdict()
     assert strict.coverage_verdict.value == "needs_review"
     assert relaxed.coverage_verdict.value == "trusted"
     fraction_blocked = ledger_from_planner_payload(
+        edit_instruction=False,
         original=original,
         enhanced=None,
         payload=payload,
