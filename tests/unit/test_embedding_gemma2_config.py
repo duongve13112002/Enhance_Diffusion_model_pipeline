@@ -493,7 +493,18 @@ def test_every_tracked_profile_declares_its_embedding_family(project_root: Path)
             families[name] = knowledge["embedding"]["family"]
 
     assert "configs/dev.yaml" in families and KNOWLEDGE_EXAMPLE in families
-    assert {name for name, family in families.items() if family != "qwen3_embedding"} == set()
+    # Decision 560: these five external-client profiles bind Qwen3-VL-Embedding-2B; every other
+    # profile with a knowledge embedding stays on the text family.
+    assert {name for name, family in families.items() if family != "qwen3_embedding"} == {
+        "configs/dev.yaml",
+        "configs/linux-h200.yaml",
+        "configs/evaluation/r3-gen-8gb.example.yaml",
+        "configs/evaluation/r3-gen-8gb-correction.example.yaml",
+        "configs/external-knowledge.example.yaml",
+    }
+    assert {families[name] for name in families if families[name] != "qwen3_embedding"} == {
+        "qwen3_vl_embedding"
+    }
 
     standalone = {
         name: yaml.safe_load((project_root / name).read_text(encoding="utf-8"))["embedding"][
@@ -506,8 +517,11 @@ def test_every_tracked_profile_declares_its_embedding_family(project_root: Path)
         ).splitlines()
     }
     assert standalone[GEMMA_EXAMPLE] == "embeddinggemma2"
+    vl_example = "configs/services/embedding-qwen3-vl.example.yaml"
+    assert standalone[vl_example] == "qwen3_vl_embedding"
     assert {name for name, family in standalone.items() if family != "qwen3_embedding"} == {
-        GEMMA_EXAMPLE
+        GEMMA_EXAMPLE,
+        vl_example,
     }
 
 

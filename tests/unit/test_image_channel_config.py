@@ -145,10 +145,26 @@ def test_a_profile_without_the_image_channel_key_is_refused(path: str) -> None:
         RuntimeSettings.model_validate(payload)
 
 
-def test_committed_profiles_keep_the_text_embedding_binding() -> None:
+def test_the_committed_text_binding_is_vl_2b_at_1024_where_a_service_serves_it() -> None:
+    # Decision 560: every external-client profile binds Qwen3-VL-Embedding-2B (text only, 1024
+    # wide, channel off), except the services example set (knowledge.example.yaml with
+    # embedding.example.yaml and the B3 variants), which keeps the 0.6B pair its live smoke and
+    # cluster smoke qualify. The in-process managed runtime supports only qwen3_embedding
+    # (knowledge_production.py), so a managed_local profile keeps the 0.6B model.
     for path in KNOWLEDGE_PROFILES:
-        knowledge = _raw(path)["knowledge"]
-        assert knowledge["embedding"].get("family", "qwen3_embedding") != "qwen3_vl_embedding"
+        embedding = _raw(path)["knowledge"]["embedding"]
+        if path == KNOWLEDGE_PROFILE:
+            assert embedding["family"] == "qwen3_embedding"
+            assert embedding["model"] == "Qwen/Qwen3-Embedding-0.6B"
+        elif embedding["provider"] == "openai_embeddings":
+            assert embedding["family"] == "qwen3_vl_embedding"
+            assert embedding["model"] == "Qwen/Qwen3-VL-Embedding-2B"
+            assert embedding["dimensions"] == 1024
+            assert embedding["modalities"] == ["text"]
+            assert embedding["prompt_owner"] == "server"
+        else:
+            assert embedding["provider"] == "managed_local"
+            assert embedding["family"] == "qwen3_embedding"
 
 
 def test_the_overlay_is_a_fragment_and_validates_on_the_knowledge_profile() -> None:
@@ -168,7 +184,7 @@ def test_the_embed_serve_profile_for_the_vl_family_loads() -> None:
 
     assert settings.embedding is not None
     engine = settings.embedding.engine
-    assert engine.family == "qwen3_vl_embedding" and engine.dimensions == 2048
+    assert engine.family == "qwen3_vl_embedding" and engine.dimensions == 1024
     assert engine.image_max_soft_tokens == _block()["image_max_soft_tokens"]
 
 

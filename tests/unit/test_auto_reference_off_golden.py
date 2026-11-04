@@ -119,6 +119,7 @@ from image_correction.reviewed_authorizations import (
     runtime_config_sha256,
     runtime_settings_identity_payload,
 )
+from tests.support.vl_binding_history import revert_vl_binding_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -394,7 +395,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # T-AUDIT-NEUTRAL (decision 555): all nine pins moved by the two required
     # ``requirement_planner`` leaves ``audit_provider_id`` and ``audit_failure_capture`` alone;
     # AUDIT_LEAVES_PREVIOUS below holds the pins before them (dev b6109fa4...).
-    "configs/dev.yaml": "3cc4ec1f7eecef896bb420b4f000980e38c17bb7279f1a7bce651a82aed4dc71",
+    "configs/dev.yaml": "176cfa2bc1c751618bfbaf459aa9992f1b7e4b47d0396a292c75aac203c32e63",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -442,7 +443,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # T-RETRIEVAL-UNTRUSTED: as dev, the ``untrusted_ledger`` block alone (485334e3... is the
     # previous digest; deleting the key reproduces it).
     # Decision 540: as dev (58370e75... is the previous digest).
-    "configs/linux-h200.yaml": "eec2b9c6082d56c7b57b32d95493b834c5d85e1173c4a065c2edac3e9a623650",
+    "configs/linux-h200.yaml": "4141e347c4d833df5f39bb098d705b293a491d29c55641b0410eef94dc6d1875",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -583,6 +584,10 @@ def _drop_image_channel(payload: dict) -> None:  # type: ignore[type-arg]
     knowledge = payload.get("knowledge")
     if knowledge is not None:
         assert knowledge.pop("image_channel") is None
+    # Decision 560: the committed embedding binding moved from Qwen3-Embedding-0.6B to
+    # Qwen3-VL-Embedding-2B (family, model, backend revision, endpoint port); older tables
+    # predate that too.
+    revert_vl_binding_payload(payload)
 
 
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).

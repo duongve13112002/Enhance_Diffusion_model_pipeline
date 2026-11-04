@@ -1654,6 +1654,7 @@ def render_vast_profile(
     )
     # The knowledge embedding block is a client of the embedding service (decision 426) and
     # carries no dtype; the host's dtype lives in the service profile rendered below.
+    text = pin_vast_embedding_identity(text)
     profile_name = f"dev_vast_{profile.host_id.replace('-', '_')}"
     if text.count("\nprofile: dev_gemini_8gb\n") != 1:
         raise VastHostError("base profile name line did not match exactly once")
@@ -1666,6 +1667,43 @@ _EMBEDDING_CLIENT_URL = re.compile(r"^    - url: http://([^/:\s]+):(\d+)(?:/\S*)
 _EMBEDDING_CLIENT_KEY = re.compile(
     r"^    service_api_key_file: (\./\.secrets/[A-Za-z0-9._-]+)$", re.M
 )
+
+
+# artifact-bound: decision 560 moved the committed knowledge client of dev.yaml to
+# Qwen3-VL-Embedding-2B, but the Vast host plan still serves the Qwen3-Embedding-0.6B service of
+# configs/services/embedding.example.yaml (embedding-live-smoke supports only qwen3_embedding, and
+# the host profiles name the 0.6B manifest). The derived profile therefore pins the client's
+# identity (family, model, backend revision; the port stays the base profile's) back to the
+# service it is paired with, so the pair stays coherent. Moving the host to the VL service is a
+# separate task (tasks/R3_VL_EMBED_TASK.md, pending decision).
+_VAST_EMBEDDING_IDENTITY = (
+    (
+        "\n    family: qwen3_vl_embedding\n    model: Qwen/Qwen3-VL-Embedding-2B\n",
+        "\n    family: qwen3_embedding\n    model: Qwen/Qwen3-Embedding-0.6B\n",
+    ),
+    (
+        "\n    backend_revision: qwen3-vl-embedding-service-2026-11-04\n",
+        "\n    backend_revision: qwen3-embedding-service-2026-09-19\n",
+    ),
+)
+
+
+def pin_vast_embedding_identity(base_text: str) -> str:
+    """Pin the base profile's knowledge embedding client to the service the Vast host serves."""
+
+    try:
+        begin = base_text.index(_EMBEDDING_CLIENT_START)
+        end = base_text.index(_EMBEDDING_CLIENT_END, begin)
+    except ValueError as error:
+        raise VastHostError("base profile has no openai_embeddings knowledge client") from error
+    block = base_text[begin:end]
+    for committed, served in _VAST_EMBEDDING_IDENTITY:
+        if block.count(committed) != 1:
+            raise VastHostError(
+                "base profile knowledge.embedding is not the committed Qwen3-VL-Embedding-2B client"
+            )
+        block = block.replace(committed, served)
+    return base_text[:begin] + block + base_text[end:]
 
 
 def _embedding_client(base_text: str) -> tuple[int, str]:

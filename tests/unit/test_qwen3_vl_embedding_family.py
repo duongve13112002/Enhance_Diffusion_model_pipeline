@@ -21,8 +21,10 @@ from image_correction.embedding_families import (
     QWEN3_VL_EMBEDDING_MODEL,
     QWEN3_VL_EMBEDDING_REVISION,
     QWEN3_VL_MAX_LENGTH_TOKENS,
+    EmbeddingRunIdentity,
     approved_identity,
     prompt_sha256,
+    qwen3_prompt_identity,
     qwen3_vl_prompt_identity,
     qwen3_vl_system_prompt,
     validate_embedding_family_contract,
@@ -178,6 +180,27 @@ def test_identity_binds_instruction_and_serving_parameters() -> None:
         {"allow_tf32": True},
     ):
         assert _identity(**update).as_dict() != base.as_dict()
+
+
+def test_an_index_built_under_the_old_0_6b_binding_can_never_match_the_vl_default() -> None:
+    # Decision 560: the knowledge service refuses an active index whose recorded run identity
+    # differs from the served one (knowledge_production.py, embedding_identity_mismatch), so the
+    # old 0.6B/1024 identity and the committed VL/1024 identity must never compare equal.
+    old = qwen3_prompt_identity(
+        instruction="Given an image-correction requirement, retrieve applicable authoritative "
+        "reference evidence.",
+        dtype="float16",
+        max_length_tokens=8192,
+        dimensions=1024,
+        allow_tf32=False,
+    )
+    new = _identity(dimensions=1024, modalities=("text",))
+    old_run = EmbeddingRunIdentity.model_validate(old.as_dict())
+    new_run = EmbeddingRunIdentity.model_validate(new.as_dict())
+
+    assert old.dimensions == new.dimensions == 1024
+    assert old_run != new_run and old_run.sha256() != new_run.sha256()
+    assert (old.family, old.model, old.revision) != (new.family, new.model, new.revision)
 
 
 @given(st.text(min_size=1, max_size=40).filter(lambda value: value.strip()))

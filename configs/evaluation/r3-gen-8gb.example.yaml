@@ -1568,14 +1568,14 @@ knowledge:
       - image/webp
   # Decision 426: the knowledge listener reaches the embedding service over the versioned
   # protocol and never owns a model (decision 364(3)). The service is its own process: serve
-  # `configs/services/embedding.example.yaml` (or a loopback copy of it) on the endpoint below.
+  # `configs/services/embedding-qwen3-vl.example.yaml` (or a loopback copy of it) on the endpoint below.
   # The server applies the Qwen prompts from the role header, so `instruction` stays null.
   # The evidence path and digest are an unqualified placeholder: run `embedding-probe` against
   # the live service and rebind both before `knowledge-serve` can load them.
   embedding:
     provider: openai_embeddings
-    family: qwen3_embedding
-    model: Qwen/Qwen3-Embedding-0.6B
+    family: qwen3_vl_embedding
+    model: Qwen/Qwen3-VL-Embedding-2B
     dimensions: 1024
     instruction: null
     query_prompt_name: null
@@ -1607,10 +1607,10 @@ knowledge:
     cache_path: null
     temp_path: null
     protocol_revision: openai-3.13.0
-    backend_revision: qwen3-embedding-service-2026-09-19
+    backend_revision: qwen3-vl-embedding-service-2026-11-04
     endpoint_route: /embeddings
     endpoints:
-    - url: http://127.0.0.1:8093/v1
+    - url: http://127.0.0.1:8099/v1
     dispatch:
       policy: least_loaded
       readings: none

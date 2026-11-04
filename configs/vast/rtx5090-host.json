@@ -244,7 +244,7 @@
   "derived_profile": {
     "embedding_dtype": "bfloat16",
     "embedding_gpu_id": 0,
-    "embedding_port": 8093
+    "embedding_port": 8099
   },
   "inputs": {
     "fox_image": "runs/vast-inputs/vlm-fox.png",

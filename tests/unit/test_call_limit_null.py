@@ -68,6 +68,7 @@ from image_correction.evaluation_cases import load_evaluation_suite
 from image_correction.generation_registry import GeminiGeneratorSettings
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
+from tests.support.vl_binding_history import revert_vl_binding_settings
 from tests.unit.claude_fixtures import USD_CALL, escalation_budget, reserve_evaluation
 from tests.unit.route_a_doubles import overlay_values
 from tests.unit.test_claude_arm_config import arm_raw
@@ -1412,30 +1413,39 @@ STACKS: dict[str, Callable[[], Any]] = {
 # key (false) to the six committed profiles, so every stack in both tables moved by that one
 # leaf. Proof: excluding ``generation.enhancement.claude_ledger_recheck`` from each new dump
 # reproduces the previous pin (test_claude_ledger_recheck pins the key per profile).
+# Decision 560 (T-VL-EMBED) moved all nine pins below, and the golden profile pins, by the
+# committed knowledge embedding binding alone: family qwen3_embedding -> qwen3_vl_embedding, model
+# Qwen3-Embedding-0.6B -> Qwen3-VL-Embedding-2B, backend_revision qwen3-embedding-service-2026-09-19
+# -> qwen3-vl-embedding-service-2026-11-04 and the loopback port 8093 -> 8099. Proof: reverting
+# those four values (tests/support/vl_binding_history.py) reproduces the previous pins, which the
+# PRE_UNTRUSTED table below (rebuilt the same way) and test_attest_listing_paths check.
+# Previous pins: 412 6d45cdaf..., 429 7b141e65..., 439 a9c9ffae..., 451 c4ab959d...,
+# claude-escalation c4579287..., 439-attest 549974a0..., 451-attest 712be345..., dev 79d68aa0...,
+# linux-h200 b0d186ff....
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "6d45cdaf139398878c3bebe1bc4832a796f1ec5df542d92a7df2f69319ec3623",
-    "429": "7b141e657a218cd0a4ac7b8bf0cc9eeb43657ecdb8daf47ca506819918d85376",
-    "439": "a9c9ffae45a8d1342be03051ca2ca67b7e5d1a79910943e1af9e060fb2f07480",
-    "451": "c4ab959dcea7c60c203754fda4e488b42d27cf8dbc1fd37ce20c96350e39a196",
+    "412": "421603eae8151a4fff1e949085561f19730dcc31f8ffeb74cf9cb828c41bed7f",
+    "429": "f126379b4a25fe7e0c417fd2343ebde7360ad7b65ba6a6be07d1039a80614934",
+    "439": "eddc4727390a4b35ad7eb81933885d75a61659a2a5fa6049508e4bc468b45a9b",
+    "451": "36a495e32fa709544a23c09c2b15f31b3fe6fa67ea6cd05ed6d1d363db5319a5",
     # Decision 537 (T-GEMINI-EDIT-FIX2) moved this one pin: the decision-236 overlay now writes
     # ``verification.attesting_providers: [local, claude]`` itself (the escalated verdict is
     # Claude's, so a profile that enables the role without listing it is refused at load). Old pin
     # 7bb6770e... before the untrusted ledger, 7c077693... after it; one leaf. Three-way proof:
     # replacing that leaf by ["local"] in the new dump reproduces the old pin exactly
     # (PYTHONHASHSEED unset; .tmp/gemini-edit-vlm/pins.py).
-    "claude-escalation": "c4579287de79e4174abab4c4676d0e9065b10f7ada6f16e0e921b1537890afaf",
+    "claude-escalation": "4eab6676a50febd822663154cca22e7129629764de3a0471a9307d5805a518c2",
     # New pins, nothing moved: 439 and 451 with the tracked claude-edit-attest overlay applied
     # last. Reverting the one leaf reproduces the 439 and 451 pins above.
-    "439-attest": "549974a06261fed30b2871f1cc3c411f41f7e2b0afe06a2fa4d07d91d2a16a2a",
-    "451-attest": "712be345512ab5137a08c542e352047b2bb33387781b371ff9b4beda8b2a8415",
-    "dev": "79d68aa0a5319044f7c5d5b7fa1d6632a9211e32e228f667de79da5c2a6e286a",
+    "439-attest": "8886c8402a1a59e24a372d151f3111ad1735b03e5d0c13ff8b75f381e503299a",
+    "451-attest": "5038bbe4439ee8a18ce9727b52ae3e44445b08c825e41e569ffdbf27032ac546",
+    "dev": "7fa4d7c80d20fe090609d607078d7b697b98f213855f31b888e0e818db3a4062",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
     # (19a488ad... is the r3-merge pin). Proof: the stack dump with
     # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
     # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
     # R3-AUTO-B1: the global_structure and clarification blocks (52800410... is the previous pin).
-    "linux-h200": "b0d186ffc7a218c924e97cb646515c10c2ccd1528a087fac96bc9533600142ad",
+    "linux-h200": "3a20efa34d29deb822aa696e31e0dd2014149946fd43c6cb22111f923c8ebeb0",
 }
 PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
     "412": "c6ff963cf4b46d3d8572fc8cd7cbdb814bae96069643fed900c4f776843adcbc",
@@ -1495,7 +1505,8 @@ def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> Non
         "generation_pipeline": {"retrieval": {"untrusted_ledger"}},
         "knowledge": {"image_channel"},
     }
-    dump = STACKS[name]().model_dump_json(exclude=exclude)
+    # Decision 560: the committed embedding binding is put back to the 0.6B one as well.
+    dump = revert_vl_binding_settings(STACKS[name]()).model_dump_json(exclude=exclude)
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == PRE_UNTRUSTED_STACK_SHA256[name]
     assert PRE_UNTRUSTED_STACK_SHA256[name] != RESOLVED_STACK_SHA256[name]

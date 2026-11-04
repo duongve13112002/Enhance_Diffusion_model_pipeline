@@ -2,10 +2,11 @@
 # binding and the prompt-text to reference-image retrieval channel.
 #
 # Not a runtime profile (no schema_version or profile key) and never loaded by itself. Apply these
-# keys to an untracked copy of configs/services/knowledge.example.yaml. Committed profiles keep
-# knowledge.embedding on the 0.6B text model and knowledge.image_channel null, so nothing here is
-# active until an operator applies this fragment (the text-only VL binding is the same fragment
-# without the image_channel block; an index built under another binding is refused until rebuilt).
+# keys to an untracked copy of configs/services/knowledge.example.yaml (the 0.6B services example
+# set). Since decision 560 the dev, H200, evaluation and external-knowledge profiles already bind
+# this VL model at 1024 dimensions, text only, with knowledge.image_channel null; nothing here
+# is active until an operator applies this fragment (an index built under another binding or
+# channel is refused until rebuilt).
 #
 # The embedding service is configs/services/embedding-qwen3-vl.example.yaml run as embed-serve;
 # rebind capability_evidence_path/_sha256 after `embedding-probe` against that live service.
@@ -18,8 +19,9 @@ knowledge:
   embedding:
     family: qwen3_vl_embedding
     model: Qwen/Qwen3-VL-Embedding-2B
-    # 2048 is native; any value from 64 to 2048 is a Matryoshka slice. A new value rebuilds the index.
-    dimensions: 2048
+    # 1024 is the committed default (decision 560); 2048 is native and any value from 64 to 2048
+    # is a Matryoshka slice. A new value rebuilds the index.
+    dimensions: 1024
     backend_revision: qwen3-vl-embedding-service-2026-11-04
     endpoints:
     - url: https://embeddings.internal.example:8443/v1

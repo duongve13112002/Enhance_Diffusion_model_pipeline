@@ -72,6 +72,7 @@ from image_correction.vlm_providers import (
     provider_from_registry,
 )
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.vl_binding_history import revert_vl_binding_payload
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_claude_escalation import merged
 
@@ -692,6 +693,11 @@ POST_R1_DIGESTS = {
 # a5d1ed08..., pc_r1 454a933f..., pc_r2 d9554ec9..., linux-h200+arm412 815474b2.... The test sets
 # the cap back to 8192 (``_revert_decision_540``) and every older pin still reproduces (checked).
 MERGED_DIGESTS = {
+    # Decision 560 (T-VL-EMBED): the committed knowledge embedding binding (Qwen3-VL-Embedding-2B,
+    # service port 8099) moved all eight alone; the test reverts it (tests/support/
+    # vl_binding_history.py) right after the image-channel key. Digests before: dev+bare
+    # 3cc4ec1f..., arm412 394050b9..., base439 0e45cacc..., pc_r1 419358c5..., pc_r2 68156726...,
+    # local 8988cfb7..., linux-h200+bare eec2b9c6..., arm412 d8ac816f....
     # T-VL-EMBED (decision 558): the required ``knowledge.image_channel`` key (null, off) moved
     # all eight alone; the test deletes it first, so every older pin still reproduces (the
     # digests before: dev+bare 8e415198..., arm412 d0622eec..., base439 f12462ea..., pc_r1
@@ -707,18 +713,18 @@ MERGED_DIGESTS = {
     # (the digests before: dev+bare 4ba2789f..., arm412 52bc64be..., base439 a74219a5...,
     # pc_r1 44cad68a..., pc_r2 86ecd380..., local c2afb6b6..., linux-h200+bare a472872b...,
     # arm412 227ce459...).
-    "dev+bare": "3cc4ec1f7eecef896bb420b4f000980e38c17bb7279f1a7bce651a82aed4dc71",
-    "dev+arm412": "394050b942166bc24362683d81313cbf749dd679aea759292039e32b463a22b8",
-    "dev+base439": "0e45cacc2c795b62f1893783306689a16aff1ab97b63a2f6deb583c5ace6b380",
-    "dev+pc_r1": "419358c585f0e901bf26c2ff92bc21bd240b7020b70bbe1fd66b3b30ebf4e23a",
-    "dev+pc_r2": "6815672617cacd9b29827a48c124e249e73b3edf8010b628526add867856bad1",
-    "dev+local": "8988cfb72ec2b380a9da194d65cf72a5e3a2d3f9a5b44e4724877f7acf414322",
+    "dev+bare": "176cfa2bc1c751618bfbaf459aa9992f1b7e4b47d0396a292c75aac203c32e63",
+    "dev+arm412": "66e55f44b47dd40b0d18ef5da79c4625c8a0ee1776bb8ea5a60184454ebd5bad",
+    "dev+base439": "70c479f5583857101d5d61964899fd367636316646cef6c5c352c03237a7c560",
+    "dev+pc_r1": "24f9feecf4bc9df107e8030dbe394f43a0e71231d177968ab0b2233bfc65fa8c",
+    "dev+pc_r2": "fd62550799c58c85d620816cb933228342f364aaf6a74e4d22cf434fe3485682",
+    "dev+local": "480877466f7587e86d8cb579c630fbc1c7bfc09be6cde2b4533c4277dd109c1b",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "eec2b9c6082d56c7b57b32d95493b834c5d85e1173c4a065c2edac3e9a623650",
-    "linux-h200+arm412": "d8ac816f00b0889cc4eb81a1f8ac450b5d87915fa0915e0eb064c410721cedfe",
+    "linux-h200+bare": "4141e347c4d833df5f39bb098d705b293a491d29c55641b0410eef94dc6d1875",
+    "linux-h200+arm412": "4a9f95a9ae591db424daa9e87e78556e5c21f2a944d3fc22561b4790c108e998",
 }
 # The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition; since
 # decision 540 they still carry the per-role inference table (the test reverts it afterwards).
@@ -837,6 +843,9 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     # the last key; deleting it reproduces the pins of every older table below.
     assert payload["knowledge"]["image_channel"] is None
     del payload["knowledge"]["image_channel"]
+    # Decision 560: the committed embedding binding (Qwen3-VL-Embedding-2B, port 8099) is put
+    # back to the 0.6B one (family, model, backend revision, port) for the same older tables.
+    revert_vl_binding_payload(payload)
     # T-SCHEMA-DIAG (decision 551): the required planner capture leaf (off, a ``runs/`` directory)
     # is the last key of every composition that has a planner.
     planner = payload.get("requirement_planner")

@@ -7,7 +7,8 @@
 # evidence of this exact service; the in-process managed embedding refuses this family.
 # Roles: the query role applies `instruction` as the system turn; documents and images use the
 # card default ("Represent the user's input."). dimensions is a Matryoshka slice (64..2048),
-# sliced then renormalised: 2048 is native, 1024 matches the 0.6B text index.
+# sliced then renormalised: 2048 is native; 1024 is the committed default (decision 560: the
+# T-VL-EMBED evaluation held the adopt rule at 1024, and the old 0.6B index was 1024 wide).
 # image_max_soft_tokens is the visual-token cap after the 2 x 2 merge (max pixels = tokens x 1024).
 # The service has its own `embedding` section (decision 364); resources charge
 # workers_per_gpu x (budget + reserve) per GPU and time_shared uses the host lease.
@@ -54,7 +55,7 @@ embedding:
     provider: managed_local
     family: qwen3_vl_embedding
     model: Qwen/Qwen3-VL-Embedding-2B
-    dimensions: 2048
+    dimensions: 1024
     instruction: Retrieve images or text relevant to the user's query.
     query_prompt_name: null
     document_prompt_name: null
@@ -126,7 +127,7 @@ embedding:
   api:
     enabled: true
     bind_host: 0.0.0.0
-    port: 8095
+    port: 8099
     allow_remote_bind: true
     default_input_kind: query
     # Must hold one base64 data-URI image of max_image_bytes plus the JSON envelope

@@ -95,10 +95,10 @@ PRE_BLOCK_DIGESTS = {
     # ``requirement_planner.audit_provider_id`` and ``audit_failure_capture`` leaves moved them
     # alone (proof in test_auto_reference_off_golden, AUDIT_LEAVES_PREVIOUS; dev was b6109fa4...,
     # linux-h200 26361440... before).
-    "configs/dev.yaml": "3cc4ec1f7eecef896bb420b4f000980e38c17bb7279f1a7bce651a82aed4dc71",
+    "configs/dev.yaml": "176cfa2bc1c751618bfbaf459aa9992f1b7e4b47d0396a292c75aac203c32e63",
     # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
     # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
-    "configs/linux-h200.yaml": "eec2b9c6082d56c7b57b32d95493b834c5d85e1173c4a065c2edac3e9a623650",
+    "configs/linux-h200.yaml": "4141e347c4d833df5f39bb098d705b293a491d29c55641b0410eef94dc6d1875",
     "configs/services/correction.example.yaml": (
         "faa03923bed862b0a35db60ed0bf48b3ff338bb63adcfe92fcb13301c36d927f"
     ),

@@ -48,6 +48,14 @@ from tests.support.tracked_configs import copy_tracked_tree
 KEY = "test-owned-dummy-embedding-key-" + "k" * 16
 QUERY_KIND, DOCUMENT_KIND = "query-v1", "document-v1"
 KIND_HEADER = "X-Image-Correction-Input-Kind"
+# Decision 560 moved the shipped example to Qwen3-VL-Embedding-2B, whose prompts are server-owned
+# only; these probe tests exercise both policies, and the client-owned one exists for the text
+# family alone, so the profile they write keeps the Qwen3-Embedding-0.6B binding.
+TEXT_BINDING = {
+    "family": "qwen3_embedding",
+    "model": "Qwen/Qwen3-Embedding-0.6B",
+    "backend_revision": "qwen3-embedding-service-2026-09-19",
+}
 SERVER_POLICY = {
     "backend_extension_policy": "input_kind_header_v1",
     "prompt_owner": "server",
@@ -173,6 +181,7 @@ class Project:
         raw["knowledge"]["embedding"].update(
             {
                 "endpoints": [{"url": f"http://127.0.0.1:{self.port}/v1"}],
+                **TEXT_BINDING,
                 **CLIENT_POLICY,
                 **embedding,
             }
