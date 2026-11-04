@@ -34,6 +34,9 @@ class RightsClassUse(StrEnum):
     """A use of a class-marked record that a profile may permit."""
 
     TEXT_INDEX = "text_index"
+    # The asset's image pixels are embedded into the retrieval index (decision 558); separate
+    # from ``text_index``, which only lets the asset's metadata text be embedded.
+    IMAGE_INDEX = "image_index"
     EDITOR_REFERENCE = "editor_reference"
     LOCAL_VLM = "local_vlm"
     CLOUD_VLM = "cloud_vlm"

@@ -1,0 +1,56 @@
+# T-VL-EMBED overlay example (decision 558), knowledge-service side: the Qwen3-VL-Embedding-2B
+# binding and the prompt-text to reference-image retrieval channel.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. Apply these
+# keys to an untracked copy of configs/services/knowledge.example.yaml. Committed profiles keep
+# knowledge.embedding on the 0.6B text model and knowledge.image_channel null, so nothing here is
+# active until an operator applies this fragment (the text-only VL binding is the same fragment
+# without the image_channel block; an index built under another binding is refused until rebuilt).
+#
+# The embedding service is configs/services/embedding-qwen3-vl.example.yaml run as embed-serve;
+# rebind capability_evidence_path/_sha256 after `embedding-probe` against that live service.
+# The image channel embeds each approved asset's pixels once per index build and merges the
+# prompt-text -> image ranking with the text ranking by weighted reciprocal-rank fusion. It never
+# relaxes a gate: rights, the concept allowlist, blob checks and the VLM reference verifier still
+# decide every candidate. The numbers below are unmeasured proposals; the T-VL-EMBED evaluation
+# reports the values it fitted and nothing here is a verdict.
+knowledge:
+  embedding:
+    family: qwen3_vl_embedding
+    model: Qwen/Qwen3-VL-Embedding-2B
+    # 2048 is native; any value from 64 to 2048 is a Matryoshka slice. A new value rebuilds the index.
+    dimensions: 2048
+    backend_revision: qwen3-vl-embedding-service-2026-11-04
+    endpoints:
+    - url: https://embeddings.internal.example:8443/v1
+    capability_evidence_path: ./runs/embedding-probe/UNQUALIFIED/capability.json
+    capability_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+  index:
+    # A class absent here permits nothing; image_index is the new use that lets an asset's pixels be
+    # embedded for the image channel. An unclassed licence permits every use.
+    rights_class_uses:
+      rnd_noncommercial: [text_index, image_index, editor_reference, local_vlm, cloud_vlm, cloud_editor_reference, publish, training]
+  image_channel:
+    # Best image hits per keyword that join the fusion.
+    top_k: 5
+    # Raw prompt-text -> image cosine an image-only hit needs to enter the candidate pool.
+    min_cosine: 0.3
+    rrf_k: 60
+    text_weight: 1.0
+    image_weight: 1.0
+    # More image-indexable assets than this refuses the index build.
+    max_images_per_build: 500
+    # Applied before an image is sent; image_max_soft_tokens must equal the served value
+    # (embedding-qwen3-vl.example.yaml), because the run identity does not echo it.
+    image_max_soft_tokens: 1280
+    max_image_bytes: 16777216
+    max_image_pixels: 16777216
+    allowed_media_types:
+    - image/png
+    - image/jpeg
+    - image/webp
+  # The channel needs the attested embedding identity that the automatic route records, so it is on.
+  # An enabled route also needs a service key file per principal (api_key_file under
+  # auto_bundle.principals); keys are operator-owned and live in the ignored .secrets/ directory.
+  auto_bundle:
+    enabled: true

@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 from image_correction.embedding_families import (
     EMBEDDINGGEMMA2_FAMILY,
     QWEN3_EMBEDDING_FAMILY,
+    QWEN3_VL_EMBEDDING_FAMILY,
     validate_embedding_family_contract,
 )
 from image_correction.embedding_inputs import EmbeddingImage
@@ -46,12 +47,17 @@ ManagedEmbeddingInputKind = Literal["query", "document"]
 # A batch key: query and document are text roles, image is the image role (N060 9).
 ManagedEmbeddingRole = Literal["query", "document", "image"]
 # Artifact-bound: the approved managed identities (embedding_families.py).
-ManagedEmbeddingFamily = Literal["qwen3_embedding", "embeddinggemma2"]
-ManagedEmbeddingModel = Literal["Qwen/Qwen3-Embedding-0.6B", "google/embeddinggemma-2"]
+ManagedEmbeddingFamily = Literal["qwen3_embedding", "embeddinggemma2", "qwen3_vl_embedding"]
+ManagedEmbeddingModel = Literal[
+    "Qwen/Qwen3-Embedding-0.6B", "google/embeddinggemma-2", "Qwen/Qwen3-VL-Embedding-2B"
+]
 ManagedEmbeddingRevision = Literal[
     "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
     "914f7f89142e33e77833254d9c9b90c3cef7303b",
+    "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda",
 ]
+# Families whose backend owns its prompts and embeds through ``encode_role``.
+_ROLE_AWARE_FAMILIES = frozenset({EMBEDDINGGEMMA2_FAMILY, QWEN3_VL_EMBEDDING_FAMILY})
 
 
 class ManagedEmbeddingError(RuntimeError):
@@ -675,7 +681,7 @@ class ManagedEmbeddingService:
         else:
             # Other families own their prompts and select them by role (N060 section 7).
             encode_role = getattr(backend, "encode_role", None)
-            if self._settings.family != EMBEDDINGGEMMA2_FAMILY or not callable(encode_role):
+            if self._settings.family not in _ROLE_AWARE_FAMILIES or not callable(encode_role):
                 self._fail_batch(batch, "managed_embedding_failed")
                 return
             operation = cast(RoleAwareManagedEmbeddingBackend, backend).encode_role(

@@ -1,9 +1,9 @@
 """OpenAI-compatible HTTP boundary for the managed embedding scheduler.
 
 The ``input`` string or string-list request is the qualified Qwen wire and stays
-byte-for-byte unchanged. An ``embeddinggemma2`` service additionally accepts the
-vLLM-style ``messages`` form (``text`` and ``image_url`` data-URI parts) and
-``encoding_format: base64`` (N060 section 6.4); a Qwen service rejects both exactly as
+byte-for-byte unchanged. An ``embeddinggemma2`` or ``qwen3_vl_embedding`` service
+additionally accepts the vLLM-style ``messages`` form (``text`` and ``image_url`` data-URI
+parts) and ``encoding_format: base64`` (N060 section 6.4); a Qwen service rejects both exactly as
 before, as a 400 ``invalid_request``.
 """
 
@@ -33,10 +33,12 @@ from image_correction.embedding_families import (
     EMBEDDING_IDENTITY_SCHEMA,
     EMBEDDINGGEMMA2_FAMILY,
     QWEN3_EMBEDDING_FAMILY,
+    QWEN3_VL_EMBEDDING_FAMILY,
     EmbeddingPromptIdentity,
     EmbeddingRunIdentity,
     embeddinggemma2_prompt_identity,
     qwen3_prompt_identity,
+    qwen3_vl_prompt_identity,
 )
 from image_correction.embedding_gemma2_artifacts import (
     EmbeddingGemma2ArtifactError,
@@ -369,7 +371,8 @@ def create_managed_embedding_app(
     served_identity = served_embedding_identity(settings, prompts)
     if served_identity.model != model or served_identity.dimensions != dimensions:
         raise ValueError("embedding identity does not match the served settings")
-    gemma = family == EMBEDDINGGEMMA2_FAMILY
+    # The role-aware wire (``messages``, base64) belongs to every family but the Qwen text one.
+    gemma = family != QWEN3_EMBEDDING_FAMILY
     image_limits = _image_limits(settings)
 
     @asynccontextmanager
@@ -653,7 +656,7 @@ def compose_managed_embedding_service(
     if not api.enabled:
         raise KnowledgeRuntimeConfigurationError("managed embedding HTTP service is unavailable")
     prompts: EmbeddingGemma2Prompts | None = None
-    if settings.family != QWEN3_EMBEDDING_FAMILY:
+    if settings.family == EMBEDDINGGEMMA2_FAMILY:
         try:
             prompts = (prompt_loader or load_embeddinggemma2_prompts)(settings)
         except EmbeddingGemma2ArtifactError as error:
@@ -674,6 +677,14 @@ def compose_managed_embedding_service(
         selected_factory = backend_factory
     elif settings.family == QWEN3_EMBEDDING_FAMILY:
         selected_factory = TransformersQwenEmbeddingBackendFactory()
+    elif settings.family == QWEN3_VL_EMBEDDING_FAMILY:
+        # The backend module imports torch and transformers only when a worker loads; it
+        # applies the snapshot's own default instruction, which the identity hash binds.
+        from image_correction.qwen3_vl_embedding_backend import (
+            TransformersQwen3VLEmbeddingBackendFactory,
+        )
+
+        selected_factory = TransformersQwen3VLEmbeddingBackendFactory()
     else:
         # The backend module imports torch and transformers only when a worker loads.
         from image_correction.embedding_gemma2_backend import (
@@ -790,6 +801,12 @@ def served_embedding_identity(
                 "an embeddinggemma2 service needs its snapshot prompt record"
             )
         identity = embeddinggemma2_identity(settings, prompts)
+    elif settings.family == QWEN3_VL_EMBEDDING_FAMILY:
+        if prompts is not None:
+            raise KnowledgeRuntimeConfigurationError(
+                "a qwen3_vl_embedding service takes no snapshot prompt record"
+            )
+        identity = qwen3_vl_embedding_identity(settings)
     else:
         raise KnowledgeRuntimeConfigurationError("embedding family has no served identity")
     # The approved identity constants must agree with what the settings actually serve.
@@ -827,6 +844,23 @@ def qwen3_embedding_identity(settings: ManagedEmbeddingSettings) -> EmbeddingPro
         allow_tf32=settings.allow_tf32,
         max_length_tokens=settings.max_length_tokens,
         dimensions=settings.dimensions,
+    )
+
+
+def qwen3_vl_embedding_identity(settings: ManagedEmbeddingSettings) -> EmbeddingPromptIdentity:
+    """The served identity of a Qwen3-VL service, derived from its validated instruction."""
+
+    if settings.family != QWEN3_VL_EMBEDDING_FAMILY or settings.instruction is None:
+        raise KnowledgeRuntimeConfigurationError(
+            "qwen3_vl_embedding identity needs its query instruction"
+        )
+    return qwen3_vl_prompt_identity(
+        instruction=settings.instruction,
+        dtype=settings.dtype,
+        allow_tf32=settings.allow_tf32,
+        max_length_tokens=settings.max_length_tokens,
+        dimensions=settings.dimensions,
+        modalities=settings.modalities,
     )
 
 
@@ -952,6 +986,7 @@ __all__ = [
     "embeddinggemma2_identity",
     "encode_base64_embedding",
     "qwen3_embedding_identity",
+    "qwen3_vl_embedding_identity",
     "serve_managed_embedding_service",
     "served_embedding_identity",
 ]

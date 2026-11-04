@@ -2205,6 +2205,16 @@
     "byte_cap": "OpenAIEmbeddingConfig.max_response_bytes via the bounded transport"
   },
   {
+    "file": "openai_embeddings.py",
+    "function": "create_image_embeddings",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
     "file": "openai_images_editor.py",
     "function": "edit_image",
     "parser": "self._client.images.edit",
@@ -2591,6 +2601,26 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen3_vl_embedding_artifacts.py",
+    "function": "load_qwen3_vl_snapshot_contract",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded((snapshot / 'config_sentence_transformers.json').read_text(encoding='utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard on a file of a snapshot whose size and hash the verified artifact manifest already pinned."
+  },
+  {
+    "file": "qwen3_vl_embedding_artifacts.py",
+    "function": "load_qwen3_vl_snapshot_contract",
+    "parser": "loads_bounded",
+    "ordinal": 2,
+    "call": "loads_bounded((snapshot / '1_Pooling' / 'config.json').read_text(encoding='utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard on a file of a snapshot whose size and hash the verified artifact manifest already pinned."
   },
   {
     "file": "qwen_client.py",

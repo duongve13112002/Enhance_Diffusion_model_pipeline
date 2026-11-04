@@ -172,6 +172,8 @@ class _ProjectedDocument:
     candidate: ReferenceBindingCandidate
     rights_policy: RightsPolicy
     evidence: KnowledgeCandidateEvidence
+    # Whether the asset's rights class permits ``image_index`` (the image retrieval channel).
+    image_permitted: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,10 +334,23 @@ def finalize_knowledge_index_build(
     vectors: tuple[tuple[float, ...], ...],
     *,
     requirement_context_resolver: RequirementContextResolver | None,
+    image_vectors: Mapping[str, tuple[float, ...]] | None = None,
+    image_channel_sha256: str | None = None,
 ) -> ActivatedKnowledgeIndex:
-    """Validate ordered vectors and stage the complete immutable retrieval snapshot."""
+    """Validate ordered vectors and stage the complete immutable retrieval snapshot.
+
+    ``image_vectors`` maps a record id to the embedding of that record's reference pixels
+    (the image retrieval channel, decision 558); only records whose rights class permits
+    ``image_index`` may appear in it, and ``image_channel_sha256`` then binds them.
+    """
 
     projected = prepared.documents
+    image_vectors = image_vectors or {}
+    permitted = {item.record_id for item in projected if item.image_permitted}
+    if not set(image_vectors) <= permitted:
+        raise KnowledgeIndexError("image vectors name a record that may not be image-indexed")
+    if bool(image_vectors) != (image_channel_sha256 is not None):
+        raise KnowledgeIndexError("image vectors and their channel digest must come together")
     if prepared.text_projection != settings.text_projection:
         raise KnowledgeIndexError("prepared knowledge index text projection does not match")
     if prepared.rights_class_uses_sha256 != rights_class_uses_sha256(settings.rights_class_uses):
@@ -358,12 +373,15 @@ def finalize_knowledge_index_build(
                     vector=vector,
                     candidate=document.candidate,
                     rights_policy=document.rights_policy,
+                    image_vector=image_vectors.get(document.record_id),
                 )
             )
         except ValueError:
             raise KnowledgeIndexError("projected retrieval record is invalid") from None
     try:
-        retrieval_snapshot = build_retrieval_snapshot(settings, tuple(records))
+        retrieval_snapshot = build_retrieval_snapshot(
+            settings, tuple(records), image_channel_sha256=image_channel_sha256
+        )
     except HybridRetrievalError as error:
         raise KnowledgeIndexError("knowledge retrieval snapshot staging failed") from error
 
@@ -532,6 +550,9 @@ def _project_snapshot_counted(
                     candidate=candidate,
                     rights_policy=rights,
                     evidence=evidence,
+                    image_permitted=class_permits(
+                        rights, RightsClassUse.IMAGE_INDEX, rights_class_uses
+                    ),
                 )
             )
     return tuple(documents), skipped_rights_class

@@ -66,8 +66,14 @@ from .deterministic_composite import (
     MAX_PNG_COMPRESS_LEVEL,
     MIN_ROUTE_RESOLUTION,
 )
+from .embedding_families import (
+    EMBEDDING_IMAGE_MEDIA_TYPES,
+    IMAGE_EMBEDDING_FAMILIES,
+    MAX_EMBEDDING_IMAGE_BYTES,
+    MAX_EMBEDDING_IMAGE_PIXELS,
+    validate_embedding_family_contract,
+)
 from .embedding_families import approved_identity as approved_embedding_identity
-from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
 from .embedding_resources import embedding_device_ids, validate_embedding_resources
 from .endpoint_settings import (
@@ -5438,10 +5444,10 @@ EMBEDDING_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
 class KnowledgeEmbeddingSettings(FrozenConfigModel):
     provider: Literal["managed_local", "openai_embeddings"]
     # R3-E2 (decision 160): the approved family; every shipped profile says qwen3_embedding.
-    family: Literal["qwen3_embedding", "embeddinggemma2"]
+    family: Literal["qwen3_embedding", "embeddinggemma2", "qwen3_vl_embedding"]
     model: str
     dimensions: StrictInt = Field(ge=1)
-    # Qwen query instruction; null for embeddinggemma2 and for server-owned prompts.
+    # Qwen and Qwen3-VL query instruction; null for embeddinggemma2 and for server-owned prompts.
     instruction: str | None = Field(min_length=1, max_length=4_096)
     # embeddinggemma2 prompt names from closed sets; the strings are read from the
     # verified snapshot (artifact-bound). Null for qwen3_embedding and external services.
@@ -6651,6 +6657,56 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
         return self
 
 
+class KnowledgeImageChannelSettings(FrozenConfigModel):
+    """The prompt-text to reference-image retrieval channel (decision 558).
+
+    A present block turns the channel on; an explicit ``knowledge.image_channel: null`` keeps the
+    text channel alone (the key itself is required). The channel embeds each indexed asset's pixels with the same
+    embedding binding and merges its ranking with the text ranking by weighted reciprocal-rank
+    fusion. Every value is a deployment choice, so each is declared; nothing is clamped here.
+    """
+
+    # How many best image hits join the fusion per keyword.
+    top_k: StrictInt = Field(ge=1)
+    # Raw query-to-image cosine an image-only hit needs to enter the candidate pool.
+    min_cosine: StrictFloat = Field(ge=-1.0, le=1.0, allow_inf_nan=False)
+    # Reciprocal-rank constant and the two channel weights of the fusion.
+    rrf_k: StrictInt = Field(ge=1)
+    text_weight: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    image_weight: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    # Cost bound of one index build: more eligible assets than this refuses the build.
+    max_images_per_build: StrictInt = Field(ge=1)
+    # The image bounds the knowledge service applies before it sends a reference to the
+    # embedding service, which re-checks its own. An external provider cannot declare the image
+    # modality in ``knowledge.embedding``, so the channel carries them. image_max_soft_tokens must
+    # equal the served ``image_max_soft_tokens`` (the run identity does not echo it); it is bound
+    # into the index digest, so another value rebuilds the image vectors.
+    image_max_soft_tokens: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1, le=MAX_EMBEDDING_IMAGE_BYTES)
+    max_image_pixels: StrictInt = Field(ge=1, le=MAX_EMBEDDING_IMAGE_PIXELS)
+    allowed_media_types: tuple[str, ...] = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("knowledge image channel profile must declare every setting")
+        return value
+
+    @model_validator(mode="after")
+    def validate_weights(self) -> KnowledgeImageChannelSettings:
+        if not math.isfinite(self.text_weight + self.image_weight):
+            raise ValueError("knowledge image channel fusion weights must be finite")
+        if (
+            len(set(self.allowed_media_types)) != len(self.allowed_media_types)
+            or not set(self.allowed_media_types) <= EMBEDDING_IMAGE_MEDIA_TYPES
+        ):
+            raise ValueError("knowledge image channel media types must be unique PNG, JPEG or WebP")
+        return self
+
+
 class KnowledgeSettings(FrozenConfigModel):
     enabled: StrictBool
     store: KnowledgeStoreSettings
@@ -6661,6 +6717,10 @@ class KnowledgeSettings(FrozenConfigModel):
     bundle: KnowledgeBundleSettings
     api: KnowledgeApiSettings
     auto_bundle: KnowledgeAutoBundleSettings
+    # The image channel (decision 558): a required key, so an absent key is refused (S23,
+    # decisions 315, 457); an explicit null is off and is kept in dumps, so a dumped profile
+    # still validates.
+    image_channel: KnowledgeImageChannelSettings | None
     # The concept-retrieval route (absent or null: no route), omitted from dumps while null, so
     # the digest of every profile that keeps it null is unchanged and a dumped profile still
     # validates. Every tracked profile declares it (test_concept_wiring_config).
@@ -6677,7 +6737,8 @@ class KnowledgeSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields) - {"concept_retrieval", "concept_pool"} - set(value)
+        optional = {"concept_retrieval", "concept_pool"}
+        missing = set(cls.model_fields) - optional - set(value)
         if missing:
             raise ValueError("knowledge profile must declare every setting explicitly")
         return value
@@ -6695,6 +6756,7 @@ class KnowledgeSettings(FrozenConfigModel):
         self._validate_auto_bundle_limits()
         self._validate_concept_retrieval()
         self._validate_concept_pool()
+        self._validate_image_channel()
         service = self.embedding_service
         if self.embedding.provider == "managed_local":
             if not service.enabled:
@@ -6715,6 +6777,21 @@ class KnowledgeSettings(FrozenConfigModel):
                 )
             self._validate_embedding_retries()
         return self
+
+    def _validate_image_channel(self) -> None:
+        """The channel needs an image-capable external binding with server-owned prompts."""
+
+        if self.image_channel is None:
+            return
+        embedding = self.embedding
+        if embedding.family not in IMAGE_EMBEDDING_FAMILIES:
+            raise ValueError("the image channel needs an image-capable embedding family")
+        if embedding.provider != "openai_embeddings" or embedding.prompt_owner != "server":
+            # The in-process managed runtime is the Qwen text path; images travel through the
+            # role-aware embed-serve wire only.
+            raise ValueError("the image channel needs an external embed-serve with server prompts")
+        if not self.auto_bundle.enabled:
+            raise ValueError("the image channel feeds the automatic bundle; enable auto_bundle")
 
     def _validate_embedding_retries(self) -> None:
         """Every SDK attempt gets the full embedding timeout, so (1 + n) of them must fit.

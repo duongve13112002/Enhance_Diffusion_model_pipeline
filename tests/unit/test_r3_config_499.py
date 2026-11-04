@@ -58,6 +58,9 @@ from tests.unit.test_reference_bundles import NOW, bundle_settings, ledger, resu
 ROOT = Path(__file__).resolve().parents[2]
 EVERY_USE = sorted(use.value for use in RightsClassUse)
 PERMISSIVE_CLASS = "rnd_noncommercial"
+# Committed maps grant the image-index use nowhere (decision 558, Q1): embedding an asset's pixels
+# is a separate, operator-granted use, so the committed permissive class lists every other use.
+COMMITTED_USES = [use for use in EVERY_USE if use != RightsClassUse.IMAGE_INDEX.value]
 # Evaluation profiles keep their restrictive maps (decision 498, Q2): their runs are pinned.
 RESTRICTIVE_PROFILES = frozenset(
     {
@@ -269,11 +272,11 @@ def test_the_sweep_finds_the_profiles_with_a_rights_class_map() -> None:
 def test_every_other_committed_profile_declares_the_permissive_class() -> None:
     for name, declared in class_maps().items():
         if name in RESTRICTIVE_PROFILES:
-            assert sorted_uses(declared) != {PERMISSIVE_CLASS: EVERY_USE}, name
+            assert sorted_uses(declared) != {PERMISSIVE_CLASS: COMMITTED_USES}, name
             continue
-        assert sorted_uses(declared) == {PERMISSIVE_CLASS: EVERY_USE}, name
+        assert sorted_uses(declared) == {PERMISSIVE_CLASS: COMMITTED_USES}, name
         parsed = parse_rights_class_uses(declared)
-        assert parsed[PERMISSIVE_CLASS] == frozenset(RightsClassUse), name
+        assert parsed[PERMISSIVE_CLASS] == frozenset(RightsClassUse) - {RightsClassUse.IMAGE_INDEX}
 
 
 def test_the_permissive_class_does_not_lift_the_cloud_opt_in() -> None:
@@ -358,7 +361,7 @@ def test_the_generation_partial_ceiling_may_not_exceed_the_deployment_switch(
 def test_the_class_map_is_dumped_sorted() -> None:
     resolved = load_runtime_settings("configs/dev.yaml", ROOT).settings
     dumped = resolved.model_dump(mode="json")["knowledge"]["index"]["rights_class_uses"]
-    assert dumped == {PERMISSIVE_CLASS: EVERY_USE}
+    assert dumped == {PERMISSIVE_CLASS: COMMITTED_USES}
     assert yaml.safe_load(yaml.safe_dump(dumped)) == dumped
 
 

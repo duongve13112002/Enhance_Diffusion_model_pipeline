@@ -16,13 +16,14 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from image_correction.concept_pool_binding import PoolBindingRegistry
 from image_correction.config import KnowledgeAutoBundleSettings
 from image_correction.embedding_families import (
+    IMAGE_EMBEDDING_FAMILIES,
     QWEN3_EMBEDDING_FAMILY,
     EmbeddingRunIdentity,
     qwen3_prompt_identity,
@@ -105,6 +106,7 @@ from image_correction.knowledge_index import (
 from image_correction.knowledge_runtime import (
     ExternalEmbeddingEvidence,
     ExternalEmbeddingRuntime,
+    ImageChannelRuntime,
     KnowledgeRuntimeConfigurationError,
     KnowledgeRuntimeSettings,
     load_external_embedding_capability_evidence,
@@ -134,6 +136,11 @@ from image_correction.qwen_embedding_backend import (
 from image_correction.reference_bundles import (
     FrozenReferenceBundle,
     build_frozen_reference_bundle,
+)
+from image_correction.reference_image_channel import (
+    ImageChannelThresholds,
+    apply_image_channel,
+    image_channel_digest,
 )
 from image_correction.reference_retrieval import (
     HybridReferenceRetriever,
@@ -219,6 +226,25 @@ class ProductionEmbeddingRuntime(Protocol):
     ) -> EmbeddingBatchResult: ...
 
     async def close(self) -> None: ...
+
+
+class ImageEmbeddingRuntime(Protocol):
+    """The optional image side of a production embedding runtime (decision 558).
+
+    Only a role-qualified external service of an image-capable family implements it; the
+    in-process managed runtime does not, and an image channel on it is refused.
+    """
+
+    @property
+    def supports_images(self) -> bool: ...
+
+    async def embed_images(
+        self,
+        images: Sequence[tuple[str, bytes]],
+        *,
+        max_image_bytes: int,
+        bind_identity: bool = False,
+    ) -> EmbeddingBatchResult: ...
 
 
 class ProductionSecretLoader(Protocol):
@@ -354,6 +380,61 @@ class _ExternalEmbeddingRuntime:
             prepared = tuple(format_qwen_embedding_query(self._instruction, item) for item in texts)
         else:
             prepared = texts
+        async with self._admitted() as deadline:
+            client = await self._get_client()
+            try:
+                async with asyncio.timeout_at(deadline):
+                    if server_owned:
+                        if bind_identity:
+                            return await client.embed(
+                                prepared, input_kind=input_kind, bind_identity=True
+                            )
+                        return await client.embed(prepared, input_kind=input_kind)
+                    return await client.embed(prepared)
+            except TimeoutError:
+                raise KnowledgeApiError(
+                    504, "embedding_timeout", "Embedding request reached its deadline."
+                ) from None
+
+    @property
+    def supports_images(self) -> bool:
+        """Images need the role-qualified, server-prompted wire of an image-capable family."""
+
+        return self._server_owned and self._settings.family in IMAGE_EMBEDDING_FAMILIES
+
+    async def embed_images(
+        self,
+        images: Sequence[tuple[str, bytes]],
+        *,
+        max_image_bytes: int,
+        bind_identity: bool = False,
+    ) -> EmbeddingBatchResult:
+        """Embed approved reference images through the same admission as text batches."""
+
+        if self._closed:
+            raise KnowledgeApiError(503, "embedding_closed", "Embedding runtime is closed.")
+        if not self.supports_images:
+            raise KnowledgeRuntimeConfigurationError(
+                "image embedding needs a role-qualified service of an image-capable family"
+            )
+        async with self._admitted() as deadline:
+            client = await self._get_client()
+            try:
+                async with asyncio.timeout_at(deadline):
+                    return await client.embed_images(
+                        images,
+                        max_image_bytes=max_image_bytes,
+                        bind_identity=bind_identity,
+                    )
+            except TimeoutError:
+                raise KnowledgeApiError(
+                    504, "embedding_timeout", "Embedding request reached its deadline."
+                ) from None
+
+    @asynccontextmanager
+    async def _admitted(self) -> AsyncIterator[float]:
+        """Hold one concurrency slot, bounded by the queue size and the request deadline."""
+
         async with self._admission_lock:
             if self._waiting >= self._settings.max_queue_requests:
                 raise KnowledgeApiError(
@@ -377,20 +458,7 @@ class _ExternalEmbeddingRuntime:
             async with self._admission_lock:
                 self._waiting -= 1
         try:
-            client = await self._get_client()
-            try:
-                async with asyncio.timeout_at(deadline):
-                    if server_owned:
-                        if bind_identity:
-                            return await client.embed(
-                                prepared, input_kind=input_kind, bind_identity=True
-                            )
-                        return await client.embed(prepared, input_kind=input_kind)
-                    return await client.embed(prepared)
-            except TimeoutError:
-                raise KnowledgeApiError(
-                    504, "embedding_timeout", "Embedding request reached its deadline."
-                ) from None
+            yield deadline
         finally:
             if acquired:
                 self._semaphore.release()
@@ -485,10 +553,13 @@ def compose_production_embedding_runtime(
         if runtime.managed_embedding.family != QWEN3_EMBEDDING_FAMILY:
             # embeddinggemma2 needs transformers 5.19.0 from .venv-embedding-gemma2, which
             # the knowledge service's .venv cannot host (decision 160a). It runs only as
-            # its own embed-serve, reached through the external provider.
+            # its own embed-serve, reached through the external provider. The Qwen3-VL
+            # family is role-aware too (instruction per role, image role), so it takes the
+            # same route.
             raise KnowledgeRuntimeConfigurationError(
                 "the in-process managed embedding supports only qwen3_embedding; run "
-                "embeddinggemma2 as embed-serve and reach it through openai_embeddings"
+                "embeddinggemma2 or qwen3_vl_embedding as embed-serve and reach it "
+                "through openai_embeddings"
             )
         backend_factory = managed_backend_factory or TransformersQwenEmbeddingBackendFactory()
         service = ManagedEmbeddingService(runtime.managed_embedding, backend_factory)
@@ -1455,6 +1526,7 @@ class ConcreteKnowledgeProductionService:
                 "embedding_identity_mismatch",
                 "The active index was built with another embedding identity.",
             )
+        image_thresholds = self._image_channel_thresholds(descriptor)
         retriever = HybridReferenceRetriever(retrieval)
         try:
             retriever.activate(active.snapshot)
@@ -1488,6 +1560,7 @@ class ConcreteKnowledgeProductionService:
                     verifier=verifier,
                     deadline=deadline,
                     bound_assets=bound_assets,
+                    image_thresholds=image_thresholds,
                 )
                 documents = {record.record_id: record for record in active.snapshot.records}
                 selections: list[_SnapshotSelection] = []
@@ -1540,6 +1613,7 @@ class ConcreteKnowledgeProductionService:
             unicode_version=QUERY_UNICODE_VERSION,
             facet_policy=FACET_POLICY,
             multiplicity_policy=MULTIPLICITY_POLICY,
+            image_channel=image_thresholds,
         )
         try:
             bundle = build_auto_reference_bundle(
@@ -1583,6 +1657,7 @@ class ConcreteKnowledgeProductionService:
         verifier: BlobVerifier,
         deadline: float,
         bound_assets: Mapping[str, frozenset[str]],
+        image_thresholds: ImageChannelThresholds | None = None,
     ) -> list[AutoKeywordResolution]:
         snapshot_id = active.snapshot.descriptor.snapshot_id
         resolutions: list[AutoKeywordResolution] = []
@@ -1605,11 +1680,20 @@ class ConcreteKnowledgeProductionService:
                 raise KnowledgeApiError(
                     500, "retrieval_failed", "Knowledge retrieval left its pinned snapshot."
                 )
+            candidates = scored.records
+            if image_thresholds is not None:
+                try:
+                    # The text query vector is also the image query: one space, two orders.
+                    candidates = apply_image_channel(candidates, vector, image_thresholds)
+                except ValueError:
+                    raise KnowledgeApiError(
+                        500, "retrieval_failed", "Knowledge retrieval failed."
+                    ) from None
             try:
                 resolution = await _run_owned_thread(
                     resolve_keyword,
                     keyword,
-                    scored.records,
+                    candidates,
                     evidence=active.evidence,
                     policy=policy,
                     evaluated_at=evaluated_at,
@@ -2105,6 +2189,11 @@ class ConcreteKnowledgeProductionService:
             raise KnowledgeApiError(
                 409, "embedding_identity_mismatch", "Embedding identity changed during indexing."
             )
+        image_channel = await self._embed_reference_images(prepared, identity)
+        if image_channel is not None and await self._require_embedding_identity() != identity:
+            raise KnowledgeApiError(
+                409, "embedding_identity_mismatch", "Embedding identity changed during indexing."
+            )
         built, database_size, manifest_size, manifest_sha256 = await _run_owned_index_stage(
             lambda: self._finalize_build_files(
                 prepared,
@@ -2113,6 +2202,7 @@ class ConcreteKnowledgeProductionService:
                 candidate_database,
                 candidate_manifest,
                 identity,
+                image_channel,
             )
         )
         async with self._lock:
@@ -2148,12 +2238,21 @@ class ConcreteKnowledgeProductionService:
         candidate_database: Path,
         candidate_manifest: Path,
         identity: EmbeddingRunIdentity | None,
+        image_channel: tuple[dict[str, tuple[float, ...]], str] | None = None,
     ) -> tuple[ActivatedKnowledgeIndex, int, int, str]:
+        # The image arguments are passed only with the channel on, so the text-only call is
+        # exactly the pre-channel one.
+        image_arguments: dict[str, object] = (
+            {}
+            if image_channel is None
+            else {"image_vectors": image_channel[0], "image_channel_sha256": image_channel[1]}
+        )
         built = finalize_knowledge_index_build(
             prepared,
             settings,
             vectors,
             requirement_context_resolver=None,
+            **image_arguments,  # type: ignore[arg-type]
         )
         built = replace(built, embedding_identity=identity)
         self._validate_owned_path_lineage(candidate_database)
@@ -2214,6 +2313,114 @@ class ConcreteKnowledgeProductionService:
                     }
                 )
                 self._write_state()
+
+    async def _embed_reference_images(
+        self, prepared: PreparedKnowledgeIndex, identity: EmbeddingRunIdentity | None
+    ) -> tuple[dict[str, tuple[float, ...]], str] | None:
+        """Embed each approved, image-indexable reference once; None when the channel is off.
+
+        Returns the record-id to image-vector map and the digest that binds it. Records of one
+        asset (one per role) share its pixels, hence its vector. One image per request keeps
+        each request within the service's byte bound; concurrency follows the text path.
+        """
+
+        channel = self._runtime.image_channel
+        if channel is None:
+            return None
+        if identity is None:
+            raise KnowledgeRuntimeConfigurationError(
+                "the image channel needs an attested embedding identity"
+            )
+        images = cast(ImageEmbeddingRuntime, self._embeddings)
+        if not getattr(images, "supports_images", False) or "image" not in identity.modalities:
+            raise KnowledgeRuntimeConfigurationError(
+                "the configured embedding service does not serve the image modality"
+            )
+        records_by_sha: dict[str, list[str]] = {}
+        for document in prepared.documents:
+            if document.image_permitted:
+                records_by_sha.setdefault(document.candidate.reference_sha256, []).append(
+                    document.record_id
+                )
+        if not records_by_sha:
+            raise KnowledgeIndexError(
+                "no approved asset permits image_index; the image channel has nothing to embed"
+            )
+        if len(records_by_sha) > channel.settings.max_images_per_build:
+            raise KnowledgeIndexError(
+                "image channel exceeds knowledge.image_channel.max_images_per_build"
+            )
+        retrieval = self._runtime.retrieval
+        _, max_concurrent_requests, _, _ = self._embedding_dispatch_limits()
+        pending = iter(sorted(records_by_sha))
+        vectors_by_sha: dict[str, tuple[float, ...]] = {}
+
+        async def consume() -> None:
+            for sha256 in pending:
+                if await self._require_embedding_identity() != identity:
+                    raise KnowledgeApiError(
+                        409, "embedding_identity_mismatch", "Embedding index identity drifted."
+                    )
+                media_type, data = await _run_owned_thread(
+                    self._read_reference_image, sha256, channel
+                )
+                result = await images.embed_images(
+                    ((media_type, data),),
+                    max_image_bytes=channel.max_image_bytes,
+                    bind_identity=True,
+                )
+                if result.identity_sha256 != identity.sha256():
+                    raise KnowledgeApiError(
+                        409,
+                        "embedding_identity_mismatch",
+                        "Embedding batch identity failed validation.",
+                    )
+                _validate_embedding_result(
+                    result,
+                    model=retrieval.embedding_model,
+                    dimensions=retrieval.dimensions,
+                    expected_count=1,
+                )
+                vectors_by_sha[sha256] = result.vectors[0]
+
+        async with asyncio.TaskGroup() as tasks:
+            for _ in range(min(max_concurrent_requests, len(records_by_sha))):
+                tasks.create_task(consume())
+        if set(vectors_by_sha) != set(records_by_sha):
+            raise KnowledgeApiError(
+                500,
+                "embedding_result_incomplete",
+                "Image embedding dispatch did not produce every result.",
+            )
+        image_vectors = {
+            record_id: vectors_by_sha[sha256]
+            for sha256, record_ids in records_by_sha.items()
+            for record_id in record_ids
+        }
+        digest = image_channel_digest(
+            identity_sha256=identity.sha256(),
+            image_max_soft_tokens=channel.image_max_soft_tokens,
+            assets=(
+                (record_id, sha256)
+                for sha256, record_ids in records_by_sha.items()
+                for record_id in record_ids
+            ),
+        )
+        return image_vectors, digest
+
+    def _read_reference_image(self, sha256: str, channel: ImageChannelRuntime) -> tuple[str, bytes]:
+        """Read one stored blob under the embedding image bounds; a violation fails the build."""
+
+        try:
+            data = self._store.read_blob(sha256, max_bytes=channel.max_image_bytes)
+            raster = validate_raster_image(data, max_image_pixels=channel.max_image_pixels)
+        except (KnowledgeBlobTooLargeError, KnowledgeBlobUnavailableError, KnowledgeImportError):
+            raise KnowledgeIndexError(
+                "a reference image is outside the embedding image bounds or unavailable"
+            ) from None
+        if raster.media_type not in channel.allowed_media_types:
+            raise KnowledgeIndexError("a reference image media type is not embeddable")
+        return raster.media_type, data
 
     async def _embed_document_chunks(
         self, request: IndexEmbeddingRequest, identity: EmbeddingRunIdentity | None = None
@@ -2446,6 +2653,7 @@ class ConcreteKnowledgeProductionService:
         if persisted is None:
             raise FileNotFoundError(manifest_path)
         self._require_bound_descriptor(persisted.descriptor)
+        self._require_image_channel_binding(persisted)
         database_bytes = self._read_owned_bytes(
             database_path,
             max_bytes=self._snapshot_database_max_bytes(),
@@ -2478,6 +2686,67 @@ class ConcreteKnowledgeProductionService:
             embedding_identity=persisted.embedding_identity,
             skipped_rights_class=persisted.skipped_rights_class,
         )
+
+    def _image_channel_thresholds(
+        self, descriptor: RetrievalSnapshotDescriptor
+    ) -> ImageChannelThresholds | None:
+        """The channel's selection values bound to the active index, or None when it is off."""
+
+        channel = self._runtime.image_channel
+        if channel is None:
+            return None
+        if descriptor.image_channel_sha256 is None:
+            raise KnowledgeApiError(
+                409, "image_channel_unavailable", "The active index carries no image channel."
+            )
+        settings = channel.settings
+        return ImageChannelThresholds(
+            top_k=settings.top_k,
+            min_cosine=settings.min_cosine,
+            rrf_k=settings.rrf_k,
+            text_weight=settings.text_weight,
+            image_weight=settings.image_weight,
+            image_channel_sha256=descriptor.image_channel_sha256,
+        )
+
+    def _require_image_channel_binding(self, persisted: _PersistedSnapshot) -> None:
+        """Refuse an index whose image vectors do not match the configured channel.
+
+        The digest is recomputed from the stored records, so a manifest edited to carry other
+        vectors, another embedding run or another visual token bound is rebuilt, not trusted.
+        """
+
+        channel = self._runtime.image_channel
+        recorded = persisted.descriptor.image_channel_sha256
+        if channel is None:
+            if recorded is not None:
+                raise _SnapshotRebuildRequiredError(
+                    "an index with an image channel", "knowledge.image_channel is null"
+                )
+            return
+        if recorded is None or persisted.embedding_identity is None:
+            raise _SnapshotRebuildRequiredError(
+                "an index without an image channel", "knowledge.image_channel is configured"
+            )
+        embedded = [
+            (record.record_id, record.candidate.reference_sha256)
+            for record in persisted.records
+            if record.image_vector is not None
+        ]
+        expected = (
+            image_channel_digest(
+                identity_sha256=persisted.embedding_identity.sha256(),
+                image_max_soft_tokens=channel.image_max_soft_tokens,
+                assets=embedded,
+            )
+            if embedded
+            else None
+        )
+        if expected != recorded:
+            raise _SnapshotRebuildRequiredError(
+                "an image channel built under other bounds",
+                "knowledge.embedding.image_max_soft_tokens and the embedding run match",
+            )
 
     def _require_bound_descriptor(self, descriptor: RetrievalSnapshotDescriptor) -> None:
         retrieval = self._runtime.retrieval
@@ -2572,9 +2841,11 @@ class ConcreteKnowledgeProductionService:
             _INDEX_DOCUMENT_PROTOCOL_LIMIT,
         )
         input_characters = self._embedding_max_input_characters()
+        # The image channel stores a second vector of the same dimension per record.
+        vectors_per_record = 1 if self._runtime.image_channel is None else 2
         return _SNAPSHOT_FILE_BASE_BYTES + record_limit * (
             input_characters * 8
-            + self._runtime.retrieval.dimensions * _SERIALIZED_FLOAT_MAX_BYTES
+            + vectors_per_record * self._runtime.retrieval.dimensions * _SERIALIZED_FLOAT_MAX_BYTES
             + _SNAPSHOT_RECORD_METADATA_BYTES
         )
 

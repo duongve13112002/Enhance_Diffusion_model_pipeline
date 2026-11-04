@@ -598,6 +598,10 @@ knowledge:
   # R3-ROUTE-A W1: the concept-pool route is off; configs/overlays/concept-pool-route-a.example.yaml
   # carries the enabled block.
   concept_pool: null
+  # Decision 558: the prompt-text to reference-image retrieval channel is off;
+  # configs/overlays/image-channel.example.yaml carries the enabled block (it needs a
+  # qwen3_vl_embedding embedding and the auto bundle).
+  image_channel: null
   # R3-A2 automatic multi-keyword reference bundle for the correction_retrieval service
   # principal. Disabled until an operator creates that principal's key under .secrets/.
   # min_dense_cosine is a raw cosine and PROVISIONAL: it awaits the R3-A4 calibration

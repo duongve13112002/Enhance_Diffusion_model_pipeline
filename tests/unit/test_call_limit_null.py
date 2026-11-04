@@ -1413,29 +1413,29 @@ STACKS: dict[str, Callable[[], Any]] = {
 # leaf. Proof: excluding ``generation.enhancement.claude_ledger_recheck`` from each new dump
 # reproduces the previous pin (test_claude_ledger_recheck pins the key per profile).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "452beea6a7ea982d5b42679078ebdd9e8aab8251477c7dac9de318a2c5920ca8",
-    "429": "1b7c09aacb554016243dc2eb50b9227ac3bbb0748fd3ee91a28449d7d329364c",
-    "439": "554677575287ac420283f58dbc0814fcd2299f3eb236993743c07a3ed8e150da",
-    "451": "45373f454e6f28af21f7db05808dbd3f1bee43852e75f3b01f92e140c3f2abef",
+    "412": "6d45cdaf139398878c3bebe1bc4832a796f1ec5df542d92a7df2f69319ec3623",
+    "429": "7b141e657a218cd0a4ac7b8bf0cc9eeb43657ecdb8daf47ca506819918d85376",
+    "439": "a9c9ffae45a8d1342be03051ca2ca67b7e5d1a79910943e1af9e060fb2f07480",
+    "451": "c4ab959dcea7c60c203754fda4e488b42d27cf8dbc1fd37ce20c96350e39a196",
     # Decision 537 (T-GEMINI-EDIT-FIX2) moved this one pin: the decision-236 overlay now writes
     # ``verification.attesting_providers: [local, claude]`` itself (the escalated verdict is
     # Claude's, so a profile that enables the role without listing it is refused at load). Old pin
     # 7bb6770e... before the untrusted ledger, 7c077693... after it; one leaf. Three-way proof:
     # replacing that leaf by ["local"] in the new dump reproduces the old pin exactly
     # (PYTHONHASHSEED unset; .tmp/gemini-edit-vlm/pins.py).
-    "claude-escalation": "33635146c6e7e98e5f05f16d21503fddb69e7afa4c47fc7b0101623faa51ab9c",
+    "claude-escalation": "c4579287de79e4174abab4c4676d0e9065b10f7ada6f16e0e921b1537890afaf",
     # New pins, nothing moved: 439 and 451 with the tracked claude-edit-attest overlay applied
     # last. Reverting the one leaf reproduces the 439 and 451 pins above.
-    "439-attest": "03ca5028c8ff951a3102f27c4c2141c9d8e49fcca4bafd1a17eb19c9b22809f9",
-    "451-attest": "cc4ba399dc1c1ce1b7c4ba87acb6974078af2199ddbebfe7a1529fe5d3aea60f",
-    "dev": "e4a2a5f240feae60284d663d0b86b7fe5b4b4c2525c6b9fb55e0387833cd0b0d",
+    "439-attest": "549974a06261fed30b2871f1cc3c411f41f7e2b0afe06a2fa4d07d91d2a16a2a",
+    "451-attest": "712be345512ab5137a08c542e352047b2bb33387781b371ff9b4beda8b2a8415",
+    "dev": "79d68aa0a5319044f7c5d5b7fa1d6632a9211e32e228f667de79da5c2a6e286a",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
     # (19a488ad... is the r3-merge pin). Proof: the stack dump with
     # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
     # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
     # R3-AUTO-B1: the global_structure and clarification blocks (52800410... is the previous pin).
-    "linux-h200": "3eba4d958890f65ca8fde544f0fd2681af35777e37d7935d8e972c6018432cb2",
+    "linux-h200": "b0d186ffc7a218c924e97cb646515c10c2ccd1528a087fac96bc9533600142ad",
 }
 PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
     "412": "c6ff963cf4b46d3d8572fc8cd7cbdb814bae96069643fed900c4f776843adcbc",
@@ -1488,7 +1488,13 @@ def test_the_audit_leaves_of_every_shipped_stack_are_the_local_defaults(name: st
 
 @pytest.mark.parametrize("name", sorted(PRE_UNTRUSTED_STACK_SHA256))
 def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> None:
-    exclude = {**_GRANTED_ROLES, "generation_pipeline": {"retrieval": {"untrusted_ledger"}}}
+    # T-VL-EMBED (decision 558): the required ``knowledge.image_channel`` key moved the current
+    # pins too, so this older table is rebuilt without it.
+    exclude = {
+        **_GRANTED_ROLES,
+        "generation_pipeline": {"retrieval": {"untrusted_ledger"}},
+        "knowledge": {"image_channel"},
+    }
     dump = STACKS[name]().model_dump_json(exclude=exclude)
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == PRE_UNTRUSTED_STACK_SHA256[name]
