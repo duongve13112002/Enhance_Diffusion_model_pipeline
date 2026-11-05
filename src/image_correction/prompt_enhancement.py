@@ -721,6 +721,7 @@ def candidate_ledger_from_reply(
             max_uncovered_unit_fraction=max_uncovered_unit_fraction,
             # T-LEDGER-FOLD: a prompt-enhancement candidate describes an image to generate.
             edit_instruction=False,
+            order_verdicts=None,
         )
     except (ValueError, ValidationError):
         return None, "candidate_ledger_invalid"

@@ -28,6 +28,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 
 from image_correction.auto_reference_artifacts import StoredReply
+from image_correction.fold_order_check import (
+    MergedOrderCheck,
+    OrderCheckRun,
+    run_order_check,
+    unsupported_order_check,
+)
 from image_correction.merged_concept_evidence import (
     CLOUD_MERGED_ROUTES,
     EscalationTrigger,
@@ -73,8 +79,10 @@ from image_correction.requirement_ledger import (
     PlannerEscalationFailureCode,
     PlannerQwenFailureCode,
     RequirementLedger,
+    RequirementPlannerPayload,
     analyse_planner_reply,
     build_structured_requirement_ledger,
+    planner_order_candidates,
     require_attempt_evidence,
     unparsed_domain_reason,
 )
@@ -605,6 +613,7 @@ class MergedVlmService:
         clock: Callable[[], float] = time.monotonic,
         escalation: MergedEscalationRoute | None = None,
         failure_capture: PlannerFailureCapture | None = None,
+        order_check: MergedOrderCheck | None = None,
     ) -> None:
         if settings.mode != "on":
             raise ValueError("the merged VLM service is composed only for merged_vlm.mode on")
@@ -628,6 +637,10 @@ class MergedVlmService:
         self._planning = planning
         # ``None`` is ``requirement_planner.schema_failure_capture.enabled: false`` (decision 551).
         self._failure_capture = failure_capture
+        # ``None`` is ``requirement_planner.edit_fold_check.mode: off`` (flag-only fold). The
+        # check is answered by the local provider only; a cloud route's reply is recorded as
+        # ``provider_unsupported`` and keeps every flagged event.
+        self._order_check = order_check
         self._extraction_method = extraction_method
         self._clock = clock
         self._semaphore = asyncio.Semaphore(planning.max_concurrent_requests)
@@ -1056,7 +1069,7 @@ class MergedVlmService:
                         )
                         state.failure = MODEL_MISMATCH
                         continue
-                    code = self._accept(
+                    code = await self._accept(
                         step,
                         rendered,
                         plan_required,
@@ -1065,6 +1078,7 @@ class MergedVlmService:
                         state,
                         descriptor=descriptor,
                         method=self._extraction_method,
+                        work_end=stage_end,
                     )
                     if code is None:
                         state.model = completion.model_id
@@ -1226,7 +1240,7 @@ class MergedVlmService:
                 )
                 state.claude_failure = state.failure = MODEL_MISMATCH
                 return
-            code = self._accept(
+            code = await self._accept(
                 step,
                 rendered,
                 plan_required,
@@ -1235,6 +1249,7 @@ class MergedVlmService:
                 state,
                 descriptor=descriptor,
                 method=method,
+                work_end=deadline,
                 trigger=trigger,
                 hold=repair,
                 first=first,
@@ -1247,7 +1262,41 @@ class MergedVlmService:
             state.claude_failure = state.failure = code
             previous = (completion.content, state.parsed)
 
-    def _accept(
+    async def _order_check_run(
+        self,
+        step: MergedStep,
+        plan: RequirementPlannerPayload,
+        kind: PlannerAttemptKind,
+        local: bool,
+        work_end: float,
+    ) -> OrderCheckRun | None:
+        """The fold's second key for one merged plan; ``None`` when it is off or not an edit."""
+
+        if self._order_check is None or not step.edit_instruction:
+            return None
+        planning = self._planning
+        candidates = planner_order_candidates(
+            step.original, plan, max_atomic_excerpt_units=planning.max_atomic_excerpt_units
+        )
+        if not candidates:
+            return None
+        if not local:
+            return unsupported_order_check(candidates)
+        loop = asyncio.get_running_loop()
+        work_deadline = min(work_end, loop.time() + self._order_check.timeout_seconds)
+        return await run_order_check(
+            self._order_check.provider,
+            request_id=step.job_id,
+            allow_cloud=step.allow_cloud,
+            attempt="repair" if kind is PlannerAttemptKind.REPAIR else "normal",
+            candidates=candidates,
+            timeout_seconds=self._order_check.timeout_seconds,
+            deadline=work_deadline + planning.cleanup_timeout_seconds,
+            work_deadline=work_deadline,
+            max_response_bytes=planning.max_response_bytes,
+        )
+
+    async def _accept(
         self,
         step: MergedStep,
         rendered: RenderedMergedRequest,
@@ -1258,6 +1307,7 @@ class MergedVlmService:
         *,
         descriptor: PlannerProviderDescriptor,
         method: ExtractionMethod,
+        work_end: float,
         trigger: EscalationTrigger | None = None,
         hold: bool = False,
         first: MergedReply | None = None,
@@ -1348,6 +1398,7 @@ class MergedVlmService:
                 return refusal
         if plan_required:
             assert reply.plan is not None
+            order_run = await self._order_check_run(step, reply.plan, kind, local, work_end)
             binding = bind_merged_plan(
                 original=step.original,
                 enhanced=step.enhanced,
@@ -1361,6 +1412,7 @@ class MergedVlmService:
                 min_blocking_uncovered_run_units=planning.min_blocking_uncovered_run_units,
                 max_uncovered_unit_fraction=planning.max_uncovered_unit_fraction,
                 edit_instruction=step.edit_instruction,
+                order_check=order_run,
                 escalation_trigger=trigger,
             )
             if hold and binding.trusted and binding.ledger is not None:

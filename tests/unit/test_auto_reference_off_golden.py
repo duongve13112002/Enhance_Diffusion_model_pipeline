@@ -401,7 +401,10 @@ EXPECTED_PROFILE_DIGESTS = {
     # ``vlm.enhancement.gemini_max_calls_per_job`` and
     # ``correction.references.judge_max_calls_per_job`` leaves (explicit ``null``) moved all
     # nine pins alone; LIMIT_LEAVES_PREVIOUS below holds the pins before them (dev 9ce1b288...).
-    "configs/dev.yaml": "d9cc3eac65779f821fa250d9ad373603ef294e029196e999858182c94cf31eb7",
+    # T-FOLD-RISKS (decision 562): the required ``requirement_planner.edit_fold_check`` leaf
+    # (``off``, 60 s) moved all nine pins alone; FOLD_CHECK_PREVIOUS below holds the pins before
+    # it (dev d9cc3eac...).
+    "configs/dev.yaml": "f307d16f52a04964c9a5475933f3a2a894f729c9f204127bc1f8ae6148648899",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -449,7 +452,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # T-RETRIEVAL-UNTRUSTED: as dev, the ``untrusted_ledger`` block alone (485334e3... is the
     # previous digest; deleting the key reproduces it).
     # Decision 540: as dev (58370e75... is the previous digest).
-    "configs/linux-h200.yaml": "c691729c4fbe634d067e91cd0edd4746afe21c8f500ac03f6f4a3771e9f0d75a",
+    "configs/linux-h200.yaml": "0477f16dd78a884797e2d4ac9ad86491010934934b775e0a7b1532a88e3a3e57",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -462,7 +465,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (45a1d69a... is the previous digest).
     "configs/services/correction.example.yaml": (
-        "b3a440e4c3be0e37255873233937a584385e9678c3887469a868f52bd4ac18b0"
+        "f6d1da0738e1d6599c81650059b7bc8c7be4557c62ca100f47389621270b5d15"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the
@@ -476,7 +479,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (97d5a959... is the previous digest).
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "b15be4aa9bdc7224c06dbdc51e7505e0112dd8c1a6f54079ff7271ed016bfedc"
+        "451c615af41cd7e41f2b7c055f8899dc487160b159bb66951964d4a0a44515ce"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (6e976745... is the
@@ -490,7 +493,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (5fbd5f56... is the previous digest).
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "a5fbb1a16133ffbdf75c0cc0165f17543296f3769072d962209856c747eed765"
+        "ad730ab3fa9610303996b395dd4968369d39345a0c7fe21d5bfec11ddca61846"
     ),
     # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (e3bcf5c6... is the
@@ -504,7 +507,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (19c47965... is the previous digest).
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "8c2295d334476ef42a794a5f65b6abf148be2d43c0487093813182b2952803d5"
+        "41f9e9ee3d81c2ba7f81708f13ccabf2ec405404286b682713a0364649e807f2"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (e2318599... is the pre-change digest).
@@ -519,7 +522,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (aa3433f9... is the previous digest).
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "5be2a6d46e188ad85b98335fbd78a36176a934dac62427f36164288dbe63400a"
+        "24183f1e303fd8fbd929c4b62a910fab76341e7ab5642d0d983774232a4c8f8c"
     ),
     # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (209e4582... is the
@@ -533,7 +536,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (a093483e... is the previous digest).
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "53cc4974e5ddd93e03c051e30eb5403478f200d23c98768a2acd1aaf40314612"
+        "9d038446652c806bd8b4eef5b451af3abac572c0df4d389f8548eb74e3d4d4fc"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (9c16a388... is the pre-change digest).
@@ -548,7 +551,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (92cc9863... is the previous digest).
     "configs/r1-white-mug-e2e.example.yaml": (
-        "6453d5a9149d6cc984b6829c6d9a252b0f8e587f637ce05ed9cd9e7912a85369"
+        "5492818504c72560e16a29005131b842d6c2a97066fee6651adf33a9eda4251f"
     ),
 }
 # T-VLM-GAPS-1A (decision 555 part 1A): the pins before the required ``vlm.enhancement.
@@ -641,8 +644,13 @@ _AUDIT_LEAVES = ("audit_provider_id", "audit_failure_capture")
 
 
 def _drop_limit_leaves(payload: dict) -> None:
-    """Delete the two decision-457 limit leaves, as the pins before them predate both."""
+    """Delete the two decision-457 limit leaves and the decision-562 fold leaf.
 
+    Every pin that uses this helper predates all three (the fold leaf was added last), so the
+    helper keeps each older pin reproducible.
+    """
+
+    del payload["requirement_planner"]["edit_fold_check"]
     del payload["vlm"]["enhancement"]["gemini_max_calls_per_job"]
     # An inert (``off``) references block is omitted from the identity payload, so it may be absent.
     references = payload["correction"].get("references")
@@ -790,6 +798,48 @@ def test_the_limit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     _drop_limit_leaves(payload)
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
     assert before == LIMIT_LEAVES_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
+
+
+# T-FOLD-RISKS (decision 562): the pins before the required ``requirement_planner.edit_fold_check``
+# leaf (``mode: off``, ``timeout_seconds: 60.0``), which moved all nine pins above and nothing else.
+FOLD_CHECK_PREVIOUS = {
+    "configs/dev.yaml": "d9cc3eac65779f821fa250d9ad373603ef294e029196e999858182c94cf31eb7",
+    "configs/linux-h200.yaml": "c691729c4fbe634d067e91cd0edd4746afe21c8f500ac03f6f4a3771e9f0d75a",
+    "configs/services/correction.example.yaml": (
+        "b3a440e4c3be0e37255873233937a584385e9678c3887469a868f52bd4ac18b0"
+    ),
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
+        "b15be4aa9bdc7224c06dbdc51e7505e0112dd8c1a6f54079ff7271ed016bfedc"
+    ),
+    "configs/external-vllm-omni-flux2-klein.example.yaml": (
+        "a5fbb1a16133ffbdf75c0cc0165f17543296f3769072d962209856c747eed765"
+    ),
+    "configs/r1-c06-three-route-evaluation.example.yaml": (
+        "8c2295d334476ef42a794a5f65b6abf148be2d43c0487093813182b2952803d5"
+    ),
+    "configs/r1-gemini-planner-e2e.example.yaml": (
+        "5be2a6d46e188ad85b98335fbd78a36176a934dac62427f36164288dbe63400a"
+    ),
+    "configs/r1-private-flux-evaluation.example.yaml": (
+        "53cc4974e5ddd93e03c051e30eb5403478f200d23c98768a2acd1aaf40314612"
+    ),
+    "configs/r1-white-mug-e2e.example.yaml": (
+        "6453d5a9149d6cc984b6829c6d9a252b0f8e587f637ce05ed9cd9e7912a85369"
+    ),
+}
+
+
+@pytest.mark.parametrize("profile", sorted(FOLD_CHECK_PREVIOUS))
+def test_the_fold_check_leaf_alone_moved_the_pinned_digest(profile: str) -> None:
+    settings = load_runtime_settings(profile, ROOT).settings
+    payload = runtime_settings_identity_payload(settings)
+    assert payload["requirement_planner"]["edit_fold_check"] == {
+        "mode": "off",
+        "timeout_seconds": 60.0,
+    }
+    del payload["requirement_planner"]["edit_fold_check"]
+    before = hashlib.sha256(_canonical_json(payload)).hexdigest()
+    assert before == FOLD_CHECK_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
 
 
 def test_the_sglang_profile_loads_with_its_runtime_specific_prompt_contract() -> None:

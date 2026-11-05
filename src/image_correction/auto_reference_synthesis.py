@@ -520,6 +520,7 @@ def _preserve_list(payload: Mapping[str, Any]) -> list[str]:
             for item in rows
         ),
         {key for edit in payload["edits"] for key in edit["requirement_ids"]},
+        edit_job=payload.get("edit_job") == "edit-v1",
     )
     texts = [
         item["text"]

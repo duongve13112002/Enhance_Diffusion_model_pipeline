@@ -26,6 +26,7 @@ from pydantic_core import PydanticCustomError
 from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ALLOWED_NEGATIVE_CHANGE_KINDS, ChangeKind
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryId, Sha256Digest
+from image_correction.fold_order_types import OrderCheckVerdicts, Span
 from image_correction.prompt_segments import (
     PromptSegment,
     excerpt_is_ambiguous,
@@ -386,6 +387,42 @@ class LedgerDiagnostic(LedgerModel):
     message: Annotated[str, Field(min_length=1, max_length=256)]
 
 
+OrderCheckOutcome = Literal[
+    "completed",
+    "response_refused",
+    "provider_failure",
+    "deadline_exceeded",
+    "too_many_candidates",
+    "provider_unsupported",
+]
+
+
+class OrderCheckEvidence(LedgerModel):
+    """What the second key of the edit-fragment fold did for one reply (T-FOLD-RISKS).
+
+    Counts, a digest and the time the check added; never prompt text or reply text. Absent when
+    the profile's ``edit_fold_check`` is ``off`` or the reply flagged no event.
+    """
+
+    outcome: OrderCheckOutcome
+    candidates: StrictInt = Field(ge=1)
+    confirmed: StrictInt = Field(ge=0)
+    response_sha256: Sha256Digest | None = None
+    elapsed_ms: StrictInt = Field(ge=0)
+
+    @model_validator(mode="after")
+    def counts_follow_the_outcome(self) -> Self:
+        if self.confirmed > self.candidates:
+            raise ValueError("an order check cannot confirm more events than it was asked about")
+        if self.outcome != "completed" and self.confirmed:
+            raise ValueError("only a completed order check confirms an event")
+        if (self.outcome in {"completed", "response_refused"}) != (
+            self.response_sha256 is not None
+        ):
+            raise ValueError("an order check names the reply it read exactly when it read one")
+        return self
+
+
 class PlannerAttemptEvidence(LedgerModel):
     """Redacted provider evidence; raw prompts and responses are never stored here."""
 
@@ -425,6 +462,11 @@ class PlannerAttemptEvidence(LedgerModel):
     # Decision 551: what the opt-in saved-reply write of a schema-failing attempt did. Omitted
     # while absent (switch off), so stored attempts keep their bytes.
     schema_failure_capture: PlannerCaptureLabel | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # T-FOLD-RISKS: the second key of the edit-fragment fold. Omitted while absent (switch off or
+    # no flagged event), so stored attempts keep their bytes.
+    order_check: OrderCheckEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -641,6 +683,12 @@ class FoldedFragment(LedgerModel):
     kept_start: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     kept_end: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     change_kind: ChangeKind
+    # T-FOLD-RISKS: digest of the checker reply whose ``order`` verdict let this fold happen;
+    # omitted while the fold ran on the planner's flag alone, so every earlier ledger keeps its
+    # bytes.
+    order_check_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def span_follows_the_reason(self) -> Self:
@@ -759,6 +807,13 @@ class RequirementLedger(LedgerModel):
     folded_fragments: tuple[FoldedFragment, ...] = Field(
         default=(), max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: not value
     )
+    # T-FOLD-RISKS (open point 1 of T-LEDGER-FOLD): ``edit-v1`` says this ledger was minted for an
+    # Images Edit job, the only job whose planner-flagged negative may exempt the entity it takes
+    # away. Omitted while None (every generation ledger and stored digest keeps its bytes). A
+    # protocol-bound wire literal like ``CorrectionRequest.edit_job``, never a deployment choice.
+    edit_job: Literal["edit-v1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -784,6 +839,7 @@ class RequirementLedger(LedgerModel):
                 "clarification",
                 "unbound_text_items",
                 "folded_fragments",
+                "edit_job",
             }
             if set(value) - v1_fields:
                 raise ValueError("v1 ledger contains fields outside the v1 schema")
@@ -2062,6 +2118,7 @@ def ledger_from_planner_payload(
     min_blocking_uncovered_run_units: int,
     max_uncovered_unit_fraction: float,
     edit_instruction: bool,
+    order_verdicts: OrderCheckVerdicts | None = None,
 ) -> RequirementLedger:
     """Bind a provider reply to exact source spans and mint stable application IDs.
 
@@ -2069,6 +2126,9 @@ def ledger_from_planner_payload(
     an existing image, not a description of one; required, no default, so a caller that cannot
     know passes ``False`` and keeps the unfolded ledger. Only an edit instruction folds
     (``fold_edit_fragments``): a generation or described-image ledger is built exactly as before.
+    ``order_verdicts`` (T-FOLD-RISKS) is the second key of the fold: ``None`` when the profile's
+    ``edit_fold_check`` is ``off``, else the checker's verdicts (possibly none); required, no
+    default. An edit instruction also marks the ledger ``edit_job`` (exemption authority).
     """
 
     _validate_prompt_roles(original, enhanced)
@@ -2086,6 +2146,7 @@ def ledger_from_planner_payload(
             requirements,
             credited,
             max_atomic_excerpt_units=max_atomic_excerpt_units,
+            order_verdicts=order_verdicts,
         )
     coverage_verdict = assess_coverage(
         original,
@@ -2153,8 +2214,19 @@ _QUALIFYING_KINDS: Final = frozenset(
 )
 
 
-def _order_has_carrier(event: BoundRequirement, requirements: tuple[BoundRequirement, ...]) -> bool:
+def _order_has_carrier(
+    event: BoundRequirement,
+    requirements: tuple[BoundRequirement, ...],
+    checked_taken: tuple[Span, ...] | None = None,
+) -> bool:
     """True when a flagged command event's order is still carried by a retained requirement.
+
+    ``checked_taken`` (T-FOLD-RISKS) is the checker's reading of the entities the order takes
+    away, ``None`` when no check ran. With a check, every taken span must be an entity of the
+    event's segment that a retained flagged negative covers, a removing or replacing order must
+    take at least one. That closes the hole of the incoming-only rule below, whose outgoing set
+    comes from the planner's change-kind tags: a replaced entity tagged ``layout`` or left
+    untagged is missing from it, but the checker's reading still demands its own negative.
 
     Dropping the event is safe only when a requirement tied to THIS event's own objects still
     states the edit (decision 562). Tied means the event's declared dependency entities, never
@@ -2194,6 +2266,21 @@ def _order_has_carrier(event: BoundRequirement, requirements: tuple[BoundRequire
             target.kind,
         ) in (negative.explicit_dependencies or ())
 
+    taken_items: list[BoundRequirement] = []
+    if checked_taken is not None:
+        entity_at = {
+            (item.start, item.end): item for item in same if item.kind is RequirementKind.ENTITY
+        }
+        for span in checked_taken:
+            taken_item = entity_at.get(span)
+            if taken_item is None or not any(takes(negative, taken_item) for negative in negatives):
+                return False
+            taken_items.append(taken_item)
+        if not taken_items and event.change_kind in {
+            ChangeKind.OBJECT_REMOVE,
+            ChangeKind.OBJECT_REPLACE,
+        }:
+            return False
     entities = [item for item in linked if item.kind is RequirementKind.ENTITY]
     if any(takes(negative, entity) for negative in negatives for entity in entities):
         return True
@@ -2217,12 +2304,14 @@ def _only_command_words_remain(
     negative: BoundRequirement,
     target: BoundRequirement,
     requirements: Iterable[BoundRequirement],
+    confirmed: Mapping[Span, object] | None = None,
 ) -> bool:
     """True when every letter or digit of ``negative`` outside ``target`` is a flagged command.
 
     The residue of a re-span ("Đổi" in "Đổi bát mì") must be the planner's own flagged command
     event; an exception ("except the cat") or a new object ("with a dog") is unflagged text and
-    keeps the span. Characters, not words: no word list, any script.
+    keeps the span. Characters, not words: no word list, any script. With a check
+    (``confirmed`` not None) the event must also be one the checker confirmed as an order.
     """
 
     covered = [(target.start, target.end)] + [
@@ -2232,6 +2321,7 @@ def _only_command_words_remain(
         and item.kind is RequirementKind.EVENT
         and item.edit_command
         and item.segment.index == negative.segment.index
+        and (confirmed is None or (item.start, item.end) in confirmed)
     ]
     return all(
         any(start <= position < end for start, end in covered) or not raw[position].isalnum()
@@ -2245,12 +2335,16 @@ def fold_edit_fragments(
     credited: tuple[CreditedSpan, ...],
     *,
     max_atomic_excerpt_units: int,
+    order_verdicts: OrderCheckVerdicts | None = None,
 ) -> tuple[tuple[BoundRequirement, ...], tuple[CreditedSpan, ...], tuple[FoldedFragment, ...]]:
     """Keep edit-instruction fragments that name no visible thing out of the audited ledger.
 
     Only structure decides (kind, change kind, declared bindings, spans), never a word list, so
-    it holds in every language. Two fail-closed classes, each matched exactly, any miss keeps
-    the item as it is:
+    it holds in every language. ``order_verdicts`` is the optional second key (T-FOLD-RISKS,
+    decision 562): ``None`` folds on the planner's flag alone, an object (even an empty one)
+    additionally requires the checker's ``order`` verdict for every flagged event the fold drops
+    or relies on, so the result is always a subset of the flag-only fold. Two fail-closed
+    classes, each matched exactly, any miss keeps the item as it is:
 
     * ``edit_verb_event``: a provider event the planner flagged ``requested_edit`` (bound as
       ``edit_command``, decision 561: the event IS the edit operation, not an action the image
@@ -2274,6 +2368,16 @@ def fold_edit_fragments(
     """
 
     raw = original.raw_content
+    confirmed = (
+        None
+        if order_verdicts is None
+        else {
+            span: verdict
+            for span, verdict in order_verdicts.verdicts.items()
+            if verdict.role == "order"
+        }
+    )
+    check_sha = None if order_verdicts is None else order_verdicts.response_sha256
     entities = [item for item in requirements if item.kind is RequirementKind.ENTITY]
     occupied = Counter((item.start, item.end) for item in requirements)
     keys = {(item.start, item.end, item.kind) for item in requirements}
@@ -2318,7 +2422,12 @@ def fold_edit_fragments(
                 for entity in entities
             )
             and occupied[(item.start, item.end)] == 1
-            and _order_has_carrier(item, requirements)
+            and (
+                _order_has_carrier(item, requirements)
+                if confirmed is None
+                else (item.start, item.end) in confirmed
+                and _order_has_carrier(item, requirements, confirmed[(item.start, item.end)].taken)
+            )
         ):
             dropped.append(item)
         elif (
@@ -2340,7 +2449,7 @@ def fold_edit_fragments(
             if (
                 (declared is not None and set(declared) != {target_key})
                 or (new_key in keys or new_key in new_keys)
-                or not _only_command_words_remain(raw, item, target, requirements)
+                or not _only_command_words_remain(raw, item, target, requirements, confirmed)
             ):
                 continue
             new_keys.add(new_key)
@@ -2365,6 +2474,7 @@ def fold_edit_fragments(
                 start=item.start,
                 end=item.end,
                 change_kind=change_of[item],
+                order_check_sha256=check_sha,
             )
         )
     for item, kept in respanned.items():
@@ -2377,6 +2487,7 @@ def fold_edit_fragments(
                 kept_start=kept.start,
                 kept_end=kept.end,
                 change_kind=change_of[item],
+                order_check_sha256=check_sha,
             )
         )
     for item in (*dropped, *respanned):
@@ -2386,6 +2497,67 @@ def fold_edit_fragments(
     ordered = tuple(sorted(kept_items, key=lambda item: (item.start, item.end, item.kind.value)))
     folded.sort(key=lambda fragment: (fragment.start, fragment.end, fragment.reason))
     return ordered, (*credited, *extra), tuple(folded)
+
+
+@dataclass(frozen=True, slots=True)
+class OrderCandidate:
+    """One flagged command event the order check may confirm (source spans and prompt text)."""
+
+    start: int
+    end: int
+    excerpt: str
+    segment_index: int
+    segment_text: str
+    # The entity items of the same segment, in prompt order: (start, end, excerpt).
+    entities: tuple[tuple[int, int, str], ...]
+
+
+def planner_order_candidates(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload | None,
+    *,
+    max_atomic_excerpt_units: int,
+) -> tuple[OrderCandidate, ...]:
+    """The flagged provider events of a reply, bound like a ledger, for the order check.
+
+    Every event the planner flagged ``requested_edit`` (bound as ``edit_command``) is a
+    candidate, ordered by span; an unreadable reply or none flagged has none. The check can only
+    keep events, so a candidate the fold would not drop anyway costs nothing but a verdict.
+    """
+
+    if payload is None:
+        return ()
+    bound, _ = resolve_planner_payload(
+        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
+    )
+    raw = original.raw_content
+    candidates: list[OrderCandidate] = []
+    seen: set[Span] = set()
+    for item in sorted(bound, key=lambda value: (value.start, value.end)):
+        if (
+            not (
+                item.provider_authored and item.kind is RequirementKind.EVENT and item.edit_command
+            )
+            or (item.start, item.end) in seen
+        ):
+            continue
+        seen.add((item.start, item.end))
+        entities = tuple(
+            (other.start, other.end, raw[other.start : other.end])
+            for other in sorted(bound, key=lambda value: (value.start, value.end))
+            if other.kind is RequirementKind.ENTITY and other.segment.index == item.segment.index
+        )
+        candidates.append(
+            OrderCandidate(
+                start=item.start,
+                end=item.end,
+                excerpt=raw[item.start : item.end],
+                segment_index=item.segment.index,
+                segment_text=item.segment.text,
+                entities=entities,
+            )
+        )
+    return tuple(candidates)
 
 
 def assess_coverage(
@@ -2558,6 +2730,7 @@ def _ledger(
         clarification=clarification,
         unbound_text_items=unbound_text_items,
         folded_fragments=folded_fragments,
+        edit_job="edit-v1" if edit_job else None,
     )
 
 

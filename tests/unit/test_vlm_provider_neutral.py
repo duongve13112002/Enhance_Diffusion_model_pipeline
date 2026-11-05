@@ -713,18 +713,23 @@ MERGED_DIGESTS = {
     # right after ``provider_id``, so every older pin still reproduces (the digests before:
     # dev+bare 9ce1b288..., arm412 7253b3f1..., base439 343bc25d..., pc_r1 37bc099b..., pc_r2
     # 413b59bd..., local f4459190..., linux-h200+bare 153a7e4e..., arm412 d63d4ee3...).
-    "dev+bare": "d9cc3eac65779f821fa250d9ad373603ef294e029196e999858182c94cf31eb7",
-    "dev+arm412": "f18707574311624d4741481e33e1a7a4f72a4aad118cc28116c0c5f8d8c7692a",
-    "dev+base439": "a5a3cadd8a41a3378c018c5e6bbfb6c29e226d9e0d349844243356f6d8b9b4ef",
-    "dev+pc_r1": "f27a76582e437cfb33a7381c576ba10a2b4220d81209aa145ffdfe466d2702ec",
-    "dev+pc_r2": "288a936fa62e19298293fe42be81adc8feb401784493e35159de8c746608b65c",
-    "dev+local": "30baa5dcbdd47cd2e8fde71bbec9e7e12b0ff0ec0fab8952c33a2959f359fb69",
+    # T-FOLD-RISKS (decision 562): the required ``requirement_planner.edit_fold_check`` leaf
+    # (``off``, 60 s) moved all eight alone; the test deletes it first, so every older pin still
+    # reproduces (the digests before: dev+bare d9cc3eac..., arm412 f1870757..., base439
+    # a5a3cadd..., pc_r1 f27a7658..., pc_r2 288a936f..., local 30baa5dc..., linux-h200+bare
+    # c691729c..., arm412 92488cb8...).
+    "dev+bare": "f307d16f52a04964c9a5475933f3a2a894f729c9f204127bc1f8ae6148648899",
+    "dev+arm412": "54487ec7448eac4e8fa7c38f9035d907b3fff4987d0012d78b808cbfe4e6f4c5",
+    "dev+base439": "cfe37d2007f6fbe6e7a05d83cc4cdfd92a32fce936b2225ed67d23cca77b29fe",
+    "dev+pc_r1": "eccf7ec3f93d739891b9954b00df47adc62c75976535159c2e2ec860197d22da",
+    "dev+pc_r2": "9c5e9488ab9ef6fe2cdd832b0212327c4fba9fb19310b71b5bf2b622eae361a6",
+    "dev+local": "bc5cf4db398c63f6a27feea6f25a8fce9060797c21bfaf3fe3f54ded64220d73",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "c691729c4fbe634d067e91cd0edd4746afe21c8f500ac03f6f4a3771e9f0d75a",
-    "linux-h200+arm412": "92488cb874e814e3ee653f037266d42bb617b8a7da9963c570f2e841eeba74b4",
+    "linux-h200+bare": "0477f16dd78a884797e2d4ac9ad86491010934934b775e0a7b1532a88e3a3e57",
+    "linux-h200+arm412": "8438b16a8aa1f7d7d3fad8db3a5324113d97f15ea8d8c93ab35f788ac7de3aa0",
 }
 # The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition; since
 # decision 540 they still carry the per-role inference table (the test reverts it afterwards).
@@ -855,6 +860,9 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     # is the last key of every composition that has a planner.
     planner = payload.get("requirement_planner")
     if planner is not None:
+        # T-FOLD-RISKS (decision 562): the fold check (off) is the very last leaf.
+        assert planner["edit_fold_check"]["mode"] == "off"
+        del planner["edit_fold_check"]
         # T-AUDIT-NEUTRAL (decision 555): the audit provider (local) and the audit capture leaf
         # (off) are the last keys; deleting both reproduces the pins of decision 551.
         assert planner["audit_provider_id"] == "local"

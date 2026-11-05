@@ -606,9 +606,17 @@ def test_a_fold_never_empties_the_ledger() -> None:
 def test_no_profile_value_reaches_the_fold() -> None:
     # Decision 559 (Q4): structural, protocol-bound, no profile switch. The fold takes the prompt,
     # the bound items and the atomic limit the planner path already uses; the other two coverage
-    # thresholds change the verdict only, never what is folded.
+    # thresholds change the verdict only, never what is folded. T-FOLD-RISKS (decision 562): the
+    # one added input is the checker's verdict object, never a profile value (the profile switch
+    # is read by the planner service, which asks the checker, not by the fold).
     parameters = list(inspect.signature(fold_edit_fragments).parameters)
-    assert parameters == ["original", "requirements", "credited", "max_atomic_excerpt_units"]
+    assert parameters == [
+        "original",
+        "requirements",
+        "credited",
+        "max_atomic_excerpt_units",
+        "order_verdicts",
+    ]
     base = edit10(fold=True)
     for overrides in (
         {"min_blocking_uncovered_run_units": 3},

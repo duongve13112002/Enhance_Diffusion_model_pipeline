@@ -606,6 +606,12 @@ class _PlanData(AuditModel):
     recommendation: Recommendation
     open_questions: Annotated[tuple[BoundedText, ...], Field(max_length=MAX_PLAN_ITEMS)]
     coverage_notes: LongText
+    # T-FOLD-RISKS open point 1: application-assembled only (hidden from the model-facing schema);
+    # says the plan came from an edit job, so the replaced-entity exemption applies. Left out of
+    # dumps at None so stored authorization digests keep their bytes.
+    edit_job: Literal["edit-v1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("coverage_notes")
     @classmethod
@@ -1017,6 +1023,7 @@ class AuditPlan(_PlanData):
         selections = schema["$defs"]["RegionSelection"]
         selections["enum"] = [item for item in selections["enum"] if item != RegionSelection.COUNT]
         schema["$defs"]["RegionProposal"]["properties"].pop("selection_count")
+        schema["properties"].pop("edit_job")
         version = schema["properties"]["schema_version"]
         title = version["title"]
         version.clear()

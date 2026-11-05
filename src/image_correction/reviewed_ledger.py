@@ -1151,6 +1151,7 @@ def construct_reviewed_ledger(
         # T-LEDGER-FOLD: a reviewed replay is bound to the saved proposal digest, which holds no
         # job kind; the fold stays off so the replayed ledger is exactly the reviewed one.
         edit_instruction=False,
+        order_verdicts=None,
     )
     if (
         ledger.status is not LedgerStatus.COMPLETE

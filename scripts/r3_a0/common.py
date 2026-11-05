@@ -67,6 +67,17 @@ def require_inside(root: Path, path: Path) -> Path:
     return resolved
 
 
+def resolve_in_root(root: Path, path: Path) -> Path:
+    """``path`` read against ``root`` (never the working directory), refused outside it.
+
+    An absolute path is taken as it is; a relative one is joined to the project root. Links and
+    junctions are resolved before the containment check (section 6).
+    """
+
+    resolved_root = root.resolve(strict=True)
+    return require_inside(resolved_root, path if path.is_absolute() else resolved_root / path)
+
+
 def target_size(width: int, height: int, max_long_side: int) -> tuple[int, int]:
     """Shrink-only size keeping the aspect ratio; never enlarges an image."""
 

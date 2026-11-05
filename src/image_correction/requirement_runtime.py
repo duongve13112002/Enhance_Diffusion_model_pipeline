@@ -58,6 +58,7 @@ from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.correction_gate import CorrectionGateInvocation, RequirementAuditCoordinator
 from image_correction.count_removal import CountRemovalLimits
 from image_correction.editor_contracts import RewrittenIntent
+from image_correction.fold_order_check import MergedOrderCheck
 from image_correction.gemini_call_ledger import GeminiCallLedger
 from image_correction.gemini_flash_lite_planner import (
     GeminiClientFactory,
@@ -391,6 +392,9 @@ def requirement_audit_runtime_from_settings(
                     claude_client, claude_ledger, allow_cloud=settings.policy.allow_cloud
                 )
             )
+    # T-FOLD-RISKS (decision 562): ``off`` composes no second key at all (flag-only fold).
+    fold_check = planner_settings.edit_fold_check
+    order_check_timeout = fold_check.timeout_seconds if fold_check.mode == "cross_check" else None
     planner = RequirementPlannerService(
         primary=primary,
         fallback=fallback,
@@ -412,6 +416,7 @@ def requirement_audit_runtime_from_settings(
         failure_capture=planner_failure_capture_from_settings(
             resolved.project_paths, planner_settings, resolved.settings.capture_neighbours()
         ),
+        order_check_timeout_seconds=order_check_timeout,
     )
     merged_step: MergedEditPlanner | None = None
     merged_service: MergedVlmService | None = None
@@ -436,6 +441,11 @@ def requirement_audit_runtime_from_settings(
                 resolved, claude_client=claude_client, claude_ledger=claude_ledger
             )
             or _merged_gemini_route(resolved, client_factory=gemini_vlm_client_factory),
+            order_check=(
+                None
+                if order_check_timeout is None
+                else MergedOrderCheck(provider=qwen, timeout_seconds=order_check_timeout)
+            ),
         )
         merged_step = MergedEditPlanner(
             service=merged_service,
