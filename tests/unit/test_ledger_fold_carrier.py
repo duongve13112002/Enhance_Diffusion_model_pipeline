@@ -984,3 +984,198 @@ def test_support_assembly_the_pipeline_input_and_the_visual_context_agree_on_the
         ("q2", True, True),
     ]
     assert plan_inapplicable_requirement_ids(work.reviewed_plan.plan) == ("q1",)
+
+
+# --- E1: only the ONE entity the negative singles out is exempt, never a host or a partner. -------
+
+
+def _exempt_texts(prompt: str, specs: tuple[Spec, ...]) -> tuple[set[str], tuple[str, ...]]:
+    """Texts of the entities exempted, and the preserve list, with every negative violated."""
+
+    ledger = build(prompt, specs)
+    verdicts = tuple(
+        ObservationVerdict(
+            V.VIOLATED if item.kind is RequirementKind.NEGATIVE else V.SATISFIED,
+            ObservationType.VISIBLE,
+            "Seen.",
+        )
+        for item in ledger.requirements
+    )
+    rows = [
+        (item.id, item.kind, verdict.status, item.depends_on)
+        for item, verdict in zip(ledger.requirements, verdicts, strict=True)
+    ]
+    flagged = {item.id for item in ledger.requirements if item.requested_edit}
+    replaced = replaced_entity_ids(rows, flagged)
+    names = {item.text for item in ledger.requirements if item.id in replaced}
+    return names, preservation_goals(ledger, verdicts)
+
+
+def _negative_shapes() -> list[Any]:
+    def case(label: str, prompt: str, specs: tuple[Spec, ...], exempt: set[str], kept: str) -> Any:
+        return pytest.param(prompt, specs, exempt, kept, id=label)
+
+    return [
+        case(
+            "host",
+            "Remove the hat on the cat.",
+            (
+                ("the hat", "entity", "object_remove", False, None),
+                ("the cat", "entity", "layout", False, None),
+                ("the hat on the cat", "negative", "object_remove", True, (0, 1)),
+                ("Remove", "event", "object_remove", True, (0,)),
+            ),
+            set(),
+            "the cat",
+        ),
+        case(
+            "relation_partner",
+            "Remove the cup next to the vase.",
+            (
+                ("the cup", "entity", "object_remove", False, None),
+                ("the vase", "entity", "layout", False, None),
+                ("the cup next to the vase", "negative", "object_remove", True, (0, 1)),
+                ("Remove", "event", "object_remove", True, (0,)),
+            ),
+            set(),
+            "the vase",
+        ),
+        case(
+            "two_removed_objects",
+            "Remove the hat and the scarf.",
+            (
+                ("the hat", "entity", "object_remove", False, None),
+                ("the scarf", "entity", "object_remove", False, None),
+                ("the hat and the scarf", "negative", "object_remove", True, (0, 1)),
+                ("Remove", "event", "object_remove", True, (0, 1)),
+            ),
+            set(),
+            "the scarf",
+        ),
+        case(
+            "host_derived_by_containment",
+            "Remove the hat on the cat.",
+            (
+                ("the hat", "entity", "object_remove", False, None),
+                ("the cat", "entity", "layout", False, None),
+                ("the hat on the cat", "negative", "object_remove", True, None),
+                ("Remove", "event", "object_remove", True, (0,)),
+            ),
+            set(),
+            "the cat",
+        ),
+        case(
+            "one_object_with_an_attribute",
+            "Remove the red hat.",
+            (
+                ("hat", "entity", "object_remove", False, None),
+                ("red", "attribute", "attribute", False, (0,)),
+                ("the red hat", "negative", "object_remove", True, None),
+                ("Remove", "event", "object_remove", True, (0,)),
+            ),
+            {"hat"},
+            "red",
+        ),
+        case(
+            "one_object_only",
+            "Remove the hat.",
+            (
+                ("the hat", "entity", "object_remove", False, None),
+                ("the hat", "negative", "object_remove", True, (0,)),
+                ("Remove", "event", "object_remove", True, (0,)),
+            ),
+            {"the hat"},
+            "all image content that the change instruction does not name",
+        ),
+        case(
+            "vietnamese_host",
+            "Bỏ cái mũ trên con mèo.",
+            (
+                ("cái mũ", "entity", "object_remove", False, None),
+                ("con mèo", "entity", "layout", False, None),
+                ("cái mũ trên con mèo", "negative", "object_remove", True, (0, 1)),
+                ("Bỏ", "event", "object_remove", True, (0,)),
+            ),
+            set(),
+            "con mèo",
+        ),
+        case(
+            "chinese_host",
+            "去掉猫上的帽子。",
+            (
+                ("帽子", "entity", "object_remove", False, None),
+                ("猫", "entity", "layout", False, None),
+                ("猫上的帽子", "negative", "object_remove", True, (0, 1)),
+                ("去掉", "event", "object_remove", True, (0,)),
+            ),
+            set(),
+            "猫",
+        ),
+        case(
+            "chinese_one_object",
+            "去掉帽子。",
+            (
+                ("帽子", "entity", "object_remove", False, None),
+                ("帽子", "negative", "object_remove", True, (0,)),
+                ("去掉", "event", "object_remove", True, (0,)),
+            ),
+            {"帽子"},
+            "all image content that the change instruction does not name",
+        ),
+    ]
+
+
+@pytest.mark.parametrize(("prompt", "specs", "exempt", "kept"), _negative_shapes())
+def test_only_the_single_entity_a_negative_names_is_exempt(
+    prompt: str, specs: tuple[Spec, ...], exempt: set[str], kept: str
+) -> None:
+    names, goals = _exempt_texts(prompt, specs)
+    assert names == exempt
+    assert kept in goals
+
+
+def test_a_negative_that_depends_on_two_entities_exempts_none_at_plan_level() -> None:
+    # Reviewer E1: "Remove the hat on the cat." The negative depends on hat and cat; the cat
+    # (host) stays applicable and checked, so does the hat (fail closed, the job goes to review).
+    rows = [
+        row("hat", E, V.SATISFIED),
+        row("cat", E, V.SATISFIED),
+        row("neg", N, V.VIOLATED, ("hat", "cat")),
+    ]
+    plan = _plan(rows, [["neg"]])
+    assert plan_replaced_entity_ids(plan) == frozenset()
+    assert plan_inapplicable_requirement_ids(plan) == ()
+    # A dependency that is no entity row does not count as a second entity.
+    mixed = [
+        *rows[:1],
+        row("rel", RequirementKind.RELATION, V.SATISFIED),
+        row("neg", N, V.VIOLATED, ("hat", "rel")),
+    ]
+    assert plan_replaced_entity_ids(_plan(mixed, [["neg"]])) == {"hat"}
+    # Two negatives, each naming its own one entity: both objects are exempt.
+    two = [
+        row("hat", E, V.SATISFIED),
+        row("scarf", E, V.SATISFIED),
+        row("n1", N, V.VIOLATED, ("hat",)),
+        row("n2", N, V.VIOLATED, ("scarf",)),
+    ]
+    assert plan_replaced_entity_ids(_plan(two, [["n1"], ["n2"]])) == {"hat", "scarf"}
+
+
+def test_a_replace_event_linked_to_a_non_add_entity_never_uses_the_incoming_only_rule() -> None:
+    # Surviving mutant "incoming-only guard reduced to `if not entities`": the event depends on
+    # a vase that is not an `object_add` entity and no negative covers it, so it stays. With the
+    # vase tagged `object_add` (the saved edit9 shape) the same ledger folds it.
+    prompt = "Replace the cup with a vase."
+
+    def specs(vase_change: str) -> tuple[Spec, ...]:
+        return (
+            ("the cup", "entity", "object_replace", False, None),
+            ("a vase", "entity", vase_change, False, None),
+            ("the cup", "negative", "object_replace", True, (0,)),
+            ("Replace", "event", "object_replace", True, (1,)),
+        )
+
+    assert event_texts(build(prompt, specs("object_add"))) == []
+    assert event_texts(build(prompt, specs("layout"))) == ["Replace"]
+    assert event_texts(build(prompt, specs("object_replace"))) == ["Replace"]

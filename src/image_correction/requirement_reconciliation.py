@@ -130,19 +130,26 @@ def replaced_entity_ids(
     must still be there. An entity of the same text that no such negative depends on stays a
     mandatory, preserved fact ("Replace the cup with a vase. Keep the cup on the right."), and
     a negative no edit carries exempts nothing (a generation job's ordinary negative). The
-    negative itself carries the check and stays mandatory (F1, decision 516). Structure only.
+    negative itself carries the check and stays mandatory (F1, decision 516). Only a negative
+    that depends on exactly ONE entity singles out the removed object: one that spans a host or
+    a relation partner ("the hat on the cat": hat and cat) or two removed objects cannot say
+    which entity goes away, so it exempts none (fail closed: the host stays preserved and
+    checked, a faithful removal goes to review). Structure only.
     """
 
     items = tuple(rows)
     edits = frozenset(edit_ids)
-    taken = {
-        dependency
-        for identifier, kind, status, depends_on in items
-        if kind is RequirementKind.NEGATIVE
-        and status is RequirementStatus.VIOLATED
-        and identifier in edits
-        for dependency in depends_on
-    }
+    entity_ids = {identifier for identifier, kind, _, _ in items if kind is RequirementKind.ENTITY}
+    taken: set[str] = set()
+    for identifier, kind, status, depends_on in items:
+        if (
+            kind is RequirementKind.NEGATIVE
+            and status is RequirementStatus.VIOLATED
+            and identifier in edits
+        ):
+            named = {dependency for dependency in depends_on if dependency in entity_ids}
+            if len(named) == 1:
+                taken |= named
     return frozenset(
         identifier
         for identifier, kind, status, _ in items

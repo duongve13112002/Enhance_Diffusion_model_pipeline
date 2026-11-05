@@ -300,6 +300,30 @@ Not covered (reported, not claimed): D3 (old stored plan re-reconciled at `corre
 
 **Not run:** live V22 behaviour (paid), a real post-edit verifier on a real candidate, the Images Edit HTTP route against a live service, Hypothesis `explore`, the configs sweep, the 558-file sweep. Source-hash scope lists are not regenerated (round 1 note stands; `requirement_ledger.py`, `requirement_reconciliation.py`, `observation_audit.py`, `auto_reference_synthesis.py`, `correction_pipeline.py`, `support_assembly.py`, `visual_composition.py`, `reviewed_authorizations.py` changed).
 
+### 0.18 Fix round 3 (decision 336 count 3): E1 and the surviving mutant
+
+**Brief:** fix E1 and the surviving incoming-only mutant of "Delta re-review 2". R-IDs R-261, R-236. Configuration impact: none (structural predicate, protocol-bound, no profile value, no word list).
+
+**PM decision pending user review (fail-closed):** `replaced_entity_ids` (`requirement_reconciliation.py`) exempts the entity of a VIOLATED edit-bound negative only when that negative depends on exactly ONE entity row. A negative with two or more entity dependencies (a host or relation partner: "Remove the hat on the cat."; two removed objects: "Remove the hat and the scarf.") cannot single out the removed object, so it exempts none: the host stays preserved and checked, the faithful removal goes to review (more reviews, never a wrongly passed edit). Non-entity dependencies do not count. Every reader shares the one function (`preservation_goals`, `_preserve_list`, `frozen_requirements`, pipeline validator, visual-context and reviewed-authorization bindings), so the class is closed in one place.
+
+**Tests (`test_ledger_fold_carrier.py`, 71 passed):** `test_only_the_single_entity_a_negative_names_is_exempt` (host, relation partner, two removed objects, host derived by containment, one object with an attribute, one object only, Vietnamese host, Chinese host, Chinese one object; each asserts the exempt texts and that the kept row stays in the preserve list); `test_a_negative_that_depends_on_two_entities_exempts_none_at_plan_level` (plan level, non-entity dependency, two negatives naming one entity each); `test_a_replace_event_linked_to_a_non_add_entity_never_uses_the_incoming_only_rule` (kills the surviving mutant: vase tagged `object_add` folds, `layout` or `object_replace` keeps the event).
+
+**Replay (CPU, SIMULATED V22 flags, labelled double; `.tmp/ledger-fold/replay_edit10_a4.log`, `replay_edit9_a4.log`):** both: planner `complete`, `request_binding_problem None`, bowl entity `applicable=False`, all others mandatory and applicable; faithful edit `passed_automated_checks`; unchanged bowl `not_completed`. EDIT10/EDIT9 still fold.
+
+**Checks (final bytes):** Ruff `check` on the 2 changed files `All checks passed!`; `ruff format --check`: `2 files already formatted`; mypy `src/image_correction`: `Success: no issues found in 456 source files`; `eol_check` clean. Tests through `test_slot.py`, `-n 2`, private basetemps: slice A (edit_e2e, 4 fold files, observation_audit, requirement_reconciliation, support_assembly, visual_composition, auto_reference_off_golden, auto_reference_synthesis) 418 passed (123 s); slice B (correction_pipeline +validation, reviewed_authorizations +bindings, json_depth, evidence_hash_scopes) 532 passed, 1 warning (726 s, moved to the background by the harness because the slot queue was long: deviation from the 9-minute foreground rule, one copy at a time); `test_config_key_effect` 24 passed (159 s). Changed module `requirement_reconciliation.py` is imported by the test files named; `test_object_fit_config`, `test_call_limit_null`, the configs sweep and the earlier round-2 slices for unchanged modules: `not_run` (no module they import changed in round 3; `requirement_ledger.py` is untouched in round 3).
+
+**Mutants (7, scratch copy, carrier + fold files, `-x`, `r3_mutants.log`):** E1 any number of entity dependencies exempt (round-2 rule); E2 a non-entity dependency counts as an entity; E3 two entity dependencies still single one out; E4 incoming-only guard reduced to `if not entities` (the surviving mutant); E5 replaced ids ignore the edit ids; E6 any satisfied entity once a taken set exists; E7 plan side treats every requirement as edit-bound: all 7 KILLED. Round-2 mutants M1-M3 (same lines as E5-E7) are covered by E5-E7; M4-M10 target `requirement_ledger.py`/other readers, unchanged: not replayed.
+
+**Configuration audit (fix round 3):**
+
+| Item | Class | Config / test |
+|---|---|---|
+| `replaced_entity_ids` single-entity rule (count of entity dependencies) | protocol-bound, structural, no profile value | table above; plan-level test |
+| Retained literals in the changed path | none new | n/a |
+| Defects | none open | n/a |
+
+**Not run:** live V22 behaviour (paid), a real post-edit verifier on a real candidate, the Images Edit HTTP route against a live service, Hypothesis `explore`, the configs sweep, the 558-file sweep. P3 from the review (T3/T5: a replaced entity mis-tagged `layout` or untagged loses its order) stays with T-FOLD-RISKS.
+
 ### 0.9 Plan and finish line
 
 1. (After go) read V21 text and `change_kind` use for generation (U2); run the U1 offline replay.
