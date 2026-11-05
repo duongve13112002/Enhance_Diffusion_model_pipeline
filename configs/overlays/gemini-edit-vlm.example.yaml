@@ -52,7 +52,11 @@ gemini_vlm:
   model: gemini-3.1-flash-lite  # approved + reviewed as a text model + priced (checked at load)
   api_key_file: ./.secrets/gemini-vlm.api-key  # a direct child of .secrets, used by this block only
   data_boundary: third_party
-  stages: [edit_planner, edit_verifier]  # edit stages carry images and register edit jobs
+  # Edit stages carry images and register edit jobs. Decision 555: add `audit` here (plus
+  # `stage_limits.audit`, at least 2 calls for observation_first_v1 and room in max_calls_per_job
+  # for the audit beside the other stages) and set requirement_planner.audit_provider_id: gemini
+  # to run the audit stage on Gemini; the stage is listed exactly when that key says gemini.
+  stages: [edit_planner, edit_verifier]
   send_images: true
   images:
     image_transfer: {max_transfer_bytes: 4194304, max_edge_px: 1024, min_edge_px: 256, max_aspect_error: 0.01}

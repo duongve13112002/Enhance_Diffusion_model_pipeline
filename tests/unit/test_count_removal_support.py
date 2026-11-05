@@ -19,6 +19,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from PIL import Image
+from pydantic import ValidationError
 
 import image_correction.correction_review_operator as operator_module
 from image_correction.audit_plan import (
@@ -746,23 +747,29 @@ def test_the_switch_needs_automatic_mode_and_the_observation_first_qwen_audit() 
     RuntimeSettings.model_validate(off)
 
 
-def test_the_switch_refuses_a_claude_audit_role() -> None:
-    # Profile load refuses a Claude audit role globally today; the switch-owned refusal must
-    # hold when that is lifted, so it runs on a validated profile copied with the role on.
-    settings_ = load_runtime_settings("configs/dev.yaml", ROOT).settings
-    assert settings_.claude is not None
-    roles = settings_.claude.roles
-    claude = settings_.claude.model_copy(
-        update={
-            "enabled": True,
-            "roles": roles.model_copy(
-                update={"audit": roles.audit.model_copy(update={"enabled": True})}
-            ),
-        }
-    )
-    changed = settings_.model_copy(update={"claude": claude})
-    with pytest.raises(ValueError, match="requires the configured Qwen audit service"):
-        changed.validate_count_removal()
+def test_the_switch_loads_with_a_claude_audit_provider() -> None:
+    # Decision 555: the counted-removal selection is an audit call like the others, so it runs on
+    # a Claude audit (counted in the Claude ledger, role ``audit``) exactly as on the local one.
+    payload = load_runtime_settings("configs/dev.yaml", ROOT).settings.model_dump(mode="python")
+    assert payload["correction"]["review"]["automatic_count_removal"]["enabled"] is True
+    payload["policy"]["allow_cloud"] = True
+    payload["claude"]["enabled"] = True
+    payload["claude"]["roles"]["audit"]["enabled"] = True
+    payload["requirement_planner"]["audit_provider_id"] = "claude"
+    settings_ = RuntimeSettings.model_validate(payload)
+    assert settings_.requirement_planner is not None
+    assert settings_.requirement_planner.audit_provider_id == "claude"
+
+
+def test_the_switch_still_needs_the_observation_first_audit_with_a_cloud_provider() -> None:
+    payload = load_runtime_settings("configs/dev.yaml", ROOT).settings.model_dump(mode="python")
+    payload["policy"]["allow_cloud"] = True
+    payload["claude"]["enabled"] = True
+    payload["claude"]["roles"]["audit"]["enabled"] = True
+    payload["requirement_planner"]["audit_provider_id"] = "claude"
+    payload["requirement_planner"]["audit_protocol"] = "full_audit_plan_v06"
+    with pytest.raises(ValidationError, match="observation_first_v1"):
+        RuntimeSettings.model_validate(payload)
 
 
 def _with_count_settings(h: Any, count: AutomaticCountRemovalSettings | None) -> None:

@@ -149,6 +149,7 @@ claude:
     concept_select_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     reference_verify_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     model_memory_confirm: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    sam_concept: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
   # Decision 540: stored thinking summaries (runs/<evidence_directory>/claude-<token>.thinking.json);
   # on exactly when a row above says summarized. The cap is on the stored text only.
   thinking_evidence:
@@ -189,6 +190,11 @@ claude:
       repair_attempts: 0
     planner_fallback:
       enabled: false
+    # Decision 555: the audit stage runs on Claude exactly when this is true AND the profile's
+    # requirement_planner.audit_provider_id is claude (local = any OpenAI-compatible deployment,
+    # gemini = the gemini_vlm stage audit). It also needs policy.allow_cloud and a ledger
+    # role_limits.audit of at least 2 (observation_first_v1) or 1 (full_audit_plan_v06); every
+    # audit call (observation, edit, placement, count selection, re-plan) is one counted row.
     audit:
       enabled: false
     verification:

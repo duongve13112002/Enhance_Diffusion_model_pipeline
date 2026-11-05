@@ -686,6 +686,7 @@ def test_the_repair_prompt_renders_the_item_index_and_its_excerpt() -> None:
 def test_merged_binding_records_the_same_detail_as_the_standalone_path() -> None:
     payload = reply(("entity", "fox"), ("global", PROMPT))
     binding = bind_merged_plan(
+        edit_instruction=False,
         original=envelope(PROMPT),
         enhanced=None,
         payload=payload,

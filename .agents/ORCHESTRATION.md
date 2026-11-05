@@ -250,6 +250,7 @@ Risks / notes for QA: ...
 - When resuming, keep the same working directory and the same flags and configuration as at creation.
 - Send only **what is new** (new task, new feedback). Never re-paste context the agent already has.
 - An agent that reports a nearly full context, or that has been compacted several times, is retired after its current work (section 4); the next task goes to another agent.
+- **Related tasks go to one agent (decisions 481, 550).** Tasks in the same code area (same files, modules or feature) go to one dev agent as one batch, with one Step 0, instead of one agent each: it keeps the warm cache and keeps the parts consistent. Limits: the review is always done by a different, fresh agent; split the batch when the agent's context would pass about 150K tokens or the tasks touch unrelated code; a high-risk part gets its own commit inside the batch; independent batches still run in parallel within the busy-worker limit.
 - Antigravity: `-p` mode may have a wait limit. Check `--help`; for long tasks raise the timeout so the agent is not cut off mid-task.
 
 ## 10. Checklist before every assignment (self-check, not printed)
@@ -305,7 +306,7 @@ Block 1 (orchestrator, carries the mode line) and Block 2 (worker agents) are th
 
 - **Claude workers** are CLI sessions started and resumed through `tools/agent-workflow/cli_worker.py` (`start`, `send --name`, `status`, `retire`); the registry `handle` is the worker name. Never the Agent tool (decisions 232/233).
 - **Antigravity (500.1):** the orchestrator never reads `C:\Users\agy-runner\` and never edits `~/.gemini`; version checks and conversation cleanup run only through the existing runner scripts (`.tmp/pm-scripts/gemini-launch.ps1`, `scripts/agy-runner/*`). One agy job at a time.
-- **Claude transcripts (500.2, 501):** delete a worker's `<session_id>.jsonl` with `cli_worker.py retire --name <worker> --purge-transcript` (exact canonical UUID only); its turn logs in `.tmp/cli-jobs` (the `cache_check.py` input) stay.
+- **Claude transcripts (500.2, 501):** delete a worker's `<session_id>.jsonl`, its `<session_id>/` directory and its emptied project folder (never the main project folder; links never followed) with `cli_worker.py retire --name <worker> --purge-transcript` (exact canonical UUID only), as soon as the worker is no longer used (user 2026-10-31); its turn logs in `.tmp/cli-jobs` (the `cache_check.py` input) stay.
 - **Files outside `.tmp` (501):** delete only after asking the user, or after a written analysis that the file is garbage (owner, purpose, no reference, not evidence); never `models/`, `.venv*/`, `.secrets/`, `runs/` evidence, ledgers or app data.
 - **Platforms when ready:** Gemini (agy) follows these rules now for reviews and pre-mortems (reuse a conversation by id inside its TTL); Codex follows them from the day the user re-enables it.
 - **Codex:** subscription ended (decision 209); never delete Codex app data (163); finished project `codex exec` sessions may be deleted by exact ID (127).

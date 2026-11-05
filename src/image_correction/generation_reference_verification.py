@@ -38,6 +38,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal, Protocol
 
+from image_correction.call_limits import admits
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import GenerationReferenceVerificationSettings
 from image_correction.generation_references import (
@@ -1099,6 +1100,10 @@ class _Verification:
         remaining = remaining_seconds()
         if remaining <= 0:
             return "stage_deadline", None
+        if not admits(self.calls + 1, self.settings.max_calls_per_job):
+            # Decision 555 (1B): the profile's per-job limit; the call is not made, the references
+            # stay unverified and the job is capped exactly as for any other failed verification.
+            return "call_cap_reached", None
         ids = [wire_id for wire_id, _, _ in group]
         # Decision 531: an untrusted ledger's requirements are model output nobody proved, so
         # they never steer the verifier; it judges the references against the request text alone.

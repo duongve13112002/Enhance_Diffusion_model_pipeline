@@ -77,6 +77,8 @@ CLAUDE = ("claude-api", "claude-haiku-5-5")
 # Test-only decodable images: the observation prompt reads each image header, which the
 # suite's placeholder bytes do not have.
 SOURCE_PNG = png(10, (4, 3))
+# The stand-in job's stored original prompt (its digest is what a pinned job manifest holds).
+JOB_PROMPT = "add two more white mugs on the table"
 CANDIDATE_PNG = png(200, (4, 3))
 CANDIDATE_SHA256 = hashlib.sha256(CANDIDATE_PNG).hexdigest()
 
@@ -196,11 +198,11 @@ def stored_source(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     state: dict[str, Any] = {"allow_cloud": True, "jobs": []}
 
-    def stored(_store: Any, job_id: str, source_sha256: str) -> tuple[Any, bool]:
+    def stored(_store: Any, job_id: str, source_sha256: str) -> tuple[Any, bool, str]:
         source = image_payload("source-image", ImageRole.SOURCE, SOURCE_PNG)
         assert source.descriptor.sha256 == source_sha256
         state["jobs"].append(job_id)
-        return source, state["allow_cloud"]
+        return source, state["allow_cloud"], hashlib.sha256(JOB_PROMPT.encode()).hexdigest()
 
     monkeypatch.setattr(count_route_reading, "stored_route_inputs", stored)
     return state
@@ -655,8 +657,9 @@ def test_stored_inputs_read_the_jobs_source_and_cloud_policy(
     store, job_id, stored = _store_with_request(
         job_store(project_tmp), "stored-inputs", allow_cloud=allow_cloud, sources=(png_bytes(),)
     )
-    source, allowed = stored_route_inputs(store, job_id, stored.source_sha256)
+    source, allowed, prompt_sha256 = stored_route_inputs(store, job_id, stored.source_sha256)
     assert allowed is allow_cloud
+    assert prompt_sha256 == hashlib.sha256(stored.original_prompt.encode("utf-8")).hexdigest()
     assert source.data == png_bytes() and source.descriptor.role is ImageRole.SOURCE
     assert (source.descriptor.image_id, source.descriptor.size) == (
         stored.source_image_id,

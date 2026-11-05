@@ -73,7 +73,7 @@ def test_external_profile_is_disjoint_and_preserves_capability_identity(
     assert runtime.external_embedding is not None
     assert runtime.external_embedding.config.protocol == "openai_embeddings"
     assert runtime.external_embedding.config.max_concurrent_requests == 8
-    assert runtime.retrieval.embedding_revision == "qwen3-embedding-service-2026-09-19"
+    assert runtime.retrieval.embedding_revision == "qwen3-vl-embedding-service-2026-11-04"
     assert Path(runtime.external_embedding.credential_configured_path).parts[0] == ".secrets"
 
 

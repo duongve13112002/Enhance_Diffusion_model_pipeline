@@ -289,6 +289,8 @@ def _invocation(case: dict[str, Any]) -> tuple[RequirementPlanningInvocation, tu
         request_id=f"wp13-{case['id']}",
         allow_cloud=False,
         original_prompt=original,
+        # The live planner measurement has no job kind (decision 561): the fold stays off.
+        edit_instruction=False,
         source_image=_source_image(case),
     ), segment_prompt(original)
 

@@ -100,7 +100,7 @@ def test_dev_profile_values_and_a_full_override(project_root: Path) -> None:
     auto = dev.auto_bundle
     assert (auto.enabled, auto.min_dense_cosine, auto.per_keyword_max_references) == (
         False,
-        0.75,
+        0.42,  # decision 566: the user's N059 dense gate for the VL-2B engine (profile value)
         2,
     )
     assert (

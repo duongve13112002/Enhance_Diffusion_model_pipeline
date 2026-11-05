@@ -21,6 +21,11 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
+from image_correction.auto_reference_judge_receipt import (
+    KIND_AUDIT,
+    KIND_NEGATION,
+    JudgeExecutionReceipt,
+)
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.licence_provenance import LicenceEntry
 from image_correction.merged_concept_evidence import (
@@ -388,7 +393,9 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     schema_version: Literal["auto-reference-evidence-v1"]
     trigger: Literal["on_vlm_mismatch", "always"]
     ledger_sha256: Sha256Digest
-    destination: Literal["local"]
+    # Decision 555 (1A): ``cloud`` exactly when a Claude or Gemini judge looked at the references,
+    # so the bundle was cleared for a third party; it then carries ``judge_receipt``.
+    destination: Literal["local", "cloud"]
     bundle_id: str | None = Field(default=None, pattern=r"^autobundle-[0-9a-f]{24}$")
     bundle_sha256: Sha256Digest | None = None
     threshold_set_digest: Sha256Digest | None = None
@@ -426,11 +433,17 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     merged_concepts: MergedConceptEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 555 (1A): the planning receipt of a cloud judge (negation and audit calls). Omitted
+    # for a local judge, so every local evidence digest is unchanged; required for ``cloud``.
+    judge_receipt: JudgeExecutionReceipt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_complete(self) -> AutoReferenceEvidence:
         self._validate_negation_judgement()
         self._validate_merged_concepts()
+        self._validate_judge_receipt()
         if self.execution_extra_vlm_calls_unlimited and (
             self.execution_extra_vlm_calls_remaining is not None
         ):
@@ -507,6 +520,46 @@ class AutoReferenceEvidence(AutoEvidenceModel):
                     raise ValueError("an affirmed requirement becomes a keyword")
             elif excluded.get(item.requirement_id) != expected[item.verdict]:
                 raise ValueError("a negated or unknown verdict excludes its requirement")
+
+    def _validate_judge_receipt(self) -> None:
+        """The destination decides whether a receipt exists; the receipt binds every judge reply.
+
+        Allowlist: a local evidence has no receipt and a cloud one has exactly the planning
+        receipt whose reply digests equal this evidence's audit and negation lists (so a stripped,
+        added, reordered or foreign receipt is refused), and no verdict stands without an answered
+        call of its kind.
+        """
+
+        receipt = self.judge_receipt
+        if (self.destination == "cloud") != (receipt is not None):
+            raise ValueError("a cloud destination carries a judge receipt and a local one has none")
+        if receipt is None:
+            return
+        negation = self.negation_judgement
+        negation_calls = sum(1 for item in receipt.calls if item.kind == KIND_NEGATION)
+        if (
+            receipt.ledger_sha256 != self.ledger_sha256
+            or receipt.replies(KIND_AUDIT) != self.audit_response_sha256s
+            or receipt.replies(KIND_NEGATION)
+            != (() if negation is None else negation.reply_sha256s)
+            # A call refused before it reached the provider's ledger leaves no receipt entry, so
+            # the receipt never has more negation calls than the judgement recorded.
+            or negation_calls > (0 if negation is None else negation.calls)
+            or sum(1 for item in receipt.calls if item.kind == KIND_AUDIT) < self.audit_calls
+        ):
+            raise ValueError("the judge receipt differs from the recorded judge replies")
+        if any(
+            item.audit_verdict in {"matches", "mismatch", "absent"} for item in self.keywords
+        ) and not receipt.answered(KIND_AUDIT):
+            raise ValueError("an audit verdict needs an answered audit call")
+        if negation is not None and negation.verdicts and not receipt.answered(KIND_NEGATION):
+            raise ValueError("a negation verdict needs an answered negation call")
+        if (
+            negation is not None
+            and negation.model is not None
+            and (negation.model != receipt.model_id)
+        ):
+            raise ValueError("the negation judgement model differs from the receipt model")
 
     def _validate_merged_concepts(self) -> None:
         """Bind every keyword outcome to the concept verdicts that produced it (allowlist).

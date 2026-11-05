@@ -39,6 +39,7 @@ from image_correction.visual_composition import (
     PipelineVisualVerifier,
     visual_pipeline_verifier_from_settings,
 )
+from tests.support.vl_binding_history import revert_vl_binding_settings
 from tests.unit import test_call_limit_null as pins
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.generation_acceptance_doubles import (
@@ -336,13 +337,24 @@ def test_writing_claude_into_the_list_moves_a_stack_by_that_one_leaf_only(
             )
         }
     )
-    dump = reverted.model_dump_json(
-        exclude={"claude": {"escalation": {"primary_vlm_arm": {"granted_roles"}}}}
+    # T-VL-EMBED (decision 558): the older claude-escalation pin below predates the required
+    # ``knowledge.image_channel`` key, so only that comparison leaves the key out.
+    exclude = (
+        pins._GRANTED_ROLES
+        if stack is not None
+        else {
+            **pins._GRANTED_ROLES,
+            "knowledge": {"image_channel"},
+        }
     )
+    if stack is None:
+        # Decision 560: the older pin also predates the VL embedding binding.
+        reverted = revert_vl_binding_settings(reverted)
+    dump = reverted.model_dump_json(exclude=exclude)
     # The root claude-escalation pin before the attest leaf (with the untrusted ledger block);
     # 7bb6770e... on the T-GEMINI-EDIT branch, before T-RETRIEVAL-UNTRUSTED joined it.
     # Decision 540 moved it to 58cd75e5... by the per-role inference table and the 16384 cap alone
     # (the same reversal as test_call_limit_null reproduces 7c077693... exactly).
-    previous = "58cd75e540c6f5e54920e03163e948181ee95a1e532d382b23d80b36979aabe9"
+    previous = "0a915554ad6d4b80637f304f961f900eb92325aa7484edebd618a97a03d6b8c4"
     expected = previous if stack is None else pins.RESOLVED_STACK_SHA256[stack]
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == expected

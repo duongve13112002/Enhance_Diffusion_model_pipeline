@@ -102,6 +102,7 @@ def _prose(
         {"contract_version": "3", "requirements": requirements}
     )
     ledger = ledger_from_planner_payload(
+        edit_instruction=False,
         original=envelope,
         enhanced=None,
         payload=payload,

@@ -1,0 +1,25 @@
+{
+  "schema_version": "planner-effort-ab-v1",
+  "label": "T-V20-ENH retest (decision 547): the e2e-027 planner prompt on Claude Haiku 5.5 with the V20 planner prompt, medium and low once each; a retest of one failed case, not a qualification and not an effort decision",
+  "authorizing_decision": "547",
+  "model_id": "claude-haiku-5-5",
+  "role": "planner",
+  "max_calls": 2,
+  "arms": [
+    {"arm": "medium", "effort": "medium"},
+    {"arm": "low", "effort": "low"}
+  ],
+  "cases": [
+    {"case_id": "e2e-027", "plan": "configs/evaluation/r3-e2e-generation-plan.example.json", "prompt_sha256": "2b4dd5a0728aaa79f6ca8a525eee8b2c44ac6f97109c41d208feaca0d04872b1", "language": "en", "tag": "quoted text BAKERY; the medium reply bound a count to the identity item (binding_target_kind)"}
+  ],
+  "order": [
+    ["e2e-027", "medium"], ["e2e-027", "low"]
+  ],
+  "decision_rule": {
+    "read": [
+      "the medium cell: trusted ledger, coverage verdict, no binding_target_kind in the recorded schema codes, stop_reason end_turn",
+      "the low cell: the same facts, as a second sample of the same prompt"
+    ],
+    "scope": "the verdict the script prints is the effort rule over n = 1 and is not read; this retest changes no profile and passes nothing"
+  }
+}

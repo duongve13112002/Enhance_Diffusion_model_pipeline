@@ -288,6 +288,10 @@ IMPLEMENTATION_FILES = (
     "audit_plan.py",
     "change_kinds.py",
     "audit_service.py",
+    # Decision 555: the provider-neutral audit receipt, reply capture and cloud adapters.
+    "audit_receipt.py",
+    "audit_reply_failure.py",
+    "audit_provider_clients.py",
     # R3-AUTO-ADD: the automatic ADD selection record and its offline review page.
     "automatic_add_review_page.py",
     "add_counts.py",
@@ -407,6 +411,7 @@ IMPLEMENTATION_FILES = (
     "observation_audit.py",
     "observation_verify.py",
     "orchestration.py",
+    "planner_failure_capture.py",
     "planner_schema_diagnostics.py",
     "planner_wire_schema.py",
     "production_prompt_formats.py",
@@ -468,6 +473,11 @@ IMPLEMENTATION_FILES = (
     "embedding_gemma2_artifacts.py",
     "embedding_gemma2_backend.py",
     "embedding_inputs.py",
+    # T-VL-EMBED: the Qwen3-VL embedding backend and the image channel embedding_server and
+    # knowledge_production import.
+    "qwen3_vl_embedding_artifacts.py",
+    "qwen3_vl_embedding_backend.py",
+    "reference_image_channel.py",
     "gemini_correction_route.py",
     "gemini_editor.py",
     "gemini_reference_smoke.py",
@@ -527,6 +537,15 @@ IMPLEMENTATION_FILES = (
     "job_manifest.py",
     # T-GEMINI-EDIT-VLM (decision 526): the Gemini edit planner and verifier stages reach the
     # provider, its ledger and the neutral window refusal from the merged step and the verifier.
+    "gemini_count_route.py",
+    "auto_reference_judge_receipt.py",
+    "capture_directory_guard.py",
+    "reference_judge_providers.py",
+    # Decision 555 (1B): the provider-neutral reference verifier, memory confirmers, concept call.
+    "claude_reference_verifier.py",
+    "concept_provider_clients.py",
+    "gemini_generation_verifiers.py",
+    "generation_reference_verification.py",
     "gemini_merged_primary.py",
     "gemini_visual_transport.py",
     "gemini_vlm_ledger.py",

@@ -95,7 +95,8 @@ def project_planner_requirement_item_schema(
         }
         if dependent:
             # Optional on purpose: omitted means false, so a model that never removes anything
-            # cannot be forced to emit it; the local ledger refuses it on any kind but negative.
+            # cannot be forced to emit it; the local ledger refuses it on any kind but negative or
+            # event (decision 561: on an event it is the edit command).
             properties["requested_edit"] = {"type": "boolean"}
             properties["depends_on"] = {
                 "type": "array",

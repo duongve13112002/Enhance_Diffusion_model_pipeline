@@ -493,7 +493,9 @@ def test_every_tracked_profile_declares_its_embedding_family(project_root: Path)
             families[name] = knowledge["embedding"]["family"]
 
     assert "configs/dev.yaml" in families and KNOWLEDGE_EXAMPLE in families
-    assert {name for name, family in families.items() if family != "qwen3_embedding"} == set()
+    # Decision 560: one default everywhere; no committed profile with a knowledge embedding
+    # keeps the 0.6B text family.
+    assert set(families.values()) == {"qwen3_vl_embedding"}
 
     standalone = {
         name: yaml.safe_load((project_root / name).read_text(encoding="utf-8"))["embedding"][
@@ -506,7 +508,10 @@ def test_every_tracked_profile_declares_its_embedding_family(project_root: Path)
         ).splitlines()
     }
     assert standalone[GEMMA_EXAMPLE] == "embeddinggemma2"
-    assert {name for name, family in standalone.items() if family != "qwen3_embedding"} == {
+    vl_example = "configs/services/embedding-qwen3-vl.example.yaml"
+    assert standalone[vl_example] == "qwen3_vl_embedding"
+    # Decision 560: the plain example and both B3 examples serve Qwen3-VL-Embedding-2B too.
+    assert {name for name, family in standalone.items() if family != "qwen3_vl_embedding"} == {
         GEMMA_EXAMPLE
     }
 

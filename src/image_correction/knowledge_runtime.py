@@ -13,6 +13,7 @@ from image_correction.config import (
     KnowledgeConceptPoolSettings,
     KnowledgeConceptRetrievalSettings,
     KnowledgeEmbeddingSettings,
+    KnowledgeImageChannelSettings,
     ManagedEmbeddingApiSettings,
     ResolvedRuntimeSettings,
     outbound_ca_forbidden_secret_root,
@@ -69,7 +70,7 @@ class ExternalEmbeddingRuntime:
     max_total_characters: int
     # Defaults keep this injected record constructible by the pre-R3-E2 Qwen callers; the
     # profile schema has no defaults and the assembler passes both explicitly.
-    family: Literal["qwen3_embedding", "embeddinggemma2"] = "qwen3_embedding"
+    family: Literal["qwen3_embedding", "embeddinggemma2", "qwen3_vl_embedding"] = "qwen3_embedding"
     prompt_owner: Literal["client", "server"] = "client"
 
     def __post_init__(self) -> None:
@@ -98,6 +99,17 @@ class ExternalEmbeddingRuntime:
 
 
 @dataclass(frozen=True, slots=True)
+class ImageChannelRuntime:
+    """The image channel's settings and the embedding image bounds its vectors depend on."""
+
+    settings: KnowledgeImageChannelSettings
+    image_max_soft_tokens: int
+    max_image_bytes: int
+    max_image_pixels: int
+    allowed_media_types: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
 class KnowledgeRuntimeSettings:
     database_path: Path
     blob_root: Path
@@ -118,6 +130,8 @@ class KnowledgeRuntimeSettings:
     concept_catalogue_directory: Path | None = None
     # R3-ROUTE-A W1: the experimental concept-pool route (None: no route).
     concept_pool: KnowledgeConceptPoolSettings | None = None
+    # Decision 558: None keeps the text channel alone.
+    image_channel: ImageChannelRuntime | None = None
 
 
 def build_managed_embedding_settings(
@@ -347,6 +361,16 @@ def assemble_knowledge_runtime_settings(
         sqlite_timeout_seconds=knowledge.index.sqlite_timeout_seconds,
     )
     bundle = ReferenceBundleSettings.model_validate(knowledge.bundle.model_dump(mode="python"))
+    image_channel: ImageChannelRuntime | None = None
+    if knowledge.image_channel is not None:
+        channel = knowledge.image_channel
+        image_channel = ImageChannelRuntime(
+            settings=channel,
+            image_max_soft_tokens=channel.image_max_soft_tokens,
+            max_image_bytes=channel.max_image_bytes,
+            max_image_pixels=channel.max_image_pixels,
+            allowed_media_types=frozenset(channel.allowed_media_types),
+        )
     return KnowledgeRuntimeSettings(
         database_path=components["knowledge_database"],
         blob_root=components["knowledge_blob_root"],
@@ -363,6 +387,7 @@ def assemble_knowledge_runtime_settings(
         concept_retrieval=knowledge.concept_retrieval,
         concept_catalogue_directory=components.get("knowledge_concept_catalogue"),
         concept_pool=knowledge.concept_pool,
+        image_channel=image_channel,
     )
 
 

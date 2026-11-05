@@ -20,6 +20,11 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from image_correction.audit_plan import AuditPlan
+from image_correction.audit_receipt import (
+    AuditExecutionReceiptV2,
+    audit_receipt_view,
+    planner_evidence_source,
+)
 from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.evaluation_replay import HISTORICAL_LUNA_MODEL_ID, PlannerEvidenceSource
@@ -83,7 +88,9 @@ class LineageParent(_LineageModel):
     # The configured Qwen model that planned the parent: the receipt's model for a
     # reviewed parent, the operator-verified planner model for a failed one.
     qwen_model_id: RegistryId
-    qwen_receipt: QwenAuditExecutionReceipt | None
+    # Decision 555: a reviewed parent's live audit receipt, the v1 Qwen one or the Claude/Gemini
+    # v2 one (the field keeps its name so stored lineage bytes stay readable).
+    qwen_receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2 | None
     failure_codes: Annotated[tuple[RegistryId, ...], Field(max_length=32)]
 
     @model_validator(mode="after")
@@ -192,6 +199,22 @@ class ReviewedPlanLineage(_LineageModel):
     )
 
     @property
+    def evidence_source(self) -> PlannerEvidenceSource:
+        """The provenance source of the plan; a placement proposal follows its audit receipt.
+
+        Decision 555: an accepted placement proposal was planned by the configured audit model,
+        so its source is the one its parent's receipt proves (Qwen, Claude or Gemini).
+        """
+
+        receipt = self.parent.qwen_receipt
+        if (
+            self.plan_source is ReviewedPlanSource.ACCEPTED_PLACEMENT_PROPOSAL
+            and receipt is not None
+        ):
+            return planner_evidence_source(audit_receipt_view(receipt).evidence_source)
+        return self.plan_source.evidence_source
+
+    @property
     def admitted_ledger_sha256(self) -> str | None:
         return (
             self.parent.ledger_sha256
@@ -279,6 +302,7 @@ class ReviewedPlanLineage(_LineageModel):
         if self.plan_source is ReviewedPlanSource.QWEN_LIVE_PARENT:
             if (
                 receipt is None
+                or type(receipt) is not QwenAuditExecutionReceipt
                 or parent.state != "awaiting_plan_review"
                 or self.plan_sha256 != parent.plan_sha256
                 or self.references

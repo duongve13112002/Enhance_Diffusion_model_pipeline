@@ -37,9 +37,10 @@ import json
 import logging
 import re
 import sys
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Final, Protocol, TypeVar, cast
 
 from google.genai import errors as genai_errors
@@ -53,6 +54,7 @@ from image_correction.config import GEMINI_INLINE_REQUEST_BYTE_LIMIT
 from image_correction.gemini_client_pin import GEMINI_API_ORIGIN, pinned_gemini_client
 from image_correction.gemini_flash_lite_planner import _project_provider_json_schema
 from image_correction.gemini_vlm_ledger import (
+    GeminiBatchCapacity,
     GeminiVlmBudgetExhaustedError,
     GeminiVlmCallLedger,
     GeminiVlmCallState,
@@ -64,6 +66,9 @@ from image_correction.gemini_vlm_ledger import (
 )
 from image_correction.gemini_vlm_manifest import GeminiJobManifest, load_gemini_job_manifest
 from image_correction.gemini_vlm_settings import (
+    GEMINI_VLM_RUNTIME_REVISION,
+    GEMINI_VLM_SDK_VERSION,
+    GEMINI_VLM_STAGE_MODE_SETS,
     GEMINI_VLM_STAGE_MODES,
     GeminiVlmError,
     GeminiVlmSettings,
@@ -91,9 +96,6 @@ T = TypeVar("T")
 
 _LOGGER = logging.getLogger(__name__)
 
-# Artifact-bound: the SDK revision this adapter was verified against (types, errors, call surface).
-GEMINI_VLM_SDK_VERSION: Final = "2.23.0"
-GEMINI_VLM_RUNTIME_REVISION: Final = f"google-genai-{GEMINI_VLM_SDK_VERSION}"
 # Protocol-bound: image types the inline request accepts here (the planner's list).
 _IMAGE_MEDIA_TYPES: Final = frozenset({"image/png", "image/jpeg", "image/webp"})
 # Protocol-bound: finish reasons that are a safety stop (not a defective reply).
@@ -272,9 +274,10 @@ def gemini_http_options(timeout_seconds: float) -> types.HttpOptions:
     )
 
 
-# The job's original-prompt digest, bound by ``admission_refusal`` to the task that asked (a context
-# variable, so concurrent jobs sharing one provider never mix digests).
-_JOB_BINDING: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+# The admitted job, ``(job mode, original-prompt digest)``, bound by ``admission_refusal`` to the
+# task that asked (a context variable, so concurrent jobs sharing one provider never mix digests or
+# modes).
+_JOB_BINDING: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
     "gemini_vlm_job_binding", default=None
 )
 
@@ -284,6 +287,8 @@ class _PreparedImage:
     mime_type: str
     data: bytes
     sha256: str
+    # What was reviewed and what is sent (digests and sizes), for the job record.
+    transfer: Mapping[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,7 +347,7 @@ class GeminiVlmProvider:
             raise ProviderSetupError(f"{REQUEST_INVALID}: provider parts have the wrong type")
         if not settings.enabled:
             raise ProviderSetupError(f"{PROVIDER_NOT_ENABLED}: gemini_vlm.enabled is false")
-        if stage not in GEMINI_VLM_STAGE_MODES or stage not in settings.stages:
+        if stage not in GEMINI_VLM_STAGE_MODE_SETS or stage not in settings.stages:
             raise ProviderSetupError(f"{PROVIDER_NOT_ENABLED}: the stage is not enabled")
         if model_id != settings.model:
             raise ProviderSetupError(f"{REQUEST_INVALID}: the stage names another model")
@@ -356,7 +361,9 @@ class GeminiVlmProvider:
         self._ledger = ledger
         self._secret_loader = secret_loader
         self._stage = stage
-        self._mode = GEMINI_VLM_STAGE_MODES[stage]
+        self._modes = GEMINI_VLM_STAGE_MODE_SETS[stage]
+        # The one mode of a single-mode stage, else ``None``: the caller must state the mode.
+        self._mode: str | None = GEMINI_VLM_STAGE_MODES.get(stage)
         self._call_prefix = call_prefix
         self._client_factory: GeminiClientFactory = client_factory or official_gemini_client
 
@@ -368,9 +375,19 @@ class GeminiVlmProvider:
 
     @property
     def job_mode(self) -> str:
-        """The manifest job mode of this provider's stage (``edit`` for the edit stages)."""
+        """The manifest job mode of a single-mode stage (``edit`` for the edit stages).
 
+        A stage that admits two modes has none: the mode is stated at admission."""
+
+        if self._mode is None:
+            raise ProviderSetupError(f"{REQUEST_INVALID}: the stage admits more than one job mode")
         return self._mode
+
+    @property
+    def job_modes(self) -> frozenset[str]:
+        """Every job mode this provider's stage may be admitted under."""
+
+        return self._modes
 
     @property
     def timeout_seconds(self) -> float:
@@ -378,31 +395,81 @@ class GeminiVlmProvider:
 
         return self._settings.timeout_seconds
 
-    def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
+    def admission_refusal(
+        self, *, allow_cloud: bool, original_prompt_sha256: str, mode: str | None = None
+    ) -> str | None:
+        """Why the job is refused, else ``None`` (the job is then bound to this task).
+
+        ``mode`` is the job's manifest mode. A single-mode stage takes its own and refuses a
+        different stated one; a stage with two modes refuses a call that states none, or a mode
+        outside its set (allowlist: nothing is guessed).
+        """
+
         # Whatever the answer, the previous binding of this task is dropped first, so a refused job
         # can never ride on the digest of an earlier admitted one.
         _JOB_BINDING.set(None)
         if allow_cloud is not True:
             return CLOUD_NOT_ALLOWED
-        if type(original_prompt_sha256) is not str or not self._manifest.admits(
-            mode=self._mode, original_sha256=original_prompt_sha256
+        chosen = self._mode if mode is None else mode
+        if (
+            type(chosen) is not str
+            or chosen not in self._modes
+            or (self._mode is not None and chosen != self._mode)
+            or type(original_prompt_sha256) is not str
+            or not self._manifest.admits(mode=chosen, original_sha256=original_prompt_sha256)
         ):
             return JOB_NOT_REGISTERED
-        _JOB_BINDING.set(original_prompt_sha256)
+        _JOB_BINDING.set((chosen, original_prompt_sha256))
         return None
+
+    def job_registered(self, original_prompt_sha256: str, mode: str | None = None) -> bool:
+        """Whether the pinned manifest lists the job (pure: nothing is bound, reserved or sent).
+
+        The same mode rules as ``admission_refusal``: a single-mode stage takes its own mode,
+        a two-mode stage needs the stated one."""
+
+        chosen = self._mode if mode is None else mode
+        return (
+            type(chosen) is str
+            and chosen in self._modes
+            and (self._mode is None or chosen == self._mode)
+            and type(original_prompt_sha256) is str
+            and self._manifest.admits(mode=chosen, original_sha256=original_prompt_sha256)
+        )
 
     async def call_id(self, job_id: str, keyword_id: str) -> str:
         return escalation_call_id(self._call_prefix, job_id, keyword_id)
 
     async def reservations(self, job_id: str) -> int | None:
         try:
-            return await run_non_abandonable_thread(self._ledger.job_calls, job_id)
+            # This stage's rows only: another stage's calls under the job id are not a resumed run.
+            return await run_non_abandonable_thread(
+                partial(self._ledger.job_calls, job_id, stage=self._stage)
+            )
         except Exception:
             return None
+
+    def booked_call_ids(self, job_id: str) -> tuple[str, ...]:
+        """The call ids this stage booked under ``job_id`` (read-only; the ledger's own rows)."""
+
+        return self._ledger.job_call_ids(job_id, stage=self._stage)
 
     @asynccontextmanager
     async def session(self, seconds: float) -> AsyncIterator[None]:
         yield
+
+    def usd_call(self, request: ProviderRequest) -> GeminiUsdCall:
+        """The worst-case price basis of ``request``, from the very request checks ``complete``
+        runs first. Synchronous and local only: no credential is read, no ledger is opened and
+        nothing is sent."""
+
+        images, schema = self._checked_shape(request)
+        return self._prepared(request, schema, self._fit_images(images)).usd_call
+
+    def batch_capacity(self, calls: Sequence[GeminiUsdCall]) -> GeminiBatchCapacity:
+        """Read-only advisory of this stage's planned batch (the ledger's ``batch_capacity``)."""
+
+        return self._ledger.batch_capacity(self._stage, calls)
 
     # -- one call -------------------------------------------------------------------------------
 
@@ -418,10 +485,12 @@ class GeminiVlmProvider:
     ) -> ProviderReply:
         settings = self._settings
         seen.code = seen.text = None
-        original_sha256 = _JOB_BINDING.get()
-        if original_sha256 is None:
+        seen.image_transfers = ()
+        binding = _JOB_BINDING.get()
+        if binding is None:
             # No admission of this job reached this task: nothing is read, reserved or sent.
             raise ProviderSetupError(f"{JOB_NOT_ADMITTED}: the job was not admitted")
+        job_mode, original_sha256 = binding
         prepared = await self._prepare(request)
         remaining = min(settings.timeout_seconds, deadline - asyncio.get_running_loop().time())
         if remaining <= 0:
@@ -475,7 +544,7 @@ class GeminiVlmProvider:
                     prepared.request_sha256,
                     self._stage,
                     job_id,
-                    job_mode=self._mode,
+                    job_mode=job_mode,
                     original_sha256=original_sha256,
                     usd_call=prepared.usd_call,
                     role_cap=role_cap,
@@ -493,6 +562,8 @@ class GeminiVlmProvider:
             remaining = min(remaining, deadline - asyncio.get_running_loop().time())
             if remaining <= 0:
                 raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
+            # Recorded when the request goes out: the images are sent whatever the reply holds.
+            seen.image_transfers = tuple(image.transfer for image in prepared.images)
             try:
                 async with asyncio.timeout(remaining):
                     response = await client.aio.models.generate_content(
@@ -584,6 +655,15 @@ class GeminiVlmProvider:
         """Every check that needs neither the credential nor the ledger; the image fit runs in a
         thread."""
 
+        images, schema = self._checked_shape(request)
+        fitted = await run_non_abandonable_thread(self._fit_images, images)
+        return self._prepared(request, schema, fitted)
+
+    def _checked_shape(
+        self, request: ProviderRequest
+    ) -> tuple[tuple[ProviderImage, ...], dict[str, Any]]:
+        """The request's shape, image count and schema checks (no image is read yet)."""
+
         settings = self._settings
         if (
             not isinstance(request, ProviderRequest)
@@ -609,7 +689,17 @@ class GeminiVlmProvider:
             raise ProviderSetupError(
                 f"{SCHEMA_UNSUPPORTED}: the schema leaves the provider's JSON Schema subset"
             ) from None
-        fitted = await run_non_abandonable_thread(self._fit_images, images)
+        return images, schema
+
+    def _prepared(
+        self,
+        request: ProviderRequest,
+        schema: dict[str, Any],
+        fitted: tuple[_PreparedImage, ...],
+    ) -> _Prepared:
+        """The bounded, priced and digested request once its images are fitted."""
+
+        settings = self._settings
         schema_bytes = _canonical(schema)
         # Protocol-bound: "Inline image data limits your total request size (text prompts, system
         # instructions, and inline bytes) to 20MB" (Gemini API image-understanding guide). Refused
@@ -682,7 +772,12 @@ class GeminiVlmProvider:
             ):
                 raise ProviderSetupError(f"{IMAGE_UNFIT}: image {index} cannot be fitted")
             fitted.append(
-                _PreparedImage(transferred.media_type, transferred.data, _sha256(transferred.data))
+                _PreparedImage(
+                    transferred.media_type,
+                    transferred.data,
+                    _sha256(transferred.data),
+                    transferred.record.as_dict(),
+                )
             )
         return tuple(fitted)
 
@@ -797,10 +892,19 @@ class GeminiVlmProvider:
         if (
             type(text) is not str
             or not text.strip()
-            or len(text.encode()) > self._settings.max_response_bytes
+            or not _fits_in_bytes(text, self._settings.max_response_bytes)
         ):
             raise _ReplyDefectError(FAILURE_BAD_TEXT)
         return text
+
+
+def _fits_in_bytes(text: str, limit: int) -> bool:
+    """Whether ``text`` encodes to UTF-8 within ``limit``; a lone surrogate never encodes."""
+
+    try:
+        return len(text.encode()) <= limit
+    except UnicodeEncodeError:
+        return False
 
 
 def _provider_error(code: str, *, response_sha256: str | None = None) -> PlannerProviderError:

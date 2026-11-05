@@ -64,6 +64,10 @@ from image_correction.global_edits import global_requirement_allowed, global_sco
 from image_correction.immutables import deep_freeze
 from image_correction.region_replan import RegionHint
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
+from image_correction.requirement_reconciliation import (
+    pending_recheck_ids,
+    replaced_entity_ids,
+)
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 
 OBSERVATION_AUDIT_REVISION: Literal["OBSERVATION_AUDIT_V01"] = "OBSERVATION_AUDIT_V01"
@@ -605,19 +609,35 @@ def _remove_count(value: object) -> int | None:
 def preservation_goals(
     ledger: RequirementLedger,
     verdicts: tuple[ObservationVerdict, ...],
+    *,
+    exclude_ids: frozenset[str] = frozenset(),
 ) -> tuple[str, ...]:
     """Derive what must stay unchanged from the requirements the image already meets.
 
     Every satisfied requirement is kept: the ledger holds at most 512 and the plan field
-    takes 512, so nothing is dropped and no count is cut (R-195).
+    takes 512, so nothing is dropped and no count is cut (R-195). ``exclude_ids`` names the
+    satisfied requirements that are pending re-check after the edit (no fact to preserve).
+    The entity a violated negative takes away is left out too (``replaced_entity_ids``,
+    decision 562): the edit removes it by design.
     """
 
+    # The edit that takes the object away is the planner-flagged order (``requested_edit``): an
+    # ordinary negative is never bound to an edit, so it exempts nothing.
+    edit_ids = {item.id for item in ledger.requirements if item.requested_edit}
+    exclude_ids = exclude_ids | replaced_entity_ids(
+        (
+            (item.id, item.kind, verdict.status, item.depends_on)
+            for item, verdict in zip(ledger.requirements, verdicts, strict=True)
+        ),
+        edit_ids,
+    )
     satisfied = tuple(
         dict.fromkeys(
             requirement.text
             for requirement, verdict in zip(ledger.requirements, verdicts, strict=True)
             if verdict.status is RequirementStatus.SATISFIED
             and requirement.kind is not RequirementKind.NEGATIVE
+            and requirement.id not in exclude_ids
         )
     )
     return satisfied or (_DEFAULT_PRESERVE,)
@@ -693,6 +713,17 @@ def assemble_audit_plan(
         and ledger.requirements[index].kind is not RequirementKind.NEGATIVE
     }
     requirements = _requirement_payload(ledger, verdicts, overrides)
+    statuses = [RequirementStatus(item["status"]) for item in requirements]
+    violated = [
+        index for index, status in enumerate(statuses) if status is RequirementStatus.VIOLATED
+    ]
+    # T-LEDGER-FOLD (Q1=A): a satisfied dependent of an edited violated requirement is pending
+    # re-check; it is not a fact to keep, so it is left out of the preserve list.
+    pending = pending_recheck_ids(
+        ledger,
+        {item.id: status for item, status in zip(ledger.requirements, statuses, strict=True)},
+        {ledger.requirements[index].id for index in violated},
+    )
     preserve = preservation_goals(
         ledger,
         tuple(
@@ -703,11 +734,8 @@ def assemble_audit_plan(
             )
             for item in requirements
         ),
+        exclude_ids=pending,
     )
-    statuses = [RequirementStatus(item["status"]) for item in requirements]
-    violated = [
-        index for index, status in enumerate(statuses) if status is RequirementStatus.VIOLATED
-    ]
     open_questions: list[str] = []
     for index, status in enumerate(statuses):
         if status is RequirementStatus.NOT_APPLICABLE:

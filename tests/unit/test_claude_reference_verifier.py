@@ -42,6 +42,7 @@ from image_correction.claude_reference_verifier import (
 from image_correction.claude_settings import (
     CLAUDE_MODEL_MEMORY_ROLE,
     CLAUDE_REFERENCE_VERIFY_ROLE,
+    CLAUDE_SAM_CONCEPT_ROLE,
     ClaudeSettings,
 )
 from image_correction.concept_selection_schema import (
@@ -51,6 +52,7 @@ from image_correction.concept_selection_schema import (
 )
 from image_correction.generation_reference_verification import ReferenceVerifierError
 from image_correction.qwen_client import InlineImageAttachment
+from image_correction.sam_count_route import SAM_CONCEPT_REVISION, render_concept_prompt
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import FakeClient, client, image, message
 from tests.unit.test_claude_arm_config import arm_raw
@@ -258,12 +260,94 @@ def test_the_same_text_and_bytes_under_two_image_ids_are_two_counted_calls(
 def test_the_reference_verifier_serves_no_other_role(project_tmp: Path) -> None:
     transport, store, _ = client(project_tmp, configured=arm_settings(), fake=FakeClient())
     controller = ClaudeEscalationController(transport, store, allow_cloud=True)
-    with pytest.raises(ClaudeSetupError, match="only the reference or memory role"):
+    with pytest.raises(ClaudeSetupError, match="only the reference, memory or concept role"):
         ClaudeReferenceVerifier(
             controller=controller,
             manifest=manifest(),
             role="verification_primary",
         )
+
+
+CONCEPT_REPLY = json.dumps({"english_noun_phrase": "cup"})
+
+
+def concept_verifier(
+    root: Path, *, bound: ArmJobManifest | None = None, granted: bool = True
+) -> tuple[ClaudeReferenceVerifier, ClaudeCallLedger, FakeClient]:
+    """The decision 555 (1B) concept call: role ``sam_concept``, an edit job, no image."""
+
+    configured = arm_settings(
+        granted_roles=[*ALL_ROLES, CLAUDE_SAM_CONCEPT_ROLE] if granted else ALL_ROLES
+    )
+    fake = FakeClient(message(CONCEPT_REPLY))
+    transport, store, _ = client(root, configured=configured, fake=fake)
+    verifier = ClaudeReferenceVerifier(
+        controller=ClaudeEscalationController(transport, store, allow_cloud=True),
+        manifest=bound or ArmJobManifest(DECISION, "0" * 64, frozenset({("edit", ORIGINAL_SHA)})),
+        role=CLAUDE_SAM_CONCEPT_ROLE,
+        call_prefix="claude-sam-concept",
+        job_mode="edit",
+        prompt_revision=SAM_CONCEPT_REVISION,
+    )
+    return verifier, store, fake
+
+
+def ask_concept(verifier: ClaudeReferenceVerifier, entity: str = "tasse") -> Any:
+    prompt, schema = render_concept_prompt(entity, frozenset({"fr"}))
+    return verifier(
+        system_text=prompt.system_text,
+        user_text=prompt.user_text,
+        images=(),
+        owner_run_id="job-1",
+        response_schema=schema,
+        timeout_seconds=30.0,
+    )
+
+
+def test_the_concept_call_is_booked_under_its_own_role_in_the_arm_window(
+    project_tmp: Path,
+) -> None:
+    # Q1 (decision 555, 1B): the concept call has its own arm role, call-id family and ledger row;
+    # it never shares a role with the count-verification calls.
+    verifier, store, fake = concept_verifier(project_tmp)
+
+    reply = ask_concept(verifier)
+
+    assert json.loads(reply.content) == {"english_noun_phrase": "cup"}
+    ((call_id, role, state),) = rows(store)
+    assert (role, state) == (CLAUDE_SAM_CONCEPT_ROLE, "succeeded")
+    assert call_id.startswith("claude-sam-concept:") and reply.call_id == call_id
+    assert window_used(store) == 1 and len(fake.calls) == 1
+    assert "IMAGE_LABEL" not in json.dumps(fake.calls[0], default=str)
+
+
+def test_the_concept_call_serves_edit_jobs_only(project_tmp: Path) -> None:
+    # The concept call belongs to an edit job: a manifest that lists the digest only as a
+    # generation job refuses it before any call, and so does a cloud-forbidden job.
+    generation_only = manifest()
+    verifier, store, fake = concept_verifier(project_tmp, bound=generation_only)
+
+    assert verifier.admission_refusal(allow_cloud=True, original_prompt_sha256=ORIGINAL_SHA) == (
+        JOB_NOT_REGISTERED
+    )
+    assert verifier.admission_refusal(allow_cloud=False, original_prompt_sha256=ORIGINAL_SHA) == (
+        CLOUD_NOT_ALLOWED
+    )
+    assert fake.calls == [] and rows(store) == []
+
+
+def test_a_window_that_does_not_grant_the_concept_role_builds_no_concept_verifier(
+    project_tmp: Path,
+) -> None:
+    with pytest.raises(ClaudeSetupError):
+        concept_verifier(project_tmp, granted=False)
+
+
+def test_an_unknown_job_mode_is_refused_at_construction(project_tmp: Path) -> None:
+    transport, store, _ = client(project_tmp, configured=arm_settings(), fake=FakeClient())
+    controller = ClaudeEscalationController(transport, store, allow_cloud=True)
+    with pytest.raises(ClaudeSetupError, match="job mode"):
+        ClaudeReferenceVerifier(controller=controller, manifest=manifest(), job_mode="review")
 
 
 def test_the_arm_verifier_role_never_counts_a_reference_call(project_tmp: Path) -> None:

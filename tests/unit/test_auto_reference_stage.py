@@ -71,6 +71,8 @@ def _references(**updates: Any) -> CorrectionReferenceSettings:
         "max_keywords": 8,
         "max_audit_reference_images": 2,
         "max_identity_reference_images": 2,
+        "judge_provider_id": "local",
+        "judge_max_calls_per_job": None,
         "synthesize_mismatch_edits": False,
         "mismatch_edit_operation": "replace",
         "synthesize_absent_add": False,
@@ -562,7 +564,10 @@ async def test_a_stage_error_blocks_the_job(tmp_path: Path) -> None:
     )
     outcome = await _gated(ScriptedAuditor(mode="edit"), broken).run(_gate_invocation(tmp_path))
     assert outcome.status is not PreEditorStatus.AWAITING_REVIEW
-    assert outcome.reason_codes == ("auto_reference_stage_failed",)
+    assert outcome.reason_codes == (
+        "auto_reference_stage_failed",
+        "auto_reference_failure:stage_run:runtime_error",
+    )
     assert outcome.review_bundle is None
 
 
@@ -728,6 +733,37 @@ async def test_caller_cancellation_waits_for_the_stage_thread(tmp_path: Path) ->
     # The stage saw the cancel flag and finished before cancellation propagated.
     assert seen == {"cancel_seen": True}
     assert all(log.get("closed") for log in harness.service.streams)
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_the_stage_tells_the_placement_transport_the_request_policys_cloud_permission(
+    allowed: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import image_correction.auto_reference_stage as stage_module
+    from image_correction.auto_reference_synthesis import (
+        PLACEMENT_ALLOW_CLOUD,
+        plan_reference_edits,
+    )
+
+    original, ledger = _ledger()
+    harness = Harness(tmp_path, ledger, settings=_references(max_audit_reference_images=1))
+    seen: list[bool] = []
+    original_planner = plan_reference_edits
+
+    def capture(*args: Any, **kwargs: Any) -> Any:
+        seen.append(PLACEMENT_ALLOW_CLOUD.get())
+        return original_planner(*args, **kwargs)
+
+    monkeypatch.setattr(stage_module, "plan_reference_edits", capture)
+    policy = CorrectionPolicy(max_extra_vlm_calls=1, allow_cloud=allowed)
+    _run(harness, ledger, original, _source(tmp_path), request=_request(policy=policy))
+
+    # Safety-bound: the permission is the request policy's own value while placement plans, and
+    # the context variable is back to refusing afterwards.
+    assert seen == [allowed]
+    assert PLACEMENT_ALLOW_CLOUD.get() is False
 
 
 def test_audit_splits_reduce_the_placement_repair_budget(

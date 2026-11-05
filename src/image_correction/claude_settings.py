@@ -87,6 +87,7 @@ ClaudeCallRole = Literal[
     "concept_select_primary",
     "reference_verify_primary",
     "model_memory_confirm",
+    "sam_concept",
 ]
 # Every role a Claude call can carry; ``claude.role_inference`` has exactly one row per entry
 # (decision 540), so a role added here is refused in every profile until its row is written.
@@ -103,6 +104,7 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "concept_select_primary",
     "reference_verify_primary",
     "model_memory_confirm",
+    "sam_concept",
 )
 ClaudeEscalationTrigger = Literal[
     "per_request", "failure_rate_window", "primary_count_route", "primary_vlm_route"
@@ -140,12 +142,17 @@ CLAUDE_REFERENCE_VERIFY_ROLE: Final = "reference_verify_primary"
 # Its own role, so no other role's ledger count includes it, and a window grants it by name; the
 # legacy windows (412, 429, 439, 451) never granted it.
 CLAUDE_MODEL_MEMORY_ROLE: Final = "model_memory_confirm"
+# T-VLM-GAPS-1B (decision 555): the sam count route's English-concept call. Its own role, so the
+# count route's reading calls (role ``count``) and the concept translations are never mixed in one
+# ledger count; a window grants it by name and the legacy windows never did.
+CLAUDE_SAM_CONCEPT_ROLE: Final = "sam_concept"
 CLAUDE_ARM_ROLES: Final = (
     CLAUDE_PRIMARY_VLM_ROLE,
     CLAUDE_PRIMARY_VERIFY_ROLE,
     CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_REFERENCE_VERIFY_ROLE,
     CLAUDE_MODEL_MEMORY_ROLE,
+    CLAUDE_SAM_CONCEPT_ROLE,
 )
 
 
@@ -163,6 +170,7 @@ ClaudeArmRole = Literal[
     "concept_select_primary",
     "reference_verify_primary",
     "model_memory_confirm",
+    "sam_concept",
 ]
 # Protocol-bound shapes: a window label and the manifest digest it is bound to.
 CLAUDE_ARM_ID = re.compile(r"[a-z0-9_-]{3,64}")
@@ -269,8 +277,8 @@ def escalation_label_admitted(role: str, trigger: str) -> bool:
 CLAUDE_USD_MONTH = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])")
 CLAUDE_MODEL_ID = re.compile(r"claude-[a-z0-9.-]{3,64}")
 CLAUDE_AUDIT_ESCALATION_UNSUPPORTED = (
-    "claude-audit-escalation-unsupported: Claude audit is unsupported until a "
-    "provider-neutral audit receipt exists (R-093, decision 202j)"
+    "claude-audit-escalation-unsupported: audit is a role selected by "
+    "requirement_planner.audit_provider_id and is never an escalation (R-093, decision 555)"
 )
 
 
@@ -830,6 +838,7 @@ class ClaudeRoleInferenceTable(ClaudeConfigModel):
     concept_select_primary: ClaudeRoleInference
     reference_verify_primary: ClaudeRoleInference
     model_memory_confirm: ClaudeRoleInference
+    sam_concept: ClaudeRoleInference
 
     def for_role(self, role: ClaudeCallRole) -> ClaudeRoleInference:
         if role not in CLAUDE_CALL_ROLES:

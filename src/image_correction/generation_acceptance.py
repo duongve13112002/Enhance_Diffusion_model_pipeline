@@ -270,7 +270,9 @@ class GenerationCountGate:
         ):
             # A verifier that may not attest cannot decide a COUNT row by its own status either.
             raise GenerationAcceptanceError("count_gate_invalid")
-        if self.route not in ("vlm", "claude", "sam", "agreement", "none"):
+        # Decision 555 (1A): ``gemini`` names the configured route; with no Gemini qualification
+        # report to bind, a generation COUNT row under it stays unattested (never a pass).
+        if self.route not in ("vlm", "claude", "sam", "gemini", "agreement", "none"):
             raise GenerationAcceptanceError("count_gate_invalid")
         if self.qualification is not None:
             from image_correction.count_qualification import QualifiedCountRoute

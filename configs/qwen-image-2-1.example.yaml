@@ -233,6 +233,18 @@ model_setup:
   bootstrap_stale_lock_seconds: 3600.0
   bootstrap_lock_timeout_seconds: 30.0
 requirement_planner:
+  # Decision 551: save a schema-failing planner reply under runs/ (off in committed profiles).
+  schema_failure_capture:
+    enabled: false
+    directory: ./runs/planner-schema-failures
+  # Decision 555: the provider that runs the audit stage (local, claude or gemini); a cloud
+  # provider also needs its own audit role or stage (claude.roles.audit, gemini_vlm stage audit).
+  audit_provider_id: local
+  # Opt-in copy of an audit reply the contract refused, any provider (off in committed profiles).
+  audit_failure_capture:
+    enabled: false
+    directory: ./runs/audit-failure-capture
+    max_bytes: 262144
   sqlite_driver: pysqlite3
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null
@@ -805,8 +817,9 @@ generation_pipeline:
       max_image_pixels: 16777216  # per reference; above it the check is unavailable
       max_image_bytes: 16777216  # per reference; at most vision.max_image_bytes
       reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused reply; 0 keeps the code only
-      provider_id: local  # local | claude: the VLM provider of this check (independent of verification.provider_id); claude is metered in the primary-VLM arm window (decisions 454, 477)
+      provider_id: local  # local | claude | gemini: the VLM provider of this check (independent of verification.provider_id); local is any OpenAI-compatible server, claude is metered in the primary-VLM arm window (decisions 454, 477), gemini in the gemini_vlm window stage reference_verify (decision 555); claude and gemini need verification.attesting_providers to list them (decision 537)
       max_refills_per_concept: 1  # per concept, approved same-keyword extras that may replace a dropped reference (decision 477); 0 = no refill
+      max_calls_per_job: null  # verification calls one job may make, refills included (decision 555); null = unlimited (decision 457); a cloud provider's window caps still hold
     # Decisions 531, 532: approved references are still retrieved from the raw prompt while the
     # planner ledger is untrusted; the job stays unverified. Inert while retrieval mode is off.
     untrusted_ledger:
@@ -827,6 +840,7 @@ generation_pipeline:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
     verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm
     ledger_check: additive  # strict (R-187) | additive (R-226: non-mandatory details allowed)
+    claude_ledger_recheck: false  # decision 547: true = one Claude candidate-ledger call per job when the local one is untrusted; needs claude.escalation.roles.prompt_enhancement
     prompt_ids:  # one approved template per generator family (prompts/vlm/)
       flux2: PROMPT_ENHANCER_GEN_FLUX2_V01
       qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01
@@ -870,6 +884,8 @@ vlm:
   enhancement:
     mode: "off"  # off | caller_supplied | vlm (R-184, R-187, R-188); quote off
     verify_caller_supplied: false
+    provider_id: local
+    gemini_max_calls_per_job: null  # gemini prompt_enhancement calls per job; null = unlimited (window ledger still caps)
     calls_per_request: 1
     verification_calls_per_request: 1
     call_timeout_seconds: 30.0

@@ -357,8 +357,9 @@ def test_schema_feedback_is_only_admissible_on_repair_and_prompt_states_omission
     assert "Entity and global items must omit depends_on entirely, even an empty array" in (
         rendered.system_text
     )
-    assert "occur only once" in rendered.system_text
-    assert "must not form a cycle" in rendered.system_text
+    # V21 (decision 554) condensed "exist, occur only once and name entities; must not form a
+    # cycle" to this wording; the same three target rules plus the no-cycle rule remain.
+    assert "Targets must be existing, distinct entity items; no cycles" in rendered.system_text
 
 
 @pytest.mark.parametrize("provider", ["qwen", "gemini"])

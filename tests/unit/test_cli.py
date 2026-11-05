@@ -250,7 +250,8 @@ def test_embedding_bootstrap_consumes_explicit_policy_without_loading_model(
         return SimpleNamespace(manifest_sha256="a" * 64, downloaded=False)
 
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
-    monkeypatch.setattr(cli_module, "bootstrap_qwen3_embedding_snapshot", bootstrap)
+    # The committed embedding example is the Qwen3-VL-Embedding-2B family (decision 560).
+    monkeypatch.setattr(cli_module, "bootstrap_qwen3_vl_embedding_snapshot", bootstrap)
 
     result = main(
         [
@@ -277,11 +278,14 @@ def test_embedding_bootstrap_rejects_external_or_unconfirmed_token_mode(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
-    monkeypatch.setattr(
-        cli_module,
-        "bootstrap_qwen3_embedding_snapshot",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("bootstrap must not run")),
-    )
+    for name in ("bootstrap_qwen3_embedding_snapshot", "bootstrap_qwen3_vl_embedding_snapshot"):
+        monkeypatch.setattr(
+            cli_module,
+            name,
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                AssertionError("bootstrap must not run")
+            ),
+        )
 
     external = main(
         [

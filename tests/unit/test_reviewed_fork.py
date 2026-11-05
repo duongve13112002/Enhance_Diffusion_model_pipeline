@@ -912,7 +912,7 @@ async def test_receipt_less_parent_cannot_be_forked(
 ) -> None:
     h = await _planned_parent(project_tmp, project_root, monkeypatch, mode="scripted")
     try:
-        _refuse_fork(h, _packet(h, "x1"), "live Qwen audit receipt")
+        _refuse_fork(h, _packet(h, "x1"), "live audit receipt")
         changed_plan = json.loads(json.dumps(h.plan_payload))
         changed_plan["edits"][0]["change_instruction"] = "Correct a different attribute."
         _refuse_fork(
@@ -925,7 +925,7 @@ async def test_receipt_less_parent_cannot_be_forked(
                 planner_model_id="reviewer-1",
                 reviewed_plan=changed_plan,
             ),
-            "live Qwen audit receipt",
+            "live audit receipt",
         )
     finally:
         await h.runtime.close()

@@ -26,8 +26,10 @@ from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import (
     RequirementLedger,
     carry_unbound_text,
+    flagged_event_spans,
     flagged_negative_spans,
     repair_changes_text,
+    repair_raises_edit_command,
     repair_raises_edit_flag,
     text_baseline,
 )
@@ -165,6 +167,13 @@ def repair_flag_refusal(
         max_atomic_excerpt_units=max_atomic_excerpt_units,
     )
     if repair_raises_edit_flag(spans, repaired.requirements):
+        return REPAIR_RAISED_EDIT_FLAG
+    events = flagged_event_spans(
+        original,
+        None if first is None else first.plan,
+        max_atomic_excerpt_units=max_atomic_excerpt_units,
+    )
+    if repair_raises_edit_command(events, repaired.folded_fragments):
         return REPAIR_RAISED_EDIT_FLAG
     return None
 

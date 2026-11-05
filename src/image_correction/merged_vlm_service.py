@@ -54,6 +54,8 @@ from image_correction.merged_vlm_repair import (
     repair_text_refusal,
     repair_verdict_refusal,
 )
+from image_correction.planner_failure_capture import FailedReply, PlannerFailureCapture
+from image_correction.planner_schema_diagnostics import schema_evidence_fields
 from image_correction.prompts import PromptEnvelope
 from image_correction.qwen_client import OwnedRawResponse, QwenClientError
 from image_correction.qwen_requirement_provider import (
@@ -185,6 +187,8 @@ class MergedTransportReply:
     content: str
     sha256: str
     model_id: str
+    # The Claude ledger call that produced the reply; the local transport has none.
+    call_id: str | None = None
 
 
 class MergedVlmTransport(Protocol):
@@ -477,12 +481,19 @@ class MergedStep:
     # ``escalation_job_id``); required when the service has an escalation route and the request
     # allows the cloud, never a per-call id.
     escalation_job_id: str | None
+    # Decision 561: True only for an edit job (the request's typed marker); read only by the
+    # ledger's edit-fragment fold. No default; a generation step passes False.
+    edit_instruction: bool
 
     def __post_init__(self) -> None:
         if not isinstance(self.job_id, str) or not _OWNER_ID.fullmatch(self.job_id):
             raise ValueError("job_id is not a valid identifier")
         if type(self.allow_cloud) is not bool:
             raise TypeError("allow_cloud must be a bool")
+        if type(self.edit_instruction) is not bool:
+            raise TypeError("edit_instruction must be a bool")
+        if self.edit_instruction and self.mode != "edit":
+            raise ValueError("only an edit call may be an edit job")
         if self.escalation_job_id is not None and (
             not isinstance(self.escalation_job_id, str)
             or not _OWNER_ID.fullmatch(self.escalation_job_id)
@@ -593,6 +604,7 @@ class MergedVlmService:
         extraction_method: ExtractionMethod = ExtractionMethod.LOCAL,
         clock: Callable[[], float] = time.monotonic,
         escalation: MergedEscalationRoute | None = None,
+        failure_capture: PlannerFailureCapture | None = None,
     ) -> None:
         if settings.mode != "on":
             raise ValueError("the merged VLM service is composed only for merged_vlm.mode on")
@@ -614,6 +626,8 @@ class MergedVlmService:
         self._stage_seconds = settings.stage_seconds(planning.cleanup_timeout_seconds)
         self._limits = MergedVlmLimits.from_settings(settings)
         self._planning = planning
+        # ``None`` is ``requirement_planner.schema_failure_capture.enabled: false`` (decision 551).
+        self._failure_capture = failure_capture
         self._extraction_method = extraction_method
         self._clock = clock
         self._semaphore = asyncio.Semaphore(planning.max_concurrent_requests)
@@ -1267,6 +1281,24 @@ class MergedVlmService:
             )
         except MergedReplyError as error:
             too_large = error.code == "response_too_large"
+            saved = (
+                self._failure_capture.save(
+                    FailedReply(
+                        content=completion.content,
+                        sha256=completion.sha256,
+                        provider_id=descriptor.provider_id,
+                        model_id=descriptor.model_id,
+                        call_id=completion.call_id,
+                        attempt="repair" if kind is PlannerAttemptKind.REPAIR else "first",
+                        path="merged",
+                        classification=error.schema_classification,
+                        failure_code=error.code,
+                    ),
+                    max_bytes=planning.max_response_bytes,
+                )
+                if not too_large and self._failure_capture is not None
+                else None
+            )
             state.attempts.append(
                 PlannerAttemptEvidence(
                     provider_id=descriptor.provider_id,
@@ -1283,6 +1315,7 @@ class MergedVlmService:
                         PlannerQwenFailureCode.RESPONSE_TOO_LARGE if too_large and local else None
                     ),
                     escalation_trigger=trigger,
+                    **schema_evidence_fields(error.schema_classification, saved),
                 )
             )
             return error.code
@@ -1327,6 +1360,7 @@ class MergedVlmService:
                 max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
                 min_blocking_uncovered_run_units=planning.min_blocking_uncovered_run_units,
                 max_uncovered_unit_fraction=planning.max_uncovered_unit_fraction,
+                edit_instruction=step.edit_instruction,
                 escalation_trigger=trigger,
             )
             if hold and binding.trusted and binding.ledger is not None:

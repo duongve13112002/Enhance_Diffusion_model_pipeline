@@ -1262,6 +1262,7 @@ def _heldout_ledger(case: dict[str, Any]) -> Any:
         }
     )
     return ledger_from_planner_payload(
+        edit_instruction=False,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         original=original,
@@ -1936,6 +1937,44 @@ def test_r3_reviewed_plan_lineage_requires_the_bound_attestation(
         )
         with pytest.raises((OperatorReviewError, ValueError)):
             _verify_placement_lineage(composition, lineage, evaluated_at=datetime.now(UTC))
+    finally:
+        asyncio.run(composition.runtime.close())
+
+
+def test_r3_reviewed_plan_lineage_parent_receipt_is_the_stored_receipt(
+    tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decision 555: a lineage whose parent receipt differs from the stored one is refused."""
+
+    from image_correction.correction_review_operator import _verify_placement_lineage
+    from image_correction.reviewed_plan_lineage import decode_lineage
+
+    composition, fixture, _ = _composition(tmp_path, project_root, monkeypatch)
+    store = composition.runtime.store
+    try:
+        result = fork_reviewed_child(
+            composition,
+            packet(fixture),
+            evaluated_at=datetime.now(UTC),
+            reviewer_id="human-operator",
+        )
+        assert result.child_job_id is not None
+        (record,) = [
+            item
+            for item in store.artifacts_for_job(result.child_job_id)
+            if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+        ]
+        lineage = decode_lineage(store.read_artifact(record.artifact_id))
+        _verify_placement_lineage(composition, lineage, evaluated_at=datetime.now(UTC))
+        receipt = lineage.parent.qwen_receipt
+        assert receipt is not None
+        # A receipt that names another source, built without the model's own validation.
+        altered = receipt.model_copy(update={"source_sha256": "f" * 64})
+        forged = lineage.model_copy(
+            update={"parent": lineage.parent.model_copy(update={"qwen_receipt": altered})}
+        )
+        with pytest.raises(OperatorReviewError, match="differs from immutable acceptance"):
+            _verify_placement_lineage(composition, forged, evaluated_at=datetime.now(UTC))
     finally:
         asyncio.run(composition.runtime.close())
 

@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from image_correction import correction_review_operator as operator
+from image_correction import vlm_selection
 from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.correction_review_operator import (
     OperatorReviewError,
@@ -33,7 +33,11 @@ MODEL = "qwen35-2b"
 def _resolved(root: Path) -> Any:
     vision = SimpleNamespace(max_response_bytes=1_000_000)
     return SimpleNamespace(
-        settings=SimpleNamespace(require_vision=lambda: vision), project_paths=ProjectPaths(root)
+        settings=SimpleNamespace(
+            require_vision=lambda: vision,
+            requirement_planner=SimpleNamespace(audit_provider_id="local"),
+        ),
+        project_paths=ProjectPaths(root),
     )
 
 
@@ -77,10 +81,15 @@ class _Receipts:
         assert self.first is not None and all(item is not None for item in self.replans.values())
         self.resolved = _resolved(root)
         self.output_dir = invocation.request.output_dir
-        monkeypatch.setattr(operator, "configured_planner_identity", lambda _r: ("planner", MODEL))
+        # The audit stage reads the configured local identity through ``vlm_selection``.
+        monkeypatch.setattr(
+            vlm_selection, "configured_planner_identity", lambda _r: ("planner", MODEL)
+        )
 
     def verify(self, receipt: QwenAuditExecutionReceipt | None, evidence: Any) -> None:
-        bundle = SimpleNamespace(qwen_live_receipt=receipt, region_replan=evidence)
+        bundle = SimpleNamespace(
+            qwen_live_receipt=receipt, audit_receipt=None, region_replan=evidence
+        )
         _verify_qwen_live_receipt(self.resolved, bundle, self.output_dir)  # type: ignore[arg-type]
 
 

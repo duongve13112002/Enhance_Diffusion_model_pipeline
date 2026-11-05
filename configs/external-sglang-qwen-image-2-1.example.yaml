@@ -334,6 +334,18 @@ editor:
       evaluation_only: true
       resource_domain: remote-sglang-diffusion
 requirement_planner:
+  # Decision 551: save a schema-failing planner reply under runs/ (off in committed profiles).
+  schema_failure_capture:
+    enabled: false
+    directory: ./runs/planner-schema-failures
+  # Decision 555: the provider that runs the audit stage (local, claude or gemini); a cloud
+  # provider also needs its own audit role or stage (claude.roles.audit, gemini_vlm stage audit).
+  audit_provider_id: local
+  # Opt-in copy of an audit reply the contract refused, any provider (off in committed profiles).
+  audit_failure_capture:
+    enabled: false
+    directory: ./runs/audit-failure-capture
+    max_bytes: 262144
   sqlite_driver: pysqlite3
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null
@@ -398,10 +410,10 @@ knowledge:
       - image/webp
   embedding:
     provider: managed_local
-    family: qwen3_embedding
-    model: Qwen/Qwen3-Embedding-0.6B
+    family: qwen3_vl_embedding
+    model: Qwen/Qwen3-VL-Embedding-2B
     dimensions: 1024
-    instruction: Given an image-correction requirement, retrieve applicable authoritative reference evidence.
+    instruction: Retrieve images or text relevant to the user's query.
     query_prompt_name: null
     document_prompt_name: null
     modalities:
@@ -418,9 +430,9 @@ knowledge:
     max_total_characters: 262144
     request_timeout_seconds: 60.0
     close_timeout_seconds: 20.0
-    revision: 97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
-    snapshot_path: ./models/embeddings/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
-    dtype: float16
+    revision: 9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda
+    snapshot_path: ./models/embeddings/qwen3-vl-embedding-2b-9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda
+    dtype: bfloat16
     allow_tf32: false
     attention_implementation: sdpa
     max_length_tokens: 8192
@@ -568,13 +580,20 @@ knowledge:
   # R3-ROUTE-A W1: the concept-pool route is off; configs/overlays/concept-pool-route-a.example.yaml
   # carries the enabled block.
   concept_pool: null
+  # Decision 558: the prompt-text to reference-image retrieval channel is off;
+  # configs/overlays/image-channel.example.yaml carries the enabled block (it needs a
+  # qwen3_vl_embedding embedding and the auto bundle).
+  image_channel: null
   # R3-A2 automatic multi-keyword reference bundle for the correction_retrieval service
   # principal. Disabled until an operator creates that principal's key under .secrets/.
-  # min_dense_cosine is a raw cosine and PROVISIONAL: it awaits the R3-A4 calibration
-  # (note N059 section 8) and is bound to the embedding identity by the threshold digest.
+  # min_dense_cosine is a raw cosine bound to the embedding identity by the threshold digest.
+  # Decision 566: 0.42 for this profile's Qwen3-VL-Embedding-2B at 1024 dimensions, the user's
+  # chosen N059 dense gate (the rule value on the v2 frozen run is 0.4242). RECORDED SHORTFALL:
+  # the one-sided false-accept upper bound is 0.268 at that gate (11 of 64 confirm negatives)
+  # against the 0.10 target; it is remeasured in the GPU round, never read as passing.
   auto_bundle:
     enabled: false
-    min_dense_cosine: 0.75
+    min_dense_cosine: 0.42
     per_keyword_max_references: 2
     max_keywords: 8
     # Both lifetimes must reach the longest protected job deadline plus deadline_margin_seconds (config
@@ -815,6 +834,8 @@ correction:
     max_keywords: 8
     max_audit_reference_images: 2
     max_identity_reference_images: 2
+    judge_provider_id: local
+    judge_max_calls_per_job: null  # gemini reference_judge calls per job; null = unlimited (window ledger still caps)
     # Plan synthesis (attempt 2, T1): a present-but-wrong keyword without a planned
     # edit gets one system-composed edit of this operation. Absent-object ADD
     # synthesis stays off until the A5 evaluation compares it on and off (user
@@ -1029,8 +1050,9 @@ generation_pipeline:
       max_image_pixels: 16777216  # per reference; above it the check is unavailable
       max_image_bytes: 16777216  # per reference; at most vision.max_image_bytes
       reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused reply; 0 keeps the code only
-      provider_id: local  # local | claude: the VLM provider of this check (independent of verification.provider_id); claude is metered in the primary-VLM arm window (decisions 454, 477)
+      provider_id: local  # local | claude | gemini: the VLM provider of this check (independent of verification.provider_id); local is any OpenAI-compatible server, claude is metered in the primary-VLM arm window (decisions 454, 477), gemini in the gemini_vlm window stage reference_verify (decision 555); claude and gemini need verification.attesting_providers to list them (decision 537)
       max_refills_per_concept: 1  # per concept, approved same-keyword extras that may replace a dropped reference (decision 477); 0 = no refill
+      max_calls_per_job: null  # verification calls one job may make, refills included (decision 555); null = unlimited (decision 457); a cloud provider's window caps still hold
     # Decisions 531, 532: approved references are still retrieved from the raw prompt while the
     # planner ledger is untrusted; the job stays unverified. Inert while retrieval mode is off.
     untrusted_ledger:
@@ -1051,6 +1073,7 @@ generation_pipeline:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
     verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm
     ledger_check: additive  # strict (R-187) | additive (R-226: non-mandatory details allowed)
+    claude_ledger_recheck: false  # decision 547: true = one Claude candidate-ledger call per job when the local one is untrusted; needs claude.escalation.roles.prompt_enhancement
     prompt_ids:  # one approved template per generator family (prompts/vlm/)
       flux2: PROMPT_ENHANCER_GEN_FLUX2_V01
       qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01
@@ -1094,6 +1117,8 @@ vlm:
   enhancement:
     mode: "off"  # off | caller_supplied | vlm (R-184, R-187, R-188); quote off
     verify_caller_supplied: false
+    provider_id: local
+    gemini_max_calls_per_job: null  # gemini prompt_enhancement calls per job; null = unlimited (window ledger still caps)
     calls_per_request: 1
     verification_calls_per_request: 1
     call_timeout_seconds: 30.0

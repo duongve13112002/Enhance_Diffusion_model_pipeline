@@ -219,6 +219,7 @@ async def _parent(
     )
     if terminal_coverage:
         incomplete = ledger_from_planner_payload(
+            edit_instruction=False,
             original=original,
             enhanced=enhanced,
             payload=RequirementPlannerPayload.model_validate(

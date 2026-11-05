@@ -24,6 +24,10 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast, get_args
 
 from pydantic import ValidationError
 
+from image_correction.planner_schema_diagnostics import (
+    PlannerSchemaClassification,
+    classify_planner_validation_error,
+)
 from image_correction.planner_wire_schema import (
     PLANNER_WIRE_SCHEMA_REVISION,
     excerpt_character_pattern,
@@ -171,9 +175,16 @@ MERGED_VLM_TEMPLATE_SHA256: Final = hashlib.sha256(
 class MergedReplyError(ValueError):
     """A refused reply. Only the closed ``code`` is exposed: the reply is untrusted data."""
 
-    def __init__(self, code: MergedReplyCode) -> None:
+    def __init__(
+        self,
+        code: MergedReplyCode,
+        schema_classification: PlannerSchemaClassification | None = None,
+    ) -> None:
         super().__init__(f"merged VLM reply refused: {code}")
         self.code: MergedReplyCode = code
+        # Fixed labels of a refused plan (``plan_invalid``): the planner payload's validation
+        # error, never its input, so the code is evidence like the local planner's.
+        self.schema_classification = schema_classification
 
 
 class MergedRequestError(ValueError):
@@ -638,12 +649,16 @@ def _validate_plan(plan: object) -> RequirementPlannerPayload:
                 **plan,
             }
         )
-    except ValidationError:
-        raise MergedReplyError("plan_invalid") from None
+    except ValidationError as invalid:
+        raise MergedReplyError("plan_invalid", classify_planner_validation_error(invalid)) from None
     if not parsed.requirements:
         # The wire schema requires at least one requirement (minItems 1).
         raise MergedReplyError("plan_invalid")
     return parsed
+
+
+# The offline replay of a saved failing merged reply (decision 551) checks its plan this way.
+validate_merged_plan = _validate_plan
 
 
 def _validate_concepts(concepts: object, request: MergedRequest) -> tuple[ConceptJudgement, ...]:

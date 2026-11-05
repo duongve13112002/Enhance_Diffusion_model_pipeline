@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from PIL import Image
 
@@ -288,6 +288,7 @@ def request_sha256(
     facets: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     principal_id: str = SERVICE_PRINCIPAL_ID,
     name_keys: Mapping[str, str | None] | None = None,
+    destination: str = "local",
 ) -> str:
     """The request digest the knowledge service binds (R3-A2 contract, recomputed).
 
@@ -314,7 +315,7 @@ def request_sha256(
                 "request_version": version,
                 "job_id": job_id,
                 "ledger_sha256": ledger_sha256,
-                "destination": "local",
+                "destination": destination,
                 "keywords": items,
             }
         )
@@ -344,6 +345,7 @@ def build_bundle(
     facets: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     principal_id: str = SERVICE_PRINCIPAL_ID,
     name_keys: Mapping[str, str | None] | None = None,
+    destination: Literal["local", "cloud"] = "local",
 ) -> BuiltBundle:
     """Freeze a real bundle from ``(requirement_id, query, refs)`` keyword doubles.
 
@@ -359,7 +361,7 @@ def build_bundle(
         per_keyword_max_references=per_keyword,
         candidate_window=16,
         min_rights_validity_seconds=0,
-        destination="local",
+        destination=destination,
         require_cloud_retention=False,
         allowed_media_types=ALL_MEDIA,
         rights_class_uses={},
@@ -414,8 +416,9 @@ def build_bundle(
             facets=stated,
             principal_id=principal_id,
             name_keys=name_keys,
+            destination=destination,
         ),
-        destination="local",
+        destination=destination,
         snapshot_id="snapshot-test",
         threshold_set=threshold_set(per_keyword, min_cosine),
         frozen_at=frozen_at,

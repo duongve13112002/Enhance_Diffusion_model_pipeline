@@ -39,6 +39,18 @@ from image_correction.audit_plan import (
     RegionKind,
     RegionSelection,
 )
+from image_correction.audit_receipt import (
+    AuditExecutionReceiptV2,
+    AuditReceiptError,
+    AuditReceiptView,
+    ConfiguredAuditIdentity,
+    audit_receipt_view,
+    bind_audit_receipt,
+    configured_audit_identity,
+    parse_audit_receipt,
+    planner_evidence_source,
+    verify_audit_receipt,
+)
 from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.automatic_placement import (
     AutomaticPlacementError,
@@ -130,7 +142,6 @@ from image_correction.deterministic_composite import (
 )
 from image_correction.editor_contracts import EditorCapabilities, MaskTransport
 from image_correction.evaluation_replay import (
-    PlannerEvidenceSource,
     ReviewedPlanProvenance,
     ReviewedPlanReplay,
     canonical_plan_sha256,
@@ -288,14 +299,16 @@ def _relative_count_sources(
     source_counter: SourceCounter | None = None,
     source_image: SourceImage | None = None,
     allow_cloud: bool = False,
+    original_prompt_sha256: str | None = None,
 ) -> tuple[CountSourceRecord, ...]:
     """Decisions 304, 317(3) method B: the source count of each relative COUNT.
 
-    The configured counter reads it: SAM (one batched request), or the vlm or claude
-    counter (one single-image call per target, ``count_source_counter``). An earlier grant
-    of this job holds the records the key reuse may answer from (decision 305.3); an
-    unreadable earlier grant offers none, so the counter is asked again. A vlm or claude
-    counter that is not composed records nothing (the form stays unverifiable).
+    The configured counter reads it: SAM (one batched request), or the vlm, claude or gemini
+    counter (one single-image call per target, ``count_source_counter``; the gemini counter is
+    admitted under the job's original prompt digest). An earlier grant of this job holds the
+    records the key reuse may answer from (decision 305.3); an unreadable earlier grant offers
+    none, so the counter is asked again. A counter that is not composed records nothing (the
+    form stays unverifiable).
     """
 
     targets = plan_relative_targets(plan)
@@ -326,6 +339,7 @@ def _relative_count_sources(
             allow_cloud=allow_cloud,
             deadline_monotonic=time.monotonic() + remaining,
             prior=prior,
+            original_prompt_sha256=original_prompt_sha256,
         )
     sam_counter = None if count_block is None else count_block.sam
     if sam_counter is None:
@@ -432,14 +446,15 @@ def preview_reviewed_support(
     ):
         raise OperatorReviewError("support preview plan differs from durable request")
     lineage_record = _lineage_record(composition, packet.job_id)
-    source = PlannerEvidenceSource.QWEN_LIVE
-    provider: str = LOCAL_PLANNER_PROVIDER_ID
-    model = configured_planner_identity(resolved)[1]
+    audit_identity = _configured_audit(resolved)
+    source = planner_evidence_source(audit_identity.evidence_source)
+    provider: str = audit_identity.provider_id
+    model = audit_identity.model_id
     if lineage_record is not None:
         lineage = decode_lineage(
             composition.runtime.store.read_artifact(lineage_record.artifact_id)
         )
-        source = lineage.plan_source.evidence_source
+        source = lineage.evidence_source
         provider, model = lineage.planner_provider_id, lineage.planner_model_id
     config_digest = runtime_config_sha256(resolved)
     replay = ReviewedPlanReplay(
@@ -569,14 +584,15 @@ def check_plan_region(
     request = assets.references.correction_request
     plan_sha256 = canonical_plan_sha256(plan)
     try:
+        audit_identity = _configured_audit(resolved)
         replay = ReviewedPlanReplay(
             plan=plan,
             provenance=ReviewedPlanProvenance(
                 replay_id="region-" + plan_sha256[:24],
                 plan_id="plan-" + plan_sha256[:24],
-                evidence_source=PlannerEvidenceSource.QWEN_LIVE,
-                planner_provider_id=LOCAL_PLANNER_PROVIDER_ID,
-                planner_model_id=configured_planner_identity(resolved)[1],
+                evidence_source=planner_evidence_source(audit_identity.evidence_source),
+                planner_provider_id=audit_identity.provider_id,
+                planner_model_id=audit_identity.model_id,
                 prompt_revision="V06",
                 prompt_sha256=hashlib.sha256(request.original_prompt.encode()).hexdigest(),
                 source_sha256=request.source_sha256,
@@ -1019,15 +1035,16 @@ def propose_relation_envelope(
     )
     # Same planner identity derivation as the support preview; the replay is local
     # review data and is never stored or registered.
-    evidence_source = PlannerEvidenceSource.QWEN_LIVE
-    provider: str = LOCAL_PLANNER_PROVIDER_ID
-    model = configured_planner_identity(resolved)[1]
+    audit_identity = _configured_audit(resolved)
+    evidence_source = planner_evidence_source(audit_identity.evidence_source)
+    provider: str = audit_identity.provider_id
+    model = audit_identity.model_id
     lineage_record = _lineage_record(composition, packet.job_id)
     if lineage_record is not None:
         lineage = decode_lineage(
             composition.runtime.store.read_artifact(lineage_record.artifact_id)
         )
-        evidence_source = lineage.plan_source.evidence_source
+        evidence_source = lineage.evidence_source
         provider, model = lineage.planner_provider_id, lineage.planner_model_id
     replay = ReviewedPlanReplay(
         plan=bundle.audit_plan,
@@ -1435,14 +1452,15 @@ def register_human_reviewed_plan(
         raise OperatorReviewError("reviewer did not approve the stored plan hash")
     if lineage_record is None:
         if holds_automatic_placement:
-            _verify_automatic_placement_receipt(
+            verified_audit = _verify_automatic_placement_receipt(
                 composition, resolved, decision.job_id, bundle, request
             )
         else:
-            _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
-        evidence_source = PlannerEvidenceSource.QWEN_LIVE
-        planner_provider_id: str = LOCAL_PLANNER_PROVIDER_ID
-        planner_model_id = configured_planner_identity(resolved)[1]
+            verified_audit = _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
+        # Decision 555: the provenance names what the verified receipt proved, never a default.
+        evidence_source = planner_evidence_source(verified_audit.evidence_source)
+        planner_provider_id: str = verified_audit.provider_id
+        planner_model_id = verified_audit.model_id
         reference_images: dict[str, ReferenceImageEvidence] = {}
     else:
         lineage = _verify_child_lineage(
@@ -1455,7 +1473,7 @@ def register_human_reviewed_plan(
             lineage_record=lineage_record,
             evaluated_at=evaluated_at,
         )
-        evidence_source = lineage.plan_source.evidence_source
+        evidence_source = lineage.evidence_source
         planner_provider_id = lineage.planner_provider_id
         planner_model_id = lineage.planner_model_id
         reference_images = _load_reference_images(
@@ -2047,6 +2065,7 @@ def register_automatic_plan(
                 data=assets.source_bytes,
             ),
             allow_cloud=request.policy.allow_cloud is True,
+            original_prompt_sha256=bundle.original_prompt_sha256,
         )
     approved_global: frozenset[str] = frozenset()
     if not resumed and any(item.kind is RegionKind.GLOBAL for item in plan_regions):
@@ -2718,8 +2737,8 @@ def _verify_child_lineage(
 ) -> ReviewedPlanLineage:
     """Re-verify a child's lineage, its own bindings and its parent's durable evidence."""
 
-    if bundle.qwen_live_receipt is not None:
-        raise OperatorReviewError("a reviewed child cannot carry a copied Qwen receipt")
+    if bundle.qwen_live_receipt is not None or bundle.audit_receipt is not None:
+        raise OperatorReviewError("a reviewed child cannot carry a copied audit receipt")
     payload = composition.runtime.store.read_artifact(lineage_record.artifact_id)
     try:
         lineage = decode_lineage(payload)
@@ -2871,6 +2890,10 @@ def _load_parent_evidence(
             )
         except (RuntimeError, ValueError) as error:
             raise OperatorReviewError("fork parent review evidence is untrusted") from error
+        if bundle.audit_receipt is not None:
+            # Decision 555 reported gap: the lineage record keeps the v1 Qwen receipt only, so a
+            # reviewed fork of a Claude- or Gemini-audited plan is refused with a fixed reason.
+            raise OperatorReviewError("fork_parent_audit_provider_unsupported")
         _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
         receipt = bundle.qwen_live_receipt
         assert receipt is not None  # _verify_qwen_live_receipt refuses a missing receipt
@@ -3154,18 +3177,30 @@ def _durable_review_bundle(
     return records[0], bundle
 
 
+def _configured_audit(resolved: ResolvedRuntimeSettings) -> ConfiguredAuditIdentity:
+    """The verifying profile's audit identity (its own provider, never a receipt's claim)."""
+
+    try:
+        return configured_audit_identity(resolved)
+    except AuditReceiptError as error:
+        raise OperatorReviewError(str(error)) from error
+
+
 def _verify_qwen_live_receipt(
     resolved: ResolvedRuntimeSettings,
     bundle: CorrectionReviewBundle,
     output_dir: str,
-) -> None:
+) -> AuditReceiptView:
     # B4b: a bundle whose evidence ends in an accepted re-plan carries that re-plan's receipt,
     # which lives in its own ``vlm/replan-region-<index>`` directory; any other bundle carries
-    # the first audit's receipt.
+    # the first audit's receipt. Decision 555: the receipt is the bundle's one slot, local (v1)
+    # or Claude/Gemini (v2), verified against the profile's configured audit provider.
     evidence = bundle.region_replan
-    _verify_planner_receipt(
+    if bundle.qwen_live_receipt is not None and bundle.audit_receipt is not None:
+        raise OperatorReviewError("a validated live audit receipt is unavailable")
+    return _verify_planner_receipt(
         resolved,
-        bundle.qwen_live_receipt,
+        bundle.qwen_live_receipt if bundle.audit_receipt is None else bundle.audit_receipt,
         output_dir,
         region_attempt=None if evidence is None else evidence.accepted_attempt(),
     )
@@ -3177,7 +3212,7 @@ def _verify_automatic_placement_receipt(
     job_id: str,
     bundle: CorrectionReviewBundle,
     request: CorrectionRequest | CorrectionRequestV06,
-) -> None:
+) -> AuditReceiptView:
     """R-193: the automatic bundle keeps its receipt slot empty, so verify the stored one.
 
     The placement receipt of the stopped plan lives in PLANNING_EVIDENCE (as the human child
@@ -3215,68 +3250,50 @@ def _verify_automatic_placement_receipt(
         planning_bytes = store.read_artifact(evidence[0].artifact_id)
     try:
         raw = _strict_json(planning_bytes)
-        receipt = QwenAuditExecutionReceipt.model_validate(raw["placement_receipt"])
+        receipt = parse_audit_receipt(raw["placement_receipt"])
         stopped_plan_sha256 = raw["audit_plan_sha256"]
     except (KeyError, TypeError, ValueError) as error:
         raise OperatorReviewError("automatic placement receipt is unavailable") from error
-    if (
-        receipt.request_id != request.request_id
-        or receipt.source_sha256 != bundle.source_sha256
-        or receipt.original_prompt_sha256 != bundle.original_prompt_sha256
-        or receipt.plan_sha256 != stopped_plan_sha256
-    ):
-        raise OperatorReviewError("automatic placement receipt does not bind this request")
+    try:
+        bind_audit_receipt(
+            audit_receipt_view(receipt),
+            request_id=request.request_id,
+            source_sha256=bundle.source_sha256,
+            original_prompt_sha256=bundle.original_prompt_sha256,
+            plan_sha256=stopped_plan_sha256,
+        )
+    except AuditReceiptError as error:
+        raise OperatorReviewError(
+            "automatic placement receipt does not bind this request"
+        ) from error
     if route_index > 0:
-        _verify_planner_receipt(resolved, receipt, request.output_dir, replan_route=route_index)
-    else:
-        _verify_planner_receipt(resolved, receipt, request.output_dir)
+        return _verify_planner_receipt(
+            resolved, receipt, request.output_dir, replan_route=route_index
+        )
+    return _verify_planner_receipt(resolved, receipt, request.output_dir)
 
 
 def _verify_planner_receipt(
     resolved: ResolvedRuntimeSettings,
-    receipt: QwenAuditExecutionReceipt | None,
+    receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2 | None,
     output_dir: str,
     *,
     replan_route: int = 0,
     region_attempt: int | None = None,
-) -> None:
-    vision = resolved.settings.require_vision()
-    if receipt is None or receipt.model_id != configured_planner_identity(resolved)[1]:
-        raise OperatorReviewError("a validated live Qwen audit receipt is unavailable")
-    if region_attempt is not None and (
-        replan_route != 0 or type(region_attempt) is not int or region_attempt < 1
-    ):
-        raise OperatorReviewError("Qwen audit artifact is outside the reviewed run")
+) -> AuditReceiptView:
+    """The one shared receipt check (decision 555): see ``verify_audit_receipt``."""
+
     try:
-        run_path = resolved.project_paths.resolve(
+        return verify_audit_receipt(
+            resolved.project_paths,
+            receipt,
             output_dir,
-            approved_directories={"runs"},
-            require_exists=True,
+            expected=configured_audit_identity(resolved),
+            replan_route=replan_route,
+            region_attempt=region_attempt,
         )
-        artifact_path = resolved.project_paths.resolve(
-            receipt.response_artifact_relative_path,
-            approved_directories={"runs"},
-            require_exists=True,
-        )
-        # A decision-287a re-plan of route k writes its replies under ``vlm/replan-<k>``.
-        response_directory = run_path / "vlm"
-        if replan_route > 0:
-            response_directory = response_directory / f"replan-{replan_route:02d}"
-        elif region_attempt is not None:
-            # Fail closed: only the accepted attempt's own directory, never the first audit's.
-            response_directory = response_directory / f"replan-region-{region_attempt:02d}"
-        if artifact_path.parent != response_directory:
-            raise OperatorReviewError("Qwen audit artifact is outside the reviewed run")
-        with artifact_path.open("rb") as stream:
-            raw = read_at_most(stream, vision.max_response_bytes + 1)
-    except (OSError, ValueError) as error:
-        raise OperatorReviewError("Qwen audit artifact is unavailable") from error
-    if (
-        not raw
-        or len(raw) > vision.max_response_bytes
-        or hashlib.sha256(raw).hexdigest() != receipt.response_sha256
-    ):
-        raise OperatorReviewError("Qwen audit artifact hash or size changed")
+    except AuditReceiptError as error:
+        raise OperatorReviewError(str(error)) from error
 
 
 def _strict_json(payload: bytes) -> Any:
@@ -3405,6 +3422,28 @@ def _verify_placement_lineage(
         )
     ):
         raise OperatorReviewError("placement lineage differs from immutable acceptance")
+    # Decision 555: the lineage's parent receipt is the stored placement receipt, and a cloud (v2)
+    # receipt is re-read in full: every call, its stored reply and the configured provider.
+    stopped_records = [
+        item
+        for item in store.artifacts_for_job(proposal.parent_job_id)
+        if item.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
+    ]
+    if len(stopped_records) != 1:
+        raise OperatorReviewError("placement receipt is unavailable")
+    try:
+        stored_receipt = parse_audit_receipt(
+            _strict_json(store.read_artifact(stopped_records[0].artifact_id))["placement_receipt"]
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise OperatorReviewError("placement receipt is unavailable") from error
+    if lineage.parent.qwen_receipt != stored_receipt:
+        raise OperatorReviewError("placement lineage differs from immutable acceptance")
+    if isinstance(stored_receipt, AuditExecutionReceiptV2):
+        resolved = composition.resolved
+        if not isinstance(resolved, ResolvedRuntimeSettings):
+            raise OperatorReviewError("placement receipt is unavailable")
+        _verify_planner_receipt(resolved, stored_receipt, proposal.parent_request.output_dir)
     # R3: the acceptance must still bind one complete, valid human attestation.
     resolve_attested_decision(store, proposal, decision)
 
@@ -3549,7 +3588,10 @@ def _fork_accepted_placement(
             i for i in parent_records if i.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
         )
         stopped = _strict_json(store.read_artifact(stopped_record.artifact_id))
-        receipt = QwenAuditExecutionReceipt.model_validate(stopped["placement_receipt"])
+        try:
+            receipt = parse_audit_receipt(stopped["placement_receipt"])
+        except AuditReceiptError as error:
+            raise OperatorReviewError("placement receipt is unavailable") from error
         lineage = ReviewedPlanLineage(
             schema_version="reviewed-plan-lineage-v2",
             lineage_id="lineage-" + packet.proposal_sha256[:32],

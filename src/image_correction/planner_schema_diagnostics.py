@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -12,7 +12,11 @@ from image_correction.qwen_client import (
     QwenClientError,
     parse_single_json_object,
 )
-from image_correction.requirement_ledger import PlannerSchemaCode, RequirementPlannerPayload
+from image_correction.requirement_ledger import (
+    PlannerCaptureLabel,
+    PlannerSchemaCode,
+    RequirementPlannerPayload,
+)
 
 PlannerSchemaCategory = Literal["json_structure", "payload_validation"]
 _KNOWN_FIELD_ERROR_TYPES = frozenset(
@@ -51,6 +55,8 @@ _SAFE_FIELDS = frozenset(
         "clarification",
         "interpretation",
         "question",
+        "change_kind",
+        "requested_edit",
     }
 )
 _ROOT_CODES: dict[str, PlannerSchemaCode] = {
@@ -69,6 +75,23 @@ _ROOT_CODES: dict[str, PlannerSchemaCode] = {
     "planner_self_dependency": "self_dependency",
     "planner_dependency_out_of_range": "dependency_out_of_range",
 }
+# Custom error types of the payload models' validators, whatever their location. Every custom
+# ``PydanticCustomError`` type (and no plain ``ValueError``) raised by a validator of
+# ``RequirementPlannerPayload`` or the models it nests must be listed here or in ``_ROOT_CODES``
+# (test_planner_schema_codes pins that), so a new validator cannot fall to ``other_validation``.
+_CUSTOM_CODES: dict[str, PlannerSchemaCode] = {
+    "planner_source_offset_pair": "source_offset_pair",
+    "planner_source_offset_order": "source_offset_order",
+    "planner_duplicate_dependency_index": "duplicate_dependency_index",
+    "planner_excerpt_blank": "excerpt_blank",
+    "planner_item_flag": "requested_edit_not_negative",
+    "planner_clarification_question": "clarification_question_invalid",
+}
+_NON_OBJECT_CODES: dict[str, PlannerSchemaCode] = {
+    "requirements": "item_non_object",
+    "non_visual": "non_visual_item_non_object",
+}
+PLANNER_PAYLOAD_ERROR_CODES: dict[str, PlannerSchemaCode] = {**_ROOT_CODES, **_CUSTOM_CODES}
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +99,24 @@ class PlannerSchemaClassification:
     category: PlannerSchemaCategory
     locations: tuple[str, ...]
     codes: tuple[PlannerSchemaCode, ...] = ()
+
+
+def schema_evidence_fields(
+    classification: PlannerSchemaClassification | None,
+    capture: PlannerCaptureLabel | None = None,
+) -> dict[str, Any]:
+    """``PlannerAttemptEvidence`` keyword fields for a classification and a saved-reply label."""
+
+    fields: dict[str, Any] = {}
+    if classification is not None:
+        fields = {
+            "schema_error_category": classification.category,
+            "schema_error_locations": classification.locations,
+            "schema_error_codes": classification.codes,
+        }
+    if capture is not None:
+        fields["schema_failure_capture"] = capture
+    return fields
 
 
 def _fixed_error_code(error_type: object, location: tuple[object, ...]) -> PlannerSchemaCode:
@@ -93,14 +134,17 @@ def _fixed_error_code(error_type: object, location: tuple[object, ...]) -> Plann
             return "reason_length_invalid"
         if error_type == "string_type":
             return "reason_type_invalid"
-    if error_type == "model_type" and len(location) == 2 and location[0] == "requirements":
-        return "item_non_object"
-    if error_type == "planner_source_offset_pair":
-        return "source_offset_pair"
-    if error_type == "planner_source_offset_order":
-        return "source_offset_order"
-    if error_type == "planner_duplicate_dependency_index":
-        return "duplicate_dependency_index"
+    if error_type == "model_type":
+        if not location:
+            return "root_non_object"
+        if len(location) == 2 and isinstance(location[0], str) and location[0] in _NON_OBJECT_CODES:
+            return _NON_OBJECT_CODES[location[0]]
+        if location == ("clarification",):
+            return "clarification_non_object"
+    if isinstance(error_type, str) and error_type in _CUSTOM_CODES:
+        return _CUSTOM_CODES[error_type]
+    if error_type == "string_unicode":
+        return "string_not_unicode"
     if error_type == "missing":
         return "field_missing"
     if error_type == "extra_forbidden":
@@ -108,6 +152,41 @@ def _fixed_error_code(error_type: object, location: tuple[object, ...]) -> Plann
     if isinstance(error_type, str) and error_type in _KNOWN_FIELD_ERROR_TYPES:
         return "field_invalid"
     return "other_validation"
+
+
+@dataclass(frozen=True, slots=True)
+class PlannerErrorDetail:
+    """One Pydantic error as the offline replay prints it: type, location and fixed code."""
+
+    error_type: str
+    location: str
+    code: PlannerSchemaCode
+
+
+def planner_error_details(error: ValidationError, *, limit: int) -> tuple[PlannerErrorDetail, ...]:
+    """Error types and locations (list positions kept, unknown names masked); never a value."""
+
+    details: list[PlannerErrorDetail] = []
+    for item in error.errors(include_url=False, include_context=False, include_input=False):
+        raw_type = item.get("type")
+        parts = [
+            str(part)
+            if isinstance(part, int)
+            else part
+            if isinstance(part, str) and part in _SAFE_FIELDS
+            else "unknown"
+            for part in item["loc"]
+        ]
+        details.append(
+            PlannerErrorDetail(
+                error_type=raw_type if isinstance(raw_type, str) else "unknown",
+                location=".".join(parts) or "root",
+                code=_fixed_error_code(raw_type, tuple(item["loc"])),
+            )
+        )
+        if len(details) == limit:
+            break
+    return tuple(details)
 
 
 def classify_failed_planner_text(
@@ -124,25 +203,35 @@ def classify_failed_planner_text(
     try:
         RequirementPlannerPayload.model_validate(parsed)
     except ValidationError as error:
-        locations: list[str] = []
-        codes: list[PlannerSchemaCode] = []
-        seen_pairs: set[tuple[str, PlannerSchemaCode]] = set()
-        for item in error.errors(include_url=False, include_context=False, include_input=False):
-            parts = []
-            for part in item["loc"]:
-                if isinstance(part, int):
-                    parts.append("item")
-                elif isinstance(part, str) and part in _SAFE_FIELDS:
-                    parts.append(part)
-                else:
-                    parts.append("unknown")
-            label = ".".join(parts[:4]) or "root"
-            code = _fixed_error_code(item.get("type"), tuple(item["loc"]))
-            if (label, code) not in seen_pairs:
-                seen_pairs.add((label, code))
-                locations.append(label)
-                codes.append(code)
-            if len(locations) == 8:
-                break
-        return PlannerSchemaClassification("payload_validation", tuple(locations), tuple(codes))
+        return classify_planner_validation_error(error)
     raise ValueError("planner response is valid and cannot be classified as a schema failure")
+
+
+def classify_planner_validation_error(error: ValidationError) -> PlannerSchemaClassification:
+    """Fixed labels of a payload validation failure; never the input, a message or a value.
+
+    Shared by the local path (which re-validates the stored text) and the paths that hold only
+    the error (the Claude planner client, the merged reply's plan), so the code is evidence.
+    """
+
+    locations: list[str] = []
+    codes: list[PlannerSchemaCode] = []
+    seen_pairs: set[tuple[str, PlannerSchemaCode]] = set()
+    for item in error.errors(include_url=False, include_context=False, include_input=False):
+        parts = []
+        for part in item["loc"]:
+            if isinstance(part, int):
+                parts.append("item")
+            elif isinstance(part, str) and part in _SAFE_FIELDS:
+                parts.append(part)
+            else:
+                parts.append("unknown")
+        label = ".".join(parts[:4]) or "root"
+        code = _fixed_error_code(item.get("type"), tuple(item["loc"]))
+        if (label, code) not in seen_pairs:
+            seen_pairs.add((label, code))
+            locations.append(label)
+            codes.append(code)
+        if len(locations) == 8:
+            break
+    return PlannerSchemaClassification("payload_validation", tuple(locations), tuple(codes))

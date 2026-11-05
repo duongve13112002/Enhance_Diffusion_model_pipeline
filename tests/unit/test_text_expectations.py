@@ -167,6 +167,7 @@ def test_pre_mortem_32_a_missing_ledger_is_never_none() -> None:
 def test_an_untrusted_ledger_is_never_none_and_its_text_items_are_not_read() -> None:
     prompt = 'The sign says "OPEN NOW" above the door.'
     untrusted = ledger_from_planner_payload(
+        edit_instruction=False,
         original=env(prompt),
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(
@@ -340,6 +341,7 @@ def test_a_request_text_on_a_planner_bypassed_job_is_still_checked() -> None:
 def test_a_request_text_on_an_untrusted_ledger_is_checked_and_the_planner_is_named() -> None:
     prompt = 'The sign says "OPEN NOW" above the door.'
     untrusted = ledger_from_planner_payload(
+        edit_instruction=False,
         original=env(prompt),
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(body([entry("The sign", "entity")])),

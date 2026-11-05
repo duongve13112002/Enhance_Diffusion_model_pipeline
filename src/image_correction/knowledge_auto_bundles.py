@@ -79,6 +79,7 @@ from image_correction.knowledge_text_projection import (
     validate_lexical_column_weights,
 )
 from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
+from image_correction.reference_image_channel import ImageChannelThresholds
 from image_correction.reference_retrieval import RetrievalRecord, ScoredRetrievalRecord
 from image_correction.references import (
     EDITOR_INPUT_ROLES,
@@ -336,6 +337,11 @@ class AutoThresholdSet(_AutoModel):
     unicode_version: str = Field(pattern=r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$")
     facet_policy: Literal["stated-must-match-unstated-unconstrained-v1"]
     multiplicity_policy: Literal["same-identity-or-top1-v2"]
+    # Decision 558: the prompt-text to reference-image channel. Absent, and outside the digest,
+    # when the channel is off, so a bundle frozen without it keeps its threshold-set digest.
+    image_channel: ImageChannelThresholds | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("rights_class_uses", mode="before")
     @classmethod
@@ -450,6 +456,13 @@ class AutoCandidateScores(_AutoModel):
     lexical: StrictFloat = Field(ge=0.0, le=1.0)
     fusion: StrictFloat = Field(ge=0.0, le=1.0)
     pool_rank: StrictInt = Field(ge=1)
+    # Decision 558: the query-to-image cosine and rank, and whether that hit alone cleared the
+    # channel floor. Absent (and outside the digest) when the image channel is off.
+    image_cosine: StrictFloat | None = Field(
+        default=None, ge=-1.0, le=1.0, exclude_if=lambda value: value is None
+    )
+    image_rank: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    image_eligible: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class AutoBundleEntry(_AutoModel):
@@ -838,7 +851,13 @@ def resolve_keyword(
             raise AutoBundleError(
                 500, "auto_bundle_concept_unexpected", "A keyword without a concept has assets."
             )
-        pool = tuple(item for item in ranked if item.raw_cosine >= policy.min_dense_cosine)
+        # An image-channel hit enters on its own floor (``image_eligible``); the text floor
+        # still decides every other record. Both leave through the same gates below.
+        pool = tuple(
+            item
+            for item in ranked
+            if item.raw_cosine >= policy.min_dense_cosine or item.image_eligible
+        )
     else:
         if allowed_assets is None:
             raise AutoBundleError(
@@ -1414,6 +1433,12 @@ def _entry(accepted: _Accepted, blob: AutoBundleBlob, rank: int) -> AutoBundleEn
             lexical=accepted.scored.lexical_score,
             fusion=accepted.scored.fusion_score,
             pool_rank=accepted.pool_rank,
+            image_cosine=accepted.scored.image_cosine,
+            image_rank=accepted.scored.image_rank,
+            # Recorded only for a record the channel scored, so a channel-off bundle is unchanged.
+            image_eligible=(
+                accepted.scored.image_eligible if accepted.scored.image_cosine is not None else None
+            ),
         ),
         identity_key=accepted.identity_key,
         annotations=accepted.annotations,
@@ -1484,7 +1509,20 @@ def _validate_resolution(bundle: AutoReferenceBundle, keyword: AutoKeywordResolu
         # The cosine floor is the one rule a concept keyword skips (its candidates come from the
         # bound concept, not from the score); every other check below applies to it unchanged.
         if keyword.concept_id is None and entry.scores.raw_cosine < threshold.min_dense_cosine:
-            raise ValueError("a bundle entry is below the raw-cosine threshold")
+            # Only an image-channel hit that cleared the frozen channel floor may sit below it.
+            channel = threshold.image_channel
+            scores = entry.scores
+            if not (
+                channel is not None
+                and scores.image_eligible is True
+                and scores.image_cosine is not None
+                and scores.image_cosine >= channel.min_cosine
+            ):
+                raise ValueError("a bundle entry is below the raw-cosine threshold")
+        if entry.scores.image_cosine is not None and threshold.image_channel is None:
+            raise ValueError(
+                "a bundle entry has an image score but its threshold set has no channel"
+            )
         if not (entry.blob.blob_id == binding.reference_sha256 == entry.candidate.reference_sha256):
             raise ValueError("a bundle entry blob is not its reference digest")
         if entry.rights.policy_id != entry.candidate.rights_policy_id:

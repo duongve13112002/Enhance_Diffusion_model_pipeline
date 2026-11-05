@@ -196,6 +196,7 @@ def make_ledger(
         }
     )
     return ledger_from_planner_payload(
+        edit_instruction=False,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         original=original,
@@ -2899,6 +2900,36 @@ def test_profiles_declare_placement_and_dev_enables_it_conservatively() -> None:
         RuntimeSettings.model_validate(multiple_groups)
 
 
+def test_the_placement_worst_case_must_stay_strictly_below_the_planning_stage() -> None:
+    # R3-CI-FIX11: the runtime admits a placement call only while ``elapsed + worst case`` stays
+    # within the stage budget (audit_service ``_place_missing_objects``), so a worst case equal
+    # to the stage deadline can never be admitted after any time has passed. Validation refuses
+    # that edge instead of accepting a profile whose placement calls always end as
+    # ``placement_deadline_exceeded``.
+    # The dev profile is used: linux-h200 reaches the planner-deadline floor of the planning
+    # stage before this edge.
+    raw = _raw("configs/dev.yaml")
+    placement = raw["placement_planning"]
+    worst_case = (
+        placement["max_placements_per_audit"]
+        * (1 + placement["max_schema_repairs"])
+        * placement["request_timeout_seconds"]
+    )
+    assert raw["correction"]["service"]["planning_timeout_seconds"] > worst_case  # the profile
+    raw["correction"]["service"]["planning_timeout_seconds"] = worst_case + 1.0
+    below = RuntimeSettings.model_validate(raw)  # one step below the edge: accepted
+    assert below.correction is not None
+    assert below.correction.service.planning_timeout_seconds == worst_case + 1.0
+
+    raw["correction"]["service"]["planning_timeout_seconds"] = worst_case
+    with pytest.raises(ValueError, match="must stay below the correction planning stage deadline"):
+        RuntimeSettings.model_validate(raw)  # exactly at the edge: refused
+
+    raw["correction"]["service"]["planning_timeout_seconds"] = worst_case - 1.0
+    with pytest.raises(ValueError, match="must stay below the correction planning stage deadline"):
+        RuntimeSettings.model_validate(raw)  # beyond the edge: still refused
+
+
 # Tool documents name their own schema (a runtime profile declares none): the live-run
 # preflight profiles (R3-GPU-PREFLIGHT, ``extra=forbid``) are not runtime profiles.
 TOOL_SCHEMAS = frozenset({"gpu-preflight-profile/1"})
@@ -2953,9 +2984,14 @@ def test_placement_worst_case_must_fit_the_planning_stage_deadline() -> None:
         60.0,
     )
     assert RuntimeSettings.model_validate(payload).placement_planning is not None
-    # The widest call the vision timeout allows (120 s) fills the stage exactly: 1 x 2 x 120.
+    # The widest call the vision timeout allows (120 s) needs 1 x 2 x 120 = 240 s. R3-CI-FIX11:
+    # the bound is strict (the runtime never admits a worst case equal to the remaining budget),
+    # so the 240 s stage is refused and one second more is accepted.
     widest = copy.deepcopy(payload)
     widest["placement_planning"]["request_timeout_seconds"] = 120.0
+    with pytest.raises(ValueError, match="must stay below the correction planning stage deadline"):
+        RuntimeSettings.model_validate(widest)
+    widest["correction"]["service"]["planning_timeout_seconds"] = 241.0
     assert RuntimeSettings.model_validate(widest).placement_planning is not None
     tighter = copy.deepcopy(widest)
     tighter["correction"]["service"]["planning_timeout_seconds"] = 239.0

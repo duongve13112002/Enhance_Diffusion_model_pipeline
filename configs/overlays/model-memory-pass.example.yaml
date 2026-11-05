@@ -20,7 +20,11 @@
 #   verification or audit, distinct per local confirmer); `claude` has `vlm_stage: null`, books
 #   its calls in the primary Haiku arm window under the role model_memory_confirm, needs
 #   policy.allow_cloud and claude.sdk_max_retries: 0, and its model_id equals
-#   claude.escalation.model_id. `gemini` never attests (decision 475) and is refused at load.
+#   claude.escalation.model_id. `gemini` (decision 555, 1B) books its calls in the gemini_vlm
+#   window under the stage model_memory (the window must list it, with send_images), has
+#   `vlm_stage: null` and its model_id equals gemini_vlm.model. A confirmation lifts a cap toward a
+#   pass, so each cloud confirmer is an attestation: its provider must be listed in
+#   verification.attesting_providers (decision 537) or the profile is refused at load.
 #   `model_id` is exact ASCII and must equal the model the service reports serving.
 # - min_confirmers: the minimum LENGTH of the confirmer list (2 <= n <= len(confirmers)). It is a
 #   floor, never a K-of-N quorum: every configured confirmer must still say `recognised`.
@@ -36,6 +40,8 @@
 # The byte-pinned legacy windows (decisions 412, 429, 439, 451) never grant it, so a live run
 # needs a NEW authorizing decision, its job manifest and the user's per-run go (decision 365).
 # The numbers below are examples.
+verification:
+  attesting_providers: [local, claude]
 generation_pipeline:
   model_memory_pass:
     mode: "on"

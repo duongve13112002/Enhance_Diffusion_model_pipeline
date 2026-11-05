@@ -74,6 +74,10 @@ GATE_EXPECTED = Counter(
         ("openai_images_editor.py", "_multipart_file", "ReferenceWireValue"): 1,
         ("gemini_editor.py", "_image_block", "ReferenceWireValue"): 1,
         ("qwen_client.py", "_build_inline_messages", "ReferenceWireValue"): 1,
+        # Decision 555 (1A): the Gemini reference judge hands the guarded bundle images to the
+        # provider only inside the release gate (one release per judge call, in ``_call``).
+        ("reference_judge_providers.py", "_call", "release_to_transport"): 1,
+        ("reference_judge_providers.py", "_call", "ReferenceWireValue"): 1,
     }
 )
 GATE_NAMES = {row[2] for row in GATE_EXPECTED}
@@ -89,6 +93,7 @@ GATE_CONSUMER_MODULES = (
     "gemini_editor.py",
     "openai_images_editor.py",
     "qwen_client.py",
+    "reference_judge_providers.py",
     "visual_composition.py",
     "visual_verifier.py",
 )

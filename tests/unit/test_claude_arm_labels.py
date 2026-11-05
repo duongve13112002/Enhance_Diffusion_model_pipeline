@@ -60,6 +60,7 @@ ARM_ROLES = (
     "concept_select_primary",
     "reference_verify_primary",  # R3-REFVERIFY-B: the reference verifier shares the arm's label
     "model_memory_confirm",  # T-E2f: the model-memory confirmer shares the arm's label
+    "sam_concept",  # T-VLM-GAPS-1B: the SAM English-concept call shares the arm's label
 )
 
 

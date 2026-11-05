@@ -45,6 +45,16 @@
     "byte_cap": "check_witness refuses a file larger than 4096 bytes before reading it"
   },
   {
+    "file": "audit_provider_clients.py",
+    "function": "_inline_protocol_revision",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(user_text, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The code-built user payload of an inline audit prompt (decision 555) is read only for its protocol_revision label; any refusal, wrong shape or depth leaves the label out (fail closed)."
+  },
+  {
     "file": "auto_reference_artifacts.py",
     "function": "decode_reply",
     "parser": "loads_bounded",
@@ -532,6 +542,16 @@
     "reason": "Knowledge-service concept-pool response: read under the configured byte cap, then decoded at the request-wire depth with duplicate keys and non-finite constants refused; any failure maps to a closed pool error code. R3-ROUTE-A-W2."
   },
   {
+    "file": "concept_provider_clients.py",
+    "function": "request_validated",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(reply.content, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The cloud SAM concept reply text (decision 555 part 1B) uses the shared bounded JSON guard before the concept validator; a depth refusal or any invalid shape ends as the closed reply_invalid code with the raw reply kept for the ledger (fail closed, never a concept)."
+  },
+  {
     "file": "concept_retrieval_client.py",
     "function": "_error_code",
     "parser": "loads_bounded",
@@ -880,6 +900,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Re-encoded subtree of a stored authorization artifact, itself read by loads_bounded at MAX_STORED_JSON_DEPTH; the same ceiling bounds the revalidating CountSourceRecord parse (decision 304, mirrors count_removal.stored_removal_source)."
+  },
+  {
+    "file": "count_source_counter.py",
+    "function": "_one",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(reply.content, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Gemini SOURCE-count reply (decision 555 1A part A): the provider's response cap bounds the bytes and the request wire depth bounds the nesting before the strict {count} contract parse; any failure is counter_failed, never repaired."
   },
   {
     "file": "diacritics_restoration.py",
@@ -2195,6 +2225,16 @@
     "byte_cap": "OpenAIEmbeddingConfig.max_response_bytes via the bounded transport"
   },
   {
+    "file": "openai_embeddings.py",
+    "function": "create_image_embeddings",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
     "file": "openai_images_editor.py",
     "function": "edit_image",
     "parser": "self._client.images.edit",
@@ -2235,6 +2275,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Stored planning artifact read stays behind the store artifact boundary; MAX_STORED_JSON_DEPTH bounds parsing and the unique object-pairs hook rejects duplicate keys before the placer identities are read."
+  },
+  {
+    "file": "planner_failure_replay.py",
+    "function": "load_saved_reply",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Offline replay of a record written by planner_failure_capture; the CLI reads it with a byte bound first, MAX_STORED_JSON_DEPTH bounds parsing, and the schema tag and digest are checked before any field is used."
   },
   {
     "file": "preservation_calibration.py",
@@ -2571,6 +2621,26 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "qwen3_vl_embedding_artifacts.py",
+    "function": "load_qwen3_vl_snapshot_contract",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded((snapshot / 'config_sentence_transformers.json').read_text(encoding='utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard on a file of a snapshot whose size and hash the verified artifact manifest already pinned."
+  },
+  {
+    "file": "qwen3_vl_embedding_artifacts.py",
+    "function": "load_qwen3_vl_snapshot_contract",
+    "parser": "loads_bounded",
+    "ordinal": 2,
+    "call": "loads_bounded((snapshot / '1_Pooling' / 'config.json').read_text(encoding='utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit MAX_STORED_JSON_DEPTH guard on a file of a snapshot whose size and hash the verified artifact manifest already pinned."
   },
   {
     "file": "qwen_client.py",

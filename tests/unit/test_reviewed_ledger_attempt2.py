@@ -354,6 +354,7 @@ def test_property_terminal_proof_binds_exact_untrusted_ledger(
         None
         if state == "missing"
         else ledger_from_planner_payload(
+            edit_instruction=False,
             original=original,
             enhanced=None,
             payload=payload,

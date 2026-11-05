@@ -312,6 +312,7 @@ class MergedEditPlanner:
                 target=self._target,
                 allow_cloud=planning.allow_cloud,
                 escalation_job_id=planning.escalation_job_id,
+                edit_instruction=planning.edit_instruction,
             )
         )
         return MergedEditPlan(

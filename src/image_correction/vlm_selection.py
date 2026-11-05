@@ -15,9 +15,11 @@ from pydantic import (
     StrictFloat,
     StrictInt,
     StrictStr,
+    field_validator,
     model_validator,
 )
 
+from image_correction.call_limits import CallLimit, fits_within
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 
 from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
@@ -26,6 +28,7 @@ from .model_artifacts import (
     APPROVED_QWEN_MODEL_ID,
     APPROVED_VLM_GGUF_IDENTITIES,
 )
+from .vlm_provider_ids import PROVIDER_GEMINI, PROVIDER_LOCAL, profile_provider_id
 from .vlm_served_identity import RUNTIME_SERVED_PROOFS, served_text_matches
 
 VlmRole = Literal["planner", "prompt_enhancer", "concept_cards"]
@@ -272,6 +275,16 @@ class PromptEnhancementSettings(SelectionModel):
     # configured role rewrites the prompt and the R-187 ledger check must pass.
     mode: EnhancementMode
     verify_caller_supplied: StrictBool
+    # Decision 555 (1A): who runs the enhancer role. ``local`` is the configured VLM role;
+    # ``gemini`` is the ``prompt_enhancement`` stage of the ``gemini_vlm`` window (text only, no
+    # local call and no fallback to another provider). ``claude`` is refused here: Claude stays
+    # the decision-236 escalation, never a primary. Required in every profile (no default).
+    provider_id: StrictStr
+    # Decision 555 (1A) fix round 1: the per-job call limit of the Gemini prompt_enhancement
+    # stage (rewrite plus ledger extraction), passed to the ledger as the stage role cap. An
+    # integer of at least one, or an explicit null (unlimited; the window, day, stage and USD
+    # caps still hold). Required in every profile; read only when provider_id is gemini.
+    gemini_max_calls_per_job: CallLimit
     # Capability-bound (protocol-bound in the le= inventory): the enhancer makes exactly one rewrite
     # call and one ledger-extraction call and has no repair loop, so the declared budget cannot
     # honestly be anything else. The bounds are the constants the call site uses
@@ -292,6 +305,18 @@ class PromptEnhancementSettings(SelectionModel):
     )
     # Completion budget of every call of the enhancer role, ledger extraction included.
     max_output_tokens: StrictInt = Field(ge=1)
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_a_current_primary_provider(cls, value: object) -> str:
+        # Exact spelling of a current id only (a retired alias is named and refused, never mapped).
+        provider = profile_provider_id(value, field="vlm.enhancement.provider_id")
+        if provider not in (PROVIDER_LOCAL, PROVIDER_GEMINI):
+            raise ValueError(
+                f"vlm.enhancement.provider_id must be {PROVIDER_LOCAL} or {PROVIDER_GEMINI} "
+                "(Claude is the escalation of the local enhancer, never a primary)"
+            )
+        return provider
 
     @model_validator(mode="before")
     @classmethod
@@ -319,6 +344,13 @@ class PromptEnhancementSettings(SelectionModel):
             )
         if self.verify_caller_supplied and self.mode != "caller_supplied":
             raise ValueError("vlm.enhancement.verify_caller_supplied requires mode caller_supplied")
+        if self.provider_id == PROVIDER_GEMINI and not fits_within(
+            calls, self.gemini_max_calls_per_job
+        ):
+            raise ValueError(
+                "vlm.enhancement.gemini_max_calls_per_job must hold the rewrite and verification "
+                "calls"
+            )
         return self
 
 

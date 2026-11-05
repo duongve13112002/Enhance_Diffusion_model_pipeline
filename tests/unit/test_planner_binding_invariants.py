@@ -1023,6 +1023,7 @@ def test_the_requested_edit_flag_does_not_leak_across_segments() -> None:
         ],
     }
     ledger = ledger_from_planner_payload(
+        edit_instruction=False,
         original=env(text),
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(body),

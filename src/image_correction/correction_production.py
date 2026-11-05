@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -140,6 +141,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.user_mask import USER_MASK_EDITOR_UNSUPPORTED, order_routes_for_user_mask
 from image_correction.vlm_prompts import ImageManifestEntry
+from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 from image_correction.wait_limits import bounded_int32, bounded_wait
 
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
@@ -660,8 +662,8 @@ def apply_production_app_extensions(context: ProductionAppContext) -> None:
 
 
 def _count_route_reader(resolved: ResolvedRuntimeSettings) -> CountRouteReader | None:
-    """R-256: the reader of an attesting ``claude``, ``sam`` or ``agreement`` route, else
-    ``None`` (route ``vlm`` reads in the job's own verification).
+    """R-256: the reader of an attesting ``claude``, ``gemini``, ``sam`` or ``agreement`` route,
+    else ``None`` (route ``vlm`` reads in the job's own verification).
 
     Inert until a job reads (no credential, no model start, no request). An agreement
     reads with its non-vlm members' readers, in member order.
@@ -684,7 +686,8 @@ def _count_route_reader(resolved: ResolvedRuntimeSettings) -> CountRouteReader |
 
 
 def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteReader:
-    """One counter's production reader (``claude`` or ``sam``); ``ValueError`` otherwise."""
+    """One counter's production reader (``claude``, ``gemini`` or ``sam``); ``ValueError``
+    otherwise."""
 
     if kind == "claude":
         from image_correction.claude_count_route import claude_count_reader_from_settings
@@ -696,6 +699,17 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
         # Production readings name their job directly (``verify_for_job``).
         return ClaudeCountRouteReader(
             claude_count_reader_from_settings(resolved, job_id_of=unbound_job)
+        )
+    if kind == "gemini":
+        # Lazy: the Gemini provider imports the SDK, so only a gemini route pays for it.
+        from image_correction.count_route_reading import GeminiCountRouteReader
+        from image_correction.gemini_count_route import gemini_count_reader_from_settings
+
+        def unbound_gemini_job(_request: object) -> str:
+            raise CorrectionProductionError("count route readings name their job explicitly")
+
+        return GeminiCountRouteReader(
+            gemini_count_reader_from_settings(resolved, job_id_of=unbound_gemini_job)
         )
     if kind == "sam":
         from image_correction.count_qualification import (
@@ -712,12 +726,24 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             if resolved.settings.count_verification is None
             else (resolved.settings.count_verification.sam)
         )
-        if sam is None or sam.concept_timeout_seconds is None:
-            raise ValueError("count_verification.sam with concept_timeout_seconds is required")
+        if sam is None or sam.concept_timeout_seconds is None or sam.concept_provider_id is None:
+            raise ValueError(
+                "count_verification.sam with concept_timeout_seconds and concept_provider_id "
+                "is required"
+            )
+        concept_client: Callable[[], AbstractContextManager[Any]]
         try:
             identity = sam_count_identity(resolved.settings)
             route = sam_route_identity(resolved.settings)
             translator = identity_digest(route["concept"]["translator"])
+            if sam.concept_provider_id == PROVIDER_LOCAL:
+                concept_client = verification_client_context(resolved)
+            else:
+                # Decision 555 (1B): the cloud translator is named by provider and model in the
+                # route identity (the loader refuses ``use: attest`` until a report binds it).
+                from image_correction.concept_provider_clients import cloud_concept_client_factory
+
+                concept_client = cloud_concept_client_factory(resolved)
         except CountQualificationError as error:
             raise ValueError(str(error)) from None
         return SamCountRouteReader(
@@ -725,7 +751,7 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             translator_sha256=translator,
             # The configured segmentation service, one client per request (SAM on demand).
             executor=_support_preview_executor(resolved),
-            concept_client=verification_client_context(resolved),
+            concept_client=concept_client,
             timeout_seconds=float(sam.timeout_seconds),
             concept_timeout_seconds=float(sam.concept_timeout_seconds),
             # The copy guard (decisions 333(2), 339(2)); the route identity binds the same
@@ -955,7 +981,11 @@ def _replan_automatic_placement(
     job deadline)`` and the repairs left by earlier plans. A resumed re-plan reuses its
     stored evidence. Every refusal is a named ``AutomaticRefusal``.
     """
-    from image_correction.audit_service import AuditExecutionError, QwenAuditService
+    from image_correction.audit_service import (
+        AuditExecutionError,
+        QwenAuditService,
+        execution_audit_receipt,
+    )
     from image_correction.automatic_placement import (
         PLACEMENT_REPLAN_UNAVAILABLE,
         PLACEMENT_ROUTE_BINDING_MISMATCH,
@@ -1055,7 +1085,8 @@ def _replan_automatic_placement(
                 if error.code == "placement-replan-deadline-exceeded"
                 else PLACEMENT_REPLAN_UNAVAILABLE,
             ) from None
-        if execution.placement_proposal is None or execution.qwen_live_receipt is None:
+        placement_receipt = execution_audit_receipt(execution)
+        if execution.placement_proposal is None or placement_receipt is None:
             raise AutomaticRefusal(
                 "G02",
                 automatic_reason_for_codes(execution.review_reason_codes, ledger)
@@ -1067,11 +1098,11 @@ def _replan_automatic_placement(
             request_id=request.request_id,
             ledger_sha256=ledger.sha256,
             ledger=ledger,
-            audit_plan_sha256=execution.qwen_live_receipt.plan_sha256,
+            audit_plan_sha256=placement_receipt.plan_sha256,
             placement_proposal=PendingPlacementEvidence.from_execution(
                 execution.placement_proposal
             ),
-            placement_receipt=execution.qwen_live_receipt,
+            placement_receipt=placement_receipt,
             placement_answerers=execution.answerers,
             placement_prompt_sha256=hashlib.sha256(
                 (execution.prompt.system_text + "\0" + execution.prompt.user_text).encode()
@@ -1552,6 +1583,8 @@ def _planning_invocation(
         allow_cloud=request.policy.allow_cloud,
         original_prompt=original,
         enhanced_prompt=enhanced,
+        # The request's typed edit-job marker (decision 561).
+        edit_instruction=request.edit_instruction,
         source_image=PlannerImage(
             image_id=request.source_image_id,
             sha256=request.source_sha256,

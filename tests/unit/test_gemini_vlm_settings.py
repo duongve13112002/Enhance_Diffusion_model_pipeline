@@ -697,7 +697,18 @@ def test_the_override_table_names_every_leaf_but_the_nested_price_tiers() -> Non
 
 
 def test_the_stage_vocabulary_is_exactly_the_adopted_stages() -> None:
-    assert GEMINI_VLM_STAGES == ("concept_select", "edit_planner", "edit_verifier")
+    assert GEMINI_VLM_STAGES == (
+        "concept_select",
+        "edit_planner",
+        "edit_verifier",
+        "audit",
+        "count",
+        "prompt_enhancement",
+        "reference_judge",
+        "reference_verify",
+        "model_memory",
+        "sam_concept",
+    )
     settings = build()
     assert settings.stage_limit("concept_select") == 20
     with pytest.raises(GeminiVlmError):

@@ -244,6 +244,96 @@ def test_the_dry_run_checks_everything_and_sends_nothing(
     assert not (ROOT / ".tmp/never-written").exists()
 
 
+# Decision 547: the two-call e2e-027 retest of the V20 planner prompt, in its own window.
+
+RETEST = "v20-e2e027"
+
+
+def retest_manifest() -> dict[str, Any]:
+    path, sha256, _, _ = ab.DESIGNS[RETEST]
+    return ab.load_manifest(ROOT, pinned_sha256=sha256, path=path)
+
+
+def test_the_retest_manifest_is_a_pinned_two_call_design_on_the_failed_case(
+    tmp_path: Path,
+) -> None:
+    path, sha256, overlay, _ = ab.DESIGNS[RETEST]
+    data = (ROOT / path).read_bytes()
+    assert b"\r" not in data and hashlib.sha256(data).hexdigest() == sha256
+    manifest = retest_manifest()
+    assert manifest["max_calls"] == 2 == len(manifest["order"])
+    assert [case["case_id"] for case in manifest["cases"]] == ["e2e-027"]
+    assert manifest["authorizing_decision"] == "547" and manifest["model_id"] == "claude-haiku-5-5"
+    # The very prompt of the first A/B is retested, under the V20 planner prompt.
+    first = ab.load_manifest(ROOT)
+    scout = {case["case_id"]: case for case in first["cases"]}["e2e-027"]
+    assert manifest["cases"][0]["prompt_sha256"] == scout["prompt_sha256"]
+    assert "'BAKERY'" in ab.resolve_prompts(ROOT, manifest)["e2e-027"]
+    copied = tmp_path / path
+    copied.parent.mkdir(parents=True)
+    copied.write_bytes(data + b" ")
+    with pytest.raises(ab.AbError, match="pinned digest"):
+        ab.load_manifest(tmp_path, pinned_sha256=sha256, path=path)
+    assert overlay is not None and (ROOT / overlay).is_file()
+
+
+@pytest.mark.parametrize("arm", ["medium", "low"])
+def test_the_retest_profiles_validate_and_use_their_own_window(arm: str) -> None:
+    manifest = retest_manifest()
+    overlay = ab.DESIGNS[RETEST][2]
+    raw = ab.arm_profile(ROOT, manifest, arm, window_overlay=overlay)
+    settings = RuntimeSettings.model_validate(raw)
+    ab.check_arm_settings(settings, manifest, arm)
+    claude = settings.claude
+    assert claude is not None
+    assert claude.ledger.max_successful_calls == claude.ledger.role_limits.planner == 2
+    own = "./runs/claude-provider/call-ledger-planner-v20-e2e027-retest.sqlite3"
+    assert claude.ledger.path == own
+    assert claude.evidence_directory == "./runs/claude-provider/evidence-planner-v20-e2e027-retest"
+    # The first A/B window is a different ledger file and stays untouched.
+    first = ab.arm_profile(ROOT, ab.load_manifest(ROOT), arm)
+    assert first["claude"]["ledger"]["path"] != claude.ledger.path
+    assert first["claude"]["evidence_directory"] != claude.evidence_directory
+    assert claude.role_inference.planner.effort == arm and claude.escalation.enabled is False
+
+
+def test_the_retest_window_overlay_sets_only_the_two_paths() -> None:
+    import yaml
+
+    overlay = yaml.safe_load(
+        (ROOT / ab.DESIGNS[RETEST][2]).read_text(encoding="utf-8")  # type: ignore[arg-type]
+    )
+    assert overlay == {
+        "claude": {
+            "ledger": {"path": overlay["claude"]["ledger"]["path"]},
+            "evidence_directory": overlay["claude"]["evidence_directory"],
+        }
+    }
+
+
+def test_the_retest_dry_run_plans_exactly_two_calls_and_sends_nothing(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    assert asyncio.run(ab.run(False, 0, ROOT / ".tmp/never-written", RETEST)) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["mode"] == "dry_run" and report["design"] == RETEST
+    assert [(call["case_id"], call["arm"]) for call in report["planned_calls"]] == [
+        ("e2e-027", "medium"),
+        ("e2e-027", "low"),
+    ]
+    assert report["manifest_sha256"] == ab.DESIGNS[RETEST][1]
+
+
+@pytest.mark.parametrize("calls", [0, 3, -1])
+def test_a_live_retest_without_a_valid_call_cap_stops_before_any_file_or_call(
+    tmp_path: Path, calls: int
+) -> None:
+    with pytest.raises(ab.AbError, match="max-calls"):
+        asyncio.run(ab.run(True, calls, tmp_path / "out", RETEST))
+    assert not (tmp_path / "out").exists()
+
+
 @pytest.mark.parametrize("calls", [0, 21, -1])
 def test_a_live_run_without_a_valid_call_cap_stops_before_any_file_or_call(
     tmp_path: Path, calls: int

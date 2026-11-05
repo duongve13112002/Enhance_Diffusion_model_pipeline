@@ -124,6 +124,7 @@ def build(
     if non_visual:
         body["non_visual"] = [{"segment": 0, "excerpt": item} for item in non_visual]
     return ledger_from_planner_payload(
+        edit_instruction=False,
         original=env(text),
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(body),
@@ -155,7 +156,7 @@ def is_trusted(value: RequirementLedger) -> bool:
 
 
 def test_revision_and_prompt_carry_the_two_worked_examples() -> None:
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V19"
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V22"
     prompt = render_requirement_planner_prompt(
         invocation(),
         attempt=PlannerAttemptKind.NORMAL,

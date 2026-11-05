@@ -16,6 +16,7 @@ import pytest
 
 import image_correction.correction_review_operator as operator
 import tests.unit.test_automatic_add_mint as mint_tests
+from image_correction.audit_receipt import audit_receipt_view
 from image_correction.automatic_placement import (
     PLACEMENT_ROUTE_KEY,
     PlacementRoute,
@@ -56,11 +57,10 @@ class Replanned(Minted):
     def stub_receipt_reread(self) -> None:
         """Labelled double of the on-disk re-read; records the route it was asked for."""
 
-        def record(
-            _resolved: Any, receipt: Any, _output_dir: str, *, replan_route: int = 0
-        ) -> None:
+        def record(_resolved: Any, receipt: Any, _output_dir: str, *, replan_route: int = 0) -> Any:
             self.verified.append(receipt)
             self.routes.append(replan_route)
+            return audit_receipt_view(receipt)  # what the real verifier returns
 
         self.monkeypatch.setattr(operator, "_verify_planner_receipt", record)
 

@@ -30,13 +30,14 @@ DINO = "configs/services/dino-dev-8gb.example.yaml"
 SURYA = "configs/services/ocr-surya-dev-8gb.example.yaml"
 PADDLE = "configs/services/ocr-paddle-dev-8gb.example.yaml"
 SAM3 = "configs/services/sam3.example.yaml"
+EMBEDDING = "configs/services/embedding-qwen3-vl.example.yaml"
 MEASURED_TOTAL = 8_546_942_976  # nvidia-smi 8151 MiB (task file, B2 progress 1)
 
 
 @pytest.fixture
 def root(project_root: Path, project_tmp: Path) -> Path:
     owned = project_tmp / "host-root"
-    for relative in (HOST, DINO, SURYA, PADDLE, SAM3):
+    for relative in (HOST, DINO, SURYA, PADDLE, SAM3, EMBEDDING):
         target = owned / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((project_root / relative).read_bytes())
@@ -220,6 +221,92 @@ def test_an_ocr_member_its_own_service_would_refuse_fails_the_set(root: Path) ->
     )
     with pytest.raises(HostServiceSetError, match="member profile is invalid"):
         validate_host_service_set(resolved(root, DINO, "dino"), "dino")
+
+
+def list_embedding(root: Path, *, without: tuple[str, ...] = ()) -> None:
+    # The committed example leaves host_service_set null (reviews A F-2 / B B-2): the static
+    # check refuses it beside DINO on the measured board. These tests list it explicitly.
+    def member(payload: dict[str, Any]) -> None:
+        payload["members"] = [m for m in payload["members"] if m["profile"] not in without]
+        payload["members"].append(
+            {"profile": "./" + EMBEDDING, "kind": "embedding", "service_id": None}
+        )
+
+    edit(root, HOST, member)
+    edit(
+        root,
+        EMBEDDING,
+        lambda p: p["embedding"]["engine"]["gpu_lease"].update(host_service_set="./" + HOST),
+    )
+
+
+def test_the_committed_embedding_profile_declares_no_host_set(project_root: Path) -> None:
+    payload = yaml.safe_load((project_root / EMBEDDING).read_text(encoding="utf-8"))
+    assert payload["embedding"]["engine"]["gpu_lease"]["host_service_set"] is None
+
+
+def test_the_vl_embedding_beside_dino_exceeds_the_measured_8gb_board(root: Path) -> None:
+    # 7 GiB DINO peak + the embedding's 1 GiB allocator_zero idle CUDA context = 8 GiB, which is
+    # more than the measured 7.96 GiB board: fail closed before serving, no silent co-residency.
+    list_embedding(root)
+
+    with pytest.raises(HostServiceSetError, match="idle members' resident bytes exceed"):
+        validate_host_service_set(resolved(root, EMBEDDING, "embedding"), "embedding")
+
+
+def test_the_vl_embedding_is_admitted_beside_the_ocr_readers_on_the_8gb_board(root: Path) -> None:
+    # Without DINO the OCR readers leave nothing resident (process_exit), so the 7 GiB peak fits.
+    list_embedding(root, without=("./" + DINO,))
+
+    claims = validate_host_service_set(resolved(root, EMBEDDING, "embedding"), "embedding")
+
+    (claim,) = (item for item in claims if item.member.kind == "embedding")
+    assert {item.member.kind for item in claims} == {"embedding", "ocr"}
+    assert claim.gpu_ids == frozenset({0})
+    assert claim.sharing.mode == "host_lease"
+
+
+def test_a_larger_board_admits_the_vl_embedding_beside_dino(root: Path) -> None:
+    # Override: with 8 GiB (7 + 1) available the same set is accepted, so the refusal above
+    # comes from the board total and not from the member.
+    list_embedding(root)
+    edit(root, HOST, lambda p: p["gpus"][0].update(vram_total_bytes=8 * GIB))
+
+    claims = validate_host_service_set(resolved(root, EMBEDDING, "embedding"), "embedding")
+
+    assert {item.member.kind for item in claims} == {"dino", "embedding", "ocr"}
+
+
+def test_a_board_below_the_vl_embedding_peak_is_refused(root: Path) -> None:
+    list_embedding(root, without=("./" + DINO,))
+    edit(root, HOST, lambda p: p["gpus"][0].update(vram_total_bytes=6 * GIB + GIB // 2))
+
+    with pytest.raises(HostServiceSetError, match="exceeds the total"):
+        validate_host_service_set(resolved(root, EMBEDDING, "embedding"), "embedding")
+
+
+def test_an_exclusive_vl_embedding_beside_other_members_is_refused(root: Path) -> None:
+    list_embedding(root, without=("./" + DINO,))
+
+    def exclusive(payload: dict[str, Any]) -> None:
+        payload["embedding"]["engine"]["resources"]["share"] = "exclusive"
+        payload["embedding"]["engine"]["gpu_lease"]["lease_timeout_seconds"] = None
+
+    edit(root, EMBEDDING, exclusive)
+
+    with pytest.raises(HostServiceSetError, match="claimed by more than one service"):
+        validate_host_service_set(resolved(root, EMBEDDING, "embedding"), "embedding")
+
+
+def test_a_vl_embedding_that_names_the_host_but_is_not_listed_is_refused(root: Path) -> None:
+    edit(
+        root,
+        EMBEDDING,
+        lambda p: p["embedding"]["engine"]["gpu_lease"].update(host_service_set="./" + HOST),
+    )
+
+    with pytest.raises(HostServiceSetError, match="not a member"):
+        validate_host_service_set(resolved(root, EMBEDDING, "embedding"), "embedding")
 
 
 def test_a_non_member_cannot_borrow_the_declaration(root: Path) -> None:

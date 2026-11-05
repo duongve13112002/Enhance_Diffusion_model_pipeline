@@ -17,6 +17,35 @@ EMBEDDING_EXAMPLE = "configs/services/embedding.example.yaml"
 # ``configs/dev.yaml`` moved to the external loopback binding (decision 426); this profile
 # carries the same managed block.
 ENGINE_SOURCE_PROFILE = "configs/r1-white-mug-e2e.example.yaml"
+# Decision 560 moved every committed profile to Qwen3-VL-Embedding-2B. The Qwen3-Embedding-0.6B
+# family stays supported and tested, so the helpers below turn the committed engine back into the
+# 0.6B text engine these suites were written for (test-only data, the pinned 0.6B identity).
+LEGACY_QWEN3_ENGINE: dict[str, Any] = {
+    "family": "qwen3_embedding",
+    "model": "Qwen/Qwen3-Embedding-0.6B",
+    "instruction": (
+        "Given an image-correction requirement, retrieve applicable authoritative reference "
+        "evidence."
+    ),
+    "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+    "snapshot_path": (
+        "./models/embeddings/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
+    ),
+    "dtype": "float16",
+}
+
+
+# The committed default (decision 560) as engine overrides over the 0.6B text engine above.
+QWEN3_VL_TEXT_ENGINE: dict[str, Any] = {
+    "family": "qwen3_vl_embedding",
+    "model": "Qwen/Qwen3-VL-Embedding-2B",
+    "instruction": "Retrieve images or text relevant to the user's query.",
+    "revision": "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda",
+    "snapshot_path": (
+        "./models/embeddings/qwen3-vl-embedding-2b-9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda"
+    ),
+    "dtype": "bfloat16",
+}
 
 
 def swap_in_managed_knowledge_embedding(payload: dict[str, Any], project_root: Path) -> None:
@@ -30,7 +59,7 @@ def swap_in_managed_knowledge_embedding(payload: dict[str, Any], project_root: P
     source = load_runtime_settings(ENGINE_SOURCE_PROFILE, project_root).settings.model_dump(
         mode="python"
     )
-    payload["knowledge"]["embedding"] = source["knowledge"]["embedding"]
+    payload["knowledge"]["embedding"] = {**source["knowledge"]["embedding"], **LEGACY_QWEN3_ENGINE}
     payload["knowledge"]["embedding_service"] = source["knowledge"]["embedding_service"]
 
 
@@ -65,7 +94,7 @@ def embedding_service_payload(
         mode="python"
     )
     section = payload["embedding"]
-    section["engine"] = source["knowledge"]["embedding"]
+    section["engine"] = {**source["knowledge"]["embedding"], **LEGACY_QWEN3_ENGINE}
     section["api"] = source["knowledge"]["embedding_service"]
     section["engine"].update(engine or {})
     section["api"].update(api or {})

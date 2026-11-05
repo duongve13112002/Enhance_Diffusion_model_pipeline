@@ -425,7 +425,14 @@ class DurableCorrectionDispatcher:
         source: bytes,
         actor_id: str,
         user_mask: bytes | None = None,
+        *,
+        edit_entry: bool = False,
     ) -> CorrectionSubmission:
+        # Decision 562: the edit-job marker switches the ledger fold on, so only the Images
+        # Edit entry (``edit_entry=True``) may submit it and it always does; the generic
+        # route (default False) refuses a marked request, and an unmarked Images Edit one.
+        if (envelope.request.edit_job is not None) != edit_entry:
+            raise ValueError("edit_job is set exactly by the Images Edit entry")
         if IN_PROCESS_JOB_ID.fullmatch(envelope.request.request_id) is not None:
             raise ValueError("correction job id is reserved for in-process submissions")
         return await self._submit(envelope, source, actor_id, None, user_mask)
@@ -454,6 +461,7 @@ class DurableCorrectionDispatcher:
         request = envelope.request
         if (
             IN_PROCESS_JOB_ID.fullmatch(request.request_id) is None
+            or request.edit_job is not None
             or envelope.reference_bundle is not None
             or request.explicit_reference_ids
         ):

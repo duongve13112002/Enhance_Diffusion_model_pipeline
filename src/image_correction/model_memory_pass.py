@@ -66,7 +66,6 @@ REASON_RECORD_INVALID: Final = "model_memory_record_invalid"
 # Protocol-bound refusal codes of a confirmer list (the text before the colon of a config error).
 CODE_DUPLICATE: Final = "model_memory_confirmer_duplicate"
 CODE_PROVIDERS_NOT_DISTINCT: Final = "model_memory_providers_not_distinct"
-CODE_GEMINI_NEVER_ATTESTS: Final = "model_memory_gemini_never_attests"
 CODE_PROVIDER_UNSUPPORTED: Final = "model_memory_provider_unsupported"
 
 # Protocol-bound id grammar (ASCII only, exact): no whitespace, no format or look-alike character.
@@ -142,13 +141,13 @@ def collision_key(value: str) -> str:
 def provider_refusal(provider_id: object) -> str | None:
     """Why a provider may not be a confirmer, or ``None``.
 
-    A confirmation lifts a cap toward a pass, so it is an attestation: Gemini never attests
-    (decision 475, CLAUDE.md section 10). Only the two image-capable families are composed."""
+    A confirmation lifts a cap toward a pass, so it is an attestation: a cloud provider confirms
+    only when the profile lists it in ``verification.attesting_providers`` (decision 537, checked
+    by ``RuntimeSettings.validate_model_memory_confirmers``). Decision 555 (1B) lets Gemini confirm
+    in its own ``model_memory`` stage; any other id has no image-capable adapter."""
 
-    if provider_id == PROVIDER_GEMINI:
-        return f"{CODE_GEMINI_NEVER_ATTESTS}: gemini never attests (decision 475)"
-    if provider_id not in {PROVIDER_LOCAL, PROVIDER_CLAUDE}:
-        return f"{CODE_PROVIDER_UNSUPPORTED}: only local and claude can confirm"
+    if provider_id not in {PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI}:
+        return f"{CODE_PROVIDER_UNSUPPORTED}: only local, claude and gemini can confirm"
     return None
 
 
@@ -445,7 +444,6 @@ def record_is_intact(record: object, *, job_id: str, candidate_sha256: str) -> b
 
 __all__ = [
     "CODE_DUPLICATE",
-    "CODE_GEMINI_NEVER_ATTESTS",
     "CODE_PROVIDERS_NOT_DISTINCT",
     "CODE_PROVIDER_UNSUPPORTED",
     "FAILED",

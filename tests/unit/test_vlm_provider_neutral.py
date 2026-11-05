@@ -72,6 +72,7 @@ from image_correction.vlm_providers import (
     provider_from_registry,
 )
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.vl_binding_history import revert_vl_binding_payload
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_claude_escalation import merged
 
@@ -692,18 +693,63 @@ POST_R1_DIGESTS = {
 # a5d1ed08..., pc_r1 454a933f..., pc_r2 d9554ec9..., linux-h200+arm412 815474b2.... The test sets
 # the cap back to 8192 (``_revert_decision_540``) and every older pin still reproduces (checked).
 MERGED_DIGESTS = {
-    "dev+bare": "017c975976e94a8538175b2d4a8c0de2407c411fa5584e1387d015ab302680a6",
-    "dev+arm412": "524180ce16f13d84cec5bb359d1fb35509689ca9aa6b6d00b333525296049126",
-    "dev+base439": "0d315fdf98927d4ffafabee698425a1cd3aff6491af8f3c0af4453b1cd886d0a",
-    "dev+pc_r1": "f3b61a35fce3a8e8c1fcb20f84548a6edf6aa500d8fdf80a94a56b3900752efb",
-    "dev+pc_r2": "ddeefa075d507af622975a48c86a55a4ac9fee39461345159c175f488ffec939",
-    "dev+local": "1f5876edd0ca77a1ea4791d0d373b1d68929846cc04051cfc068e37d5b77e3ea",
+    # Decision 566 (T-VL-EMBED): the dense gate ``knowledge.auto_bundle.min_dense_cosine`` 0.75 ->
+    # 0.42 moved all eight alone; the test puts 0.75 back with the binding revert below (digests
+    # before: dev+bare 176cfa2b..., arm412 66e55f44..., base439 70c479f5..., pc_r1 24f9feec...,
+    # pc_r2 fd625507..., local 48087746..., linux-h200+bare 4141e347..., arm412 4a9f95a9...).
+    # Decision 560 (T-VL-EMBED): the committed knowledge embedding binding (Qwen3-VL-Embedding-2B,
+    # service port 8099) moved all eight alone; the test reverts it (tests/support/
+    # vl_binding_history.py) right after the image-channel key. Digests before: dev+bare
+    # 3cc4ec1f..., arm412 394050b9..., base439 0e45cacc..., pc_r1 419358c5..., pc_r2 68156726...,
+    # local 8988cfb7..., linux-h200+bare eec2b9c6..., arm412 d8ac816f....
+    # T-VL-EMBED (decision 558): the required ``knowledge.image_channel`` key (null, off) moved
+    # all eight alone; the test deletes it first, so every older pin still reproduces (the
+    # digests before: dev+bare 8e415198..., arm412 d0622eec..., base439 f12462ea..., pc_r1
+    # 178eb5b4..., pc_r2 7acd3778..., local f1383856..., linux-h200+bare 8a70712b..., arm412
+    # b9a72f8c...).
+    # T-AUDIT-NEUTRAL (decision 555): the required ``requirement_planner.audit_provider_id`` (local)
+    # and ``audit_failure_capture`` (off, a ``runs/`` directory, a byte cap) leaves moved all eight
+    # alone; the test deletes both first, so every older pin still reproduces (the digests before:
+    # dev+bare b6109fa4..., arm412 cd99f66e..., base439 6a23e585..., pc_r1 6ca29916..., pc_r2
+    # ace66331..., local 9ae723ec..., linux-h200+bare 26361440..., arm412 03dbb0b0...).
+    # T-SCHEMA-DIAG (decision 551): the required ``requirement_planner.schema_failure_capture``
+    # leaf moved all eight alone; the test deletes it next, so every older pin still reproduces
+    # (the digests before: dev+bare 4ba2789f..., arm412 52bc64be..., base439 a74219a5...,
+    # pc_r1 44cad68a..., pc_r2 86ecd380..., local c2afb6b6..., linux-h200+bare a472872b...,
+    # arm412 227ce459...).
+    # T-VLM-GAPS-1A (decision 555 part 1A): the required ``vlm.enhancement.provider_id`` (local)
+    # moved all eight alone; the test deletes it first, so every older pin still reproduces (the
+    # digests before: dev+bare 8e415198..., arm412 d0622eec..., base439 f12462ea..., pc_r1
+    # 178eb5b4..., pc_r2 7acd3778..., local f1383856..., linux-h200+bare 8a70712b..., arm412
+    # b9a72f8c...).
+    # T-VLM-GAPS-1A fix round 1 (decision 457, review A-F5): the required limit leaves
+    # ``vlm.enhancement.gemini_max_calls_per_job`` and ``correction.references.
+    # judge_max_calls_per_job`` (both ``null``) moved all eight alone; the test deletes both
+    # right after ``provider_id``, so every older pin still reproduces (the digests before:
+    # dev+bare 9ce1b288..., arm412 7253b3f1..., base439 343bc25d..., pc_r1 37bc099b..., pc_r2
+    # 413b59bd..., local f4459190..., linux-h200+bare 153a7e4e..., arm412 d63d4ee3...).
+    # T-VLM-GAPS-1B (decision 555 part 1B): the required ``reference_verification.
+    # max_calls_per_job`` (null; generation pipeline only) and the ``sam_concept`` role_inference
+    # row moved all eight alone; the test deletes both first, so every older pin still reproduces
+    # (the digests before: dev+bare d9cc3eac..., arm412 f1870757..., base439 a5a3cadd..., pc_r1
+    # f27a7658..., pc_r2 288a936f..., local 30baa5dc..., linux-h200+bare c691729c..., arm412
+    # 92488cb8...).
+    # Integration T-MERGE-VL (vl-embed into the 1A/1B batch): all eight pins below are the combined
+    # values. Dropping ``image_channel``, the engine binding and the 0.42 gate reproduces the batch
+    # pins (dev+bare ea5c6f3e..., linux-h200+bare 977e46d9...); dropping the 1A and 1B leaves
+    # reproduces the vl-embed pins (99728286..., 0336460f...); the test below drops both groups.
+    "dev+bare": "c6a8cefdf56b7b3621a876f484b56ca0063310c7bb1a7cc83735f39465db58e5",
+    "dev+arm412": "1dd9c17206680998f052f3a776027aa8000ecabace8c983f24b09a86d4eeb420",
+    "dev+base439": "e0d24a4860a1eca2e1aa57095674b4e0079580e70aabc6dab20d55920884d330",
+    "dev+pc_r1": "70ba5899db4784b3f2b108d620417a3d38127e92c7ce34b85a8e150a6d6fc39e",
+    "dev+pc_r2": "160d84ec50cfd30af43a59a1712ee5dc48d1966d0ea12211d4ecbae8fbb96089",
+    "dev+local": "c19b36493163b753217f6019cd71440b05438a5f309e688b9542693f4d576ebd",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "e3e0e0b63988307beda5d306172a4806f4a5da4dfcc2f8ece3dbe524ee251306",
-    "linux-h200+arm412": "787023a6690f23ea143a9d014f746cba68b123a6ff8acf7b63f027cef5d2c187",
+    "linux-h200+bare": "117d33e4b58c386485880b376b32de514aafadad8a5ed1b3e90ff643ccc35428",
+    "linux-h200+arm412": "203b4845fd9af25f4490ebe77aec3dfad77a8edf1926140eb1892b662aa45df7",
 }
 # The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition; since
 # decision 540 they still carry the per-role inference table (the test reverts it afterwards).
@@ -818,9 +864,52 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
     payload = runtime_settings_identity_payload(settings)
+    # T-VLM-GAPS-1B (decision 555 part 1B): the required ``reference_verification.
+    # max_calls_per_job`` (null) and the ``sam_concept`` row of the Claude inference table are the
+    # last keys; deleting both reproduces the pins before them.
+    if payload.get("generation_pipeline") is not None:
+        verification = payload["generation_pipeline"]["retrieval"]["reference_verification"]
+        assert verification["max_calls_per_job"] is None
+        del verification["max_calls_per_job"]
+    assert "sam_concept" in payload["claude"]["role_inference"]
+    del payload["claude"]["role_inference"]["sam_concept"]
+    # T-VLM-GAPS-1A (decision 555 part 1A): the enhancement provider (local) is the last key.
+    assert payload["vlm"]["enhancement"]["provider_id"] == "local"
+    del payload["vlm"]["enhancement"]["provider_id"]
+    # T-VLM-GAPS-1A fix round 1 (decision 457): the two required limit leaves (explicit null) are
+    # the keys after it; deleting both reproduces the pins before them.
+    assert payload["vlm"]["enhancement"]["gemini_max_calls_per_job"] is None
+    del payload["vlm"]["enhancement"]["gemini_max_calls_per_job"]
+    # An inert (``off``) references block is omitted from the identity payload, so it may be absent.
+    references = payload["correction"].get("references")
+    if references is not None:
+        assert references["judge_max_calls_per_job"] is None
+        del references["judge_max_calls_per_job"]
+
+    # T-VL-EMBED (decision 558): the required ``knowledge.image_channel`` key (explicit null) is
+    # the last key; deleting it reproduces the pins of every older table below.
+    assert payload["knowledge"]["image_channel"] is None
+    del payload["knowledge"]["image_channel"]
+    # Decision 560: the committed embedding binding (Qwen3-VL-Embedding-2B, port 8099) is put
+    # back to the 0.6B one (family, model, backend revision, port) for the same older tables.
+    revert_vl_binding_payload(payload)
+    # T-SCHEMA-DIAG (decision 551): the required planner capture leaf (off, a ``runs/`` directory)
+    # is the last key of every composition that has a planner.
+    planner = payload.get("requirement_planner")
+    if planner is not None:
+        # T-AUDIT-NEUTRAL (decision 555): the audit provider (local) and the audit capture leaf
+        # (off) are the last keys; deleting both reproduces the pins of decision 551.
+        assert planner["audit_provider_id"] == "local"
+        assert planner["audit_failure_capture"]["enabled"] is False
+        del planner["audit_provider_id"], planner["audit_failure_capture"]
+        assert planner["schema_failure_capture"]["enabled"] is False
+        del planner["schema_failure_capture"]
     # T-RETRIEVAL-UNTRUSTED (decisions 531, 532): the required untrusted-ledger block is the last
     # key; deleting it reproduces the digest the composition had before it.
     del payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]
+    # T-V20-ENH (decision 547): the required ledger-recheck switch (false) is deleted here too, so
+    # the PRE_UNTRUSTED digests below are the ones before both keys.
+    del payload["generation_pipeline"]["enhancement"]["claude_ledger_recheck"]
     assert canonical_sha256(payload) == PRE_UNTRUSTED_DIGESTS[key]
     # Decision 540: the per-role inference table and the 16384 cap are the only other keys.
     _revert_decision_540(payload)

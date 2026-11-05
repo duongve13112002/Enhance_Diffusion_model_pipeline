@@ -1627,6 +1627,8 @@ def planner_stage(
                 max_atomic_excerpt_units=max_atomic_excerpt_units,
                 min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
                 max_uncovered_unit_fraction=max_uncovered_unit_fraction,
+                # T-LEDGER-FOLD: a diagnostic case carries no job kind; the fold stays off.
+                edit_instruction=False,
             )
             return PlannerStageValue(
                 ledger=ledger,
@@ -1888,6 +1890,8 @@ def case_planning_invocation(
         allow_cloud=True,
         original_prompt=original,
         enhanced_prompt=None,
+        # The diagnostic harness has no job kind (decision 561): the fold stays off.
+        edit_instruction=False,
         source_image=PlannerImage(
             image_id=source.image_id,
             sha256=source.sha256,

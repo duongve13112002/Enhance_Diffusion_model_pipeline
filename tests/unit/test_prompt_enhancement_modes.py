@@ -99,6 +99,7 @@ def trusted_ledger(text: str, items: tuple[tuple[str, str], ...] = FOX_ITEMS) ->
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
     return ledger_from_planner_payload(
+        edit_instruction=False,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         original=envelope,
@@ -125,6 +126,8 @@ def enhancement_settings(**updates: Any) -> PromptEnhancementSettings:
     raw = {
         "mode": "vlm",
         "verify_caller_supplied": False,
+        "provider_id": "local",
+        "gemini_max_calls_per_job": None,
         "calls_per_request": 1,
         "verification_calls_per_request": 1,
         "call_timeout_seconds": 30.0,

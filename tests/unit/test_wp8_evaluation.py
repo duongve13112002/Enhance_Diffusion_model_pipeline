@@ -1847,6 +1847,7 @@ def test_fork_expectation_advertises_only_proven_ledger_failure(wp8_root: Path, 
         )
 
         ledger = ledger_from_planner_payload(
+            edit_instruction=False,
             original=original,
             enhanced=None,
             payload=RequirementPlannerPayload.model_validate(

@@ -107,6 +107,7 @@ _RECORD_TOOL_MODULES = (
     "wp8_report",
 )
 _RECORD_CLASSES = (
+    "audit_receipt.AuditExecutionReceiptV2",
     "audit_service.QwenAuditExecutionReceipt",
     "automatic_placement.AutomaticPlacementRecord",
     "contracts.CorrectionRequest",
@@ -289,6 +290,12 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "count-qualification report (evidence data) that a scanned key binds by path and digest",
     ),
     (
+        "auto_reference_evidence.AutoReferenceEvidence",
+        "planning-time evidence (data) stored in the review bundle and validated when read back; "
+        "its destination and judge receipt record what the application did, and the judge choice "
+        "arrives through the scanned ReferencesSettings.judge_provider_id",
+    ),
+    (
         "dino_settings.DinoSettings",
         "service-admission subclass of the scanned config.DinoSettings; it adds a validator and "
         "no key of its own",
@@ -369,6 +376,11 @@ _RETRIEVAL = "R3-CONCEPT-RETRIEVAL evaluation, driven by scripts/retrieval_eval;
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
     ("concept_cards", _RETRIEVAL),
+    (
+        "planner_failure_replay",
+        "T-SCHEMA-DIAG offline replay of a saved failing planner reply (decision 551), driven by "
+        "scripts/replay_planner_schema_failure.py; no served path imports it",
+    ),
     (
         "ocr_client",
         "R3 text-check OCR reader client (decisions 347, 348), built from text_verification; "
@@ -685,8 +697,19 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
                 "concept_select_primary",
                 "reference_verify_primary",
                 "model_memory_confirm",
+                "sam_concept",
             )
         ),
+    ),
+    *_mapping(
+        "concept_provider_clients.py",
+        "cloud_concept_client_factory",
+        (
+            "decision 555 (1B): the sam block is read through the untyped helper _sam_block; its "
+            "concept_max_calls_per_job is the JobCallCounter limit and the Gemini role cap of the "
+            "cloud concept client"
+        ),
+        ("config.SamCountRouteSettings.concept_max_calls_per_job",),
     ),
     *_mapping(
         "claude_call_ledger.py",

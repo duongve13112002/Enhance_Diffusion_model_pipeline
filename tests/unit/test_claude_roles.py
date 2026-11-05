@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -212,110 +211,76 @@ async def test_claude_verifier_uses_existing_strict_full_payload_validator(tmp_p
         await cloud(verifier.build_call(verification_request()))
 
 
-def test_claude_observation_audit_uses_real_validator_and_no_qwen_receipt(tmp_path: Path) -> None:
+def test_claude_observation_audit_uses_real_validator_and_a_v2_receipt(tmp_path: Path) -> None:
     import json
 
-    from image_correction.claude_audit import ClaudeAuditService
-    from image_correction.vlm_prompts import VlmPromptRenderer
-    from tests.unit.test_observation_audit import _invocation, observations
-    from tests.unit.test_observation_audit import ledger as trusted_ledger
+    from image_correction.audit_receipt import AuditExecutionReceiptV2
+    from tests.unit.audit_provider_rig import claude_audit, cloud_invocation
+    from tests.unit.test_observation_audit import observations
 
-    invoked = _invocation(tmp_path, trusted_ledger())
-    real_image = image(size=(64, 64))
-    Path(invoked.source_image.path).write_bytes(real_image.data)
-    invoked = replace(
-        invoked,
-        source_image=replace(
-            invoked.source_image,
-            manifest=replace(invoked.source_image.manifest, sha256=real_image.sha256),
-        ),
-        request=invoked.request.model_copy(
-            update={
-                "source_sha256": real_image.sha256,
-                "policy": invoked.request.policy.model_copy(update={"allow_cloud": True}),
-            }
-        ),
+    reply = json.dumps(
+        observations(
+            "yes - clearly shown",
+            "yes - clearly shown",
+            "yes - it is absent",
+            "yes - clearly shown",
+        )
     )
-    transport, budget, _ = client(
-        tmp_path,
-        fake=FakeClient(
-            message(
-                json.dumps(
-                    observations(
-                        "yes - clearly shown",
-                        "yes - clearly shown",
-                        "yes - it is absent",
-                        "yes - clearly shown",
-                    )
-                )
-            )
-        ),
-    )
-    auditor = ClaudeAuditService(
-        transport._paths, transport, VlmPromptRenderer(ROOT), "observation_first_v1"
-    )
-    from image_correction.claude_audit import ClaudeAuditExecutionError
-
-    with pytest.raises(ClaudeAuditExecutionError, match="provider-neutral audit receipt"):
-        auditor.audit(invoked)
-    assert budget.counts()["consumed_or_held"] == 0
-    auditor.close()
+    audit = claude_audit(tmp_path, [reply])
+    execution = audit.service.audit(cloud_invocation(tmp_path))
+    assert execution.qwen_live_receipt is None
+    assert isinstance(execution.audit_receipt, AuditExecutionReceiptV2)
+    assert audit.ledger_rows() == [("audit", "succeeded")]
 
 
 def test_claude_audit_requests_carry_the_revision_of_their_own_stage(tmp_path: Path) -> None:
-    from image_correction.claude_audit import ClaudeAuditService
+    import json
+
     from image_correction.observation_audit import (
         OBSERVATION_AUDIT_OBSERVE_REVISION,
         OBSERVATION_AUDIT_REVISION,
-        render_observation_prompt,
     )
-    from image_correction.vlm_prompts import VlmPromptRenderer
-    from tests.unit.test_observation_audit import _invocation
-    from tests.unit.test_observation_audit import ledger as trusted_ledger
+    from tests.unit.audit_provider_rig import claude_audit, cloud_invocation
+    from tests.unit.test_observation_audit import observations
 
-    invoked = _invocation(tmp_path, trusted_ledger())
-    prompt, schema = render_observation_prompt(
-        ledger=trusted_ledger(),
-        original_prompt=invoked.request.original_prompt,
-        source=invoked.source_image.manifest,
+    wrong = observations(
+        "yes - clearly shown",
+        "yes - clearly shown",
+        "yes - it is absent",
+        "no - shown but different",
     )
-    transport, _, _ = client(tmp_path, fake=FakeClient(message("{}")))
-    observation = ClaudeAuditService(
-        transport._paths, transport, VlmPromptRenderer(ROOT), "observation_first_v1"
-    )
-    full = ClaudeAuditService(
-        transport._paths, transport, VlmPromptRenderer(ROOT), "full_audit_plan_v06"
-    )
-
-    def label(service: ClaudeAuditService, stage: str) -> str:
-        return service._request(invoked, prompt, schema, (), stage).prompt_revision
-
-    # The verdict stage is V02 (the fragment-row sentence); the edit stage keeps V01; the full
-    # plan keeps V06. A revert of any one label changes the request identity and must fail here.
-    assert label(observation, "observations") == OBSERVATION_AUDIT_OBSERVE_REVISION
-    assert label(observation, "edit-proposals") == OBSERVATION_AUDIT_REVISION
-    assert label(full, "audit-plan") == "V06"
+    edit = {
+        "r3": {
+            "requirement": "twilight",
+            "instruction": "Change the lighting to twilight.",
+            "scope": "whole_image",
+            "target": "scene",
+            "operation": "none",
+        }
+    }
+    audit = claude_audit(tmp_path, [json.dumps(wrong), json.dumps(edit)])
+    receipt = audit.service.audit(cloud_invocation(tmp_path)).audit_receipt
+    assert receipt is not None
+    verdict, proposal = (call.prompt_revision for call in receipt.calls)
+    # The verdict stage is V02 (the fragment-row sentence); the edit stage keeps V01. A revert of
+    # either label changes the request identity and must fail here.
+    assert OBSERVATION_AUDIT_OBSERVE_REVISION in verdict
+    assert OBSERVATION_AUDIT_REVISION not in verdict
+    assert OBSERVATION_AUDIT_REVISION in proposal
+    assert OBSERVATION_AUDIT_OBSERVE_REVISION not in proposal
     assert OBSERVATION_AUDIT_OBSERVE_REVISION != OBSERVATION_AUDIT_REVISION
-    for service in (observation, full):
-        service.close()
+    assert len(audit.sdk_calls()) == 2
 
 
 def test_claude_audit_cloud_policy_refuses_before_budget(tmp_path: Path) -> None:
     from image_correction.audit_service import AuditExecutionError
-    from image_correction.claude_audit import ClaudeAuditService
-    from image_correction.vlm_prompts import VlmPromptRenderer
-    from tests.unit.test_observation_audit import _invocation
-    from tests.unit.test_observation_audit import ledger as trusted_ledger
+    from tests.unit.audit_provider_rig import claude_audit, cloud_invocation
 
-    transport, budget, factory = client(tmp_path)
-    auditor = ClaudeAuditService(
-        transport._paths, transport, VlmPromptRenderer(ROOT), "observation_first_v1"
-    )
+    audit = claude_audit(tmp_path, ["{}"])
     with pytest.raises(AuditExecutionError) as refused:
-        auditor.audit(_invocation(tmp_path, trusted_ledger()))
-    assert refused.value.code == "claude-cloud-not-allowed"
-    assert not factory.calls and budget.counts()["consumed_or_held"] == 0
-    auditor.close()
+        audit.service.audit(cloud_invocation(tmp_path, allow_cloud=False))
+    assert refused.value.code == "audit-cloud-not-allowed"
+    assert not audit.sdk_calls() and audit.ledger_rows() == []
 
 
 def test_provenance_relation_cannot_be_spoofed() -> None:
@@ -345,30 +310,10 @@ def test_public_audit_exif_acceptance_and_precise_refusal(
     import json
 
     from image_correction.audit_service import AuditExecutionError
-    from image_correction.claude_audit import ClaudeAuditService
-    from image_correction.vlm_prompts import VlmPromptRenderer
-    from tests.unit.test_observation_audit import _invocation, observations
-    from tests.unit.test_observation_audit import ledger as trusted_ledger
+    from tests.unit.audit_provider_rig import claude_audit, cloud_invocation
+    from tests.unit.test_observation_audit import observations
 
-    invoked = _invocation(tmp_path, trusted_ledger())
-    supplied = image(size=(64, 64), orientation=orientation)
-    Path(invoked.source_image.path).write_bytes(supplied.data)
-    invoked = replace(
-        invoked,
-        source_image=replace(
-            invoked.source_image,
-            manifest=replace(
-                invoked.source_image.manifest,
-                sha256=supplied.sha256,
-            ),
-        ),
-        request=invoked.request.model_copy(
-            update={
-                "source_sha256": supplied.sha256,
-                "policy": invoked.request.policy.model_copy(update={"allow_cloud": True}),
-            }
-        ),
-    )
+    invoked = cloud_invocation(tmp_path, orientation=orientation)
     reply = json.dumps(
         observations(
             "yes - clearly shown",
@@ -377,24 +322,15 @@ def test_public_audit_exif_acceptance_and_precise_refusal(
             "yes - clearly shown",
         )
     )
-    transport, budget, factory = client(tmp_path, fake=FakeClient(message(reply)))
-    auditor = ClaudeAuditService(
-        transport._paths, transport, VlmPromptRenderer(ROOT), "observation_first_v1"
-    )
-    try:
-        if orientation not in (None, 1):
-            with pytest.raises(
-                AuditExecutionError, match="canonicalize the source upstream"
-            ) as refusal:
-                auditor.audit(invoked)
-            assert refusal.value.code == "claude-spatial-exif-not-canonical"
-            assert not factory.calls and budget.counts()["consumed_or_held"] == 0
-        else:
-            with pytest.raises(AuditExecutionError, match="provider-neutral audit receipt"):
-                auditor.audit(invoked)
-            assert not factory.calls and budget.counts()["consumed_or_held"] == 0
-    finally:
-        auditor.close()
+    audit = claude_audit(tmp_path, [reply])
+    if orientation not in (None, 1):
+        with pytest.raises(AuditExecutionError) as refusal:
+            audit.service.audit(invoked)
+        assert refusal.value.code == "audit_spatial_exif_not_canonical"
+        assert not audit.sdk_calls() and audit.ledger_rows() == []
+    else:
+        assert audit.service.audit(invoked).audit_receipt is not None
+        assert audit.ledger_rows() == [("audit", "succeeded")]
 
 
 @pytest.mark.asyncio
@@ -516,7 +452,6 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
 
     import yaml
 
-    from image_correction.claude_audit import ClaudeAuditService
     from image_correction.config import RuntimeSettings, resolve_runtime_settings
     from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
     from tests.unit.claude_fixtures import DummySecretLoader, FakeFactory, paths
@@ -551,7 +486,8 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
         secret_loader=loader,
     )
     try:
-        assert not isinstance(runtime.auditor, ClaudeAuditService)
+        # Only the profile's audit provider (local) is composed, whatever else Claude does.
+        assert runtime.auditor.provider_id == "local"
         provider = runtime.planner._primary if position == "primary" else runtime.planner._fallback
         assert isinstance(provider, ClaudeRequirementPlannerProvider)
         assert provider._client._ledger is runtime.claude_call_ledger
@@ -561,32 +497,53 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
         runtime.close()
 
 
+def test_the_runtime_composes_the_claude_audit_without_reading_the_key(tmp_path: Path) -> None:
+    import shutil
+
+    import yaml
+
+    from image_correction.config import RuntimeSettings, resolve_runtime_settings
+    from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
+    from tests.unit.claude_fixtures import DummySecretLoader, FakeFactory, paths
+    from tests.unit.test_requirement_runtime import _unused_async_qwen_context, _unused_qwen_context
+
+    paths(tmp_path)
+    shutil.copytree(ROOT / "prompts", tmp_path / "prompts")
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    raw["policy"]["allow_cloud"] = True
+    raw["correction"] = None
+    without_partial_results(raw)
+    raw["claude"]["enabled"] = True
+    raw["claude"]["roles"]["audit"]["enabled"] = True
+    raw["requirement_planner"]["audit_provider_id"] = "claude"
+    loader = DummySecretLoader()
+    factory = FakeFactory(FakeClient())
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
+    runtime = requirement_audit_runtime_from_settings(
+        resolved,
+        qwen_client_context=_unused_qwen_context,
+        qwen_planner_client_context=_unused_async_qwen_context,
+        claude_client_factory=factory,
+        secret_loader=loader,
+    )
+    try:
+        assert runtime.auditor.provider_id == "claude"
+        assert loader.calls == 0 and not factory.calls
+        assert runtime.claude_call_ledger is not None
+        assert runtime.claude_call_ledger.counts()["consumed_or_held"] == 0
+    finally:
+        runtime.close()
+
+
 def test_claude_full_audit_role_uses_existing_strict_audit_plan_schema(tmp_path: Path) -> None:
     import json
 
-    from image_correction.claude_audit import ClaudeAuditService
     from image_correction.observation_audit import assemble_audit_plan, parse_observations
-    from image_correction.vlm_prompts import VlmPromptRenderer
-    from tests.unit.test_observation_audit import _invocation, observations
+    from tests.unit.audit_provider_rig import claude_audit, cloud_invocation
     from tests.unit.test_observation_audit import ledger as trusted_ledger
+    from tests.unit.test_observation_audit import observations
 
     ledger = trusted_ledger()
-    supplied = image(size=(64, 64))
-    invoked = _invocation(tmp_path, ledger)
-    Path(invoked.source_image.path).write_bytes(supplied.data)
-    invoked = replace(
-        invoked,
-        source_image=replace(
-            invoked.source_image,
-            manifest=replace(invoked.source_image.manifest, sha256=supplied.sha256),
-        ),
-        request=invoked.request.model_copy(
-            update={
-                "source_sha256": supplied.sha256,
-                "policy": invoked.request.policy.model_copy(update={"allow_cloud": True}),
-            }
-        ),
-    )
     observed = parse_observations(
         ledger,
         observations(
@@ -597,15 +554,9 @@ def test_claude_full_audit_role_uses_existing_strict_audit_plan_schema(tmp_path:
         ),
     )
     payload = assemble_audit_plan(ledger=ledger, verdicts=observed, proposals=None)
-    transport, budget, _ = client(tmp_path, fake=FakeClient(message(json.dumps(payload))))
-    auditor = ClaudeAuditService(
-        transport._paths, transport, VlmPromptRenderer(ROOT), "full_audit_plan_v06"
+    audit = claude_audit(tmp_path, [json.dumps(payload)], "full_audit_plan_v06")
+    execution = audit.service.audit(cloud_invocation(tmp_path))
+    assert execution.audit_receipt is not None and execution.audit_receipt.protocol == (
+        "full_audit_plan_v06"
     )
-    try:
-        from image_correction.claude_audit import ClaudeAuditExecutionError
-
-        with pytest.raises(ClaudeAuditExecutionError, match="provider-neutral audit receipt"):
-            auditor.audit(invoked)
-        assert budget.counts()["consumed_or_held"] == 0
-    finally:
-        auditor.close()
+    assert audit.ledger_rows() == [("audit", "succeeded")]

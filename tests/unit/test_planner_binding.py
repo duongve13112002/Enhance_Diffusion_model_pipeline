@@ -50,6 +50,7 @@ def ledger(reply: dict, prompt: str = "red cup plate") -> RequirementLedger:
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
     return ledger_from_planner_payload(
+        edit_instruction=False,
         original=original,
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(reply),
@@ -575,3 +576,49 @@ def test_ledger_accepts_relation_binding_to_a_participant_outside_the_span() -> 
     assert result.coverage_verdict.value == "trusted"
     assert len(relation.depends_on) == 2
     assert relation.binding_evidence == "explicit_agrees"
+
+
+def _identity_text_reply(kind: str, excerpt: str, *, depends: list[int] | None) -> dict:
+    # The e2e-027 shape (V20, decision 547): a quoted identity text with a statement about it.
+    statement: dict = {"segment": 0, "kind": kind, "excerpt": excerpt}
+    if depends is not None:
+        statement["depends_on"] = depends
+    return {
+        "contract_version": "3",
+        "requirements": [
+            {"segment": 0, "kind": "entity", "excerpt": "sign"},
+            {"segment": 0, "kind": "identity", "excerpt": "BAKERY"},
+            statement,
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("kind", "excerpt"),
+    [("count", "single word"), ("event", "displays"), ("relation", "in")],
+)
+def test_a_statement_bound_to_an_identity_item_is_refused_as_binding_target_kind(
+    kind: str, excerpt: str
+) -> None:
+    reply = _identity_text_reply(kind, excerpt, depends=[1])
+    with pytest.raises(ValidationError) as error:
+        RequirementPlannerPayload.model_validate(reply)
+    assert error.value.errors()[0]["type"] == "planner_binding_target_kind"
+    classification = classify_failed_planner_text(json.dumps(reply), 4096)
+    assert classification.codes == ("binding_target_kind",)
+
+
+@pytest.mark.parametrize(
+    ("kind", "excerpt"),
+    [("count", "single word"), ("event", "displays"), ("relation", "in")],
+)
+def test_the_v20_shape_without_depends_on_for_an_identity_text_validates(
+    kind: str, excerpt: str
+) -> None:
+    # What the V20 sentence asks for: the statement about the quoted text omits depends_on.
+    reply = _identity_text_reply(kind, excerpt, depends=None)
+    payload_model = RequirementPlannerPayload.model_validate(reply)
+    assert payload_model.requirements[2].depends_on is None
+    # Nothing to classify: the diagnostics refuse a payload that is not a schema failure.
+    with pytest.raises(ValueError, match="valid and cannot be classified"):
+        classify_failed_planner_text(json.dumps(reply), 4096)

@@ -96,6 +96,7 @@ def _v2(text: str, items: Sequence[tuple[str, str]]) -> tuple[PromptEnvelope, Re
         {"contract_version": "2", "requirements": requirements}
     )
     ledger = ledger_from_planner_payload(
+        edit_instruction=False,
         original=envelope,
         enhanced=None,
         payload=payload,

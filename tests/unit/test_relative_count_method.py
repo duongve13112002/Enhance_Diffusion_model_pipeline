@@ -203,7 +203,10 @@ def test_the_method_is_required_never_a_hidden_default() -> None:
         {"method": None},
         {"method": True},
         {"method": "unverified", "source_counter": "sam"},
-        {"method": "cross_check", "source_counter": "gemini"},
+        # ``gemini`` is a valid source counter since decision 555 (1A part A); only another
+        # spelling of it is unknown here (the inconsistent ``gemini`` choices are refused in
+        # test_vlm_gaps_1a_count).
+        {"method": "cross_check", "source_counter": "GEMINI"},
         {"method": "cross_check", "source_counter": "vlm"},
     ],
 )

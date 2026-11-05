@@ -79,6 +79,8 @@ def runtime(**block: Any) -> dict[str, Any]:
         ROLE,
     ]
     raw["generation_pipeline"]["model_memory_pass"] = memory_block(**block)
+    # Decision 537: a confirmation lifts a cap toward a pass, so its provider is a listed attester.
+    raw["verification"]["attesting_providers"] = ["local", "claude"]
     # A new (non-legacy) window makes the arm model the placer, and a listed placement verifier
     # must be another model (decision 502, T-VLM-EDIT-NEUTRAL decision 526): the dev stack's
     # Haiku entry would be refused, so this profile lists the local verifier.
@@ -93,7 +95,9 @@ def runtime(**block: Any) -> dict[str, Any]:
 def test_the_example_overlay_is_a_fragment_that_validates() -> None:
     fragment = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
 
-    assert set(fragment) == {"generation_pipeline"}
+    # Decision 537: the overlay also lists the cloud confirmer as an attester.
+    assert set(fragment) == {"generation_pipeline", "verification"}
+    assert fragment["verification"] == {"attesting_providers": ["local", "claude"]}
     assert "schema_version" not in fragment and "profile" not in fragment
     configured = parse()
     assert configured.mode == "on" and configured.require_distinct_providers is False
@@ -237,14 +241,14 @@ def test_the_provider_rule_refuses_a_same_provider_pair_only_when_true() -> None
     assert parse(confirmers=mixed, require_distinct_providers=True).mode == "on"
 
 
-def test_gemini_never_attests_and_names_the_decision() -> None:
+def test_a_gemini_confirmer_is_a_provider_choice_the_runtime_profile_gates() -> None:
+    # Decision 555 (1B) replaced the block-level refusal: the block takes the spelling, and the
+    # profile validator (tests/unit/test_vlm_gaps_1b_config.py) gates window, listing and model.
     pair = [
         confirmer("claude", "claude-haiku-5-5", None),
         confirmer("gemini", "gemini-2.5-flash", None),
     ]
-    with pytest.raises(ValidationError, match="model_memory_gemini_never_attests") as caught:
-        parse(confirmers=pair)
-    assert "475" in str(caught.value)
+    assert [item.provider_id for item in parse(confirmers=pair).confirmers] == ["claude", "gemini"]
 
 
 @pytest.mark.parametrize(

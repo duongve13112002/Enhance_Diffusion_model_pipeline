@@ -108,6 +108,10 @@ from image_correction.editor_contracts import (
     ImagePayload,
     ImageRole,
 )
+from image_correction.gemini_vlm_settings import (
+    GEMINI_COUNT_STAGE,
+    GEMINI_VLM_RUNTIME_REVISION,
+)
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
@@ -155,6 +159,8 @@ from image_correction.visual_verifier import (
 )
 from image_correction.vlm_provider_ids import (
     LEGACY_PROVIDER_ALIASES,
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
     PROVIDER_LOCAL,
     same_provider,
 )
@@ -167,7 +173,13 @@ REPORT_SCHEMA: Final = "count-verifier-qualification/2"
 # Protocol-bound: the report before route kinds (R3-COUNT-VERIFIER-QUAL), read as route vlm.
 REPORT_SCHEMA_V1: Final = "count-verifier-qualification/1"
 # Protocol-bound: the route kinds a /2 report may name (``count_verification.route``).
-REPORT_ROUTE_KINDS: Final[tuple[CountRouteKind, ...]] = ("vlm", "claude", "sam", "agreement")
+REPORT_ROUTE_KINDS: Final[tuple[CountRouteKind, ...]] = (
+    "vlm",
+    "claude",
+    "gemini",
+    "sam",
+    "agreement",
+)
 # Protocol-bound: a set digest of all zeros names no registered set (the example's value).
 UNREGISTERED_SHA256: Final = "0" * 64
 # Protocol-bound parser limits: a set and a report are bounded JSON records.
@@ -194,7 +206,9 @@ _BOUND_TOLERANCE: Final = 1e-9
 
 CountKind = Literal["total", "relative"]
 # Protocol-bound: the routes whose reading is one verifier call (``CountReading`` admission).
-VERIFIER_CALL_ROUTES: Final = frozenset({"vlm", "claude"})
+VERIFIER_CALL_ROUTES: Final = frozenset({"vlm", "claude", "gemini"})
+# Protocol-bound: the routes that read through a labelled, ledger-budgeted CLOUD call.
+CLOUD_CALL_ROUTES: Final = frozenset({"claude", "gemini"})
 # The F4 prompt revision of each kind: a total is attested from a V04 call, a relative COUNT
 # or a T2 removal from a V06 call (both SOURCE rows, wire-identical, research question 3).
 KIND_REVISIONS: Final[Mapping[str, EditRevision]] = MappingProxyType(
@@ -1564,6 +1578,8 @@ def route_identity(settings: RuntimeSettings) -> dict[str, Any]:
         return {"kind": "vlm", "vlm": vlm_route_identity(settings)}
     if block.route == "claude":
         return {"kind": "claude", "claude": claude_route_identity(settings)}
+    if block.route == "gemini":
+        return {"kind": "gemini", "gemini": gemini_route_identity(settings)}
     if block.route == "sam":
         return {"kind": "sam", "sam": sam_route_identity(settings)}
     if block.route == "agreement":
@@ -1574,10 +1590,40 @@ def route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     )
 
 
+def cloud_translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
+    """A cloud concept provider's translator: its provider and configured model (decision 555,
+    1B). A report that names it binds a ``qualify_only`` run to that exact provider and model;
+    ``use: attest`` stays refused until such a report is bound."""
+
+    sam = None if settings.count_verification is None else settings.count_verification.sam
+    provider = None if sam is None else sam.concept_provider_id
+    if provider == PROVIDER_CLAUDE and settings.claude is not None:
+        return {"provider_id": provider, "model_id": settings.claude.model_id}
+    if provider == PROVIDER_GEMINI and settings.gemini_vlm is not None:
+        return {"provider_id": provider, "model_id": settings.gemini_vlm.model}
+    raise CountQualificationError(
+        "the sam concept provider is not a configured cloud provider (its block is absent)"
+    )
+
+
+def sam_translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
+    """Who writes the sam route's English concept: the cloud provider and model when
+    ``count_verification.sam.concept_provider_id`` names one, else the local verification VLM
+    (``_translator_identity``). Only the sam route reads the concept provider; the local VLM
+    SOURCE counter of method B keeps ``_translator_identity`` whatever the concept provider is."""
+
+    sam = None if settings.count_verification is None else settings.count_verification.sam
+    if sam is not None and sam.concept_provider_id not in {None, PROVIDER_LOCAL}:
+        return cloud_translator_identity(settings)
+    return _translator_identity(settings)
+
+
 def _translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
     """The local VLM that converts the sam route's English concept (316(5), 318): the
     verification provider and model, every vision field that changes a reading and the
-    verification request parameters (the call leases the verification client)."""
+    verification request parameters (the call leases the verification client). It is also the
+    reader identity of the method-B vlm source counter, which never uses a cloud concept
+    provider."""
 
     selection = settings.verification
     if selection.provider_id != PROVIDER_LOCAL:
@@ -1650,7 +1696,7 @@ def sam_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
             "source": "vlm_english_v1",
             "prompt_revision": SAM_CONCEPT_REVISION,
             "prompt_sha256": concept_prompt_sha256(),
-            "translator": _translator_identity(settings),
+            "translator": sam_translator_identity(settings),
             "copy_guard": {
                 "rule": CONCEPT_COPY_RULE,
                 "max_distance": block.sam.concept_copy_max_distance,
@@ -1694,7 +1740,9 @@ def agreement_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     by kind, and the pair's ``independence_scope`` (decision 318, Q-N4):
     ``shared_translation`` when the sam member's English concept is written by the same VLM
     (verification provider, model and vision fields) as the vlm member, else
-    ``independent``."""
+    ``independent``. A cloud translator (provider and model only) is ``independent``: the vlm
+    member is the local verifier (``vlm_route_identity`` refuses any other provider), so a
+    ``claude`` or ``gemini`` translator is never its model."""
 
     block = settings.count_verification
     if block is None or block.agreement is None:
@@ -1704,12 +1752,13 @@ def agreement_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     sam, vlm = members.get("sam"), members.get("vlm")
     if sam is not None and vlm is not None:
         translator = sam["concept"]["translator"]
-        same_model = all(
-            translator["verification"][name] == vlm["verification"][name]
-            for name in ("provider_id", "model_id")
-        )
-        if same_model and translator["vision"] == vlm["vision"]:
-            scope = "shared_translation"
+        local = translator.get("verification")
+        if local is not None:
+            same_model = all(
+                local[name] == vlm["verification"][name] for name in ("provider_id", "model_id")
+            )
+            if same_model and translator["vision"] == vlm["vision"]:
+                scope = "shared_translation"
     return {"rule": AGREEMENT_RULE, "independence_scope": scope, "members": members}
 
 
@@ -1739,6 +1788,43 @@ def claude_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     }
 
 
+def gemini_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
+    """The primary Gemini counter (decision 555 part 1A): provider, the configured model, the
+    pinned SDK revision, the observation-first protocol, the count label (stage), every
+    ``gemini_vlm`` value that changes the reading or its image and the prompt fingerprints
+    rendered for Gemini. Budgets, timeouts, caps and the ledger are plumbing."""
+
+    block = settings.count_verification
+    window = settings.gemini_vlm
+    if (
+        block is None
+        or block.gemini is None
+        or window is None
+        or not window.enabled
+        or window.images is None
+    ):
+        raise CountQualificationError("the gemini count counter is not configured")
+    return {
+        "provider_id": PROVIDER_GEMINI,
+        "model_id": window.model,
+        "runtime_revision": GEMINI_VLM_RUNTIME_REVISION,
+        "protocol": "observation_first_v1",
+        "label": {"stage": GEMINI_COUNT_STAGE},
+        "client": {
+            "max_output_tokens": window.max_output_tokens,
+            "max_response_bytes": window.max_response_bytes,
+            "thinking_level": window.thinking_level,
+            "thinking_tokens_upper": window.thinking_tokens_upper,
+            "sampling_temperature": window.sampling_temperature,
+            "images": _json_list(window.images),
+        },
+        "prompts": {
+            kind: _prompt_fingerprint(kind, window.model, PROVIDER_GEMINI)
+            for kind in ("total", "relative")
+        },
+    }
+
+
 def reader_identity(route: Mapping[str, Any]) -> tuple[str, str]:
     """The provider and model whose call provenance a route's rows must carry."""
 
@@ -1748,6 +1834,8 @@ def reader_identity(route: Mapping[str, Any]) -> tuple[str, str]:
         return str(verification["provider_id"]), str(verification["model_id"])
     if kind == "claude":
         return str(route["claude"]["provider_id"]), str(route["claude"]["model_id"])
+    if kind == "gemini":
+        return str(route["gemini"]["provider_id"]), str(route["gemini"]["model_id"])
     raise CountQualificationError(f"count route {kind} has no single reader in this build")
 
 
@@ -2394,7 +2482,7 @@ async def run_qualification(
         settings, project_paths, count_set, concurrency
     )
     reader = reader_identity(route)
-    allow_cloud = route["kind"] == "claude"
+    allow_cloud = route["kind"] in CLOUD_CALL_ROUTES
     if preflight is not None:
         preflight(
             tuple(

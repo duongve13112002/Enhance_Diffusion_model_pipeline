@@ -945,8 +945,24 @@ def system_text(attempt: PlannerAttemptKind = PlannerAttemptKind.NORMAL) -> str:
 
 def test_the_prompt_states_the_enforced_rules_in_short_sentences() -> None:
     text = system_text()
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V19"
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V22"
     for sentence in (
+        # V20 (decision 547): the new sentence, then each condensed rule's kept wording.
+        "A count, event or relation about quoted identity text has no entity: omit depends_on",
+        "the change its excerpt asks for, from the prompt's own words",
+        "A negative item normally means absence (no X, without X, never X)",
+        "an existing thing removed or swapped",
+        # V21 (decision 554) condensed the targets, array and absence wording, whose rules
+        # these fragments keep. V22 (decision 561): the flag also sits on the event item that
+        # is the edit order itself, never on a depicted action, relation or new item.
+        "on its negative item and on the event that is the order itself",
+        "never on a depicted action, relation or new item",
+        "('change X into Y' = flagged negative X, flagged event 'change', normal Y)",
+        "never for plain absence, keeping something",
+        "Targets must be existing, distinct entity items; no cycles",
+        "Written text is copied exactly, one text per item",
+        "Split longer phrases at word boundaries into consecutive excerpts",
+        "a short question in the prompt's language helps) or none",
         "or the prompt stays in review",
         "function words (articles, coordinators, particles, classifiers, case markers) join a "
         "neighbour",
@@ -1006,10 +1022,14 @@ def committed_profiles() -> list[Path]:
 
 
 PROFILES = committed_profiles()
-# Measured on the 15 committed profiles (decision 533, 534): the system text and the smallest
-# slot slack over the three probe prompts. Every profile has the same slack today.
-V19_SYSTEM_BYTES = 3705
-V19_HEADROOM_BYTES = 25
+# Measured on the 15 committed profiles (decisions 533, 534, 547): the system text and the
+# smallest slot slack over the three probe prompts. Every profile has the same slack today.
+# V19 was 3705 bytes with 25 bytes of headroom; V20 adds 21 bytes; V21 (decision 554) adds the
+# flag clause and condenses other wording to the same size; V22 (decision 561) extends the flag
+# to the event that is the edit order and condenses six more bytes (headroom 10). The names
+# keep their V19 prefix.
+V19_SYSTEM_BYTES = 3720
+V19_HEADROOM_BYTES = 10
 
 
 def test_every_committed_profile_with_a_planner_is_covered_by_the_headroom_test() -> None:
@@ -1020,7 +1040,7 @@ def test_every_committed_profile_with_a_planner_is_covered_by_the_headroom_test(
 
 @pytest.mark.parametrize("profile", PROFILES, ids=lambda path: path.relative_to(ROOT).as_posix())
 def test_the_v19_prompt_fits_the_slot_of_every_committed_profile(profile: Path) -> None:
-    # Q1 ruling: no profile changes its context_size or max_output_tokens; the prompt shrank.
+    # Q1 ruling: no profile changes its context_size or max_output_tokens; V20 was condensed to fit.
     config = yaml.safe_load(profile.read_text(encoding="utf-8"))
     vision, planner = config["vision"], config["requirement_planner"]
     output_limit = (

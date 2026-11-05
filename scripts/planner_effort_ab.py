@@ -42,16 +42,34 @@ OVERLAY_PATH = "configs/overlays/planner-effort-ab.example.yaml"
 ARM_PROFILE = "configs/evaluation/zz-planner-effort-ab-{arm}.local.yaml"
 MANIFEST_SCHEMA = "planner-effort-ab-v1"
 THINKING_SUFFIX = ".thinking.json"
+# Decision 547: the e2e-027 retest of the V20 planner prompt is the same design on one case, in its
+# own ledger window (the window overlay sets only the ledger and evidence paths). Artifact-bound:
+# the pre-registered manifest and its window overlay; any edit is a new retest.
+RETEST_V20_MANIFEST_PATH = "configs/evaluation/planner-v20-e2e027-retest-20261031.json"
+RETEST_V20_MANIFEST_SHA256 = "c93b182516e6dce90401f461f9e2260bb9b7cc4d6bf89f6bb059f4fb29f78fa6"
+RETEST_V20_WINDOW_OVERLAY = "configs/overlays/planner-v20-retest-window.example.yaml"
+# design name -> (manifest path, manifest sha256, window overlay or None, default output directory)
+DESIGNS: dict[str, tuple[str, str, str | None, str]] = {
+    "effort-ab": (MANIFEST_PATH, MANIFEST_SHA256, None, "runs/planner-effort-ab"),
+    "v20-e2e027": (
+        RETEST_V20_MANIFEST_PATH,
+        RETEST_V20_MANIFEST_SHA256,
+        RETEST_V20_WINDOW_OVERLAY,
+        "runs/planner-v20-e2e027-retest",
+    ),
+}
 
 
 class AbError(Exception):
     """The manifest, a prompt or a profile does not match what was pre-registered."""
 
 
-def load_manifest(root: Path, *, pinned_sha256: str = MANIFEST_SHA256) -> dict[str, Any]:
+def load_manifest(
+    root: Path, *, pinned_sha256: str = MANIFEST_SHA256, path: str = MANIFEST_PATH
+) -> dict[str, Any]:
     """The manifest, refused unless its bytes match the pin and its order is a full design."""
 
-    data = (root / MANIFEST_PATH).read_bytes()
+    data = (root / path).read_bytes()
     if hashlib.sha256(data).hexdigest() != pinned_sha256:
         raise AbError("the manifest does not match its pinned digest")
     manifest = json.loads(data)
@@ -104,8 +122,13 @@ def deep_merge(base: Mapping[str, Any], overlay: Mapping[str, Any]) -> dict[str,
     return result
 
 
-def arm_profile(root: Path, manifest: Mapping[str, Any], arm: str) -> dict[str, Any]:
-    """The runtime profile of one arm: base plus overlay, planner effort from the manifest."""
+def arm_profile(
+    root: Path, manifest: Mapping[str, Any], arm: str, *, window_overlay: str | None = None
+) -> dict[str, Any]:
+    """The runtime profile of one arm: base plus overlay, planner effort from the manifest.
+
+    A design with its own ledger window names a ``window_overlay`` merged last (paths only).
+    """
 
     efforts = {item["arm"]: item["effort"] for item in manifest["arms"]}
     if arm not in efforts:
@@ -115,9 +138,17 @@ def arm_profile(root: Path, manifest: Mapping[str, Any], arm: str) -> dict[str, 
     base = load_profile_yaml((root / BASE_PROFILE).read_text(encoding="utf-8"))
     overlay = load_profile_yaml((root / OVERLAY_PATH).read_text(encoding="utf-8"))
     merged = deep_merge(base, overlay)
+    if window_overlay is not None:
+        merged = deep_merge(
+            merged, load_profile_yaml((root / window_overlay).read_text(encoding="utf-8"))
+        )
     merged["claude"]["role_inference"]["planner"]["effort"] = efforts[arm]
     merged["claude"]["ledger"]["max_successful_calls"] = manifest["max_calls"]
-    merged["claude"]["ledger"]["role_limits"]["planner"] = manifest["max_calls"]
+    limits = merged["claude"]["ledger"]["role_limits"]
+    limits["planner"] = manifest["max_calls"]
+    # A smaller window keeps every role limit inside its global ceiling (20 leaves them as is).
+    for role, limit in limits.items():
+        limits[role] = min(limit, manifest["max_calls"])
     return merged
 
 
@@ -197,11 +228,13 @@ def decide(rows: Sequence[Mapping[str, Any]], manifest: Mapping[str, Any]) -> di
     }
 
 
-def _plan_report(manifest: Mapping[str, Any], prompts: Mapping[str, str]) -> dict[str, Any]:
+def _plan_report(
+    manifest: Mapping[str, Any], prompts: Mapping[str, str], manifest_sha256: str = MANIFEST_SHA256
+) -> dict[str, Any]:
     return {
         "label": manifest["label"],
         "authorizing_decision": manifest["authorizing_decision"],
-        "manifest_sha256": MANIFEST_SHA256,
+        "manifest_sha256": manifest_sha256,
         "planned_calls": [
             {
                 "n": index + 1,
@@ -275,7 +308,7 @@ def _since(directory: Path, before: set[str]) -> tuple[list[dict[str, Any]], lis
     return receipts, summaries
 
 
-async def run(live: bool, max_calls: int, out_dir: Path) -> int:
+async def run(live: bool, max_calls: int, out_dir: Path, design: str = "effort-ab") -> int:
     import image_correction
 
     if not Path(image_correction.__file__).resolve().is_relative_to(ROOT / "src"):
@@ -289,12 +322,17 @@ async def run(live: bool, max_calls: int, out_dir: Path) -> int:
     from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
     from image_correction.vlm_arm import vlm_arm_from_settings
 
-    manifest = load_manifest(ROOT)
+    manifest_path, manifest_sha256, window_overlay, _ = DESIGNS[design]
+    manifest = load_manifest(ROOT, pinned_sha256=manifest_sha256, path=manifest_path)
     prompts = resolve_prompts(ROOT, manifest)
-    profiles = {item["arm"]: arm_profile(ROOT, manifest, item["arm"]) for item in manifest["arms"]}
+    profiles = {
+        item["arm"]: arm_profile(ROOT, manifest, item["arm"], window_overlay=window_overlay)
+        for item in manifest["arms"]
+    }
     for arm, raw in profiles.items():
         check_arm_settings(RuntimeSettings.model_validate(raw), manifest, arm)
-    report: dict[str, Any] = _plan_report(manifest, prompts)
+    report: dict[str, Any] = _plan_report(manifest, prompts, manifest_sha256)
+    report["design"] = design
     report["mode"] = "live" if live else "dry_run"
     if not live:
         print(json.dumps(report, indent=1, ensure_ascii=False))
@@ -371,6 +409,8 @@ async def run(live: bool, max_calls: int, out_dir: Path) -> int:
             )
             cells.append(cell)
         report["verdict"] = decide(cells, manifest)
+        if design != "effort-ab":
+            report["verdict_note"] = "a retest of one case: read the cells, not the effort verdict"
         report["ledger_counts"] = _ledger_counts(ledger_path, ledger_policy)
     finally:
         for runtime in runtimes.values():
@@ -395,9 +435,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--live", action="store_true", help="make the paid calls (needs the user's go)"
     )
     parser.add_argument("--max-calls", type=int, default=0, help="required with --live")
-    parser.add_argument("--out", type=Path, default=ROOT / "runs/planner-effort-ab")
+    parser.add_argument(
+        "--design",
+        choices=sorted(DESIGNS),
+        default="effort-ab",
+        help="effort-ab: the 20-call screening (decision 540); v20-e2e027: the 2-call retest (547)",
+    )
+    parser.add_argument("--out", type=Path, default=None, help="default: runs/<design directory>")
     arguments = parser.parse_args(argv)
-    return asyncio.run(run(arguments.live, arguments.max_calls, arguments.out))
+    out_dir = arguments.out or ROOT / DESIGNS[arguments.design][3]
+    return asyncio.run(run(arguments.live, arguments.max_calls, out_dir, arguments.design))
 
 
 if __name__ == "__main__":

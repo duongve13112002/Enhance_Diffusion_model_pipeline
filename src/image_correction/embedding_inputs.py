@@ -251,8 +251,15 @@ def _signature_matches(media_type: str, data: bytes) -> bool:
 def decode_embedding_image(
     encoded: EncodedEmbeddingImage,
     limits: EmbeddingImageLimits,
+    *,
+    alpha_on_white: bool = False,
 ) -> EmbeddingImage:
-    """Decode exactly one still image with Pillow, checking pixels before any load."""
+    """Decode exactly one still image with Pillow, checking pixels before any load.
+
+    ``alpha_on_white`` composites an RGBA image onto a white background like the
+    Qwen3-VL-Embedding card (``qwen_vl_utils`` ``to_rgb``); the default converts to RGB and
+    drops alpha, as every other caller expects.
+    """
 
     from PIL import Image
 
@@ -276,7 +283,11 @@ def decode_embedding_image(
                         IMAGE_INVALID, "Embedding images must be one still frame."
                     )
                 image.load()
-                rgb = image.convert("RGB")
+                if alpha_on_white and image.mode == "RGBA":
+                    rgb = Image.new("RGB", image.size, (255, 255, 255))
+                    rgb.paste(image, mask=image.split()[3])
+                else:
+                    rgb = image.convert("RGB")
     except EmbeddingInputError:
         raise
     except (Image.DecompressionBombError, Image.DecompressionBombWarning):
@@ -302,10 +313,14 @@ def decode_embedding_image(
 def decode_embedding_images(
     encoded: Sequence[EncodedEmbeddingImage],
     limits: EmbeddingImageLimits,
+    *,
+    alpha_on_white: bool = False,
 ) -> tuple[EmbeddingImage, ...]:
     """Decode every image of one request in order; the first failure rejects all."""
 
-    return tuple(decode_embedding_image(item, limits) for item in encoded)
+    return tuple(
+        decode_embedding_image(item, limits, alpha_on_white=alpha_on_white) for item in encoded
+    )
 
 
 __all__ = [

@@ -739,9 +739,16 @@ def test_production_composition_wires_qwen_review_guard(
         candidate_policy=SimpleNamespace(ordered_service_ids=("qwen",), route_chain=("qwen",)),
         preservation={"qwen": SimpleNamespace(max_resolution=None)},
         review=SimpleNamespace(automatic_add=None),
+        region_replan_max_attempts=1,
     )
     resolved = SimpleNamespace(
-        settings=SimpleNamespace(correction=correction, editor=editor, generation_pipeline=None)
+        settings=SimpleNamespace(
+            correction=correction,
+            editor=editor,
+            generation_pipeline=None,
+            count_verification=None,
+            merged_vlm=None,
+        )
     )
     route_config = SimpleNamespace(
         model_variant="qwen-image-2.1",
@@ -788,7 +795,11 @@ def test_production_composition_wires_qwen_review_guard(
     monkeypatch.setattr(
         production,
         "_load_route_capabilities",
-        lambda _r, _id: SimpleNamespace(capability_id="capability-1", supports_pixel_exact=False),
+        lambda _r, _id: SimpleNamespace(
+            capability_id="capability-1",
+            supports_pixel_exact=False,
+            mask_transport=MaskTransport.NONE,
+        ),
     )
     monkeypatch.setattr(production, "_openai_images_route_config", lambda _r, _id: route_config)
     monkeypatch.setattr(production, "_openai_images_token_counter", lambda _r, _id: counter)

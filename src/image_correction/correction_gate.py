@@ -31,13 +31,21 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import AuditPlan, RequirementKind
+from image_correction.audit_receipt import (
+    AuditExecutionReceiptV2,
+    AuditReceiptError,
+    audit_receipt_view,
+    bind_audit_receipt,
+)
 from image_correction.audit_service import (
     AuditExecution,
     AuditExecutionError,
     AuditInvocation,
     QwenAuditExecutionReceipt,
     QwenAuditService,
+    execution_audit_receipt,
 )
+from image_correction.auto_reference_client import AutoReferenceClientError
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
 from image_correction.auto_reference_stage import (
     AutoReferenceStage,
@@ -45,7 +53,7 @@ from image_correction.auto_reference_stage import (
     FrozenBundleInput,
 )
 from image_correction.auto_reference_synthesis import verify_auto_plan
-from image_correction.concept_retrieval_client import IDENTITY_UNBOUND
+from image_correction.concept_retrieval_client import IDENTITY_UNBOUND, ConceptRetrievalClientError
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
@@ -109,6 +117,29 @@ from image_correction.support_assembly import SupportAssemblyRequest, policy_sha
 _REASON_DETAIL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 # Protocol-bound: the maximum length of ``PreEditorOutcome.reason_codes``.
 _MAX_REASON_CODES = 32
+# Protocol-bound (decision 553): the closed diagnostic vocabulary behind
+# ``auto_reference_stage_failed``. The detail ``auto_reference_failure:<site>:<class>`` names the
+# gate site that failed and a class derived from the exception type alone, never its message.
+AUTO_REFERENCE_FAILURE_PREFIX = "auto_reference_failure"
+AUTO_REFERENCE_FAILURE_SITES = ("concept_input", "stage_run", "stage_result")
+AUTO_REFERENCE_FAILURE_CLASSES = (
+    "http_401",
+    "http_403",
+    "http_4xx",
+    "http_5xx",
+    "timeout",
+    "client_error",
+    "value_error",
+    "type_error",
+    "lookup_error",
+    "os_error",
+    "runtime_error",
+    "inconsistent_result",
+    "other",
+)
+# Protocol-bound: the status codes a knowledge client names (``knowledge_http_<status>``).
+_HTTP_STATUS_CODE = re.compile(r"^knowledge_http_([45][0-9]{2})$")
+_TIMEOUT_CLIENT_CODES = frozenset({"knowledge_timeout", "deadline_exceeded"})
 
 
 class GateModel(BaseModel):
@@ -144,6 +175,11 @@ class CorrectionReviewBundle(GateModel):
     audit_plan: SkipValidation[AuditPlan]
     reconciliation: SkipValidation[ObservationReconciliation]
     qwen_live_receipt: QwenAuditExecutionReceipt | None = None
+    # Decision 555: the receipt of a Claude or Gemini audit. Omitted while absent, so every
+    # bundle of a local audit keeps its bytes; at most one of the two receipt slots is set.
+    audit_receipt: AuditExecutionReceiptV2 | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # R3-A3: planning-time automatic reference evidence; absent (and omitted, so
     # the bundle bytes are unchanged) when references are off.
     auto_references: AutoReferenceEvidence | None = Field(
@@ -184,7 +220,7 @@ class PreEditorOutcome(GateModel):
     audit_plan_sha256: Sha256Digest | None = None
     review_bundle: CorrectionReviewBundle | None = None
     placement_proposal: PendingPlacementEvidence | None = None
-    placement_receipt: QwenAuditExecutionReceipt | None = None
+    placement_receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2 | None = None
     placement_prompt_sha256: Sha256Digest | None = None
     placement_response_sha256s: tuple[Sha256Digest, ...] = ()
     placement_response_paths: tuple[str, ...] = ()
@@ -557,10 +593,15 @@ class RequirementAuditCoordinator:
             # The code is a fixed redacted identifier, never model text; retaining it is
             # the only way to tell a transport failure from an invalid reply afterwards.
             detail = f"audit_error:{error.code}"
+            # Decision 555: the closed ``category:code`` label of a refused reply, so the reason
+            # says which validation failed (never model text or a value).
+            reply_detail = (
+                f"audit_reply:{error.detail.replace(',', '.')}" if error.detail is not None else ""
+            )
             return _blocked(
                 invocation.request.request_id,
                 "audit_execution_failed",
-                *((detail,) if _REASON_DETAIL.fullmatch(detail) else ()),
+                *(item for item in (detail, reply_detail) if _REASON_DETAIL.fullmatch(item)),
                 ledger=ledger,
             )
         except Exception:
@@ -636,10 +677,8 @@ class RequirementAuditCoordinator:
             or not reconciliation.edit_authorized
         ):
             if execution.placement_proposal is not None:
-                if (
-                    execution.qwen_live_receipt is None
-                    or type(self._auditor) is not QwenAuditService
-                ):
+                placement_receipt = execution_audit_receipt(execution)
+                if placement_receipt is None or type(self._auditor) is not QwenAuditService:
                     return _blocked(
                         invocation.request.request_id,
                         "placement_provenance_missing",
@@ -656,7 +695,7 @@ class RequirementAuditCoordinator:
                     placement_proposal=PendingPlacementEvidence.from_execution(
                         execution.placement_proposal
                     ),
-                    placement_receipt=execution.qwen_live_receipt,
+                    placement_receipt=placement_receipt,
                     placement_answerers=execution.answerers,
                     placement_prompt_sha256=hashlib.sha256(
                         (execution.prompt.system_text + "\0" + execution.prompt.user_text).encode()
@@ -1091,6 +1130,9 @@ class RequirementAuditCoordinator:
             qwen_live_receipt=(
                 execution.qwen_live_receipt if type(self._auditor) is QwenAuditService else None
             ),
+            audit_receipt=(
+                execution.audit_receipt if type(self._auditor) is QwenAuditService else None
+            ),
             auto_references=None if auto is None else auto.evidence,
             region_replan=region_replan,
             edit_rewrite=edit_rewrite,
@@ -1131,10 +1173,11 @@ class RequirementAuditCoordinator:
         if merged_plan is not None and self._merged is not None:
             try:
                 merged_input = self._merged.concept_input(merged_plan, ledger)
-            except Exception:
+            except Exception as error:
                 return _blocked(
                     request.request_id,
                     "auto_reference_stage_failed",
+                    _auto_reference_failure_detail("concept_input", error),
                     ledger=ledger,
                     audit_plan_sha256=canonical_plan_sha256(plan),
                 )
@@ -1167,10 +1210,11 @@ class RequirementAuditCoordinator:
             with contextlib.suppress(Exception):
                 await wait_non_abandonable_task(task)
             raise
-        except Exception:
+        except Exception as error:
             return _blocked(
                 request.request_id,
                 "auto_reference_stage_failed",
+                _auto_reference_failure_detail("stage_run", error),
                 ledger=ledger,
                 audit_plan_sha256=canonical_plan_sha256(plan),
             )
@@ -1183,6 +1227,7 @@ class RequirementAuditCoordinator:
             return _blocked(
                 request.request_id,
                 "auto_reference_stage_failed",
+                _auto_reference_failure_detail("stage_result"),
                 ledger=ledger,
                 audit_plan_sha256=canonical_plan_sha256(plan),
             )
@@ -1390,14 +1435,20 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
             kinds.get(pair.original_id) is not pair.kind for pair in check.pairs
         ):
             raise ValueError("review bundle edit rewrite model check does not match the ledger")
-    receipt = bundle.qwen_live_receipt
-    if receipt is not None and (
-        receipt.request_id != bundle.request_id
-        or receipt.source_sha256 != bundle.source_sha256
-        or receipt.original_prompt_sha256 != bundle.original_prompt_sha256
-        or receipt.plan_sha256 != audited_plan_sha256
-    ):
-        raise ValueError("Qwen audit receipt does not match the frozen review bundle")
+    if bundle.qwen_live_receipt is not None and bundle.audit_receipt is not None:
+        raise ValueError("review bundle carries two audit receipts")
+    receipt = bundle.qwen_live_receipt if bundle.audit_receipt is None else bundle.audit_receipt
+    if receipt is not None:
+        try:
+            bind_audit_receipt(
+                audit_receipt_view(receipt),
+                request_id=bundle.request_id,
+                source_sha256=bundle.source_sha256,
+                original_prompt_sha256=bundle.original_prompt_sha256,
+                plan_sha256=audited_plan_sha256,
+            )
+        except AuditReceiptError as error:
+            raise ValueError("audit receipt does not match the frozen review bundle") from error
 
 
 def _validate_auto_reference_binding(
@@ -1445,6 +1496,54 @@ def _carries_references(invocation: CorrectionGateInvocation, plan: AuditPlan) -
         or invocation.curator_reference_bundle
         or any(edit.reference_ids for edit in plan.edits)
     )
+
+
+def _auto_reference_failure_detail(site: str, error: BaseException | None = None) -> str:
+    """The closed detail of a failed reference stage: ``<prefix>:<site>:<class>``.
+
+    ``site`` is one of ``AUTO_REFERENCE_FAILURE_SITES`` and the class comes from the fixed
+    vocabulary ``AUTO_REFERENCE_FAILURE_CLASSES``. Only an exception's type and, for the two
+    knowledge clients, their grammar-bound code are read, never its message, so no URL,
+    credential or input text can reach the evidence. An unknown type maps to ``other``.
+    """
+
+    if site not in AUTO_REFERENCE_FAILURE_SITES:
+        raise ValueError("unknown reference stage failure site")
+    if error is None:
+        failure_class = "inconsistent_result"
+    elif isinstance(error, AutoReferenceClientError | ConceptRetrievalClientError):
+        failure_class = _client_failure_class(error.code)
+    elif isinstance(error, TimeoutError):
+        failure_class = "timeout"
+    elif isinstance(error, ValueError):
+        failure_class = "value_error"
+    elif isinstance(error, TypeError):
+        failure_class = "type_error"
+    elif isinstance(error, LookupError):
+        failure_class = "lookup_error"
+    elif isinstance(error, OSError):
+        failure_class = "os_error"
+    elif isinstance(error, RuntimeError):
+        failure_class = "runtime_error"
+    else:
+        failure_class = "other"
+    return f"{AUTO_REFERENCE_FAILURE_PREFIX}:{site}:{failure_class}"
+
+
+def _client_failure_class(code: str) -> str:
+    """Map a knowledge client's fixed code to the status or transport class it names."""
+
+    if code == "service_identity_forbidden":
+        return "http_403"
+    match = _HTTP_STATUS_CODE.fullmatch(code)
+    if match is not None:
+        status = int(match.group(1))
+        if status in (401, 403):
+            return f"http_{status}"
+        return "http_4xx" if status < 500 else "http_5xx"
+    if code in _TIMEOUT_CLIENT_CODES:
+        return "timeout"
+    return "client_error"
 
 
 def _merged_unavailable_detail(error: Exception) -> str:
