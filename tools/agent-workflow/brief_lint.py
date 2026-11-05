@@ -27,6 +27,9 @@ line in any case or a `Kind:` header outside a fence):
 - slices (#26): with a `Task file:` header, every id of that file's slice table (a table whose first header cell
   starts with `Slice`) appears in the brief;
 - task-file: the `Task file:` path stays inside the checkout (`read_task_file`); an outside path is not read.
+- root-cause (decision 568): a non-review brief whose `[NEW TASK ...]` tag names a fix carries `Root cause:` and
+  `Class sweep:` header lines (at least 20 characters each), so no fix goes out before its root cause and the audit
+  of every sibling site.
 """
 
 from __future__ import annotations
@@ -184,9 +187,16 @@ KINDS = ("feature", "code", "review", "docs", "scout", "run", "trivial")
 SETS_KINDS = ("feature", "code", "review")
 BASE_URL = "ANTHROPIC_BASE_URL"
 _HEADER = re.compile(
-    r"^\s*(?:[-*]\s+)?\*{0,2}(Kind|R-IDs|Task file)\*{0,2}\s*:\s*\*{0,2}\s*(.*?)\s*$",
+    r"^\s*(?:[-*]\s+)?\*{0,2}(Kind|R-IDs|Task file|Root cause|Class sweep)\*{0,2}"
+    r"\s*:\s*\*{0,2}\s*(.*?)\s*$",
     re.IGNORECASE,
 )
+# Decision 568 (user 2026-11-05: no fix loops, root cause and audit before any fix): a fix brief, i.e. a
+# `[NEW TASK ...]` tag naming a fix, carries the root cause and the bug-class sweep as header lines.
+_TAG_TEXT = re.compile(r"^(?:[\s#>*_`+|-]|<!--)*\[\s*new\s+task([^\]\n]*)", re.IGNORECASE)
+_FIX_WORD = re.compile(r"(?<![a-z])fix", re.IGNORECASE)
+# Layout of the wording check, not a deployment choice: shortest header value that can name a cause or a sweep.
+_RCA_MIN_CHARS = 20
 _RID = re.compile(r"(?<![\w-])R-\d+[a-z]?(?![\w-])")
 _SETS_WAIVER = re.compile(
     r"^\s*(?:[-*]\s+)?\*{0,2}Test sets\*{0,2}\s*:\s*\*{0,2}\s*not applicable\s*:\s*(\S.{9,})$",
@@ -239,7 +249,8 @@ def _clean(text: str) -> str:
 
 
 def header_fields(text: str) -> dict[str, tuple[int, str]]:
-    """First `Kind:`, `R-IDs:` and `Task file:` header line outside fenced code: key -> (line, value)."""
+    """First `Kind:`, `R-IDs:`, `Task file:`, `Root cause:` and `Class sweep:` header line outside fenced code:
+    key -> (line, value)."""
     found: dict[str, tuple[int, str]] = {}
     in_fence = False
     for number, line in enumerate(text.split("\n"), start=1):
@@ -271,6 +282,16 @@ def is_brief_message(text: str) -> bool:
     folded = _fold(_strip_footer(text))
     return any(_TAG_LINE.match(line) for line in folded.split("\n")) or "kind" in header_fields(
         folded
+    )
+
+
+def is_fix_brief(text: str) -> bool:
+    """Whether some `[NEW TASK ...]` tag line (after folding) names a fix: `fix`, `fixes`, `fix2`, `fix round`.
+    A word that merely contains the letters after another letter (`prefix`) does not count."""
+    folded = _fold(text)
+    return any(
+        (match := _TAG_TEXT.match(line)) is not None and _FIX_WORD.search(match[1]) is not None
+        for line in folded.split("\n")
     )
 
 
@@ -416,6 +437,18 @@ def _brief_findings(
                 f"<reason>`; missing: {'; '.join(missing)}"
             )
             findings.append(Finding("test-sets", 1, message))
+    if kind != "review" and is_fix_brief(body):
+        absent = [
+            label
+            for label, key in (("`Root cause:`", "root cause"), ("`Class sweep:`", "class sweep"))
+            if len(header.get(key, (0, ""))[1]) < _RCA_MIN_CHARS
+        ]
+        if absent:
+            message = (
+                f"a fix brief states {' and '.join(absent)} (at least {_RCA_MIN_CHARS} characters each): "
+                "root cause and the audit of every sibling site come before any fix (decision 568)"
+            )
+            findings.append(Finding("root-cause", 1, message))
     if kind == "run":
         needs = [
             label

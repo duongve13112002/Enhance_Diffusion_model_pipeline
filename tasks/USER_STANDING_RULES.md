@@ -2,7 +2,7 @@
 
 The user's decisions are in `tasks/DECISIONS_INDEX.md` (and `tasks/archive/DECISIONS_INDEX-*`). This list holds only rules the user stated, one per line: `Sxx | rule | source | check`. Check `remembered only` = no gate yet (the audit starts there). Rules in CLAUDE.md are not repeated. Budget: `doc_budgets.json`.
 
-S01 | Never assume; unclear means ask. Ask only what is the user's: new product meaning, overriding a decision, paid calls beyond budget | 2026-10-22 "ko dc assumption j cả nha nếu ko rõ thì bắt buộc hỏi tui nha" | remembered only
+S01 | Never assume; unclear means ask. Ask only what is the user's: new product meaning, overriding a decision, paid calls beyond budget | 2026-10-22 (verbatim: archive) | remembered only
 S02 | Do every decidable next step yourself; the user must not chase | 2026-10-11 "đừng để tui giục" | remembered only
 S03 | Never re-ask a settled point: grep memory, DECISIONS_INDEX plus archive row, `recall.py search` first | decision 299e | `question_guard.py` G4 (a repeated option needs `reopens` + user words; warns, 503)
 S04 | Outcome-deciding defaults (route, verifier, deadline, fail-closed) go to the user with an example BEFORE an expensive run; smoke one job and read its record | 2026-10-18 (verbatim: archive) | `run_approval_gate.py check`, `preflight_check.py`
@@ -13,10 +13,10 @@ S08 | Each GPU test: one job, STOP, PM verdict per image after opening the ORIGI
 S09 | Build every approved feature before the GPU round; requalify once | 298d "Tui nghĩ nên làm trước nha để test 1 lần luon" | remembered only
 S10 | Round: laptop gen 10 + edit 10 (list shown first); Vast ONE L40S at most 480 min, all GGUF, is the R-261 gate | decisions 504-509 | remembered only
 S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; the 8 GB laptop's 2B is a VRAM stopgap (2B not OK = Haiku) | decisions 218, 408, 222, 236 | remembered only
-S12 | Push freely to `r3-batch-20261011`; repo public only during an Actions run; never push during a run; main only after green CI, GPU round and audits; "merge" = into the batch | decisions 259, 260, 270, 277 | `push_guard`, `ci_wait_private.ps1`
+S12 | Push freely to `r3-batch-20261011`; repo public only during an Actions run; never push during a run; main after green CI, GPU round, audits; "merge" = into the batch | decisions 259, 260, 270, 277 | `push_guard`, `ci_wait_private.ps1`
 S13 | Every user decision enters DECISIONS_INDEX in the same session with an `applied:` marker | memory stay-on-flow | `decisions_applied.py check`
 S14 | Delegate per `.agents/ORCHESTRATION.md` (read it before each assignment); at most 8 running agents; workers only via `cli_worker.py` | decisions 500, 501 | `cli_worker.py`
-S15 | Reuse warm agents; a LARGE new build gets a fresh worker when the warm one is above ~120K; retire above ~250K or on an area change; TTL expiry per ORCHESTRATION | 2026-10-28, 10-29 (verbatim: `archive/USER_STANDING_RULES-20261031.md`) | remembered only
+S15 | Reuse warm agents; LARGE build = fresh worker if warm one > ~120K; retire > ~250K or area change | 2026-10-28, 10-29 (verbatim: archive) | remembered only
 S16 | Every brief: Step 0 then STOP, footer, `Kind:`, R-IDs (feature), class test sets (code), "`ANTHROPIC_BASE_URL` unset" | decisions 183, 336 | `brief_lint.py` via `cli_worker.py start/send`
 S17 | Effort per task: high for builds, P2+ and high-risk reviews; medium for lint, merge, pins, P3 | decision 513 | remembered only
 S18 | Reviews: Gemini first, else Sonnet; Haiku reviews only Haiku work; high-risk = pre-mortem plus 2 reviewers | decisions 377, 130 | remembered only
@@ -32,3 +32,4 @@ S27 | Multilingual: no per-language spelling or negation rules; prefer model-bas
 S28 | A status-update request also refreshes tracked `tasks/STATUS.md` | memory stay-on-flow | remembered only
 S29 | Wait for the user only on a truly important decision, else keep working | 2026-10-28 (verbatim: archive) | remembered only
 S30 | Prefer the ambitious, experiment-proven option over the safest; budgets, gates, S01 unchanged | decision 567 | remembered only
+S31 | No fix loops: root cause + full audit of the bug class BEFORE any fix; one complete fix; goal = both flows complete end to end | decision 568 | `brief_lint.py` (RCA section in fix briefs)

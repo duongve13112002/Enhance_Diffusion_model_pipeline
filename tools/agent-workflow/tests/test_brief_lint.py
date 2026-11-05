@@ -56,6 +56,41 @@ def test_clean_briefs_of_every_kind_pass() -> None:
     assert rules(brief("CODE", SETS)) == set()  # case of the value does not matter
 
 
+RCA = (
+    "Root cause: `count_qualification.py:1741` indexes `verification` on a translator without it.\n"
+    'Class sweep: every `["verification"]` read in count_qualification and sam_route probed.\n'
+)
+
+
+def fix_brief(tag: str, kind: str = "code", extra: str = "") -> str:
+    return f"[NEW TASK: {tag}]\nKind: {kind}\nGoal: do it.\n" + SETS + extra + "\n\n" + FOOTER
+
+
+@pytest.mark.parametrize(
+    "tag", ["T-X fix round 2", "T-X FIX2", "T-SMALL-FIXES", "fix: T-X", "T-X fixes C1"]
+)
+def test_a_fix_brief_needs_root_cause_and_class_sweep(tag: str) -> None:
+    assert rules(fix_brief(tag)) == {"root-cause"}
+    assert rules(fix_brief(tag, extra=RCA)) == set()
+    short = "Root cause: a bug.\nClass sweep: done.\n"
+    assert rules(fix_brief(tag, extra=short)) == {"root-cause"}
+    only_cause = RCA.split("\n")[0] + "\n"
+    assert rules(fix_brief(tag, extra=only_cause)) == {"root-cause"}
+
+
+def test_root_cause_rule_scope() -> None:
+    # Not a fix: a word that only contains the letters, or no fix in the tag at all.
+    assert rules(fix_brief("T-X prefix table")) == set()
+    assert rules(fix_brief("T-X attempt 1")) == set()
+    # A review of a fix checks the fix; it does not need its own root-cause header.
+    assert rules(fix_brief("R-X fix round 2 delta review", kind="review")) == set()
+    # A header inside a fenced block does not count.
+    fenced = "```\n" + RCA + "```\n"
+    assert rules(fix_brief("T-X fix", extra=fenced)) == {"root-cause"}
+    # Feedback messages keep the always-rules only.
+    assert rules("[QA FEEDBACK] fix the test\n", full=False) == set()
+
+
 def test_kind_header_is_required_and_checked() -> None:
     assert rules("Goal: x\n\n" + FOOTER) == {"kind"}
     assert rules(brief("banana")) == {"kind"}
