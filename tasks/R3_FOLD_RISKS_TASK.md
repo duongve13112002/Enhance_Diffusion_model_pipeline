@@ -699,23 +699,10 @@ No 2B/laptop path reaches `cross_check` by default: `dev.yaml` and every `*8gb*`
 
 Nothing of mine remains under `.tmp/` (scratch removed); the leftovers of the V03 turn listed above are unchanged. Pool 563: 246 of 1000 used, this task made no model call. The two new overlays and the new test file are untracked: the PM adds them with the commit; before that the tracked-tree sweeps cannot see them (checked by injection, above).
 
-## AUTO PROGRESS 2026-11-06T05:21:06+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-11-06T05:36:42+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks):
   - `## r3-fold-risks`
-  - `M configs/README.md`
-  - `M docs/note/R3-vast-round-plan.md`
-  - `M docs/note/README.md`
-  - `M scripts/r3_a0/fold_risks_probe.py`
-  - `M scripts/r3_a0/fold_risks_profiles.py`
-  - `M src/image_correction/vast_flow_profile.py`
-  - `M tasks/R3_FOLD_RISKS_TASK.md`
-  - `M tests/unit/test_claude_arm_report.py`
-  - `M tests/unit/test_fold_risks_probe.py`
-  - `M tests/unit/test_fold_risks_profiles.py`
-  - `M tests/unit/test_vast_flow_profile.py`
-  - `?? configs/overlays/haiku-planner-fold-check.example.yaml`
-  - `?? configs/overlays/vast-fold-check-cross-check.yaml`
-  - `?? tests/unit/test_haiku_planner_fold_check_overlay.py`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tasks\R3_FOLD_RISKS_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\t-fold-adopt\slice_log.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_claude_arm_report.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\t-fold-adopt\mutate.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\t-fold-adopt\slice.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\t-fold-adopt\test_sim_sweeps.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_haiku_planner_fold_check_overlay.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_fold_risks_probe.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_vast_flow_profile.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_fold_risks_profiles.py`
-- last assistant text: Now the report sections in the task file.
+  - `?? tasks/R3_FOLD_RISKS_REVIEW_B.md`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/mut/scripts/r3_a0/fold_risks_probe.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/mut/scripts/r3_a0/fold_risks_live.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/mut/tests/support/tracked_configs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/tasks/R3_FOLD_RISKS_REVIEW_B.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/svc_cmp.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/fixture_checks.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/rescore_e2e.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/ledgers3.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/ledgers2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/ledgers.py`
+- last assistant text: Patching the scratch copy's git-listing helper with a glob (scratch only), then re-running mutant 1.
