@@ -39,6 +39,7 @@ from image_correction.embedding_families import (
     EmbeddingRunIdentity,
     embeddinggemma2_prompt_identity,
     qwen3_prompt_identity,
+    qwen3_vl_image_preprocessing,
     qwen3_vl_prompt_identity,
 )
 from image_correction.embedding_gemma2_artifacts import (
@@ -458,9 +459,22 @@ def create_managed_embedding_app(
             if gpu_ledger_view is None
             else {"gpu_ledger": await asyncio.to_thread(gpu_ledger_view)}
         )
+        # An image-serving Qwen3-VL service echoes the pixel pipeline and bounds its image
+        # vectors are built under (the client refuses another version or visual-token budget).
+        preprocessing_block = (
+            {
+                "image_preprocessing": qwen3_vl_image_preprocessing(
+                    _required(settings.image_max_soft_tokens)
+                )
+            }
+            if served_identity.family == QWEN3_VL_EMBEDDING_FAMILY
+            and "image" in served_identity.modalities
+            else {}
+        )
         return {
             **signals_block,
             **ledger_block,
+            **preprocessing_block,
             "schema_version": _SERVICE_INFO_SCHEMA_VERSION,
             "service": "managed-embedding",
             "model": model,

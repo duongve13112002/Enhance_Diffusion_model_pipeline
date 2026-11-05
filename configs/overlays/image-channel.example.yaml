@@ -36,6 +36,9 @@ knowledge:
     # Best image hits per keyword that join the fusion.
     top_k: 5
     # Raw prompt-text -> image cosine an image-only hit needs to enter the candidate pool.
+    # PROVISIONAL and unmeasured: no image-channel calibration backs 0.3. Calibrate it (no-match
+    # and near-miss queries against the image vectors, N059 style) before this overlay is enabled
+    # for a run whose results are reported (review B B-8).
     min_cosine: 0.3
     rrf_k: 60
     text_weight: 1.0

@@ -123,6 +123,12 @@ embedding:
     gpu_lease:
       lease_directory: ./.tmp/gpu-leases
       lease_timeout_seconds: 30.0
+      # null on purpose (reviews A F-2 / B B-2): the static set check proves this 7 GiB peak (6 GiB
+      # budget + 1 GiB reserve) plus its allocator_zero idle CUDA context (1 GiB) cannot share the
+      # 8 GB board with DINO's 7 GiB peak, so listing it in dev-8gb would be refused. The runtime
+      # lease directory above still serialises it with every in-repo GPU service; docs/deployment.md
+      # gives the order against the external VLM and FLUX processes, and
+      # tests/unit/test_host_service_set_b2.py pins the refusal and an admissible host.
       host_service_set: null
   api:
     enabled: true

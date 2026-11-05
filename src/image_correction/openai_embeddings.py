@@ -15,7 +15,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel, ConfigDict, StrictFloat, StrictInt, field_validator, model_validator
 
@@ -48,6 +48,7 @@ EMBEDDING_PROBE_REVISION: Literal["openai_embeddings_probe_v2"] = "openai_embedd
 EMBEDDING_ROLE_PROBE_REVISION: Literal["openai_embeddings_role_probe_v1"] = (
     "openai_embeddings_role_probe_v1"
 )
+_ParsedT = TypeVar("_ParsedT")
 
 
 def _unique_service_info_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -847,6 +848,18 @@ class AsyncOpenAIEmbeddingClient:
     async def service_info(self) -> EmbeddingRunIdentity:
         """Require complete schema-0.2 evidence; unsupported transports fail closed."""
 
+        return await self._read_service_info(EmbeddingRunIdentity.from_service_info)
+
+    async def image_preprocessing(self) -> dict[str, object]:
+        """The pixel pipeline and bounds an image-serving Qwen3-VL service echoes.
+
+        Read from the same service-info document as the identity; a service that does not echo
+        a block this build would derive itself is refused (reviews A F-5 and B B-6).
+        """
+
+        return await self._read_service_info(EmbeddingRunIdentity.image_preprocessing_of)
+
+    async def _read_service_info(self, parse: Callable[[object], _ParsedT]) -> _ParsedT:
         if self._closed:
             raise OpenAIEmbeddingError("embedding_client_closed", "Embedding client is closed.")
         if self._active_requests >= self._config.max_concurrent_requests:
@@ -859,7 +872,7 @@ class AsyncOpenAIEmbeddingClient:
                 raise ValueError("embedding service-info is unsupported")
             async with asyncio.timeout(self._config.request_timeout_seconds):
                 payload = await operation()
-            return EmbeddingRunIdentity.from_service_info(payload)
+            return parse(payload)
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -71,6 +71,14 @@ QWEN3_VL_PIXELS_PER_TOKEN: Final = 1_024
 QWEN3_VL_IMAGE_TOKEN_OVERHEAD: Final = 32
 QWEN3_VL_DEFAULT_INSTRUCTION: Final = "Represent the user's input."
 QWEN3_VL_MAX_IMAGES_PER_INPUT: Final = 1
+# Image preprocessing of the model card's official path (qwen-vl-utils 0.0.14 ``smart_resize``
+# plus a Pillow resize, alpha pasted on white, processor ``do_resize=False``). The version
+# names that exact pipeline: any change to the pixels a vector is built from bumps it, so an
+# index built under another preprocessing is never taken for the same population (reviews A F-4
+# and B B-6). The grid factor (patch 16 x merge 2) and the minimum pixel count are the card's.
+QWEN3_VL_IMAGE_PREPROCESSING_VERSION: Final = "qwen-vl-utils-0.0.14-card-v1"
+QWEN3_VL_RESIZE_FACTOR: Final = 32
+QWEN3_VL_MIN_IMAGE_PIXELS: Final = 4_096
 
 # Artifact-bound Gemma properties (N060 sections 3 and 8, model card): the Matryoshka
 # truncations, the documented 8,192-token context, the image processor's accepted
@@ -393,7 +401,26 @@ class EmbeddingRunIdentity(BaseModel):
                 expected = list(expected)
             if type(value.get(name)) is not type(expected) or value[name] != expected:
                 raise ValueError("embedding service-info identity echoes disagree")
+        if identity.family == QWEN3_VL_EMBEDDING_FAMILY and "image" in identity.modalities:
+            cls.image_preprocessing_of(value)
         return identity
+
+    @staticmethod
+    def image_preprocessing_of(value: object) -> dict[str, object]:
+        """The echoed image pipeline of an image-serving Qwen3-VL service, or a refusal.
+
+        The block must be exactly what this build would derive from the echoed visual-token
+        budget: another preprocessing version, grid factor or pixel bound is a different vector
+        population and is refused.
+        """
+
+        block = value.get("image_preprocessing") if isinstance(value, dict) else None
+        if not isinstance(block, dict):
+            raise ValueError("an image-serving Qwen3-VL service-info must echo image_preprocessing")
+        tokens = block.get("image_max_soft_tokens")
+        if type(tokens) is not int or block != qwen3_vl_image_preprocessing(tokens):
+            raise ValueError("embedding service-info image preprocessing differs from this build")
+        return dict(block)
 
     def sha256(self) -> str:
         validated = type(self).model_validate(self.model_dump(mode="python"))
@@ -524,6 +551,24 @@ def qwen3_vl_prompt_identity(
     )
 
 
+def qwen3_vl_image_preprocessing(image_max_soft_tokens: int) -> dict[str, object]:
+    """The pixel pipeline and bounds an image vector of this family is built under.
+
+    Echoed by the image-serving service, compared by the client at build time and bound into
+    the image-channel digest. ``max_pixels`` follows the configured visual-token budget.
+    """
+
+    if isinstance(image_max_soft_tokens, bool) or image_max_soft_tokens < 1:
+        raise ValueError("image_max_soft_tokens must be a positive visual-token count")
+    return {
+        "version": QWEN3_VL_IMAGE_PREPROCESSING_VERSION,
+        "resize_factor": QWEN3_VL_RESIZE_FACTOR,
+        "min_pixels": QWEN3_VL_MIN_IMAGE_PIXELS,
+        "max_pixels": image_max_soft_tokens * QWEN3_VL_PIXELS_PER_TOKEN,
+        "image_max_soft_tokens": image_max_soft_tokens,
+    }
+
+
 __all__ = [
     "APPROVED_EMBEDDING_IDENTITIES",
     "EMBEDDINGGEMMA2_DIMENSIONS",
@@ -552,13 +597,16 @@ __all__ = [
     "QWEN3_VL_EMBEDDING_FAMILY",
     "QWEN3_VL_EMBEDDING_MODEL",
     "QWEN3_VL_EMBEDDING_REVISION",
+    "QWEN3_VL_IMAGE_PREPROCESSING_VERSION",
     "QWEN3_VL_IMAGE_TOKEN_OVERHEAD",
     "QWEN3_VL_MAX_IMAGES_PER_INPUT",
     "QWEN3_VL_MAX_LENGTH_TOKENS",
     "QWEN3_VL_MIN_DIMENSIONS",
+    "QWEN3_VL_MIN_IMAGE_PIXELS",
     "QWEN3_VL_NATIVE_DIMENSIONS",
     "QWEN3_VL_PIXELS_PER_TOKEN",
     "QWEN3_VL_PROMPT_TEMPLATE_ID",
+    "QWEN3_VL_RESIZE_FACTOR",
     "EmbeddingFamily",
     "EmbeddingModality",
     "EmbeddingPromptIdentity",
@@ -568,6 +616,7 @@ __all__ = [
     "prompt_sha256",
     "qwen3_prompt_identity",
     "qwen3_query_prompt_prefix",
+    "qwen3_vl_image_preprocessing",
     "qwen3_vl_prompt_identity",
     "qwen3_vl_system_prompt",
     "validate_embedding_family_contract",

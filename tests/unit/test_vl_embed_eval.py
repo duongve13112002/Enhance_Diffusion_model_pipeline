@@ -14,8 +14,6 @@ from typing import Any
 
 import numpy as np
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
 
 from scripts.retrieval_eval import vl_embed_eval as ev
 from scripts.retrieval_eval.vl_embed_queries import (
@@ -82,49 +80,6 @@ def _scores(values: list[float]) -> Any:
     return np.asarray(values, dtype=np.float64)
 
 
-def test_fusion_follows_the_text_order_when_the_image_weight_is_tiny() -> None:
-    text = _scores([0.9, 0.5, 0.1])
-    image = _scores([0.0, 0.0, 1.0])
-    fused = ev.fuse(text, image, np.ones(3, bool), top_k=1, rrf_k=60, image_weight=1e-9)
-    assert list(np.argsort(-fused)) == [0, 1, 2]
-
-
-def test_fusion_lifts_the_best_image_hit_when_the_image_weight_is_large() -> None:
-    text = _scores([0.9, 0.5, 0.1])
-    image = _scores([0.0, 0.0, 1.0])
-    fused = ev.fuse(text, image, np.ones(3, bool), top_k=1, rrf_k=60, image_weight=100.0)
-    assert int(np.argmax(fused)) == 2
-
-
-def test_assets_without_an_image_vector_never_join_the_image_order() -> None:
-    text = _scores([0.9, 0.5])
-    image = _scores([5.0, 0.0])
-    fused = ev.fuse(text, image, np.array([False, True]), top_k=2, rrf_k=60, image_weight=1.0)
-    assert fused[0] == pytest.approx(1 / 61)
-    assert fused[1] == pytest.approx(1 / 62 + 1 / 61)
-
-
-@given(
-    scores=st.lists(st.floats(-1, 1, allow_nan=False), min_size=2, max_size=8),
-    top_k=st.integers(1, 8),
-    rrf_k=st.integers(1, 100),
-    weight=st.floats(0.01, 10.0),
-)
-def test_fusion_only_adds_to_the_text_term_and_adds_at_most_top_k_terms(
-    scores: list[float], top_k: int, rrf_k: int, weight: float
-) -> None:
-    text = np.asarray(scores)
-    image = np.asarray(scores[::-1])
-    fused = ev.fuse(
-        text, image, np.ones(len(scores), bool), top_k=top_k, rrf_k=rrf_k, image_weight=weight
-    )
-    base = ev.fuse(
-        text, image, np.zeros(len(scores), bool), top_k=top_k, rrf_k=rrf_k, image_weight=weight
-    )
-    assert np.all(fused >= base - 1e-12)
-    assert int(np.sum(fused > base + 1e-12)) <= min(top_k, len(scores))
-
-
 def test_outcomes_rank_assets_and_concepts_with_deterministic_ties() -> None:
     concepts = ["c1", "c1", "c2", "c3"]
     scores = _scores([[0.2, 0.2, 0.9, 0.1], [0.5, 0.4, 0.1, 0.0]])
@@ -164,51 +119,95 @@ def test_summary_reports_the_count_beside_every_rate_in_every_slice() -> None:
         assert entry["asset"]["recall_at_1"]["trials"] == entry["queries"]
 
 
-def _table(first: float, fifth: float, n: int = 20) -> dict[str, Any]:
+def _table(first: float, fifth: float, n: int = 20, upper: float | None = None) -> dict[str, Any]:
     rate = {"rate": first}
     return {
         "queries": n,
-        "asset": {"recall_at_1": rate, "recall_at_5": {"rate": fifth}, "mrr": 0.5},
+        "asset": {
+            "recall_at_1": rate,
+            "recall_at_5": {"rate": fifth, "upper": fifth if upper is None else upper},
+            "mrr": 0.5,
+        },
         "wrong_top1": {"rate": 1.0 - first},
     }
 
 
-def _tables(a0: tuple[float, float], a1: tuple[float, float]) -> dict[str, Any]:
-    keys = ("overall", "vietnamese", "lang:vi", "lang:vi_plain", "lang:en")
+REQUIRED = ["overall", "vietnamese", "lang:vi", "lang:vi_plain", "lang:en"]
+
+
+def _tables(
+    a0: tuple[float, float], a1: tuple[float, float], upper: float | None = None
+) -> dict[str, Any]:
+    keys = (*REQUIRED, "mix_family:en+fr")
     return {
         "a0": {f"confirm|{k}": _table(*a0) for k in keys},
-        "a1_2048": {f"confirm|{k}": _table(*a1) for k in keys},
+        "a1_2048": {f"confirm|{k}": _table(*a1, upper=upper) for k in keys},
     }
 
 
 def test_verdict_passes_only_when_every_frozen_check_holds() -> None:
-    better = ev._verdict(_tables((0.5, 0.8), (0.6, 0.9)), 0.02, 10)["a1_2048"]
-    assert (
-        better["text_default_candidate"]
-        and not better["languages_more_than_margin_worse_need_written_cause"]
-    )
-    worse_first = ev._verdict(_tables((0.6, 0.8), (0.5, 0.9)), 0.02, 10)["a1_2048"]
+    better = ev._verdict(_tables((0.5, 0.8), (0.6, 0.9)), 0.02, 10, REQUIRED)["a1_2048"]
+    assert better["text_default_candidate"]
+    assert not better["slices_more_than_margin_worse_need_written_cause"]
+    worse_first = ev._verdict(_tables((0.6, 0.8), (0.5, 0.9)), 0.02, 10, REQUIRED)["a1_2048"]
     assert not worse_first["text_default_candidate"]
-    worse_fifth = ev._verdict(_tables((0.5, 0.9), (0.6, 0.8)), 0.02, 10)["a1_2048"]
+    worse_fifth = ev._verdict(_tables((0.5, 0.9), (0.6, 0.8)), 0.02, 10, REQUIRED)["a1_2048"]
     assert not worse_fifth["text_default_candidate"]
-    assert {
-        item["slice"] for item in worse_fifth["languages_more_than_margin_worse_need_written_cause"]
-    } == {"lang:vi", "lang:vi_plain", "lang:en"}
-    # A slice below the minimum size is not judged as a language regression.
-    tiny = _tables((0.5, 0.9), (0.6, 0.8))
-    for table in tiny["a1_2048"].values():
-        table["queries"] = 5
-    assert not ev._verdict(tiny, 0.02, 10)["a1_2048"][
-        "languages_more_than_margin_worse_need_written_cause"
-    ]
+    written = worse_fifth["slices_more_than_margin_worse_need_written_cause"]
+    assert {item["slice"] for item in written} == {*REQUIRED, "mix_family:en+fr"}
+
+
+def test_a_required_slice_below_the_minimum_or_missing_fails_the_rule() -> None:
+    tiny = _tables((0.5, 0.9), (0.6, 0.95))
+    tiny["a1_2048"]["confirm|lang:vi"]["queries"] = 5
+    result = ev._verdict(tiny, 0.02, 10, REQUIRED)["a1_2048"]
+    assert not result["text_default_candidate"]
+    assert result["missing_required_slices"] == ["lang:vi"]
+    absent = _tables((0.5, 0.9), (0.6, 0.95))
+    del absent["a0"]["confirm|mix_family:en+fr"]
+    # A slice outside the required list never blocks, whatever it holds.
+    assert ev._verdict(absent, 0.02, 10, REQUIRED)["a1_2048"]["text_default_candidate"]
+    widened = [*REQUIRED, "mix_family:en+fr"]
+    assert not ev._verdict(absent, 0.02, 10, widened)["a1_2048"]["text_default_candidate"]
+
+
+def test_a_regression_whose_upper_bound_stays_below_the_baseline_blocks() -> None:
+    family = "mix_family:en+fr"
+    required = [*REQUIRED, family]
+
+    def tables(upper: float) -> dict[str, Any]:
+        built = _tables((0.5, 0.9), (0.6, 0.9))
+        # Only the family slice is worse: within the margin by point rate (0.89 >= 0.88).
+        built["a1_2048"][f"confirm|{family}"] = _table(0.6, 0.89, upper=upper)
+        return built
+
+    # The bound stays below the baseline rate: a blocker even though the margin is not exceeded.
+    result = ev._verdict(tables(0.895), 0.02, 10, required)["a1_2048"]
+    assert not result["slices_more_than_margin_worse_need_written_cause"]
+    assert [item["slice"] for item in result["blocking_regressions"]] == [family]
+    assert not result["text_default_candidate"]
+    # A wide interval that still reaches the baseline rate is not a blocker.
+    wide = ev._verdict(tables(0.97), 0.02, 10, required)["a1_2048"]
+    assert not wide["blocking_regressions"]
+    assert wide["text_default_candidate"]
+    # A slice outside the required list is never a blocker.
+    unrequired = ev._verdict(tables(0.895), 0.02, 10, REQUIRED)["a1_2048"]
+    assert not unrequired["blocking_regressions"]
 
 
 def test_the_image_channel_needs_to_beat_both_text_arms_and_not_raise_wrong_top1() -> None:
     tables = _tables((0.5, 0.8), (0.6, 0.9))
     tables["a3_2048"] = {k: _table(0.7, 0.95) for k in tables["a1_2048"]}
-    assert ev._verdict(tables, 0.02, 10)["a3_2048"]["image_channel_default_on_candidate"]
+    verdict = ev._verdict(tables, 0.02, 10, REQUIRED)
+    assert verdict["a3_2048"]["image_channel_default_on_candidate"]
     tables["a3_2048"] = {k: _table(0.55, 0.95) for k in tables["a1_2048"]}
-    assert not ev._verdict(tables, 0.02, 10)["a3_2048"]["image_channel_default_on_candidate"]
+    verdict = ev._verdict(tables, 0.02, 10, REQUIRED)
+    assert not verdict["a3_2048"]["image_channel_default_on_candidate"]
+    # A required slice missing from the channel arm fails it.
+    tables["a3_2048"] = {k: _table(0.7, 0.95) for k in tables["a1_2048"]}
+    del tables["a3_2048"]["confirm|lang:vi"]
+    verdict = ev._verdict(tables, 0.02, 10, REQUIRED)
+    assert not verdict["a3_2048"]["image_channel_default_on_candidate"]
 
 
 def test_normalised_slices_renormalise_and_refuse_a_zero_vector() -> None:
@@ -219,18 +218,38 @@ def test_normalised_slices_renormalise_and_refuse_a_zero_vector() -> None:
         ev._normalised(np.array([[0.0, 0.0, 1.0]]), 2)
 
 
-def test_a_frozen_file_that_changed_is_refused(tmp_path: Path) -> None:
-    run = tmp_path / "run"
+def _freeze_fixture(run: Path) -> dict[str, str]:
     run.mkdir()
     files = {}
     for name in ev._FROZEN:
         (run / name).write_bytes(name.encode())
         files[name] = ev._sha256(name.encode())
-    (run / ev.FREEZE_NAME).write_text(json.dumps({"files": files}), encoding="utf-8")
+    manifest = {"kind": ev.FREEZE_KIND, "files": files, "code": ev._code_hashes()}
+    (run / ev.FREEZE_NAME).write_text(json.dumps(manifest), encoding="utf-8")
+    return files
+
+
+def test_a_frozen_file_that_changed_is_refused(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    files = _freeze_fixture(run)
 
     assert ev.verify_freeze(run)["files"] == files
     (run / ev.QUERIES_NAME).write_bytes(b"edited")
     with pytest.raises(ev.EvaluationError, match="changed after the freeze"):
+        ev.verify_freeze(run)
+
+
+def test_a_changed_scoring_code_or_an_old_freeze_kind_is_refused(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    _freeze_fixture(run)
+    manifest = json.loads((run / ev.FREEZE_NAME).read_text(encoding="utf-8"))
+    manifest["code"]["vl_embed_scoring.py"] = "0" * 64
+    (run / ev.FREEZE_NAME).write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ev.EvaluationError, match=r"code file vl_embed_scoring\.py changed"):
+        ev.verify_freeze(run)
+    manifest["kind"] = "vl-embed-freeze-v1"
+    (run / ev.FREEZE_NAME).write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ev.EvaluationError, match="not a v2 freeze"):
         ev.verify_freeze(run)
 
 

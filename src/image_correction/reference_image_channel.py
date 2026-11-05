@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
@@ -56,18 +56,26 @@ def image_channel_digest(
     identity_sha256: str,
     image_max_soft_tokens: int,
     assets: Iterable[tuple[str, str]],
+    preprocessing: Mapping[str, object] | None = None,
 ) -> str:
-    """Bind the embedding run, the image size bound and every embedded (record, blob) pair."""
+    """Bind the embedding run, the image size bound and every embedded (record, blob) pair.
+
+    ``preprocessing`` names the pixel pipeline and bounds (family-owned, see
+    ``embedding_families.qwen3_vl_image_preprocessing``); a family with none keeps the digest
+    it always had, so only the Qwen3-VL channel digest changes with its preprocessing.
+    """
 
     pairs = sorted((record_id, blob_sha256) for record_id, blob_sha256 in assets)
     if not pairs or len({record_id for record_id, _ in pairs}) != len(pairs):
         raise ImageChannelError("image channel digest needs unique embedded records")
-    payload = {
+    payload: dict[str, object] = {
         "purpose": _DIGEST_PURPOSE,
         "identity_sha256": identity_sha256,
         "image_max_soft_tokens": image_max_soft_tokens,
         "assets": pairs,
     }
+    if preprocessing is not None:
+        payload["preprocessing"] = dict(preprocessing)
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 

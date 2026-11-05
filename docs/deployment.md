@@ -314,6 +314,22 @@ managed `vision`, managed `knowledge.embedding` on CUDA) declares a required
   `host_lease` for every GPU service (SAM 60 s, editor 120 s, VLM 60 s,
   embedding 30 s), until the real server topology is known. Switching a host
   to `dedicated` with a host set is a configuration change only.
+- **Qwen3-VL-Embedding-2B beside other GPU services (T-VL-EMBED review A F-2).**
+  The service peaks near 5.9 GB allocated at 1024 wide (declared as a 6 GiB
+  budget plus a 1 GiB reserve, 7 GiB) and, with the `allocator_zero` release
+  proof, is modelled as keeping its 1 GiB CUDA context resident while idle. On the measured 8 GB board the host-set
+  admission therefore refuses it beside DINO (`idle members' resident bytes
+  exceed ...`) and admits it beside the OCR readers or on a larger board; an
+  `exclusive` share refuses any other member and a profile that names the host
+  file without being listed is refused (`tests/unit/test_host_service_set_b2.py`).
+  `embedding-qwen3-vl.example.yaml` declares `host_service_set: null` because the
+  8 GB example host cannot hold it beside DINO; the runtime lease directory still
+  serialises the in-repo GPU services. Order on a single 8 GB GPU: the external
+  VLM (llama.cpp) and the FLUX editor are not in the host file, so the admission
+  cannot see them and they must be stopped (or the embedding service must not run)
+  while the other holds the GPU; start order is VLM or editor first, embedding on
+  demand after the owner's queue drains. The retained 1 GiB reserve is an
+  unmeasured proposal until the GPU run reads the real post-unload residency.
 
 Code: [`gpu_lease.py`](../src/image_correction/gpu_lease.py),
 [`gpu_ledger.py`](../src/image_correction/gpu_ledger.py),

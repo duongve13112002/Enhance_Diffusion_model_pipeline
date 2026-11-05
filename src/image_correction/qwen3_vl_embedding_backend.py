@@ -20,6 +20,7 @@ import asyncio
 import importlib
 import inspect
 import math
+import re
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -33,8 +34,10 @@ from .embedding_families import (
     QWEN3_VL_EMBEDDING_FAMILY,
     QWEN3_VL_MAX_LENGTH_TOKENS,
     QWEN3_VL_MIN_DIMENSIONS,
+    QWEN3_VL_MIN_IMAGE_PIXELS,
     QWEN3_VL_NATIVE_DIMENSIONS,
     QWEN3_VL_PIXELS_PER_TOKEN,
+    QWEN3_VL_RESIZE_FACTOR,
     qwen3_vl_system_prompt,
 )
 from .embedding_gemma2_backend import (
@@ -93,8 +96,6 @@ QWEN3_VL_WEIGHT_BYTES: Final = 4_255_140_312
 _MODEL_TYPE: Final = "qwen3_vl"
 _MODEL_CLASS: Final = "Qwen3VLModel"
 _PROCESSOR_CLASS: Final = "Qwen3VLProcessor"
-# ``preprocessor_config.json`` of the snapshot: the smallest image the processor resizes to.
-QWEN3_VL_MIN_IMAGE_PIXELS: Final = 4_096
 # Artifact-bound pooling of ``1_Pooling/config.json``.
 _POOLING_MODE: Final = "lasttoken"
 _TEXT_KEYS: Final = frozenset({"input_ids", "attention_mask"})
@@ -106,14 +107,20 @@ _FLOATING_KEYS: Final = frozenset({"pixel_values"})
 # Card image path (``scripts/qwen3_vl_embedding.py``: ``process_vision_info(...,
 # image_patch_size=16)`` then ``processor(..., do_resize=False)``): the resize grid is a
 # multiple of patch 16 x spatial merge 2, and the aspect ratio is bounded.
-QWEN3_VL_RESIZE_FACTOR: Final = 32
 _MAX_ASPECT_RATIO: Final = 200
+# Protocol-bound parser: every Qwen chat/vision control token has the shape ``<|name|>``
+# (``<|im_start|>``, ``<|im_end|>``, ``<|image_pad|>``, ``<|vision_start|>`` ...). The processor
+# tokenises text with special tokens enabled, so such a string in a query or a document would
+# change the chat frame (or reach the forward pass as an image token without pixels). A text
+# role refuses it instead of embedding a different frame (reviews A F-3 and B B-4).
+_RESERVED_TOKEN = re.compile(r"<\|[A-Za-z0-9_]{1,64}\|>")
 
 
 # The helpers below reproduce ``smart_resize`` (with its rounding helpers) and the resize step
 # of ``fetch_image`` from qwen-vl-utils 0.0.14 (``qwen_vl_utils/vision_process.py``, Apache
 # License 2.0, Alibaba Cloud / the Qwen team), so the service gives the same pixel grid and the
-# same Pillow resampling as the model card without a runtime dependency.
+# same Pillow resampling as the model card without a runtime dependency. The licence text and
+# the change notice ship in ``third_party/LICENSE-Apache-2.0.txt`` and ``NOTICE``.
 # ``tests/unit/test_qwen3_vl_image_preprocessing.py`` compares them with the pinned package.
 def _round_by_factor(number: float, factor: int) -> int:
     return round(number / factor) * factor
@@ -430,6 +437,11 @@ class Qwen3VLEmbeddingBackend:
             _validate_role_inputs(values, role, self._settings)
         except EmbeddingGemma2BackendError as error:
             raise Qwen3VLEmbeddingBackendError(error.code, str(error)) from None
+        if role != "image" and any(_RESERVED_TOKEN.search(cast(str, item)) for item in values):
+            raise Qwen3VLEmbeddingBackendError(
+                "managed_embedding_invalid_input",
+                "Managed embedding text contains a reserved chat control token.",
+            )
         return await asyncio.get_running_loop().run_in_executor(
             self._executor,
             self._encode_sync,

@@ -28,6 +28,7 @@ from image_correction.embedding_families import (
     QWEN3_VL_EMBEDDING_FAMILY,
     EmbeddingRunIdentity,
     qwen3_prompt_identity,
+    qwen3_vl_image_preprocessing,
     qwen3_vl_prompt_identity,
 )
 from image_correction.gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS
@@ -524,6 +525,11 @@ class _ExternalEmbeddingRuntime:
                 "digest v2 requires server-owned external embedding prompts"
             )
         return await (await self._get_client()).service_info()
+
+    async def image_preprocessing(self) -> dict[str, object]:
+        """The pixel pipeline the image-serving service echoes (Qwen3-VL family)."""
+
+        return await (await self._get_client()).image_preprocessing()
 
     async def embed_bound(
         self, input_texts: Sequence[str], *, input_kind: Literal["query", "document"]
@@ -2367,6 +2373,9 @@ class ConcreteKnowledgeProductionService:
             raise KnowledgeRuntimeConfigurationError(
                 "the configured embedding service does not serve the image modality"
             )
+        expected_preprocessing = await _require_channel_preprocessing(
+            images, identity, channel.image_max_soft_tokens
+        )
         records_by_sha: dict[str, list[str]] = {}
         for document in prepared.documents:
             if document.image_permitted:
@@ -2431,6 +2440,7 @@ class ConcreteKnowledgeProductionService:
         digest = image_channel_digest(
             identity_sha256=identity.sha256(),
             image_max_soft_tokens=channel.image_max_soft_tokens,
+            preprocessing=expected_preprocessing,
             assets=(
                 (record_id, sha256)
                 for sha256, record_ids in records_by_sha.items()
@@ -2768,6 +2778,9 @@ class ConcreteKnowledgeProductionService:
             image_channel_digest(
                 identity_sha256=persisted.embedding_identity.sha256(),
                 image_max_soft_tokens=channel.image_max_soft_tokens,
+                preprocessing=_channel_preprocessing(
+                    persisted.embedding_identity, channel.image_max_soft_tokens
+                ),
                 assets=embedded,
             )
             if embedded
@@ -3467,6 +3480,42 @@ def _canonical_sha256(value: object) -> str:
 
 def _digest_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _channel_preprocessing(
+    identity: EmbeddingRunIdentity, image_max_soft_tokens: int
+) -> dict[str, object] | None:
+    """The pixel pipeline the image vectors of this identity are built under (Qwen3-VL only).
+
+    Other image families run their own processor with no pipeline this build vendors, so their
+    channel digest keeps its earlier form.
+    """
+
+    if identity.family != QWEN3_VL_EMBEDDING_FAMILY:
+        return None
+    return qwen3_vl_image_preprocessing(image_max_soft_tokens)
+
+
+async def _require_channel_preprocessing(
+    images: object, identity: EmbeddingRunIdentity, image_max_soft_tokens: int
+) -> dict[str, object] | None:
+    """The preprocessing block to bind, after the service echoed exactly the same block.
+
+    A Qwen3-VL service that does not echo the block, or echoes another pipeline version, grid
+    factor or pixel bound, never feeds an index (reviews A F-5 and B B-6); other families
+    return ``None`` and keep their digest.
+    """
+
+    expected = _channel_preprocessing(identity, image_max_soft_tokens)
+    if expected is None:
+        return None
+    echo = getattr(images, "image_preprocessing", None)
+    if echo is None or await echo() != expected:
+        raise KnowledgeRuntimeConfigurationError(
+            "the embedding service's image preprocessing or pixel bounds differ from "
+            "knowledge.embedding.image_max_soft_tokens and this build"
+        )
+    return expected
 
 
 def production_embedding_health_reason(embeddings: object) -> str | None:

@@ -1,0 +1,16 @@
+Third-party notices
+
+This project includes adapted source code from the following Apache License 2.0 work. The licence
+text is in third_party/LICENSE-Apache-2.0.txt.
+
+qwen-vl-utils 0.0.14 (Alibaba Cloud / the Qwen team)
+  Source file: qwen_vl_utils/vision_process.py
+  Used in:     src/image_correction/qwen3_vl_embedding_backend.py
+               (the rounding helpers, smart_resize, and the Pillow resize step of fetch_image)
+  Changes:     the functions are reproduced without the package's runtime dependency; the image
+               is opened by the service's own bounded decoder, an RGBA image is pasted on a white
+               background only in the Qwen3-VL image path, and the resize bounds are passed in
+               from the service profile instead of module constants. The pixel grid and the
+               resampling equal the original; tests/unit/test_qwen3_vl_image_preprocessing.py
+               compares them with the pinned package.
+  Upstream 0.0.14 carries no copyright header in that file; no upstream NOTICE file is shipped.
