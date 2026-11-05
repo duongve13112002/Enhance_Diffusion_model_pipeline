@@ -141,24 +141,10 @@ Interpreter `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/py
 
 The first M7-M10 run showed `1 error` (a collection error: the scratch copy lacked `scripts/`); `scripts/` was copied and those four were re-run (table above is the valid result).
 
-## AUTO PROGRESS 2026-11-05T10:47:08+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-11-05T13:20:23+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1b):
   - `## r3-vlm-gaps-1b`
-  - `M configs/README.md`
-  - `M configs/claude-vlm.example.yaml`
-  - `M configs/dev.yaml`
-  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
-  - `M configs/evaluation/r3-gen-8gb.example.yaml`
-  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
-  - `M configs/linux-h200.yaml`
-  - `M configs/overlays/model-memory-pass.example.yaml`
-  - `M configs/qwen-image-2-1.example.yaml`
-  - `M docs/note/README.md`
-  - `M src/image_correction/call_limits.py`
-  - `M src/image_correction/claude_reference_verifier.py`
-  - `M src/image_correction/claude_settings.py`
-  - `M src/image_correction/config.py`
-  - `... 38 more lines`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/gaps1b/pins_neutral.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/images_edit_served_evidence.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/qwen21_qualification.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/flux2_private_http.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/gemini_reference_smoke.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/unit/test_edit_arm_verifier.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/unit/test_call_limit_null.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/support/config_effect_allowlist.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/unit/test_claude_output_cap_profiles.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/unit/test_gemini_vlm_settings.py`
-- last assistant text: Adding the four newly reachable modules to the four implementation manifests, starting with where 1A added its entries.
+  - `?? tasks/R3_VLM_GAPS_1B_REVIEW_A.md`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/run2.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/run_mut.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/mut.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/apply_mut.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tasks/R3_VLM_GAPS_1B_REVIEW_A.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/probe_pool.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/run_probe.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/probe_schema.py`
+- last assistant text: Reviewing the config validators now. Next I'm reading the two new modules, the runtime wiring and the frozen overlays, then running the delta tests.
