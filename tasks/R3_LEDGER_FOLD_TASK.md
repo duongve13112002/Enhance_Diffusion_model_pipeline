@@ -308,24 +308,10 @@ Not covered (reported, not claimed): D3 (old stored plan re-reconciled at `corre
 4. Test sets from the brief once through `test_slot.py -n 2`; Ruff + mypy once; 3-10 mutants on the fold predicate (drop each clause in turn); fill the Configuration audit.
 5. Finish line: edit10's saved planner reply yields a trusted 6-item ledger with r4 folded and covered; the stored audit replies reconciled against it leave exactly r0 (NOT_APPLICABLE) and r5 (dependency conflict) open, which Q1/Q2 decide; all brief test sets pass; Ruff, mypy, mutants reported. The attested-edit outcome of edit-vn-02 is `not_run` (needs the paid/GPU run) and cannot be claimed from this task.
 
-## AUTO PROGRESS 2026-11-05T04:39:12+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-11-05T17:48:53+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-ledger-fold):
   - `## r3-ledger-fold`
-  - `M contracts/DATA_MODEL.md`
-  - `M contracts/README.md`
-  - `M contracts/REQUIREMENT_PLANNER.md`
-  - `M prompts/README.md`
-  - `M prompts/vlm/merged-vlm.md`
-  - `M src/image_correction/auto_reference_synthesis.py`
-  - `M src/image_correction/correction_jobs_api.py`
-  - `M src/image_correction/edit_e2e_service.py`
-  - `M src/image_correction/observation_audit.py`
-  - `M src/image_correction/requirement_ledger.py`
-  - `M src/image_correction/requirement_reconciliation.py`
-  - `M src/image_correction/support_assembly.py`
-  - `M tasks/R3_LEDGER_FOLD_TASK.md`
-  - `M tests/unit/ledger_fold_shapes.py`
-  - `... 6 more lines`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f10_replay.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f9_fix_scripts.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/tests/unit/test_ledger_fold_carrier.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/peek.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f7_frozen.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f6_taskfile.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f5_tests1.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f4_docs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f3_route.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f2b_n1.py`
-- last assistant text: Status: applying the docs now (item 4). I'm inspecting the five doc locations and updating them to the V22 contract plus the carrier and residue rules.
+  - `M tasks/R3_LEDGER_FOLD_REVIEW_A.md`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/review-a3/mutate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/review-a3/probe3.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/tasks/R3_LEDGER_FOLD_REVIEW_A.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/review-a2/mutate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/review-a2/probe2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/review-a2/probe1.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/review-a/mutate.py`
+- last assistant text: 177 passed. Now the pipeline and reviewed-authorization slice, then the mutants.

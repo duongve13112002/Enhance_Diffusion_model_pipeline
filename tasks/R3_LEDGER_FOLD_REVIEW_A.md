@@ -192,3 +192,60 @@ Accepted as protocol-bound: `_order_has_carrier`, `_only_command_words_remain` (
 ### Scratch (delta review)
 
 `.tmp/review-a2/` removed at handoff.
+
+---
+
+## Delta re-review 2 (fix round 2, HEAD 37ed1d7e on ecfc821a; section 0.17 only)
+
+**Verdict: FAIL** (one new P2, E1). D1, D2, D3 are fixed as classes; E1 is a sibling of D1 that the round-2 rewrite introduced.
+
+Step 0: unknowns (1) D1/D2/D3 fixed as classes? (2) worker point 1 (generation job, flagged negative) reachable without a model error? (3) worker point 2 (EDIT9 incoming-only replace rule): two removals / cross-segment? (4) regressions. Plan: read `git diff ecfc821a..HEAD -- src`; ledger/plan probes on a scratch copy; delta test slices through `test_slot.py`; explore; at most 3 mutants. Finish line: PASS/FAIL with probes.
+
+### Finding E1 (P2, blocks): a flagged negative that spans two entities exempts the host entity too
+
+- Where: `src/image_correction/requirement_reconciliation.py:118-155` (`replaced_entity_ids`, the `taken` set at line 138, and `plan_replaced_entity_ids`). Root cause: `taken` collects ALL `depends_on` ids of a VIOLATED edit negative, and any SATISFIED entity in `taken` is exempted. Round 1's text equality exempted at most same-text entities; round 2's dependency rule has no limit on how many entities one negative can depend on.
+- Probe (edit job, ledger plus plan level, reproduced): prompt "Remove the hat on the cat." Rows: entity "the hat" (object_remove), entity "the cat" (layout), flagged negative "the hat on the cat", flagged event "Remove" (depends on the hat), relation "on" (depends on hat and cat). Observed: the negative depends on [hat, cat]; `plan_replaced_entity_ids` = {the cat, the hat}; `preservation_goals` = ('on',); the frozen requirements mark the cat `applicable=False` and the hat `applicable=False`. Expected: only the removed object ("the hat") is exempt; the host "the cat" stays preserved and mandatory.
+- Impact (downstream path reasoned, not run on a real candidate): an edit that also deletes or replaces the cat can still satisfy the negative "the hat on the cat" and be attested, because the cat is neither preserved nor checked after the edit. No planner error is needed: the planner is told to flag this negative and to declare its dependencies.
+- Minimal fix: exempt only an entity that is the negative's single entity dependency, or the one whose span equals or is contained in the negative's span and is the event's object (the event's own `object_remove`/`object_replace` target). When the negative depends on more than one entity and none is singled out, exempt none (fail closed; a faithful removal goes to review). Add a tracked test for a negative spanning two entities, asserting the host stays in the preserve list and in `frozen_requirements`.
+- Bug class: over-broad exemption from preservation (sibling forms: D1 same-text entity, G2 mis-flag below). Sweep needed over every reader of the shared rule (`observation_audit.preservation_goals`, `auto_reference_synthesis._preserve_list`, `support_assembly.frozen_requirements`, the `correction_pipeline` input validator, `visual_composition` binding, `reviewed_authorizations`); they all call the one function, so fixing it fixes the class.
+
+### Other findings (nonblocking)
+
+- P3: when the replaced entity is mis-tagged `layout` (T3) or has no change kind (T5), the EDIT9 incoming-only rule does not apply and the replace event is dropped with the cup replacement order lost. Needs a tagging error or an omitted optional tag; joins the planner-error class (T-FOLD-RISKS). The test `test_a_wrongly_flagged_depicted_action_is_dropped_current_behaviour_not_acceptance` pins the open state honestly.
+- P3: mutant ME survived (see below). No test pins that a replace event linked to a non-add entity must not use the incoming-only rule.
+
+### The worker's two open points
+
+1. Generation job with a flagged negative (reachable without a model error?). No. G1 (unflagged negative, as "A dog on a sofa. No dog on the floor." gives): the change-kind gate refuses an edit bound to an unflagged negative, so nothing is exempted. G2 (negative flagged by mistake): the entity is exempted, which needs a planner mis-flag, so it joins B-F2 / T-FOLD-RISKS and is not a standalone P2. Note E1 shows the same over-exemption with a correct flag on an edit job, so the fix belongs in `replaced_entity_ids`, not in a job-kind marker.
+2. EDIT9 incoming-only rule. Sound for the asked shapes. Two removals plus one replace with only one removal negative (T1): the replace event stays (fail closed). With a negative for each removal (T2): both fold, correct. Cross-segment (T4): the segment-1 replace folds with its own negative; the segment-2 "Remove" event (hat, no negative) stays. The only holes are T3/T5 (P3 above).
+
+### Class verdicts for D1, D2, D3
+
+- D1 (text-equality exemption): fixed for same-text entities (P1b-style two-cups and the generation same-text cases no longer exempt by text). The sibling E1 remains, so the class is not closed.
+- D2 (event dropped without its own carrier): fixed. The "remove" event without its own negative now stays (C1 re-probe).
+- D3: wording changed to "open, handled by T-FOLD-RISKS"; the pin test is renamed. Accepted as a documented open item.
+- Regression in the changed lines: none found. The equal-span link is edit-job only (`edit_job=edit_instruction`); other jobs keep their bytes and the fold-off digest pin `test_auto_reference_off_golden.py` passes.
+
+### Checks run (HEAD 37ed1d7e bytes)
+
+| Slice | Result |
+|---|---|
+| A: fold (4 files), planner flag/binding, edit_e2e, requirement_ledger/reconciliation, observation_*, support_assembly, visual_composition, auto_reference_off_golden, auto_reference_synthesis | 671 passed (154 s) |
+| Hypothesis `--hypothesis-profile=explore`: fold (4 files), planner_binding_invariants, requirement_reconciliation | 237 passed (104 s) |
+| B1: correction_jobs_api, audit_plan (+count), planner_wf_fix, result_gate, json_depth, object_fit_config, call_limit_null, r3_e2e_edit_driver, generation_correction_adapter | 1132 passed (328 s) |
+| B2: requirement_planner, config_key_effect, evidence_hash_scopes, requirement_pins | 177 passed (740 s) |
+| C: correction_pipeline (+validation), reviewed_authorizations (+bindings), requirement_runtime | 314 passed (40 s) |
+
+Deviation: B2 ran 740 s and was moved to the background by the harness (the test slot queue was long because other agents held slots); all other slices ran in the foreground under 9 minutes.
+
+Mutants (scratch copy, carrier and fold files, `-x`): MB outgoing coverage `all` to `any`: KILLED. MD a satisfied negative also exempts: KILLED. ME incoming-only guard `if not entities or any(change_kind is not OBJECT_ADD)` reduced to `if not entities:`: SURVIVED (92 passed), the P3 test gap above.
+
+`not_run`: the configs sweep and the rest of the importers of the changed modules; Ruff and mypy (the author ran them once, no concrete suspicion); live V22 planner behaviour; a real post-edit verifier on a real candidate; the Images Edit HTTP route against a live service; re-reconciling stored old plans.
+
+### Configuration audit rows (0.17)
+
+`_order_has_carrier`, `_only_command_words_remain`, `edit_entry`, `edit-v1`, the `edit_job` link flag: protocol-bound. `replaced_entity_ids` / `plan_replaced_entity_ids`: `defect` until E1 is fixed.
+
+### Scratch
+
+`.tmp/review-a3/` removed at handoff; no process of mine is running.
