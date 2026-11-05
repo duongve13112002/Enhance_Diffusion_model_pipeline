@@ -311,3 +311,119 @@ def test_the_probe_refuses_a_cap_below_the_item_count_and_a_path_outside_the_roo
     with pytest.raises(SystemExit) as missing:  # the revision is required, never defaulted
         PROBE.main(arguments(20, "o")[:-2])
     assert missing.value.code == 2
+
+
+# --- route local (T-FOLD-ADOPT, decision 570): the L40S pre-step, labelled doubles, no model ---
+
+
+def route_arguments(root: Path, *extra: str) -> list[str]:
+    return [
+        "--profile", "configs/p.yaml", "--project-root", str(root), "--probe-file", "probe.json",
+        "--probe-sha256", PROBE_SHA256, "--max-calls", "3", "--out", "out",
+        "--revision", "FOLD_ORDER_CHECK_V03", "--only-ids", "D01,D02,D03", *extra,
+    ]  # fmt: skip
+
+
+def test_the_route_defaults_to_claude_and_each_route_refuses_the_wrong_ledger_flag() -> None:
+    common = [
+        *("--profile", "p", "--project-root", ".", "--probe-file", "f", "--max-calls", "1"),
+        *("--probe-sha256", "x", "--out", "o", "--revision", "r"),
+    ]
+    with pytest.raises(SystemExit) as no_ledger:  # claude (the default) needs its ledger
+        PROBE.main(common)
+    assert no_ledger.value.code == 2
+    with pytest.raises(SystemExit) as booked:  # local books no Claude call
+        PROBE.main([*common, "--route", "local", "--claude-ledger", "l.sqlite3"])
+    assert booked.value.code == 2
+    with pytest.raises(SystemExit) as unknown:
+        PROBE.main([*common, "--route", "gemini"])
+    assert unknown.value.code == 2
+
+
+@pytest.fixture
+def local_root(tmp_path: Path) -> Path:
+    import yaml
+
+    from tests.support.tracked_configs import copy_tracked_tree
+
+    profiles = load_profiles_script()
+    root = tmp_path / "root"
+    for name in ("configs", "prompts", "contracts"):
+        copy_tracked_tree(ROOT, root, name)
+    (root / "probe.json").write_bytes(PATH.read_bytes())
+    (root / "configs/p.yaml").write_text(
+        yaml.safe_dump(profiles.build_profile(ROOT, "qwen", 0), sort_keys=False), encoding="utf-8"
+    )
+    return root
+
+
+def load_profiles_script() -> Any:
+    path = ROOT / "scripts" / "r3_a0" / "fold_risks_profiles.py"
+    sys.path.insert(0, str(path.parent))
+    try:
+        spec = importlib.util.spec_from_file_location("fold_risks_profiles_for_probe", path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(path.parent))
+    return module
+
+
+def test_route_claude_refuses_a_local_profile_and_route_local_a_claude_profile(
+    local_root: Path,
+) -> None:
+    import yaml
+
+    with pytest.raises(SystemExit, match="route claude needs the Claude primary planner"):
+        PROBE.main(route_arguments(local_root, "--claude-ledger", "l.sqlite3"))
+    claude_profile = load_profiles_script().build_profile(ROOT, "haiku", 5)
+    (local_root / "configs/p.yaml").write_text(
+        yaml.safe_dump(claude_profile, sort_keys=False), encoding="utf-8"
+    )
+    with pytest.raises(SystemExit, match="route local needs a profile whose primary planner"):
+        PROBE.main(route_arguments(local_root, "--route", "local"))
+
+
+def test_route_local_asks_the_local_primary_and_makes_no_ledger_call(
+    local_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled double stands in for the rental's 27B; the real runner and parser run."""
+
+    from types import SimpleNamespace
+
+    from image_correction import requirement_runtime
+    from image_correction.requirement_planner import PlannerProviderCompletion
+
+    class Primary:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def check_order(self, **kwargs: Any) -> PlannerProviderCompletion:
+            self.calls.append(kwargs)
+            body = json.dumps({"verdicts": [{"candidate": 0, "role": "depiction", "taken": []}]})
+            return PlannerProviderCompletion(
+                provider_id="double",
+                model_id="double",
+                content=body,
+                sha256=hashlib.sha256(body.encode()).hexdigest(),
+            )
+
+    primary, closed = Primary(), []
+
+    async def aclose() -> None:
+        closed.append(True)
+
+    runtime = SimpleNamespace(planner=SimpleNamespace(_primary=primary), aclose=aclose)
+    monkeypatch.setattr(
+        requirement_runtime, "requirement_audit_runtime_from_settings", lambda resolved: runtime
+    )
+    code = PROBE.main(route_arguments(local_root, "--route", "local"))
+    assert code == 0
+    report = json.loads((local_root / "out" / "results.json").read_text(encoding="utf-8"))
+    assert report["route"] == "local"
+    assert report["stopped"] is None
+    assert len(report["cases"]) == 3 == len(primary.calls)  # one checker call per selected item
+    assert report["claude_calls_total"] == 0 and report["ledger_counts_before"] == {}
+    assert all(call["allow_cloud"] is False for call in primary.calls)
+    assert closed == [True]

@@ -1,0 +1,74 @@
+# T-FOLD-ADOPT overlay (decisions 562, 563, 569, 570): Claude Haiku 5.5 as the PRIMARY requirement
+# planner with the edit-fragment fold's second key on (requirement_planner.edit_fold_check.mode
+# cross_check, checker prompt FOLD_ORDER_CHECK_V03). This is the only tracked place that selects
+# cross_check; every committed profile and every other overlay keeps edit_fold_check.mode "off".
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. Apply it to
+# an untracked copy of configs/evaluation/r3-gen-8gb.example.yaml (the base of the measured arm).
+# It is not applied to configs/dev.yaml or any 8 GB / 2B laptop profile as a default, and no
+# committed render lists it.
+#
+# What was measured (T-FOLD-RISKS, Haiku 5.5 as planner and checker, labelled arm, never Qwen 2B
+# evidence): checker FOLD_ORDER_CHECK_V03 passed pre-registered probe 4
+# (tests/fixtures/fold_risks_checker_probe_4.json, sha256
+# e826c665a74e2e443a45bb00e00a73b7b2afd9670f91abe1d685baaa0f6bf579): 0 of 30 depictions answered
+# "order" (gate: at most 1), 29 of 30 orders answered "order" with the expected entities (gate: at
+# least 27); the 15-case end-to-end rerun passed G1-G4 (G1 evidence is thin: one of five look-alikes
+# was flagged). The check can only keep more events: a wrong choice costs reviews and one extra
+# call per flagged job, never a pass. Local planners (the Qwen3.5-2B laptop profile, the Qwen3.8-27B
+# L40S flows) are NOT covered by these numbers and stay "off" until their own probe-4 gate passes.
+#
+# Measured differences kept: planner row adaptive thinking with effort medium; Claude is the only
+# planner chain member, repair_attempts 0, SDK retries 0, no escalation. Not kept: the measured arm
+# also asked for summarized thinking text (evidence only, the planner-effort-ab overlay is the only
+# tracked place that does); here thinking text stays omitted like in every committed profile.
+#
+# The window: its own ledger and evidence files. The checker call is booked under the planner role,
+# so one flagged job costs two calls (planner and checker). The numbers below are examples of the
+# measured shape (60 = the size of the probe-4 window): a paid run needs the user's per-run go
+# (decision 365) and the PM's window, which replaces claude.ledger.* for that run.
+policy:
+  allow_cloud: true
+requirement_planner:
+  chain:
+    - member: claude
+  edit_fold_check:
+    mode: "cross_check"  # off | cross_check; quote it (YAML reads bare off as false)
+    # One text-only checker call; it must stay below requirement_planner.request_timeout_seconds.
+    timeout_seconds: 60.0
+claude:
+  enabled: true
+  model_id: claude-haiku-5-5
+  approved_model_ids: [claude-haiku-5-5]
+  sdk_max_retries: 0
+  # Thinking counts toward it; 8192 cut Haiku planner replies (decision 540).
+  max_output_tokens: 16384
+  role_inference:
+    planner:
+      thinking_mode: adaptive
+      thinking_budget_tokens: null
+      thinking_display: omitted
+      effort: medium
+  thinking_evidence:
+    enabled: false
+    max_bytes_per_call: 32768
+  ledger:
+    path: ./runs/claude-provider/call-ledger-haiku-planner-fold-check.sqlite3
+    max_successful_calls: 60
+    role_limits:
+      planner: 60
+      audit: 60
+      verification: 60
+  roles:
+    planner_primary:
+      enabled: true
+      repair_attempts: 0
+    planner_fallback:
+      enabled: false
+    audit:
+      enabled: false
+    verification:
+      enabled: false
+  evidence_directory: ./runs/claude-provider/evidence-haiku-planner-fold-check
+  escalation:
+    enabled: false

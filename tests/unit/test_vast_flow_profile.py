@@ -1807,3 +1807,129 @@ def test_run_flow_script_traps_exit_and_signals_and_stops_in_reverse_order() -> 
     assert "trap flow_cleanup EXIT" in text and "INT" in text and "TERM" in text
     assert "index = ${#PIDS[@]} - 1; index >= 0" in text
     assert "\r" not in text
+
+
+# ---------------------------------------------------------------------------------------
+# --fold-check (T-FOLD-ADOPT; decisions 569, 570): off unless asked for, on after the gate
+# ---------------------------------------------------------------------------------------
+
+
+def _with_fold_overlay(project: Path, text: str | None = None) -> None:
+    """The overlay is a new file: copy it into the throw-away tree (tracked copies skip it)."""
+
+    target = project / vfp.FOLD_CHECK_OVERLAY
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source = ROOT / vfp.FOLD_CHECK_OVERLAY
+    target.write_text(text or source.read_text("utf-8"), encoding="utf-8", newline="\n")
+
+
+def _fold_block(project: Path, relative: str) -> dict[str, Any]:
+    raw = yaml.safe_load((project / relative).read_text("utf-8"))
+    block: dict[str, Any] = raw["requirement_planner"]["edit_fold_check"]
+    return block
+
+
+def test_a_plain_render_keeps_the_fold_check_off_in_every_flow(project: Path) -> None:
+    _with_fold_overlay(project)
+    spec = _spec_with_set_plans(project)
+    _reports(project, spec)
+    report = vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR)
+    assert [row["status"] for row in report["flows"]] == ["rendered"] * len(FLOWS)
+    for row in report["flows"]:
+        assert "fold_check" not in row
+        assert _fold_block(project, row["documents"]["config"]) == {
+            "mode": "off",
+            "timeout_seconds": 60.0,
+        }
+
+
+def test_the_fold_check_flag_switches_every_flow_runtime_profile_to_cross_check(
+    project: Path,
+) -> None:
+    _with_fold_overlay(project)
+    spec = _spec_with_set_plans(project)
+    _reports(project, spec)
+    report = vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, fold_check=True
+    )
+    assert [row["status"] for row in report["flows"]] == ["rendered"] * len(FLOWS)
+    for row in report["flows"]:
+        assert row["fold_check"] == "cross_check"
+        assert _fold_block(project, row["documents"]["config"]) == {
+            "mode": "cross_check",
+            "timeout_seconds": 60.0,
+        }
+    # Only the planner's second key moves: the preflight document is untouched.
+    preflight = yaml.safe_load(
+        (project / spec.documents["generation-preflight"].output).read_text("utf-8")
+    )
+    assert "requirement_planner" not in preflight
+
+
+def test_the_fold_check_flag_reaches_an_arm_profile_and_defaults_to_off(project: Path) -> None:
+    _with_fold_overlay(project)
+    spec = _spec()
+    _reports(project, spec)
+    arm = "add-editor-placed"
+    plain = vfp.render_arm(project, spec, arm, base_config=BASE_CONFIG, run_dir=RUN_DIR)
+    assert _fold_block(project, plain["documents"]["config"])["mode"] == "off"
+    flagged = vfp.render_arm(
+        project, spec, arm, base_config=BASE_CONFIG, run_dir=RUN_DIR, fold_check=True
+    )
+    assert flagged["fold_check"] == "cross_check"
+    assert _fold_block(project, flagged["documents"]["config"])["mode"] == "cross_check"
+
+
+def test_a_fold_check_timeout_not_below_the_planner_deadline_fails_the_render(
+    project: Path,
+) -> None:
+    text = (ROOT / vfp.FOLD_CHECK_OVERLAY).read_text("utf-8")
+    assert "timeout_seconds: 60.0" in text
+    _with_fold_overlay(project, text.replace("timeout_seconds: 60.0", "timeout_seconds: 99999.0"))
+    spec = _spec()
+    _reports(project, spec)
+    with pytest.raises(FlowProfileError, match="refused by its loader"):
+        vfp.render_all(
+            project,
+            spec,
+            base_config=BASE_CONFIG,
+            run_dir=RUN_DIR,
+            flows=["edit"],
+            fold_check=True,
+        )
+    assert not (project / spec.documents["edit-config"].output).exists()
+
+
+def test_a_missing_overlay_file_fails_the_flagged_render_not_the_plain_one(project: Path) -> None:
+    spec = _spec()
+    _reports(project, spec)
+    (project / vfp.FOLD_CHECK_OVERLAY).unlink(missing_ok=True)
+    vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit"])
+    with pytest.raises(FlowProfileError):
+        vfp.render_all(
+            project,
+            spec,
+            base_config=BASE_CONFIG,
+            run_dir=RUN_DIR,
+            flows=["edit"],
+            fold_check=True,
+        )
+
+
+def test_the_fold_check_flag_is_off_by_default_on_the_command_line() -> None:
+    parser = vfp.build_parser()
+    assert parser.parse_args(["render", "--run-dir", RUN_DIR]).fold_check is False
+    assert parser.parse_args(["render", "--run-dir", RUN_DIR, "--fold-check"]).fold_check is True
+    arm = parser.parse_args(["render-arm", "--run-dir", RUN_DIR, "--arm", "sdxl-10"])
+    assert arm.fold_check is False
+
+
+def test_no_document_or_arm_of_the_committed_spec_lists_the_fold_check_overlay() -> None:
+    spec = _spec()
+    listed = {overlay for doc in spec.documents.values() for overlay in doc.overlays}
+    listed |= {arm.overlay for arm in spec.arms.values()}
+    assert vfp.FOLD_CHECK_OVERLAY not in listed
+    overlay = yaml.safe_load((ROOT / vfp.FOLD_CHECK_OVERLAY).read_text("utf-8"))
+    assert overlay == {
+        "requirement_planner": {"edit_fold_check": {"mode": "cross_check", "timeout_seconds": 60.0}}
+    }

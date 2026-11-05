@@ -61,10 +61,12 @@ def window_paths(window: str) -> tuple[str, str]:
     )
 
 
-def build_profile(root: Path, arm: str, max_calls: int, window: str = "") -> dict[str, Any]:
+def build_profile(
+    root: Path, arm: str, max_calls: int, window: str = "", base_profile: str = BASE_PROFILE
+) -> dict[str, Any]:
     from image_correction.config import load_profile_yaml
 
-    profile = load_profile_yaml((root / BASE_PROFILE).read_text(encoding="utf-8"))
+    profile = load_profile_yaml((root / base_profile).read_text(encoding="utf-8"))
     if arm == "haiku":
         overlay = load_profile_yaml((root / HAIKU_OVERLAY).read_text(encoding="utf-8"))
         profile = deep_merge(profile, overlay)
@@ -98,17 +100,31 @@ def main(argv: list[str] | None = None) -> int:
         help="checkout whose base profile and overlay are read (default: the project root); "
         "use the checkout whose code runs the profile when it is not the project root",
     )
+    parser.add_argument(
+        "--base-profile",
+        default=BASE_PROFILE,
+        help="profile under configs/ to derive from (default: the 8 GB generation example); the "
+        "L40S pre-step of decision 570 passes the rendered "
+        "configs/evaluation/vast-flow-*.local.yaml with --arm qwen, which makes the rental's "
+        "local planner the checker",
+    )
     parser.add_argument("--out", type=Path, required=True, help="derived profile (inside root)")
     args = parser.parse_args(argv)
     if args.arm == "haiku" and args.max_calls < 1:
         parser.error("arm haiku needs a positive --max-calls")
+    if args.arm == "haiku" and args.base_profile != BASE_PROFILE:
+        parser.error("arm haiku derives from the 8 GB generation example only")
+    if not re.fullmatch(r"configs/[A-Za-z0-9._/-]+\.yaml", args.base_profile) or ".." in (
+        args.base_profile.split("/")
+    ):
+        parser.error("--base-profile must be a .yaml file under configs/")
     try:
         root = args.project_root.resolve(strict=True)
         out = resolve_in_root(root, args.out)
         base_root = root if args.base_root is None else resolve_in_root(root, args.base_root)
     except (OSError, ValueError) as error:
         raise SystemExit(f"path argument refused: {error}") from error
-    profile = build_profile(base_root, args.arm, args.max_calls, args.window)
+    profile = build_profile(base_root, args.arm, args.max_calls, args.window, args.base_profile)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(
         yaml.safe_dump(profile, sort_keys=False, allow_unicode=True), encoding="utf-8", newline="\n"

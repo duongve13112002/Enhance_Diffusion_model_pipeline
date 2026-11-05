@@ -642,9 +642,80 @@ Checker time added (8 calls): 1 178 to 3 261 ms (run: median 2 496, p95 3 261; s
 
 `<ROOT>/configs/evaluation/zz-fold-risks-haiku-probe-4.local.yaml` and `zz-fold-risks-haiku-e2e-v03.local.yaml` (the two derived profiles of this turn); `<ROOT>/.tmp/pm-state/approvals/fold-risks-haiku-e2e-v03.json` (the new approval manifest); `<ROOT>/runs/claude-provider/call-ledger-fold-risks-probe-4.sqlite3`, `evidence-fold-risks-probe-4/`, `call-ledger-fold-risks-e2e-v03.sqlite3`, `evidence-fold-risks-e2e-v03/`; `<ROOT>/runs/r3-fold-risks/haiku-probe4-smoke/`, `haiku-probe4/`, `haiku-e2e-v03-smoke/`, `haiku-e2e-v03-run/`; plus the earlier leftovers (`zz-fold-risks-haiku-probe-3.local.yaml`, the probe-2/3 records, the stray worktree copy `configs/evaluation/zz-fold-risks-qwen.local.yaml`). **Pool:** 163 before this turn + 60 (probe 4) + 23 (end-to-end) = **246 used**; this turn 83 of the at most 110. Tracked changes of this turn: `src/image_correction/fold_order_check.py`, `src/image_correction/requirement_ledger.py`, `scripts/r3_a0/fold_risks_probe.py`, `tests/unit/test_fold_order_check.py`, `tests/unit/test_fold_risks_probe.py`, new `tests/fixtures/fold_risks_checker_probe_4.json`, this file. Docs: none mention the checker revision; the PM updates docs at acceptance.
 
-## AUTO PROGRESS 2026-11-06T02:12:24+07:00 (PreCompact, trigger=auto)
+## Adoption (2026-11-06; T-FOLD-ADOPT; decisions 569, 570; R-261, R-236; no model call)
+
+Step 0 (decision 336): a code brief with explicit steps, a named configuration impact and a recorded PM decision; executed directly as the V03 brief was.
+**PM decision pending user review (logged by the PM):** (a) Haiku on, through a new opt-in overlay; L40S `off` until the local 27B checker passes probe 4 (60 items, sha `e826c665…`, same gate), `cross_check` only on PASS.
+Steps (two lines each) follow in `### Steps`; report sections after them.
+
+### Steps (progress; worker notes, mid-task)
+
+1. **Overlay.** New `configs/overlays/haiku-planner-fold-check.example.yaml` (Haiku 5.5 primary planner = measured config of `planner-effort-ab` minus summarized-thinking text, own example ledger window 60, `edit_fold_check` cross_check/60.0; header cites 569, 570, V03, probe-4 sha). Test `tests/unit/test_haiku_planner_fold_check_overlay.py` (24 passed: load, override, refusal, sweep).
+2. **L40S pre-step + switch.** `docs/note/R3-vast-round-plan.md` section 10a (the L40S round plan; kit step in `l40s-host.json` NOT built). New overlay `configs/overlays/vast-fold-check-cross-check.yaml` + `vast_flow_profile.py` flag `--fold-check` (off by default; `render`, `render-arm`). `fold_risks_probe.py` gained `--route local` (needed: the old probe was Claude-only) and `fold_risks_profiles.py` gained `--base-profile`. Tests appended to `test_vast_flow_profile.py`, `test_fold_risks_probe.py`, `test_fold_risks_profiles.py`.
+3. **Docs.** `configs/README.md` (new "Edit fold check" paragraph; no doc described `edit_fold_check` before), `docs/note/README.md` index row of the round plan. `tasks/DECISIONS_INDEX.md` untouched (PM).
+4. **Done after that:** lint, test sets, 6 mutants, sweep, cleanup (below). Note for the PM: `tracked_configs` lists via `git ls-files`, so the two new overlays are invisible to tracked-tree sweeps until committed (my tests copy them explicitly; the three overlay sweeps `test_generation_retrieval_config`, `test_generation_verifier_select`, `test_measurement_day_caps` were also run once with the two files injected, 8 passed).
+
+### Class sweep (`rg -n "edit_fold_check|fold_check" configs src scripts`)
+
+| Place | Final value | Why |
+|---|---|---|
+| 21 committed profiles with the key: `dev.yaml` (laptop base, 2B), `linux-h200.yaml`, `evaluation/r3-gen-8gb.example.yaml`, `evaluation/r3-gen-8gb-correction.example.yaml`, `external-*.example.yaml` (editor, qwen, sam3, sglang, two vllm-omni), `flux2-klein-native-mask`, `qwen-image-2-1`, `vlm-llamacpp/-vllm/-vllm-served-model/-sglang`, `r1-*` (4, finished experiment profiles), `services/correction.example.yaml` | `off` (unchanged) | decision 570 excludes the 2B/8 GB profiles; the others have a local planner or a finished window that was not measured |
+| NEW `overlays/haiku-planner-fold-check.example.yaml` | `cross_check`, 60.0 | the measured configuration (Haiku planner and checker), opt-in, applied by hand to an untracked copy |
+| NEW `overlays/vast-fold-check-cross-check.yaml` | `cross_check`, 60.0 | merged only by `vast_flow_profile render|render-arm --fold-check` (off by default; no spec document lists it) |
+| Renderers: `vast_host.render_vast_profile` (dev.yaml to `vast-l40s.local.yaml`), `vast_flow_profile.py`, `planner_effort_ab.py` | inherit `off` | none sets the key except `--fold-check` |
+| Scripts `fold_risks_profiles.py`, `fold_risks_probe.py`, `fold_risks_live.py` | derive git-ignored `zz-*.local.yaml` with `cross_check` for measurement | operator action, never committed; `fold_risks_profiles.py` gained `--base-profile` |
+
+No 2B/laptop path reaches `cross_check` by default: `dev.yaml` and every `*8gb*` profile are `off` (test `test_no_other_committed_file_selects_cross_check`, `test_the_laptop_and_h200_profiles_stay_off`); the Haiku overlay is not applied by any render; `--fold-check` only touches Vast renders. The only way to a 2B + `cross_check` profile is the measurement script `fold_risks_profiles.py --arm qwen` (the earlier Qwen 2B arm), an untracked file the operator derives. Count note: the V03 turn said 22 profiles; `rg` finds 21 committed files with the key (the 22nd was the ignored `zz-fold-risks-qwen.local.yaml` of the worktree).
+
+### Adoption report (T-FOLD-ADOPT)
+
+**Changed.** New: `configs/overlays/haiku-planner-fold-check.example.yaml`, `configs/overlays/vast-fold-check-cross-check.yaml`, `tests/unit/test_haiku_planner_fold_check_overlay.py`. Edited: `src/image_correction/vast_flow_profile.py` (`FOLD_CHECK_OVERLAY`, `RenderContext.fold_check`, `--fold-check` on `render` and `render-arm`), `scripts/r3_a0/fold_risks_probe.py` (`--route claude|local`; the L40S pre-step needs the local route, the old probe was Claude-only), `scripts/r3_a0/fold_risks_profiles.py` (`--base-profile`), tests `test_vast_flow_profile.py` (+7), `test_fold_risks_probe.py` (+3), `test_fold_risks_profiles.py` (+3 cases), `test_claude_arm_report.py` (list of arm-stamping scripts now names `fold_risks_live.py` and `fold_risks_probe.py`: a defect carried over from the earlier fold-risks turns, found by the sweep), docs `configs/README.md` (new "Edit fold check" paragraph; no document described the key before), `docs/note/R3-vast-round-plan.md` section 10a (the L40S round plan; pre-step table, gate, record, switch), `docs/note/README.md` index row. `tasks/DECISIONS_INDEX.md` untouched.
+**Pre-step (10a).** Derive a checker profile from the rendered L40S edit profile, run probe 4 (sha `e826c665…`) with `--route local`, 60 checker-only calls, gate `depiction_answered_order` <= 1 and `order_taken_as_expected` >= 27, own `results.json`; PASS then re-render with `--fold-check`; otherwise `off`. Not built: a kit step in `configs/vast/l40s-host.json`; not run: any live use of `--route local` (first use is on the rental).
+**Haiku overlay differences from the measured arm (stated):** thinking text omitted and `thinking_evidence` off (the measured arm asked for summarized text; test `test_the_summarized_thinking_is_only_in_this_overlay` forbids it elsewhere; display only changes what text is returned, an assumption from the API semantics, not tested); own example ledger window, 60 calls, which grants nothing until the user's per-run go.
+
+### Checks (Adoption turn; through `test_slot.py`, absolute interpreter, `-n 2`, private basetemp, worktree `src` first)
+
+- Changed/importing files: fold-risks set (`test_fold_order_check`, `_fold_risks_probe`, `_fold_risks_profiles`, `_fold_risks_live_analysis`, `_edit_fold_check_config`, `_ledger_fold_carrier`, overlay test) 299 passed + 1 failure fixed (my own sweep exclusion, re-run: 24 overlay tests pass); `test_vast_flow_profile` 177 passed, 1 skipped (symlinks); `test_vast_host_runtime`, `test_vast_kit`, `test_generation_retrieval_config` + overlay test 419 passed, 2 skipped.
+- `test_config_key_effect`, `test_json_depth`, digest pins (`test_object_fit_config`, `test_call_limit_null`, `test_auto_reference_off_golden`, `test_vlm_provider_neutral`): 1 038 passed (no digest re-pin needed: no profile changed). `test_evidence_hash_scopes`: 96 passed (`-n 0`, 266 s).
+- Configs sweep (359 files that mention `configs/`, 12 round-robin slices; slice 6 split in two because one command hit the 540 s cap, no test failed): 2 503 + 3 365 + 1 346 + 5 385 + 1 870 + 2 206 + (1 242 + 1 806) + 1 907 + 2 222 + 1 794 + 2 012 + 1 839 passed, 0 failed, 2 to 43 skipped per slice (symlinks, Linux-only, absent tokenizers; all pre-existing). Slice 8 had one failure, `test_claude_arm_report::test_every_script_that_builds_the_runtime_from_a_profile_stamps_the_arm`; root cause: the expected-script list lacked the two fold-risks scripts added by earlier turns (pre-existing, not from this turn's edits); list fixed, file re-run 73 passed.
+- Lint (final bytes, 8 changed Python files): `ruff check` "All checks passed!"; `ruff format --check` "7 files already formatted" and "1 file already formatted"; mypy (`MYPYPATH=src`) on `vast_flow_profile.py` "Success: no issues found in 1 source file"; flake8 only the old E402 `sys.path` imports of the two scripts (lines 31, 32 and 31).
+- **Mutants (6, scratch copy, git-listing helper replaced by a glob in the scratch only; baseline 31 passed): 6 of 6 killed:** M1 Haiku overlay mode `off`; M2 vast overlay always merged; M3 `render_arm` drops the flag; M4 local route sends `allow_cloud` true; M5 `--fold-check` default on; M6 overlay check timeout 600 s (above the planner deadline).
+
+### Configuration audit (Adoption turn)
+
+| Row | Item | Class and evidence |
+|---|---|---|
+| `requirement_planner.edit_fold_check.mode` / `timeout_seconds` in the Haiku overlay | `cross_check` / 60.0 | `configurable`; override test (1.0, 12.5, 119.0, mode `off`), missing-leaf refusal (2), invalid-value refusal (7), deadline refusal, Gemini primary refused (existing) |
+| Same two keys in the Vast overlay | `cross_check` / 60.0, only with `--fold-check` | `configurable`; render refusal test (timeout above planner deadline, file removed), default-off tests (render, render-arm, CLI), spec-does-not-list test |
+| Haiku overlay: model `claude-haiku-5-5`, effort `medium`, thinking omitted, `sdk_max_retries` 0, `repair_attempts` 0, `max_output_tokens` 16384 | measured values | `configurable` profile values in an example overlay; effort/mode/retries asserted by tests; the model id is the artifact-bound measured arm |
+| Haiku overlay ledger window | own path, 60 calls | `configurable` example (no grant); override test (path, 24 calls); distinct-from-pinned-windows test |
+| `FOLD_CHECK_OVERLAY` path | constant | `artifact-bound` (names the committed overlay) |
+| `fold_risks_probe.py --route` | `claude` (default = the old behaviour) / `local` | `configurable` script argument; refusal tests (claude without ledger, local with ledger, unknown route, wrong profile for each route) |
+| `fold_risks_profiles.py --base-profile` | default = the old base | `configurable`; refusal tests (outside `configs/`, `..`, non-yaml, absolute; Haiku arm with another base) |
+| Pre-step gate numbers (<= 1 depictions answered `order`, >= 27 orders) and probe sha | from the pre-registered probe 4 | `artifact-bound` (the pre-registration), unchanged; the sha is a refusal in the script |
+| Retained literals in the changed path | `MAX_ORDER_*` 32 | `protocol-bound`, unchanged; no `defect` |
+
+### Left for the PM (git-ignored / records)
+
+Nothing of mine remains under `.tmp/` (scratch removed); the leftovers of the V03 turn listed above are unchanged. Pool 563: 246 of 1000 used, this task made no model call. The two new overlays and the new test file are untracked: the PM adds them with the commit; before that the tracked-tree sweeps cannot see them (checked by injection, above).
+
+## AUTO PROGRESS 2026-11-06T05:21:06+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks):
   - `## r3-fold-risks`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tasks\R3_FOLD_RISKS_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\mutate.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_fold_order_check.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\lint.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\probe3_report.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\run_probe3.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\derive_window.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_fold_risks_probe.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\py.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\check_probe3.py`
-- last assistant text: **Probe 3 failed the gate, so there was no end-to-end rerun, no adoption, and every profile stays 'off'.** The failure is 2 of 30 depictions answered 'order' (gate: at most 1); orders passed. - **V02:** added 'FOLD_ORDER_CHECK_V02' as V01 plus the one decision-569 rule. V01 stays renderable by name. The revision is in the request digest and, new, in 'OrderCheckEvidence.prompt_revision'. The default revision is now V02, but it only matters in 'cross_check' mode, which no committed profile uses. - **Pre-registered probe 3:** 'tests/fixtures/fold_risks_checker_probe_3.json' has sha256 '6478ba79…c ...
+  - `M configs/README.md`
+  - `M docs/note/R3-vast-round-plan.md`
+  - `M docs/note/README.md`
+  - `M scripts/r3_a0/fold_risks_probe.py`
+  - `M scripts/r3_a0/fold_risks_profiles.py`
+  - `M src/image_correction/vast_flow_profile.py`
+  - `M tasks/R3_FOLD_RISKS_TASK.md`
+  - `M tests/unit/test_claude_arm_report.py`
+  - `M tests/unit/test_fold_risks_probe.py`
+  - `M tests/unit/test_fold_risks_profiles.py`
+  - `M tests/unit/test_vast_flow_profile.py`
+  - `?? configs/overlays/haiku-planner-fold-check.example.yaml`
+  - `?? configs/overlays/vast-fold-check-cross-check.yaml`
+  - `?? tests/unit/test_haiku_planner_fold_check_overlay.py`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tasks\R3_FOLD_RISKS_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\t-fold-adopt\slice_log.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_claude_arm_report.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\t-fold-adopt\mutate.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\t-fold-adopt\slice.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\t-fold-adopt\test_sim_sweeps.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_haiku_planner_fold_check_overlay.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_fold_risks_probe.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_vast_flow_profile.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_fold_risks_profiles.py`
+- last assistant text: Now the report sections in the task file.

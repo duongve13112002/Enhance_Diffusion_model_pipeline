@@ -8,6 +8,11 @@ builds. The call log of ``fold_risks_live.Recorder`` keeps prompt text, raw repl
 and latency per call. Output: ``results.json`` with a confusion matrix (true label by returned
 role). The profile's call-ledger window caps the spend; ``--max-calls`` must cover every item and
 the run stops before a call that would pass it. Nothing here changes the fold or any profile.
+
+``--route local`` (T-FOLD-ADOPT, decision 570) asks the profile's local primary planner instead
+(the L40S Qwen3.8-27B): the profile's primary planner must be local, every request carries
+``allow_cloud`` false, no ledger is read, no cloud call is possible and ``--max-calls`` caps the
+checker calls made. The default route is ``claude``.
 """
 
 from __future__ import annotations
@@ -148,7 +153,9 @@ async def run(args: argparse.Namespace) -> int:
         root = args.project_root.resolve(strict=True)
         profile_path = resolve_in_root(root, args.profile)
         probe_path = resolve_in_root(root, args.probe_file)
-        ledger_path = resolve_in_root(root, args.claude_ledger)
+        ledger_path = (
+            resolve_in_root(root, args.claude_ledger) if args.claude_ledger is not None else None
+        )
         out = resolve_in_root(root, args.out)
     except (OSError, ValueError) as error:
         raise SystemExit(f"path argument refused: {error}") from error
@@ -177,18 +184,34 @@ async def run(args: argparse.Namespace) -> int:
     if planner_settings.edit_fold_check.mode != "cross_check":
         raise SystemExit("the probe needs edit_fold_check.mode cross_check in the profile")
     claude = settings.claude
-    if not (claude and claude.enabled and claude.roles.planner_primary.enabled):
-        raise SystemExit("the probe needs the Claude primary planner profile")
-    if not settings.policy.allow_cloud:
-        raise SystemExit("the probe needs allow_cloud in the profile")
-    ledger_settings = claude.ledger
+    claude_primary = bool(claude and claude.enabled and claude.roles.planner_primary.enabled)
+    if args.route == "claude":
+        if claude is None or not claude_primary or ledger_path is None:
+            raise SystemExit("route claude needs the Claude primary planner profile and a ledger")
+        if not settings.policy.allow_cloud:
+            raise SystemExit("the probe needs allow_cloud in the profile")
+        ledger_settings = claude.ledger
+        allow_cloud = True
+        model = claude.model_id
+    else:
+        # Local checker (the rental's Qwen3.8-27B): the request carries allow_cloud false, the
+        # primary planner is the local provider, nothing is booked in a Claude ledger.
+        if claude_primary:
+            raise SystemExit("route local needs a profile whose primary planner is the local VLM")
+        ledger_settings = None
+        allow_cloud = False
+        model = settings.vision.model_alias
 
     runtime = requirement_audit_runtime_from_settings(resolved)
     shared = Recorder(
         runtime.planner._primary, max_response_bytes=planner_settings.max_response_bytes
     )
     stamp = out.name
-    before = ledger_counts(ledger_path, ledger_settings)
+
+    def counts() -> dict[str, int]:
+        return ledger_counts(ledger_path, ledger_settings) if ledger_path is not None else {}
+
+    before = counts()
     report: dict[str, Any] = {
         "label": "fold-risks checker probe, not a qualification",
         "probe_id": probe_id,
@@ -198,7 +221,8 @@ async def run(args: argparse.Namespace) -> int:
         "profile": str(profile_path),
         "profile_sha256": sha256_file(profile_path),
         "vlm_arm": vlm_arm_from_settings(settings).as_record(),
-        "model": claude.model_id,
+        "route": args.route,
+        "model": model,
         "edit_fold_check": planner_settings.edit_fold_check.model_dump(mode="json"),
         "ledger_counts_before": before,
     }
@@ -206,8 +230,11 @@ async def run(args: argparse.Namespace) -> int:
     stop_reason: str | None = None
     try:
         for item, candidate in zip(items, candidates, strict=True):
-            booked = sum(ledger_counts(ledger_path, ledger_settings).values()) - sum(
-                before.values()
+            # claude: calls the ledger booked; local: checker calls made so far (nothing is booked).
+            booked = (
+                sum(counts().values()) - sum(before.values())
+                if args.route == "claude"
+                else len(rows)
             )
             if not call_allowed(booked, args.max_calls):
                 stop_reason = "call cap reached"
@@ -219,7 +246,7 @@ async def run(args: argparse.Namespace) -> int:
             run_result = await run_order_check(
                 shared,
                 request_id=request_id,
-                allow_cloud=True,
+                allow_cloud=allow_cloud,
                 attempt="normal",
                 candidates=[candidate],
                 timeout_seconds=planner_settings.edit_fold_check.timeout_seconds,
@@ -252,7 +279,7 @@ async def run(args: argparse.Namespace) -> int:
             print(item["id"], item["label"], row["role"], row["taken"], row["seconds"], flush=True)
     finally:
         await runtime.aclose()
-        after = ledger_counts(ledger_path, ledger_settings)
+        after = counts()
         report["ledger_counts_after"] = after
         report["claude_calls_total"] = sum(after.values()) - sum(before.values())
         report["stopped"] = stop_reason
@@ -283,8 +310,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--probe-file", type=Path, required=True)
     parser.add_argument("--probe-sha256", required=True)
-    parser.add_argument("--max-calls", type=int, required=True, help="paid-call cap for this run")
-    parser.add_argument("--claude-ledger", type=Path, required=True)
+    parser.add_argument(
+        "--max-calls",
+        type=int,
+        required=True,
+        help="call cap for this run (route claude: paid calls booked in the ledger; "
+        "route local: checker calls made)",
+    )
+    parser.add_argument(
+        "--claude-ledger", type=Path, default=None, help="route claude: the window's ledger file"
+    )
+    parser.add_argument(
+        "--route",
+        choices=("claude", "local"),
+        default="claude",
+        help="claude (default, as before): the Claude primary planner profile; local: the "
+        "rental's local planner as checker, no cloud call (decision 570 L40S pre-step)",
+    )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument(
         "--revision",
@@ -298,6 +340,10 @@ def main(argv: list[str] | None = None) -> int:
     args.skip_ids = [part for part in args.skip_ids.split(",") if part]
     if args.max_calls < 1:
         parser.error("--max-calls must be positive")
+    if args.route == "claude" and args.claude_ledger is None:
+        parser.error("route claude needs --claude-ledger")
+    if args.route == "local" and args.claude_ledger is not None:
+        parser.error("route local books no Claude call: do not pass --claude-ledger")
     return asyncio.run(run(args))
 
 

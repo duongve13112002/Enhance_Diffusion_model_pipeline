@@ -53,3 +53,45 @@ def test_the_haiku_profile_of_a_window_carries_its_own_ledger_and_ceiling() -> N
     assert set(ledger["role_limits"].values()) == {60}
     assert second["claude"]["evidence_directory"].endswith("evidence-fold-risks-probe-2")
     assert second["requirement_planner"]["edit_fold_check"]["mode"] == "cross_check"
+
+
+ALTERNATE_BASE = "configs/evaluation/r3-gen-8gb-correction.example.yaml"
+
+
+def test_a_local_profile_can_be_derived_from_another_base_with_the_check_on() -> None:
+    default = PROFILES.build_profile(ROOT, "qwen", 0)
+    other = PROFILES.build_profile(ROOT, "qwen", 0, base_profile=ALTERNATE_BASE)
+    assert other["requirement_planner"]["edit_fold_check"]["mode"] == "cross_check"
+    assert other != default  # the base really changed
+    # The local route needs a profile whose primary planner is not Claude.
+    claude = other.get("claude") or {}
+    assert not claude.get("roles", {}).get("planner_primary", {}).get("enabled")
+
+
+@pytest.mark.parametrize(
+    "base",
+    ["dev.yaml", "../configs/dev.yaml", "configs/../.secrets/x.yaml", "configs/x.txt", "/abs.yaml"],
+)
+def test_a_base_profile_outside_configs_or_not_yaml_is_refused(base: str, tmp_path: Path) -> None:
+    out = tmp_path / "zz.local.yaml"
+    with pytest.raises(SystemExit) as stop:
+        PROFILES.main(
+            [
+                *("--project-root", str(ROOT), "--arm", "qwen"),
+                *("--base-profile", base, "--out", str(out)),
+            ]
+        )
+    assert stop.value.code == 2
+    assert not out.exists()
+
+
+def test_the_haiku_arm_refuses_another_base(tmp_path: Path) -> None:
+    out = tmp_path / "zz.local.yaml"
+    with pytest.raises(SystemExit) as stop:
+        PROFILES.main(
+            [
+                *("--project-root", str(ROOT), "--arm", "haiku", "--max-calls", "5"),
+                *("--base-profile", ALTERNATE_BASE, "--out", str(out)),
+            ]
+        )
+    assert stop.value.code == 2

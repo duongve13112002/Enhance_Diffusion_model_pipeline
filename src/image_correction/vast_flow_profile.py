@@ -18,7 +18,11 @@ experiment arms and the transfer list. A rental renders them after the ``profile
   qualification reports under ``--run-dir``; a flow whose report is missing is ``not_run`` with
   ``missing_input`` and no profile is written for it;
 * every ``on`` row of the stage table is checked against the rendered documents, so a stage that
-  the profile does not really switch on fails the render instead of passing silently.
+  the profile does not really switch on fails the render instead of passing silently;
+* ``--fold-check`` (off by default; decisions 569, 570) merges ``FOLD_CHECK_OVERLAY`` into every
+  rendered flow or arm runtime profile, which sets ``requirement_planner.edit_fold_check`` to
+  ``cross_check``. It is for after the local checker passed its gate
+  (docs/note/R3-vast-round-plan.md section 10a); no document of the spec lists the overlay.
 
 Nothing here starts a service, reads a credential or touches a GPU.
 """
@@ -66,6 +70,9 @@ STAGE_STATES: Final = (
 )
 DOCUMENT_KINDS: Final = ("runtime", "service", "client", "preflight")
 FLOW_CONFIG_REFERENCE: Final = "@flow"
+# T-FOLD-ADOPT (decisions 569, 570): merged into the flow runtime profiles only on an explicit
+# --fold-check; artifact-bound overlay path, not a document of the spec.
+FOLD_CHECK_OVERLAY: Final = "configs/overlays/vast-fold-check-cross-check.yaml"
 _GENERATED_DIRECTORIES: Final = ("configs/evaluation", "configs/preflight")
 _SAFE_RELATIVE: Final = re.compile(r"^[A-Za-z0-9.][A-Za-z0-9._/-]*$")
 _KEY_FILE_KEYS: Final = ("api_key_file", "service_api_key_file", "inbound_api_key_file")
@@ -1109,6 +1116,8 @@ class RenderContext:
     base_config: str
     run_dir: str
     built: dict[str, dict[str, Any]]
+    # Off unless the caller passes --fold-check (the local checker passed its gate).
+    fold_check: bool = False
 
 
 def _plan_output_root(root: Path, plan: str) -> str:
@@ -1197,8 +1206,13 @@ def render_flow(
         ctx.root,
         config_doc,
         base_config=ctx.base_config,
-        extra_overlays=(arm.overlay,) if arm else (),
+        extra_overlays=(
+            *((arm.overlay,) if arm else ()),
+            *((FOLD_CHECK_OVERLAY,) if ctx.fold_check else ()),
+        ),
     )
+    if ctx.fold_check:
+        result["fold_check"] = "cross_check"
     missing, unbound = bind_evidence(built, rows, ctx.root, ctx.run_dir)
     result["unbound_evidence"] = unbound
     # The stage table is checked on the built profile even when the flow cannot run yet.
@@ -1303,13 +1317,14 @@ def render_all(
     base_config: str,
     run_dir: str,
     flows: Sequence[str] | None = None,
+    fold_check: bool = False,
 ) -> dict[str, Any]:
     """Render the selected flows (default all) with their service documents."""
 
     selected = list(flows) if flows else list(spec.flows)
     _known(spec.flows, selected, "flow")
     relative_path(run_dir, "run dir", prefixes=("runs",))
-    ctx = RenderContext(root, spec, base_config, run_dir, {})
+    ctx = RenderContext(root, spec, base_config, run_dir, {}, fold_check)
     service_docs = sorted(
         {name for flow_id in selected for name in spec.flows[flow_id].service_docs}
     )
@@ -1380,11 +1395,17 @@ def arm_case_ids(root: Path, spec: FlowProfileSpec, arm: ArmSpec) -> list[str]:
 
 
 def render_arm(
-    root: Path, spec: FlowProfileSpec, arm_id: str, *, base_config: str, run_dir: str
+    root: Path,
+    spec: FlowProfileSpec,
+    arm_id: str,
+    *,
+    base_config: str,
+    run_dir: str,
+    fold_check: bool = False,
 ) -> dict[str, Any]:
     arm = runnable_arm(spec, arm_id)
     flow = spec.flows[arm.flow]
-    ctx = RenderContext(root, spec, base_config, run_dir, {})
+    ctx = RenderContext(root, spec, base_config, run_dir, {}, fold_check)
     plan = derive_arm_plan(root, spec, arm)
     # The shared service documents are the flow's own and are rendered by `render`; the arm
     # only changes the runtime profile (and so the listeners the arm names).
@@ -1736,6 +1757,13 @@ def build_parser() -> argparse.ArgumentParser:
         command = sub.add_parser(name)
         command.add_argument("--base-config", default="configs/evaluation/vast-l40s.local.yaml")
         command.add_argument("--run-dir", required=True, help="runs/vast/<id> of this rental")
+        command.add_argument(
+            "--fold-check",
+            action="store_true",
+            help="switch requirement_planner.edit_fold_check to cross_check in the flow runtime "
+            "profiles; off by default, use only after the local checker passed probe 4 "
+            "(docs/note/R3-vast-round-plan.md section 10a)",
+        )
         return command
 
     render = rendered("render")
@@ -1780,11 +1808,25 @@ def _run(args: argparse.Namespace, root: Path, spec: FlowProfileSpec) -> int:
     if command == "render":
         _emit(
             render_all(
-                root, spec, base_config=args.base_config, run_dir=args.run_dir, flows=args.flow
+                root,
+                spec,
+                base_config=args.base_config,
+                run_dir=args.run_dir,
+                flows=args.flow,
+                fold_check=args.fold_check,
             )
         )
     elif command == "render-arm":
-        _emit(render_arm(root, spec, args.arm, base_config=args.base_config, run_dir=args.run_dir))
+        _emit(
+            render_arm(
+                root,
+                spec,
+                args.arm,
+                base_config=args.base_config,
+                run_dir=args.run_dir,
+                fold_check=args.fold_check,
+            )
+        )
     elif command == "services":
         for row in flow_service_table(spec, args.flow, args.arm):
             fields = [
