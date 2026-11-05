@@ -307,24 +307,9 @@ Open (next steps, in order): A-F1 hash `gemini_call_ids` (`prompt_enhancement.py
 
 Retained literal classes added above: `JUDGE_CALL_MIN_IMAGES` protocol-bound, `CAPTURE_TREE_ROOT` safety-bound; no `defect` remains. Open: the cancel-before-reservation receipt residual stays (fail-closed). `ANTHROPIC_BASE_URL` unset; no Git write, GPU, paid call or `.secrets/` access.
 
-## AUTO PROGRESS 2026-11-05T05:31:37+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-11-05T07:18:50+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a):
   - `## r3-vlm-gaps-1a`
-  - `M configs/README.md`
-  - `M configs/dev.yaml`
-  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
-  - `M configs/evaluation/r3-gen-8gb.example.yaml`
-  - `M configs/external-editor.example.yaml`
-  - `M configs/external-qwen.example.yaml`
-  - `M configs/external-sam3.example.yaml`
-  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein-9b.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein.example.yaml`
-  - `M configs/flux2-klein-native-mask.example.yaml`
-  - `M configs/linux-h200.yaml`
-  - `M configs/qwen-image-2-1.example.yaml`
-  - `M configs/r1-c06-three-route-evaluation.example.yaml`
-  - `... 51 more lines`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\.tmp\vlm-gaps-1a\fix36.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\.tmp\vlm-gaps-1a\run_big.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\.tmp\vlm-gaps-1a\fix34.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\.tmp\vlm-gaps-1a\mutate.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\.tmp\vlm-gaps-1a\notes_fr1.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\.tmp\vlm-gaps-1a\fix33.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\.tmp\vlm-gaps-1a\collect.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\tests\unit\test_vlm_gaps_1a_judge_adapter.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\tests\unit\test_vlm_gaps_1a_ledger_modes.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\.tmp\vlm-gaps-1a\fix32.py`
-- last assistant text: Computing the new nine profile digests so I can move the pins.
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\tasks\R3_VLM_GAPS_1A_REVIEW_B.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\.tmp\vlm-gaps-1a-review-b\m3again.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\.tmp\vlm-gaps-1a-review-b\mutants.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\.tmp\vlm-gaps-1a-review-b\chain.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1a\.tmp\vlm-gaps-1a-review-b\sets.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1a/.tmp/vlm-gaps-1a-review-b/probe_import.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1a/tasks/R3_VLM_GAPS_1A_REVIEW_B.md`
+- last assistant text: Review B is written to 'tasks/R3_VLM_GAPS_1A_REVIEW_B.md' and found three P2 defects and no P0 or P1. Nothing attests alone, 'claude' is refused as a judge, every committed profile keeps 'local', and new keys are refused when missing. - **F1 (P2, reasoned):** 'candidate_coordinator.py:1831' hands the Gemini count reader the verifier's own prompt hash instead of the job's original-prompt hash. Every production read of route 'gemini' would be refused as an unregistered job. It fails closed, but the route can't work, and no tracked test covers it. - **F2 (P2, reproduced):** with 'google.*' blocke ...

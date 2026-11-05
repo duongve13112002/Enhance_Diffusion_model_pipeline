@@ -169,3 +169,29 @@ Formed from my own reading before I read review A; none of the seven is raised t
 | F7 coverage gap | confirm, and its consequence is F1 here | the missing coordinator/`gemini_route_identity` tests are exactly why F1 is green; M3 also survived |
 
 Review A statements refuted by my runs: "coordinator: clean" (F1), "no SDK import at module load (tested)" (F2: only the count modules are tested), "existing tests loosened only as designed" and the digest-pin claims (F3: five tracked tests are red). Review A ran no tests, so these were `reasoned` there.
+
+## Delta re-review (decision 112 step 4): commit d17f6e05 against c40c8bd6
+
+**Verdict: PASS.** No P0-P2 finding. Evidence: `git diff c40c8bd6..d17f6e05` (src read in full, tests by name and the new coordinator/imports files) and the task section "Fix round 1 finished". The changed lines show no regression.
+
+| Finding | Fixed as a class? | Evidence |
+|---|---|---|
+| B-F1 wrong original-prompt digest | Yes | `stored_route_inputs` now returns `sha256(request.original_prompt)`, the same computation as `gemini_count_route.original_prompt_digest`, `api.py:119` and `audit_service.py`; the coordinator passes it. `test_vlm_gaps_1a_coordinator.py` uses a manifest-checking reader: the job digest is admitted and the verifier call-text hash is refused before any call (reproduced; mutant m1 reverts the line and both tests fail) |
+| B-F2 top-level SDK import | Yes | The only top-level `gemini_visual_transport` import in the new modules moved inside the `except` that needs it. My probe with every `google.*` import refused imported every non-`gemini_*` module of `image_correction`; the only failures are the modules that reach `requirement_runtime` (SDK import there before attempt 1, outside the invariant, as the new `test_vlm_gaps_1a_imports.py` says). The delta added no SDK-dependent module. The new suite also proves its probe detects an SDK-needing module |
+| B-F3 five red tests | Yes | The pin files I ran (`test_object_fit_config`, `test_auto_reference_off_golden`, `test_vlm_provider_neutral`, `test_count_routes`) 445 passed; `test_call_limit_null`, `test_edit_arm_verifier`, `test_json_depth`, `test_config_key_effect` are in the 1696-pass batch. Pins moved only by the two new `null` limit leaves, which the tests exclude and pin per stack (`test_the_gemini_stage_limits_of_every_shipped_stack_are_explicitly_unlimited`); the inventory and allowlist entries are present |
+| B-F4 / A-F7 coverage | Yes | New `test_vlm_gaps_1a_count_identity.py` (kind allowlist, `reader_admits` Hypothesis property, route identity, cancel) and the coordinator suite; both ran green. Source-counter reply parse is now `loads_bounded` with its inventory row, and a cancelled private `asyncio.run` is a failed record |
+| A-F1 raw call ids | Yes | Lineage stores `sha256(call_id)`; test compares with the ledger `booked_call_ids`. Mutant m3 (raw ids) is killed by `test_a_verified_gemini_rewrite_is_accepted_with_gemini_lineage` |
+| A-F2 judge image minimum | Yes | `validate_judge_provider` refuses `send_images` off or `max_images_per_call < JUDGE_CALL_MIN_IMAGES (2)`; tests in `test_vlm_gaps_1a_judge_config.py` pass |
+| A-F3 judge admits `generate` | Yes | `GEMINI_VLM_STAGE_MODE_SETS["reference_judge"] == {edit}`; ledger-mode and adapter tests pass |
+| A-F4 unused receipt helpers | Yes | `parse_judge_receipt` removed (no caller); `configured_judge_identity` is now enforced in `gemini_reference_judge_from_settings` (a mismatch raises) |
+| A-F5 `role_cap=None` | Yes | Two new required `CallLimit` leaves (`vlm.enhancement.gemini_max_calls_per_job`, `correction.references.judge_max_calls_per_job`), explicit `null` in every committed profile (decision 457), passed as `role_cap`, validated against the planned call count, in `CALL_LIMIT_KEYS`; override and missing-key refusal tests pass |
+| A-F6 one-way receipt check | Yes | `finish` now requires `named <= booked` and `booked <= named`. Mutant m2 (second direction off) is killed by `test_a_ledger_row_without_a_receipt_entry_is_refused_at_finish` |
+| Capture guard | Yes | `runs` root itself and anything not strictly inside it is refused, lexically and after links |
+
+**Tests (once, same bytes, through `test_slot.py`, `-n 2`, private basetemp):** batch 1 = `test_vlm_gaps_1a_*`, `test_config_key_effect`, `test_json_depth`, `test_call_limit_null`, `test_edit_arm_verifier` and the six other test files the diff touches: **1696 passed**. Batch 2 = the digest-pin suites: **445 passed**. Not run (reason): the rest of the 68-file importer sweep and the configs sweep (the author's `big2` run covers them; I ran no wider than the delta).
+
+**Mutants (3, scratch full-root copy, focused tests):** m1 coordinator hash back to the verifier hash: killed (2 tests). m2 `finish` ledger-to-receipt direction off: killed. m3 raw call ids in the lineage: killed (the first m3 run died on `tracked_configs` returning 0 files in a scratch copy without a Git index, an environment artefact; the rerun with that one test deselected killed it on the lineage test).
+
+**Residual (cancel before reservation):** accepted, nonblocking. Path: the cancel hits `provider.complete` before the ledger reserves, `_send` records a `failed` entry, no row exists, and `finish` refuses (`named <= booked` fails). It can only refuse, never attest or under-count; the job is being cancelled anyway, and the receipt over-reports rather than hides a call. A later change could skip the entry when no row was reserved, but that is not needed now.
+
+**New observations (P3, no action required):** none that affect a verdict.
