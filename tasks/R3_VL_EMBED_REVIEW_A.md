@@ -162,3 +162,84 @@ All three survive, which is the evidence for F-6: pooling position, role-depende
 | F-9 | config | `min_dense_cosine` provisional, needs N059 with a short GPU run for the negatives | reproduced (positives) |
 
 Review misses and residuals: none known beyond the above. Scratch under `.tmp/r3-vl-embed-review-a/` removed; no process left running.
+
+## Delta re-review (RETEST, fix round 1 CPU part, HEAD 401ee4e6 vs a0ee33c6)
+
+### Step 0 (written before any check of the delta)
+**Unknowns**
+1. Is each A/B finding fixed as a class (F-1/B-1/B-3 eval set + scorer, F-2/B-2 admission order, F-3/B-4 control tokens, F-4/F-5/B-6 preprocessing binding, F-6/B-5 frame pin, F-7, F-8/B-7 licence, B-8 labels, B-9 rights wording)?
+2. Does the frozen v2 set (`runs/retrieval-eval/vl-embed/20261105-vl-embed-2`, 934 queries) meet B-1 (every language >= 10, every language pair / mix family, no-match set) and was it frozen before any vector (`verify_freeze`, mtimes)?
+3. Does the evaluation use the production scorer (`HybridReferenceRetriever`), and do code hashes bind the driver files at embed/evaluate?
+4. Does the admission order fail closed? (the worker found `dev-8gb` refuses listing the embedding beside DINO; example stays `host_service_set: null`.) Is "operator order" a fix or a deferral?
+5. Is the GPU plan sound: copying `zz-r3-vl-embed-a0/a1.yaml` into the ROOT `configs/` vs a worktree/`.tmp` profile path; are those files ignored by Git?
+6. Does the control-token refusal cover every text role and spelling class (case, spacing, Unicode look-alikes, partial tokens)?
+
+**Ranked questions for the PM:** none blocking (read-only role; proceed).
+
+**Plan:** (1) read `git diff a0ee33c6..HEAD` for src, scripts, configs, NOTICE; (2) probe the frozen set (counts per language, pair, triple, no-match, freeze order, `verify_freeze`); (3) read the scorer and verdict v2; (4) FOREGROUND slices under 9 min through `test_slot.py` (absolute interpreter, `-n 2`, private basetemp under `.tmp/r3-vl-embed-review-a2/`): new/changed tests, review B's frame probe, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, digest pins, importers of changed modules; (5) up to 3 mutants on a scratch copy; (6) PASS/FAIL here.
+
+**Interim notes (context checkpoint; final PASS/FAIL below when complete)**
+- Source delta read (embedding_families, server, knowledge_production, openai_embeddings, backend, reference_image_channel, NOTICE, example profile). Control-token refusal is `_RESERVED_TOKEN = <\|[A-Za-z0-9_]{1,64}\|>` on non-image roles (to probe against the snapshot tokenizer's special tokens); preprocessing block echo + digest binding for VL only; host_service_set stays null (listing the embedding in `dev-8gb` is refused beside DINO), order documented in `docs/deployment.md` only.
+- Frozen v2 run is in the WORKTREE `runs/` (not canonical root; `runs/` is git-ignored); `verify_freeze` passes; no `vectors/` yet (frozen before any vector). Probe `.tmp/r3-vl-embed-review-a2/probe_freeze.py`: 934 rows = 838 positive + 72 no_match + 24 near_miss; confirm 776 / fit 158; confirm monolingual en 36, fr 16, id 13, ja 17, ko 15, th 14, vi 54, zh 11; all 28 pairs >= 10 confirm; 21 triples (min 1 confirm; 13 registered triples are required slices, the others small); 6 triples lack en and vi; 55 required slices all >= 10; negatives 96 clusters, confirm side 49 no_match + 15 near_miss (fit 23 + 9), so the one-sided CP bound is computable (>= 29 needed).
+- Scorer: `vl_embed_scoring.score_hybrid` runs `HybridReferenceRetriever.score_records_async` + `apply_image_channel` with the profile's weights (production); N059 gate = smallest 4-decimal value above every fit-negative top-1 raw cosine, judged on confirm negatives by CP upper bound.
+- CANDIDATE DEFECT D-1 (checking): `vl_embed_eval._embed` (line 538) calls `decode_embedding_image(...)` without `alpha_on_white=True`, while the service passes `alpha_on_white=family == QWEN3_VL_EMBEDDING_FAMILY` (embedding_server.py:564). The corpus holds 25 PNG + 8 WebP image-permitted assets; if any has alpha the a1 image vectors (a2/a3 arms) are built under a different preprocessing than the service and than the card.
+- GPU plan: `configs/zz-r3-vl-embed-a0/a1.yaml` are NOT git-ignored (`git check-ignore` rc=1); `.tmp/` and `runs/` are ignored.
+
+**Finish line:** each A/B finding has a row (fixed as a class / residual); frozen set verdict with numbers; scorer, admission and GPU-plan verdicts; test list named with outcomes or `not_run`; at most 3 mutants; PASS/FAIL; scratch removed; nothing running.
+
+### Delta re-review verdict: **PASS** (no open P0-P2; four P3 residuals below). Evidence labels: `reproduced` = run or probe, `reasoned` = full-path reading.
+
+**Per-finding rows (A F-1..F-8, B B-1..B-9; B ids as named in the task's fix-round table)**
+
+| Finding | Verdict | Evidence |
+|---|---|---|
+| F-1 / B-1 / B-3 (eval set, scorer, frozen code) | Fixed as a class | `verify_freeze` passes (5 data files + 5 code files hashed). 934 rows = 838 positive + 72 no_match + 24 near_miss. Confirm monolingual en 36, fr 16, id 13, ja 17, ko 15, th 14, vi 54, zh 11 (all >= 10). All 28 language pairs >= 10 confirm queries, 13 registered triples included; 55 required slices, each >= `language_min_queries` (10). Negatives: 96 independent clusters, confirm 49 no_match + 15 near_miss (fit 23 + 9); the one-sided CP bound needs 29. Files read-only at 15:40:37, no `vectors/` yet (frozen before any vector). Scorer = `score_hybrid` -> `HybridReferenceRetriever.score_records_async` + `apply_image_channel` with the profile weights (`scorer: production_hybrid_v1`). `reproduced` |
+| no-match really off-corpus | Clean | The 72 `_NO_MATCH_TEXTS` checked against the 27 corpus concepts (Armillary sphere, auto rickshaw, shoebill, Basenji, waxwing, bánh bột lọc, Cầu Vàng, Fritillaria, hurdy-gurdy, Hòn Trống Mái, hầu đồng, khăn đóng, hanbok, Landmark 81, nyckelharpa, penny-farthing, army uniforms, phở bò, hoopoe, Hạ Long, áo ngũ/tứ thân): none names a corpus concept. The 24 near-misses are deliberate neighbours (Golden Gate, phở gà, Bitexco, hanok, Nha Trang, cyclo, accordion, kingfisher, tulips). `reproduced` (read) |
+| F-2 / B-2 (admission order) | Fail-closed on the embedding side; ordering against FLUX/VLM is a documented operator order, P3 residual | `host_service_set: null` stays; the static check refuses listing the embedding beside DINO on the 8 GB board; `admit_free` refuses a load without budget + reserve free; `docs/deployment.md` states VLM/editor first, embedding on demand after the owner's queue drains. The first review accepted "document and test the ordering" as the minimal fix; the embedding refusal is tested, the cross-service order is not enforceable here (other services are external). Post-unload residency is unmeasured: read it in the GPU run. `reasoned` |
+| F-3 / B-4 (control tokens) | Fixed as a class | `_RESERVED_TOKEN = <\|[A-Za-z0-9_]{1,64}\|>` refuses every non-image text role (`managed_embedding_invalid_input`). All 20 special added tokens of the pinned tokenizer match; 60,000-string fuzz: 0 special-token misses (case, spacing, Unicode look-alikes do not reach added tokens). The 6 non-special added tokens (`<tool_call>`, `<think>` and closers) parse from text but are ordinary vocabulary, not frame tokens. Benign `<`, `\|` text still embeds. `reproduced` |
+| F-4 / F-5 / B-6 (preprocessing bound) | Fixed as a class | `qwen3_vl_image_preprocessing(tokens)` echoed by service-info, re-derived exactly by `EmbeddingRunIdentity.image_preprocessing_of`/`from_service_info`, compared at build (`_require_channel_preprocessing`), bound into `image_channel_digest(preprocessing=...)` for the VL family only; `EmbeddingRunIdentity` unchanged. Mutant M1 killed. `reproduced` |
+| F-6 / B-5 (frame pin) | Fixed | `tests/unit/test_qwen3_vl_backend_frame.py` pins pooled position, role instruction, generation prompt; the real chat-template test ran against the snapshot (not skipped). `reproduced` |
+| F-7 | Accepted as before (identity inequality plus the generic `embedding_identity_mismatch` path) | `reasoned` |
+| F-8 / B-7 (licence) | Fixed | NOTICE accurate for `qwen_vl_utils` 0.0.14; `third_party/LICENSE-Apache-2.0.txt` is the standard terms text. `reproduced` (read) |
+| B-8 (labels) | Fixed | `PROVISIONAL`/`UNMEASURED` on `min_dense_cosine` in all 13 profiles that carry the key (13 of 13 hold the label) and on the image-channel overlay `min_cosine: 0.3`; `auto_bundle` stays off by default. `reproduced` (grep) |
+| B-9 (rights wording) | Fixed | `IMAGE_INDEX` comment states pixels are sent to the embedding service. `reproduced` (read) |
+| F-9 (N059) | Open by design, GPU needed | The v2 freeze carries the negatives, so one GPU embed run supplies the false-accept side; value stays PROVISIONAL until then. |
+
+**GPU plan verdict: sound in order and content, with three corrections for the worker (P3, none blocks the GPU go)**
+- G-1 (P3) The plan copies only the two profiles into the ROOT `configs/`. The manifest `configs/artifacts/qwen3-vl-embedding-2b-9f2f7e71....json` is pinned at that root-relative path (`qwen3_vl_embedding_artifacts.py:42`) and is absent from the canonical `configs/artifacts/` (the earlier copy was deleted); it is tracked in the worktree only. So it must be copied too and deleted after. `git check-ignore`: the manifest path is NOT ignored (rc 1); `configs/zz-r3-vl-embed-*.yaml` are NOT ignored either (rc 1, they would show as untracked); `.tmp/` is ignored (`.gitignore:22`, rc 0 for `.tmp/r3-vl-embed/profiles/zz-r3-vl-embed-a1.yaml`).
+- G-2 (P3) The profiles need not go into `configs/`: `embed` reads `root / --profile` (`vl_embed_eval.py:473`) and has no containment check on the profile, so root-relative `.tmp/r3-vl-embed/profiles/zz-r3-vl-embed-a0.yaml|a1.yaml` under the canonical root (ignored, nothing untracked) will do. A worktree `--root` will not: the worktree `models/` is empty, the 4 GB snapshot lives in the canonical `models/embeddings/`, and the run's path containment is checked against the root in use. The canonical profiles come from the OLD run (`runs/.../20261104-vl-embed-1/profiles/`, 2048-d a1, `image_max_soft_tokens: 1280`, `host_service_set: null`), which matches `native_dimensions: 2048` and `slice_dimensions: [2048, 1024]` in the v2 protocol; do a CPU-only `load_runtime_settings` dry load of both against the worktree code before the GPU slot, since they predate fix round 1.
+- G-3 (P3, D-1) `_embed` (`vl_embed_eval.py:~538`) calls `decode_embedding_image(...)` without `alpha_on_white=True`, while the service passes `alpha_on_white=family == QWEN3_VL_EMBEDDING_FAMILY` (`embedding_server.py:564`). Probe over the 70 permitted image assets (37 jpeg, 25 png, 8 webp): none has an alpha channel, so a1 image vectors are unaffected on this corpus. Do NOT edit the driver now: it is one of the five frozen code files, so an edit breaks `verify_freeze` and would need a re-freeze before any vector. Record it as a known limit of the run instead (or re-freeze on purpose). `reproduced`
+- Fine as planned: parity re-run first, one model at a time, evaluate with `--root <worktree>` (`_production_settings` requires the run directory inside that root, and the frozen run lies in the worktree `runs/`), residency read after unload, `.tmp/r3-vl-embed/run_eval.py` is untracked worker scratch (not in the diff). Delete the copied manifest and profiles after the run.
+
+**Configuration audit rows**
+- Admission-order keys: `host_service_set` present in every committed embedding profile (e.g. `embedding-qwen3-vl.example.yaml`, `embedding.example.yaml`, `embedding-b3*.example.yaml`, `embedding-gemma2.example.yaml`); refusal and override tests in `test_host_service_set_b2.py` passed (slice A). `reproduced`
+- `min_dense_cosine`: 13/13 profiles labelled PROVISIONAL + overlay `min_cosine` UNMEASURED; no value changed; the existing refusal/override tests pass. `reproduced`
+- Retained literals in the delta: `_RESERVED_TOKEN` pattern and `factor 32 / min 4096 / max = tokens*1024` are protocol-bound/artifact-bound (model card, `qwen-vl-utils` 0.0.14), the pixel budget itself is the profile value `image_max_soft_tokens`. No new hidden default found.
+
+**New findings (all P3, none blocks)**
+| ID | Sev | Topic | Evidence |
+|---|---|---|---|
+| D-1 | P3 | Eval image decode lacks `alpha_on_white=True` (no alpha asset in this corpus, driver frozen) | reproduced |
+| G-1 | P3 | GPU plan omits the hardcoded, non-ignored manifest copy | reproduced |
+| G-2 | P3 | Profiles can sit under root `.tmp/` (ignored); a worktree root is not usable; dry-load the old-run profiles first | reasoned |
+| T-1 | P3 | Per-cell n = 10 gives wide CP bounds and templated carriers (5 carriers x 5 tags) limit discrimination; the verdict treats a blocking regression by upper bound, so it can miss a small real regression | reasoned |
+
+**Tests (all through `test_slot.py`, absolute `.venv` interpreter, `-n 2`, private basetemp, `VL_SNAPSHOT` set, `ANTHROPIC_*` removed)**
+| Slice | Files | Result | Time |
+|---|---|---|---|
+| A | test_qwen3_vl_backend_frame, _image_preprocessing_binding, _image_preprocessing, test_qwen3_vl_embedding_family, host_service_set_b2, vl_embed_eval, vl_embed_extension, vl_embed_scoring, json_depth, call_limit_null, embedding_server_vl_alpha, in_process_vl_embedding, reference_image_channel, image_channel_config, rights_classes | 992 passed | 583 s |
+| B1 | embedding_server (+ _gemma2, _legacy_wire), openai_embeddings (+ _images), embedding_families, role_header, live_smoke, combined_binding, knowledge_embedding_loopback, embedding_gemma2_config, external_embedding_probe | 592 passed | 387 s |
+| B2 | knowledge_digest_v2, knowledge_runtime, image_channel_production, knowledge_auto_bundle_service, knowledge_auto_bundles, knowledge_index, knowledge_server, knowledge_external_qualification, vast_host, retrieval_eval_cli, reference_bundles | 839 passed, 5 skipped (symlink-dependent) | 740 s |
+| B3a | test_evidence_hash_scopes | 96 passed | 834 s |
+| B3b | test_config_key_effect | 24 passed | 195 s |
+| B3c | test_object_fit_config, test_auto_reference_off_golden, test_r3_config_499, test_wp8_dependencies | 214 passed | 245 s |
+Slices A, B2 and B3a ran past the 9-minute bound (583, 740, 834 s); the tool moved them to the background and each finished with all tests passing, no failure. A first combined B3 run was stopped by me at its limit and rerun split; its processes were stopped by recorded PID. `not_run`: `test_b3_cluster_smoke`, `test_gpu_lease` (they only import a changed module trivially; wire/lease behaviour unchanged by the delta), GPU parity and any GPU or live smoke (forbidden by the brief).
+
+**Mutants (3 of 3 killed; scratch copies, focused tests only)**
+| ID | Change | Result |
+|---|---|---|
+| M1 | `knowledge_production._channel_preprocessing`: family test inverted | killed (12 failed in preprocessing-binding + image-channel-production tests) |
+| M2 | `vl_embed_eval._verdict`: `top < theirs` -> `top > theirs` | killed (4 failed) |
+| M3 | `vl_embed_eval.row_side`: fit/confirm negatives swapped | killed (1 failed, `test_the_plan_is_deterministic_and_the_sides_follow_concepts_and_clusters`) |
+
+Hypothesis explore profile: `not_run` (the `ci` profile ran inside the slices). Review misses: none. Scratch `.tmp/r3-vl-embed-review-a2/` removed; no process of mine left running.
