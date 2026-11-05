@@ -298,12 +298,16 @@ CLAUDE_ROUTE_FIELDS: Final = (
 )
 # Route identity allowlist of a Claude SAM-concept translator: the text-only subset of
 # ``CLAUDE_ROUTE_FIELDS`` (no image bounds: only the ENTITY text is sent) plus the
-# ``sam_concept`` role's ``inference`` row.
+# ``sam_concept`` role's ``inference`` row. One rule for both cloud identities (decision 564): a
+# client setting is named when a different value can change a row, which includes the bound above
+# which a reply is refused (``max_response_bytes``); budgets, timeouts, retries, the key file and
+# the base URL are plumbing. ``CLAUDE_ROUTE_FIELDS`` (the count reader, other pins) is unchanged.
 CLAUDE_CONCEPT_FIELDS: Final = (
     "max_output_tokens",
     "sampling_temperature",
     "response_format_mode",
     "max_prompt_bytes",
+    "max_response_bytes",
     "inference_geo",
     "capability_snapshot_sha256",
 )
@@ -1379,6 +1383,37 @@ def report_route_kind(report: CountQualificationReport) -> CountRouteKind:
     raise CountQualificationError("the report names no known route kind")
 
 
+def translator_reading_count(report: CountQualificationReport) -> int:
+    """How many readings of the report the translator under qualification really made.
+
+    A reading counts when an ENTITY text was converted (``vlm_english_v1``) and the translator
+    did not fail on it: an exactly-English claim is copied verbatim and exercises nothing. Counted
+    over a ``sam`` row and over the ``sam`` member of an ``agreement`` row; a route without a
+    translator has none. A report whose translator made no reading says nothing about it."""
+
+    total = 0
+    for row in report.rows:
+        readings = [] if row.sam is None else [row.sam]
+        if row.agreement is not None:
+            readings.extend(item.sam for item in row.agreement.members if item.sam is not None)
+        total += sum(
+            item.concept_source == "vlm_english_v1"
+            and item.concept_refusal != "sam_concept_vlm_failed"
+            for item in readings
+        )
+    return total
+
+
+def _route_has_translator(route: Mapping[str, Any]) -> bool:
+    """Whether a comparable route names a SAM concept translator (``sam``, or its member)."""
+
+    kind = route.get("kind")
+    if kind == "sam":
+        return True
+    members = route.get("agreement", {}).get("members", {}) if kind == "agreement" else {}
+    return "sam" in members
+
+
 def comparable_route(report: CountQualificationReport) -> dict[str, Any]:
     """The report route in the current (/2) form, so a /1 vlm report compares field by field."""
 
@@ -2217,6 +2252,13 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
         )
     if not report.passed:
         raise CountQualificationError("the report verdict is failed")
+    if _route_has_translator(route_identity(settings)) and translator_reading_count(report) < 1:
+        # Decision 564: a report in which the translator converted nothing (every claim exactly
+        # English, or a hand-edited report) binds a translator no row exercised.
+        raise CountQualificationError(
+            "the report holds no translator reading: no ENTITY text was converted by the "
+            "translator it names"
+        )
     # The reader whose call provenance the attested rows must carry: the verifier for vlm,
     # the count model for claude (each equal field by field to the configured route). A sam
     # or agreement route has no single reader: it names its kind and rule instead, and holds
@@ -2857,15 +2899,40 @@ def concept_plan(count_set: CountVerifierSet) -> ConceptPlan:
     )
 
 
+def require_translator_reading(conversions: int) -> None:
+    """Refuse, before any call, a run whose translator would make no reading (decision 564).
+
+    A set whose claims are all exactly English converts nothing, so the translator under
+    qualification (cloud or local) would read nothing and the report would bind it as qualified
+    without evidence. ``verified_route`` refuses such a report as well (a hand-edited one)."""
+
+    if conversions < 1:
+        raise CountQualificationError(
+            "the set converts no ENTITY text (every claim is exactly English): the translator "
+            "under qualification would make no reading, so there is nothing to qualify"
+        )
+
+
+def concept_job_family(set_sha256: str) -> str:
+    """The ledger job-id prefix shared by every job of a set's qualification (smoke and runs).
+
+    Each invocation books its own ledger job (``<family>.smoke.<owner>``, ``<family>.<owner>``)
+    because a call id never repeats; the family is what the run ceiling counts together."""
+
+    return f"count-qual-{set_sha256[:12]}"
+
+
 def bind_concept_client(
-    client: ConceptClient, settings: RuntimeSettings, set_sha256: str, job_id: str
+    client: ConceptClient, settings: RuntimeSettings, set_sha256: str, job_id: str, *, calls: int
 ) -> None:
     """Bind a cloud client to the set's qualification job and refuse before the first call.
 
     The client must be the configured provider's (a local client under a cloud translator
     identity, or the reverse, would write a report about a translator that did not read). A
     job the pinned manifest or the cloud policy does not admit is refused by name here, so the
-    run neither spends a call nor ends as a failed row."""
+    run neither spends a call nor ends as a failed row. ``calls`` is what this invocation is
+    about to make: the operator ceiling (counted with what the set's earlier jobs booked) and
+    the provider window must hold it, else the run is refused before its first call."""
 
     from image_correction.concept_provider_clients import CloudConceptClient
 
@@ -2890,6 +2957,24 @@ def bind_concept_client(
         raise CountQualificationError(
             f"the cloud concept qualification job is not admitted before its first call: {refusal}"
         )
+    refusal = client.capacity_refusal(calls, job_family=concept_job_family(set_sha256) + ".")
+    if refusal is not None:
+        raise CountQualificationError(
+            f"the cloud concept ceiling or window cannot hold {calls} call(s) before the first "
+            f"call: {refusal}"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ConceptSmoke:
+    """The smoke's conversion and the calls the ledger booked for it (read, never assumed).
+
+    ``booked`` is the ledger's count of the set's qualification jobs after the smoke minus
+    before it (``None`` when the ledger could not be read afterwards)."""
+
+    key: ConceptKey
+    record: SamConceptRecord
+    booked: int | None
 
 
 def run_concept_smoke(
@@ -2898,7 +2983,7 @@ def run_concept_smoke(
     *,
     concept_client: ConceptClientContext,
     owner_run_id: str,
-) -> tuple[ConceptKey, SamConceptRecord]:
+) -> ConceptSmoke:
     """One real conversion of the plan's first converted key; no report, no SAM.
 
     The refusals are the run's (route sam, registered set), then the job is bound and admitted
@@ -2920,9 +3005,12 @@ def run_concept_smoke(
     if not plan.converted:
         raise CountQualificationError("the set converts no ENTITY text: there is nothing to smoke")
     key = plan.converted[0]
-    job_id = f"count-qual-{block.set_sha256[:12]}"
+    job_id = concept_job_family(block.set_sha256)
     with concept_client() as client:
-        bind_concept_client(client, settings, block.set_sha256, f"{job_id}.smoke.{owner_run_id}")
+        bind_concept_client(
+            client, settings, block.set_sha256, f"{job_id}.smoke.{owner_run_id}", calls=1
+        )
+        before = _booked_calls(client, job_id)
         record = english_concept(
             job_id=job_id,
             entity=key[0],
@@ -2933,7 +3021,22 @@ def run_concept_smoke(
             timeout_seconds=float(timeout),
             copy_max_distance=copy_guard_distance(route["sam"]),
         )
-    return key, record
+        after = _booked_calls(client, job_id)
+    booked = None if before is None or after is None else after - before
+    return ConceptSmoke(key, record, booked)
+
+
+def _booked_calls(client: ConceptClient, job_family: str) -> int | None:
+    """The calls the ledger holds under the set's qualification jobs, or ``None`` (not read)."""
+
+    from image_correction.concept_provider_clients import CloudConceptClient
+
+    if not isinstance(client, CloudConceptClient):
+        return None
+    try:
+        return client.booked_calls(job_family + ".")
+    except Exception:  # an unreadable ledger is reported as unknown, never as a number
+        return None
 
 
 def _sam_trial_reading(
@@ -2994,7 +3097,7 @@ async def run_sam_qualification(
     identity = sam_count_identity(settings)
     translator_sha256 = identity_digest(route["sam"]["concept"]["translator"])
     guard = copy_guard_distance(route["sam"])
-    job_id = f"count-qual-{block.set_sha256[:12]}"
+    job_id = concept_job_family(block.set_sha256)
 
     keys = tuple(
         dict.fromkeys(
@@ -3016,26 +3119,31 @@ async def run_sam_qualification(
         )
 
     converted = [key for key in keys if concept_source(key[1]) == "vlm_english_v1"]
+    require_translator_reading(len(converted))
     for key in keys:
         if key not in converted:
             concept_of(key, None)  # verbatim: no call
-    if converted:
-        if concept_client is None:
-            for key in converted:
-                concept_of(key, None)
-        else:
+    if concept_client is None:
+        for key in converted:
+            concept_of(key, None)
+    else:
 
-            def convert_all() -> None:
-                with concept_client() as client:
-                    # A cloud client is bound to this run's own job (a rerun never reuses a
-                    # ledger job or call id) and admitted before its first call (decision 564).
-                    bind_concept_client(
-                        client, settings, block.set_sha256, f"{job_id}.{owner_run_id}"
-                    )
-                    for key in converted:
-                        concept_of(key, client)
+        def convert_all() -> None:
+            with concept_client() as client:
+                # A cloud client is bound to this run's own job (a rerun never reuses a ledger
+                # job or call id) and admitted, with its ceiling and window, before its first
+                # call (decision 564).
+                bind_concept_client(
+                    client,
+                    settings,
+                    block.set_sha256,
+                    f"{job_id}.{owner_run_id}",
+                    calls=len(converted),
+                )
+                for key in converted:
+                    concept_of(key, client)
 
-            await asyncio.to_thread(convert_all)
+        await asyncio.to_thread(convert_all)
 
     # SAM phase: the concepts each image needs (candidate always; source for relative).
     needed: dict[str, tuple[str, str, ImageRole, list[str]]] = {}
@@ -3178,6 +3286,7 @@ __all__ = [
     "AgreementMemberReport",
     "AgreementReading",
     "ConceptPlan",
+    "ConceptSmoke",
     "CountCase",
     "CountQualificationError",
     "CountQualificationReport",
@@ -3206,6 +3315,7 @@ __all__ = [
     "cloud_translator_identity",
     "combine_agreement",
     "comparable_route",
+    "concept_job_family",
     "concept_job_sha256",
     "concept_plan",
     "copy_guard_distance",
@@ -3221,6 +3331,7 @@ __all__ = [
     "report_digest",
     "report_language_sets",
     "report_route_kind",
+    "require_translator_reading",
     "rescore_report",
     "rescore_rows",
     "route_differences",
@@ -3235,6 +3346,7 @@ __all__ = [
     "source_set",
     "summarise",
     "thresholds_of",
+    "translator_reading_count",
     "trial_request",
     "verified_route",
     "vlm_route_identity",

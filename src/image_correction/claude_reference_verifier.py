@@ -27,6 +27,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
+from image_correction.call_limits import remaining
 from image_correction.claude_arm_manifest import ARM_JOB_MODES, ArmJobManifest
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import (
@@ -153,6 +154,20 @@ class ClaudeReferenceVerifier:
         if not self._manifest.admits(mode=self._job_mode, original_sha256=original_prompt_sha256):
             return JOB_NOT_REGISTERED
         return None
+
+    def booked_calls(self, job_prefix: str) -> int:
+        """Read-only: the window's reservations of this role under jobs starting ``job_prefix``."""
+
+        return self._controller.ledger.escalation_role_reservations_under(job_prefix, self._role)
+
+    def window_remaining(self) -> int | None:
+        """Read-only: the calls the arm window still admits (``None``: no limit)."""
+
+        arm = self._controller.arm_admission()
+        status = self._controller.ledger.arm_window_status(arm.authorizing_decision)
+        if status is None:  # before first use the window is the profile's own
+            return remaining(0, arm.ceiling)
+        return status.remaining
 
     def __call__(
         self,

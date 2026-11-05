@@ -842,6 +842,27 @@ class ClaudeCallLedger:
                 ).fetchone()[0]
             )
 
+    def escalation_role_reservations_under(self, job_prefix: str, role: ClaudeCallRole) -> int:
+        """Read-only: the escalation reservations of ``role`` whose job id starts with
+        ``job_prefix`` and that were not cancelled (as ``escalation_role_reservations``, over a
+        family of jobs; a qualification smoke and its run are two jobs of one family)."""
+
+        if (
+            not isinstance(job_prefix, str)
+            or not _IDENTIFIER.fullmatch(job_prefix)
+            or role not in CLAUDE_ESCALATION_CALL_ROLES
+        ):
+            raise ClaudeLedgerError()
+        with self._transaction() as connection:
+            self._check_rows(connection)
+            return int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
+                    "AND substr(job_id, 1, ?) = ? AND role=? AND state != 'cancelled'",
+                    (len(job_prefix), job_prefix, role),
+                ).fetchone()[0]
+            )
+
     @staticmethod
     def _usd_bound(usd: ClaudeUsdBudget, usd_call: ClaudeUsdCall) -> tuple[tzinfo, Fraction]:
         """The calendar zone and the worst-case cost of one call, before any database access."""

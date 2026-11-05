@@ -158,3 +158,31 @@ def test_the_count_agrees_with_the_window_slots_when_it_is_the_only_job(project_
         book(store, index, ROUTE_A, "job-a")
 
     assert store.escalation_role_reservations("job-a", ROUTE_A) == window_used_439(store) == 2
+
+
+def test_the_family_count_adds_the_jobs_of_one_prefix_and_one_role(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp)
+    book(store, 0, ROUTE_A, "count-qual-aaa.smoke.x")
+    book(store, 0, ROUTE_A, "count-qual-aaa.run-1")
+    book(store, 1, ROUTE_A, "count-qual-aaa.run-1")
+    book(store, 0, MERGED, "count-qual-aaa.run-1")
+    book(store, 0, ROUTE_A, "count-qual-bbb.run-1")
+    never_sent = book(store, 2, ROUTE_A, "count-qual-aaa.run-1")
+    store.settle(never_sent, "cancelled", {"escalation_trigger": TRIGGER})  # type: ignore[arg-type]
+
+    assert store.escalation_role_reservations_under("count-qual-aaa.", ROUTE_A) == 3
+    assert store.escalation_role_reservations_under("count-qual-aaa.", MERGED) == 1
+    assert store.escalation_role_reservations_under("count-qual-bbb.", ROUTE_A) == 1
+    assert store.escalation_role_reservations_under("count-qual-ccc.", ROUTE_A) == 0
+
+
+@pytest.mark.parametrize(
+    ("prefix", "role"), [("", ROUTE_A), ("job a", ROUTE_A), (None, ROUTE_A), ("job-a", "nope")]
+)
+def test_the_family_count_refuses_a_malformed_prefix_or_role(
+    project_tmp: Path, prefix: Any, role: Any
+) -> None:
+    store = ledger_at(project_tmp)
+
+    with pytest.raises(ClaudeLedgerError):
+        store.escalation_role_reservations_under(prefix, role)

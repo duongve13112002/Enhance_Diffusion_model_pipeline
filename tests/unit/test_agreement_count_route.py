@@ -24,10 +24,11 @@ from typing import Any
 import pytest
 from count_qualification_doubles import ScriptedVerifier
 from pydantic import ValidationError
-from test_sam_count_route import (
+from test_sam_count_route import (  # noqa: F401  (english_only_reports is a fixture)
     ScriptedConcepts,
     ScriptedSam,
     _script_project,
+    english_only_reports,
     registered,
     run_sam,
     runtime,
@@ -58,6 +59,10 @@ from image_correction.count_qualification import (
 )
 from image_correction.paths import ProjectPaths
 from scripts import count_verifier_qualification as script
+
+# The SAM member reports here are exactly-English sets (the pre-guard shape): the tests combine
+# member readings, not a translator.
+pytestmark = pytest.mark.usefixtures("english_only_reports")
 
 SAM_REPORT = "runs/count/sam.json"
 VLM_REPORT = "runs/count/vlm.json"

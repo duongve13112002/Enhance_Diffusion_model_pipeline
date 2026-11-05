@@ -48,6 +48,7 @@ from google.genai import types
 from google.genai._gaos.lib import compat_errors as nextgen_errors
 from httpx import NetworkError, TimeoutException
 
+from image_correction.call_limits import remaining
 from image_correction.claude_escalation import escalation_call_id
 from image_correction.concept_selection_schema import CLOUD_NOT_ALLOWED, JOB_NOT_REGISTERED
 from image_correction.config import GEMINI_INLINE_REQUEST_BYTE_LIMIT
@@ -448,6 +449,19 @@ class GeminiVlmProvider:
             )
         except Exception:
             return None
+
+    def booked_calls_under(self, job_prefix: str) -> int:
+        """Read-only: this stage's rows under jobs starting ``job_prefix`` (never cancelled)."""
+
+        return self._ledger.stage_calls_under(job_prefix, stage=self._stage)
+
+    def window_remaining(self) -> int | None:
+        """Read-only: the calls the window still admits (``None``: no limit)."""
+
+        status = self._ledger.window_status()
+        if status is None:  # before first use the window is the profile's own
+            return remaining(0, self._settings.window.max_window_calls)
+        return remaining(status.used, status.ceiling)
 
     def booked_call_ids(self, job_id: str) -> tuple[str, ...]:
         """The call ids this stage booked under ``job_id`` (read-only; the ledger's own rows)."""

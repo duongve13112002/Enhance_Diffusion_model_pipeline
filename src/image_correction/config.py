@@ -14700,6 +14700,61 @@ def _verify_preservation_metrics(settings: RuntimeSettings, project_paths: Proje
             raise ConfigurationError(f"{label}: gate requires calibration; {error}") from error
 
 
+def _verify_attestation_listings(settings: RuntimeSettings) -> None:
+    """Decisions 537, 564: re-check at resolve time every ``attesting_providers`` listing.
+
+    The validators below refuse a verifier whose provider the profile does not list, but
+    ``model_copy`` and ``model_construct`` skip validators (production uses both), so a settings
+    object built that way could attest through an unlisted provider. This repeats each of those
+    listing rules from the object itself, one place for the whole class (the validators stay):
+    the reference verifier, both model-memory confirmers, the Claude verification escalation, the
+    Claude and Gemini count counters, a cloud SAM translator under ``use: attest`` and the Gemini
+    edit verifier. The ``local`` model-memory confirmer needs no listing.
+    """
+
+    listed = settings.verification.attesting_providers
+
+    def require(provider: str, subject: str) -> None:
+        if not verifier_may_attest(provider, listed):
+            raise ConfigurationError(
+                f"{subject} needs {provider} listed in verification.attesting_providers"
+            )
+
+    pipeline = settings.generation_pipeline
+    if pipeline is not None:
+        reference = pipeline.retrieval.reference_verification
+        if pipeline.enabled and reference is not None and reference.mode == "on":
+            require(
+                reference.provider_id,
+                "generation_pipeline.retrieval.reference_verification.provider_id",
+            )
+        memory = pipeline.model_memory_pass
+        if memory is not None and memory.mode == "on":
+            for confirmer in memory.confirmers:
+                if confirmer.provider_id != PROVIDER_LOCAL:
+                    require(
+                        PROVIDER_GEMINI
+                        if confirmer.provider_id == PROVIDER_GEMINI
+                        else PROVIDER_CLAUDE,
+                        "a model_memory_pass confirmer",
+                    )
+    claude = settings.claude
+    if claude is not None and claude.escalation.allows("verification"):
+        require(PROVIDER_CLAUDE, "Claude verification escalation")
+    if settings.verification.provider_id == PROVIDER_GEMINI:
+        require(PROVIDER_GEMINI, "verification.provider_id")
+    count = settings.count_verification
+    if count is None:
+        return
+    if count.claude is not None:
+        require(PROVIDER_CLAUDE, "a claude count counter")
+    if count.gemini is not None:
+        require(PROVIDER_GEMINI, "a gemini count counter")
+    concept = None if count.sam is None else count.sam.concept_provider_id
+    if count.use == "attest" and concept in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
+        require(concept, f"a {concept} sam concept provider under use: attest")
+
+
 def _verify_count_qualification(settings: RuntimeSettings, project_paths: ProjectPaths) -> None:
     """Fail at load unless ``use: attest`` presents a bound, passing report (R-073, R-256).
 
@@ -14766,6 +14821,7 @@ def resolve_runtime_settings(
     project_paths = ProjectPaths(Path(project_root))
     refuse_aliased_key_files(settings, project_paths.root)
     _verify_preservation_metrics(settings, project_paths)
+    _verify_attestation_listings(settings)
     _verify_count_qualification(settings, project_paths)
     _require_enhancement_generation_support(settings, project_paths)
     if settings.vlm is not None:

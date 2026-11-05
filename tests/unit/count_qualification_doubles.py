@@ -210,9 +210,19 @@ def with_block(settings: RuntimeSettings, **block: Any) -> RuntimeSettings:
     assert current is not None
     dumped = current.model_dump(mode="python") | block
     document = {key: value for key, value in dumped.items() if value is not None}
-    return settings.model_copy(
-        update={"count_verification": type(current).model_validate(document)}
+    updated = type(current).model_validate(document)
+    # ``model_copy`` skips the validator that lists a cloud counter's provider as an attester
+    # (decision 537); resolve re-checks it, so the override lists what the block now needs.
+    verification = settings.verification
+    listed = tuple(verification.attesting_providers)
+    needed = tuple(
+        provider
+        for provider in ("claude", "gemini")
+        if getattr(updated, provider, None) is not None and provider not in listed
     )
+    if needed:
+        verification = verification.model_copy(update={"attesting_providers": (*listed, *needed)})
+    return settings.model_copy(update={"count_verification": updated, "verification": verification})
 
 
 def bound_settings(

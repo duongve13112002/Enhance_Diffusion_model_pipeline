@@ -35,10 +35,11 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from test_automatic_config import ROOT
 from test_sam3_adapter import FakeVision
-from test_sam_count_route import (
+from test_sam_count_route import (  # noqa: F401  (english_only_reports is a fixture)
     TASSES,
     ScriptedConcepts,
     ScriptedSam,
+    english_only_reports,
     foreign_case,
     registered,
     run_sam,
@@ -610,6 +611,7 @@ def test_the_plan_asks_each_variant_on_the_images_the_claims_read(project_tmp: P
     assert "VLM" in plan.not_run[0].reason
 
 
+@pytest.mark.usefixtures("english_only_reports")
 def test_a_variant_that_is_off_or_unlabelled_is_recorded_not_run(project_tmp: Path) -> None:
     count_set, report = sam_report(project_tmp, [words_case(0)])
     plan = build_plan(count_set, report, variants(singular=False, plural=False))

@@ -786,6 +786,26 @@ class GeminiVlmCallLedger:
                 ).fetchone()
         return int(row[0])
 
+    def stage_calls_under(self, job_prefix: str, *, stage: str) -> int:
+        """Read-only: the rows of ``stage`` whose job id starts with ``job_prefix`` that were not
+        cancelled (never sent): the calls a family of jobs (a qualification smoke and its run)
+        has booked."""
+
+        if (
+            not isinstance(job_prefix, str)
+            or not _IDENTIFIER.fullmatch(job_prefix)
+            or stage not in GEMINI_VLM_STAGES
+        ):
+            raise GeminiVlmLedgerError()
+        with self._transaction() as connection:
+            self._check_rows(connection)
+            row = connection.execute(
+                "SELECT COUNT(*) FROM gemini_vlm_reservations "
+                "WHERE substr(job_id, 1, ?) = ? AND stage=? AND state != 'cancelled'",
+                (len(job_prefix), job_prefix, stage),
+            ).fetchone()
+        return int(row[0])
+
     def job_call_ids(self, job_id: str, *, stage: str) -> tuple[str, ...]:
         """Read-only: the call id of every row ``stage`` booked under ``job_id``, in any state.
 

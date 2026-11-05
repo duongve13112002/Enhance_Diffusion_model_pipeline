@@ -20,12 +20,17 @@
     ``--concurrency`` images in flight.
     ``sam`` with ``count_verification.sam.concept_provider_id`` ``claude`` or ``gemini``
     (decision 564): the cloud provider converts the concepts (ENTITY text only, no image) and
-    no local VLM starts. ``--max-concept-calls`` is required (an operator ceiling over the whole
-    run); the run is refused unless ``1 + conversions`` fit it and the profile's
-    ``concept_max_calls_per_job``, and unless the pinned arm manifest or window registers the
-    set's qualification job (``concept-job``), all before the first call. ``run --concept-smoke``
-    makes the one smoke call and writes no report. Whether a Gemini window may be spent is the
-    operator's call; this build only runs what the profile and ``--confirm-live`` allow.
+    no local VLM starts. ``--max-concept-calls`` is required: an operator ceiling over every
+    call the ledger window books for the set's qualification jobs, so a smoke and a run share it
+    (each invocation counts what the earlier ones booked). The run is refused, before the first
+    call, unless ``1 + conversions`` fit it and the profile's ``concept_max_calls_per_job``,
+    unless the calls already booked plus the run's conversions fit it, unless the provider window
+    still holds the run, and unless the pinned arm manifest or window registers the set's
+    qualification job (``concept-job``). A set that converts no ENTITY text (every claim exactly
+    English) is refused for every sam translator, cloud or local: nothing would be read.
+    ``run --concept-smoke`` makes the one smoke call, writes no report and prints the calls the
+    ledger booked for it. Whether a Gemini window may be spent is the operator's call; this
+    build only runs what the profile and ``--confirm-live`` allow.
     ``claude`` (pre-mortem Flaw 4): before the first call the whole batch is priced against
     the escalation ledger (rolling-day calls left, API-error stop, monthly USD guard at the
     sum of every call's worst case) and refused unless all of it fits; calls run one at a
@@ -218,7 +223,10 @@ def _check_concept_calls(
     """Refuse a cloud run the ceiling or the profile's per-job cap cannot hold (no call).
 
     A run reserves one call for its smoke: ``1 + K`` must fit ``--max-concept-calls``; the
-    smoke alone needs one. K must also fit ``count_verification.sam.concept_max_calls_per_job``.
+    smoke alone needs one. K must also fit ``count_verification.sam.concept_max_calls_per_job``,
+    and K = 0 is refused (nothing for the translator to read). This is the static check; the
+    library then counts the calls the ledger window already booked for the set's qualification
+    jobs (a smoke and an earlier run) against the ceiling and checks the window itself.
     Returns K, the calls the set converts.
     """
 
@@ -226,6 +234,7 @@ def _check_concept_calls(
         CountQualificationError,
         CountVerifierSet,
         concept_plan,
+        require_translator_reading,
     )
 
     if not isinstance(count_set, CountVerifierSet):
@@ -233,6 +242,7 @@ def _check_concept_calls(
     if ceiling is None or type(ceiling) is not int or ceiling < 1:
         raise CountQualificationError("--max-concept-calls (at least 1) is required")
     calls = concept_plan(count_set).calls
+    require_translator_reading(calls)  # a set that converts nothing qualifies no translator
     needed = 1 if smoke else 1 + calls
     if needed > ceiling:
         raise CountQualificationError(
@@ -295,12 +305,13 @@ def _run_concept_smoke(
     try:
         if not isinstance(count_set, CountVerifierSet):
             raise ValueError("the count set is invalid")
-        key, record = run_concept_smoke(
+        smoke = run_concept_smoke(
             resolved.settings,
             count_set,
             concept_client=_concept_client(resolved, call_ceiling),
             owner_run_id=f"count-qual-smoke.{secrets.token_hex(6)}",
         )
+        key, record = smoke.key, smoke.record
         translator = cloud_translator_identity(resolved.settings)
     except (
         CountQualificationError,
@@ -321,7 +332,8 @@ def _run_concept_smoke(
                 "concept_source": record.concept_source,
                 "phrase": record.phrase,
                 "refusal": record.refusal,
-                "calls": 1,
+                # Read from the ledger (after minus before); null when it could not be read.
+                "calls_booked": smoke.booked,
             }
         )
     )
@@ -338,6 +350,7 @@ def command_concept_plan(args: argparse.Namespace) -> int:
         concept_job_sha256,
         concept_plan,
         load_set,
+        require_translator_reading,
         set_digest,
     )
     from image_correction.vlm_selection import identity_digest
@@ -349,6 +362,7 @@ def command_concept_plan(args: argparse.Namespace) -> int:
             raise CountQualificationError("the profile has no cloud sam concept provider")
         count_set = load_set(resolved.project_paths, args.set)
         plan = concept_plan(count_set)
+        require_translator_reading(plan.calls)
         block = resolved.settings.count_verification
         assert block is not None and block.sam is not None and block.qualification is not None
         translator = cloud_translator_identity(resolved.settings)
@@ -414,7 +428,9 @@ def command_run(args: argparse.Namespace) -> int:
     from image_correction.count_qualification import (
         REPORT_DIRECTORIES,
         CountQualificationError,
+        concept_plan,
         load_set,
+        require_translator_reading,
         route_identity,
         run_qualification,
         write_report,
@@ -451,6 +467,10 @@ def command_run(args: argparse.Namespace) -> int:
             raise CountQualificationError(
                 f"--route {args.route} is not the configured count_verification.route {configured}"
             )
+        if args.route == "sam":
+            # Cloud or local: a set that converts nothing leaves the translator unread, so no
+            # report may bind it (decision 564); refused before any server start or call.
+            require_translator_reading(concept_plan(count_set).calls)
         cloud_concept = args.route == "sam" and _cloud_concept_provider(resolved) is not None
         if smoke and not cloud_concept:
             raise CountQualificationError("--concept-smoke needs a cloud sam concept provider")

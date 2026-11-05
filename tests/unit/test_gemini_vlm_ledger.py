@@ -1272,3 +1272,33 @@ def test_job_calls_counts_every_row_of_the_job_whatever_its_state(project_tmp: P
     assert ledger.job_calls("job-2") == 0
     with pytest.raises(GeminiVlmLedgerError):
         ledger.job_calls("bad id")
+
+
+def test_stage_calls_under_counts_a_job_family_of_one_stage_and_skips_cancelled_rows(
+    project_tmp: Path,
+) -> None:
+    ledger = build(project_tmp)
+    reserve(ledger, 0, job=1)
+    reserve(ledger, 1, job=1)
+    never_sent = reserve(ledger, 2, job=2)
+    ledger.settle(never_sent, "cancelled")
+    reserve(ledger, 3, job=12)
+
+    assert ledger.stage_calls_under("job-", stage="concept_select") == 3  # the void row is out
+    assert ledger.stage_calls_under("job-1", stage="concept_select") == 3  # job-1 and job-12
+    assert ledger.stage_calls_under("job-12", stage="concept_select") == 1
+    assert ledger.stage_calls_under("job-2", stage="concept_select") == 0  # its only row is void
+    assert ledger.stage_calls_under("other-", stage="concept_select") == 0
+    assert ledger.stage_calls_under("job-", stage="sam_concept") == 0
+
+
+@pytest.mark.parametrize(("prefix", "stage"), [("", "sam_concept"), ("bad id", "sam_concept")])
+def test_stage_calls_under_refuses_a_malformed_prefix_and_an_unknown_stage(
+    project_tmp: Path, prefix: str, stage: str
+) -> None:
+    ledger = build(project_tmp)
+
+    with pytest.raises(GeminiVlmLedgerError):
+        ledger.stage_calls_under(prefix, stage=stage)
+    with pytest.raises(GeminiVlmLedgerError):
+        ledger.stage_calls_under("job-", stage="not_a_stage")

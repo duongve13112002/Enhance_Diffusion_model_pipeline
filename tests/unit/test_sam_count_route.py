@@ -35,6 +35,7 @@ from pydantic import ValidationError
 from test_automatic_config import ROOT
 
 import image_correction.correction_production as production_module
+import image_correction.count_qualification as qualification_module
 from image_correction.audit_plan import RequirementStatus
 from image_correction.config import RuntimeSettings
 from image_correction.count_qualification import (
@@ -653,6 +654,17 @@ def sam_truth(count_set: CountVerifierSet) -> dict[str, dict[str, int]]:
     return truth
 
 
+@pytest.fixture
+def english_only_reports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a test run the SAM route on an exactly-English set (the pre-guard report shape).
+
+    A run whose translator would read nothing is refused (decision 564, T-CONCEPT-QUAL); the
+    tests that use this fixture exercise the report, combination and dump mechanics on such a
+    report and not the translator, which the T-CONCEPT-QUAL tests cover. Test-only switch."""
+
+    monkeypatch.setattr(qualification_module, "require_translator_reading", lambda _calls: None)
+
+
 def run_sam(
     root: Path,
     count_set: CountVerifierSet,
@@ -721,6 +733,7 @@ def test_the_runner_converts_first_then_counts_once_per_image(project_tmp: Path)
     assert loaded.passed and loaded.rows == report.rows
 
 
+@pytest.mark.usefixtures("english_only_reports")
 def test_a_wrong_sam_count_is_a_false_attestation_that_fails_the_run(project_tmp: Path) -> None:
     count_set = registered(project_tmp, [words_case(0)])
     identity = sam_count_identity(runtime(sam_document(count_set)))
@@ -770,6 +783,7 @@ def test_a_failed_call_is_a_failed_row_and_the_run_cannot_pass(
     CountQualificationReport.model_validate_json(report.model_dump_json())
 
 
+@pytest.mark.usefixtures("english_only_reports")
 def test_a_tampered_sam_row_does_not_load(project_tmp: Path) -> None:
     count_set = registered(project_tmp, [words_case(0)])
     identity = sam_count_identity(runtime(sam_document(count_set)))
@@ -820,7 +834,9 @@ def _script_project(root: Path, document: dict[str, Any], count_set: CountVerifi
 def test_the_script_runs_the_sam_route_with_its_concurrency(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    count_set = registered(project_tmp, [words_case(0)])
+    # One English case (verbatim concept) and one French case (one conversion): a set that
+    # converts nothing is refused before the run, so the translator is always exercised here.
+    count_set = registered(project_tmp, [words_case(0), foreign_case(1)])
     document = sam_document(count_set)
     _script_project(project_tmp, document, count_set)
     sam = ScriptedSam(sam_count_identity(runtime(document)), sam_truth(count_set))
@@ -830,7 +846,7 @@ def test_the_script_runs_the_sam_route_with_its_concurrency(
         @contextmanager
         def owned() -> Iterator[Any]:
             opened.append("vlm")
-            yield ScriptedConcepts({})
+            yield ScriptedConcepts({TASSES: "cups"})
 
         return owned
 
@@ -845,7 +861,7 @@ def test_the_script_runs_the_sam_route_with_its_concurrency(
     assert "--concurrency" in capsys.readouterr().err and sam.requests == []
     assert script.main([*argv, "--concurrency", "2"]) == 0
     capsys.readouterr()
-    # An English-only set needs no conversion: the VLM is never started.
-    assert len(sam.requests) == 2 and opened == []
+    # The English case is copied verbatim; the French case is converted by the one VLM start.
+    assert len(sam.requests) == 3 and opened == ["vlm"]
     stored = json.loads((project_tmp / REPORT).read_text(encoding="utf-8"))
     assert stored["route"]["kind"] == "sam" and stored["passed"] is True

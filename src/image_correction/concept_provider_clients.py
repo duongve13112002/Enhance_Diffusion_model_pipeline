@@ -12,8 +12,9 @@ limit, with no image, one counted provider call and no repair. A failed, refused
 unverified call has no reply (``sam_concept_vlm_failed``); a reply that does not validate keeps
 its owned raw response (``sam_concept_reply_invalid``). Nothing falls back to another provider.
 
-A translation is not a verdict, so it needs no ``verification.attesting_providers`` entry. A count
-route that attests is bound to a qualification report naming its translator. The route identity
+A translation is not a verdict, so a qualify-only run needs no ``verification.attesting_providers``
+entry; ``use: attest`` does (below). A count route that attests is bound to a qualification
+report naming its translator. The route identity
 names a cloud translator (provider, model, SDK revision and the settings that change the reply),
 so ``scripts/count_verifier_qualification.py`` qualifies it with a client bound to the set's
 qualification job (``count_qualification.bind_concept_client``). ``use: attest`` loads with a
@@ -57,6 +58,10 @@ CODE_CALL_CAP: Final = "sam_concept_call_cap_reached"
 CODE_REPLY_INVALID: Final = "sam_concept_reply_invalid"
 CODE_PROVIDER_FAILED: Final = "sam_concept_provider_failed"
 CODE_NOT_ADMITTED: Final = "sam_concept_job_not_admitted"
+# Protocol-bound closed codes of the pre-call capacity check (decision 564).
+CODE_CEILING_SHORT: Final = "sam_concept_ceiling_short"
+CODE_WINDOW_SHORT: Final = "sam_concept_window_short"
+CODE_LEDGER_UNREADABLE: Final = "sam_concept_ledger_unreadable"
 # Safety-bound: the memory bound of the per-job call table (a job is a few bytes; the oldest
 # job leaves a full table, and a job that many starts old has ended).
 MAX_TRACKED_JOBS: Final = 4096
@@ -73,6 +78,10 @@ class ConceptVerifier(Protocol):
     def admission_refusal(
         self, *, allow_cloud: bool, original_prompt_sha256: str
     ) -> str | None: ...
+
+    def booked_calls(self, job_prefix: str) -> int: ...
+
+    def window_remaining(self) -> int | None: ...
 
     def __call__(
         self,
@@ -118,6 +127,21 @@ class JobCallCounter:
         with self._lock:
             return self._spent.get(job_id, 0)
 
+    def raise_to(self, job_id: str, spent: int) -> None:
+        """Count at least ``spent`` calls for ``job_id`` (calls the ledger already booked)."""
+
+        with self._lock:
+            self._spent[job_id] = max(self._spent.get(job_id, 0), spent)
+            self._spent.move_to_end(job_id)
+            while len(self._spent) > self._tracked_jobs:
+                self._spent.popitem(last=False)
+
+    def holds(self, job_id: str, calls: int) -> bool:
+        """Whether ``calls`` more calls still fit the limit (nothing is reserved)."""
+
+        with self._lock:
+            return admits(self._spent.get(job_id, 0) + calls, self._limit)
+
 
 @dataclass(frozen=True, slots=True)
 class _Job:
@@ -155,6 +179,33 @@ class CloudConceptClient:
         return self._verifier.admission_refusal(
             allow_cloud=job.allow_cloud, original_prompt_sha256=job.original_prompt_sha256
         )
+
+    def booked_calls(self, job_family: str) -> int:
+        """Read-only: the calls the ledger window holds under jobs starting ``job_family``."""
+
+        return self._verifier.booked_calls(job_family)
+
+    def capacity_refusal(self, calls: int, *, job_family: str) -> str | None:
+        """The closed code that refuses ``calls`` more calls before any is made, else ``None``.
+
+        Read-only. The run ceiling (when the factory has one) is counted from the ledger: the
+        calls this job family (``job_family`` is the shared prefix of a set's qualification
+        jobs, the smoke and the run) already booked in the window count against it, so the two
+        invocations share it. The window must also still hold ``calls``. An unreadable ledger
+        refuses (fail closed)."""
+
+        try:
+            prior = self._verifier.booked_calls(job_family)
+            room = self._verifier.window_remaining()
+        except Exception:
+            return CODE_LEDGER_UNREADABLE
+        if self._ceiling is not None:
+            self._ceiling.raise_to(RUN_CEILING_KEY, prior)
+            if not self._ceiling.holds(RUN_CEILING_KEY, calls):
+                return CODE_CEILING_SHORT
+        if room is not None and room < calls:
+            return CODE_WINDOW_SHORT
+        return None
 
     def bind_job(
         self, *, job_id: str, allow_cloud: bool, original_prompt_sha256: str | None
