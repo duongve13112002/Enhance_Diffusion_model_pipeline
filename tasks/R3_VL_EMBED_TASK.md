@@ -315,24 +315,10 @@ No defect-class literal remains in the changed path.
 4. Evaluate (CPU, production scorer): `python -B -I .tmp/r3-vl-embed/run_eval.py evaluate --run-dir runs/retrieval-eval/vl-embed/20261105-vl-embed-2 --profile configs/dev.yaml --root <worktree>` (about 3-6 min CPU: three FTS5 snapshots, 934 queries per arm, a 27-point grid per width); writes `report.json`/`report.md` with the per-slice verdict and the N059 section (`fit_chosen` gate, confirm false-accept bound, positive retention).
 5. Also read: post-unload residency of the embedding service (F-2: does it keep about 1 GiB?). Total about 15-20 minutes of GPU time. No paid call. A shortfall in any required slice or the bound is reported, never relaxed.
 
-## AUTO PROGRESS 2026-11-05T15:41:36+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-11-05T16:23:13+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vl-embed):
   - `## r3-vl-embed`
-  - `M configs/dev.yaml`
-  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
-  - `M configs/evaluation/r3-gen-8gb.example.yaml`
-  - `M configs/external-knowledge.example.yaml`
-  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein-9b.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein.example.yaml`
-  - `M configs/linux-h200.yaml`
-  - `M configs/overlays/image-channel.example.yaml`
-  - `M configs/r1-c06-three-route-evaluation.example.yaml`
-  - `M configs/r1-gemini-planner-e2e.example.yaml`
-  - `M configs/r1-private-flux-evaluation.example.yaml`
-  - `M configs/r1-white-mug-e2e.example.yaml`
-  - `M configs/services/embedding-qwen3-vl.example.yaml`
-  - `... 24 more lines`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vl-embed\tasks\R3_VL_EMBED_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vl-embed\.tmp\r3-vl-embed\smoke.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vl-embed\.tmp\r3-vl-embed\run_eval.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vl-embed\.tmp\r3-vl-embed\lf.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vl-embed\tests\unit\test_vl_embed_extension.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vl-embed\tests\unit\test_vl_embed_scoring.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vl-embed\.tmp\r3-vl-embed\mut.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vl-embed\.tmp\r3-vl-embed\cover2.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vl-embed\.tmp\r3-vl-embed\P3.txt`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vl-embed\.tmp\r3-vl-embed\P2.txt`
-- last assistant text: Shell writes to tracked files are blocked, so I'll append the two mutant-killing tests with Edit.
+  - `M tasks/R3_VL_EMBED_REVIEW_A.md`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-a2/run_mut.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-a2/mk_mut.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-a2/slice_b3.txt`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-a2/slice_b2.txt`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-a2/slice_b1.txt`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-a2/slice_a.txt`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-a2/fg.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-a2/probe_tokens.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-a2/probe_alpha.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/tasks/R3_VL_EMBED_REVIEW_A.md`
+- last assistant text: M1 was killed with 12 failures. Now M2 and M3, which mutate the eval verdict and the negative-cluster side.
