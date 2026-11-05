@@ -24,11 +24,16 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 from image_correction.wait_limits import bounded_wait
 
 from .config import ResolvedRuntimeSettings
+from .embedding_families import QWEN3_EMBEDDING_FAMILY, QWEN3_VL_EMBEDDING_FAMILY
 from .knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
     assemble_embedding_service_settings,
 )
 from .managed_embeddings import ManagedEmbeddingBackendFactory, ManagedEmbeddingService
+from .qwen3_vl_embedding_artifacts import (
+    QWEN3_VL_EMBEDDING_MANIFEST_SHA256,
+    verify_qwen3_vl_embedding_snapshot,
+)
 from .qwen_embedding_artifacts import (
     QWEN3_EMBEDDING_MANIFEST_SHA256,
     verify_qwen3_embedding_snapshot,
@@ -42,6 +47,8 @@ _IMPLEMENTATION_FILES = (
     "embedding_live_smoke.py",
     "knowledge_runtime.py",
     "managed_embeddings.py",
+    "qwen3_vl_embedding_artifacts.py",
+    "qwen3_vl_embedding_backend.py",
     "qwen_embedding_artifacts.py",
     "qwen_embedding_backend.py",
     "resource_envelope.py",
@@ -174,7 +181,7 @@ async def run_managed_embedding_live_smoke(
     *,
     output_directory: str | Path,
     backend_factory: ManagedEmbeddingBackendFactory | None = None,
-    artifact_verifier: Callable[[Any], Path] = verify_qwen3_embedding_snapshot,
+    artifact_verifier: Callable[[Any], Path] | None = None,
     cuda_memory_sampler: Callable[..., tuple[CudaMemoryEvidence, ...]] | None = None,
     host_memory_sampler: Callable[[], HostMemoryEvidence] | None = None,
     runtime_environment_sampler: (
@@ -192,12 +199,27 @@ async def run_managed_embedding_live_smoke(
     from .resources import initialize_owned_torch_precision
 
     initialize_owned_torch_precision((managed.allow_tf32,), "embedding_live_smoke")
-    if managed.family != "qwen3_embedding":
-        # This smoke's semantic cases, evidence schema and implementation hash are the
-        # Qwen ones; the embeddinggemma2 GPU comparison is R3-E3, not this smoke.
-        raise EmbeddingLiveSmokeError("the embedding live smoke supports only qwen3_embedding")
+    verifier: Callable[[Any], Path]
+    default_factory: Callable[[], ManagedEmbeddingBackendFactory]
+    if managed.family == QWEN3_VL_EMBEDDING_FAMILY:
+        # The text smoke of the project default (decision 560): the same semantic cases, run
+        # through the Qwen3-VL text roles; the image channel has its own service probe.
+        if "image" in managed.modalities:
+            raise EmbeddingLiveSmokeError("the embedding live smoke qualifies the text roles only")
+        verifier = artifact_verifier or verify_qwen3_vl_embedding_snapshot
+        manifest_sha256 = QWEN3_VL_EMBEDDING_MANIFEST_SHA256
+        default_factory = _vl_backend_factory
+    elif managed.family == QWEN3_EMBEDDING_FAMILY:
+        verifier = artifact_verifier or verify_qwen3_embedding_snapshot
+        manifest_sha256 = QWEN3_EMBEDDING_MANIFEST_SHA256
+        default_factory = TransformersQwenEmbeddingBackendFactory
+    else:
+        # The embeddinggemma2 GPU comparison is R3-E3, not this smoke.
+        raise EmbeddingLiveSmokeError(
+            "the embedding live smoke supports only qwen3_embedding and qwen3_vl_embedding"
+        )
     try:
-        snapshot = Path(artifact_verifier(managed)).resolve(strict=True)
+        snapshot = Path(verifier(managed)).resolve(strict=True)
     except Exception:
         raise EmbeddingLiveSmokeError("managed embedding artifact verification failed") from None
     if snapshot != managed.snapshot_path.resolve():
@@ -229,7 +251,7 @@ async def run_managed_embedding_live_smoke(
     baseline_cuda = memory_sampler(managed.device_ids, reset_peak=True)
     service = ManagedEmbeddingService(
         managed,
-        backend_factory or TransformersQwenEmbeddingBackendFactory(),
+        backend_factory or default_factory(),
     )
     query_results: list[Any] = []
     document_result: Any = None
@@ -298,7 +320,7 @@ async def run_managed_embedding_live_smoke(
         passed=passed,
         implementation_sha256=implementation_sha256,
         config_sha256=_config_sha256(resolved),
-        artifact_manifest_sha256=QWEN3_EMBEDDING_MANIFEST_SHA256,
+        artifact_manifest_sha256=manifest_sha256,
         model=managed.model,
         revision=managed.revision,
         dimensions=managed.dimensions,
@@ -332,6 +354,13 @@ async def run_managed_embedding_live_smoke(
         raise EmbeddingLiveSmokeError("managed embedding implementation changed during live smoke")
     _write_new_evidence(evidence_path, evidence, output_identity=output_identity)
     return evidence
+
+
+def _vl_backend_factory() -> ManagedEmbeddingBackendFactory:
+    # The backend module imports torch and transformers only when a worker loads.
+    from .qwen3_vl_embedding_backend import TransformersQwen3VLEmbeddingBackendFactory
+
+    return TransformersQwen3VLEmbeddingBackendFactory()
 
 
 async def _wait_until_idle(service: ManagedEmbeddingService, timeout_seconds: float) -> None:

@@ -119,6 +119,7 @@ from image_correction.reviewed_authorizations import (
     runtime_config_sha256,
     runtime_settings_identity_payload,
 )
+from tests.support.vl_binding_history import revert_vl_binding_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -191,6 +192,10 @@ ROOT = Path(__file__).resolve().parents[2]
 # pin and deleting only ``clarification`` the B1 pin; checked for all 24 pinned keys of this suite,
 # test_call_limit_null and test_vlm_provider_neutral (tasks/R3_AUTO_GAPS_TASK.md).
 EXPECTED_PROFILE_DIGESTS = {
+    # Decision 566 (T-VL-EMBED): the user's dense gate ``knowledge.auto_bundle.min_dense_cosine``
+    # 0.75 -> 0.42 moved the eight profiles with the VL-2B knowledge engine alone (dev was
+    # 176cfa2b..., linux-h200 4141e347...; correction.example has none and keeps its pin); the
+    # tables below rebuild the older pins with 0.75 put back (tests/support/vl_binding_history.py).
     # Re-pinned for 9eef356c (R3 GPU batch run 2: SDXL evidence paths and hashes rebound in
     # dev.yaml, no other change); the previous digest 15de59d2... is the pre-rebind file.
     # Re-pinned again at the R3-PLANNER-CONTRACT merge (planner repair setting added to the
@@ -406,7 +411,13 @@ EXPECTED_PROFILE_DIGESTS = {
     # ``claude.role_inference`` moved dev and linux-h200 alone (the other seven profiles carry
     # neither a generation pipeline nor a Claude block and keep their pins);
     # GAPS_1B_PREVIOUS below holds the pins before them (dev d9cc3eac...).
-    "configs/dev.yaml": "ea5c6f3e8ebfc2a6a4e1b9477cdf4892065529c893f1490e1d63b19ead4c6d0c",
+    # Integration T-MERGE-VL (vl-embed into the 1A/1B batch): the eight profiles with the VL-2B
+    # knowledge engine carry both sides' keys, so each pin is the combined value (correction.
+    # example has no engine and keeps its pin). Dropping ``image_channel``, the engine binding and
+    # the 0.42 gate reproduces the batch pin (dev ea5c6f3e...); dropping the 1A and 1B leaves
+    # reproduces the vl-embed pin (dev 99728286...); the older tables below drop both groups
+    # (proof: tasks/R3_VL_EMBED_TASK.md, "Integration into the batch").
+    "configs/dev.yaml": "c6a8cefdf56b7b3621a876f484b56ca0063310c7bb1a7cc83735f39465db58e5",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -455,7 +466,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # previous digest; deleting the key reproduces it).
     # Decision 540: as dev (58370e75... is the previous digest).
     # T-VLM-GAPS-1B: as dev (c691729c... is the previous digest).
-    "configs/linux-h200.yaml": "977e46d933bdc1bdbcabfe32855bb0fa287275db959cdd61e6aa6a40833cb06c",
+    "configs/linux-h200.yaml": "117d33e4b58c386485880b376b32de514aafadad8a5ed1b3e90ff643ccc35428",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -481,8 +492,14 @@ EXPECTED_PROFILE_DIGESTS = {
     # Batch 4 merge: reference_size_policy / reference_send keys (be0746b9... is the previous).
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (97d5a959... is the previous digest).
+    # T-VL-EMBED attempt 3 (decision 560): the six in-process ``managed_local`` profiles below
+    # moved from the pinned Qwen3-Embedding-0.6B engine to Qwen3-VL-Embedding-2B (family, model,
+    # instruction, revision, snapshot path, dtype) and nothing else. Previous digests, 9b /
+    # klein / c06 / gemini-planner / private-flux / white-mug: 73cecf9f... / 71c4a496... /
+    # 16ee7022... / 757661fa... / 270bac33... / e7ce8574...; tests/support/vl_binding_history.py
+    # reverts exactly those values to reproduce the older tables.
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "b15be4aa9bdc7224c06dbdc51e7505e0112dd8c1a6f54079ff7271ed016bfedc"
+        "a3383df06c70805be7b9c15b66c05e16e337979ce5fa408892ef3ca5d010930a"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (6e976745... is the
@@ -496,7 +513,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (5fbd5f56... is the previous digest).
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "a5fbb1a16133ffbdf75c0cc0165f17543296f3769072d962209856c747eed765"
+        "31d9e482ca386ac5a0cd1d775ef08b97145686a4f05410d306d7fda531c7fad2"
     ),
     # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (e3bcf5c6... is the
@@ -510,7 +527,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (19c47965... is the previous digest).
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "8c2295d334476ef42a794a5f65b6abf148be2d43c0487093813182b2952803d5"
+        "6a3d0f5eb0d5a5d1ec86d29c0984b664a2e3be8ce2c20d65c0707625cd8c4313"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (e2318599... is the pre-change digest).
@@ -525,7 +542,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (aa3433f9... is the previous digest).
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "5be2a6d46e188ad85b98335fbd78a36176a934dac62427f36164288dbe63400a"
+        "02e32dd486bc72b31adb4089e4e5a0767990e0a51a169902a297be5f6d3da0b4"
     ),
     # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (209e4582... is the
@@ -539,7 +556,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (a093483e... is the previous digest).
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "53cc4974e5ddd93e03c051e30eb5403478f200d23c98768a2acd1aaf40314612"
+        "024dc2542dc61ba440f3bd451644b6311e5a123da5e93921361a9985ec4e49ea"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (9c16a388... is the pre-change digest).
@@ -554,7 +571,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (92cc9863... is the previous digest).
     "configs/r1-white-mug-e2e.example.yaml": (
-        "6453d5a9149d6cc984b6829c6d9a252b0f8e587f637ce05ed9cd9e7912a85369"
+        "9e45fa778699a1221008456d25d4d70997369403494ca80b9ddaa09835962fda"
     ),
 }
 # T-VLM-GAPS-1A (decision 555 part 1A): the pins before the required ``vlm.enhancement.
@@ -679,6 +696,19 @@ def _drop_limit_leaves(payload: dict) -> None:
         del references["judge_max_calls_per_job"]
 
 
+def _drop_image_channel(payload: dict) -> None:  # type: ignore[type-arg]
+    """T-VL-EMBED (decision 558): the required ``knowledge.image_channel`` key moved the current
+    pins above and nothing else; the older tables predate it, so they are rebuilt without it."""
+
+    knowledge = payload.get("knowledge")
+    if knowledge is not None:
+        assert knowledge.pop("image_channel") is None
+    # Decision 560: the committed embedding binding moved from Qwen3-Embedding-0.6B to
+    # Qwen3-VL-Embedding-2B (family, model, backend revision, endpoint port); older tables
+    # predate that too.
+    revert_vl_binding_payload(payload)
+
+
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).
 # R3-FIX-282-A: only policy_sha256 changes: CorrectionPolicy max_edit_rounds and
 # max_reference_images default to None (deployment maximum, route capability; 282c, D7).
@@ -727,6 +757,7 @@ def test_the_untrusted_ledger_block_alone_moved_the_pinned_digest(profile: str) 
         del payload["requirement_planner"][leaf]
     del payload["vlm"]["enhancement"]["provider_id"]
     _drop_limit_leaves(payload)
+    _drop_image_channel(payload)
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
     assert before == UNTRUSTED_BLOCK_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
 
@@ -775,6 +806,7 @@ def test_the_schema_failure_capture_leaf_alone_moved_the_pinned_digest(profile: 
         del payload["requirement_planner"][leaf]
     del payload["vlm"]["enhancement"]["provider_id"]
     _drop_limit_leaves(payload)
+    _drop_image_channel(payload)
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
     assert before == CAPTURE_LEAF_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
 
@@ -794,6 +826,7 @@ def test_the_audit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
         del planner[leaf]
     del payload["vlm"]["enhancement"]["provider_id"]
     _drop_limit_leaves(payload)
+    _drop_image_channel(payload)
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
     assert before == AUDIT_LEAVES_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
 
@@ -805,6 +838,7 @@ def test_the_enhancement_provider_leaf_alone_moved_the_pinned_digest(profile: st
     assert payload["vlm"]["enhancement"]["provider_id"] == "local"
     del payload["vlm"]["enhancement"]["provider_id"]
     _drop_limit_leaves(payload)
+    _drop_image_channel(payload)
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
     assert before == ENHANCEMENT_PROVIDER_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
 
@@ -817,6 +851,7 @@ def test_the_limit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     references = payload["correction"].get("references")
     assert references is None or references["judge_max_calls_per_job"] is None
     _drop_limit_leaves(payload)
+    _drop_image_channel(payload)
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
     assert before == LIMIT_LEAVES_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
 
@@ -830,6 +865,7 @@ def test_the_gaps_1b_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     assert verification["max_calls_per_job"] is None
     assert "sam_concept" in payload["claude"]["role_inference"]
     _drop_gaps_1b_leaves(payload)
+    _drop_image_channel(payload)
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
     assert before == GAPS_1B_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
 

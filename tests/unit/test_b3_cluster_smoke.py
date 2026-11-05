@@ -50,6 +50,7 @@ from image_correction.openai_embeddings import (
 from image_correction.sam3_process_ownership import WindowsJob, WindowsOwnedProcess
 from image_correction.secrets import SecretLoader
 from image_correction.service_boundary import load_inbound_security, wrap_inbound_app
+from tests.support.embedding_service_profile import LEGACY_QWEN3_ENGINE, QWEN3_VL_TEXT_ENGINE
 
 
 @pytest.fixture(autouse=True)
@@ -86,7 +87,21 @@ def make_client_owned(root: Path) -> None:
     ):
         assert text.count(old) == 1
         text = text.replace(old, new)
+    # Client-owned prompts exist for the qwen3_embedding family only (the VL family is always
+    # server-owned), so this shape runs on the 0.6B pair: knowledge client and service profiles.
+    for key in ("family", "model"):
+        old = f"    {key}: {QWEN3_VL_TEXT_ENGINE[key]}\n"
+        assert text.count(old) == 1
+        text = text.replace(old, f"    {key}: {LEGACY_QWEN3_ENGINE[key]}\n")
     knowledge.write_text(text, encoding="utf-8")
+    for name in ("embedding", "embedding-b3", "embedding-b3-single-gpu"):
+        service = root / f"configs/services/{name}.example.yaml"
+        body = service.read_text(encoding="utf-8")
+        for key, value in QWEN3_VL_TEXT_ENGINE.items():
+            old = f"    {key}: {value}\n"
+            assert body.count(old) == 1, (name, key)
+            body = body.replace(old, f"    {key}: {LEGACY_QWEN3_ENGINE[key]}\n")
+        service.write_text(body, encoding="utf-8")
 
 
 @pytest.fixture

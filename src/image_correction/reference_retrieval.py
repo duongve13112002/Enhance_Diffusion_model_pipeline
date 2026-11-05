@@ -193,6 +193,15 @@ class RetrievalRecord(BaseModel):
     vector: tuple[StrictFloat, ...] = Field(min_length=1, max_length=65_536)
     candidate: ReferenceBindingCandidate
     rights_policy: RightsPolicy
+    # The embedding of the asset's own pixels (decision 558), present only when the image
+    # channel built it. Absent and outside the record digest when None, so a text-only
+    # snapshot keeps its record and snapshot digests.
+    image_vector: tuple[StrictFloat, ...] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=65_536,
+        exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def validate_record(self) -> RetrievalRecord:
@@ -202,6 +211,13 @@ class RetrievalRecord(BaseModel):
             raise ValueError("record vector values must be finite")
         if math.sqrt(sum(item * item for item in self.vector)) == 0.0:
             raise ValueError("record vector must have non-zero magnitude")
+        if self.image_vector is not None:
+            if len(self.image_vector) != len(self.vector):
+                raise ValueError("record image vector must share the text vector dimension")
+            if any(not math.isfinite(item) for item in self.image_vector):
+                raise ValueError("record image vector values must be finite")
+            if math.sqrt(sum(item * item for item in self.image_vector)) == 0.0:
+                raise ValueError("record image vector must have non-zero magnitude")
         return self
 
 
@@ -219,6 +235,13 @@ class RetrievalSnapshotDescriptor(BaseModel):
     text_projection: TextProjection
     lexical_form: LexicalForm
     rights_class_uses_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # Digest of what the image vectors were built from (``image_channel_digest``); absent and
+    # outside the persisted descriptor for a snapshot without image vectors.
+    image_channel_sha256: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
 
     @field_validator("embedding_model")
     @classmethod
@@ -280,6 +303,12 @@ class ScoredRetrievalRecord:
     raw_cosine: float
     dense_score: float
     fusion_score: float
+    # Set only by the image channel (``reference_image_channel.apply_image_channel``): the
+    # cosine of the query against the record's image vector, its rank among image hits, and
+    # whether that hit alone clears the channel's floor. None / False when the channel is off.
+    image_cosine: float | None = None
+    image_rank: int | None = None
+    image_eligible: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,12 +332,22 @@ class RequirementCandidateEvaluator(Protocol):
 def build_retrieval_snapshot(
     settings: HybridRetrievalSettings,
     records: tuple[RetrievalRecord, ...],
+    *,
+    image_channel_sha256: str | None = None,
 ) -> RetrievalSnapshot:
-    """Create and atomically publish a complete bounded SQLite FTS5 snapshot."""
+    """Create and atomically publish a complete bounded SQLite FTS5 snapshot.
+
+    ``image_channel_sha256`` binds the image vectors the records carry; it is required exactly
+    when at least one record has an image vector.
+    """
 
     driver = SqliteDriver(settings.sqlite_policy)
     if not records:
         raise HybridRetrievalError("a retrieval snapshot requires at least one record")
+    if any(record.image_vector is not None for record in records) != (
+        image_channel_sha256 is not None
+    ):
+        raise HybridRetrievalError("image vectors and their channel digest must come together")
     record_ids = [record.record_id for record in records]
     if len(record_ids) != len(set(record_ids)):
         raise HybridRetrievalError("retrieval record IDs must be unique")
@@ -346,6 +385,9 @@ def build_retrieval_snapshot(
             "lexical_form": settings.lexical_form,
             "rights_class_uses_sha256": uses_sha256,
         }
+        if image_channel_sha256 is not None:
+            # Only an image snapshot carries the row, so a text-only database is unchanged.
+            metadata["image_channel_sha256"] = image_channel_sha256
         connection.executemany(
             "INSERT INTO metadata(key, value) VALUES (?, ?)",
             tuple(sorted(metadata.items())),
@@ -390,6 +432,7 @@ def build_retrieval_snapshot(
         text_projection=settings.text_projection,
         lexical_form=settings.lexical_form,
         rights_class_uses_sha256=uses_sha256,
+        image_channel_sha256=image_channel_sha256,
     )
     return RetrievalSnapshot(
         descriptor=descriptor,
@@ -446,6 +489,10 @@ class HybridReferenceRetriever:
             raise HybridRetrievalError("snapshot rights-class uses do not match settings")
         if descriptor.record_count != len(snapshot.records):
             raise HybridRetrievalError("snapshot record count is inconsistent")
+        if any(record.image_vector is not None for record in snapshot.records) != (
+            descriptor.image_channel_sha256 is not None
+        ):
+            raise HybridRetrievalError("snapshot image vectors and their digest are inconsistent")
         manifests = tuple((record.record_id, _record_sha256(record)) for record in snapshot.records)
         if _records_sha256(manifests) != descriptor.records_sha256:
             raise HybridRetrievalError("snapshot record manifest is invalid")

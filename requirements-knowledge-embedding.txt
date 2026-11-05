@@ -5,3 +5,9 @@
 accelerate==1.15.0
 safetensors==0.8.0
 transformers==5.17.0
+# Decision 560 (T-VL-EMBED): the Qwen3-VL-Embedding-2B model card requires qwen-vl-utils>=0.0.14;
+# the exact lowest version is pinned. Only the image-parity check imports it (the card's official
+# image helper, scripts/retrieval_eval); the served backend does not. Wheel sha256
+# 5e28657bfd031e56bd447c5901b58ddfc3835285ed100f4c56580e0ade054e96; its dependencies (av,
+# packaging, pillow, requests) are already in the project environment.
+qwen-vl-utils==0.0.14

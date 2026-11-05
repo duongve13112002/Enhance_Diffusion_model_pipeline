@@ -236,6 +236,27 @@ def test_text_input_and_messages_reach_the_backend_raw_with_their_role(
     assert document.json()["usage"]["prompt_tokens"] == 6 + 8
 
 
+def test_a_transparent_png_still_drops_alpha_for_this_family(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    # T-VL-EMBED attempt 3: only the Qwen3-VL family composites alpha onto white (the card's
+    # path); the shared decoder default of every other family is unchanged.
+    composition, factory = _compose(project_root, project_tmp)
+    buffer = io.BytesIO()
+    Image.new("RGBA", (8, 6), (200, 30, 10, 0)).save(buffer, format="PNG")
+
+    with TestClient(composition.app) as client:
+        response = client.post(
+            "/v1/embeddings",
+            json={"model": _MODEL, "messages": _image_message(_data_uri(buffer.getvalue()))},
+        )
+
+    assert response.status_code == 200
+    ((_role, (image,)),) = factory.calls
+    assert image.pixels.getcolors() == [(8 * 6, (200, 30, 10))]
+
+
 @pytest.mark.parametrize(
     ("image_format", "media_type"),
     [("PNG", "image/png"), ("JPEG", "image/jpeg"), ("WEBP", "image/webp")],
