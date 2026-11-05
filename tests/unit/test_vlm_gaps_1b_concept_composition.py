@@ -21,8 +21,12 @@ from image_correction.concept_provider_clients import (
 from image_correction.count_qualification import (
     CountQualificationError,
     _translator_identity,
+    agreement_route_identity,
+    route_identity,
     sam_route_identity,
+    sam_translator_identity,
 )
+from image_correction.count_source_counter import source_counter_identity
 from image_correction.vlm_selection import identity_digest
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.test_vlm_gaps_1b_config import load, sam_gemini_raw, sam_raw
@@ -77,7 +81,7 @@ def test_the_route_identity_names_a_cloud_translator_for_a_qualify_only_run(
     raw: dict[str, Any],
 ) -> None:
     settings = load(raw)
-    translator = _translator_identity(settings)
+    translator = sam_translator_identity(settings)
     assert translator == cloud_translator_identity(SimpleNamespace(settings=settings))  # type: ignore[arg-type]
     route = sam_route_identity(settings)
     assert route["concept"]["translator"] == translator
@@ -86,15 +90,73 @@ def test_the_route_identity_names_a_cloud_translator_for_a_qualify_only_run(
 
 
 def test_a_cloud_route_identity_differs_from_the_local_one() -> None:
-    local = _translator_identity(load(sam_raw(provider="local")))
+    local = sam_translator_identity(load(sam_raw(provider="local")))
     assert "verification" in local
-    assert local != _translator_identity(load(sam_raw()))
+    assert local != sam_translator_identity(load(sam_raw()))
 
 
 def test_a_cloud_translator_without_its_block_has_no_route_identity() -> None:
     settings = load(sam_raw()).model_copy(update={"claude": None})
     with pytest.raises(CountQualificationError, match="not a configured cloud provider"):
-        _translator_identity(settings)
+        sam_translator_identity(settings)
+
+
+def agreement_raw(raw: dict[str, Any]) -> dict[str, Any]:
+    raw["count_verification"].update(route="agreement", agreement={"members": ["sam", "vlm"]})
+    return raw
+
+
+@pytest.mark.parametrize("raw", [sam_raw(), sam_gemini_raw()], ids=["claude", "gemini"])
+def test_an_agreement_with_a_cloud_translator_is_independent_and_never_a_key_error(
+    raw: dict[str, Any],
+) -> None:
+    # The cloud shape has no ``verification``/``vision`` keys: the pair's scope must not read them.
+    settings = load(agreement_raw(raw))
+
+    pair = agreement_route_identity(settings)
+
+    assert pair["independence_scope"] == "independent"
+    assert set(pair["members"]) == {"sam", "vlm"}
+    assert route_identity(settings)["agreement"] == pair
+    assert pair["members"]["sam"]["concept"]["translator"]["provider_id"] in {"claude", "gemini"}
+
+
+def test_an_agreement_with_the_local_translator_still_shares_the_translation() -> None:
+    pair = agreement_route_identity(load(agreement_raw(sam_raw(provider="local"))))
+
+    assert pair["independence_scope"] == "shared_translation"
+
+
+def test_the_pair_scope_follows_the_translator_not_the_other_way() -> None:
+    cloud = agreement_route_identity(load(agreement_raw(sam_raw())))
+    local = agreement_route_identity(load(agreement_raw(sam_raw(provider="local"))))
+
+    assert cloud["members"]["vlm"] == local["members"]["vlm"]
+    assert cloud["members"]["sam"] != local["members"]["sam"]
+
+
+def source_counter_raw(raw: dict[str, Any]) -> dict[str, Any]:
+    raw["count_verification"]["relative_count"] = {
+        "method": "cross_check",
+        "source_counter": "vlm",
+    }
+    return raw
+
+
+def test_the_vlm_source_counter_identity_does_not_follow_the_concept_provider() -> None:
+    # Sibling form of the same shape assumption: the method-B vlm source counter reads with the
+    # local verification VLM whoever writes the sam route's English concept.
+    local = source_counter_identity(load(source_counter_raw(sam_raw(provider="local"))))
+    cloud = source_counter_identity(load(source_counter_raw(sam_raw())))
+
+    assert local is not None and cloud is not None
+    assert cloud.kind == "vlm" and cloud == local
+
+
+def test_the_local_translator_identity_is_the_verification_vlm_for_every_provider() -> None:
+    reader = _translator_identity(load(sam_raw()))
+
+    assert set(reader) == {"verification", "vision", "request_parameters"}
 
 
 def test_the_cloud_translator_identity_names_provider_and_model_only() -> None:

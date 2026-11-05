@@ -11590,7 +11590,7 @@ class RuntimeSettings(FrozenConfigModel):
         # The arm ledger keeps its own per-job cap. An unlimited reference limit stays valid beside
         # a finite arm budget (the byte-frozen 439 stack), and the ledger then cuts the job at its
         # cap; a FINITE limit the arm cannot hold would be cut silently, so it is refused (fail
-        # closed; PM decision pending user review).
+        # closed; decision 565, user: Option A).
         if block.max_calls_per_job is not None and not fits_within(
             block.max_calls_per_job, claude.escalation.budget.max_calls_per_job
         ):

@@ -154,7 +154,7 @@ Findings fixed as bug classes (sibling probes in brackets). R-IDs R-261, R-236, 
 | F5 | docs P3 | README rows, note lines, module docstrings | n/a |
 | F6 | `_ADMITTED` shared by all verifiers | one `ContextVar` mapping keyed by a per-instance key (copy-on-write) [two verifiers, concurrent jobs in copied contexts] | `test_two_verifiers_admit_independently_*`, `test_concurrent_jobs_in_separate_contexts_*` |
 | F7 | `JobCallCounter` unbounded | LRU table bounded by `tracked_jobs` (default `MAX_TRACKED_JOBS` 4096, safety-bound), refusal of `< 1` | `test_the_job_table_is_bounded_*`, `test_a_call_refreshes_its_job_*`, `test_a_counter_that_tracks_no_job_is_refused`, `test_a_non_default_tracked_job_bound_is_taken` |
-| F8 | finite Claude reference limit above the arm budget cut silently | refused at load: "claude.escalation.budget.max_calls_per_job cannot hold reference_verification.max_calls_per_job" (PM decision pending user review) | `test_a_claude_reference_limit_is_a_profile_value_the_arm_ledger_budget_must_hold` |
+| F8 | finite Claude reference limit above the arm budget cut silently | refused at load: "claude.escalation.budget.max_calls_per_job cannot hold reference_verification.max_calls_per_job" (decision 565, user: Option A) | `test_a_claude_reference_limit_is_a_profile_value_the_arm_ledger_budget_must_hold` |
 
 Test hygiene found on the way: a synchronous `GeminiVlmProvider.admission_refusal` binds `_JOB_BINDING` in the worker's main context, which a later asyncio test copies (`test_gemini_route_a_stage` failed once in a long slice, passed alone twice). The 1B verifier test file now resets the binding after each test; the pre-existing tests that leave it set are unchanged.
 
@@ -203,17 +203,85 @@ Ruff check: `All checks passed!` on 13 changed files; `ruff format --check`: `13
 ### Not run and open
 
 - `not_run`: live Claude/Gemini calls, GPU, a qualification run of the cloud concept (no registered qualification job; the CLI refuses a cloud provider, open question for the PM), a full suite (worktree rule), the Windows CI.
-- PM decision pending user review: F8 (finite Claude reference limit above the arm budget is refused instead of cut), the CLI refusal of a cloud concept provider.
+- Decided: F8 (finite Claude reference limit above the arm budget is refused instead of cut) is decision 565 (user: Option A). Still open: the CLI refusal of a cloud concept provider (decision 564 point 5).
 
-## AUTO PROGRESS 2026-11-05T15:32:33+07:00 (PreCompact, trigger=auto)
+## Delta re-review 1 (review round 2 of 2, decisions 112, 130; reviewer Sonnet 5.5, effort not set; `git diff 333455c2..96b825c8`)
+
+Read-only (no GPU, paid/network call, `.secrets/` untouched). R-IDs R-236, R-261. Scratch `.tmp/rev1c` removed at the end.
+
+**Step 0.** Unknowns: (1) is each A/B finding fixed and tested; (2) does F4 (cloud translator identity) regress a consumer of the local identity shape; (3) is the `_JOB_BINDING` leak production or test-only; (4) is `knowledge-curator-import.example.yaml` a 1B regression. Plan: read the delta, probe the identity consumers, run the delta/importer tests via the slot, 3 mutants. Finish line: verdict with findings below. Met.
+
+### Verdict: FAIL on one P2 (C1, three-line fix); everything else PASS
+
+### Findings
+
+| # | Sev | Where | Finding / proof |
+|---|---|---|---|
+| C1 | P2 (reproduced) | `src/image_correction/count_qualification.py:1741-1746` (`agreement_route_identity`), reached by `route_identity` | F4 made `_translator_identity` return the cloud shape `{provider_id, model_id}` but the one consumer that assumes the local shape (`translator["verification"][name]`, `translator["vision"]`) was not updated. Probe (`profile = sam_raw()`, `route: agreement`, `members [sam, vlm]`, `use: qualify_only`, claude concept): the profile loads, then `agreement_route_identity(settings)` and `route_identity(settings)` both raise a bare `KeyError: 'verification'`. Before the delta the same call raised `CountQualificationError`; the CLI/runner handlers catch only that, so a qualification of the agreement route with a cloud SAM member now crashes with a traceback instead of qualifying (F4 says it is qualifiable) or refusing. Fails closed (nothing attests), so the PM may downgrade to P3, but it is the sibling form of the very fix under review (a new identity shape read by code that assumes the old one) and the loader admits the config. Minimal fix: in `agreement_route_identity` treat a translator without `"verification"` as `scope = "independent"` (a cloud translator never equals the local vlm member's model), plus a test with `members [sam, vlm]` and a cloud concept asserting `independence_scope == "independent"`. Class sweep: the only other readers of `["translator"]` are `correction_production.py:738` and `count_qualification.py:2193,2819`, which only digest it (clean). |
+| C2 | P3 (test gap, reproduced by mutant) | `correction_production.py:~738-748` (`_member_reader`, cloud branch) | Mutant X1 (cloud branch builds `verification_client_context(resolved)` instead of `cloud_concept_client_factory(resolved)`) **survived**: its focused set (1B concept clients and composition, `test_sam_count_route`, `test_correction_production`, `test_count_routes`) showed only 2 failures, both scratch-copy environment errors (`ProjectPathError` and a Claude source-counter test) in tests that do not reach a cloud provider. Also untested: the CLI refusal in `scripts/count_verifier_qualification.py:_concept_client` and `run_sam_qualification` driven by a bound `CloudConceptClient` (the `english_concept` leg is tested in `test_vlm_gaps_1b_concept_clients.py`). Unreachable from production today (`use: attest` is refused), so P3. |
+| C3 | P3 (test-only leak, reproduced) | pre-existing `tests/unit/test_gemini_vlm_provider.py` (sync `admission_refusal` in the worker's main context) vs victim `tests/unit/test_gemini_route_a_stage.py:198` | Serial run `-n 0 test_gemini_vlm_provider.py test_gemini_route_a_stage.py`: the victim fails (`DID NOT RAISE ProviderSetupError`); with `test_gemini_edit_verifier`, `test_gemini_edit_planner` or `test_vlm_gaps_1a_ledger_modes` in front it passes. Under `-n 2` my `b1` slice failed the same test once (1 failed, 1555 passed). Neither file is in the delta, so this predates 1B; the 1B file's autouse fixture protects only itself. **Not a production leak (reasoned):** `GeminiVlmProvider.admission_refusal` drops the old binding first (`gemini_vlm_provider.py:410`) and every production caller admits before `complete`; the 1B verifier admits with the pure `job_registered` and binds inside the sending task (`asyncio.run` copies the context, nothing flows back); `_ADMITTED` is per instance and the factories run once per service (`build_production_stages`), so its mapping does not grow per job. Fix: one autouse fixture in `tests/conftest.py` resetting `_JOB_BINDING`, or run the victim in `contextvars.Context()`. |
+| C4 | P3 | `config.py:11593`, `docs/note/R3-vlm-gaps-1b.md:20`, task file lines 157 and 206 | F8 is decision 565, decided by the user ("Option A nha"); the text still says "PM decision pending user review". Reword. |
+| C5 | P3 | `count_qualification.py:1593-1606` | Cloud translator identity binds provider and configured model only; prompt revision and SHA are in `route["concept"]` already, so the report binding is adequate, but the Gemini `sam_concept` stage name and `concept_max_calls_per_job` are not in the identity. Acceptable; note for the future report task. |
+
+### Checks asked for
+
+1. **Fixed and tested:** A1/B2 `call_cap_reached` for local/claude/gemini (at, below, `null`): tests pass, replay of the old mutant not rerun (the new test asserts `calls - 1` provider calls, so `if False:` fails it). A2: real `ModelMemoryStage` plus both factory branches in `test_vlm_gaps_1b_gemini_verifiers.py`, passing. A3: `image_transfers` recorded; my mutant X2 (drop `image_id` from the record) **killed** (`test_a_reference_image_sent_to_gemini_is_recorded_as_a_transfer`). B1: see 3. P3 list: per-instance admission, bounded counter (LRU, refresh, refusal of `<1`, non-default bound tests), docs reworded. Decision 565 (finite Claude limit above the arm budget refused; `null` stays valid; `fits_within(inner, outer)` with `outer=None` true): the new config test covers 1, budget-1, budget, `null` accepted and budget+1, 10x budget, 0 refused; no committed profile sets a finite value.
+2. **No regression** in the changed lines except C1.
+3. **F4:** the route identity names `{provider_id, model_id}`; `use: attest` is still refused at load with a cloud concept provider (message "inert for attestation until a qualification report binds the cloud translator"), so nothing claims attestation; docs and docstrings say "inert", the CLI refuses a cloud provider before any call (acceptable for this branch). Library runner: `run_sam_qualification(concept_client=...)` takes any context yielding a client; a cloud client needs `bind_job`, which the runner does not call, so the library caller must wrap it (undocumented; C2). Qualifiable for the `sam` route; broken for `agreement [sam, vlm]` (C1).
+4. **Test isolation:** C3 (test-only; sibling leaker `test_gemini_vlm_provider.py`).
+5. **`configs/knowledge-curator-import.example.yaml`:** pre-existing, not a 1B regression. The file, `src/image_correction/knowledge_curator_import.py` and `tests/support/tracked_profiles.py` are unchanged between `bcff7fa8` and `96b825c8`; the file is a curator import profile (`knowledge_curator_import:`), registered in `NON_RUNTIME_TRACKED_PROFILES`, not a `RuntimeSettings` profile, so loading it as one reports "policy.preservation_mode is required explicitly" by construction. Its tests (`test_knowledge_curator_import`, `test_vlm_diagnostic_config`) pass.
+6. **Decision 565 wording:** C4.
+
+### Tests (all through `test_slot.py`, `-n 2` unless stated, private basetemp)
+
+| Set | Result |
+|---|---|
+| 4 changed 1B files, `test_generation_reference_verification`, `test_count_qualification`, `test_knowledge_curator_import`, `test_vlm_diagnostic_config` | 1179 passed, 1 skipped |
+| Gemini provider/seam/route-A/edit/client-pin, route-A, reference-verifier, claude reference verifier, model-memory stage/pipeline, SAM count route/attestation/dump/sweep/concept guard, count routes, agreement, count attestation/rescoring, claude count (24 files) | 1555 passed, 1 failed (C3 leak, `test_complete_without_an_admission_in_its_task_is_refused`) |
+| `test_correction_production`, `test_config_key_effect`, `test_json_depth`, `test_vast_flow_profile`, `test_claude_arm_config`, `test_r3_config_499`, `test_vlm_provider_neutral`, `test_vlm_gaps_1a_{coordinator,count,count_identity,imports,ledger_modes}`, gemini correction route / reference smoke / pipeline wiring / edit preflight | 1297 passed, 1 skipped |
+| `test_evidence_hash_scopes` (96 tests: closure/manifest 58, rest 33, service+flux 3, qwen_http 2) | 96 passed |
+| Digest-pin suites (`test_object_fit_config`, `test_call_limit_null`, `test_auto_reference_off_golden`) | `not_run`: the delta touches no profile |
+| Configs sweep `rg -l "configs/" tests` | `not_run` beyond the (5) profile's tests: no profile changed |
+| Full suite, Windows CI, Hypothesis `explore` | `not_run` (worktree rule; no new grammar/parser in the delta) |
+
+### Mutants (scratch copy `.tmp/rev1c/mut`, focused tests)
+
+| # | Mutant | Result |
+|---|---|---|
+| X1 | `_member_reader` cloud branch uses the local client context | SURVIVED (C2) |
+| X2 | Gemini verifier drops `image_id` from the transfer record | KILLED |
+| X3 | provider no longer clears `seen.image_transfers` per call | Not killed by the 1B tests (its only failure was the C3 leak); equivalent for the shipped callers because each call creates a fresh `ReplyCapture` (`gemini_generation_verifiers.py:272`) |
+
+Cleanup: scratch `.tmp/rev1c` (copy, probes, logs, basetemps) removed; no process of mine is left.
+
+## Fix round 2 (PM-verified delta; R-236, R-261)
+
+**Configuration impact: none.** Translator identity scoping, test isolation, tests and wording; no profile or config key is added, changed or read differently (the sam route reads the same `concept_provider_id`, model and provider blocks as round 1).
+
+| Finding | Class and root cause | Fix |
+|---|---|---|
+| C1 (P2) | Shape assumption: F4 gave `translator` a second shape (`{provider_id, model_id}`), `agreement_route_identity` still read `["verification"]` and raised a bare `KeyError` | `sam_translator_identity(settings)` is the sam route's translator (cloud or local); `_translator_identity` is local-only again. Agreement scope reads `translator.get("verification")`: a cloud translator is `independent` because the `vlm` member is always local (`vlm_route_identity` refuses other providers) so the cloud model is never its model; local pair stays `shared_translation`. No fail-closed error is needed: the identity is complete and its scope is correct |
+| C1 sweep | Same assumption in other readers | `source_counter_identity` (vlm kind) uses the local VLM whoever writes the concept, so it keeps `_translator_identity` (test: local and cloud profiles give equal identity). `_member_reader` and `count_qualification` (two sites) only digest the identity (clean) |
+| Isolation | `_JOB_BINDING` leaked by a synchronous `admission_refusal` in the main test context | one autouse fixture `gemini_job_binding_is_test_local` in `tests/conftest.py`; the file-local fixture in `test_vlm_gaps_1b_gemini_verifiers.py` is removed; proof test `test_gemini_job_binding_isolation.py` |
+| C2 (P3) | Untested cloud branches | `test_vlm_gaps_1b_cloud_route.py`: `_member_reader` cloud and local branch (sentinels, local client forbidden for cloud), missing provider, CLI refusal and local composition, `run_sam_qualification` with a bound cloud client (claude, gemini) and a wrong set digest |
+| C4 (P3) | Stale "pending user review" | reworded to decision 565 (user: Option A) in `config.py`, the note and this file (F8 rows). The CLI refusal of a cloud concept provider stays open (decision 564 point 5) |
+
+Configuration audit row: translator identity scopes (cloud `{provider_id, model_id}`, local verification VLM, source-counter reader) - `artifact-bound` (identity of the translator a report is bound to); no user value added; override test = claude/gemini/local parametrisation in `test_vlm_gaps_1b_concept_composition.py`; refusal test = missing provider block (`not a configured cloud provider`) and the CLI refusal. C5 (identity binds provider and model only) is unchanged by design.
+
+Checks (all via the slot; `-n 2` unless noted; absolute interpreter; private basetemp): composition + cloud_route: 28 passed; `test_gemini_job_binding_isolation` + `test_gemini_vlm_provider` + `test_gemini_route_a_stage` serial `-p no:xdist`: 163 passed; agreement, sam_count_route/attestation, count_source_counter, count_routes and the three 1B suites: 499 passed; count_qualification, correction_production, sam_count_dump/sweep/sweep_profile, json_depth, vlm_provider_neutral: 1351 passed; config_key_effect and 13 `vlm_gaps_1a` files: 519 passed; `test_evidence_hash_scopes` serial: 96 passed. Ruff check, `ruff format --check` on 10 changed files: clean; mypy (CI scope): `Success: no issues found in 462 source files`.
+
+Mutants (scratch copy, focused tests): M1 agreement reads `translator["verification"]` unconditionally - KILLED (3 tests); M2 `sam_translator_identity` returns local for claude/gemini - KILLED (11); M3 source-counter identity follows the concept provider - KILLED (1); M4 = X1 `_member_reader` cloud branch uses the local client - KILLED (2); M5 CLI refusal disabled - KILLED (1); M6 conftest reset removed - KILLED (`test_the_next_test_starts_without_a_job_binding` and the original `test_complete_without_an_admission_in_its_task_is_refused`).
+
+`not_run`: configs sweep and digest-pin suites (`test_object_fit_config`, `test_call_limit_null`, `test_auto_reference_off_golden`) - no profile changed (the `config.py` edit is a comment); full suite (worktrees never run it; Ubuntu CI is canonical); any live or paid call.
+
+## AUTO PROGRESS 2026-11-05T19:48:39+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1b):
   - `## r3-vlm-gaps-1b`
-  - `M src/image_correction/concept_provider_clients.py`
-  - `M src/image_correction/config.py`
-  - `M src/image_correction/gemini_generation_verifiers.py`
-  - `M src/image_correction/gemini_vlm_provider.py`
-  - `M src/image_correction/route_a_reply_capture.py`
-  - `M tests/unit/test_vlm_gaps_1b_config.py`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/unit/test_vlm_gaps_1b_config.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/config.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/concept_provider_clients.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/gemini_generation_verifiers.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/gemini_vlm_provider.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/route_a_reply_capture.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tasks/R3_VLM_GAPS_1B_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/gaps1b/mutate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/unit/test_vlm_provider_neutral.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/unit/test_vlm_gaps_1b_concept_clients.py`
-- last assistant text: T-VLM-GAPS-1B is done in the worktree, with nothing committed (the PM commits). - **Result:** 'local', 'claude' and 'gemini' are now a validated provider choice for the generation reference verifier, the model-memory confirmers and the SAM concept call. Each role has its own per-job limit (committed profiles keep 'local', with limits 'null'), and a missing key is refused. Details are in 'tasks/R3_VLM_GAPS_1B_TASK.md', 'docs/note/R3-vlm-gaps-1b.md' and 'configs/README.md'. - **Tests:** - Every file that failed in the earlier run, plus the four new 1B test files, passed in one slot run: 1638 pas ...
+  - `M src/image_correction/count_qualification.py`
+  - `M tasks/R3_VLM_GAPS_1B_TASK.md`
+  - `M tests/conftest.py`
+  - `M tests/unit/test_vlm_gaps_1b_concept_composition.py`
+  - `M tests/unit/test_vlm_gaps_1b_gemini_verifiers.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/unit/test_vlm_gaps_1b_gemini_verifiers.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/conftest.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/unit/test_vlm_gaps_1b_concept_composition.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/count_qualification.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tasks/R3_VLM_GAPS_1B_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/docs/note/R3-vlm-gaps-1b.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/configs/README.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/unit/test_vlm_gaps_1b_concept_clients.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/gaps1b/mutate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/gaps1b/load_all.py`
+- last assistant text: Now update/add the tests in the concept_composition file.

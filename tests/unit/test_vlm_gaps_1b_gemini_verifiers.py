@@ -47,7 +47,7 @@ from image_correction.gemini_generation_verifiers import (
 )
 from image_correction.gemini_vlm_ledger import GeminiVlmCallLedger
 from image_correction.gemini_vlm_manifest import GeminiJobManifest, parse_gemini_job_manifest
-from image_correction.gemini_vlm_provider import _JOB_BINDING, GeminiVlmProvider
+from image_correction.gemini_vlm_provider import GeminiVlmProvider
 from image_correction.gemini_vlm_settings import (
     GEMINI_MODEL_MEMORY_STAGE,
     GEMINI_REFERENCE_VERIFY_STAGE,
@@ -91,15 +91,6 @@ from tests.unit.test_model_memory_stage import (
 pytestmark = pytest.mark.usefixtures("no_network")
 
 MODEL = fx.MODEL
-
-
-@pytest.fixture(autouse=True)
-def _clean_admission_context() -> Any:
-    # A synchronous ``admission_refusal`` binds the job in the calling context. In a pytest worker
-    # that is the worker's main context, which later asyncio tests copy: reset it after each test.
-    token = _JOB_BINDING.set(None)
-    yield
-    _JOB_BINDING.reset(token)
 
 
 STAGES = (GEMINI_REFERENCE_VERIFY_STAGE, GEMINI_MODEL_MEMORY_STAGE, GEMINI_SAM_CONCEPT_STAGE)
