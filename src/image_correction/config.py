@@ -7475,6 +7475,8 @@ COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset(
 )
 # Protocol-bound: a count call compares the SOURCE and the CANDIDATE image.
 COUNT_CALL_MIN_IMAGES: Final = 2
+# Protocol-bound: a reference audit call compares the source with at least one reference image.
+JUDGE_CALL_MIN_IMAGES: Final = 2
 LEGACY_COUNT_REVIEW_KEYS: Final = (
     "automatic_count_pass",
     "count_verifier_qualification",
@@ -8295,6 +8297,11 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     # the negation judgement). Every block names it, ``off`` included, and a dump keeps it so a dump
     # loads again; the evidence of a ``local`` judge carries no receipt, so its bytes are unchanged.
     judge_provider_id: StrictStr
+    # Decision 555 (1A) fix round 1: the per-job call limit of the Gemini reference_judge stage
+    # (audit and negation calls), passed to the ledger as the stage role cap. An integer of at
+    # least one, or an explicit null (unlimited; the window, day, stage and USD caps still
+    # hold). Required in every block; read only when judge_provider_id is gemini.
+    judge_max_calls_per_job: CallLimit
     negation_judgement: CorrectionNegationJudgementSettings = Field(
         default=DEFAULT_NEGATION_JUDGEMENT,
         exclude_if=lambda value: value == DEFAULT_NEGATION_JUDGEMENT,
@@ -12326,6 +12333,11 @@ class RuntimeSettings(FrozenConfigModel):
                 "a gemini reference judge requires references mode auto, an enabled gemini_vlm "
                 "with images and policy.allow_cloud"
             )
+        if not block.send_images or block.images.max_images_per_call < JUDGE_CALL_MIN_IMAGES:
+            raise ValueError(
+                "a gemini reference judge needs gemini_vlm.send_images and room for the source "
+                "and one reference image in one call"
+            )
         pipeline = self.generation_pipeline
         if pipeline is not None and pipeline.retrieval.mode != "off":
             raise ValueError(
@@ -12340,9 +12352,11 @@ class RuntimeSettings(FrozenConfigModel):
             not fits_within(needed, block.stage_limits[GEMINI_REFERENCE_JUDGE_STAGE])
             or not fits_within(needed, block.max_calls_per_job)
             or not fits_within(needed, block.window.max_window_calls)
+            or not fits_within(needed, references.judge_max_calls_per_job)
         ):
             raise ValueError(
-                "gemini_vlm limits cannot hold one reference judgement "
+                "gemini_vlm limits and correction.references.judge_max_calls_per_job cannot "
+                "hold one reference judgement "
                 f"({needed} calls: one audit and the configured negation judgement)"
             )
         return self

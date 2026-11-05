@@ -173,17 +173,6 @@ class ConfiguredJudgeIdentity:
     model_id: str
 
 
-def parse_judge_receipt(raw: object) -> JudgeExecutionReceipt:
-    """Parse a stored receipt by its exact ``schema_version``; any other version is refused."""
-
-    if not isinstance(raw, dict) or raw.get("schema_version") != JUDGE_RECEIPT_VERSION:
-        raise JudgeReceiptError("judge receipt has an unknown version")
-    try:
-        return JudgeExecutionReceipt.model_validate(raw)
-    except ValueError as error:
-        raise JudgeReceiptError("judge receipt is invalid") from error
-
-
 def configured_judge_identity(resolved: object) -> ConfiguredJudgeIdentity | None:
     """The judge identity a resolved profile names; ``None`` for a local judge.
 
@@ -270,6 +259,5 @@ __all__ = [
     "JudgeExecutionReceipt",
     "JudgeReceiptError",
     "configured_judge_identity",
-    "parse_judge_receipt",
     "verify_judge_receipt",
 ]

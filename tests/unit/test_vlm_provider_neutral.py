@@ -707,18 +707,24 @@ MERGED_DIGESTS = {
     # digests before: dev+bare 8e415198..., arm412 d0622eec..., base439 f12462ea..., pc_r1
     # 178eb5b4..., pc_r2 7acd3778..., local f1383856..., linux-h200+bare 8a70712b..., arm412
     # b9a72f8c...).
-    "dev+bare": "9ce1b28807e1fd2d7f5611734367884447f59fa909cf04db9bcb513f929461fa",
-    "dev+arm412": "7253b3f1380f5c818b8be748ee97d80b3f513e330560e171ee1b6200c83aa50b",
-    "dev+base439": "343bc25d115701132fc092721561ef9cad287c61ec58691091fd769085033ba2",
-    "dev+pc_r1": "37bc099bbceb37d0281b1a93bbbb1392fedb91b64f9bebf65a65f746e1ce0d50",
-    "dev+pc_r2": "413b59bdd4a5babd624eceb1c685b06f5bcbe6c556f036645996689c3d4f3223",
-    "dev+local": "f44591902f4e81ccbce5eb59a5e65503cfc6b86235234111da799239fce37e7e",
+    # T-VLM-GAPS-1A fix round 1 (decision 457, review A-F5): the required limit leaves
+    # ``vlm.enhancement.gemini_max_calls_per_job`` and ``correction.references.
+    # judge_max_calls_per_job`` (both ``null``) moved all eight alone; the test deletes both
+    # right after ``provider_id``, so every older pin still reproduces (the digests before:
+    # dev+bare 9ce1b288..., arm412 7253b3f1..., base439 343bc25d..., pc_r1 37bc099b..., pc_r2
+    # 413b59bd..., local f4459190..., linux-h200+bare 153a7e4e..., arm412 d63d4ee3...).
+    "dev+bare": "d9cc3eac65779f821fa250d9ad373603ef294e029196e999858182c94cf31eb7",
+    "dev+arm412": "f18707574311624d4741481e33e1a7a4f72a4aad118cc28116c0c5f8d8c7692a",
+    "dev+base439": "a5a3cadd8a41a3378c018c5e6bbfb6c29e226d9e0d349844243356f6d8b9b4ef",
+    "dev+pc_r1": "f27a76582e437cfb33a7381c576ba10a2b4220d81209aa145ffdfe466d2702ec",
+    "dev+pc_r2": "288a936fa62e19298293fe42be81adc8feb401784493e35159de8c746608b65c",
+    "dev+local": "30baa5dcbdd47cd2e8fde71bbec9e7e12b0ff0ec0fab8952c33a2959f359fb69",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "153a7e4eab45ef15b6954ea2c5277ae27a7d241e4849868494cc43ae7fe1df83",
-    "linux-h200+arm412": "d63d4ee3f2add6bf5feaf0997ef9153e3dd75eba4f4ded2c00c789733433c780",
+    "linux-h200+bare": "c691729c4fbe634d067e91cd0edd4746afe21c8f500ac03f6f4a3771e9f0d75a",
+    "linux-h200+arm412": "92488cb874e814e3ee653f037266d42bb617b8a7da9963c570f2e841eeba74b4",
 }
 # The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition; since
 # decision 540 they still carry the per-role inference table (the test reverts it afterwards).
@@ -836,6 +842,15 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     # T-VLM-GAPS-1A (decision 555 part 1A): the enhancement provider (local) is the last key.
     assert payload["vlm"]["enhancement"]["provider_id"] == "local"
     del payload["vlm"]["enhancement"]["provider_id"]
+    # T-VLM-GAPS-1A fix round 1 (decision 457): the two required limit leaves (explicit null) are
+    # the keys after it; deleting both reproduces the pins before them.
+    assert payload["vlm"]["enhancement"]["gemini_max_calls_per_job"] is None
+    del payload["vlm"]["enhancement"]["gemini_max_calls_per_job"]
+    # An inert (``off``) references block is omitted from the identity payload, so it may be absent.
+    references = payload["correction"].get("references")
+    if references is not None:
+        assert references["judge_max_calls_per_job"] is None
+        del references["judge_max_calls_per_job"]
     # T-SCHEMA-DIAG (decision 551): the required planner capture leaf (off, a ``runs/`` directory)
     # is the last key of every composition that has a planner.
     planner = payload.get("requirement_planner")

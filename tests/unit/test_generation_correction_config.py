@@ -217,7 +217,7 @@ def test_the_correction_output_nests_inside_the_generation_artifact_root(
 
 @pytest.mark.parametrize(
     "artifact_root",
-    ["runs", "models/generation", "../runs/x", "runs/../x", "/runs/x", "runs/ba d", "runs/.x"],
+    ["models/generation", "../runs/x", "runs/../x", "/runs/x", "runs/ba d", "runs/.x"],
 )
 def test_after_generation_refuses_an_artifact_root_that_is_not_a_safe_run_directory(
     artifact_root: str,
@@ -335,4 +335,22 @@ def test_a_deployment_that_permits_a_partial_result_needs_the_automatic_review_m
         raw["correction"]["review"].pop(key, None)
     raw["correction"]["review"]["mode"] = "always_review"
     with pytest.raises(ValidationError, match=r"requires correction\.review\.mode automatic"):
+        _validate(raw)
+
+
+def test_the_bare_runs_directory_is_no_safe_run_directory_for_a_correction_output() -> None:
+    from image_correction.config import generation_correction_output_root
+
+    with pytest.raises(ValueError, match="safe directory below runs"):
+        generation_correction_output_root("runs")
+
+
+def test_a_store_rooted_at_runs_contains_the_failure_capture_directories_and_is_refused() -> None:
+    # Decision 555 (1A): a failure-capture directory must itself be a subdirectory of ``runs/``,
+    # so a store rooted at ``runs`` would always own it and is refused whatever the correction
+    # mode. No committed or documented profile does that: every one roots its stores one level
+    # below (``runs/generation``, ``runs/corrections``), which stays apart.
+    raw = _dev_raw()
+    raw["generation_pipeline"]["store"]["artifact_root"] = "runs"
+    with pytest.raises(ValidationError, match=r"must not overlap generation_pipeline\.store"):
         _validate(raw)

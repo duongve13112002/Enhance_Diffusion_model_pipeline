@@ -19,6 +19,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.call_limits import CallLimit, fits_within
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 
 from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
@@ -279,6 +280,11 @@ class PromptEnhancementSettings(SelectionModel):
     # local call and no fallback to another provider). ``claude`` is refused here: Claude stays
     # the decision-236 escalation, never a primary. Required in every profile (no default).
     provider_id: StrictStr
+    # Decision 555 (1A) fix round 1: the per-job call limit of the Gemini prompt_enhancement
+    # stage (rewrite plus ledger extraction), passed to the ledger as the stage role cap. An
+    # integer of at least one, or an explicit null (unlimited; the window, day, stage and USD
+    # caps still hold). Required in every profile; read only when provider_id is gemini.
+    gemini_max_calls_per_job: CallLimit
     # Capability-bound (protocol-bound in the le= inventory): the enhancer makes exactly one rewrite
     # call and one ledger-extraction call and has no repair loop, so the declared budget cannot
     # honestly be anything else. The bounds are the constants the call site uses
@@ -338,6 +344,13 @@ class PromptEnhancementSettings(SelectionModel):
             )
         if self.verify_caller_supplied and self.mode != "caller_supplied":
             raise ValueError("vlm.enhancement.verify_caller_supplied requires mode caller_supplied")
+        if self.provider_id == PROVIDER_GEMINI and not fits_within(
+            calls, self.gemini_max_calls_per_job
+        ):
+            raise ValueError(
+                "vlm.enhancement.gemini_max_calls_per_job must hold the rewrite and verification "
+                "calls"
+            )
         return self
 
 

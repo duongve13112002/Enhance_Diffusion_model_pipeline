@@ -23,7 +23,6 @@ from image_correction.auto_reference_judge_receipt import (
     JudgeExecutionReceipt,
     JudgeReceiptError,
     configured_judge_identity,
-    parse_judge_receipt,
     verify_judge_receipt,
 )
 
@@ -183,15 +182,17 @@ def test_other_version_cannot_parse_as_a_judge_receipt() -> None:
     # An ``audit-execution-v2`` placement receipt must not pass as a judge receipt (C4).
     payload = receipt_payload([call(KIND_AUDIT, 1)])
     payload["schema_version"] = "audit-execution-v2"
-    with pytest.raises(JudgeReceiptError):
-        parse_judge_receipt(payload)
-    assert parse_judge_receipt(receipt_payload([call(KIND_AUDIT, 1)])).provider_id == "gemini"
-    with pytest.raises(JudgeReceiptError):
-        parse_judge_receipt(["not", "a", "mapping"])
+    # The schema version is a Literal of the receipt model: stored evidence parses through it.
+    with pytest.raises(ValidationError):
+        JudgeExecutionReceipt.model_validate(payload)
+    good = JudgeExecutionReceipt.model_validate(receipt_payload([call(KIND_AUDIT, 1)]))
+    assert good.provider_id == "gemini"
+    with pytest.raises(ValidationError):
+        JudgeExecutionReceipt.model_validate(["not", "a", "mapping"])
     broken = receipt_payload([call(KIND_AUDIT, 1)])
     broken["request_id"] = ""
-    with pytest.raises(JudgeReceiptError):
-        parse_judge_receipt(broken)
+    with pytest.raises(ValidationError):
+        JudgeExecutionReceipt.model_validate(broken)
 
 
 def test_extra_fields_are_refused() -> None:
@@ -333,7 +334,7 @@ PLANNING_SEQUENCES = st.sampled_from(
 def test_property_a_valid_receipt_round_trips(kinds: list[str]) -> None:
     receipt = build([call(kind, index) for index, kind in enumerate(kinds)])
 
-    assert parse_judge_receipt(receipt.model_dump(mode="json")) == receipt
+    assert JudgeExecutionReceipt.model_validate(receipt.model_dump(mode="json")) == receipt
 
 
 @given(
@@ -346,5 +347,5 @@ def test_property_a_single_binding_edit_is_refused(field: str, value: str) -> No
         return
     payload[field] = value
 
-    with pytest.raises(JudgeReceiptError):
-        verify(parse_judge_receipt(payload))
+    with pytest.raises((JudgeReceiptError, ValidationError)):
+        verify(JudgeExecutionReceipt.model_validate(payload))

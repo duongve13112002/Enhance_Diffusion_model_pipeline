@@ -290,6 +290,12 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "count-qualification report (evidence data) that a scanned key binds by path and digest",
     ),
     (
+        "auto_reference_evidence.AutoReferenceEvidence",
+        "planning-time evidence (data) stored in the review bundle and validated when read back; "
+        "its destination and judge receipt record what the application did, and the judge choice "
+        "arrives through the scanned ReferencesSettings.judge_provider_id",
+    ),
+    (
         "dino_settings.DinoSettings",
         "service-admission subclass of the scanned config.DinoSettings; it adds a validator and "
         "no key of its own",

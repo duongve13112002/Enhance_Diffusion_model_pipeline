@@ -157,6 +157,87 @@ def test_the_gemini_judge_needs_image_transport() -> None:
         load(raw)
 
 
+@pytest.mark.parametrize(("images", "accepted"), [(1, False), (2, True), (3, True), (0, False)])
+def test_the_gemini_judge_needs_room_for_the_source_and_one_reference(
+    images: int, accepted: bool
+) -> None:
+    # A-F2: the audit call sends the source and at least one reference image in one call.
+    raw = judge_raw()
+    raw["gemini_vlm"]["images"]["max_images_per_call"] = images
+    if accepted:
+        assert load(raw).gemini_vlm is not None
+    else:
+        with pytest.raises(ValidationError):
+            load(raw)
+
+
+def test_a_one_image_window_is_named_for_the_judge_not_only_by_the_edit_stage() -> None:
+    raw = judge_raw()
+    raw["gemini_vlm"]["images"]["max_images_per_call"] = 1
+    with pytest.raises(ValidationError, match=r"max_images_per_call|room for the source"):
+        load(raw)
+
+
+def test_every_references_block_names_its_judge_call_limit() -> None:
+    # A-F5 / decision 457: an explicit null (unlimited; the window ledger still caps) in every
+    # committed block, and a missing key is refused.
+    checked = 0
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
+        if is_partial_overlay(path.relative_to(ROOT).as_posix()):
+            continue
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        correction = raw.get("correction") if isinstance(raw, dict) else None
+        references = None if not isinstance(correction, dict) else correction.get("references")
+        if not isinstance(references, dict) or "mode" not in references:
+            continue
+        checked += 1
+        assert "judge_max_calls_per_job" in references, path
+        assert references["judge_max_calls_per_job"] is None, path
+    assert checked >= 10
+    block = _references()
+    del block["judge_max_calls_per_job"]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        CorrectionReferenceSettings.model_validate(block)
+
+
+@pytest.mark.parametrize("value", [0, -1, True, False, 1.5, "2", [], CALL_LIMIT_STORAGE_BOUND + 1])
+def test_the_judge_call_limit_refuses_an_invalid_value(value: object) -> None:
+    with pytest.raises(ValidationError, match="judge_max_calls_per_job"):
+        CorrectionReferenceSettings.model_validate(_references(judge_max_calls_per_job=value))
+
+
+@pytest.mark.parametrize(
+    ("negation_mode", "limit", "accepted"),
+    [
+        ("word_list", None, True),
+        ("word_list", 1, True),
+        ("vlm", 2, True),
+        ("vlm", None, True),
+        ("vlm", 1, False),
+    ],
+)
+def test_the_judge_call_limit_must_hold_the_calls_the_mode_needs(
+    negation_mode: str, limit: int | None, accepted: bool
+) -> None:
+    # A non-default override: a finite per-job limit of the stage, checked against the audit call
+    # and (in negation mode vlm) the negation call.
+    raw = judge_only_raw(negation_mode, 20)
+    raw["correction"]["references"]["judge_max_calls_per_job"] = limit
+    if accepted:
+        loaded = load(raw)
+        assert loaded.correction is not None and loaded.correction.references is not None
+        assert loaded.correction.references.judge_max_calls_per_job == limit
+    else:
+        with pytest.raises(ValidationError, match="judge_max_calls_per_job"):
+            load(raw)
+
+
+def test_a_local_judge_does_not_read_the_call_limit() -> None:
+    block = _references(judge_provider_id="local", judge_max_calls_per_job=1)
+    built = CorrectionReferenceSettings.model_validate(block)
+    assert built.judge_max_calls_per_job == 1
+
+
 @pytest.mark.parametrize(("limit", "accepted"), [(1, True), (2, True), (0, False), (None, False)])
 def test_the_stage_limit_holds_one_audit_call(limit: int | None, accepted: bool) -> None:
     raw = judge_raw()

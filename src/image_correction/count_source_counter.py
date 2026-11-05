@@ -43,6 +43,7 @@ from image_correction.count_source import (
     SourceCounterIdentity,
     reusable,
 )
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 
 if TYPE_CHECKING:
@@ -767,7 +768,10 @@ class GeminiSourceCounter:
 
         try:
             reply = asyncio.run(call())
-        except Exception as error:  # Classified below; never a crash.
+        except (Exception, asyncio.CancelledError) as error:
+            # Classified below; never a crash. ``asyncio.run`` owns this private loop, so a
+            # cancelled SDK call (a BaseException) is this target's failed call, not the
+            # caller's cancellation. The reservation row is already booked either way.
             return record(
                 target, "counter_refused" if gemini_source_refusal(error) else "counter_failed"
             )
@@ -777,7 +781,9 @@ class GeminiSourceCounter:
             # Billed, but a reply that does not prove the profile's model is no evidence.
             return record(target, "counter_failed")
         try:
-            count = parse_source_count(json.loads(reply.content))
+            count = parse_source_count(
+                loads_bounded(reply.content, max_depth=MAX_REQUEST_JSON_DEPTH)
+            )
         except Exception:
             return record(target, "counter_failed", response_sha256=reply.sha256)
         return record(target, _answered(count), count=count, response_sha256=reply.sha256)

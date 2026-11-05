@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import unicodedata
 from contextlib import closing
@@ -44,6 +45,7 @@ from image_correction.prompts import PromptFormat
 from image_correction.requirement_ledger import ExtractionMethod
 from image_correction.secrets import SecretLoader
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.tracked_configs import tracked_configs
 from tests.unit import gemini_vlm_fixtures as fx
 from tests.unit.test_gemini_edit_profiles import edit_raw, load, refused, with_path
 from tests.unit.test_gemini_vlm_provider import (
@@ -261,11 +263,8 @@ def test_enhancement_confers_no_attestation() -> None:
 
 
 def test_every_committed_enhancement_block_names_its_provider() -> None:
-    names = sorted((ROOT / "configs").rglob("*.yaml"))
     seen = 0
-    for path in names:
-        if path.name.endswith(".local.yaml"):
-            continue
+    for path in tracked_configs(ROOT):
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
         block = ((document or {}).get("vlm") or {}).get("enhancement")
         if block is None or "mode" not in block:
@@ -277,6 +276,44 @@ def test_every_committed_enhancement_block_names_its_provider() -> None:
     del dev["vlm"]["enhancement"]["provider_id"]
     with pytest.raises(ValidationError, match="declare every setting explicitly"):
         RuntimeSettings.model_validate(dev)
+
+
+def test_every_committed_enhancement_block_names_its_gemini_call_limit() -> None:
+    # A-F5 / decision 457: an explicit null (unlimited) or an integer in every committed block.
+    seen = 0
+    for path in tracked_configs(ROOT):
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        block = ((document or {}).get("vlm") or {}).get("enhancement")
+        if block is None or "mode" not in block:
+            continue
+        seen += 1
+        assert "gemini_max_calls_per_job" in block, path.name
+        assert block["gemini_max_calls_per_job"] is None, path.name
+    assert seen >= 20
+    dev = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    del dev["vlm"]["enhancement"]["gemini_max_calls_per_job"]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        RuntimeSettings.model_validate(dev)
+
+
+@pytest.mark.parametrize(
+    ("limit", "accepted"),
+    [(None, True), (2, True), (5, True), (1, False), (0, False), (-1, False), (True, False)],
+)
+def test_the_gemini_enhancement_limit_must_hold_the_rewrite_and_verification(
+    limit: Any, accepted: bool
+) -> None:
+    if accepted:
+        built = enhancement_settings(provider_id="gemini", gemini_max_calls_per_job=limit)
+        assert built.gemini_max_calls_per_job == limit
+    else:
+        with pytest.raises(ValidationError):
+            enhancement_settings(provider_id="gemini", gemini_max_calls_per_job=limit)
+
+
+def test_a_local_enhancer_does_not_read_the_gemini_limit() -> None:
+    # Capability: a local profile may carry any valid limit; it is read only for gemini.
+    assert enhancement_settings(provider_id="local", gemini_max_calls_per_job=1)
 
 
 def test_the_committed_dev_profile_loads_with_a_local_enhancer() -> None:
@@ -403,9 +440,18 @@ async def test_a_verified_gemini_rewrite_is_accepted_with_gemini_lineage(project
     assert lineage["runtime_revision"] == GEMINI_VLM_RUNTIME_REVISION
     assert (lineage["calls"], lineage["verification_calls"]) == (1, 1)
     assert rig.rows() == [("job-g", "generate", GEMINI_ENHANCEMENT_STAGE)] * 2
+    # A-F1: the lineage keeps only SHA-256 digests of the ledger call ids, never the raw ids.
     call_ids = lineage["gemini_call_ids"]
     assert len(call_ids) == 2 and len(set(call_ids)) == 2
-    assert all(item.startswith(GEMINI_ENHANCEMENT_CALL_PREFIX + ":") for item in call_ids)
+    assert all(re.fullmatch(r"[0-9a-f]{64}", item) for item in call_ids)
+    assert not any(GEMINI_ENHANCEMENT_CALL_PREFIX in item for item in call_ids)
+    route = enhancer._gemini
+    assert route is not None
+    booked = {
+        hashlib.sha256(item.encode("utf-8")).hexdigest()
+        for item in route.provider.booked_call_ids("job-g")
+    }
+    assert set(call_ids) == booked
 
 
 @pytest.mark.asyncio
@@ -628,11 +674,45 @@ async def test_local_enhancement_lineage_digest_unchanged() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("role_cap", "second_call_booked"), [(1, False), (None, True), (2, True)])
+async def test_the_profile_limit_reaches_the_ledger_as_the_stage_role_cap(
+    project_tmp: Path, role_cap: int | None, second_call_booked: bool
+) -> None:
+    rig = make_rig(project_tmp)
+    provider = enhancer_for(rig, [response(rewrite(EQUIVALENT))])._gemini
+    assert provider is not None
+    client = GeminiEnhancementClient(
+        provider, job_id="job-g", original_prompt_sha256=ORIGINAL_SHA, role_cap=role_cap
+    )
+
+    async def call(stage: str) -> Any:
+        return await client.request_inline_completion(
+            system_text="s",
+            user_text="u",
+            images=(),
+            owner_run_id="r",
+            stage=stage,
+            response_schema={"type": "object"},
+        )
+
+    await call("prompt_enhancement")
+    if second_call_booked:
+        await call("prompt_enhancement_ledger")
+        assert len(rig.rows()) == 2
+    else:
+        with pytest.raises(Exception):  # noqa: B017 - the ledger refusal type is internal
+            await call("prompt_enhancement_ledger")
+        assert len(rig.rows()) == 1 and len(rig.calls()) == 1
+
+
+@pytest.mark.asyncio
 async def test_gemini_enhancement_never_sends_images(project_tmp: Path) -> None:
     rig = make_rig(project_tmp)
     provider = enhancer_for(rig, [response()])._gemini
     assert provider is not None
-    client = GeminiEnhancementClient(provider, job_id="job-g", original_prompt_sha256=ORIGINAL_SHA)
+    client = GeminiEnhancementClient(
+        provider, job_id="job-g", original_prompt_sha256=ORIGINAL_SHA, role_cap=None
+    )
 
     with pytest.raises(GeminiEnhancementRefusedError) as raised:
         await client.request_inline_completion(

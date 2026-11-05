@@ -7,7 +7,7 @@ the local ones (``NegationJudgeCallable`` and ``JudgeCallable``), so the stage, 
 evidence are the local ones; only the call moves.
 
 Each call is one counted provider call: no repair, no retry, no fallback to another provider. The
-job is admitted again for the stated mode (``edit`` or ``generate``, the caller's) and the job's
+job is admitted again for the stage's one mode (``edit``) and the job's
 ORIGINAL prompt digest in the calling task. Nothing is sent when the request policy forbids the
 cloud, when the job is not in the pinned list, or inside a running event loop.
 
@@ -49,13 +49,13 @@ from image_correction.auto_reference_judge_receipt import (
     JudgeCallRecord,
     JudgeExecutionReceipt,
     JudgeReceiptError,
+    configured_judge_identity,
 )
 from image_correction.auto_reference_negation_judge import (
     NegationJudgeCallable,
     NegationJudgeError,
     NegationJudgeReply,
 )
-from image_correction.gemini_visual_transport import reservation_refused
 from image_correction.gemini_vlm_settings import (
     GEMINI_REFERENCE_JUDGE_STAGE,
     GEMINI_VLM_STAGE_MODE_SETS,
@@ -155,7 +155,7 @@ class _Answer:
 class GeminiReferenceJudge:
     """The Gemini ``reference_judge`` stage behind the two planning judge shapes."""
 
-    def __init__(self, provider: GeminiVlmProvider, *, mode: str) -> None:
+    def __init__(self, provider: GeminiVlmProvider, *, mode: str, role_cap: int | None) -> None:
         from image_correction.gemini_vlm_provider import GeminiVlmProvider
 
         if not isinstance(provider, GeminiVlmProvider):
@@ -166,6 +166,9 @@ class GeminiReferenceJudge:
             raise ValueError("the provider is not the reference_judge stage")
         self._provider = provider
         self._mode = mode
+        # correction.references.judge_max_calls_per_job: the per-job limit of the stage (None
+        # is unlimited; the window, day, stage and USD caps still hold).
+        self._role_cap = role_cap
 
     @property
     def identity(self) -> ConfiguredJudgeIdentity:
@@ -275,16 +278,21 @@ class GeminiReferenceJudge:
             )
         except ValueError:
             raise JudgeReceiptError("the judge calls do not form a receipt") from None
-        if records:
-            try:
-                booked = {
-                    hashlib.sha256(item.encode("utf-8")).hexdigest()
-                    for item in self._provider.booked_call_ids(session.request_id)
-                }
-            except Exception:
-                raise JudgeReceiptError("the judge ledger rows are unreadable") from None
-            if any(item.call_id_sha256 not in booked for item in records):
-                raise JudgeReceiptError("a judge call does not name a row of this ledger")
+        try:
+            booked = {
+                hashlib.sha256(item.encode("utf-8")).hexdigest()
+                for item in self._provider.booked_call_ids(session.request_id)
+            }
+        except Exception:
+            raise JudgeReceiptError("the judge ledger rows are unreadable") from None
+        named = {item.call_id_sha256 for item in records}
+        # Both ways: every entry is a row of this stage ledger, and every row the stage booked
+        # for this request has an entry (a call that failed in an unexpected way must not vanish
+        # from the receipt while the ledger still counts it).
+        if not named <= booked:
+            raise JudgeReceiptError("a judge call does not name a row of this ledger")
+        if not booked <= named:
+            raise JudgeReceiptError("a ledger row of this stage has no judge call entry")
         return receipt
 
     # -- one call -------------------------------------------------------------------------------
@@ -421,10 +429,14 @@ class GeminiReferenceJudge:
                 _accept_any,
                 job_id=session.request_id,
                 deadline=loop.time() + remaining,
-                role_cap=None,
+                role_cap=self._role_cap,
                 seen=seen,
             )
         except PlannerProviderError as error:
+            # Lazy: the transport module imports the Gemini SDK, which a profile that never
+            # selects ``gemini`` does not install (``requirements-editor.txt``).
+            from image_correction.gemini_visual_transport import reservation_refused
+
             if reservation_refused(error):
                 # The ledger refused before reserving: no row, no call, no receipt entry.
                 raise GeminiJudgeRefusedError(JUDGE_BUDGET_REFUSED) from None
@@ -475,7 +487,7 @@ def gemini_reference_judge_from_settings(
     client_factory: GeminiClientFactory | None = None,
     secret_loader: Any = None,
 ) -> GeminiReferenceJudge:
-    """The Gemini reference judge of a profile for jobs of ``mode`` (``edit`` or ``generate``).
+    """The Gemini reference judge of a profile for jobs of ``mode`` (the stage admits ``edit``).
 
     Composition is inert (no credential read, nothing sent); it opens the window's ledger and the
     pinned job list. A profile without the enabled window, the ``reference_judge`` stage or the
@@ -496,7 +508,16 @@ def gemini_reference_judge_from_settings(
         client_factory=client_factory,
         secret_loader=secret_loader,
     )
-    return GeminiReferenceJudge(provider, mode=mode)
+    correction = resolved.settings.correction
+    references = None if correction is None else correction.references
+    if references is None:
+        raise ValueError("the Gemini reference judge needs correction.references")
+    judge = GeminiReferenceJudge(provider, mode=mode, role_cap=references.judge_max_calls_per_job)
+    # The judge that answers must be the one the profile names (provider, evidence source and
+    # model); a mismatch is a composition error, never a silent substitution.
+    if judge.identity != configured_judge_identity(resolved):
+        raise ValueError("the Gemini reference judge does not match the profile identity")
+    return judge
 
 
 __all__ = [

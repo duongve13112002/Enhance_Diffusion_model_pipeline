@@ -191,12 +191,16 @@ def route_row_request(
 
 def stored_route_inputs(
     store: CorrectionJobStore, job_id: str, source_sha256: str
-) -> tuple[ImagePayload, bool]:
-    """The job's stored SOURCE image the verifier compared, and its ``policy.allow_cloud``.
+) -> tuple[ImagePayload, bool, str]:
+    """The job's stored SOURCE image the verifier compared, its ``policy.allow_cloud`` and the
+    sha256 of its stored ``original_prompt``.
 
     Exactly one REQUEST and one SOURCE_IMAGE artifact; the request must name
     ``source_sha256`` and the stored bytes must hash to it (``ImagePayload`` re-checks the
-    digest and byte count). Anything else raises ``ValueError`` (no call is made).
+    digest and byte count). Anything else raises ``ValueError`` (no call is made). The prompt
+    digest is the one the job was registered under (``api.py`` and ``audit_service.py`` compute
+    it the same way); the verifier's own ``provenance.prompt_sha256`` is the hash of its call
+    text, a different value that a pinned job manifest never holds.
     """
 
     from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
@@ -238,7 +242,8 @@ def stored_route_inputs(
         ),
         data=data,
     )
-    return source, request.policy.allow_cloud is True
+    original_prompt_sha256 = hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
+    return source, request.policy.allow_cloud is True, original_prompt_sha256
 
 
 def candidate_payload(candidate: ImagePayload) -> ImagePayload:

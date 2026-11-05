@@ -20,7 +20,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
+from image_correction import gemini_vlm_provider as provider_module
 from image_correction.gemini_count_route import (
     GEMINI_COUNT_CALL_PREFIX,
     GEMINI_COUNT_SOURCE_CALL_PREFIX,
@@ -129,6 +132,22 @@ def mode_rig(root: Path, stages: tuple[str, ...] = PLAIN_STAGES) -> ModeRig:
     return ModeRig(root, settings, manifest, ledger, paths)
 
 
+@pytest.fixture
+def two_mode_judge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the judge stage admit generate AND edit, as the provider machinery supports.
+
+    No production stage admits two modes since the reference judge became edit-only (fix round 1,
+    A-F3), but the set-of-modes machinery (explicit mode, per-task binding, no crossover) is still
+    shipped code, so these tests drive it through a patched table, labelled as such.
+    """
+
+    both = frozenset({"generate", "edit"})
+    sets = {**GEMINI_VLM_STAGE_MODE_SETS, GEMINI_REFERENCE_JUDGE_STAGE: both}
+    single = {stage: next(iter(modes)) for stage, modes in sets.items() if len(modes) == 1}
+    monkeypatch.setattr(provider_module, "GEMINI_VLM_STAGE_MODE_SETS", sets)
+    monkeypatch.setattr(provider_module, "GEMINI_VLM_STAGE_MODES", single)
+
+
 def request(index: int) -> ProviderRequest:
     return ProviderRequest(
         call_id=f"gv-call:{index}",
@@ -166,11 +185,13 @@ def test_the_mode_table_covers_every_stage_and_single_mode_stages_keep_their_mod
         assert (stage in GEMINI_VLM_STAGE_MODES) == (len(modes) == 1)
     assert GEMINI_VLM_STAGE_MODE_SETS[GEMINI_COUNT_STAGE] == {"edit"}
     assert GEMINI_VLM_STAGE_MODE_SETS[GEMINI_ENHANCEMENT_STAGE] == {"generate"}
-    assert GEMINI_VLM_STAGE_MODE_SETS[GEMINI_REFERENCE_JUDGE_STAGE] == {"generate", "edit"}
+    # A-F3: the planning judges run only in an edit job; generation freezes local bundles.
+    assert GEMINI_VLM_STAGE_MODE_SETS[GEMINI_REFERENCE_JUDGE_STAGE] == {"edit"}
+    assert GEMINI_VLM_STAGE_MODES[GEMINI_REFERENCE_JUDGE_STAGE] == "edit"
 
 
 def test_two_mode_stage_provider_constructs_and_requires_explicit_mode(
-    project_tmp: Path,
+    project_tmp: Path, two_mode_judge: None
 ) -> None:
     rig = mode_rig(project_tmp)
     judge = rig.provider(GEMINI_REFERENCE_JUDGE_STAGE)
@@ -187,7 +208,7 @@ def test_two_mode_stage_provider_constructs_and_requires_explicit_mode(
     assert rig.provider(GEMINI_ENHANCEMENT_STAGE).job_mode == "generate"
 
 
-def test_binding_carries_mode_and_digest_per_task(project_tmp: Path) -> None:
+def test_binding_carries_mode_and_digest_per_task(project_tmp: Path, two_mode_judge: None) -> None:
     rig = mode_rig(project_tmp)
     judge = rig.provider(GEMINI_REFERENCE_JUDGE_STAGE)
 
@@ -201,7 +222,9 @@ def test_binding_carries_mode_and_digest_per_task(project_tmp: Path) -> None:
     ]
 
 
-def test_concurrent_generate_and_edit_jobs_never_share_a_mode(project_tmp: Path) -> None:
+def test_concurrent_generate_and_edit_jobs_never_share_a_mode(
+    project_tmp: Path, two_mode_judge: None
+) -> None:
     rig = mode_rig(project_tmp)
     judge = rig.provider(GEMINI_REFERENCE_JUDGE_STAGE)
 
@@ -219,7 +242,9 @@ def test_concurrent_generate_and_edit_jobs_never_share_a_mode(project_tmp: Path)
     ]
 
 
-def test_a_prompt_registered_for_one_mode_is_not_admitted_in_the_other(project_tmp: Path) -> None:
+def test_a_prompt_registered_for_one_mode_is_not_admitted_in_the_other(
+    project_tmp: Path, two_mode_judge: None
+) -> None:
     rig = mode_rig(project_tmp)
     judge = rig.provider(GEMINI_REFERENCE_JUDGE_STAGE)
 
@@ -267,7 +292,35 @@ def test_stage_mode_matrix_refuses_every_pair_outside_the_set(
     assert rig.rows() == []
 
 
-def test_complete_without_admission_in_same_task_is_refused(project_tmp: Path) -> None:
+# H6: a stage admits a (mode, job) pair exactly when the mode is in its set and the job is
+# registered for that mode; every other text, spoofed or not, is refused with no ledger row.
+@settings(
+    max_examples=60,
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+@given(
+    stage=st.sampled_from(PLAIN_STAGES),
+    mode=st.one_of(st.sampled_from([*MODES, *SPOOFED_MODES[:8]]), st.text(max_size=12)),
+)
+def test_property_a_stage_admits_a_mode_exactly_when_it_is_in_its_set(
+    project_tmp: Path, stage: str, mode: str
+) -> None:
+    rig = mode_rig(project_tmp)
+    allowed = GEMINI_VLM_STAGE_MODE_SETS[stage]
+    # Job 0 is registered for generate, job 1 for edit: the digest of the mode under test.
+    digest = fx.job_digest(0 if mode == "generate" else 1)
+    refusal = rig.provider(stage).admission_refusal(
+        allow_cloud=True, original_prompt_sha256=digest, mode=mode
+    )
+
+    assert (refusal is None) == (mode in allowed)
+    assert rig.rows() == []
+
+
+def test_complete_without_admission_in_same_task_is_refused(
+    project_tmp: Path, two_mode_judge: None
+) -> None:
     rig = mode_rig(project_tmp)
     judge = rig.provider(GEMINI_REFERENCE_JUDGE_STAGE)
     # Admission in one task; the call in a fresh task of a fresh run has no binding.

@@ -783,7 +783,11 @@ def test_the_committed_profile_keeps_finite_numbers_and_no_shared_profile_is_unl
     for name in sorted(tracked_configs(root, "*.y*ml")):
         text = name.read_text(encoding="utf-8")
         # ``max_window_calls: null`` is the undeclared arm (every arm field null), not a limit.
-        for key in sorted(set(CALL_LIMIT_KEYS) - {"max_window_calls"}):
+        # The two gemini stage limits (decision 457, T-VLM-GAPS-1A) are explicit ``null`` in every
+        # committed profile: the window ledger already caps the calls, so the per-job leaf is
+        # declared unlimited rather than invented.
+        unlimited = {"max_window_calls", "gemini_max_calls_per_job", "judge_max_calls_per_job"}
+        for key in sorted(set(CALL_LIMIT_KEYS) - unlimited):
             for line in text.splitlines():
                 stripped = line.strip()
                 if stripped.startswith(f"{key}:"):
@@ -1460,9 +1464,14 @@ PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
 # in every committed profile) the same way: excluded here, pinned per stack by
 # test_the_enhancement_provider_of_every_shipped_stack_is_local below. Proof (to be re-checked once
 # the suite runs): excluding that one path reproduces the previous pin of every stack.
+# T-VLM-GAPS-1A fix round 1 (decision 457, review A-F5) added the required limit leaves
+# ``vlm.enhancement.gemini_max_calls_per_job`` and ``correction.references.judge_max_calls_per_job``
+# (explicit ``null`` in every committed profile): excluded the same way, pinned per stack by
+# test_the_gemini_stage_limits_of_every_shipped_stack_are_explicitly_unlimited below.
 _CAPTURE_LEAF = {
     "requirement_planner": {"schema_failure_capture", "audit_provider_id", "audit_failure_capture"},
-    "vlm": {"enhancement": {"provider_id"}},
+    "vlm": {"enhancement": {"provider_id", "gemini_max_calls_per_job"}},
+    "correction": {"references": {"judge_max_calls_per_job"}},
 }
 _GRANTED_ROLES = {
     "claude": {"escalation": {"primary_vlm_arm": {"granted_roles"}}},
@@ -1496,6 +1505,17 @@ def test_the_enhancement_provider_of_every_shipped_stack_is_local(name: str) -> 
     selection = STACKS[name]().vlm
     assert selection is not None
     assert selection.enhancement.provider_id == "local"
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_gemini_stage_limits_of_every_shipped_stack_are_explicitly_unlimited(
+    name: str,
+) -> None:
+    settings = STACKS[name]()
+    assert settings.vlm is not None
+    assert settings.vlm.enhancement.gemini_max_calls_per_job is None
+    if settings.correction is not None and settings.correction.references is not None:
+        assert settings.correction.references.judge_max_calls_per_job is None
 
 
 @pytest.mark.parametrize("name", sorted(PRE_UNTRUSTED_STACK_SHA256))

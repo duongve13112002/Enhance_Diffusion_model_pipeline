@@ -114,7 +114,7 @@ def cloud_judge(
         model_id=rig.settings.model,
         client_factory=factory,
     )
-    return GeminiReferenceJudge(provider, mode="edit"), clients
+    return GeminiReferenceJudge(provider, mode="edit", role_cap=None), clients
 
 
 class CloudHarness:

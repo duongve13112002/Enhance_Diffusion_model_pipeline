@@ -18,6 +18,11 @@ import os
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Final
+
+# Protocol-bound: the one project tree captures may live under (ignored by Git). A capture
+# directory is a proper subdirectory of it; the root itself holds every run and store.
+CAPTURE_TREE_ROOT: Final = "runs"
 
 
 def directory_parts(value: str) -> tuple[str, ...]:
@@ -58,6 +63,12 @@ def _overlaps_file(directory: tuple[str, ...], file: tuple[str, ...]) -> bool:
     )
 
 
+def _strictly_inside_tree(parts: tuple[str, ...], tree: tuple[str, ...]) -> bool:
+    """Whether ``parts`` lies below ``tree`` (the tree itself and anything around it is not)."""
+
+    return len(parts) > len(tree) and parts[: len(tree)] == tree
+
+
 def _resolved_parts(root: Path, value: str) -> tuple[str, ...]:
     """The comparable parts of a project-relative path after links are followed."""
 
@@ -78,6 +89,8 @@ class CaptureNeighbours:
         """The key of the first neighbour a profile directory overlaps, if any."""
 
         parts = directory_parts(directory)
+        if not _strictly_inside_tree(parts, directory_parts(CAPTURE_TREE_ROOT)):
+            return CAPTURE_TREE_ROOT
         for key, other in self.directories:
             if parts_overlap(parts, directory_parts(other)):
                 return key
@@ -115,15 +128,20 @@ def write_site_refusal(
     ``vlm/``); a capture equal to, inside or around it is refused.
     """
 
+    resolved = directory_parts(os.fspath(directory).replace("\\", "/"))
+    # The ``runs`` root itself (a link planted to it, or a directory around it) would put the
+    # capture next to every run and store; only a proper subdirectory is a capture directory.
+    if not _strictly_inside_tree(resolved, _resolved_parts(root, CAPTURE_TREE_ROOT)):
+        return CAPTURE_TREE_ROOT
     if output_directory is not None and parts_overlap(
-        directory_parts(os.fspath(directory).replace("\\", "/")),
-        _resolved_parts(root, output_directory),
+        resolved, _resolved_parts(root, output_directory)
     ):
         return "request.output_dir"
     return neighbours.resolved_overlap(root, directory)
 
 
 __all__ = [
+    "CAPTURE_TREE_ROOT",
     "NO_NEIGHBOURS",
     "CaptureNeighbours",
     "directory_parts",

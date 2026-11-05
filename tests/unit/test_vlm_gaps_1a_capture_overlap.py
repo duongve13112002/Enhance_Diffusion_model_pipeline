@@ -26,6 +26,7 @@ from image_correction.capture_directory_guard import (
     CaptureNeighbours,
     directory_parts,
     parts_overlap,
+    write_site_refusal,
 )
 from image_correction.config import (
     AuditFailureCaptureSettings,
@@ -275,6 +276,48 @@ def test_capture_link_swapped_after_load_refused(tmp_path: Path) -> None:
     assert audit.save(failed()) == "failed"
     assert planner.save(_failed(), max_bytes=100_000) == "failed"
     assert list(owned.iterdir()) == []
+
+
+@pytest.mark.parametrize("directory", ["runs", "./runs/", "RUNS", "runs .", ".", "", "other/dir"])
+def test_the_runs_root_and_anything_outside_it_is_no_capture_directory_lexically(
+    directory: str,
+) -> None:
+    # Residual 2 of the first review: the guard now also covers the ``runs`` root itself.
+    assert NO_NEIGHBOURS.lexical_overlap(directory) == "runs"
+
+
+@pytest.mark.parametrize("directory", ["runs/a", "./runs/a/b", "runs/Audit-Failure-Capture"])
+def test_a_proper_subdirectory_of_runs_is_apart_from_no_neighbours(directory: str) -> None:
+    assert NO_NEIGHBOURS.lexical_overlap(directory) is None
+
+
+def test_a_link_to_the_runs_root_is_refused_at_both_write_sites(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    audit = audit_capture(tmp_path)
+    planner = planner_capture(tmp_path)
+    _link(tmp_path / CAPTURE, runs)
+
+    assert audit.save(failed()) == "failed"
+    assert planner.save(_failed(), max_bytes=100_000) == "failed"
+    # Nothing landed in the root the link points at.
+    assert not list(runs.glob("*.json"))
+
+
+def test_write_site_refusal_names_the_runs_root_for_the_root_and_its_parent(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "runs").mkdir()
+    for directory in (tmp_path / "runs", tmp_path):
+        assert (
+            write_site_refusal(tmp_path, directory, neighbours=NO_NEIGHBOURS, output_directory=None)
+            == "runs"
+        )
+    inside = tmp_path / "runs" / "cap"
+    assert (
+        write_site_refusal(tmp_path, inside, neighbours=NO_NEIGHBOURS, output_directory=None)
+        is None
+    )
 
 
 def test_capture_junction_to_output_dir_refused_at_write(tmp_path: Path) -> None:

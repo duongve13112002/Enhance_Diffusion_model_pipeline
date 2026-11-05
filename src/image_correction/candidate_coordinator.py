@@ -1791,7 +1791,9 @@ class CandidateCoordinator:
         removal, a row bound to several entities) refuses with
         ``count_route_row_unmeasured`` and makes no call. The source is the job's stored
         source the verifier compared, the candidate the retained one, the cloud permission
-        the job's own ``policy.allow_cloud``, and the planner ids the verifier's.
+        the job's own ``policy.allow_cloud``, the planner ids the verifier's, and the job's
+        original-prompt digest the stored request's (never the verifier's call-text hash,
+        which no pinned job manifest holds).
         """
 
         from image_correction.count_route_reading import (
@@ -1813,7 +1815,7 @@ class CandidateCoordinator:
             return None
         provenance = visual.provenance
         try:
-            source, allow_cloud = await asyncio.to_thread(
+            source, allow_cloud, original_prompt_sha256 = await asyncio.to_thread(
                 stored_route_inputs, self._store, job_id, provenance.source_sha256
             )
             candidate = candidate_payload(retained)
@@ -1828,7 +1830,7 @@ class CandidateCoordinator:
             planner_provider_id=provenance.planner_provider_id,
             planner_model_id=provenance.planner_model_id,
             allow_cloud=allow_cloud,
-            original_prompt_sha256=provenance.prompt_sha256,
+            original_prompt_sha256=original_prompt_sha256,
         )
 
     def _final_count_plan(

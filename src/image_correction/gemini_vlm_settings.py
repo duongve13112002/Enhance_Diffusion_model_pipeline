@@ -65,10 +65,9 @@ GEMINI_EDIT_VERIFIER_STAGE: Final = "edit_verifier"
 GEMINI_AUDIT_STAGE: Final = "audit"
 # Decision 555 (1A). The count readers are called only by the correction (edit) production and the
 # prompt enhancer only by the generation pipeline, so each admits that one mode (a mode no caller
-# uses would only widen the allowlist). The auto-reference judges run in an edit job (the
-# correction stage) and in a generation job (the identity judgement of an accepted candidate), so
-# they admit both; the caller states the one it is in, and the pinned manifest still has to
-# register that exact ``(mode, original prompt)`` pair.
+# uses would only widen the allowlist). The auto-reference planning judges run only in an edit job
+# (the correction stage); generation retrieval freezes local bundles, so no generation judge
+# exists. The pinned manifest still has to register the exact ``(mode, original prompt)`` pair.
 GEMINI_COUNT_STAGE: Final = "count"
 GEMINI_ENHANCEMENT_STAGE: Final = "prompt_enhancement"
 GEMINI_REFERENCE_JUDGE_STAGE: Final = "reference_judge"
@@ -79,7 +78,7 @@ GEMINI_VLM_STAGE_MODE_SETS: Final[Mapping[str, frozenset[str]]] = {
     GEMINI_AUDIT_STAGE: frozenset({"edit"}),
     GEMINI_COUNT_STAGE: frozenset({"edit"}),
     GEMINI_ENHANCEMENT_STAGE: frozenset({"generate"}),
-    GEMINI_REFERENCE_JUDGE_STAGE: frozenset({"generate", "edit"}),
+    GEMINI_REFERENCE_JUDGE_STAGE: frozenset({"edit"}),
 }
 # The mode of a single-mode stage (the stages that predate mode sets); a stage with two modes has
 # no entry, so a caller that never states a mode for it is refused rather than guessed.

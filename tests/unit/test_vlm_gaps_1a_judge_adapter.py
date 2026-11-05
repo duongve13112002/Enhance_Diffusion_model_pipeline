@@ -74,7 +74,7 @@ def rig_for(root: Path, *, stage_limit: int = 20) -> ModeRig:
 
 
 def judge_for(
-    rig: ModeRig, behaviours: list[Any], *, mode: str = "edit"
+    rig: ModeRig, behaviours: list[Any], *, mode: str = "edit", role_cap: int | None = None
 ) -> tuple[GeminiReferenceJudge, list[FakeClient]]:
     clients: list[FakeClient] = []
     queue = list(behaviours)
@@ -95,7 +95,7 @@ def judge_for(
         model_id=rig.settings.model,
         client_factory=factory,
     )
-    return GeminiReferenceJudge(provider, mode=mode), clients
+    return GeminiReferenceJudge(provider, mode=mode, role_cap=role_cap), clients
 
 
 def session_of(
@@ -198,6 +198,93 @@ def test_a_receipt_entry_without_a_ledger_row_is_refused_at_finish(project_tmp: 
         other.finish(foreign)
 
 
+def test_a_ledger_row_without_a_receipt_entry_is_refused_at_finish(project_tmp: Path) -> None:
+    # A-F6, the other direction: the ledger counted the call, so the receipt must name it.
+    rig = rig_for(project_tmp)
+    judge, _ = judge_for(rig, [response(VERDICTS)])
+    session = session_of(judge)
+    with bound_judge_session(session):
+        ask_negation(judge)
+        ask_audit(judge)
+    assert len(rig.rows()) == 2 and len(session.records) == 2
+    session.records.pop()
+
+    with pytest.raises(JudgeReceiptError, match="no judge call entry"):
+        judge.finish(session)
+
+
+def test_a_session_that_booked_nothing_finishes_with_an_empty_receipt(project_tmp: Path) -> None:
+    rig = rig_for(project_tmp)
+    judge, _ = judge_for(rig, [response(VERDICTS)])
+    session = session_of(judge)
+
+    assert judge.finish(session).calls == ()
+    assert rig.rows() == []
+
+
+@pytest.mark.parametrize(("role_cap", "second_call_booked"), [(1, False), (2, True), (None, True)])
+def test_the_profile_limit_reaches_the_ledger_as_the_stage_role_cap(
+    project_tmp: Path, role_cap: int | None, second_call_booked: bool
+) -> None:
+    # A-F5: judge_max_calls_per_job is the ledger's role cap of this stage for the job.
+    rig = rig_for(project_tmp)
+    judge, _ = judge_for(rig, [response(VERDICTS)], role_cap=role_cap)
+    session = session_of(judge)
+    with bound_judge_session(session):
+        ask_negation(judge)
+        if second_call_booked:
+            ask_audit(judge)
+        else:
+            with pytest.raises(GeminiJudgeRefusedError):
+                ask_audit(judge)
+    assert len(rig.rows()) == (2 if second_call_booked else 1)
+    assert len(judge.finish(session).calls) == len(rig.rows())
+
+
+# C18: a surrogate, a depth bomb and a non-object are rejected replies, never a crash or a pass.
+HOSTILE_REPLIES = {
+    "depth_bomb": "[" * 5000 + "]" * 5000,
+    "object_depth_bomb": '{"a":' * 3000 + "1" + "}" * 3000,
+    "non_object": "7",
+    "empty": "",
+    "bom_prefixed": "\ufeff" + VERDICTS,
+    "trailing_garbage": VERDICTS + " x",
+}
+
+
+def test_a_lone_surrogate_reply_is_kept_with_its_digest_and_never_crashes(
+    project_tmp: Path,
+) -> None:
+    # The adapter only reads a JSON object; the strict parser downstream owns the verdict text.
+    rig = rig_for(project_tmp)
+    reply_text = '{"verdicts": [{"note": "\\ud800"}]}'
+    judge, _ = judge_for(rig, [response(reply_text)])
+    session = session_of(judge)
+    with bound_judge_session(session):
+        reply = ask_negation(judge)
+    assert reply.content == reply_text
+    (record,) = session.records
+    assert record.outcome in {"answered", "rejected"} and len(rig.rows()) == 1
+    assert len(judge.finish(session).calls) == 1
+
+
+@pytest.mark.parametrize("name", sorted(HOSTILE_REPLIES))
+def test_a_hostile_reply_is_a_rejected_or_failed_call_that_still_names_its_row(
+    project_tmp: Path, name: str
+) -> None:
+    rig = rig_for(project_tmp)
+    judge, _ = judge_for(rig, [response(HOSTILE_REPLIES[name])])
+    session = session_of(judge)
+    with bound_judge_session(session), pytest.raises(NegationJudgeError):
+        ask_negation(judge)
+    (record,) = session.records
+    assert record.outcome in {"rejected", "failed"}
+    assert len(rig.rows()) == 1
+    # The receipt still verifies against the ledger: nothing vanished and nothing was attested.
+    receipt = judge.finish(session)
+    assert receipt.answered(KIND_NEGATION) == 0
+
+
 def test_every_call_books_its_own_stage_never_another(project_tmp: Path) -> None:
     rig = rig_for(project_tmp)
     judge, _ = judge_for(rig, [response(VERDICTS)])
@@ -209,13 +296,13 @@ def test_every_call_books_its_own_stage_never_another(project_tmp: Path) -> None
     assert len(rig.rows()) == 2
 
 
-def test_the_generate_mode_is_stated_at_admission(project_tmp: Path) -> None:
+def test_the_generate_mode_is_refused_at_construction(project_tmp: Path) -> None:
+    # A-F3: the planning judges run only in an edit job; the unused generate mode is not
+    # silently accepted (no generation judge exists, generation retrieval freezes local bundles).
     rig = rig_for(project_tmp)
-    judge, _ = judge_for(rig, [response(VERDICTS)], mode="generate")
-    session = session_of(judge, digest_index=1)
-    with bound_judge_session(session):
-        ask_negation(judge)
-    assert rig.rows() == [(REQUEST, "generate", GEMINI_REFERENCE_JUDGE_STAGE)]
+    with pytest.raises(ValueError, match="mode"):
+        judge_for(rig, [response(VERDICTS)], mode="generate")
+    assert rig.rows() == []
 
 
 def test_a_job_registered_for_the_other_mode_is_not_admitted(project_tmp: Path) -> None:
@@ -452,6 +539,6 @@ def test_the_mode_and_stage_of_the_constructor_are_checked(project_tmp: Path) ->
     rig = rig_for(project_tmp)
     judge, _ = judge_for(rig, [response(VERDICTS)])
     with pytest.raises(ValueError):
-        GeminiReferenceJudge(judge._provider, mode="review")
+        GeminiReferenceJudge(judge._provider, mode="review", role_cap=None)
     with pytest.raises(ValueError):
-        GeminiReferenceJudge(object(), mode="edit")  # type: ignore[arg-type]
+        GeminiReferenceJudge(object(), mode="edit", role_cap=None)  # type: ignore[arg-type]

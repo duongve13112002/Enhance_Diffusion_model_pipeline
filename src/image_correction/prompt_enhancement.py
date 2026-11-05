@@ -806,13 +806,18 @@ class GeminiEnhancementClient:
         *,
         job_id: str,
         original_prompt_sha256: str,
+        role_cap: int | None,
         deadline: float | None = None,
     ) -> None:
         self._route = route
         self._job_id = job_id
         self._original_sha256 = original_prompt_sha256
+        # The profile limit per job of this stage (vlm.enhancement.gemini_max_calls_per_job;
+        # None is unlimited, the window ledger still caps every call).
+        self._role_cap = role_cap
         self._deadline = deadline
-        # The hashed ledger call id of every call that reached the provider's reservation step.
+        # The ledger call id of every call that reached the provider reservation step; the
+        # lineage stores only their SHA-256 digests.
         self.call_ids: list[str] = []
 
     @property
@@ -867,7 +872,7 @@ class GeminiEnhancementClient:
             dict,
             job_id=self._job_id,
             deadline=deadline,
-            role_cap=None,
+            role_cap=self._role_cap,
             seen=ReplyCapture(),
         )
         if not reply.identity_verified:
@@ -1569,6 +1574,7 @@ class PromptEnhancer:
             route,
             job_id=job_id,
             original_prompt_sha256=lineage["original_prompt_sha256"],
+            role_cap=self.settings.gemini_max_calls_per_job,
             deadline=work_deadline,
         )
         try:
@@ -1578,7 +1584,10 @@ class PromptEnhancer:
                         client, **call_kwargs, work_deadline=work_deadline, lineage=lineage
                     )
             finally:
-                lineage["gemini_call_ids"] = list(client.call_ids)
+                lineage["gemini_call_ids"] = [
+                    hashlib.sha256(call_id.encode("utf-8")).hexdigest()
+                    for call_id in client.call_ids
+                ]
         except TimeoutError:
             return None, "timeout"
         except GeminiEnhancementRefusedError as error:
