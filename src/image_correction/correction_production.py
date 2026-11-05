@@ -734,19 +734,15 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
         concept_client: Callable[[], AbstractContextManager[Any]]
         try:
             identity = sam_count_identity(resolved.settings)
+            route = sam_route_identity(resolved.settings)
+            translator = identity_digest(route["concept"]["translator"])
             if sam.concept_provider_id == PROVIDER_LOCAL:
-                route = sam_route_identity(resolved.settings)
-                translator = identity_digest(route["concept"]["translator"])
                 concept_client = verification_client_context(resolved)
             else:
-                # Decision 555 (1B): a cloud translator has no qualified route identity (the
-                # loader refuses ``use: attest`` with it); it is named by provider and model.
-                from image_correction.concept_provider_clients import (
-                    cloud_concept_client_factory,
-                    cloud_translator_identity,
-                )
+                # Decision 555 (1B): the cloud translator is named by provider and model in the
+                # route identity (the loader refuses ``use: attest`` until a report binds it).
+                from image_correction.concept_provider_clients import cloud_concept_client_factory
 
-                translator = identity_digest(cloud_translator_identity(resolved))
                 concept_client = cloud_concept_client_factory(resolved)
         except CountQualificationError as error:
             raise ValueError(str(error)) from None

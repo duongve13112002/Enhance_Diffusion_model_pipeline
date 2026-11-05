@@ -190,16 +190,21 @@ def test_a_missing_reference_limit_key_is_refused() -> None:
     refused(raw, "must declare every setting")
 
 
-def test_a_claude_reference_limit_is_a_profile_value_beside_the_arm_ledger_budget() -> None:
-    # The arm window's per-job cap stays the ledger's rule: the frozen 439 stack keeps a null
-    # limit beside a finite budget, so the limit is only stored and enforced per job.
+def test_a_claude_reference_limit_is_a_profile_value_the_arm_ledger_budget_must_hold() -> None:
+    # An unlimited limit stays valid beside a finite arm budget (the frozen 439 stack: the ledger
+    # cuts the job at its own cap); a finite limit above the budget would be cut silently, so it
+    # is refused (fix round 1, review B6).
     raw = claude_reference_payload("claude")
-    for limit in (1, 2, 50, None):
-        raw["generation_pipeline"]["retrieval"]["reference_verification"]["max_calls_per_job"] = (
-            limit
-        )
+    budget = raw["claude"]["escalation"]["budget"]["max_calls_per_job"]
+    assert type(budget) is int and budget >= 2
+    block = raw["generation_pipeline"]["retrieval"]["reference_verification"]
+    for limit in (1, budget - 1, budget, None):
+        block["max_calls_per_job"] = limit
         assert reference_of(load(raw)).max_calls_per_job == limit
-    raw["generation_pipeline"]["retrieval"]["reference_verification"]["max_calls_per_job"] = 0
+    for limit in (budget + 1, budget * 10):
+        block["max_calls_per_job"] = limit
+        refused(raw, "cannot hold reference_verification.max_calls_per_job")
+    block["max_calls_per_job"] = 0
     refused(raw, "max_calls_per_job")
 
 

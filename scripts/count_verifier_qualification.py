@@ -174,7 +174,17 @@ def _concept_client(
     """
 
     from image_correction.count_source_counter import verification_client_context
+    from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 
+    block = resolved.settings.count_verification
+    sam = None if block is None else block.sam
+    if sam is not None and sam.concept_provider_id not in {None, PROVIDER_LOCAL}:
+        # The route identity names the cloud translator, so a library caller can qualify it with
+        # a bound client; this CLI has no registered qualification job to bind one to yet.
+        raise ValueError(
+            "this script runs the local concept provider only: a cloud concept call needs a "
+            "registered qualification job (open question, decision 564 point 5)"
+        )
     return verification_client_context(resolved)
 
 

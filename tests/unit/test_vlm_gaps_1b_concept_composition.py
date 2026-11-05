@@ -1,9 +1,10 @@
 """T-VLM-GAPS-1B: composition and qualification gates of the cloud SAM concept call (decision 555).
 
 Fail-closed invariant: a cloud concept client is composed only for a profile that names a cloud
-provider in ``count_verification.sam``; a local or missing choice is refused, and a cloud
-translator is never qualified, so no count route can attest through one. CPU only, no key and no
-socket; the profile is a real validated one and the resolved settings a labelled stand-in.
+provider in ``count_verification.sam``; a local or missing choice is refused. A cloud translator
+has a route identity (provider and model) so a ``qualify_only`` run can qualify it, while the
+loader keeps ``use: attest`` refused until a report binds it. CPU only, no key and no socket; the
+profile is a real validated one and the resolved settings a labelled stand-in.
 """
 
 from __future__ import annotations
@@ -17,7 +18,12 @@ from image_correction.concept_provider_clients import (
     cloud_concept_client_factory,
     cloud_translator_identity,
 )
-from image_correction.count_qualification import CountQualificationError, _translator_identity
+from image_correction.count_qualification import (
+    CountQualificationError,
+    _translator_identity,
+    sam_route_identity,
+)
+from image_correction.vlm_selection import identity_digest
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.test_vlm_gaps_1b_config import load, sam_gemini_raw, sam_raw
 
@@ -67,9 +73,27 @@ def test_a_claude_concept_provider_without_the_claude_block_is_refused() -> None
 
 
 @pytest.mark.parametrize("raw", [sam_raw(), sam_gemini_raw()], ids=["claude", "gemini"])
-def test_no_qualification_names_a_cloud_translator(raw: dict[str, Any]) -> None:
+def test_the_route_identity_names_a_cloud_translator_for_a_qualify_only_run(
+    raw: dict[str, Any],
+) -> None:
     settings = load(raw)
-    with pytest.raises(CountQualificationError, match="cannot be qualified"):
+    translator = _translator_identity(settings)
+    assert translator == cloud_translator_identity(SimpleNamespace(settings=settings))  # type: ignore[arg-type]
+    route = sam_route_identity(settings)
+    assert route["concept"]["translator"] == translator
+    # The identity binds provider and model: another model is another translator.
+    assert identity_digest(translator) != identity_digest({**translator, "model_id": "other"})
+
+
+def test_a_cloud_route_identity_differs_from_the_local_one() -> None:
+    local = _translator_identity(load(sam_raw(provider="local")))
+    assert "verification" in local
+    assert local != _translator_identity(load(sam_raw()))
+
+
+def test_a_cloud_translator_without_its_block_has_no_route_identity() -> None:
+    settings = load(sam_raw()).model_copy(update={"claude": None})
+    with pytest.raises(CountQualificationError, match="not a configured cloud provider"):
         _translator_identity(settings)
 
 

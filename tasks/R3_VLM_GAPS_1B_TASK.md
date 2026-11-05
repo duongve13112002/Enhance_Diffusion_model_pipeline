@@ -141,10 +141,79 @@ Interpreter `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/py
 
 The first M7-M10 run showed `1 error` (a collection error: the scratch copy lacked `scripts/`); `scripts/` was copied and those four were re-run (table above is the valid result).
 
-## AUTO PROGRESS 2026-11-05T13:20:23+07:00 (PreCompact, trigger=auto)
+## Fix round 1 (decision 336 count 1): result, audit rows, checks, mutants
+
+Findings fixed as bug classes (sibling probes in brackets). R-IDs R-261, R-236, R-093.
+
+| # | Class | Fix | Test |
+|---|---|---|---|
+| F1 A1/B2 (P2) | per-job reference cap untested | `call_cap_reached` pinned for `local`, `claude`, `gemini` [at the cap, below it, `null`] | `test_generation_reference_verification.py::test_the_per_job_call_limit_*`, `test_a_limit_that_holds_*` |
+| F2 A2 (P2) | Gemini verifier never ran through the real pool | real `ModelMemoryStage` + both factory branches (`model_memory_stage_from_settings`, `reference_verifier_from_settings`) with the real Gemini verifier, a refused job, the unlisted provider [role cap 12//2] | `test_vlm_gaps_1b_gemini_verifiers.py::test_the_memory_factory_*`, `test_the_reference_factory_*` |
+| F3 A3 | Gemini reference image sent but not recorded | `ReplyCapture.image_transfers` filled by `GeminiVlmProvider.complete`, returned in `VerifierReply.image_transfers` [no image: `()`] | `test_a_reference_image_sent_to_gemini_*`, `test_a_call_without_an_image_*` |
+| F4 B1 (P2) | cloud concept translator not qualifiable | `count_qualification.cloud_translator_identity` gives `{provider_id, model_id}` to `_translator_identity`/`sam_route_identity`; the production reader digests the route translator for every provider; `use: attest` still refused (report gate); CLI script refuses a cloud provider (no registered qualification job: open question) | `test_vlm_gaps_1b_concept_composition.py::test_the_route_identity_names_a_cloud_translator_*`, `test_a_cloud_translator_without_its_block_*`; the load refusal test of the first attempt |
+| F5 | docs P3 | README rows, note lines, module docstrings | n/a |
+| F6 | `_ADMITTED` shared by all verifiers | one `ContextVar` mapping keyed by a per-instance key (copy-on-write) [two verifiers, concurrent jobs in copied contexts] | `test_two_verifiers_admit_independently_*`, `test_concurrent_jobs_in_separate_contexts_*` |
+| F7 | `JobCallCounter` unbounded | LRU table bounded by `tracked_jobs` (default `MAX_TRACKED_JOBS` 4096, safety-bound), refusal of `< 1` | `test_the_job_table_is_bounded_*`, `test_a_call_refreshes_its_job_*`, `test_a_counter_that_tracks_no_job_is_refused`, `test_a_non_default_tracked_job_bound_is_taken` |
+| F8 | finite Claude reference limit above the arm budget cut silently | refused at load: "claude.escalation.budget.max_calls_per_job cannot hold reference_verification.max_calls_per_job" (PM decision pending user review) | `test_a_claude_reference_limit_is_a_profile_value_the_arm_ledger_budget_must_hold` |
+
+Test hygiene found on the way: a synchronous `GeminiVlmProvider.admission_refusal` binds `_JOB_BINDING` in the worker's main context, which a later asyncio test copies (`test_gemini_route_a_stage` failed once in a long slice, passed alone twice). The 1B verifier test file now resets the binding after each test; the pre-existing tests that leave it set are unchanged.
+
+### Configuration audit rows (fix round 1)
+
+| Value | Config key | Example/profile | Override test | Refusal test | Class |
+|---|---|---|---|---|---|
+| Reference per-job limit vs arm budget | `reference_verification.max_calls_per_job` (existing) | committed `null` in every profile | limits 1, budget-1, budget, `null` load | limit above budget, 0 | configurable (fit rule) |
+| Counter table bound | `MAX_TRACKED_JOBS` / `tracked_jobs` (constructor) | default 4096 | `tracked_jobs=1` and `2` taken | `0`, `-1`, `True`, `1.5`, `None` | safety-bound (memory bound, a job that old has ended) |
+| Cloud translator identity | derived from `claude.model_id` / `gemini_vlm.model` | n/a (no new key) | model change changes the digest | absent block refused | artifact-bound (names the provider and model) |
+| Per-instance admission key | none (internal `itertools.count`) | n/a | two verifiers independent | unadmitted verifier refused | safety-bound |
+
+### Tests run (focused slices through `test_slot.py`, `-n 2`, private basetemp, interpreter `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe`)
+
+| Slice | Result |
+|---|---|
+| four 1B files | 141 passed (final run after the last edit, 4:04) |
+| `test_generation_reference_verification`, `test_model_memory_stage`, `test_reference_verifier_provider`, `test_claude_reference_verifier`, `test_sam_count_route`, `test_sam_count_attestation`, `test_count_qualification` (+ config) | 1132 passed |
+| `test_vlm_gaps_1a_*`, `test_vlm_provider_neutral`, `test_count_routes`, `test_correction_production`, `test_gemini_vlm_provider/seam/route_a_stage/client_pin/edit_*`, route-A and reply-failure suites | 1775 passed, 1 failed (`test_complete_without_an_admission_in_its_task_is_refused`: stale context binding of an earlier test in the worker; passed alone twice; hygiene fixture added) |
+| `test_config_key_effect`, `test_json_depth`, `test_object_fit_config`, `test_call_limit_null`, `test_auto_reference_off_golden` | 868 passed |
+| `test_evidence_hash_scopes` | passed serially in three parts (67 + 28 + 4; one run is ~20 min) |
+| `test_r3_semantic_attestation` | 250 passed serially (8:23) |
+| `test_agreement_count_route`, `test_claude_count_*`, `test_count_attestation`, `test_count_rescoring` | 235 passed |
+| `test_count_set_generation` | passed serially in two parts (the last 19 selected tests 19 passed) |
+| gemini correction route/edit preflight/reference smoke, pipeline wiring, correction adapter (`-n 2`, 665 passed before a node loss at a gpu-preflight test) | passed |
+| gpu preflight entry points, model-memory pass/pipeline/config, reference pipeline, concept clients (serial) | 333 passed |
+| every committed `configs/*.yaml` loaded (scratch script) | all load except `knowledge-curator-import.example.yaml` (a different loader shape, unchanged by this task) |
+
+xdist `node down: Not properly terminated` (`OSError: Errno 22` in the worker's helper) hit five long `-n 2` slices at different tests while other agents ran heavy jobs on the machine; every test it hit passed when run alone or serially. Not a test failure; reported as environmental.
+
+Ruff check: `All checks passed!` on 13 changed files; `ruff format --check`: `13 files already formatted` (after formatting my own new test file); mypy (CI scope, `src/image_correction`): `Success: no issues found in 462 source files`.
+
+### Mutants (fix round 1, scratch copy, focused tests, one worker)
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | `call_cap_reached` branch `if False:` (replay of review A M1) | KILLED (`..._per_job_call_limit_refuses_the_next_call_and_caps[local]`) |
+| M2 | model-memory pool drops `copy_context().run` (replay of review A M2) | KILLED (`test_the_memory_factory_composes_a_gemini_confirmer_*`) |
+| M3 | per-instance admission key constant | KILLED (`test_two_verifiers_admit_independently_*`) |
+| M4 | Gemini provider records no `image_transfers` | KILLED (`test_a_reference_image_sent_to_gemini_*`) |
+| M5 | counter never evicts (`while False:`) | KILLED (`test_the_job_table_is_bounded_*`); the first form (`pass` in the loop) hung and was not counted |
+| M5b | counter does not refresh a job on reserve | first SURVIVED, then killed by the new `test_a_call_refreshes_its_job_*` |
+| M6 | Claude reference limit fit check off | KILLED (`..._arm_ledger_budget_must_hold`) |
+| M7 | cloud translator identity model constant | KILLED (`test_a_claude_translator_identity_names_the_claude_model`) |
+
+### Not run and open
+
+- `not_run`: live Claude/Gemini calls, GPU, a qualification run of the cloud concept (no registered qualification job; the CLI refuses a cloud provider, open question for the PM), a full suite (worktree rule), the Windows CI.
+- PM decision pending user review: F8 (finite Claude reference limit above the arm budget is refused instead of cut), the CLI refusal of a cloud concept provider.
+
+## AUTO PROGRESS 2026-11-05T15:32:33+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vlm-gaps-1b):
   - `## r3-vlm-gaps-1b`
-  - `?? tasks/R3_VLM_GAPS_1B_REVIEW_A.md`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/run2.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/run_mut.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/mut.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/apply_mut.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tasks/R3_VLM_GAPS_1B_REVIEW_A.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/probe_pool.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/run_probe.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/rev1b/probe_schema.py`
-- last assistant text: Reviewing the config validators now. Next I'm reading the two new modules, the runtime wiring and the frozen overlays, then running the delta tests.
+  - `M src/image_correction/concept_provider_clients.py`
+  - `M src/image_correction/config.py`
+  - `M src/image_correction/gemini_generation_verifiers.py`
+  - `M src/image_correction/gemini_vlm_provider.py`
+  - `M src/image_correction/route_a_reply_capture.py`
+  - `M tests/unit/test_vlm_gaps_1b_config.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/unit/test_vlm_gaps_1b_config.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/config.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/concept_provider_clients.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/gemini_generation_verifiers.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/gemini_vlm_provider.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/src/image_correction/route_a_reply_capture.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tasks/R3_VLM_GAPS_1B_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/.tmp/gaps1b/mutate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/unit/test_vlm_provider_neutral.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vlm-gaps-1b/tests/unit/test_vlm_gaps_1b_concept_clients.py`
+- last assistant text: T-VLM-GAPS-1B is done in the worktree, with nothing committed (the PM commits). - **Result:** 'local', 'claude' and 'gemini' are now a validated provider choice for the generation reference verifier, the model-memory confirmers and the SAM concept call. Each role has its own per-job limit (committed profiles keep 'local', with limits 'null'), and a missing key is refused. Details are in 'tasks/R3_VLM_GAPS_1B_TASK.md', 'docs/note/R3-vlm-gaps-1b.md' and 'configs/README.md'. - **Tests:** - Every file that failed in the earlier run, plus the four new 1B test files, passed in one slot run: 1638 pas ...

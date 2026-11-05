@@ -264,6 +264,48 @@ def test_the_per_job_limit_is_the_profiles_value_and_counts_every_attempt() -> N
     assert len(verifier.calls) == 3 and counter.spent("job-1") == 2
 
 
+def test_the_job_table_is_bounded_and_the_least_recently_used_job_leaves_first() -> None:
+    counter = JobCallCounter(1, tracked_jobs=2)
+    assert counter.reserve("a") and counter.reserve("b")
+    assert not counter.reserve("a")  # at its limit: refused, and not refreshed by the refusal
+    assert counter.reserve("c")  # a third job evicts the oldest ("a")
+
+    assert (counter.spent("a"), counter.spent("b"), counter.spent("c")) == (0, 1, 1)
+
+
+def test_a_job_that_is_still_tracked_keeps_its_limit_over_many_other_jobs() -> None:
+    counter = JobCallCounter(1, tracked_jobs=3)
+    assert counter.reserve("live")
+    for index in range(2):
+        assert counter.reserve(f"other-{index}")
+    assert not counter.reserve("live")
+    assert counter.spent("live") == 1
+
+
+def test_a_call_refreshes_its_job_so_a_running_job_is_not_the_one_evicted() -> None:
+    counter = JobCallCounter(2, tracked_jobs=2)
+    assert counter.reserve("running") and counter.reserve("finished")
+    assert counter.reserve("running")  # the running job is now the most recent
+    assert counter.reserve("new")  # evicts "finished", the least recently used
+
+    assert (counter.spent("running"), counter.spent("finished"), counter.spent("new")) == (2, 0, 1)
+    assert not counter.reserve("running")
+
+
+@pytest.mark.parametrize("tracked", [0, -1, True, 1.5, None])
+def test_a_counter_that_tracks_no_job_is_refused(tracked: Any) -> None:
+    with pytest.raises(ValueError, match="at least one job"):
+        JobCallCounter(1, tracked_jobs=tracked)
+
+
+def test_a_non_default_tracked_job_bound_is_taken() -> None:
+    counter = JobCallCounter(None, tracked_jobs=1)
+    counter.reserve("a")
+    counter.reserve("b")
+
+    assert counter.spent("a") == 0 and counter.spent("b") == 1
+
+
 def test_a_failed_call_still_counts_against_the_limit() -> None:
     verifier = DoubleVerifier(error=ReferenceVerifierError("provider_failure"))
     bound = client(verifier, limit=1)

@@ -11587,8 +11587,17 @@ class RuntimeSettings(FrozenConfigModel):
                 "reference_verification.provider_id claude books calls in the arm window, which "
                 "counts calls and not SDK attempts: claude.sdk_max_retries must be 0"
             )
-        # The arm window's own per-job cap stays the ledger's rule (the byte-frozen 439 stack keeps
-        # an unlimited ``max_calls_per_job`` beside a finite arm budget), so no fit check here.
+        # The arm ledger keeps its own per-job cap. An unlimited reference limit stays valid beside
+        # a finite arm budget (the byte-frozen 439 stack), and the ledger then cuts the job at its
+        # cap; a FINITE limit the arm cannot hold would be cut silently, so it is refused (fail
+        # closed; PM decision pending user review).
+        if block.max_calls_per_job is not None and not fits_within(
+            block.max_calls_per_job, claude.escalation.budget.max_calls_per_job
+        ):
+            raise ValueError(
+                "claude.escalation.budget.max_calls_per_job cannot hold "
+                "reference_verification.max_calls_per_job"
+            )
         self._require_reference_provider_listed(block.provider_id)
         return self
 
@@ -12883,8 +12892,9 @@ class RuntimeSettings(FrozenConfigModel):
         the stage ``sam_concept``; both send the ENTITY text (never an image) to a third party, so
         both need the cloud policy and a per-job limit the window can hold. A translation is not a
         verdict, so no ``attesting_providers`` entry is needed, but a route that attests a count
-        (``use: attest``) is bound to a qualification report that names its translator, and no
-        report can name a cloud one in this build: ``use: attest`` is refused with a cloud
+        (``use: attest``) is bound to a qualification report that names its translator. The route
+        identity names a cloud translator (provider and model), so a ``qualify_only`` run can
+        qualify it; until a report binds that identity ``use: attest`` is refused with a cloud
         provider (fail closed, decision 555). The Gemini stage is granted exactly when used.
         """
 
@@ -12907,7 +12917,7 @@ class RuntimeSettings(FrozenConfigModel):
         if block.use == "attest":
             raise ValueError(
                 "count_verification.sam.concept_provider_id must be local under use: attest "
-                "(no qualification report binds a cloud translator)"
+                "(inert for attestation until a qualification report binds the cloud translator)"
             )
         if self.policy.allow_cloud is not True:
             raise ValueError("a cloud sam concept provider requires policy.allow_cloud")

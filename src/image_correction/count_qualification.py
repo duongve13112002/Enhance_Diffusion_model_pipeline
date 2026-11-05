@@ -159,6 +159,7 @@ from image_correction.visual_verifier import (
 )
 from image_correction.vlm_provider_ids import (
     LEGACY_PROVIDER_ALIASES,
+    PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
     same_provider,
@@ -1589,6 +1590,22 @@ def route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     )
 
 
+def cloud_translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
+    """A cloud concept provider's translator: its provider and configured model (decision 555,
+    1B). A report that names it binds a ``qualify_only`` run to that exact provider and model;
+    ``use: attest`` stays refused until such a report is bound."""
+
+    sam = None if settings.count_verification is None else settings.count_verification.sam
+    provider = None if sam is None else sam.concept_provider_id
+    if provider == PROVIDER_CLAUDE and settings.claude is not None:
+        return {"provider_id": provider, "model_id": settings.claude.model_id}
+    if provider == PROVIDER_GEMINI and settings.gemini_vlm is not None:
+        return {"provider_id": provider, "model_id": settings.gemini_vlm.model}
+    raise CountQualificationError(
+        "the sam concept provider is not a configured cloud provider (its block is absent)"
+    )
+
+
 def _translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
     """The local VLM that converts the sam route's English concept (316(5), 318): the
     verification provider and model, every vision field that changes a reading and the
@@ -1597,12 +1614,7 @@ def _translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
     selection = settings.verification
     sam = None if settings.count_verification is None else settings.count_verification.sam
     if sam is not None and sam.concept_provider_id not in {None, PROVIDER_LOCAL}:
-        # Decision 555 (1B): a cloud translator is built and tested with doubles, but no report
-        # can name it yet, so no route identity (and no attestation) exists for it.
-        raise CountQualificationError(
-            "the sam route's English concept is converted by the local verifier only "
-            "(a cloud concept provider cannot be qualified in this build)"
-        )
+        return cloud_translator_identity(settings)
     if selection.provider_id != PROVIDER_LOCAL:
         raise CountQualificationError(
             "the sam route's English concept is converted by the local verifier only"

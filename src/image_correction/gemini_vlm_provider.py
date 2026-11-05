@@ -287,6 +287,8 @@ class _PreparedImage:
     mime_type: str
     data: bytes
     sha256: str
+    # What was reviewed and what is sent (digests and sizes), for the job record.
+    transfer: Mapping[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -483,6 +485,7 @@ class GeminiVlmProvider:
     ) -> ProviderReply:
         settings = self._settings
         seen.code = seen.text = None
+        seen.image_transfers = ()
         binding = _JOB_BINDING.get()
         if binding is None:
             # No admission of this job reached this task: nothing is read, reserved or sent.
@@ -559,6 +562,8 @@ class GeminiVlmProvider:
             remaining = min(remaining, deadline - asyncio.get_running_loop().time())
             if remaining <= 0:
                 raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
+            # Recorded when the request goes out: the images are sent whatever the reply holds.
+            seen.image_transfers = tuple(image.transfer for image in prepared.images)
             try:
                 async with asyncio.timeout(remaining):
                     response = await client.aio.models.generate_content(
@@ -767,7 +772,12 @@ class GeminiVlmProvider:
             ):
                 raise ProviderSetupError(f"{IMAGE_UNFIT}: image {index} cannot be fitted")
             fitted.append(
-                _PreparedImage(transferred.media_type, transferred.data, _sha256(transferred.data))
+                _PreparedImage(
+                    transferred.media_type,
+                    transferred.data,
+                    _sha256(transferred.data),
+                    transferred.record.as_dict(),
+                )
             )
         return tuple(fitted)
 

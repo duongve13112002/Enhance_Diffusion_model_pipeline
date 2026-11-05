@@ -26,9 +26,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import json
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from image_correction.concept_selection_schema import (
@@ -90,9 +92,14 @@ _OUTCOME_CODES: Final[Mapping[PlannerAttemptOutcome, str]] = {
     PlannerAttemptOutcome.RESPONSE_FAILURE: "response_failure",
 }
 
-# The original-prompt digest of the job admitted in this context (``None``: none admitted). The
-# worker pool of the model-memory stage copies the context into each task.
-_ADMITTED: ContextVar[str | None] = ContextVar("gemini_generation_admitted", default=None)
+# The original-prompt digest each verifier instance admitted in this context, by the instance's
+# own key (absent: none admitted), so an admission of one verifier (reference, memory, concept)
+# never satisfies another's call. The worker pool of the model-memory stage copies the context
+# into each task. The mapping is replaced, never mutated (a copied context shares it).
+_ADMITTED: ContextVar[Mapping[int, str]] = ContextVar(
+    "gemini_generation_admitted", default=MappingProxyType({})
+)
+_INSTANCE_KEYS = itertools.count(1)
 
 
 def _accept_any(payload: Mapping[str, Any]) -> None:
@@ -138,7 +145,16 @@ class GeminiGenerationVerifier:
         # and USD caps still hold); the ledger reservation enforces it.
         self._role_cap = role_cap
         self._candidate_image = candidate_image
+        self._key = next(_INSTANCE_KEYS)
         self.model_id = provider.model_id
+
+    def _admit(self, digest: str | None) -> None:
+        """Record (or clear, for ``None``) this instance's admission in the calling context."""
+
+        admitted = {key: value for key, value in _ADMITTED.get().items() if key != self._key}
+        if digest is not None:
+            admitted[self._key] = digest
+        _ADMITTED.set(MappingProxyType(admitted))
 
     def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
         """The closed code of a job this verifier may not serve at all, else ``None``.
@@ -148,12 +164,12 @@ class GeminiGenerationVerifier:
         refused job can never ride on the digest of an earlier admitted one.
         """
 
-        _ADMITTED.set(None)
+        self._admit(None)
         if allow_cloud is not True:
             return CLOUD_NOT_ALLOWED
         if not self._provider.job_registered(original_prompt_sha256, self._mode):
             return JOB_NOT_REGISTERED
-        _ADMITTED.set(original_prompt_sha256)
+        self._admit(original_prompt_sha256)
         return None
 
     def __call__(
@@ -166,7 +182,7 @@ class GeminiGenerationVerifier:
         response_schema: Mapping[str, Any],
         timeout_seconds: float,
     ) -> VerifierReply:
-        digest = _ADMITTED.get()
+        digest = _ADMITTED.get().get(self._key)
         if digest is None:
             raise ReferenceVerifierError(JOB_NOT_REGISTERED)
         try:
@@ -286,10 +302,18 @@ class GeminiGenerationVerifier:
         if not reply.identity_verified:
             # Billed, but a reply that does not prove the profile's model supports no verdict.
             raise ReferenceVerifierError(CODE_MODEL_UNVERIFIED, (reply.sha256,), call_id=call_id)
+        # The same job-record fields as the Claude path: the id the caller gave each image beside
+        # the provider's fitted record (digests and sizes). Nothing is recorded for a text-only
+        # call.
+        transfers = tuple(
+            {"image_id": item.image_id, **record}
+            for item, record in zip(images, seen.image_transfers, strict=True)
+        )
         return VerifierReply(
             content=reply.content,
             sha256=reply.sha256,
             model=provider.model_id,
+            image_transfers=transfers,
             call_id=call_id,
         )
 

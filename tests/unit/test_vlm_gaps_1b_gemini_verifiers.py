@@ -27,6 +27,9 @@ from typing import Any
 
 import pytest
 
+import image_correction.claude_reference_verifier as claude_module
+import image_correction.gemini_generation_verifiers as gemini_module
+from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.concept_selection_schema import (
     CLOUD_NOT_ALLOWED,
     JOB_NOT_REGISTERED,
@@ -44,7 +47,7 @@ from image_correction.gemini_generation_verifiers import (
 )
 from image_correction.gemini_vlm_ledger import GeminiVlmCallLedger
 from image_correction.gemini_vlm_manifest import GeminiJobManifest, parse_gemini_job_manifest
-from image_correction.gemini_vlm_provider import GeminiVlmProvider
+from image_correction.gemini_vlm_provider import _JOB_BINDING, GeminiVlmProvider
 from image_correction.gemini_vlm_settings import (
     GEMINI_MODEL_MEMORY_STAGE,
     GEMINI_REFERENCE_VERIFY_STAGE,
@@ -52,7 +55,14 @@ from image_correction.gemini_vlm_settings import (
     GEMINI_VLM_STAGE_MODE_SETS,
     GeminiVlmSettings,
 )
-from image_correction.generation_reference_verification import ReferenceVerifierError
+from image_correction.generation_pipeline_runtime import (
+    model_memory_stage_from_settings,
+    reference_verifier_from_settings,
+)
+from image_correction.generation_reference_verification import (
+    ReferenceVerifierError,
+    VerifierReply,
+)
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.sam_count_route import SAM_CONCEPT_REVISION
@@ -67,10 +77,30 @@ from tests.unit.test_gemini_vlm_provider import (
     response,
     write_key,
 )
+from tests.unit.test_model_memory_stage import (
+    ITEMS as MEMORY_ITEMS,
+)
+from tests.unit.test_model_memory_stage import (
+    candidates as memory_candidates,
+)
+from tests.unit.test_model_memory_stage import (
+    confirmer_stub,
+    settings_stub,
+)
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
 MODEL = fx.MODEL
+
+
+@pytest.fixture(autouse=True)
+def _clean_admission_context() -> Any:
+    # A synchronous ``admission_refusal`` binds the job in the calling context. In a pytest worker
+    # that is the worker's main context, which later asyncio tests copy: reset it after each test.
+    token = _JOB_BINDING.set(None)
+    yield
+    _JOB_BINDING.reset(token)
+
 
 STAGES = (GEMINI_REFERENCE_VERIFY_STAGE, GEMINI_MODEL_MEMORY_STAGE, GEMINI_SAM_CONCEPT_STAGE)
 PREFIXES = {
@@ -372,6 +402,69 @@ def test_two_calls_of_one_job_with_other_texts_are_two_counted_calls(project_tmp
     assert first.call_id != second.call_id and len(harness.rows()) == 2
 
 
+def test_a_reference_image_sent_to_gemini_is_recorded_as_a_transfer(project_tmp: Path) -> None:
+    # A reference image that reaches a third party is in the job record, like the Claude path.
+    harness = rig(project_tmp)
+    verifier = harness.verifier(GEMINI_REFERENCE_VERIFY_STAGE)
+    assert verifier.admission_refusal(allow_cloud=True, original_prompt_sha256=GENERATE_JOB) is None
+    first, second = attachment("ref-1"), attachment("ref-2")
+
+    reply = ask(verifier, images=(first, second))
+
+    assert [item["image_id"] for item in reply.image_transfers] == [first.image_id, second.image_id]
+    for item in reply.image_transfers:
+        assert len(item["transfer_sha256"]) == 64 and item["transfer_bytes"] > 0
+        assert "data" not in item and "base64" not in json.dumps(item)
+
+
+def test_a_call_without_an_image_records_no_transfer(project_tmp: Path) -> None:
+    harness = rig(project_tmp)
+    verifier = harness.verifier(GEMINI_SAM_CONCEPT_STAGE)
+    assert verifier.admission_refusal(allow_cloud=True, original_prompt_sha256=EDIT_JOB) is None
+
+    assert ask(verifier).image_transfers == ()
+
+
+def test_two_verifiers_admit_independently_in_one_context(project_tmp: Path) -> None:
+    # The admission lives in one context variable: it must be keyed per verifier instance, or the
+    # second verifier's admission would overwrite (or satisfy) the first one's.
+    harness = rig(project_tmp)
+    reference = harness.verifier(GEMINI_REFERENCE_VERIFY_STAGE)
+    memory = harness.verifier(GEMINI_MODEL_MEMORY_STAGE)
+    assert (
+        reference.admission_refusal(allow_cloud=True, original_prompt_sha256=GENERATE_JOB) is None
+    )
+
+    # The memory verifier was never admitted in this context: it must not ride on the reference one.
+    with pytest.raises(ReferenceVerifierError) as refused:
+        ask(memory, images=(attachment("candidate-0"),))
+    assert refused.value.code == JOB_NOT_REGISTERED and harness.sent() == 0
+
+    assert memory.admission_refusal(allow_cloud=False, original_prompt_sha256=GENERATE_JOB)
+    # Refusing the memory verifier leaves the reference verifier's admission intact.
+    assert json.loads(ask(reference, images=(attachment(),)).content) == {"verdict": "keep"}
+    assert harness.rows() == [("job-1", "generate", GEMINI_REFERENCE_VERIFY_STAGE)]
+
+
+def test_concurrent_jobs_in_separate_contexts_keep_their_own_admission(project_tmp: Path) -> None:
+    harness = rig(project_tmp)
+    verifier = harness.verifier(GEMINI_REFERENCE_VERIFY_STAGE)
+
+    def admitted_job(digest: str, owner: str) -> Any:
+        assert verifier.admission_refusal(allow_cloud=True, original_prompt_sha256=digest) is None
+        return ask(verifier, images=(attachment(owner),), owner=owner)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(contextvars.copy_context().run, admitted_job, GENERATE_JOB, "job-1"),
+            pool.submit(contextvars.copy_context().run, admitted_job, SECOND_GENERATE_JOB, "job-2"),
+        ]
+        replies = [future.result() for future in futures]
+
+    assert all(json.loads(reply.content) == {"verdict": "keep"} for reply in replies)
+    assert sorted(row[0] for row in harness.rows()) == ["job-1", "job-2"]
+
+
 # --- construction and composition ------------------------------------------------------------
 
 
@@ -415,6 +508,111 @@ def test_a_verifier_serves_only_its_three_stages(project_tmp: Path) -> None:
             role_cap=None,
             candidate_image=False,
         )
+
+
+class ClaudeConfirmerDouble:
+    """Labelled double of the metered Claude confirmer: always recognises, books nothing."""
+
+    model = "claude-haiku-5-5"
+
+    def admission_refusal(self, **_: Any) -> str | None:
+        return None
+
+    def __call__(self, **_: Any) -> VerifierReply:
+        text = json.dumps({"verdict": "recognised"})
+        return VerifierReply(text, hashlib.sha256(text.encode()).hexdigest(), self.model, (), "c-1")
+
+
+def test_the_memory_factory_composes_a_gemini_confirmer_that_runs_through_the_real_pool(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The pool copies the caller's context per task; the Gemini admission lives in that context.
+    harness = rig(project_tmp)
+    seen: dict[str, Any] = {}
+
+    def build(resolved: Any, *, stage: str, role_cap: int | None, **_: Any) -> Any:
+        seen.update(stage=stage, role_cap=role_cap)
+        return harness.verifier(
+            stage, response(json.dumps({"verdict": "recognised"})), role_cap=role_cap
+        )
+
+    monkeypatch.setattr(gemini_module, "gemini_generation_verifier_from_settings", build)
+    monkeypatch.setattr(
+        claude_module,
+        "claude_reference_verifier_from_settings",
+        lambda *_, **__: ClaudeConfirmerDouble(),
+    )
+
+    stage = model_memory_stage_from_settings(
+        settings_stub(
+            "on", confirmer_stub("gemini", MODEL), confirmer_stub("claude", "claude-haiku-5-5")
+        ),
+        stage_contexts={},
+        ledger=None,
+    )
+
+    assert stage is not None
+    # The profile's per-job limit (12) is divided over the two confirmers.
+    assert seen == {"stage": GEMINI_MODEL_MEMORY_STAGE, "role_cap": 6}
+    stored = stage.confirm(
+        job_id="job-1",
+        allow_cloud=True,
+        ledger_sha256="a" * 64,
+        original_prompt_sha256=GENERATE_JOB,
+        items=MEMORY_ITEMS,
+        candidates=memory_candidates(),
+        remaining=lambda: 60.0,
+        cancelled=lambda: False,
+    )
+    assert stored["status"] == "confirmed" and stored["calls"] == 4
+    assert harness.rows() == [("job-1", "generate", GEMINI_MODEL_MEMORY_STAGE)] * 2
+
+    # A job the manifest does not list is refused before any call, through the same pool.
+    refused = stage.confirm(
+        job_id="job-2",
+        allow_cloud=True,
+        ledger_sha256="a" * 64,
+        original_prompt_sha256=EDIT_JOB,
+        items=MEMORY_ITEMS,
+        candidates=memory_candidates(),
+        remaining=lambda: 60.0,
+        cancelled=lambda: False,
+    )
+    assert refused["status"] == "not_confirmed" and len(harness.rows()) == 2
+
+
+def test_the_reference_factory_composes_the_gemini_verifier_with_its_limit_and_admission(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = rig(project_tmp)
+    seen: dict[str, Any] = {}
+
+    def build(resolved: Any, *, stage: str, role_cap: int | None, **_: Any) -> Any:
+        seen.update(stage=stage, role_cap=role_cap)
+        return harness.verifier(stage, role_cap=role_cap)
+
+    monkeypatch.setattr(gemini_module, "gemini_generation_verifier_from_settings", build)
+    block = SimpleNamespace(mode="on", provider_id="gemini", max_calls_per_job=3)
+    resolved = SimpleNamespace(
+        settings=SimpleNamespace(
+            generation_pipeline=SimpleNamespace(
+                retrieval=SimpleNamespace(reference_verification=block)
+            ),
+            verification=SimpleNamespace(attesting_providers=("gemini",)),
+        )
+    )
+
+    verifier, rule = reference_verifier_from_settings(
+        resolved, local_context=lambda: None, ledger=None
+    )
+
+    assert seen == {"stage": GEMINI_REFERENCE_VERIFY_STAGE, "role_cap": 3}
+    assert rule == verifier.admission_refusal  # type: ignore[attr-defined]
+    assert rule(allow_cloud=True, original_prompt_sha256=GENERATE_JOB) is None  # type: ignore[misc]
+
+    resolved.settings.verification.attesting_providers = ("local",)
+    with pytest.raises(ClaudeSetupError, match="reference_verifier_not_listed"):
+        reference_verifier_from_settings(resolved, local_context=lambda: None, ledger=None)
 
 
 def _resolved(*, listed: tuple[str, ...], stages: tuple[str, ...], enabled: bool = True) -> Any:

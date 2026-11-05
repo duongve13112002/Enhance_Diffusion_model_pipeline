@@ -12,15 +12,17 @@ limit, with no image, one counted provider call and no repair. A failed, refused
 unverified call has no reply (``sam_concept_vlm_failed``); a reply that does not validate keeps
 its owned raw response (``sam_concept_reply_invalid``). Nothing falls back to another provider.
 
-A translation is not a verdict, so it needs no ``verification.attesting_providers`` entry; but a
-count route that attests is bound to a qualification report naming its translator, and no report
-can name a cloud translator in this build, so the loader refuses ``use: attest`` with a cloud
-concept provider and ``count_qualification`` refuses to build such a route identity.
+A translation is not a verdict, so it needs no ``verification.attesting_providers`` entry. A count
+route that attests is bound to a qualification report naming its translator. The route identity
+names a cloud translator (provider and model), so a ``qualify_only`` run can qualify it; until a
+report binds that identity the loader refuses ``use: attest`` with a cloud concept provider, so
+the cloud concept path is inert for attestation.
 """
 
 from __future__ import annotations
 
 import hashlib
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -53,6 +55,9 @@ CODE_CALL_CAP: Final = "sam_concept_call_cap_reached"
 CODE_REPLY_INVALID: Final = "sam_concept_reply_invalid"
 CODE_PROVIDER_FAILED: Final = "sam_concept_provider_failed"
 CODE_NOT_ADMITTED: Final = "sam_concept_job_not_admitted"
+# Safety-bound: the memory bound of the per-job call table (a job is a few bytes; the oldest
+# job leaves a full table, and a job that many starts old has ended).
+MAX_TRACKED_JOBS: Final = 4096
 
 
 class ConceptVerifier(Protocol):
@@ -84,10 +89,15 @@ class JobCallCounter:
     ``concept_max_calls_per_job`` for every provider the same way, before the call is sent. A
     call is booked when it is attempted, so a failed call still counts."""
 
-    def __init__(self, limit: int | None) -> None:
+    def __init__(self, limit: int | None, *, tracked_jobs: int = MAX_TRACKED_JOBS) -> None:
+        if type(tracked_jobs) is not int or tracked_jobs < 1:
+            raise ValueError("the counter tracks at least one job")
         self._limit = limit
+        self._tracked_jobs = tracked_jobs
         self._lock = Lock()
-        self._spent: dict[str, int] = {}
+        # Least recently used first. The oldest job leaves when more than ``tracked_jobs`` are
+        # held: the table stays bounded over a service lifetime (a job that old has long ended).
+        self._spent: OrderedDict[str, int] = OrderedDict()
 
     def reserve(self, job_id: str) -> bool:
         with self._lock:
@@ -95,6 +105,9 @@ class JobCallCounter:
             if not admits(spent + 1, self._limit):
                 return False
             self._spent[job_id] = spent + 1
+            self._spent.move_to_end(job_id)
+            while len(self._spent) > self._tracked_jobs:
+                self._spent.popitem(last=False)
             return True
 
     def spent(self, job_id: str) -> int:
@@ -218,19 +231,23 @@ def _request_sha256(provider_id: str, model_id: str, prompt: RenderedVlmPrompt) 
 
 
 def cloud_translator_identity(resolved: ResolvedRuntimeSettings) -> dict[str, Any]:
-    """The identity a cloud concept provider is held to (provider, model, booked role or stage).
+    """The translator identity of a cloud concept provider (provider and configured model).
 
-    It names the translator in a reading's concept record. It is not a qualified route identity:
-    ``count_qualification`` refuses a cloud translator, so nothing attests with it."""
+    One source with the route identity (``count_qualification.cloud_translator_identity``), so a
+    qualification report that names it and a reading that carries its digest agree."""
 
-    sam = _sam_block(resolved)
-    provider = sam.concept_provider_id
-    if provider == PROVIDER_CLAUDE and resolved.settings.claude is not None:
-        return {"provider_id": provider, "model_id": resolved.settings.claude.model_id}
-    gemini = resolved.settings.gemini_vlm
-    if provider == PROVIDER_GEMINI and gemini is not None:
-        return {"provider_id": provider, "model_id": gemini.model}
-    raise ValueError("the sam concept provider is not a configured cloud provider")
+    from image_correction.count_qualification import (
+        CountQualificationError,
+    )
+    from image_correction.count_qualification import (
+        cloud_translator_identity as route_translator_identity,
+    )
+
+    _sam_block(resolved)
+    try:
+        return route_translator_identity(resolved.settings)
+    except CountQualificationError as error:
+        raise ValueError(str(error)) from None
 
 
 def _sam_block(resolved: ResolvedRuntimeSettings) -> Any:
