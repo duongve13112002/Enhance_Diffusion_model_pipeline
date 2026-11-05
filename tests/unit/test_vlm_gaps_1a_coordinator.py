@@ -31,8 +31,8 @@ from test_claude_count_attestation import (
     assert_passed,
     decodable,
     reasons,
+    stored_source,
 )
-from test_claude_count_attestation import stored_source  # noqa: F401  (pytest fixture)
 from test_count_attestation import SERVICE, assert_g17, count_plan, counted_result
 
 from image_correction.candidate_coordinator import CandidateCoordinator, CandidateExecutionContext
@@ -48,6 +48,9 @@ from image_correction.count_route_reading import (
 )
 from image_correction.gemini_count_route import GeminiCountBudgetRefusedError
 from image_correction.visual_verifier import VisualVerificationRequest
+
+# Imported pytest fixtures, named here so the import is used.
+_FIXTURES = (stored_source,)
 
 GEMINI = ("gemini", "gemini-test-model")
 JOB_DIGEST = hashlib.sha256(JOB_PROMPT.encode("utf-8")).hexdigest()
@@ -147,7 +150,7 @@ async def run_gemini(project_tmp: Path, job_id: str, reader: ManifestReader) -> 
 @pytest.mark.asyncio
 async def test_a_registered_gemini_read_is_handed_the_jobs_original_prompt_digest(
     project_tmp: Path,
-    stored_source: dict[str, Any],  # noqa: F811
+    stored_source: dict[str, Any],
 ) -> None:
     reader = manifest_reader(frozenset({JOB_DIGEST}))
 
@@ -163,7 +166,7 @@ async def test_a_registered_gemini_read_is_handed_the_jobs_original_prompt_diges
 @pytest.mark.asyncio
 async def test_the_verifier_call_text_hash_is_a_foreign_digest_and_is_refused_before_a_call(
     project_tmp: Path,
-    stored_source: dict[str, Any],  # noqa: F811
+    stored_source: dict[str, Any],
 ) -> None:
     # The attempt-1 defect: the coordinator handed over ``visual.provenance.prompt_sha256``. A
     # manifest that holds only that hash (or any digest but the job's) must not admit the read.
@@ -183,7 +186,7 @@ async def test_the_verifier_call_text_hash_is_a_foreign_digest_and_is_refused_be
 @pytest.mark.asyncio
 async def test_a_claude_reading_is_never_attested_by_the_gemini_route(
     project_tmp: Path,
-    stored_source: dict[str, Any],  # noqa: F811
+    stored_source: dict[str, Any],
 ) -> None:
     # B-F4 / M3: the reader provider is held equal to the qualified provider. A reading from the
     # other cloud provider (even a registered, otherwise valid one) keeps G17.
