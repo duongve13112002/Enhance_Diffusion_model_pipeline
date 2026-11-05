@@ -116,3 +116,79 @@ Broad run (520 files, `-n 2`, 4182 s): **39067 passed, 102 skipped (Windows syml
 ## Scratch
 
 `.tmp/review-a/` (scripts, logs, `mut/` copy, basetemps) removed at handoff except this report.
+
+---
+
+## Delta re-review of fix round 1 (RETEST, commit e6c8b4cb on 618c9940; section 0.16 only)
+
+Reviewer: Sonnet 5.5 (read-only on code, decision 112 step 4). R-IDs: R-261, R-236.
+
+### Step 0
+
+Unknowns: (1) does each A and B finding hold as a class; (2) does the carrier rule match decision 562; (3) can `replaced_entity_ids` exempt an entity that is still present and unrelated; (4) can `edit_entry` be bypassed; (5) regressions in the changed lines.
+Plan: read `git diff 618c9940..e6c8b4cb` (src), probe the two predicates on real ledgers, run the delta tests through `test_slot.py` (`-n 2`), `explore` on the property tests, 3 mutants on a scratch copy.
+Finish line: each finding has a verdict, both probes answered, PASS or FAIL.
+
+### Verdict: **FAIL** (2 P2, 1 P3 note)
+
+The two P2 are the same bug classes as the first round, one sibling each: the carrier is "any flagged negative of the segment", and the replaced-entity rule is "same text". Both are reproduced at ledger level and need a structural clause, not a word list.
+
+### Findings
+
+**D1 (P2, reproduced; downstream reasoned): `replaced_entity_ids` exempts every same-text entity, so a still-present unrelated entity becomes inapplicable and unpreserved.**
+- File:line `src/image_correction/requirement_reconciliation.py:118-145` (`replaced_entity_ids`); read by `observation_audit.py` (`preservation_goals`), `support_assembly.frozen_requirements`, `auto_reference_synthesis._preserve_list`, `correction_pipeline.py` (validator), `visual_composition.py`, `reviewed_authorizations.py`.
+- Probe `.tmp/review-a2/probe1.py` (real ledger builder, `edit_instruction=True`), prompt "Replace the cup with a vase.\nKeep the cup on the right.": entity "cup" (line 1), entity "a vase", flagged negative "cup" (depends on the line-1 cup), flagged event "Replace"; entity "cup" (line 2). Answers: negative and vase violated, rest satisfied. Observed: `replaced_entity_ids` = BOTH cup entities; `preservation_goals` = the default line only ("all image content that the change instruction does not name"), so "the cup on the right" is not preserved and `frozen_requirements` would freeze it `applicable=False` (the verifier must answer `not_applicable`). Expected: only the cup the negative depends on is exempt; the kept cup stays preserved and checked.
+- Second shape (generation job, fold off, ordinary unflagged negative): "A dog on a sofa.\nNo dog on the floor." entity "dog" (satisfied) + negative "dog" (violated): observed `replaced_entity_ids` = the required "dog" entity. The rule is global (no job-kind or `requested_edit` gate, and plan rows carry neither), so a generation-correction job loses the presence check of a prompt entity whenever a same-text negative is violated.
+- Impact (reasoned from the code above): after an edit that also removes the kept object, the post-edit gate cannot see it: it is not in the preserve list and its row is frozen inapplicable. A passed edit with a deleted object the user said to keep; for the generation job a required entity can vanish unnoticed. This is the check the brief named (a still-present unrelated entity made inapplicable).
+- Minimal fix (structural): exempt an entity only if it is listed in the violated negative's `depends_on` AND that negative's id is in an edit's `requirement_ids` (the same `edit_ids` gate Q1A uses); the plan `Requirement` already carries `depends_on` and `plan.edits[*].requirement_ids`. EDIT10/EDIT9 keep working (the respanned negative depends on the bowl entity, P1b output shows the same link for the cup).
+- Tracked test: none (`test_replaced_entity_ids_names_only_a_satisfied_entity_of_a_violated_negative` has one entity per text and no unflagged or unslated negative). Add: two same-text entities, one linked.
+
+**D2 (P2, reproduced at ledger level; downstream reasoned): `_order_has_carrier` accepts a flagged negative that carries ANOTHER order of the same segment (sibling of A-F1).**
+- File:line `requirement_ledger.py:2155-2176` (`_order_has_carrier`), fold gate at `:2280`. The remove/replace branch is `any(provider_authored negative with requested_edit in the same segment)`, not a negative tied to this event.
+- Probe `.tmp/review-a2/probe2.py`, edit job: "Replace the cup with a vase and remove the hat." Rows: entities the cup / a vase / the hat, flagged negative "the cup", flagged event "Replace" (deps cup, vase), flagged event "remove" (object_remove, deps hat), NO negative for the hat. Observed: `folded [('edit_verb_event', 0, 7), ('edit_verb_event', 32, 38)]`; remaining ledger has entity "the hat" and no removal carrier (the unfolded control keeps the event). Control C0 (a flagged negative "the hat" present) folds the same two events, as intended. Expected: the "remove" event stays (its own order has no carrier), job to review.
+- Impact: the hat entity audits SATISFIED, nothing orders its removal, so a two-order prompt can end as an attested edit that did one of two orders (reasoned from `requirement_reconciliation.py` NO_OP and `support_assembly` paths, the same chain as first-round F1). Multi-clause edits are normal prompts, and the real Haiku edit8 shape flags the event only.
+- Decision 562 reads "a flagged negative FOR remove/replace" for the event; "of its segment" is the PM's narrowing, not enough.
+- Minimal fix: the carrier negative's span must contain or equal one of the event's declared dependency entity spans (or the negative's own dependency key must be one of them); for `object_add` keep "non-event `object_add` requirement whose span is one of the event's dependency entities". EDIT10/EDIT9 still fold (event "Đổi" depends on the bowl entity, the negative covers it).
+- Tracked test: none (`test_a_carrier_in_another_segment_is_not_a_carrier` covers segments, not two orders in one segment). Add the C1 shape.
+
+**D3 (P3, note, not a code defect): decision 562 second sentence.** The decision text (archive `DECISIONS_INDEX-applied-20261031b.md:19`) says to FIX, not merely accept, (a) the wrongly flagged depicted action and (b) the unmeasured V22 wording, "by experiment". Section 0.16 lists both as accepted residuals (B-F2, B-F9) and the brief for this review treats them as listed residuals, so I do not fail on them; the PM should confirm that the user's instruction is satisfied by that listing, or order the experiment.
+
+### First-round findings, verdict by class
+
+| Finding | Verdict |
+|---|---|
+| A-F1 / B-F1 event-only flag drops the order | Fixed for the single-order case (`test_a_flagged_event_that_is_the_only_carrier_of_a_removal_stays`, edit8 test; mutant M1 killed). Sibling not fixed: D2. |
+| A-F2 / B-F1 number word, exception, new object lost in the re-span | Fixed: every letter or digit outside the target must lie in a flagged same-segment command event (`_only_command_words_remain`). Probed by reading plus tests (en, vi, zh); mutant M2 (check off) killed. Residual by design: a planner that flags the exception word itself as a command event. |
+| A-F3 / B-F7 `edit_job` on the generic route | Fixed: `submit(..., *, edit_entry)` requires `(edit_job is not None) == edit_entry`; HTTP route calls it positionally without the keyword (keyword-only, so cannot be passed), `submit_in_process` refuses a marked request, `edit_job` sits on `_CorrectionRequestBase` (V06 included). Other callers: only `edit_e2e_service.py:240` (AST test). A reviewed child is built inside the runtime from an admitted parent, not through `submit`. Mutant M3 (check off) killed. Not bypassable by the routes I traced. |
+| A-F4 / B-F4 docs | Fixed: V22 in `prompts/README.md`, `contracts/*`, `merged-vlm.md`; remaining "V21" mentions are history. |
+| A-F5 / B-F3 scripts and Unicode | Fixed as tests (table in `test_ledger_fold_carrier.py`: zh, ja, ar, he, th, NFD vi, ZWSP, ZWJ, bidi, astral, full-width, cross-segment, empty, one-word, 512 cap). |
+| N1 / B-F8 swapped-out entity stays mandatory | Fixed for the single-entity shape (replay: faithful edit passes, unchanged bowl does not), but the rule over-reaches: D1. |
+| B-F5 `_preserve_list` parity | Fixed (shares `pending_ids_from_rows` and `replaced_entity_ids`; test pins equality with the plan). Inherits D1. |
+| B-F6 folded record on a blocked binder | Fixed (`folded_fragments=()` under the same `binding_` predicate that empties the requirements; no non-blocking `binding_` code exists, lines 178-199). |
+| B-F10 / RB1 repair hold containment | Fixed (parametrised test on overlap vs containment). |
+| RB2 atomic limit | No code change, test pins that a span above the limit is never credited. Accepted. |
+| B-F2, B-F9 | Listed residuals (D3 note). |
+
+### Regression check of the changed lines
+
+No regression found in: `pending_ids_from_rows` (same logic as before over rows; Q1A tests pass), `plan_inapplicable_requirement_ids` (one rule at the three binding sites, agreement test passes), `frozen_requirements` (unchanged outcome when no violated negative has a same-text entity: `test_a_plan_without_a_violated_negative_freezes_every_row_applicable`), `edit_e2e_service` (the only caller of `edit_entry=True`). The regression exposure is the global reach of D1.
+
+### Checks run (e6c8b4cb bytes, all through `test_slot.py`, `-n 2`, private basetemp under `.tmp/review-a2/`)
+
+| Check | Result |
+|---|---|
+| Slice 1: `test_ledger_fold`, `_carrier`, `_classes`, `_marker`, `test_planner_flag_replay`, `test_planner_binding` (+`_invariants`, `_live_fix`), `test_edit_e2e_service`, `test_requirement_ledger`, `test_requirement_reconciliation`, `test_observation_audit`, `_not_applicable`, `_verify`, `test_support_assembly`, `test_visual_composition` | 565 passed (98 s) |
+| Slice 2: `test_requirement_planner`, `_pins`, `_runtime`, `test_auto_reference_synthesis`, `_off_golden`, `test_correction_jobs_api`, `test_correction_pipeline` (+`_validation`), `test_reviewed_authorizations` (+`_bindings`), `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, `test_object_fit_config`, `test_call_limit_null`, `test_audit_plan` (+`_count`), `test_planner_wf_fix`, `test_r3_e2e_edit_driver`, `test_generation_correction_adapter` | 1707 passed (1106 s, 1 warning) |
+| Hypothesis `--hypothesis-profile=explore` on `test_ledger_fold_classes`, `_carrier`, `test_planner_binding_invariants` | 156 passed |
+| Probes `probe1.py`, `probe2.py` (CPU, no model) | D1, D2 reproduced |
+| Mutants (scratch copy, three fold files, `-x`): M1 `_order_has_carrier` always True; M2 residue check off; M3 `edit_entry` check off | all 3 KILLED |
+
+Not rerun by design: the configs sweep and full regression (the PM's sweep is PARTIAL by its own record, covered by the batch merge test and CI). Of the 301 test files that import a changed module I ran the 36 above; the other importers are `not_run` here. Ruff/mypy: `not_run` (the author ran them once, no concrete suspicion). Live V22 behaviour, a real post-edit verifier on a real candidate, and the Images Edit HTTP route against a live service: `not_run`.
+
+### Configuration audit rows (0.16)
+
+Accepted as protocol-bound: `_order_has_carrier`, `_only_command_words_remain` (no profile value, no word list), `edit_entry` (keyword default False), `edit-v1` literal, `isalnum` test. `replaced_entity_ids` is classed protocol-bound but is a behaviour with a global scope and a text-equality identity: classify it `defect` until D1 is fixed.
+
+### Scratch (delta review)
+
+`.tmp/review-a2/` removed at handoff.
