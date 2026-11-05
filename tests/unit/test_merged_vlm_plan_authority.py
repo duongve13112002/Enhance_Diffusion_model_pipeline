@@ -308,6 +308,7 @@ def test_plan_authority_is_strictly_gated_by_the_trusted_predicate(
     original = natural(text)
 
     binding = bind_merged_plan(
+        edit_instruction=False,
         original=original,
         enhanced=None,
         payload=payload,

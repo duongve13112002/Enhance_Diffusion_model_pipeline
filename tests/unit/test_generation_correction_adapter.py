@@ -837,6 +837,7 @@ def invocation_for(root: Path, submission: Any, source: bytes) -> CorrectionGate
         declared_format=PromptFormat.TAGS,
     )
     planning = RequirementPlanningInvocation(
+        edit_instruction=False,
         request_id=request.request_id,
         allow_cloud=request.policy.allow_cloud,
         original_prompt=original,

@@ -87,6 +87,7 @@ def _job_ledger(job: dict[str, Any]) -> RequirementLedger:
         }
     )
     result = ledger_from_planner_payload(
+        edit_instruction=False,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         original=original,

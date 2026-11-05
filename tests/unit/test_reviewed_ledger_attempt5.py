@@ -687,6 +687,7 @@ def _stale_construct(
 
     del policy
     ledger = ledger_from_planner_payload(
+        edit_instruction=False,
         original=original,
         enhanced=enhanced,
         payload=proposal.payload,

@@ -129,6 +129,7 @@ def gate_invocation(project_tmp: Path, correction_request: CorrectionRequest, so
         declared_format=PromptFormat.TAGS,
     )
     planning = RequirementPlanningInvocation(
+        edit_instruction=False,
         request_id=correction_request.request_id,
         allow_cloud=correction_request.policy.allow_cloud,
         original_prompt=original,

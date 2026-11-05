@@ -205,6 +205,7 @@ async def v08_planning_evidence(
         }
     )
     planning = RequirementPlanningInvocation(
+        edit_instruction=False,
         request_id=request.request_id,
         allow_cloud=request.policy.allow_cloud,
         original_prompt=build_prompt_envelope(

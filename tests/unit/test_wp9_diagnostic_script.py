@@ -62,6 +62,7 @@ def test_original_natural_language_prompt_requires_review_for_uncovered_connecti
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
     ledger = ledger_from_planner_payload(
+        edit_instruction=False,
         original=original,
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(json.loads(valid_payload())),

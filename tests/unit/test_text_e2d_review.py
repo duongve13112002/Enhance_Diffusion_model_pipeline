@@ -78,6 +78,7 @@ def tight_ledger(text: str, items: list[Any]) -> Any:
     """A ledger under a strict coverage rule: any uncovered word run needs review."""
 
     return ledger_from_planner_payload(
+        edit_instruction=False,
         original=env(text),
         enhanced=None,
         payload=payload(items),

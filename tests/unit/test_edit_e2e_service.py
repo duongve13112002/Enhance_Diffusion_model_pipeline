@@ -132,7 +132,8 @@ class FakeDispatcher:
         self.cancel_errors: list[Exception] = []
         self.cancel_etags: list[str] = []
 
-    async def submit(self, envelope: Any, source: bytes, actor_id: str) -> Any:
+    async def submit(self, envelope: Any, source: bytes, actor_id: str, *, edit_entry: bool) -> Any:
+        assert edit_entry is True  # decision 562: the Images Edit entry says so
         self.submitted.append((envelope, source, actor_id))
         job_id = envelope.request.request_id
         if self.submit_error is not None:
@@ -313,6 +314,8 @@ def test_a_submission_sends_the_case_request_once() -> None:
     assert "policy" in request.model_fields_set and request.policy.max_extra_vlm_calls == 0
     assert request.output_dir == "runs/e2e-edit/run-1/edit-a/correction"
     assert dict(request.upstream_metadata)["case_id"] == "edit-a"
+    # Decision 561: the Images Edit entry types its job as an edit job.
+    assert request.edit_job == "edit-v1" and request.edit_instruction is True
 
 
 @pytest.mark.parametrize(
@@ -387,9 +390,9 @@ def test_a_refusal_that_may_have_left_a_job_running_is_ambiguous(unreadable: boo
         dispatcher.leave_job = None
         original = dispatcher.submit
 
-        async def failing(*args: Any) -> Any:
+        async def failing(*args: Any, **kwargs: Any) -> Any:
             store.fail_get = True
-            return await original(*args)
+            return await original(*args, **kwargs)
 
         dispatcher.submit = failing  # type: ignore[method-assign]
     with pytest.raises(EditServiceError) as caught:

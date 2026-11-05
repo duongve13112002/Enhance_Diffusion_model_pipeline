@@ -237,7 +237,9 @@ class CorrectionEditService:
 
         envelope = self._envelope(submission)
         try:
-            admitted = await self._dispatcher.submit(envelope, submission.source_bytes, actor_id)
+            admitted = await self._dispatcher.submit(
+                envelope, submission.source_bytes, actor_id, edit_entry=True
+            )
         except CorrectionAuthenticationError:
             # The key is another actor's job: nothing of this run was started.
             raise EditRefusedError("edit_job_forbidden") from None
@@ -310,6 +312,8 @@ class CorrectionEditService:
                 provider_profile_id=settings.provider_profile_id,
                 output_dir=submission.output_dir,
                 upstream_metadata=dict(submission.upstream_metadata),
+                # The Images Edit entry types its job as an edit job (decision 561).
+                edit_job="edit-v1",
             )
             return CorrectionJobSubmissionEnvelope(
                 idempotency_key=submission.request_id,

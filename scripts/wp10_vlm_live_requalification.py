@@ -238,6 +238,7 @@ def _gate_invocation(
         allow_cloud=False,
         original_prompt=original,
         enhanced_prompt=None,
+        edit_instruction=request.edit_instruction,
         source_image=PlannerImage(
             image_id=request.source_image_id,
             sha256=request.source_sha256,

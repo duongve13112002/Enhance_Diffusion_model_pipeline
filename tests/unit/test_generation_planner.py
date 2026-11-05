@@ -121,6 +121,7 @@ def text_only_invocation(
 ) -> RequirementPlanningInvocation:
     # The production format router, so structured prompts take the structured shortcut.
     return RequirementPlanningInvocation(
+        edit_instruction=False,
         request_id="gen-planner-1",
         allow_cloud=allow_cloud,
         original_prompt=build_verified_prompt_envelope(
@@ -202,6 +203,7 @@ def run(coroutine: Any) -> Any:
 def test_source_image_field_is_required_but_nullable() -> None:
     with pytest.raises(ValidationError):
         RequirementPlanningInvocation(  # type: ignore[call-arg]
+            edit_instruction=False,
             request_id="gen-planner-1",
             allow_cloud=False,
             original_prompt=envelope(PROSE),
@@ -218,6 +220,7 @@ def test_text_only_invocation_keeps_prompt_role_rules(case: str) -> None:
     )
     with pytest.raises(ValueError, match="enhanced prompt"):
         RequirementPlanningInvocation(
+            edit_instruction=False,
             request_id="gen-planner-1",
             allow_cloud=False,
             original_prompt=envelope(PROSE),

@@ -187,6 +187,7 @@ def count_ledger(
         }
     )
     ledger = ledger_from_planner_payload(
+        edit_instruction=False,
         original=envelope,
         enhanced=None,
         payload=payload,

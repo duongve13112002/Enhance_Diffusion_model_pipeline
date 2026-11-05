@@ -111,6 +111,8 @@ async def plan_generation_prompt(
         original_prompt=original,
         enhanced_prompt=None,
         source_image=None,
+        # Generation never edits a prompt-described image (decision 561).
+        edit_instruction=False,
         escalation_job_id=escalation_job_id,
     )
     ledger = (await service.plan(invocation)).ledger

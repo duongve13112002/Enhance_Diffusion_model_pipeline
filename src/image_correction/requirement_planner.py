@@ -70,10 +70,12 @@ from image_correction.requirement_ledger import (
     build_structured_requirement_ledger,
     carry_unbound_text,
     escalation_failure_code_matches_outcome,
+    flagged_event_spans,
     flagged_negative_spans,
     ledger_from_planner_payload,
     qwen_failure_code_matches_outcome,
     repair_changes_text,
+    repair_raises_edit_command,
     repair_raises_edit_flag,
     require_attempt_evidence,
     resolve_planner_payload,
@@ -89,7 +91,7 @@ from image_correction.vlm_provider_ids import (
 )
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
-PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V21"
+PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V22"
 # Protocol-bound diagnostic code of a repair that dropped or re-typed a first-reply item.
 REPAIR_DROPPED_REQUIREMENT_CODE = "planner_repair_dropped_requirement"
 # T-E2d: a repair added, moved, widened, re-polarised or dropped a text carrier of the first reply.
@@ -234,6 +236,10 @@ class RequirementPlanningInvocation(PlannerModel):
     original_prompt: PromptEnvelope
     enhanced_prompt: PromptEnvelope | None = None
     source_image: PlannerImage | None
+    # Decision 561: True only for an Images Edit job (the request's typed ``edit_job``); no
+    # default, so a caller that cannot know says False explicitly. Read only by the
+    # edit-fragment fold of the ledger.
+    edit_instruction: StrictBool
     # Decision 236 job whose escalation caps and window entry every role shares; a
     # service with escalation refuses an invocation without one (never per-call ids).
     escalation_job_id: RegistryId | None = None
@@ -1326,6 +1332,7 @@ class RequirementPlannerService:
                 max_atomic_excerpt_units=self._max_atomic_excerpt_units,
                 min_blocking_uncovered_run_units=self._min_blocking_uncovered_run_units,
                 max_uncovered_unit_fraction=self._max_uncovered_unit_fraction,
+                edit_instruction=invocation.edit_instruction,
             )
         except (ValueError, ValidationError):
             outcome = PlannerAttemptOutcome.DOMAIN_FAILURE
@@ -1356,6 +1363,12 @@ class RequirementPlannerService:
                     max_atomic_excerpt_units=self._max_atomic_excerpt_units,
                 ),
                 _reply_text_carriers(
+                    invocation.original_prompt,
+                    previous_content,
+                    max_response_bytes=self._max_response_bytes,
+                    max_atomic_excerpt_units=self._max_atomic_excerpt_units,
+                ),
+                flagged_events=_reply_flagged_events(
                     invocation.original_prompt,
                     previous_content,
                     max_response_bytes=self._max_response_bytes,
@@ -1462,6 +1475,9 @@ class FirstReplyBindings(NamedTuple):
     # it was unreadable (no baseline, a recorded residual shared with R-259), an empty carrier
     # set when it named no text.
     text_carriers: TextBaseline | None = None
+    # Decision 561: the spans of the first reply's event items flagged ``edit_command``; a
+    # repair may keep a fold of one, never raise the flag on another event.
+    flagged_events: frozenset[tuple[int, int]] = frozenset()
 
 
 def _unmet_obligations(
@@ -1548,6 +1564,7 @@ def _hold_repair_to_first_reply(
         _unmet_obligations(bindings.obligations, repaired.requirements)
         or _retagged_entities(bindings.entity_kinds, repaired.requirements)
         or repair_raises_edit_flag(bindings.flagged_negatives, repaired.requirements)
+        or repair_raises_edit_command(bindings.flagged_events, repaired.folded_fragments)
     )
     if not dropped and repair_changes_text(bindings.text_carriers, original, repaired.requirements):
         return _review_ledger(
@@ -1646,6 +1663,26 @@ def _reply_flagged_negatives(
     return flagged_negative_spans(
         original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
+
+
+def _reply_flagged_events(
+    original: PromptEnvelope,
+    content: str | None,
+    *,
+    max_response_bytes: int,
+    max_atomic_excerpt_units: int,
+) -> frozenset[tuple[int, int]]:
+    """Return the spans of the readable reply's event items that carry ``edit_command``."""
+
+    payload: RequirementPlannerPayload | None = None
+    if content is not None:
+        try:
+            payload = RequirementPlannerPayload.model_validate(
+                parse_single_json_object(content, max_response_bytes)
+            )
+        except (JsonStructureError, ValidationError, QwenClientError):
+            payload = None
+    return flagged_event_spans(original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units)
 
 
 def _reply_text_carriers(
@@ -1761,9 +1798,9 @@ def _render_illustrations() -> str:
 
 
 _PLANNER_SYSTEM_TEXT = (
-    "Extract every visual requirement of the image prompt, split in ORIGINAL_PROMPT "
-    "into numbered SEGMENTS (any language/format). Each item: segment (its number), excerpt "
-    "(copied exactly from that segment; never translate, paraphrase or join) and kind. "
+    "Extract every visual requirement of ORIGINAL_PROMPT, split into numbered "
+    "SEGMENTS (any language). Each item: segment (number), excerpt "
+    "(copied exactly from it; never translate, paraphrase or join) and kind. "
     "Use contract_version 3. Entity and global items must omit depends_on entirely, even an "
     "empty array; the other kinds add it: zero-based indexes of the entity items they "
     "describe (this reply's array and segment), omitted without an explicit "
@@ -1778,17 +1815,18 @@ _PLANNER_SYSTEM_TEXT = (
     "for, from the prompt's own words. A negative item normally "
     "means absence (no X, without X, never X): omit "
     "requested_edit, its change_kind is ignored. Only when the user's own words order "
-    "an existing thing removed or swapped (remove, delete, erase, replace X, "
+    "an existing thing removed or swapped (remove, delete, replace X, "
     "any language) set requested_edit true with change_kind object_remove, "
-    "object_replace or text, on its negative item only, never on an event, relation or "
-    "new item ('change X into Y' = flagged negative X, normal Y); never for plain "
+    "object_replace or text, on its negative item and on the event that is the order itself, "
+    "never on a depicted action, relation or new item "
+    "('change X into Y' = flagged negative X, flagged event 'change', normal Y); never for plain "
     "absence, keeping something, an exception (do not remove X) or a double negation. "
     "Written text is copied exactly, one text per item: identity for "
     "text to show, requested_edit negative for text an order removes or swaps, both "
     "with change_kind text. "
     "Add the clarification object only for a truly unclear prompt: "
     "interpretation usable (one best reading can be carried out; a short question in the "
-    "prompt's language helps) or none (nothing can be carried out, e.g. an unreferenced "
+    "prompt's language helps) or none (e.g. an unreferenced "
     "'it'); question is one short line. Never out of caution. "
     "Coverage: every word lies inside an excerpt of at most "
     "{max_units} words, or the prompt stays in review; longer excerpts and non_visual cover "
@@ -2075,6 +2113,7 @@ def bind_merged_plan(
     max_atomic_excerpt_units: int,
     min_blocking_uncovered_run_units: int,
     max_uncovered_unit_fraction: float,
+    edit_instruction: bool,
     escalation_trigger: Literal["per_request", "failure_rate_window", "primary_vlm_route"]
     | None = None,
 ) -> MergedPlanBinding:
@@ -2114,6 +2153,7 @@ def bind_merged_plan(
             max_atomic_excerpt_units=max_atomic_excerpt_units,
             min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
             max_uncovered_unit_fraction=max_uncovered_unit_fraction,
+            edit_instruction=edit_instruction,
         )
     except (ValueError, ValidationError):
         return MergedPlanBinding(

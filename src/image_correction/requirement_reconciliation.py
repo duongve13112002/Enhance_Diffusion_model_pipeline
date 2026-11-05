@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Collection, Iterable, Mapping
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -114,6 +115,141 @@ class ObservationReconciliation(ReconciliationModel):
         return self
 
 
+def replaced_entity_ids(
+    rows: Iterable[tuple[str, RequirementKind, RequirementStatus, tuple[str, ...]]],
+    edit_ids: Collection[str],
+) -> frozenset[str]:
+    """Entity rows that a violated, edited negative takes away (decision 562).
+
+    ``rows`` are ``(id, kind, status, depends_on)`` of a ledger or of a plan, ``edit_ids`` the
+    requirement ids an edit is bound to, so every site that derives a preserve list or the frozen
+    post-edit requirements reads one rule. A SATISFIED entity is the object the edit removes or
+    replaces only when it is a declared dependency (``depends_on``) of a VIOLATED negative that
+    an edit carries ("Đổi bát mì": the negative "bát mì" depends on the entity "bát mì"): after
+    a faithful edit it is gone by design, so it is neither a fact to preserve nor a thing that
+    must still be there. An entity of the same text that no such negative depends on stays a
+    mandatory, preserved fact ("Replace the cup with a vase. Keep the cup on the right."), and
+    a negative no edit carries exempts nothing (a generation job's ordinary negative). The
+    negative itself carries the check and stays mandatory (F1, decision 516). Only a negative
+    that depends on exactly ONE entity singles out the removed object: one that spans a host or
+    a relation partner ("the hat on the cat": hat and cat) or two removed objects cannot say
+    which entity goes away, so it exempts none (fail closed: the host stays preserved and
+    checked, a faithful removal goes to review). Structure only.
+    """
+
+    items = tuple(rows)
+    edits = frozenset(edit_ids)
+    entity_ids = {identifier for identifier, kind, _, _ in items if kind is RequirementKind.ENTITY}
+    taken: set[str] = set()
+    for identifier, kind, status, depends_on in items:
+        if (
+            kind is RequirementKind.NEGATIVE
+            and status is RequirementStatus.VIOLATED
+            and identifier in edits
+        ):
+            named = {dependency for dependency in depends_on if dependency in entity_ids}
+            if len(named) == 1:
+                taken |= named
+    return frozenset(
+        identifier
+        for identifier, kind, status, _ in items
+        if kind is RequirementKind.ENTITY
+        and status is RequirementStatus.SATISFIED
+        and identifier in taken
+    )
+
+
+def plan_replaced_entity_ids(plan: Any) -> frozenset[str]:
+    """``replaced_entity_ids`` over a plan: its edits' bound requirements are the edit ids."""
+
+    return replaced_entity_ids(
+        ((item.id, item.kind, item.status, tuple(item.depends_on)) for item in plan.requirements),
+        {identifier for edit in plan.edits for identifier in edit.requirement_ids},
+    )
+
+
+def pending_recheck_ids(
+    ledger: RequirementLedger,
+    statuses: Mapping[str, RequirementStatus],
+    edit_ids: Collection[str],
+) -> frozenset[str]:
+    """Requirements judged SATISFIED only because their violated dependency is not yet edited.
+
+    T-LEDGER-FOLD, decision 559 (Q1=A): a SATISFIED dependent whose every non-SATISFIED
+    dependency is VIOLATED and slated for edit (``edit_ids``) is not a dependency conflict: the
+    checker saw only the dependent's own words in the source image, and the edit changes its
+    dependency. It is never attested from the source image; the post-edit verification still
+    judges it (count route, decisions 309 and 316). Any other non-SATISFIED dependency (violated
+    but not slated, unverifiable, not applicable) keeps the conflict. The rule is transitive: a
+    SATISFIED item resting on a pending item is pending too (its truth rests on the same edit).
+    A negative is never pending: "nothing of this kind" judged from the source image stays an
+    ordinary conflict. A pure function of ledger, statuses and edit ids, shared by reconciliation
+    and plan assembly so every recompute site agrees; a missing status counts as unresolved.
+    """
+
+    return pending_ids_from_rows(
+        ((item.id, item.kind, item.depends_on) for item in ledger.requirements),
+        statuses,
+        edit_ids,
+    )
+
+
+def plan_inapplicable_requirement_ids(plan: Any) -> tuple[str, ...]:
+    """Plan requirement ids frozen inapplicable for the post-edit check, in plan order.
+
+    The planned ``not_applicable`` rows plus the replaced entities of decision 562. Every site
+    that freezes, binds or validates the post-edit applicability (support assembly, the pipeline
+    input, the visual context, the reviewed authorization) reads this one function, so none of
+    them can disagree about which rows the verifier must answer ``not_applicable``.
+    """
+
+    replaced = plan_replaced_entity_ids(plan)
+    return tuple(
+        item.id
+        for item in plan.requirements
+        if item.status is RequirementStatus.NOT_APPLICABLE or item.id in replaced
+    )
+
+
+def pending_ids_from_rows(
+    rows: Iterable[tuple[str, RequirementKind, tuple[str, ...]]],
+    statuses: Mapping[str, RequirementStatus],
+    edit_ids: Collection[str],
+) -> frozenset[str]:
+    """``pending_recheck_ids`` over ``(id, kind, depends_on)`` rows of a ledger or a plan."""
+
+    satisfied = RequirementStatus.SATISFIED
+    candidates = [
+        (identifier, depends_on)
+        for identifier, kind, depends_on in rows
+        if kind is not RequirementKind.NEGATIVE
+        and statuses.get(identifier) is satisfied
+        and depends_on
+    ]
+    pending: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for identifier, depends_on in candidates:
+            if identifier in pending:
+                continue
+            seeded = False
+            usable = True
+            for dependency in depends_on:
+                status = statuses.get(dependency)
+                if dependency in pending or (
+                    status is RequirementStatus.VIOLATED and dependency in edit_ids
+                ):
+                    seeded = True
+                elif status is not satisfied:
+                    usable = False
+                    break
+            if seeded and usable:
+                pending.add(identifier)
+                changed = True
+    return frozenset(pending)
+
+
 def reconcile_qwen_observations(
     ledger: RequirementLedger,
     payload: object,
@@ -152,6 +288,11 @@ def reconcile_qwen_observations(
 
     requirement_by_id = {item.id: item for item in ledger.requirements}
     binding_by_id = {item.requirement_id: item for item in report.observations}
+    pending = pending_recheck_ids(
+        ledger,
+        {identifier: binding.status for identifier, binding in binding_by_id.items()},
+        report.edit_requirement_ids,
+    )
     for requirement_id in expected:
         requirement = requirement_by_id[requirement_id]
         binding = binding_by_id[requirement_id]
@@ -162,9 +303,13 @@ def reconcile_qwen_observations(
             RequirementStatus.NOT_APPLICABLE,
         }:
             reasons.append("observation_unresolved")
-        if binding.status is RequirementStatus.SATISFIED and any(
-            binding_by_id[dependency].status is not RequirementStatus.SATISFIED
-            for dependency in requirement.depends_on
+        if (
+            binding.status is RequirementStatus.SATISFIED
+            and requirement_id not in pending
+            and any(
+                binding_by_id[dependency].status is not RequirementStatus.SATISFIED
+                for dependency in requirement.depends_on
+            )
         ):
             reasons.append("observation_dependency_conflict")
     if reasons:

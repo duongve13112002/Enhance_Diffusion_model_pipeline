@@ -1,0 +1,137 @@
+"""Planner-reply shapes for the ledger-fold tests (T-LEDGER-FOLD, decision 559).
+
+``EDIT10`` and ``EDIT9`` are the saved Haiku 5.5 planner replies (prompt V21, no flag on an
+event) of the demo-2 runs
+``smoke517-edit10-edit-vn-02`` and ``smoke517-edit9-edit-vn-02``, rebuilt from their stored
+attempt detail (kind, offsets, change kind, flag, bindings) over the verbatim prompt. The other
+shapes are labelled generated stand-ins, never live planner evidence.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
+from image_correction.requirement_ledger import (
+    ExtractionMethod,
+    RequirementLedger,
+    RequirementPlannerPayload,
+    ledger_from_planner_payload,
+)
+
+EDIT_PROMPT = "Đổi bát mì trên bàn thành một bát phở bò."
+
+# (kind, start, end, change_kind, requested_edit, depends_on) in reply order.
+Row = tuple[str, int, int, str, bool, tuple[int, ...] | None]
+
+EDIT10: tuple[Row, ...] = (
+    ("entity", 4, 10, "object_replace", False, None),
+    ("negative", 0, 10, "object_replace", True, (0,)),
+    ("entity", 16, 19, "layout", False, None),
+    ("relation", 11, 19, "layout", False, (0, 2)),
+    ("entity", 26, 40, "object_add", False, None),
+    ("count", 26, 29, "count", False, (4,)),
+    ("event", 20, 25, "object_replace", False, (0, 4)),
+)
+EDIT9: tuple[Row, ...] = (
+    ("entity", 4, 10, "object_replace", False, None),
+    ("entity", 16, 19, "layout", False, None),
+    ("relation", 11, 15, "layout", False, (0, 1)),
+    ("event", 0, 3, "object_replace", False, (0,)),
+    ("negative", 4, 10, "object_replace", True, None),
+    ("entity", 30, 40, "object_add", False, None),
+    ("count", 26, 29, "count", False, (5,)),
+    ("event", 20, 25, "object_replace", False, (5,)),
+)
+
+
+def flag_events(rows: tuple[Row, ...]) -> tuple[Row, ...]:
+    """SIMULATED V22 flags (decision 561): every event row of a saved V21 reply carries the flag.
+
+    The saved replies predate the flag, so the live Haiku/Qwen behaviour under V22 is not_run;
+    these variants only prove what the ledger does once the planner sets it.
+    """
+
+    return tuple(
+        (kind, start, end, change, flagged or kind == "event", deps)
+        for kind, start, end, change, flagged, deps in rows
+    )
+
+
+EDIT10_V22: tuple[Row, ...] = flag_events(EDIT10)
+EDIT9_V22: tuple[Row, ...] = flag_events(EDIT9)
+# SIMULATED (decision 562): the V22 prompt tells the planner to flag the order's own verb as an
+# event beside the flagged negative ("change X into Y" = flagged negative X, flagged event
+# "change"); the saved edit10 reply has no event for "Đổi", so it is added here. Not stored
+# model output; the re-span of the negative needs it (every other word must be a flagged command).
+EDIT10_V22_VERB: tuple[Row, ...] = (
+    *EDIT10_V22,
+    ("event", 0, 3, "object_replace", True, (0,)),
+)
+
+GENERATION_PROMPT = "A cat holding a red umbrella."
+
+
+def spans(prompt: str, *rows: tuple[str, str, str, tuple[int, ...] | None]) -> tuple[Row, ...]:
+    """Rows from ``(excerpt, kind, change_kind, depends_on)``; the first match places each."""
+
+    return tuple(
+        (kind, prompt.index(excerpt), prompt.index(excerpt) + len(excerpt), change, False, deps)
+        for excerpt, kind, change, deps in rows
+    )
+
+
+GENERATION: tuple[Row, ...] = spans(
+    GENERATION_PROMPT,
+    ("A cat", "entity", "object_add", None),
+    ("holding", "event", "object_add", (0, 2)),
+    ("a red umbrella", "entity", "object_add", None),
+    ("red", "attribute", "attribute", (2,)),
+)
+
+
+def envelope(prompt: str) -> PromptEnvelope:
+    return build_prompt_envelope(
+        prompt_id="original_prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content=prompt,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+
+
+def payload(prompt: str, rows: tuple[Row, ...]) -> RequirementPlannerPayload:
+    items: list[dict[str, Any]] = []
+    for kind, start, end, change_kind, flagged, depends_on in rows:
+        item: dict[str, Any] = {
+            "segment": 0,
+            "kind": kind,
+            "excerpt": prompt[start:end],
+            "change_kind": change_kind,
+        }
+        if flagged:
+            item["requested_edit"] = True
+        if depends_on is not None:
+            item["depends_on"] = list(depends_on)
+        items.append(item)
+    return RequirementPlannerPayload.model_validate(
+        {"contract_version": "3", "stage": "requirement_planning", "requirements": items}
+    )
+
+
+def ledger(
+    prompt: str, rows: tuple[Row, ...], *, edit_instruction: bool, **overrides: Any
+) -> RequirementLedger:
+    arguments: dict[str, Any] = {
+        "edit_instruction": edit_instruction,
+        "original": envelope(prompt),
+        "enhanced": None,
+        "payload": payload(prompt, rows),
+        "extraction_method": ExtractionMethod.LOCAL,
+        "provider_id": "qwen-requirement-planner",
+        "attempts": (),
+        "max_atomic_excerpt_units": 4,
+        "min_blocking_uncovered_run_units": 1,
+        "max_uncovered_unit_fraction": 0.34,
+    }
+    arguments.update(overrides)
+    return ledger_from_planner_payload(**arguments)

@@ -481,12 +481,19 @@ class MergedStep:
     # ``escalation_job_id``); required when the service has an escalation route and the request
     # allows the cloud, never a per-call id.
     escalation_job_id: str | None
+    # Decision 561: True only for an edit job (the request's typed marker); read only by the
+    # ledger's edit-fragment fold. No default; a generation step passes False.
+    edit_instruction: bool
 
     def __post_init__(self) -> None:
         if not isinstance(self.job_id, str) or not _OWNER_ID.fullmatch(self.job_id):
             raise ValueError("job_id is not a valid identifier")
         if type(self.allow_cloud) is not bool:
             raise TypeError("allow_cloud must be a bool")
+        if type(self.edit_instruction) is not bool:
+            raise TypeError("edit_instruction must be a bool")
+        if self.edit_instruction and self.mode != "edit":
+            raise ValueError("only an edit call may be an edit job")
         if self.escalation_job_id is not None and (
             not isinstance(self.escalation_job_id, str)
             or not _OWNER_ID.fullmatch(self.escalation_job_id)
@@ -1353,6 +1360,7 @@ class MergedVlmService:
                 max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
                 min_blocking_uncovered_run_units=planning.min_blocking_uncovered_run_units,
                 max_uncovered_unit_fraction=planning.max_uncovered_unit_fraction,
+                edit_instruction=step.edit_instruction,
                 escalation_trigger=trigger,
             )
             if hold and binding.trusted and binding.ledger is not None:

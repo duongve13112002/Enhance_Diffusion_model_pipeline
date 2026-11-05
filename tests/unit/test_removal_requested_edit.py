@@ -154,8 +154,8 @@ def test_pre_mortem_5_1_a_flagged_negative_keeps_authority_only_for_removal_kind
     assert negative.change_kind is (ChangeKind(change) if keeps else None)
 
 
-@pytest.mark.parametrize("kind", ["entity", "attribute", "count", "event", "global", "identity"])
-def test_pre_mortem_2_1_only_a_negative_item_may_be_flagged(kind: str) -> None:
+@pytest.mark.parametrize("kind", ["entity", "attribute", "count", "relation", "global", "identity"])
+def test_pre_mortem_2_1_only_a_negative_or_event_item_may_be_flagged(kind: str) -> None:
     with pytest.raises(ValidationError, match="only a negative"):
         PlannerRequirementItem.model_validate(
             {"segment": 0, "kind": kind, "excerpt": "hat", "requested_edit": True}
@@ -164,6 +164,19 @@ def test_pre_mortem_2_1_only_a_negative_item_may_be_flagged(kind: str) -> None:
     base = ledger.requirements[0].model_dump(mode="python")
     with pytest.raises(ValidationError, match="only a negative"):
         LedgerRequirement.model_validate({**base, "requested_edit": True})
+
+
+def test_an_event_item_may_carry_the_flag_but_a_ledger_requirement_of_it_never_does() -> None:
+    # Decision 561: on an event the planner flag is the edit command; binding keeps it off the
+    # ledger requirement, whose own validator still refuses it.
+    item = PlannerRequirementItem.model_validate(
+        {"segment": 0, "kind": "event", "excerpt": "change", "requested_edit": True}
+    )
+    assert item.requested_edit is True
+    ledger = build("A cat, remove the hat", [("A cat", "entity", "object_add")])
+    base = ledger.requirements[0].model_dump(mode="python")
+    with pytest.raises(ValidationError, match="only a negative"):
+        LedgerRequirement.model_validate({**base, "kind": "event", "requested_edit": True})
 
 
 def test_a_flagged_ledger_requirement_needs_a_removal_kind_and_an_unflagged_one_has_none() -> None:
@@ -260,6 +273,7 @@ def test_pre_mortem_4_4_conflicting_duplicate_flags_block_the_ledger() -> None:
     _, issues = resolve_planner_payload(original, payload, max_atomic_excerpt_units=4)
     assert "change_kind_conflict" in {issue.code for issue in issues}
     ledger = ledger_from_planner_payload(
+        edit_instruction=False,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.5,
         original=original,
