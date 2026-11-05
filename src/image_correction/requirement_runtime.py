@@ -100,6 +100,7 @@ from image_correction.qwen_client import (
 )
 from image_correction.qwen_requirement_provider import QwenRequirementPlannerProvider
 from image_correction.qwen_service import QwenSupervisorPool
+from image_correction.reference_judge_providers import gemini_reference_judge_from_settings
 from image_correction.region_replan import RegionReplanHook
 from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID
 from image_correction.requirement_planner import (
@@ -409,7 +410,7 @@ def requirement_audit_runtime_from_settings(
         local_attempts=max(1, planner_settings.local_attempts),
         max_attempts=planner_settings.max_attempts,
         failure_capture=planner_failure_capture_from_settings(
-            resolved.project_paths, planner_settings
+            resolved.project_paths, planner_settings, resolved.settings.capture_neighbours()
         ),
     )
     merged_step: MergedEditPlanner | None = None
@@ -427,7 +428,7 @@ def requirement_audit_runtime_from_settings(
             settings=settings.merged_vlm,
             planning=MergedPlanningLimits.from_settings(planner_settings),
             failure_capture=planner_failure_capture_from_settings(
-                resolved.project_paths, planner_settings
+                resolved.project_paths, planner_settings, resolved.settings.capture_neighbours()
             ),
             # Decision 236 for the merged role; the profile validator requires the key, the cloud
             # policy and mode "on", and refuses the planner roles beside it.
@@ -475,7 +476,9 @@ def requirement_audit_runtime_from_settings(
         client_context=audit_client_context,
         provider_id=audit_provider,
         configured_model_id=audit_model_id,
-        failure_capture=audit_reply_capture_from_settings(resolved.project_paths, planner_settings),
+        failure_capture=audit_reply_capture_from_settings(
+            resolved.project_paths, planner_settings, resolved.settings.capture_neighbours()
+        ),
         protocol=planner_settings.audit_protocol,
         # R3 S8: without a semantic guard no proposal can ever be attested, so the
         # placement call is not spent; the stop keeps ``placement_not_configured``.
@@ -509,6 +512,8 @@ def requirement_audit_runtime_from_settings(
                 client_factory=auto_reference_client_factory,
                 placement_client_context=audit_client_context,
                 placement_provider_id=audit_provider,
+                gemini_vlm_client_factory=gemini_vlm_client_factory,
+                secret_loader=secret_loader,
             ),
             merged=merged_step,
             clarification_max_characters=_clarification_limit(resolved),
@@ -608,8 +613,14 @@ def auto_reference_stage_from_settings(
     client_factory: Callable[[], AutoReferenceKnowledgeClient] | None = None,
     placement_client_context: ClientContextFactory | None = None,
     placement_provider_id: str = PROVIDER_LOCAL,
+    gemini_vlm_client_factory: Any | None = None,
+    secret_loader: SecretLoader | None = None,
 ) -> AutoReferenceStage | None:
     """Compose the R3-A3 stage when ``correction.references.mode`` is ``auto``.
+
+    ``references.judge_provider_id`` picks the planning judges (decision 555, 1A): ``local``
+    leases the Qwen client; ``gemini`` composes the budgeted ``reference_judge`` stage (the
+    correction route plans an edit, so its mode is ``edit``). ``claude`` is refused at load.
 
     Construction is inert: the knowledge key and CA bundle are read only inside
     one retrieval, and the audit judge leases the same Qwen client factory as the
@@ -655,17 +666,29 @@ def auto_reference_stage_from_settings(
             ),
         )
 
+    judge_provider = references.judge_provider_id
+    cloud_judge = None
+    if judge_provider == PROVIDER_GEMINI:
+        cloud_judge = gemini_reference_judge_from_settings(
+            resolved,
+            mode="edit",
+            client_factory=gemini_vlm_client_factory,
+            secret_loader=secret_loader,
+        )
+    elif judge_provider != PROVIDER_LOCAL:
+        raise ValueError("the reference judge provider is unsupported")
     return AutoReferenceStage(
         settings=references,
         planner_settings=planner_settings,
         client_factory=client_factory or configured_client,
-        judge=qwen_inline_judge(client_context, stage="audit"),
+        judge=qwen_inline_judge(client_context, stage="audit") if cloud_judge is None else None,
         # Option 4: the negation judge leases the same audit-stage client.
         negation_judge=(
             qwen_negation_judge(client_context)
-            if references.negation_judgement.mode == "vlm"
+            if cloud_judge is None and references.negation_judgement.mode == "vlm"
             else None
         ),
+        cloud_judge=cloud_judge,
         project_root=resolved.project_paths.root,
         max_source_bytes=resolved.settings.require_vision().max_image_bytes,
         placement_limits=placement_limits,

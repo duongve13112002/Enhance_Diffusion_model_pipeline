@@ -299,14 +299,16 @@ def _relative_count_sources(
     source_counter: SourceCounter | None = None,
     source_image: SourceImage | None = None,
     allow_cloud: bool = False,
+    original_prompt_sha256: str | None = None,
 ) -> tuple[CountSourceRecord, ...]:
     """Decisions 304, 317(3) method B: the source count of each relative COUNT.
 
-    The configured counter reads it: SAM (one batched request), or the vlm or claude
-    counter (one single-image call per target, ``count_source_counter``). An earlier grant
-    of this job holds the records the key reuse may answer from (decision 305.3); an
-    unreadable earlier grant offers none, so the counter is asked again. A vlm or claude
-    counter that is not composed records nothing (the form stays unverifiable).
+    The configured counter reads it: SAM (one batched request), or the vlm, claude or gemini
+    counter (one single-image call per target, ``count_source_counter``; the gemini counter is
+    admitted under the job's original prompt digest). An earlier grant of this job holds the
+    records the key reuse may answer from (decision 305.3); an unreadable earlier grant offers
+    none, so the counter is asked again. A counter that is not composed records nothing (the
+    form stays unverifiable).
     """
 
     targets = plan_relative_targets(plan)
@@ -337,6 +339,7 @@ def _relative_count_sources(
             allow_cloud=allow_cloud,
             deadline_monotonic=time.monotonic() + remaining,
             prior=prior,
+            original_prompt_sha256=original_prompt_sha256,
         )
     sam_counter = None if count_block is None else count_block.sam
     if sam_counter is None:
@@ -2062,6 +2065,7 @@ def register_automatic_plan(
                 data=assets.source_bytes,
             ),
             allow_cloud=request.policy.allow_cloud is True,
+            original_prompt_sha256=bundle.original_prompt_sha256,
         )
     approved_global: frozenset[str] = frozenset()
     if not resumed and any(item.kind is RegionKind.GLOBAL for item in plan_regions):

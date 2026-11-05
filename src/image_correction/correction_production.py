@@ -660,8 +660,8 @@ def apply_production_app_extensions(context: ProductionAppContext) -> None:
 
 
 def _count_route_reader(resolved: ResolvedRuntimeSettings) -> CountRouteReader | None:
-    """R-256: the reader of an attesting ``claude``, ``sam`` or ``agreement`` route, else
-    ``None`` (route ``vlm`` reads in the job's own verification).
+    """R-256: the reader of an attesting ``claude``, ``gemini``, ``sam`` or ``agreement`` route,
+    else ``None`` (route ``vlm`` reads in the job's own verification).
 
     Inert until a job reads (no credential, no model start, no request). An agreement
     reads with its non-vlm members' readers, in member order.
@@ -684,7 +684,8 @@ def _count_route_reader(resolved: ResolvedRuntimeSettings) -> CountRouteReader |
 
 
 def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteReader:
-    """One counter's production reader (``claude`` or ``sam``); ``ValueError`` otherwise."""
+    """One counter's production reader (``claude``, ``gemini`` or ``sam``); ``ValueError``
+    otherwise."""
 
     if kind == "claude":
         from image_correction.claude_count_route import claude_count_reader_from_settings
@@ -696,6 +697,17 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
         # Production readings name their job directly (``verify_for_job``).
         return ClaudeCountRouteReader(
             claude_count_reader_from_settings(resolved, job_id_of=unbound_job)
+        )
+    if kind == "gemini":
+        # Lazy: the Gemini provider imports the SDK, so only a gemini route pays for it.
+        from image_correction.count_route_reading import GeminiCountRouteReader
+        from image_correction.gemini_count_route import gemini_count_reader_from_settings
+
+        def unbound_gemini_job(_request: object) -> str:
+            raise CorrectionProductionError("count route readings name their job explicitly")
+
+        return GeminiCountRouteReader(
+            gemini_count_reader_from_settings(resolved, job_id_of=unbound_gemini_job)
         )
     if kind == "sam":
         from image_correction.count_qualification import (

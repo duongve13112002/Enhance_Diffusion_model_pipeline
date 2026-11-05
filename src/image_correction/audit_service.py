@@ -1361,7 +1361,8 @@ class QwenAuditService:
                 stage=response.stage,
                 failure_code=failure_code,
                 classification=classification,
-            )
+            ),
+            output_directory=request.output_dir,
         )
 
     def cancel(self, request_id: str) -> None:

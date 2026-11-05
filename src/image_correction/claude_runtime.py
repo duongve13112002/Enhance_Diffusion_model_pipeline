@@ -46,6 +46,8 @@ def claude_stage_client_from_settings(
         allow_cloud=resolved.settings.policy.allow_cloud,
         client_factory=client_factory,
         failure_capture=planner_failure_capture_from_settings(
-            resolved.project_paths, resolved.settings.requirement_planner
+            resolved.project_paths,
+            resolved.settings.requirement_planner,
+            resolved.settings.capture_neighbours(),
         ),
     )

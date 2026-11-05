@@ -18,6 +18,11 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from pydantic import ValidationError
 
+from image_correction.capture_directory_guard import (
+    NO_NEIGHBOURS,
+    CaptureNeighbours,
+    write_site_refusal,
+)
 from image_correction.observation_audit import ObservationAuditError
 from image_correction.paths import ProjectPaths
 from image_correction.planner_failure_capture import SHA256_PATTERN, reply_sha256
@@ -155,26 +160,39 @@ class FailedAuditReply:
 class AuditReplyCapture:
     """Writes a failing audit reply once; a failure to write is a label, never an exception."""
 
-    def __init__(self, paths: ProjectPaths, directory: str, max_bytes: int) -> None:
+    def __init__(
+        self,
+        paths: ProjectPaths,
+        directory: str,
+        max_bytes: int,
+        neighbours: CaptureNeighbours = NO_NEIGHBOURS,
+    ) -> None:
         if type(max_bytes) is not int or max_bytes < 1:
             raise ValueError("audit capture max_bytes must be a positive integer")
         self._paths = paths
         self._directory = directory
         self._max_bytes = max_bytes
+        self._neighbours = neighbours
         # Refuse an outside or non-``runs`` directory at composition, before any reply exists.
         paths.resolve(directory, approved_directories={"runs"})
 
-    def save(self, reply: FailedAuditReply) -> PlannerCaptureLabel:
-        """Write ``<response sha256>.json`` with ``xb``; an existing file is left untouched."""
+    def save(
+        self, reply: FailedAuditReply, *, output_directory: str | None = None
+    ) -> PlannerCaptureLabel:
+        """Write ``<response sha256>.json`` with ``xb``; an existing file is left untouched.
+
+        ``output_directory`` is the request's run directory: a capture directory that equals,
+        contains or sits inside it (or any configured neighbour) writes nothing.
+        """
 
         try:
-            label = self._write(reply)
+            label = self._write(reply, output_directory)
         except Exception:  # Any write error: the audit fails exactly as without capture.
             label = "failed"
         _LOG.info("audit reply failure capture: %s", label)
         return label
 
-    def _write(self, reply: FailedAuditReply) -> PlannerCaptureLabel:
+    def _write(self, reply: FailedAuditReply, output_directory: str | None) -> PlannerCaptureLabel:
         if SHA256_PATTERN.fullmatch(reply.sha256) is None or reply_sha256(reply.content) != (
             reply.sha256
         ):
@@ -183,9 +201,18 @@ class AuditReplyCapture:
         if len(record) > self._max_bytes:
             return "too_large"
         directory = self._paths.resolve(self._directory, approved_directories={"runs"})
+        root = self._paths.root
+        if write_site_refusal(
+            root, directory, neighbours=self._neighbours, output_directory=output_directory
+        ):
+            return "failed"
         directory.mkdir(parents=True, exist_ok=True)
         # Resolve again after creation so a link planted in the directory is caught.
         directory = self._paths.resolve(directory, approved_directories={"runs"})
+        if write_site_refusal(
+            root, directory, neighbours=self._neighbours, output_directory=output_directory
+        ):
+            return "failed"
         target = self._paths.resolve(
             directory / capture_file_name(reply), approved_directories={"runs"}
         )
@@ -245,11 +272,17 @@ def _record(reply: FailedAuditReply) -> bytes:
 
 
 def audit_reply_capture_from_settings(
-    paths: ProjectPaths, planner: RequirementPlannerSettings | None
+    paths: ProjectPaths,
+    planner: RequirementPlannerSettings | None,
+    neighbours: CaptureNeighbours = NO_NEIGHBOURS,
 ) -> AuditReplyCapture | None:
-    """The writer a profile selects, or ``None`` when the switch is off or there is no planner."""
+    """The writer a profile selects, or ``None`` when the switch is off or there is no planner.
+
+    ``neighbours`` are the profile's other owned directories (``RuntimeSettings
+    .capture_neighbours()``); the writer compares them by resolved path at every write.
+    """
 
     if planner is None or not planner.audit_failure_capture.enabled:
         return None
     capture = planner.audit_failure_capture
-    return AuditReplyCapture(paths, capture.directory, capture.max_bytes)
+    return AuditReplyCapture(paths, capture.directory, capture.max_bytes, neighbours)

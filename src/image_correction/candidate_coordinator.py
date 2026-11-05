@@ -424,7 +424,7 @@ class CandidateCoordinatorSettings:
 
         if self.relative_count_method not in RELATIVE_COUNT_METHODS:
             raise ValueError("relative count method is invalid")
-        if self.count_route not in ("vlm", "claude", "sam", "agreement", "none"):
+        if self.count_route not in ("vlm", "claude", "gemini", "sam", "agreement", "none"):
             raise ValueError("count route is invalid")
         if self.automatic_count_pass == "count_verified" and self.count_route == "none":
             raise ValueError("count route none never attests")
@@ -1791,7 +1791,9 @@ class CandidateCoordinator:
         removal, a row bound to several entities) refuses with
         ``count_route_row_unmeasured`` and makes no call. The source is the job's stored
         source the verifier compared, the candidate the retained one, the cloud permission
-        the job's own ``policy.allow_cloud``, and the planner ids the verifier's.
+        the job's own ``policy.allow_cloud``, the planner ids the verifier's, and the job's
+        original-prompt digest the stored request's (never the verifier's call-text hash,
+        which no pinned job manifest holds).
         """
 
         from image_correction.count_route_reading import (
@@ -1813,7 +1815,7 @@ class CandidateCoordinator:
             return None
         provenance = visual.provenance
         try:
-            source, allow_cloud = await asyncio.to_thread(
+            source, allow_cloud, original_prompt_sha256 = await asyncio.to_thread(
                 stored_route_inputs, self._store, job_id, provenance.source_sha256
             )
             candidate = candidate_payload(retained)
@@ -1828,6 +1830,7 @@ class CandidateCoordinator:
             planner_provider_id=provenance.planner_provider_id,
             planner_model_id=provenance.planner_model_id,
             allow_cloud=allow_cloud,
+            original_prompt_sha256=original_prompt_sha256,
         )
 
     def _final_count_plan(
@@ -2181,10 +2184,10 @@ class CandidateCoordinator:
         route: CandidateRoute,
         readings: CountRouteReadings | None,
     ) -> bool:
-        """Routes ``claude``, ``sam`` and ``agreement``: every row attested by its counters.
+        """Routes ``claude``, ``gemini``, ``sam`` and ``agreement``: every row attested.
 
         Each counter of the route (the route itself, or the agreement's two members) must
-        give every COUNT row exactly one reading of its own (``_claude_observations``,
+        give every COUNT row exactly one reading of its own (``_cloud_call_observations``,
         ``_sam_observations``, ``_vlm_observations``): bound to this job, row, candidate and
         source, SATISFIED, typed and from the qualified reader or SAM identity. An agreement
         row needs both members' observed counts (and, relative, SOURCE counts) to be equal
@@ -2213,8 +2216,10 @@ class CandidateCoordinator:
             return False
         observed: list[dict[str, CountObservation]] = []
         for counter in counters:
-            if counter == "claude":
-                found = self._claude_observations(plan, job_id, route, readings, qualification)
+            if counter in ("claude", "gemini"):
+                found = self._cloud_call_observations(
+                    counter, plan, job_id, route, readings, qualification
+                )
             elif counter == "sam":
                 found = self._sam_observations(plan, job_id, readings, qualification)
             elif counter == "vlm":
@@ -2273,20 +2278,23 @@ class CandidateCoordinator:
             return None
         return text
 
-    def _claude_observations(
+    def _cloud_call_observations(
         self,
+        counter: str,
         plan: _FinalCountPlan,
         job_id: str,
         route: CandidateRoute,
         readings: CountRouteReadings,
         qualification: QualifiedCountRoute,
     ) -> dict[str, CountObservation] | None:
-        """One labelled Claude call per row (CR1-CR4), else ``None``.
+        """One labelled cloud call per row (CR1-CR4) of the ``claude`` or ``gemini`` counter,
+        else ``None``.
 
         The request is the qualified shape of exactly this row (``route_row_request``: the
         stored text, the one bound entity, the stored M of a relative row); the report
         answers that request's prompt for the retained candidate and the verified source,
-        live and trusted, from the qualified Claude reader, with one SATISFIED check.
+        live and trusted, from the qualified reader of THIS counter (its provider and model,
+        never the other cloud provider's), with one SATISFIED check.
         """
 
         from image_correction.audit_plan import RequirementStatus
@@ -2333,7 +2341,7 @@ class CandidateCoordinator:
                 or provenance.candidate_sha256 != candidate_sha256
                 or provenance.source_sha256 != source_sha256
                 or provenance.prompt_sha256 != observation_prompt(request).prompt_sha256
-                or not qualification.reader_admits("claude", provenance, row.kind)
+                or not qualification.reader_admits(counter, provenance, row.kind)
                 or len(checks) != 1
                 or checks[0].requirement_id != REQUIREMENT_ID
                 or checks[0].status is not RequirementStatus.SATISFIED

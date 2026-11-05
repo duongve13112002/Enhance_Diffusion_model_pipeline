@@ -17,6 +17,10 @@ Task: [R3_VLMN_R3_TASK.md](../../tasks/R3_VLMN_R3_TASK.md). Requirements R-261, 
 | Failure codes | Closed `vlm_gemini_*` reasons inside the adapter; the stage records the neutral `provider_error` / `provider_timeout`, never a `claude_*` code (those stay for provider `claude`). A 5xx, a network error or a timeout after the dispatch settles the row `ambiguous` (it counts as spent). A job id reused under another registered job is refused with `job_not_admitted`. |
 | One task | `admission_refusal` stores the job binding in a context variable and `complete` reads it, so both must run in one task; a `complete` in another context, or after a refused admission, raises `job_not_admitted` and reads no key (tests: `test_gemini_route_a_stage.py`). |
 
+## Later stages (decision 555 part 1A)
+
+Three more stages use this provider and ledger: `count` (edit jobs only), `prompt_enhancement` and `reference_judge` (modes generate and edit). None attests alone; see [R3-vlm-gaps-1a](R3-vlm-gaps-1a.md).
+
 ## Records
 
 A route-A record names its provider; the writer emits the lowest version that can name it, so `claude` and `local` records (run 439 evidence) are byte-identical to before.

@@ -730,11 +730,17 @@ def test_the_bundle_must_echo_exactly_the_stated_facets_t2() -> None:
 
 def test_only_local_valid_requests_are_sent() -> None:
     service = Service(_built())
-    cloud = REQUEST.model_copy(update={"destination": "cloud"})
-    assert _code(_client(service), cloud) == "request_invalid"
+    # Decision 555 (1A): `cloud` is a valid destination (a cloud judge freezes its bundle for it),
+    # so such a request is sent, but its reply is still bound to the request: a local bundle
+    # answering a cloud request is refused. Anything else never leaves the client.
+    unknown = REQUEST.model_copy(update={"destination": "remote"})
+    assert _code(_client(service), unknown) == "request_invalid"
     mixed = _request(("req-hat", "red шляпа"))
     assert _code(_client(service), mixed) == "request_invalid"
     assert service.requests == []
+    cloud = REQUEST.model_copy(update={"destination": "cloud"})
+    assert _code(_client(service), cloud) == "bundle_binding_mismatch"
+    assert len(service.requests) == 1
 
 
 def test_the_key_is_never_in_repr_or_errors() -> None:

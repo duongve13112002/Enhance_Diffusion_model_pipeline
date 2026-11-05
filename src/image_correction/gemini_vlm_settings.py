@@ -38,12 +38,23 @@ from image_correction.sqlite_driver import SqlitePolicy
 
 # Protocol-bound: stage names the ledger records and the manifest binds (``granted_roles`` of the
 # shared ``ArmLimits``). Each adopting step (S1 to S6, decision 475) extends the tuple.
-GeminiVlmStage = Literal["concept_select", "edit_planner", "edit_verifier", "audit"]
+GeminiVlmStage = Literal[
+    "concept_select",
+    "edit_planner",
+    "edit_verifier",
+    "audit",
+    "count",
+    "prompt_enhancement",
+    "reference_judge",
+]
 GEMINI_VLM_STAGES: Final[tuple[GeminiVlmStage, ...]] = (
     "concept_select",
     "edit_planner",
     "edit_verifier",
     "audit",
+    "count",
+    "prompt_enhancement",
+    "reference_judge",
 )
 # Protocol-bound: the manifest job mode a stage's jobs are registered under (route A runs on
 # generation jobs; the edit planner and the post-edit verifier run on edit jobs, decision 526).
@@ -52,11 +63,29 @@ GEMINI_EDIT_PLANNER_STAGE: Final = "edit_planner"
 GEMINI_EDIT_VERIFIER_STAGE: Final = "edit_verifier"
 # Decision 555: the observation-first audit of an edit job; it authors the plan, never attests.
 GEMINI_AUDIT_STAGE: Final = "audit"
+# Decision 555 (1A). The count readers are called only by the correction (edit) production and the
+# prompt enhancer only by the generation pipeline, so each admits that one mode (a mode no caller
+# uses would only widen the allowlist). The auto-reference planning judges run only in an edit job
+# (the correction stage); generation retrieval freezes local bundles, so no generation judge
+# exists. The pinned manifest still has to register the exact ``(mode, original prompt)`` pair.
+GEMINI_COUNT_STAGE: Final = "count"
+GEMINI_ENHANCEMENT_STAGE: Final = "prompt_enhancement"
+GEMINI_REFERENCE_JUDGE_STAGE: Final = "reference_judge"
+GEMINI_VLM_STAGE_MODE_SETS: Final[Mapping[str, frozenset[str]]] = {
+    "concept_select": frozenset({"generate"}),
+    GEMINI_EDIT_PLANNER_STAGE: frozenset({"edit"}),
+    GEMINI_EDIT_VERIFIER_STAGE: frozenset({"edit"}),
+    GEMINI_AUDIT_STAGE: frozenset({"edit"}),
+    GEMINI_COUNT_STAGE: frozenset({"edit"}),
+    GEMINI_ENHANCEMENT_STAGE: frozenset({"generate"}),
+    GEMINI_REFERENCE_JUDGE_STAGE: frozenset({"edit"}),
+}
+# The mode of a single-mode stage (the stages that predate mode sets); a stage with two modes has
+# no entry, so a caller that never states a mode for it is refused rather than guessed.
 GEMINI_VLM_STAGE_MODES: Final[Mapping[str, str]] = {
-    "concept_select": "generate",
-    GEMINI_EDIT_PLANNER_STAGE: "edit",
-    GEMINI_EDIT_VERIFIER_STAGE: "edit",
-    GEMINI_AUDIT_STAGE: "edit",
+    stage: next(iter(modes))
+    for stage, modes in GEMINI_VLM_STAGE_MODE_SETS.items()
+    if len(modes) == 1
 }
 # Protocol-bound shapes: a window label, the decision number, a calendar month and a model id.
 GEMINI_VLM_ARM_ID: Final = re.compile(r"[a-z0-9_-]{3,64}")
@@ -66,6 +95,10 @@ GEMINI_VLM_MODEL_ID: Final = re.compile(r"gemini-[a-z0-9.-]{3,64}")
 # Safety-bound (data boundary): the block states that prompts and images go to a third party, and
 # no other value exists, so a profile cannot describe a Gemini call as local.
 GEMINI_VLM_DATA_BOUNDARY: Final = "third_party"
+# Artifact-bound: the SDK revision the adapter was verified against, held here (SDK-free) so a
+# route identity can name it without importing the SDK; the provider re-exports both.
+GEMINI_VLM_SDK_VERSION: Final = "2.23.0"
+GEMINI_VLM_RUNTIME_REVISION: Final = f"google-genai-{GEMINI_VLM_SDK_VERSION}"
 # Artifact-bound: the rolling day cutoff ``now - day_window_seconds`` is a float compared with the
 # REAL ``reserved_at`` column, so the integer is converted to a double and an int above 2**1023
 # would raise OverflowError at the call. The bound only keeps that conversion in range; it is not
@@ -401,11 +434,17 @@ class GeminiVlmSettings(GeminiVlmModel):
 
 __all__ = [
     "GEMINI_AUDIT_STAGE",
+    "GEMINI_COUNT_STAGE",
     "GEMINI_EDIT_PLANNER_STAGE",
     "GEMINI_EDIT_VERIFIER_STAGE",
+    "GEMINI_ENHANCEMENT_STAGE",
+    "GEMINI_REFERENCE_JUDGE_STAGE",
     "GEMINI_VLM_DATA_BOUNDARY",
+    "GEMINI_VLM_RUNTIME_REVISION",
+    "GEMINI_VLM_SDK_VERSION",
     "GEMINI_VLM_STAGES",
     "GEMINI_VLM_STAGE_MODES",
+    "GEMINI_VLM_STAGE_MODE_SETS",
     "GeminiEditPlannerSettings",
     "GeminiUsdBudget",
     "GeminiUsdLongPromptTier",

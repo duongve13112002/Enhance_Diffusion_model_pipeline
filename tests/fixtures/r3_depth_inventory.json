@@ -892,6 +892,16 @@
     "reason": "Re-encoded subtree of a stored authorization artifact, itself read by loads_bounded at MAX_STORED_JSON_DEPTH; the same ceiling bounds the revalidating CountSourceRecord parse (decision 304, mirrors count_removal.stored_removal_source)."
   },
   {
+    "file": "count_source_counter.py",
+    "function": "_one",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(reply.content, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Gemini SOURCE-count reply (decision 555 1A part A): the provider's response cap bounds the bytes and the request wire depth bounds the nesting before the strict {count} contract parse; any failure is counter_failed, never repaired."
+  },
+  {
     "file": "diacritics_restoration.py",
     "function": "load_restorer_profile",
     "parser": "yaml.load",

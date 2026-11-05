@@ -47,6 +47,7 @@ from .call_limits import (
     admits,
     fits_within,
 )
+from .capture_directory_guard import CaptureNeighbours, directory_parts, parts_overlap
 from .change_kinds import GrantList, flags_from_pairs, grant_pairs, validate_grants
 from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import (
@@ -58,6 +59,8 @@ from .claude_settings import (
 )
 from .contracts import (
     CONCEPT_SELECTION_REPAIR_CALLS,
+    ENHANCER_LEDGER_CALLS,
+    ENHANCER_REWRITE_CALLS,
     PLANNER_ATTEMPT_PROTOCOL_LIMIT,
     RegistryId,
     Sha256Digest,
@@ -90,7 +93,13 @@ from .gemini_models import (
     require_reviewed_gemini_model,
 )
 from .gemini_vlm_manifest import load_gemini_job_manifest
-from .gemini_vlm_settings import GEMINI_AUDIT_STAGE, GeminiVlmSettings
+from .gemini_vlm_settings import (
+    GEMINI_AUDIT_STAGE,
+    GEMINI_COUNT_STAGE,
+    GEMINI_ENHANCEMENT_STAGE,
+    GEMINI_REFERENCE_JUDGE_STAGE,
+    GeminiVlmSettings,
+)
 from .generation_registry import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES as GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
 )
@@ -5123,12 +5132,9 @@ class PlannerSchemaFailureCaptureSettings(FrozenConfigModel):
 
 
 def _directory_parts(value: str) -> tuple[str, ...]:
-    """The comparable parts of a validated ``runs/`` capture directory (``./`` and case folded)."""
+    """The comparable parts of a validated ``runs/`` capture directory (the shared fold)."""
 
-    parts = PurePosixPath(value.replace("\\", "/")).parts
-    if parts and parts[0] == ".":
-        parts = parts[1:]
-    return tuple(part.casefold() for part in parts)
+    return directory_parts(value)
 
 
 class AuditFailureCaptureSettings(PlannerSchemaFailureCaptureSettings):
@@ -5231,8 +5237,7 @@ class RequirementPlannerSettings(SqliteSettings):
         # A record of one capture must never overwrite, or be mistaken for, the other's.
         planner = _directory_parts(self.schema_failure_capture.directory)
         audit = _directory_parts(self.audit_failure_capture.directory)
-        shorter = min(len(planner), len(audit))
-        if planner[:shorter] == audit[:shorter]:
+        if parts_overlap(planner, audit):
             raise ValueError(
                 "requirement_planner.audit_failure_capture.directory and "
                 "schema_failure_capture.directory must not be equal or nested"
@@ -7453,16 +7458,25 @@ class CountVerifierQualificationSettings(FrozenConfigModel):
 
 
 # R3-COUNT-ROUTES (decisions 313, 316, 317, R-256): the count verifier is a configured route.
-CountRouteKind = Literal["vlm", "claude", "sam", "agreement", "none"]
-CountCounterKind = Literal["vlm", "claude", "sam"]
-COUNT_COUNTER_KINDS: Final[tuple[CountCounterKind, ...]] = ("vlm", "claude", "sam")
+CountRouteKind = Literal["vlm", "claude", "sam", "gemini", "agreement", "none"]
+CountCounterKind = Literal["vlm", "claude", "sam", "gemini"]
+COUNT_COUNTER_KINDS: Final[tuple[CountCounterKind, ...]] = ("vlm", "claude", "sam", "gemini")
+# Protocol-bound: the counters an agreement route pairs (decision 555, part 1A leaves ``gemini``
+# out: an agreement of a metered cloud counter is a separate qualification, not built here).
+AgreementMemberKind = Literal["vlm", "claude", "sam"]
 CountEnforcement = Literal["qualified_route", "verifier_status"]
 # Protocol-bound: ``SamQuery.max_candidates`` accepts at most 128 and a count query asks for
 # ``max_count + 1`` candidates (cap+1 sentinel), so ``max_count`` is at most 127.
 SAM_COUNT_MAX: Final = 127
 # Protocol-bound: the routes whose candidate reading production jobs can make (every route
 # but ``none``, which never attests).
-COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset({"vlm", "claude", "sam", "agreement"})
+COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset(
+    {"vlm", "claude", "sam", "gemini", "agreement"}
+)
+# Protocol-bound: a count call compares the SOURCE and the CANDIDATE image.
+COUNT_CALL_MIN_IMAGES: Final = 2
+# Protocol-bound: a reference audit call compares the source with at least one reference image.
+JUDGE_CALL_MIN_IMAGES: Final = 2
 LEGACY_COUNT_REVIEW_KEYS: Final = (
     "automatic_count_pass",
     "count_verifier_qualification",
@@ -7515,6 +7529,21 @@ class ClaudeCountRouteSettings(FrozenConfigModel):
     timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
 
+class GeminiCountRouteSettings(FrozenConfigModel):
+    """Decision 555 (part 1A): Gemini as a primary, ledger-budgeted count reader.
+
+    The model, the key and the window are ``gemini_vlm``'s (stage ``count``); this block holds the
+    choices that are the count route's alone. A Gemini call is one attempt (the client sends no
+    retry), so a count call weighs one in every cap.
+    """
+
+    # Seconds one count call may wait (the job's deadline can shorten it).
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    # Count calls one job may make: the stage's own per-job cap in the ledger reservation, beside
+    # the window's per-job cap. ``null`` is no per-stage cap (every call is still counted).
+    max_calls_per_job: CallLimit
+
+
 class SamCountRouteSettings(FrozenConfigModel):
     """SAM 3 instance counts: method B's SOURCE counter, and the ``sam`` route's reader with
     its English-concept call (decision 316(5), ``sam_count_route``).
@@ -7552,13 +7581,13 @@ class SamCountRouteSettings(FrozenConfigModel):
 class AgreementCountRouteSettings(FrozenConfigModel):
     """Two independent counters must both read the application's total."""
 
-    members: tuple[CountCounterKind, CountCounterKind]
+    members: tuple[AgreementMemberKind, AgreementMemberKind]
 
     @field_validator("members")
     @classmethod
     def distinct_members(
-        cls, value: tuple[CountCounterKind, CountCounterKind]
-    ) -> tuple[CountCounterKind, CountCounterKind]:
+        cls, value: tuple[AgreementMemberKind, AgreementMemberKind]
+    ) -> tuple[AgreementMemberKind, AgreementMemberKind]:
         if value[0] == value[1]:
             raise ValueError("agreement members must be two distinct counters")
         return value
@@ -7589,6 +7618,9 @@ class CountVerificationSettings(FrozenConfigModel):
         default=None, exclude_if=lambda value: value is None
     )
     sam: SamCountRouteSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    gemini: GeminiCountRouteSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     agreement: AgreementCountRouteSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -7635,7 +7667,7 @@ class CountVerificationSettings(FrozenConfigModel):
                 "members (decision 317(3))"
             )
         needed = {*counters, *(() if source is None else (source,))}
-        for kind in ("claude", "sam"):
+        for kind in ("claude", "sam", "gemini"):
             if (kind in needed) != (getattr(self, kind) is not None):
                 raise ValueError(
                     f"the {kind} block belongs exactly to a route, agreement member or "
@@ -8261,10 +8293,24 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     use_lease_ttl_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     knowledge: CorrectionReferenceKnowledgeSettings | None
     multipass: CorrectionReferenceMultipassSettings
+    # Decision 555 (1A): the provider of the auto-reference planning judges (the reference audit and
+    # the negation judgement). Every block names it, ``off`` included, and a dump keeps it so a dump
+    # loads again; the evidence of a ``local`` judge carries no receipt, so its bytes are unchanged.
+    judge_provider_id: StrictStr
+    # Decision 555 (1A) fix round 1: the per-job call limit of the Gemini reference_judge stage
+    # (audit and negation calls), passed to the ledger as the stage role cap. An integer of at
+    # least one, or an explicit null (unlimited; the window, day, stage and USD caps still
+    # hold). Required in every block; read only when judge_provider_id is gemini.
+    judge_max_calls_per_job: CallLimit
     negation_judgement: CorrectionNegationJudgementSettings = Field(
         default=DEFAULT_NEGATION_JUDGEMENT,
         exclude_if=lambda value: value == DEFAULT_NEGATION_JUDGEMENT,
     )
+
+    @field_validator("judge_provider_id", mode="before")
+    @classmethod
+    def require_current_judge_provider_id(cls, value: object) -> str:
+        return profile_provider_id(value, field="correction.references.judge_provider_id")
 
     @model_validator(mode="before")
     @classmethod
@@ -8285,6 +8331,8 @@ class CorrectionReferenceSettings(FrozenConfigModel):
                 raise ValueError("references mode off cannot claim a knowledge client")
             if self.negation_judgement.mode != "word_list":
                 raise ValueError("negation judgement mode vlm needs references mode auto")
+            if self.judge_provider_id != PROVIDER_LOCAL:
+                raise ValueError("a cloud reference judge needs references mode auto")
             return self
         if self.knowledge is None:
             raise ValueError("references mode auto requires the knowledge client block")
@@ -11322,9 +11370,15 @@ class RuntimeSettings(FrozenConfigModel):
                 "gemini_vlm.stages lists edit_verifier exactly when verification.provider_id "
                 "is gemini (a granted role must be used, a used role must be granted)"
             )
-        # Decision 555: the audit stage is an edit-job stage too (images, a correction profile, no
-        # generation pipeline); its tie to ``audit_provider_id`` is ``validate_audit_provider``.
-        if not (planner_stage or verifier_stage or GEMINI_AUDIT_STAGE in block.stages):
+        # Decision 555: the audit and count stages are edit-job stages too (images, a correction
+        # profile, no generation pipeline); their ties to ``audit_provider_id`` and to the count
+        # route are ``validate_audit_provider`` and ``_validate_gemini_count``.
+        if not (
+            planner_stage
+            or verifier_stage
+            or GEMINI_AUDIT_STAGE in block.stages
+            or GEMINI_COUNT_STAGE in block.stages
+        ):
             return
         pipeline = self.generation_pipeline
         if self.correction is None or (pipeline is not None and pipeline.enabled):
@@ -12165,6 +12219,149 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
+    def validate_enhancement_provider(self) -> RuntimeSettings:
+        """Decision 555 (1A): the prompt enhancer runs on exactly the provider the profile names.
+
+        ``vlm.enhancement.provider_id`` is the one key; the Gemini ``prompt_enhancement`` stage is
+        listed exactly when it names ``gemini``. The Gemini enhancer is text only, never beside the
+        Claude rewrite escalation or the Claude ledger recheck (one author per enhancement), needs
+        the cloud policy, a mode that actually calls the model, and limits that hold one rewrite
+        and one ledger-extraction call.
+        """
+
+        selection = self.vlm
+        block = self.gemini_vlm
+        gemini_stage = block is not None and GEMINI_ENHANCEMENT_STAGE in block.stages
+        if selection is None:
+            if gemini_stage:
+                raise ValueError("a gemini prompt_enhancement stage requires the vlm selection")
+            return self
+        provider = selection.enhancement.provider_id
+        if gemini_stage != (provider == PROVIDER_GEMINI):
+            raise ValueError(
+                "gemini_vlm.stages lists prompt_enhancement exactly when "
+                "vlm.enhancement.provider_id is gemini"
+            )
+        if provider != PROVIDER_GEMINI:
+            return self
+        assert block is not None
+        if not block.enabled or self.policy.allow_cloud is not True:
+            raise ValueError(
+                "a gemini prompt enhancement requires an enabled gemini_vlm and policy.allow_cloud"
+            )
+        pipeline = self.generation_pipeline
+        role = selection.enhancement
+        modes = [role.mode == "vlm" or role.verify_caller_supplied]
+        if pipeline is not None:
+            enhancement = pipeline.enhancement
+            modes.append(
+                enhancement.mode in {"vlm", "caller_or_vlm"} or enhancement.verify_caller_supplied
+            )
+            if enhancement.max_reference_images != 0:
+                raise ValueError(
+                    "a gemini prompt enhancement is text only: "
+                    "generation_pipeline.enhancement.max_reference_images must be 0"
+                )
+            if enhancement.claude_ledger_recheck:
+                raise ValueError(
+                    "a gemini prompt enhancement is refused beside "
+                    "generation_pipeline.enhancement.claude_ledger_recheck (one author per check)"
+                )
+        if not any(modes):
+            raise ValueError(
+                "a gemini prompt enhancement needs an enhancement mode that calls the model"
+            )
+        if self.claude is not None and self.claude.escalation.roles.prompt_enhancement.enabled:
+            raise ValueError(
+                "a gemini prompt enhancement is refused beside the claude.escalation "
+                "prompt_enhancement role (Claude would be a second author of the same rewrite)"
+            )
+        # Protocol-bound: one rewrite call and one candidate-ledger call (contracts).
+        needed = ENHANCER_REWRITE_CALLS + ENHANCER_LEDGER_CALLS
+        if (
+            not fits_within(needed, block.stage_limits[GEMINI_ENHANCEMENT_STAGE])
+            or not fits_within(needed, block.max_calls_per_job)
+            or not fits_within(needed, block.window.max_window_calls)
+        ):
+            raise ValueError(
+                "gemini_vlm limits cannot hold one prompt enhancement "
+                f"({needed} calls: one rewrite and one ledger extraction)"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_judge_provider(self) -> RuntimeSettings:
+        """Decision 555 (1A): the auto-reference judges run on the provider the profile names.
+
+        ``correction.references.judge_provider_id`` is the one key for the audit and negation
+        planning judges. The Gemini ``reference_judge`` stage is listed exactly when it names
+        ``gemini``. A cloud judge sends the source and the retrieved reference images to a third
+        party, so it needs the cloud policy and image transport, and the limits must hold one
+        audit and (in negation mode ``vlm``) the negation call. Generation retrieval freezes
+        ``local`` bundles only, so a cloud judge is refused beside it (the references' rights
+        would not clear a third party).
+        """
+
+        correction = self.correction
+        references = None if correction is None else correction.references
+        block = self.gemini_vlm
+        gemini_stage = block is not None and GEMINI_REFERENCE_JUDGE_STAGE in block.stages
+        if references is None:
+            if gemini_stage:
+                raise ValueError("a gemini reference_judge stage requires correction.references")
+            return self
+        provider = references.judge_provider_id
+        if gemini_stage != (provider == PROVIDER_GEMINI):
+            raise ValueError(
+                "gemini_vlm.stages lists reference_judge exactly when "
+                "correction.references.judge_provider_id is gemini"
+            )
+        if provider == PROVIDER_LOCAL:
+            return self
+        if provider != PROVIDER_GEMINI:
+            raise ValueError(
+                f"correction.references.judge_provider_id {provider} is not available yet"
+            )
+        assert block is not None
+        if (
+            not block.enabled
+            or block.images is None
+            or self.policy.allow_cloud is not True
+            or references.mode != "auto"
+        ):
+            raise ValueError(
+                "a gemini reference judge requires references mode auto, an enabled gemini_vlm "
+                "with images and policy.allow_cloud"
+            )
+        if not block.send_images or block.images.max_images_per_call < JUDGE_CALL_MIN_IMAGES:
+            raise ValueError(
+                "a gemini reference judge needs gemini_vlm.send_images and room for the source "
+                "and one reference image in one call"
+            )
+        pipeline = self.generation_pipeline
+        if pipeline is not None and pipeline.retrieval.mode != "off":
+            raise ValueError(
+                "a cloud reference judge is refused beside generation retrieval "
+                "(generation bundles are frozen for a local destination only)"
+            )
+        # Protocol-bound: one audit call and, in negation mode vlm, the one negation call. More
+        # keyword groups spend the request's extra-call allowance. The identity judgement is not a
+        # planning judge: it runs on the route's own visual verifier.
+        needed = 1 + (1 if references.negation_judgement.mode == "vlm" else 0)
+        if (
+            not fits_within(needed, block.stage_limits[GEMINI_REFERENCE_JUDGE_STAGE])
+            or not fits_within(needed, block.max_calls_per_job)
+            or not fits_within(needed, block.window.max_window_calls)
+            or not fits_within(needed, references.judge_max_calls_per_job)
+        ):
+            raise ValueError(
+                "gemini_vlm limits and correction.references.judge_max_calls_per_job cannot "
+                "hold one reference judgement "
+                f"({needed} calls: one audit and the configured negation judgement)"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_placement_planning(self) -> RuntimeSettings:
         placement = self.placement_planning
         automatic_add = None if self.correction is None else self.correction.review.automatic_add
@@ -12447,8 +12644,10 @@ class RuntimeSettings(FrozenConfigModel):
             if self.generation_pipeline is not None or self.correction is not None:
                 raise ValueError(
                     "count_verification is required with generation_pipeline or correction "
-                    "(route vlm | claude | sam | agreement | none)"
+                    "(route vlm | claude | sam | gemini | agreement | none)"
                 )
+            if self.gemini_vlm is not None and GEMINI_COUNT_STAGE in self.gemini_vlm.stages:
+                raise ValueError("gemini_vlm.stages lists count but there is no count_verification")
             return self
         counters = {*block.counters()}
         source = block.source_counter()
@@ -12524,7 +12723,60 @@ class RuntimeSettings(FrozenConfigModel):
                 "claude.escalation.roles.count is on but no count route, agreement member or "
                 "source counter is claude"
             )
+        self._validate_gemini_count(block)
         return self
+
+    def _validate_gemini_count(self, block: CountVerificationSettings) -> None:
+        """Decision 555 (part 1A): a Gemini counter runs inside the ``gemini_vlm`` window.
+
+        The stage ``count`` is listed exactly when a route or source counter is ``gemini`` (a
+        granted role must be used, a used role must be granted). The counter needs the enabled
+        window with images for at least the SOURCE and CANDIDATE pair it compares, the cloud
+        policy, a correction profile (the stage admits edit jobs only) and ``gemini`` in
+        ``verification.attesting_providers`` (decision 537: an unlisted counter would only spend
+        calls). Its per-job and stage limits must hold at least one call.
+        """
+
+        counters = {*block.counters()}
+        source = block.source_counter()
+        if source is not None:
+            counters.add(source)
+        gemini = self.gemini_vlm
+        listed = gemini is not None and GEMINI_COUNT_STAGE in gemini.stages
+        if listed != ("gemini" in counters):
+            raise ValueError(
+                "gemini_vlm.stages lists count exactly when the count route or the relative "
+                "source counter is gemini"
+            )
+        if block.gemini is None:
+            return
+        if gemini is None or not gemini.enabled or gemini.images is None:
+            raise ValueError("a gemini count counter needs an enabled gemini_vlm with images")
+        if not gemini.send_images or gemini.images.max_images_per_call < COUNT_CALL_MIN_IMAGES:
+            raise ValueError(
+                "a gemini count counter needs gemini_vlm.send_images and room for the SOURCE "
+                "and CANDIDATE images of one call"
+            )
+        if self.policy.allow_cloud is not True:
+            raise ValueError("a gemini count counter requires policy.allow_cloud")
+        if self.correction is None:
+            raise ValueError("a gemini count counter needs a correction profile")
+        if not verifier_may_attest(PROVIDER_GEMINI, self.verification.attesting_providers):
+            raise ValueError(
+                "a gemini count counter needs gemini listed in verification.attesting_providers"
+            )
+        cap = block.gemini.max_calls_per_job
+        # One count call weighs one attempt (the client sends no retry).
+        if (
+            not admits(1, cap)
+            or not fits_within(cap, gemini.max_calls_per_job)
+            or not fits_within(1, gemini.stage_limits[GEMINI_COUNT_STAGE])
+            or not fits_within(1, gemini.window.max_window_calls)
+        ):
+            raise ValueError(
+                "count_verification.gemini.max_calls_per_job and the gemini_vlm per-job, stage "
+                "and window limits cannot hold one count call"
+            )
 
     def _validate_generation_reference_verification(self) -> None:
         """The reference verification call must fit its VLM stage (R3-REF-VERIFY).
@@ -13525,6 +13777,87 @@ class RuntimeSettings(FrozenConfigModel):
         if self.service_profile is not None:
             raise ValueError("an enabled VLM diagnostic is refused in a service profile")
         return self
+
+    @model_validator(mode="after")
+    def validate_failure_capture_directories_are_apart(self) -> RuntimeSettings:
+        """Decision 555 (1A): a failure capture shares no directory with an owned store.
+
+        Both capture directories (the planner's and the audit's, enabled or not, because an
+        overlay can enable a disabled block) must be apart from every evidence directory, store
+        artifact root and call-ledger directory this profile names: equal or nested is refused
+        with both key names. This is the lexical check; the write sites compare resolved paths.
+        """
+
+        planner = self.requirement_planner
+        if planner is None:
+            return self
+        neighbours = self.capture_neighbours()
+        for key, capture in (
+            (
+                "requirement_planner.schema_failure_capture.directory",
+                planner.schema_failure_capture,
+            ),
+            ("requirement_planner.audit_failure_capture.directory", planner.audit_failure_capture),
+        ):
+            other = neighbours.lexical_overlap(capture.directory)
+            if other is not None:
+                raise ValueError(f"{key} must not overlap {other}")
+        return self
+
+    def capture_neighbours(self) -> CaptureNeighbours:
+        """The directories and file paths a failure capture must stay apart from."""
+
+        directories: list[tuple[str, str]] = []
+        files: list[tuple[str, str]] = []
+        claude = self.claude
+        if claude is not None:
+            directories.append(("claude.evidence_directory", claude.evidence_directory))
+            directories.append(
+                (
+                    "claude.escalation.disagreement_directory",
+                    claude.escalation.disagreement_directory,
+                )
+            )
+            files.append(("claude.ledger.path", claude.ledger.path))
+        if self.gemini_vlm is not None:
+            files.append(("gemini_vlm.ledger.path", self.gemini_vlm.ledger.path))
+        if self.vlm_diagnostic is not None:
+            diagnostic = self.vlm_diagnostic
+            directories.append(("vlm_diagnostic.evidence_directory", diagnostic.evidence_directory))
+            files.append(("vlm_diagnostic.call_ledger_path", diagnostic.call_ledger_path))
+        if self.requirement_planner is not None:
+            files.append(
+                (
+                    "requirement_planner.gemini_call_ledger_path",
+                    self.requirement_planner.gemini_call_ledger_path,
+                )
+            )
+        if self.correction is not None:
+            store = self.correction.store
+            directories.append(("correction.store.artifact_root", store.artifact_root))
+            files.append(("correction.store.database_path", store.database_path))
+        pipeline = self.generation_pipeline
+        if pipeline is not None:
+            directories.append(
+                ("generation_pipeline.store.artifact_root", pipeline.store.artifact_root)
+            )
+            files.append(("generation_pipeline.store.database_path", pipeline.store.database_path))
+            for name, generator in pipeline.generators.items():
+                if isinstance(generator, GeminiGeneratorSettings):
+                    files.append(
+                        (
+                            f"generation_pipeline.generators.{name}.call_ledger_path",
+                            generator.call_ledger_path,
+                        )
+                    )
+        if self.vision is not None:
+            directories.append(
+                (
+                    "vision.reasoning_evidence.output_directory",
+                    self.vision.reasoning_evidence.output_directory,
+                )
+            )
+        return CaptureNeighbours(tuple(directories), tuple(files))
 
     @model_validator(mode="after")
     def validate_correction_references(self) -> RuntimeSettings:

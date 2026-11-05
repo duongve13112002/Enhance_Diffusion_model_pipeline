@@ -37,7 +37,7 @@ import re
 import time
 import unicodedata
 from collections import Counter
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -50,6 +50,11 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, va
 
 from .audit_plan import RequirementKind
 from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
+from .gemini_vlm_settings import (
+    GEMINI_ENHANCEMENT_STAGE,
+    GEMINI_VLM_RUNTIME_REVISION,
+    GEMINI_VLM_STAGE_MODES,
+)
 from .prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from .qwen_service import SHARED_STARTUP_BUDGET, STARTUP_TIMING
 from .reference_prompt_compiler import prompt_image_indexes
@@ -68,6 +73,7 @@ from .requirement_ledger import (
     ledger_from_planner_payload,
 )
 from .vlm_prompts import PromptTemplateProvenance, VlmPromptRenderer
+from .vlm_provider_ids import PROVIDER_GEMINI
 from .vlm_selection import PromptEnhancementSettings, identity_digest
 
 if TYPE_CHECKING:
@@ -762,6 +768,119 @@ def _escalation_label(
     }
 
 
+# Protocol-bound call-id prefix of the Gemini enhancer (the provider's ledger row ids).
+GEMINI_ENHANCEMENT_CALL_PREFIX: Final = "gemini-prompt-enhancement"
+
+
+class GeminiEnhancementRefusedError(RuntimeError):
+    """The Gemini enhancer refused a call before anything was sent (a closed code, no text)."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True, slots=True)
+class GeminiEnhancerRoute:
+    """The Gemini ``prompt_enhancement`` stage an enhancer runs on (decision 555, 1A).
+
+    ``provider`` is the stage's ``GeminiVlmProvider`` (the window ledger and pinned job list are
+    its own); ``allow_cloud`` is the profile's cloud policy at composition.
+    """
+
+    provider: Any
+    allow_cloud: bool
+
+
+class GeminiEnhancementClient:
+    """Inline-completion adapter that runs the enhancer's own checks on Gemini output.
+
+    Text only. Every call is admitted again for the job's mode (``generate``) and the ORIGINAL
+    prompt's digest, in the calling task: the candidate-ledger call is bound to the original
+    prompt too, never to the rewrite it checks. A refusal sends nothing.
+    """
+
+    def __init__(
+        self,
+        route: GeminiEnhancerRoute,
+        *,
+        job_id: str,
+        original_prompt_sha256: str,
+        role_cap: int | None,
+        deadline: float | None = None,
+    ) -> None:
+        self._route = route
+        self._job_id = job_id
+        self._original_sha256 = original_prompt_sha256
+        # The profile limit per job of this stage (vlm.enhancement.gemini_max_calls_per_job;
+        # None is unlimited, the window ledger still caps every call).
+        self._role_cap = role_cap
+        self._deadline = deadline
+        # The ledger call id of every call that reached the provider reservation step; the
+        # lineage stores only their SHA-256 digests.
+        self.call_ids: list[str] = []
+
+    @property
+    def planner_identity(self) -> tuple[str, str, str]:
+        """Provider, model and runtime revision that author a candidate ledger."""
+
+        return (PROVIDER_GEMINI, self._route.provider.model_id, GEMINI_VLM_RUNTIME_REVISION)
+
+    async def request_inline_completion(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[Any],
+        owner_run_id: str,
+        stage: str,
+        response_schema: Mapping[str, Any],
+        timeout_seconds: float | None = None,
+    ) -> Any:
+        from .claude_escalation import EscalatedRawResponse
+        from .route_a_reply_capture import ReplyCapture
+        from .vlm_providers import ProviderRequest
+
+        if images:
+            raise GeminiEnhancementRefusedError("images_unsupported")
+        provider = self._route.provider
+        refusal = provider.admission_refusal(
+            allow_cloud=self._route.allow_cloud,
+            original_prompt_sha256=self._original_sha256,
+            mode=GEMINI_VLM_STAGE_MODES[GEMINI_ENHANCEMENT_STAGE],
+        )
+        if refusal is not None:
+            raise GeminiEnhancementRefusedError(str(refusal))
+        loop = asyncio.get_running_loop()
+        remaining = provider.timeout_seconds
+        if timeout_seconds is not None:
+            remaining = min(remaining, timeout_seconds)
+        deadline = loop.time() + remaining
+        if self._deadline is not None:
+            deadline = min(deadline, self._deadline)
+        call_id = await provider.call_id(self._job_id, f"{owner_run_id}:{stage}")
+        self.call_ids.append(call_id)
+        request = ProviderRequest(
+            call_id=call_id,
+            prompt_revision=stage[:128],
+            system_text=system_text,
+            user_text=user_text,
+            schema=response_schema,
+        )
+        reply = await provider.complete(
+            request,
+            dict,
+            job_id=self._job_id,
+            deadline=deadline,
+            role_cap=self._role_cap,
+            seen=ReplyCapture(),
+        )
+        if not reply.identity_verified:
+            # Billed, but a reply that does not prove the profile's model is no evidence.
+            raise GeminiEnhancementRefusedError("model_mismatch")
+        return EscalatedRawResponse(reply.content, reply.sha256)
+
+
 class PromptEnhancer:
     """Separately budgeted calls inside one lease, with no repair and no model ownership."""
 
@@ -776,8 +895,20 @@ class PromptEnhancer:
         cleanup_timeout_seconds: float,
         generation: GenerationEnhancementSettings | None = None,
         escalation: ClaudeEscalationController | None = None,
+        gemini: GeminiEnhancerRoute | None = None,
     ) -> None:
         self.settings = PromptEnhancementSettings.model_validate(settings.model_dump())
+        on_gemini = self.settings.provider_id == PROVIDER_GEMINI
+        if (gemini is not None and not on_gemini) or (on_gemini and client_context is not None):
+            # A route beside a local profile, or a local lease beside a Gemini profile, would run
+            # the enhancer on a provider the profile does not name.
+            raise ValueError("the enhancer route must be the provider vlm.enhancement names")
+        if on_gemini and (
+            (escalation is not None and escalation.allows("prompt_enhancement"))
+            or (generation is not None and generation.claude_ledger_recheck)
+        ):
+            raise ValueError("a Gemini enhancer has no Claude author")
+        self._gemini = gemini
         # Decision 236: admitted only when the controller's role switch is on.
         self._escalation = (
             escalation
@@ -816,7 +947,7 @@ class PromptEnhancer:
     def can_check_with_vlm(self) -> bool:
         """Whether a merged candidate may be checked by one VLM call (a lease and limits exist)."""
 
-        return self._context is not None and self._limits is not None
+        return (self._context is not None or self._gemini is not None) and self._limits is not None
 
     @property
     def generation_pipeline(self) -> bool:
@@ -836,6 +967,8 @@ class PromptEnhancer:
         *,
         managed_clients: Any = None,
         generation: GenerationEnhancementSettings | None = None,
+        gemini_client_factory: Any = None,
+        gemini_secret_loader: Any = None,
     ) -> PromptEnhancer:
         from contextlib import asynccontextmanager
 
@@ -892,6 +1025,44 @@ class PromptEnhancer:
             return unavailable("enhancer_instance_unavailable", configured)
         if limits is None:
             return unavailable("enhancer_planner_not_configured", configured)
+        if enhancement.provider_id == PROVIDER_GEMINI:
+            block = resolved.settings.gemini_vlm
+            identity = {
+                "identity_source": "configured_gemini_vlm_stage",
+                "descriptor": {
+                    "provider_id": PROVIDER_GEMINI,
+                    "model_id": None if block is None else block.model,
+                    "runtime_revision": GEMINI_VLM_RUNTIME_REVISION,
+                },
+                "stage": GEMINI_ENHANCEMENT_STAGE,
+            }
+            if block is None or not block.enabled or GEMINI_ENHANCEMENT_STAGE not in block.stages:
+                return unavailable("enhancer_gemini_unavailable", identity)
+            try:
+                # Lazy: the module imports ``google-genai``; a missing SDK is a setup refusal.
+                from .gemini_vlm_provider import gemini_provider_from_settings
+                from .vlm_providers import ProviderSetupError
+
+                provider = gemini_provider_from_settings(
+                    resolved,
+                    stage=GEMINI_ENHANCEMENT_STAGE,
+                    model_id=block.model,
+                    call_prefix=GEMINI_ENHANCEMENT_CALL_PREFIX,
+                    client_factory=gemini_client_factory,
+                    secret_loader=gemini_secret_loader,
+                )
+            except (ImportError, ProviderSetupError):
+                return unavailable("enhancer_gemini_unavailable", identity)
+            return cls(
+                enhancement,
+                client_context=None,
+                call_identity=identity,
+                project_root=root,
+                limits=limits,
+                cleanup_timeout_seconds=cleanup,
+                generation=generation,
+                gemini=GeminiEnhancerRoute(provider, resolved.settings.policy.allow_cloud is True),
+            )
         try:
             selected = role_settings(resolved, "prompt_enhancer")
         except ConfigurationError:
@@ -1125,7 +1296,11 @@ class PromptEnhancer:
                 # The merged call showed no reference image: the candidate is checked as text.
                 sent_references = ()
         # A structured-only check of a merged candidate needs no lease and no model.
-        if self._context is None and not (merged and merged_structured_only):
+        if (
+            self._context is None
+            and self._gemini is None
+            and not (merged and merged_structured_only)
+        ):
             return result(self._setup_reason)
         if self._limits is None:
             return result("enhancer_planner_not_configured")
@@ -1169,6 +1344,13 @@ class PromptEnhancer:
                 call_kwargs["recheck"] = recheck_slot
         if merged and merged_structured_only:
             return await self._check_merged_structured(call_kwargs, lineage, result)
+        if self._gemini is not None:
+            # Decision 555 (1A): the profile's one author. No local lease, no Claude, no fallback
+            # to another provider; a failure is the recorded plain-prompt fallback.
+            if sent_references:
+                return result("gemini_references_unsupported")
+            prompt, reason = await self._gemini_attempt(call_kwargs, lineage, job_id)
+            return result(reason, prompt)
         if escalation is not None and sent_references:
             lineage["escalation_unavailable"] = "claude_references_unsupported"
             escalation = None
@@ -1365,6 +1547,56 @@ class PromptEnhancer:
             return None, "claude_setup_refused"
         except ClaudeLedgerError:
             return None, "claude_ledger_refused"
+        except ValidationError:
+            return None, "invalid_output"
+        except Exception as error:
+            return None, self._failure_reason(error)
+
+    async def _gemini_attempt(
+        self, call_kwargs: dict[str, Any], lineage: dict[str, Any], job_id: str
+    ) -> tuple[str | None, str]:
+        """Run the same calls and checks through the Gemini stage; no source is trusted.
+
+        Every failure is a closed reason (no reply text, prompt or credential in it).
+        """
+
+        from .requirement_planner import PlannerProviderError
+        from .vlm_providers import ProviderSetupError
+
+        route = self._gemini
+        assert route is not None
+        # The lineage names the author of this attempt: the profile's Gemini stage.
+        lineage["enhancer_provider_id"] = PROVIDER_GEMINI
+        lineage["enhancer_model_id"] = route.provider.model_id
+        lineage["runtime_revision"] = GEMINI_VLM_RUNTIME_REVISION
+        work_deadline = asyncio.get_running_loop().time() + self.settings.timeout_seconds
+        client = GeminiEnhancementClient(
+            route,
+            job_id=job_id,
+            original_prompt_sha256=lineage["original_prompt_sha256"],
+            role_cap=self.settings.gemini_max_calls_per_job,
+            deadline=work_deadline,
+        )
+        try:
+            try:
+                async with asyncio.timeout_at(work_deadline):
+                    return await self._calls(
+                        client, **call_kwargs, work_deadline=work_deadline, lineage=lineage
+                    )
+            finally:
+                lineage["gemini_call_ids"] = [
+                    hashlib.sha256(call_id.encode("utf-8")).hexdigest()
+                    for call_id in client.call_ids
+                ]
+        except TimeoutError:
+            return None, "timeout"
+        except GeminiEnhancementRefusedError as error:
+            return None, f"gemini_{error.code}"
+        except PlannerProviderError as error:
+            code = error.escalation_failure_code
+            return None, f"gemini_{(code or error.outcome).value}"
+        except ProviderSetupError:
+            return None, "gemini_setup_refused"
         except ValidationError:
             return None, "invalid_output"
         except Exception as error:
@@ -1738,7 +1970,8 @@ class PromptEnhancer:
         escalated = getattr(client, "planner_identity", None)
         if escalated is not None:
             provider_id, model_id, runtime_revision = escalated
-            method = ExtractionMethod.CLAUDE
+            # The client names its own author: claude (escalation) or gemini (primary).
+            method = ExtractionMethod(provider_id)
         else:
             provider_id = LOCAL_PLANNER_PROVIDER_ID
             model_id = descriptor.get("model_id") or "enhancer-role"

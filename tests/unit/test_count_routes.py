@@ -134,7 +134,8 @@ def block(**changes: Any) -> dict[str, Any]:
         ({"use": "attest"}, "use attest requires the qualification report"),
         ({"qualification": bound_block()}, "use attest requires the qualification report"),
         ({"use": "verify"}, "use"),
-        ({"route": "gemini"}, "route"),
+        ({"route": "openai"}, "route"),
+        ({"route": "gemini"}, "gemini block belongs exactly"),
         ({"route": "agreement"}, "agreement block belongs exactly"),
         ({"agreement": {"members": ["vlm", "sam"]}}, "agreement block belongs exactly"),
         ({"route": "agreement", "agreement": {"members": ["vlm", "vlm"]}}, "two distinct"),
@@ -774,7 +775,7 @@ def test_a_violated_count_stays_violated_under_any_gate() -> None:
     "arguments",
     [
         {"enforcement": "off", "route": "vlm"},
-        {"enforcement": "qualified_route", "route": "gemini"},
+        {"enforcement": "qualified_route", "route": "openai"},
         {"enforcement": "qualified_route", "route": "none", "qualification": "forged"},
         {"enforcement": "qualified_route", "route": "vlm", "attesting_providers": ["local"]},
         {"enforcement": "qualified_route", "route": "vlm", "attesting_providers": None},
