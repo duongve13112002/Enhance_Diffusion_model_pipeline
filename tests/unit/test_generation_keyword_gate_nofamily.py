@@ -547,12 +547,32 @@ def test_no_combining_mark_between_the_letters_of_an_english_cue_admits_it(cue: 
             assert denial_refusal(text) is not None, (version, text.encode("unicode_escape"))
 
 
-def test_no_code_point_with_an_empty_skeleton_ends_a_letter_run() -> None:
+# The sweep below visits all 1.1 M code points (about 137 k reach ``denial_refusal``). As one test
+# it took 227 s on Windows and passed the 600 s stall kill of the Ubuntu leg, where ``--cov``
+# slows it about 4.6x (CI run 41845749650). Interleaved slices (``code % SWEEP_SLICES``) cover the
+# same code points, each a separate test of well under a minute even there (R3-CI-FIX11).
+SWEEP_SLICES = 32
+
+
+def _sweep_slice(index: int) -> range:
+    return range(index, sys.maxunicode + 1, SWEEP_SLICES)
+
+
+def test_the_sweep_slices_partition_every_code_point() -> None:
+    seen = bytearray(sys.maxunicode + 1)
+    for index in range(SWEEP_SLICES):
+        for code in _sweep_slice(index):
+            seen[code] += 1
+    assert set(seen) == {1}  # every code point in exactly one slice
+
+
+@pytest.mark.parametrize("index", range(SWEEP_SLICES))
+def test_no_code_point_with_an_empty_skeleton_ends_a_letter_run(index: int) -> None:
     # Sibling sweep of F1: every code point whose own token has an empty skeleton (marks,
     # letters of scripts without a Latin look-alike, CJK) between ``n`` and ``o``.
     version = unicodedata.unidata_version
     checked = 0
-    for code in range(sys.maxunicode + 1):
+    for code in _sweep_slice(index):
         if 0xD800 <= code <= 0xDFFF:
             continue
         character = chr(code)
@@ -565,7 +585,7 @@ def test_no_code_point_with_an_empty_skeleton_ends_a_letter_run() -> None:
             continue
         checked += 1
         assert denial_refusal(text) is not None, (version, text.encode("unicode_escape"))
-    assert checked > 1000, version
+    assert checked > 1000 // SWEEP_SLICES, (version, index)
 
 
 def test_the_letter_spaced_cue_span_covers_exactly_the_letter_run() -> None:
@@ -629,13 +649,19 @@ def test_a_multi_letter_word_breaks_a_letter_run() -> None:
 SCAN_GROWTH = 4  # the large input is this many times the small one
 SCAN_RATIO_LIMIT = 8.0  # linear growth costs about 4x, quadratic 16x
 SCAN_CLOCK_FLOOR = 0.05  # seconds: below this the process clock (15.6 ms on Windows) is noise
+SCAN_RUNS = 3  # runs per size; the minimum drops a noisy sample on a shared 2-core runner
 
 
 def _scan_cost_ratio(cost: Callable[[int], float], small: int) -> float:
-    """Cost of the large input over the cost of the small one (best of two runs)."""
+    """Cost of the large input over the cost of the small one (best of ``SCAN_RUNS`` per size).
 
-    cheap = min(cost(small), cost(small))
-    return cost(small * SCAN_GROWTH) / max(cheap, SCAN_CLOCK_FLOOR)
+    Both sizes take the minimum: a single noisy large sample read 8.1x on a linear scan against
+    the 8.0 limit (R3-CI-FIX11), while a quadratic scan stays near 16x in every run.
+    """
+
+    cheap = min(cost(small) for _ in range(SCAN_RUNS))
+    dear = min(cost(small * SCAN_GROWTH) for _ in range(SCAN_RUNS))
+    return dear / max(cheap, SCAN_CLOCK_FLOOR)
 
 
 def _cpu_seconds(text: str, expected: str | None) -> float:
@@ -660,13 +686,28 @@ def _cpu_seconds(text: str, expected: str | None) -> float:
 def test_the_letter_run_scan_is_linear_and_fail_closed_on_big_input(
     build: Callable[[int], str], expected: str | None
 ) -> None:
-    ratio = _scan_cost_ratio(lambda n: _cpu_seconds(build(n), expected), 6_250)
+    ratio = _scan_cost_ratio(lambda n: _cpu_seconds(build(n), expected), 3_125)
     assert ratio < SCAN_RATIO_LIMIT, f"a {SCAN_GROWTH}x input cost {ratio:.1f}x (linear: ~4x)"
 
 
 def test_the_scan_ratio_check_separates_linear_from_quadratic_growth() -> None:
     assert _scan_cost_ratio(lambda n: n / 1_000, 10_000) == pytest.approx(SCAN_GROWTH)
     assert _scan_cost_ratio(lambda n: n * n / 1_000_000, 10_000) > SCAN_RATIO_LIMIT
+
+
+def test_the_scan_ratio_check_ignores_one_noisy_sample() -> None:
+    def spiky(spike_on: int) -> Callable[[int], float]:
+        # Linear cost; the ``spike_on``-th call at the large size costs 3x (a noisy neighbour).
+        calls: dict[int, int] = {}
+
+        def cost(n: int) -> float:
+            calls[n] = calls.get(n, 0) + 1
+            return n / 1_000 * (3 if n > 10_000 and calls[n] == spike_on else 1)
+
+        return cost
+
+    for spike_on in range(1, SCAN_RUNS + 1):
+        assert _scan_cost_ratio(spiky(spike_on), 10_000) == pytest.approx(SCAN_GROWTH)
 
 
 def test_a_failing_letter_run_scan_never_opens_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -12238,7 +12238,10 @@ class RuntimeSettings(FrozenConfigModel):
         correction = self.correction
         if correction is not None:
             # One placement call and its repairs at the full per-call timeout must fit the
-            # correction planning stage. The closed grammar spends one call per implemented
+            # correction planning stage strictly: the runtime admits a call only while
+            # ``elapsed + worst case`` stays within the stage budget (``audit_service``
+            # ``_place_missing_objects``), so a worst case equal to the stage deadline is never
+            # admitted once any time has passed. The closed grammar spends one call per implemented
             # group (``max_placements_per_audit`` is validated to be at most
             # ``PLACEMENT_GROUPS_IMPLEMENTED``); a ``vlm_reading`` plan may spend more, each
             # admitted only while it fits this stage deadline (Q4) and otherwise refused as
@@ -12248,9 +12251,9 @@ class RuntimeSettings(FrozenConfigModel):
                 * (1 + placement.max_schema_repairs)
                 * placement.request_timeout_seconds
             )
-            if worst_case > correction.service.planning_timeout_seconds:
+            if worst_case >= correction.service.planning_timeout_seconds:
                 raise ValueError(
-                    "placement worst-case call time cannot exceed the correction planning "
+                    "placement worst-case call time must stay below the correction planning "
                     "stage deadline"
                 )
         return self

@@ -952,10 +952,8 @@ async def test_the_e2e_snapshot_degrades_when_the_read_out_fails(tmp_path: Path)
     assert snapshot["usd"] == {"status": "unreadable", "error_type": "RuntimeError"}
 
 
-def test_the_status_script_prints_amounts_only(
-    tmp_path: Path, fixed_zone: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from scripts.claude_usd_status import usd_report
+def _status_script_inputs(tmp_path: Path) -> Any:
+    """The resolved settings the read-out script takes, with a dollar reserved in 2026-10."""
 
     settings = escalation_settings()
     budget = budget_for({"2026-10": 31.0}, pacing="even_daily")
@@ -969,9 +967,48 @@ def test_the_status_script_prints_amounts_only(
         ),
         project_paths=store._paths,
     )
-    report = usd_report(resolved)  # type: ignore[arg-type]
+    return resolved
+
+
+def _script_ledger_at(monkeypatch: pytest.MonkeyPatch, now: float) -> None:
+    """Labelled stand-in: the script's ledger reads ``now`` instead of the wall clock.
+
+    The script builds its ledger with the default wall clock, and that default is bound when the
+    class is defined, so patching ``time.time`` would not reach it.
+    """
+
+    monkeypatch.setattr(
+        "scripts.claude_usd_status.ClaudeCallLedger",
+        lambda paths, ledger_settings: ClaudeCallLedger(paths, ledger_settings, clock=Clock(now)),
+    )
+
+
+def test_the_status_script_prints_amounts_only(
+    tmp_path: Path,
+    fixed_zone: None,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.claude_usd_status import usd_report
+
+    resolved = _status_script_inputs(tmp_path)
+    # The credit is keyed to 2026-10, so the read-out is pinned inside that month; with the wall
+    # clock the test failed from 2026-11-01 on (R3-CI-FIX11).
+    _script_ledger_at(monkeypatch, at(15))
+    report = usd_report(resolved)
     assert report["month_to_date_usd"] == "1.000000" and report["pacing"] == "even_daily"
     assert "key" not in " ".join(report).lower()
+
+
+def test_the_status_script_reads_the_month_of_its_clock(
+    tmp_path: Path, fixed_zone: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts.claude_usd_status import usd_report
+
+    resolved = _status_script_inputs(tmp_path)
+    _script_ledger_at(monkeypatch, at(2, month=11))  # a month with no spend and no credit
+    report = usd_report(resolved)
+    assert report["month_to_date_usd"] == "0.000000"
 
 
 def test_refusal_labels_are_a_closed_vocabulary() -> None:
