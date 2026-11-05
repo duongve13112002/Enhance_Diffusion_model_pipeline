@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -115,6 +115,35 @@ class ObservationReconciliation(ReconciliationModel):
         return self
 
 
+def replaced_entity_ids(
+    rows: Iterable[tuple[str, RequirementKind, str, RequirementStatus]],
+) -> frozenset[str]:
+    """Entity rows that name the object a violated negative takes away (decision 562).
+
+    ``rows`` are ``(id, kind, text, status)`` of a ledger or of a plan, so every site that
+    derives a preserve list or the frozen post-edit requirements reads one rule. A SATISFIED
+    entity whose text equals a VIOLATED negative's text is the object the edit removes or
+    replaces ("Đổi bát mì": the negative "bát mì" and the entity "bát mì" on the same
+    span): after a faithful edit it is gone by design, so it is neither a fact to preserve nor
+    a thing that must still be there. The negative itself carries the check and stays
+    mandatory (F1, decision 516). Plain text equality, no word list.
+    """
+
+    items = tuple(rows)
+    taken = {
+        text
+        for _, kind, text, status in items
+        if kind is RequirementKind.NEGATIVE and status is RequirementStatus.VIOLATED
+    }
+    return frozenset(
+        identifier
+        for identifier, kind, text, status in items
+        if kind is RequirementKind.ENTITY
+        and status is RequirementStatus.SATISFIED
+        and text in taken
+    )
+
+
 def pending_recheck_ids(
     ledger: RequirementLedger,
     statuses: Mapping[str, RequirementStatus],
@@ -134,24 +163,56 @@ def pending_recheck_ids(
     and plan assembly so every recompute site agrees; a missing status counts as unresolved.
     """
 
+    return pending_ids_from_rows(
+        ((item.id, item.kind, item.depends_on) for item in ledger.requirements),
+        statuses,
+        edit_ids,
+    )
+
+
+def plan_inapplicable_requirement_ids(requirements: Iterable[Any]) -> tuple[str, ...]:
+    """Plan requirement ids frozen inapplicable for the post-edit check, in plan order.
+
+    The planned ``not_applicable`` rows plus the replaced entities of decision 562. Every site
+    that freezes, binds or validates the post-edit applicability (support assembly, the pipeline
+    input, the visual context, the reviewed authorization) reads this one function, so none of
+    them can disagree about which rows the verifier must answer ``not_applicable``.
+    """
+
+    items = tuple(requirements)
+    replaced = replaced_entity_ids((item.id, item.kind, item.text, item.status) for item in items)
+    return tuple(
+        item.id
+        for item in items
+        if item.status is RequirementStatus.NOT_APPLICABLE or item.id in replaced
+    )
+
+
+def pending_ids_from_rows(
+    rows: Iterable[tuple[str, RequirementKind, tuple[str, ...]]],
+    statuses: Mapping[str, RequirementStatus],
+    edit_ids: Collection[str],
+) -> frozenset[str]:
+    """``pending_recheck_ids`` over ``(id, kind, depends_on)`` rows of a ledger or a plan."""
+
     satisfied = RequirementStatus.SATISFIED
     candidates = [
-        item
-        for item in ledger.requirements
-        if item.kind is not RequirementKind.NEGATIVE
-        and statuses.get(item.id) is satisfied
-        and item.depends_on
+        (identifier, depends_on)
+        for identifier, kind, depends_on in rows
+        if kind is not RequirementKind.NEGATIVE
+        and statuses.get(identifier) is satisfied
+        and depends_on
     ]
     pending: set[str] = set()
     changed = True
     while changed:
         changed = False
-        for item in candidates:
-            if item.id in pending:
+        for identifier, depends_on in candidates:
+            if identifier in pending:
                 continue
             seeded = False
             usable = True
-            for dependency in item.depends_on:
+            for dependency in depends_on:
                 status = statuses.get(dependency)
                 if dependency in pending or (
                     status is RequirementStatus.VIOLATED and dependency in edit_ids
@@ -161,7 +222,7 @@ def pending_recheck_ids(
                     usable = False
                     break
             if seeded and usable:
-                pending.add(item.id)
+                pending.add(identifier)
                 changed = True
     return frozenset(pending)
 

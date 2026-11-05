@@ -1,0 +1,118 @@
+# R-LEDGER-FOLD-A: independent review 1 of 2 of T-LEDGER-FOLD attempts 1+2 (commit 618c9940, base 312391f9)
+
+Reviewer: Sonnet 5.5 (single pass, decision 112). R-IDs: R-261, R-236, R-259. Read-only on code; no Git writes, no GPU, no paid or network calls, `.secrets/` not opened, no `*.local.yaml` edited, `ANTHROPIC_*` unset (none present).
+
+## Step 0
+
+Unknowns (ranked):
+1. Can the fold be switched on for a generation job, or edit permissions widened, through the generic correction-jobs submit route (`edit_job`)?
+2. Does the reused wire boolean `requested_edit` on an event item ever reach the ledger's `requested_edit`, `ChangeKindGate` or a digest?
+3. Does the repair hold close the repair path on both the planner service and the merged route?
+4. Do the 6 reconciliation sites and `assemble_audit_plan` agree on `pending_recheck_ids`; can a real negative/count be wrongly pending, folded or re-spanned?
+5. Do V22 prompt bytes, stored request digests and generation ledgers stay unchanged?
+
+Plan: read the src diff; trace 1-4 on source and with scratch probes; run the brief's test sets through `test_slot.py` (`-n 2`, private basetemp) plus Hypothesis `explore`; at most 3 mutants on a scratch copy; judge the 7 PM decisions; write findings and the coverage table here.
+Finish line: every pre-mortem class has a verdict, 7 decisions judged, test sets run (or `not_run` with reason), findings with severity/file:line/probe, scratch removed.
+
+## Verdict
+
+**1 P2 finding (F1), 4 P3.** F1 is a requirement-binding loss on an edit job: the event fold can delete the only carrier of a removal/replace order. Everything else in the brief's list is clean or only P3. Attempt 2 is not acceptable as is until F1 is fixed (one clause) and tested; the remaining findings do not block.
+
+## Findings
+
+### F1 (P2, reproduced at ledger level, full path reasoned): the event fold drops the only carrier of an order when the planner flags only the event
+
+- File:line `src/image_correction/requirement_ledger.py:2219-2233` (event branch of `fold_edit_fragments`), applied at `:2263-2296`.
+- Probe 1 (`.tmp/review-a/probe1.py`, case A; real ledger builder, `edit_instruction=True`): prompt "Remove the hat from the cat.", rows entity "the hat" (object_remove), entity "the cat", event "Remove" (object_remove, flagged, `depends_on` both entities). Observed: `folded [('edit_verb_event', 0, 6)]`, remaining ledger = two entities, no requirement with `requested_edit`, no event. Case A2 (same rows, event unflagged) keeps the event. (`needs_review` in both is a probe artefact: "from" is uncovered.)
+- Probe 2 (`probe2.py`): the saved real Haiku 5.5 edit8 reply (`tests/fixtures/planner_flag/edit8_reply.json`: flag on event `Đổi`, no negative item) on an edit job: observed `folded [('edit_verb_event', 0, 3)]`, ledger `complete trusted`, 0 requirements carrying a removal (`requested_edit`), relation "thành" (object_replace) still in the ledger. The real model's natural flag placement is the event alone, which is the case V22 now accepts.
+- Expected: an event is dropped only when its order survives in a retained carrier. In demo 2 (EDIT10/EDIT9) the flagged negative "bát mì" is that carrier.
+- Impact (full path, reasoned): with the event gone and no flagged negative, the audit sees "the hat" present (SATISFIED), no violated row, `reconcile_qwen_observations` returns `NO_OP` (`requirement_reconciliation.py:253-262`, `all_mandatory_requirements_satisfied`). The user's "Remove the hat" ends as an unchanged image reported as met. Same for "replace A with B" when only the event is flagged: only B is added (entity violated), A stays, post-edit both entities satisfy. Before the fold the event row was NOT_APPLICABLE and the job went to review (fail closed). The fold turns a review into a possible attested wrong result (R-261: unverifiable results never pass).
+- Minimal fix (structural, no word list): in the event branch add "a retained carrier exists": for `object_remove`/`object_replace` events at least one provider-authored negative with `requested_edit` remains after the re-span; for `object_add` events at least one retained non-event requirement with `change_kind` `object_add`. EDIT10/EDIT9 still fold (both have the flagged negative and the pho entity); the edit8 shape and probe A stay in the ledger and end in review.
+- Tracked test now: none for an event-only order on an edit job (`test_the_flagged_command_event_is_dropped_on_an_edit_job_only` drops with the negative present; the Hypothesis property checks allowlist and coverage, not carrier survival). Add: probe A and the edit8 shape expect the event kept.
+
+### F2 (P3, reproduced): the negative re-span loses a number word when the planner emitted no count item
+
+- File:line `requirement_ledger.py:2234-2262`, guard `_QUALIFYING_KINDS` (`:2146-2152` area) tests bound items only.
+- Probe 1 case B: "Remove two apples from the table.", flagged negative "two apples" + entity "apples", no count item. Observed `('requested_edit_negative_respan', 7, 17, 11, 17)`: negative becomes "apples" (all apples must go), "two" is covered by `credited`, so no coverage signal. With a count item (case C) the span is kept, as designed.
+- Impact: only if the model flags a negative and omits the count item; then the edit target widens from two apples to the kind. Residual of the structural-only design; no fix without a word list. Suggest: record it in the contract as an accepted residual or require the residue outside the entity span to be exactly the span of a retained non-entity item or a lone prefix unit; P3, not blocking.
+
+### F3 (P3, reasoned): any actor can set `edit_job` through the generic submit route
+
+- `correction_jobs_api.py:126` (`request: CorrectionRequest | CorrectionRequestV06` in the envelope) accepts the new field; `Literal["edit-v1"]` is the only validation. Answer to the brief's question: a caller can switch the fold on for its own job only (the request digest binds the marker once non-None; the child fork copies it, `correction_review_operator.py:2995`). It cannot turn it on for the Images Generations / generate-then-correct job (`generation_correction.py` builds its own request, AST-tested) and cannot widen edit permissions: the fold only drops an event or narrows a flagged negative to a contained entity (kind, flag and change kind unchanged), the `ChangeKindGate` ids and the request grants are untouched. The effect is fewer audited rows on the caller's own job, still needing the model's flag plus the allowlist. Hardening option: refuse `edit_job` on the generic route unless the actor is the Images Edit entry. Not blocking.
+
+### F4 (P3): docs contradict the code until acceptance
+
+`PLANNER_PROMPT_REVISION` is V22 but `prompts/README.md:20`, `contracts/REQUIREMENT_PLANNER.md:3`, `contracts/README.md:37`, `prompts/vlm/merged-vlm.md:7` (check) and `contracts/DATA_MODEL.md` (no `edit_job`) still describe V21. The task defers docs to acceptance (rule 113) and gives proposed text (0.14), but rule 113 also says no attempt leaves a document contradicting the code. PM must apply the proposed text at acceptance; nothing pins these files.
+
+### F5 (P3, test gap, not a defect): no tracked Unicode/script tests
+
+Pre-mortem A1-A5 and A7 (NFC/NFD, zero-width, CJK/Thai without spaces, RTL/bidi, combining marks, astral prefix) have no test in `test_ledger_fold*.py` (grep for nfd/zero-width/astral/rtl/arabic/chinese: no hit); the Hypothesis property draws from a fixed Vietnamese/English word list. The code works on code-point offsets from the raw prompt and holds no word list (AST scan test), so I found no bug by reading, but nothing proves it. Add one parametrised test over the edit10 shape in 3 scripts.
+
+### Note N1 (not a finding of this delta, `not_run`): the swapped-out entity stays mandatory
+
+In the replay (`.tmp/ledger-fold/replay_edit10_a2.log`) entity "bát mì" is SATISFIED before the edit, so it stays in `plan.requirements` (mandatory, applicable; `support_assembly.py:572-585`) and in the preserve list, while the edit replaces it. After a faithful swap the post-edit verifier would judge it violated. The same shape exists for every removal (entity + flagged negative, e.g. `test_removal_change_kinds.py:150-165`), so it predates this task, but it decides whether edit-vn-02 can be attested. The task's "attested edit not_run" is honest; the PM demo should look at it first.
+
+## The 7 PM-pending decisions (0.14)
+
+| # | Decision | Verdict |
+|---|---|---|
+| 1 | Reuse wire boolean `requested_edit` on `event` (no new field, wire v7, schema bytes unchanged) | **Accept.** Verified: `_resolve_planner_reply` (`requirement_ledger.py:1367-1372`) turns an event's flag into `BoundRequirement.edit_command` and sets the ledger `requested_edit` False; `_ledger` (`:2400-2440`) never reads `edit_command`; `ChangeKindGate` ids come from `LedgerRequirement.requested_edit` (`audit_service.py:270`), so they are unchanged; digests unchanged (test: flagged and unflagged ledgers serialise identically). Conflict rule extended (`existing.edit_command != edit_command`). Condition: F1 fix, because the reuse is what makes the event-only flag legal. |
+| 2 | Prompt V21 -> V22, condensed wording, headroom 10 | **Accept.** Dropping "erase" and the `none` gloss are unmeasured live (`not_run`); byte budget pinned by `test_planner_wf_fix` over 15 profiles (in the broad run). |
+| 3 | Typed marker `edit_job: Literal["edit-v1"] | None`, omitted while None | **Accept** with F3 as hardening note. Verified: set only at `edit_e2e_service.py:314`; read from the durably stored request (`_planning_invocation` compares stored vs submitted request, `correction_production.py:1505-1520`); `_planning_request` keeps it through `model_dump`; reviewed child copies it; absent from dumps while None. |
+| 4 | Strict required bools on invocation and `MergedStep`, `bind_merged_plan` keyword | **Accept.** No default anywhere; `MergedStep` refuses edit_instruction with `mode != "edit"`; generate-then-correct (mode edit, request without marker) gets False. |
+| 5 | Repair hold `repair_raises_edit_command` (planner and merged route) | **Accept.** Both entry points wired (`requirement_planner.py:1368-1376, 1564-1569`; `merged_vlm_repair.py:168-178`); fail closed when the first reply is unreadable (empty set). Mutant MC (hold disabled) killed. |
+| 6 | Doc edit outside the task file (`prompts/vlm/requirement-planner.md`) | **Accept**; F4 for the other docs. |
+| 7 | Keep the code label `requested_edit_not_negative` | **Accept** (stored capture protocol label); its meaning is now wider, noted in the task file. |
+
+## Requested probes, one by one
+
+- Generic submit route / generation job / permissions: see F3. Clean otherwise.
+- `requested_edit` wire flag on events never reaches ledger `requested_edit`, `ChangeKindGate`, digests: clean (decision 1).
+- Repair hold: clean (decision 5); one residual shape: a repair can keep a fold of a first-reply-flagged event inside the flagged span (allowed by design).
+- Real negative/count wrongly folded or re-spanned: negatives only when flagged `requested_edit`, with exactly one contained entity and no count/attribute/relation/identity item inside; counts are never touched (only EVENT and flagged NEGATIVE are candidates, `:2209-2262`); residual F2; event residual F1.
+- "Pending re-check" never attested from the source: clean by structure. A pending row stays SATISFIED in the plan, is left out of preserve only (`observation_audit.py` `exclude_ids`), and `support_assembly.py:572-585` freezes every `plan.requirements` item mandatory, so the post-edit verifier re-judges it; negatives are never pending; transitive/cycle/missing-status cases are tested. Full post-edit path with a real candidate: `not_run` (as the task states). Scope note: Q1A is global (also generation-correction jobs), as decided in 559.
+- 6 reconciliation sites: all call `reconcile_audit_plan` -> the single `reconcile_qwen_observations`, which is the only place that emits `observation_dependency_conflict` (grep) and computes `pending_recheck_ids` from the plan's statuses and `plan.edits` ids; `assemble_audit_plan` uses the same helper with violated ids. Parity by construction; Hypothesis agreement test exists. `edit_ids != violated` still wins afterwards (`:236-245`).
+- Post-edit verifier: folded fragments are absent from the ledger, so no NOT_APPLICABLE problem; pending count gets satisfied/violated/cannot-tell only (test). N1 above.
+- Coverage (`credited`): the credit is the folded item's own span, only when atomic (`:2286-2287`); non-atomic stays uncovered -> review. Unit and Hypothesis tests assert verdict equality. Clean. The Unicode gap is F5.
+- Empty / all-folded ledgers: `len(dropped) >= len(requirements)` returns the unfolded ledger (`:2263`); `test_a_fold_never_empties_the_ledger`. Clean. (Also: a re-span-only fold cannot empty the ledger.)
+- V21->V22 prompt bytes: 3720 vs 3726, headroom 10 on 15 profiles, test updated (`test_planner_wf_fix`); in the broad run.
+- Configuration audit: no new profile key; `edit_instruction` required with no default at every caller (table in 0.14, AST test per caller); `CorrectionRequest.edit_job` omitted while None; generation ledgers byte-identical (digest pins for EDIT10/EDIT9/GENERATION with the fold off, with V22 flags set, and GENERATION with the marker on). Retained literals `_FLAGGABLE_KINDS`, `_EDIT_VERB_CHANGE_KINDS`, `_QUALIFYING_KINDS` are classed protocol-bound; `_EDIT_VERB_CHANGE_KINDS` is closer to a product policy than a wire constant, but it is a closed subset of `ChangeKind`, user-approved without a switch (Q4), so accepted. FLUX source-hash lists name 4 changed modules: PM follow-up already recorded.
+
+## Pre-mortem classes: tracked test or gap (by test name; I did not re-read every body)
+
+| Class | Status |
+|---|---|
+| A1-A5, A7 Unicode / scripts / bidi / astral | **gap** (F5); A6 word list: `test_the_fold_module_holds_no_word_list` |
+| B1 B2 B3 negatives, re-span guards | tests: `test_a_negative_holding_a_qualifier_keeps_its_span` (+2), `test_a_flagged_negative_holding_two_entities_keeps_its_span`, `test_the_folded_negative_stays_audited_and_is_never_exempted`; residual F2 |
+| B4 counts never folded | property + qualifier tests |
+| B5 B7 B8 pending scope | `test_a_satisfied_dependent_of_a_slated_violated_entity_is_pending_not_conflicting`, `test_the_rule_needs_the_violated_dependency_to_be_slated_for_edit`, `test_a_negative_is_never_pending` |
+| B6 B9 pending never attested | partial: `test_a_pending_count_is_re_judged_after_the_edit_and_never_not_applicable` (answer set); full path `not_run` |
+| B10 B11 depicted action | re-pinned closed by the flag (`test_a_depicted_action_between_two_entities_is_kept_on_an_edit_job`); residual F1 (flagged event whose order is not carried elsewhere) has **no test** |
+| C1-C4 C8 C9 C10 binding / spans | `test_a_negative_that_does_not_match_the_shape_keeps_its_span`, `test_an_event_that_does_not_match_the_shape_stays`, `..._sharing_its_span...`, `..._another_item_depends_on_stays`, property |
+| C5 C6 job-kind spoof / callers | digest-pin tests, `test_every_caller_passes_the_job_kind_through_or_a_literal_false`, strict-bool tests |
+| C7 reviewed replay | moot by design (`reviewed_ledger.py` passes False); note: a reviewed child of an edit-job parent keeps `edit_job` but its reviewed ledger is unfolded, so it can meet the same fragments again |
+| D1 D2 six sites / assembly | by construction + `test_reconciliation_and_assembly_agree_on_which_rows_are_pending`, `test_violated_with_no_edit_is_review_on_both_sides` |
+| D3 stored-plan re-reconcile | `not_run` (declared) |
+| D5 D6 D7 | `test_cycles_and_self_dependencies_...`, `test_pending_is_transitive_...`, `test_a_missing_status_is_unresolved_never_a_key_error` |
+| D9 D11 | no test (N1) |
+| D10 digest binding | digest-pin tests |
+| E1-E4 coverage | property (verdict equality) + credit tests |
+| F1-F7 degenerate | `test_a_fold_never_empties_the_ledger`, `test_a_folded_fragment_must_match_its_reason`, `test_no_profile_value_reaches_the_fold` |
+
+## Checks run (this review, on 618c9940 bytes)
+
+| Check | Result |
+|---|---|
+| `test_ledger_fold.py` + `_classes` + `_marker`, default Hypothesis profile, `-n 2` | 89 passed |
+| Same three + `test_planner_binding_invariants.py`, `--hypothesis-profile=explore` (2000 examples) | 170 passed in 14.09 s |
+| Probes `probe1.py`, `probe2.py` (CPU, no model) | F1, F2 reproduced (above) |
+| Mutants (scratch copy, 3 fold test files, `-x`): MA qualifier guard off; MB unclear dependency seeds pending; MC repair event hold off | all 3 KILLED |
+| Broad list: 520 files (configs sweep + digest-pin suites + planner/ledger/audit/reconciliation/observation/clarification/merged suites + every test importing a changed module), default profile, `-n 2` | see "Broad run" below |
+
+Broad run (520 files, `-n 2`, 4182 s): **39067 passed, 102 skipped (Windows symlink/process-group/missing-tokenizer skips), 1 failed**. The failure is `tests/unit/test_claude_usd_budget.py::test_the_status_script_prints_amounts_only` (`month_to_date_usd` 0.000000 vs 1.000000). Neither the test, `scripts/claude_usd_status.py` nor the budget module is in the delta (`git diff 312391f9 618c9940` touches none of them); the test seeds a 2026-10 budget and the host date is 2026-11-05, so I classify it as a date-dependent pre-existing test (reasoned, not re-run on the base; not a finding against this task, PM may confirm on Ubuntu CI). `test_planner_wf_fix` (V22 byte budget) and the digest-pin suites passed in this run.
+
+`not_run`: live V22 planner behaviour (Qwen/Haiku); post-edit verifier on a real candidate; D3 stored-plan re-reconcile; Ruff/mypy (the author ran them once; the reviewer reruns only on suspicion, none).
+
+## Scratch
+
+`.tmp/review-a/` (scripts, logs, `mut/` copy, basetemps) removed at handoff except this report.

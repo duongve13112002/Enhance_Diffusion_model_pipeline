@@ -94,6 +94,7 @@ from .region_scope import (
     validated_drop,
     withheld_requirement_ids,
 )
+from .requirement_reconciliation import replaced_entity_ids
 from .sam3_contracts import (
     NormalizedBox,
     SamCandidate,
@@ -539,6 +540,30 @@ def _expired_support_input(work: CorrectionPipelineInput) -> CorrectionPipelineI
     return CorrectionPipelineInput(**fields)
 
 
+def frozen_requirements(plan: AuditPlan, *, automatic_boxes: bool) -> tuple[FrozenRequirement, ...]:
+    """The post-edit applicability of every plan requirement, frozen at support assembly.
+
+    Decision 562: the object a violated negative removes or replaces is gone after a faithful
+    edit, so its own entity row is frozen inapplicable (the verifier reads it not_applicable)
+    while the negative stays mandatory and carries the check.
+    """
+
+    replaced = replaced_entity_ids(
+        (item.id, item.kind, item.text, item.status) for item in plan.requirements
+    )
+    return tuple(
+        FrozenRequirement(
+            requirement_id=item.id,
+            mandatory=True,
+            applicable=item.id not in replaced
+            and (automatic_boxes or item.status is not RequirementStatus.NOT_APPLICABLE),
+            placer_not_applicable=automatic_boxes
+            and item.status is RequirementStatus.NOT_APPLICABLE,
+        )
+        for item in plan.requirements
+    )
+
+
 def _assemble_support(
     request: SupportAssemblyRequest,
     *,
@@ -575,16 +600,7 @@ def _assemble_support(
         type(placement_authority) is RegistryResolvedPlacement
         and placement_authority.automatic is True
     )
-    requirements = tuple(
-        FrozenRequirement(
-            requirement_id=item.id,
-            mandatory=True,
-            applicable=automatic_boxes or item.status is not RequirementStatus.NOT_APPLICABLE,
-            placer_not_applicable=automatic_boxes
-            and item.status is RequirementStatus.NOT_APPLICABLE,
-        )
-        for item in plan.requirements
-    )
+    requirements = frozen_requirements(plan, automatic_boxes=automatic_boxes)
     preservation, frozen_preservation, preservation_by_text = _preservation_bindings(plan)
     if plan.recommendation is Recommendation.UNCHANGED:
         return _pipeline_input(

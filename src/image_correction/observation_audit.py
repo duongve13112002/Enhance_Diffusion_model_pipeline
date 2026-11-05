@@ -64,7 +64,10 @@ from image_correction.global_edits import global_requirement_allowed, global_sco
 from image_correction.immutables import deep_freeze
 from image_correction.region_replan import RegionHint
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
-from image_correction.requirement_reconciliation import pending_recheck_ids
+from image_correction.requirement_reconciliation import (
+    pending_recheck_ids,
+    replaced_entity_ids,
+)
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 
 OBSERVATION_AUDIT_REVISION: Literal["OBSERVATION_AUDIT_V01"] = "OBSERVATION_AUDIT_V01"
@@ -614,8 +617,14 @@ def preservation_goals(
     Every satisfied requirement is kept: the ledger holds at most 512 and the plan field
     takes 512, so nothing is dropped and no count is cut (R-195). ``exclude_ids`` names the
     satisfied requirements that are pending re-check after the edit (no fact to preserve).
+    The entity a violated negative takes away is left out too (``replaced_entity_ids``,
+    decision 562): the edit removes it by design.
     """
 
+    exclude_ids = exclude_ids | replaced_entity_ids(
+        (item.id, item.kind, item.text, verdict.status)
+        for item, verdict in zip(ledger.requirements, verdicts, strict=True)
+    )
     satisfied = tuple(
         dict.fromkeys(
             requirement.text

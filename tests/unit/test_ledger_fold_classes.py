@@ -141,12 +141,30 @@ def test_a_negative_holding_a_qualifier_keeps_its_span(qualifier: tuple[Any, ...
 
 def test_the_same_negative_without_a_qualifier_is_narrowed() -> None:
     folded = on(
-        TWO,
+        "Remove dogs",
         ("dogs", "entity", "object_remove", False, None),
-        ("Remove two dogs", "negative", "object_remove", True, None),
+        ("Remove", "event", "object_remove", True, (0,)),
+        ("Remove dogs", "negative", "object_remove", True, None),
     )
     assert ("negative", "dogs") in texts(folded)
-    assert [f.reason for f in folded.folded_fragments] == ["requested_edit_negative_respan"]
+    assert [f.reason for f in folded.folded_fragments] == [
+        "edit_verb_event",
+        "requested_edit_negative_respan",
+    ]
+
+
+def test_a_qualifier_alone_keeps_the_span_when_the_verb_is_a_flagged_event() -> None:
+    # Only the qualifier guard can stop this one: the residue "Remove" is a flagged event.
+    prompt = "Remove red dogs"
+    folded = on(
+        prompt,
+        ("red dogs", "entity", "object_remove", False, None),
+        ("red", "attribute", "attribute", False, (0,)),
+        ("Remove", "event", "object_remove", True, (0,)),
+        ("Remove red dogs", "negative", "object_remove", True, None),
+    )
+    assert ("negative", "Remove red dogs") in texts(folded)
+    assert all(f.reason != "requested_edit_negative_respan" for f in folded.folded_fragments)
 
 
 def test_a_qualifier_in_another_segment_or_outside_the_span_does_not_block() -> None:
@@ -156,6 +174,7 @@ def test_a_qualifier_in_another_segment_or_outside_the_span_does_not_block() -> 
         ("dogs", "entity", "object_remove", False, None),
         ("cats", "entity", "layout", False, None),
         ("two", "count", "count", False, (1,)),
+        ("Remove", "event", "object_remove", True, (0,)),
         ("Remove dogs", "negative", "object_remove", True, None),
     )
     assert ("negative", "dogs") in texts(folded)

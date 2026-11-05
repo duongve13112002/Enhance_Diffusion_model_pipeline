@@ -98,6 +98,10 @@ from image_correction.qwen_client import (
 )
 from image_correction.reference_prompt_compiler import _subject_noun, reference_subject
 from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_reconciliation import (
+    pending_ids_from_rows,
+    replaced_entity_ids,
+)
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
 from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 
@@ -492,13 +496,30 @@ def _refuse_changed(intents: Sequence[_Intent], rewritten: set[str], detail: str
 
 
 def _preserve_list(payload: Mapping[str, Any]) -> list[str]:
-    """Satisfied non-NEGATIVE requirement texts, as ``preservation_goals`` derives them."""
+    """Satisfied non-NEGATIVE requirement texts, as ``preservation_goals`` derives them.
 
+    The same rule as plan assembly: a requirement pending re-check after the edit and the
+    entity a violated negative takes away are left out (decision 562).
+    """
+
+    rows = payload["requirements"]
+    statuses = {item["id"]: RequirementStatus(item["status"]) for item in rows}
+    pending = pending_ids_from_rows(
+        ((item["id"], RequirementKind(item["kind"]), tuple(item["depends_on"])) for item in rows),
+        statuses,
+        {key for key, status in statuses.items() if status is RequirementStatus.VIOLATED},
+    )
+    replaced = replaced_entity_ids(
+        (item["id"], RequirementKind(item["kind"]), item["text"], statuses[item["id"]])
+        for item in rows
+    )
     texts = [
         item["text"]
-        for item in payload["requirements"]
-        if item["status"] == RequirementStatus.SATISFIED.value
+        for item in rows
+        if statuses[item["id"]] is RequirementStatus.SATISFIED
         and item["kind"] != RequirementKind.NEGATIVE.value
+        and item["id"] not in pending
+        and item["id"] not in replaced
     ]
     unique = list(dict.fromkeys(texts))
     return unique or [_DEFAULT_PRESERVE]

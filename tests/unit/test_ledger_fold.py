@@ -84,7 +84,10 @@ STORED_ANSWERS = {
 
 
 def edit10(*, fold: bool) -> RequirementLedger:
-    return shapes.ledger(shapes.EDIT_PROMPT, shapes.EDIT10_V22, edit_instruction=fold)
+    # Fold off: the saved reply plus flags (its digest is pinned). Fold on: the SIMULATED V22
+    # shape that also flags the verb "Đổi" (decision 562).
+    rows = shapes.EDIT10_V22_VERB if fold else shapes.EDIT10_V22
+    return shapes.ledger(shapes.EDIT_PROMPT, rows, edit_instruction=fold)
 
 
 def edit9(*, fold: bool) -> RequirementLedger:
@@ -172,6 +175,7 @@ def test_demo_two_edit10_drops_the_event_and_narrows_the_negative() -> None:
     assert [
         (f.reason, f.start, f.end, f.kept_start, f.kept_end) for f in folded.folded_fragments
     ] == [
+        ("edit_verb_event", 0, 3, None, None),
         ("requested_edit_negative_respan", 0, 10, 4, 10),
         ("edit_verb_event", 20, 25, None, None),
     ]
@@ -470,8 +474,7 @@ def test_reconciliation_and_assembly_agree_on_which_rows_are_pending(
 
 # --- Shape catalogue: every mismatch keeps the item as the planner wrote it. -------------------
 
-PROMPT = "Replace the noodle bowl with a beef pho bowl"
-BOWL_SPAN = (len("Replace the "), len("Replace the noodle bowl"))
+PROMPT = "Replace noodle bowl with a beef pho bowl"
 
 
 def rows(*items: tuple[str, str, str, bool, tuple[int, ...] | None]) -> tuple[shapes.Row, ...]:
@@ -496,12 +499,12 @@ def test_a_matching_event_and_negative_fold_in_plain_english() -> None:
     items = rows(
         *BASE,
         ("Replace", "event", "object_replace", True, (0,)),
-        ("Replace the noodle bowl", "negative", "object_replace", True, (0,)),
+        ("Replace noodle bowl", "negative", "object_replace", True, (0,)),
     )
     folded = fold(items)
     assert ("event", "Replace") not in texts(folded)
     assert ("negative", "noodle bowl") in texts(folded)
-    assert not any(text == "Replace the noodle bowl" for _, text in texts(folded))
+    assert not any(text == "Replace noodle bowl" for _, text in texts(folded))
 
 
 @pytest.mark.parametrize(
@@ -509,7 +512,7 @@ def test_a_matching_event_and_negative_fold_in_plain_english() -> None:
     [
         ("Replace", "event", "attribute", True, (0,)),  # not an object-level change kind
         ("Replace", "event", "object_replace", True, None),  # no declared binding
-        ("Replace the noodle bowl", "event", "object_replace", True, (0,)),  # holds an entity
+        ("Replace noodle bowl", "event", "object_replace", True, (0,)),  # holds an entity
         ("Replace", "event", "object_replace", False, (0,)),  # a depicted action: no flag
     ],
 )
@@ -537,7 +540,14 @@ def test_an_event_another_item_depends_on_stays() -> None:
     original = shapes.envelope(PROMPT)
     bound, _, credited = resolve_planner_credit(
         original,
-        shapes.payload(PROMPT, rows(*BASE, ("Replace", "event", "object_replace", True, (0,)))),
+        shapes.payload(
+            PROMPT,
+            rows(
+                *BASE,
+                ("Replace", "event", "object_replace", True, (0,)),
+                ("noodle bowl", "negative", "object_replace", True, (0,)),
+            ),
+        ),
         max_atomic_excerpt_units=4,
     )
     event = next(item for item in bound if item.kind is RequirementKind.EVENT)
@@ -555,35 +565,36 @@ def test_an_event_another_item_depends_on_stays() -> None:
 @pytest.mark.parametrize(
     "negative",
     [
-        ("Replace the noodle bowl", "negative", "object_replace", False, None),  # not flagged
-        ("Replace the noodle bowl", "negative", "object_replace", True, (0, 1)),  # two dependencies
+        ("Replace noodle bowl", "negative", "object_replace", False, None),  # not flagged
+        ("Replace noodle bowl", "negative", "object_replace", True, (0, 1)),  # two dependencies
     ],
 )
 def test_a_negative_that_does_not_match_the_shape_keeps_its_span(negative: tuple[Any, ...]) -> None:
     folded = fold(rows(*BASE, negative))
-    assert ("negative", "Replace the noodle bowl") in texts(folded)
+    assert ("negative", "Replace noodle bowl") in texts(folded)
     assert folded.folded_fragments == ()
 
 
 def test_a_flagged_negative_holding_two_entities_keeps_its_span() -> None:
     items = rows(
         *BASE,
-        ("Replace the noodle bowl with a beef pho bowl", "negative", "object_replace", True, None),
+        ("Replace noodle bowl with a beef pho bowl", "negative", "object_replace", True, None),
     )
     folded = fold(items)
-    assert any(text.startswith("Replace the noodle bowl with") for _, text in texts(folded))
+    assert any(text.startswith("Replace noodle bowl with") for _, text in texts(folded))
     assert folded.folded_fragments == ()
 
 
 def test_a_narrowed_negative_never_collides_with_an_existing_one() -> None:
     items = rows(
         *BASE,
+        ("Replace", "event", "object_replace", True, (0,)),
         ("noodle bowl", "negative", "object_replace", True, None),
-        ("Replace the noodle bowl", "negative", "object_replace", True, (0,)),
+        ("Replace noodle bowl", "negative", "object_replace", True, (0,)),
     )
     folded = fold(items)
     assert texts(folded).count(("negative", "noodle bowl")) == 1
-    assert ("negative", "Replace the noodle bowl") in texts(folded)
+    assert ("negative", "Replace noodle bowl") in texts(folded)
 
 
 def test_a_fold_never_empties_the_ledger() -> None:
@@ -603,7 +614,7 @@ def test_no_profile_value_reaches_the_fold() -> None:
         {"max_uncovered_unit_fraction": 0.9},
     ):
         other = shapes.ledger(
-            shapes.EDIT_PROMPT, shapes.EDIT10_V22, edit_instruction=True, **overrides
+            shapes.EDIT_PROMPT, shapes.EDIT10_V22_VERB, edit_instruction=True, **overrides
         )
         assert other.folded_fragments == base.folded_fragments
         assert texts(other) == texts(base)
@@ -735,6 +746,30 @@ def test_fold_invariants_hold_for_any_planner_reply(items: tuple[shapes.Row, ...
     for item in added:
         assert item.kind is RequirementKind.NEGATIVE and item.requested_edit
         assert (item.source.start, item.source.end) in entity_spans
+    # Decision 562: a dropped event leaves its order in a retained carrier of its segment,
+    # and a narrowed negative left out only letters a flagged command event covers.
+    for item in removed:
+        if item.kind is RequirementKind.EVENT:
+            if item.change_kind is ChangeKind.OBJECT_ADD:
+                assert any(
+                    other.kind is not RequirementKind.EVENT
+                    and other.change_kind is ChangeKind.OBJECT_ADD
+                    for other in on.requirements
+                )
+            else:
+                assert any(
+                    other.kind is RequirementKind.NEGATIVE and other.requested_edit
+                    for other in on.requirements
+                )
+    for fragment in on.folded_fragments:
+        if fragment.reason == "requested_edit_negative_respan":
+            assert fragment.kept_start is not None and fragment.kept_end is not None
+            for position in range(fragment.start, fragment.end):
+                assert (
+                    fragment.kept_start <= position < fragment.kept_end
+                    or not SENTENCE[position].isalnum()
+                    or any(start <= position < end for start, end in flagged_events)
+                )
     event("folded" if on.folded_fragments else "unfolded")
     assert on.requirements or not off.requirements, "a fold never empties the ledger"
     assert len(on.folded_fragments) <= len(off.requirements)

@@ -107,6 +107,7 @@ from image_correction.reference_multipass import (
 )
 from image_correction.reference_prompt_compiler import ROUTE_PROMPT_IDS, ReferencePromptError
 from image_correction.region_scope import validated_drop, withheld_requirement_ids
+from image_correction.requirement_reconciliation import replaced_entity_ids
 from image_correction.result_gate import (
     BLOCK_OPTIONAL_CHECKS,
     EDITOR_PLACED_EXTERIOR_MISSING_REASON,
@@ -317,11 +318,18 @@ class CorrectionPipelineInput(PipelineModel):
         plan_requirement_by_id = {item.id: item for item in self.reviewed_plan.plan.requirements}
         # T-PLACE-NA: a plan-not_applicable row may stay open (applicable, flagged) only in an
         # automatic boxes placement job; any other job freezes applicability exactly as planned.
+        # Decision 562: the entity a violated negative replaces is frozen inapplicable too.
+        replaced_ids = replaced_entity_ids(
+            (row.id, row.kind, row.text, row.status) for row in self.reviewed_plan.plan.requirements
+        )
         if any(
             item.applicable
             != (
-                plan_requirement_by_id[item.requirement_id].status
-                is not RequirementStatus.NOT_APPLICABLE
+                (
+                    plan_requirement_by_id[item.requirement_id].status
+                    is not RequirementStatus.NOT_APPLICABLE
+                    and item.requirement_id not in replaced_ids
+                )
                 or item.placer_not_applicable
             )
             or (

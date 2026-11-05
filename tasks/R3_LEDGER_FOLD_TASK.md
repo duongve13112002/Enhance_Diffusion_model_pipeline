@@ -217,6 +217,52 @@ Not covered (reported, not claimed): D3 (old stored plan re-reconciled at `corre
 
 **PM follow-ups / not run:** live V22 behaviour of Qwen/Haiku (PM demo, paid call); post-edit verifier with a folded ledger on a real candidate; `prompts/README.md`, `contracts/REQUIREMENT_PLANNER.md`, `contracts/DATA_MODEL.md` still V21 (proposed text in 0.14); FLUX source-hash lists name `requirement_ledger.py`, `requirement_reconciliation.py`, `observation_audit.py` and `planner_wire_schema.py` (comment-only change this attempt), all changed: FLUX requal/evidence manifests affected; `test_claude_usd_budget` is date-dependent and the lifecycle auto-cancel test is a timing race (both unrelated, seen in attempt 1).
 
+### 0.16 Fix round 1 (decision 336 count 1, PM rulings 2026-11-05, decision 562 pending user review): state
+
+**Brief:** fix the deduplicated list of `R3_LEDGER_FOLD_REVIEW_A.md` and `_B.md` on `618c9940`, each as a bug class with its sibling sweep (decision 130). Docs: this file plus the five contract/prompt docs the rulings name.
+
+**PM decision pending user review (all fail-closed, stricter than before; each logged):**
+
+1. One carrier rule for both folds (A-F1, B-F1, A-F2): (a) `_order_has_carrier`: a flagged command event is dropped only if its order survives in a retained requirement OF ITS SEGMENT (object_remove/object_replace: a provider-authored flagged negative; object_add: a retained non-event requirement with change kind object_add); otherwise the event stays and the job goes to review. Same-segment is my conservative reading of "remains" (a carrier in another sentence is another order). (b) `_only_command_words_remain`: the Q2A re-span narrows a flagged negative to its one contained entity only if every letter or digit of the negative outside the entity lies inside a flagged command-event span (`edit_command`) of the same segment. No new wire field, no word list (S27); character test `isalnum`, so any script.
+2. N1 / B-F8: `replaced_entity_ids` (requirement_reconciliation.py). No code exempted it before (grep of every `requested_edit` reader: none touches an entity row; `support_assembly.py` freezes every plan row mandatory). Rule: a SATISFIED entity whose text equals the text of a VIOLATED negative is the object the edit takes away; it is left out of the preserve list (`preservation_goals`, `auto_reference_synthesis._preserve_list`) and frozen `applicable=False` for the post-edit verifier (`support_assembly.frozen_requirements`), which must read it not_applicable (existing mechanism of inapplicable rows). The CPU replay found three sibling readers of "applicable == plan status is not not_applicable" that rejected the new frozen row (`CorrectionPipelineInput` validator, `VisualVerificationContext` binding, `reviewed_authorizations` visual binding); all now read `replaced_entity_ids` / `plan_inapplicable_requirement_ids` (requirement_reconciliation.py), so none can disagree. The negative stays mandatory and carries the check. `mandatory=False` was rejected: the default optional policy is `block`, so a changed optional row would still send the job to review. The global-edit re-gate in `candidate_coordinator.py` (3502) builds its own frozen rows but runs only for approved global regions, which an object negative never has (sibling swept, not changed).
+3. A-F3 / B-F7: `DurableCorrectionDispatcher.submit(..., *, edit_entry=False)` raises `ValueError` unless `(request.edit_job is not None) == edit_entry` (the HTTP route answers 422 `correction_submission_invalid`); `submit_in_process` refuses a marked request; the Images Edit entry passes `edit_entry=True`.
+4. B-F6: `ledger_from_planner_payload` clears `folded_fragments` when the binder blocks. B-F2 (a wrongly flagged depicted action is dropped) and B-F9 (V22 wording unmeasured live) are accepted residuals, pinned by a visible test (B-F2) and listed here.
+5. Docs applied now (A-F4/B-F4): `prompts/README.md`, `contracts/README.md`, `contracts/REQUIREMENT_PLANNER.md`, `contracts/DATA_MODEL.md`, `prompts/vlm/merged-vlm.md` (V22, command event, carrier and residue rules, replaced object, `edit_job`).
+
+**Simulated V22 shape:** the saved edit10 reply has no event for "Đổi", so under rule 1(b) its negative "Đổi bát mì" would keep its span. `EDIT10_V22_VERB` (tests/unit/ledger_fold_shapes.py) adds a SIMULATED flagged event "Đổi" (what the V22 prompt tells the planner to emit for "change X into Y"); the saved-shape behaviour (span kept, only "thành" folds) is pinned too. Live behaviour `not_run`.
+
+**Bug classes and sibling sweeps (decision 130):**
+
+| Class (root cause) | Fix | Siblings probed |
+|---|---|---|
+| The fold deletes or narrows words that state an order, without checking the order survives (A-F1, B-F1, A-F2) | `_order_has_carrier` (event fold), `_only_command_words_remain` (re-span) | event of every change kind (remove, replace, add); carrier in another segment; unflagged negative; saved edit8 reply (flag on the event only); exception ("except"), number word, new object ("with a dog") in en/vi/zh; residue that is an UNflagged event; flagged event of another segment; one-word prompt; 512-item cap |
+| A frozen post-edit rule is read by several sites that can disagree (N1 / B-F8) | `replaced_entity_ids` + `plan_inapplicable_requirement_ids`, one rule on rows | `preservation_goals`, `auto_reference_synthesis._preserve_list` (B-F5), `support_assembly.frozen_requirements`, `CorrectionPipelineInput` validator, `VisualVerificationContext` binding, `reviewed_authorizations` visual binding (the last three were found by the CPU replay, which rejected the new frozen row); `candidate_coordinator` global re-gate swept, global regions only, unchanged |
+| A marker that switches a behaviour is settable on a route that must not (A-F3 / B-F7) | `edit_entry` keyword on `DurableCorrectionDispatcher.submit` (exact match required), `submit_in_process` refuses a marked request | generic route marked, Images Edit entry unmarked, in-process route; AST test: only `edit_e2e_service.py` passes `edit_entry` |
+| A refused reply keeps derived state (B-F6) | `folded_fragments` cleared when the binder blocks | blocked segment next to a folding segment (the control folds) |
+| Repair hold read by overlap vs containment (B-F10, RB1) | pinned by a test that overlap-but-not-inside raises the flag | mutant F5 killed |
+| Atomic-credit limit (RB2) | no code change: a span above `max_atomic_excerpt_units` is never credited, so its words stay uncovered and the ledger is not trusted; `test_a_span_above_the_atomic_limit_is_never_credited_to_hide_its_words` proves it for the dropped event and the narrowed negative | n/a |
+| Multilingual / script forms (A-F5, B-F3) | table in `test_ledger_fold_carrier.py` (verb x extra x target x joiner) | zh, ja, ar, he, th, NFD vi, ZWSP, ZWJ, bidi controls, astral prefix, full-width Latin, cross-segment, empty and one-word prompts, 512 limit |
+
+**Accepted residuals (PM rulings, listed, not defects):** B-F2 (a wrongly flagged DEPICTED action is dropped; pinned by `test_a_wrongly_flagged_depicted_action_is_dropped_accepted_residual`) and B-F9 (the V22 wording is unmeasured live; Qwen/Haiku behaviour under V22 is `not_run`).
+
+**Post-edit result gate replay (CPU, `.tmp/ledger-fold/replay_edit10_f1.log`, `replay_edit9_f1.log`; SIMULATED V22 flags incl. `EDIT10_V22_VERB`, SIMULATED faithful edit = labelled double):** EDIT10 and EDIT9: planner `complete`, `assemble_correction_pipeline_input` ready, `request_binding_problem None`, frozen rows: the bowl entity `applicable=False`, every other row mandatory and applicable. Faithful edit (bowl replaced, all applicable rows satisfied, the bowl entity not_applicable): `passed_automated_checks`. Unchanged bowl (the negative still violated): `not_completed`. Tracked test: `test_a_faithful_replacement_meets_the_intent_and_an_unchanged_bowl_does_not` (also pins the pre-fix behaviour: the same plan with the entity applicable is not completed after a faithful edit). Live verifier behaviour on a real candidate: `not_run`.
+
+**Checks (final bytes):** Ruff `check` on the 15 changed/new `.py` files: `All checks passed!`; `ruff format --check`: `15 files already formatted`; mypy `src/image_correction`: `Success: no issues found in 456 source files`. Fold, carrier, marker, planner-flag and edit_e2e test files: stage 1 first run 204 passed / 3 failed (two test-construction errors in the new carrier file, one test double without `**kwargs`); fixed, carrier file 48 passed, `test_edit_e2e_service.py` passed. Sweep result (PM, 2026-11-05 14:2x): PARTIAL. The worker's turns were cut by the launcher's 300-minute turn timeout twice (rc -9); chunks 00, 04, 08, 11, 12, 13, 14 have `not_run` final results and are covered by the batch merge test and the Ubuntu CI. Worker's interim record (09:40: sweep list `.tmp/ledger-fold/set_all.txt` = 558 files, 14 chunks `chunk_00..13` + `chunk_14` (config_key_effect, requirement_pins, runtime_pins, golden); chunks 01,03,05,07,09 done: 3 failures in 01 = `test_claude_usd_budget` (ignored per PM), `test_automatic_p3_lifecycle::test_a_window_that_closes_after_a_candidate_returns_it_unverified` (fails identically on a base copy with the 19 changed tracked files restored to 618c9940: pre-existing) and `test_candidate_coordinator::test_independent_jobs_overlap_...` (timing flake: fails on the base copy, passes on my tree in isolation); chunks 02,06,10 done (11:00): `test_correction_review_operator::test_operator_review_registers_only_current_exact_evidence` fails ("job is not at the reviewed state and ETag", wall-clock job deadline) also on the base copy (with the `.git` pointer so `copy_tracked_tree` works): pre-existing; `test_image_generation_fix_round::test_logger_redacts_auth_header[False]` and `test_image_generation::test_sdk_json_wire_and_bounded_response` (`deadline_exceeded` under machine load) pass in isolation on my tree; chunks 00,04,08,11,12,13,14 re-launched via `driver2.py` after the 2 h background limit killed the first drivers (chunk 00 had run 2 h at 61% with 3 F, log lost); mutants 12/12 killed; Ruff+mypy clean; replay done.)
+
+**Mutants (12, scratch copy, focused 5 test files, `-x`):** F1 event fold ignores the carrier; F2 an add event judged by the negative carrier; F3 the re-span ignores the residue; F4 the residue accepts any provider event; F5 (RB1) the repair hold reads overlap as inside; F6 `preservation_goals` keeps the replaced entity; F7 `frozen_requirements` keeps it applicable; F8 `_preserve_list` keeps it; F9 the generic route accepts an edit job; F10 a blocked binder still records folded fragments; F11 the pipeline validator ignores the replaced entity; F12 the shared inapplicable ids drop the replaced entity. All 12 KILLED. F10 first SURVIVED (my B-F6 test blocked a ledger that had folded nothing, so clearing the record was unobservable); the test now blocks segment 1 while segment 0 folds, and F10 is KILLED on re-run (`mutants_f1.log`, `mutants_f1_f10.log`).
+
+**Configuration audit (fix round 1):**
+
+| Item | Class | Config / test |
+|---|---|---|
+| `_order_has_carrier`, `_only_command_words_remain` (structural predicates on already bound spans) | protocol-bound; no profile value, no word list (S27); the allowed text is decided by the planner's own V22 flag | carrier/residue tests above; `test_the_fold_module_holds_no_word_list`; `test_no_profile_value_reaches_the_fold` |
+| `replaced_entity_ids`, `plan_inapplicable_requirement_ids` (text equality of a SATISFIED entity and a VIOLATED negative) | protocol-bound; structural, no profile value | unit test on rows, preserve-list tests, support-assembly/pipeline/visual-context agreement test |
+| `edit_entry` keyword (default False) | protocol-bound (which entry may set a wire marker), not a deployment choice | admit/refuse matrix, in-process refusal, AST caller test |
+| Retained literals in the changed path | `edit-v1` wire literal (protocol-bound), `isalnum` character test (protocol-bound), 512 item cap (existing protocol bound) | unchanged |
+| Defects | none open | n/a |
+
+**Not run:** live V22 behaviour (Qwen/Haiku, paid), a real post-edit verifier on a real candidate, the Images Edit HTTP route against a live service. `test_claude_usd_budget` ignored per the PM (fixed on another branch). The source-hash scope lists (`tasks/reports/r3-integration/source-hash-scopes.json` and the candidate-file lists) name changed files (e.g. `support_assembly.py`, `correction_jobs_api.py`, `correction_pipeline.py`, `observation_audit.py`, `reviewed_authorizations.py`); they were not regenerated here, so any requal/evidence manifest bound to them stays affected (PM follow-up).
+
 ### 0.9 Plan and finish line
 
 1. (After go) read V21 text and `change_kind` use for generation (U2); run the U1 offline replay.
@@ -225,24 +271,24 @@ Not covered (reported, not claimed): D3 (old stored plan re-reconciled at `corre
 4. Test sets from the brief once through `test_slot.py -n 2`; Ruff + mypy once; 3-10 mutants on the fold predicate (drop each clause in turn); fill the Configuration audit.
 5. Finish line: edit10's saved planner reply yields a trusted 6-item ledger with r4 folded and covered; the stored audit replies reconciled against it leave exactly r0 (NOT_APPLICABLE) and r5 (dependency conflict) open, which Q1/Q2 decide; all brief test sets pass; Ruff, mypy, mutants reported. The attested-edit outcome of edit-vn-02 is `not_run` (needs the paid/GPU run) and cannot be claimed from this task.
 
-## AUTO PROGRESS 2026-11-05T01:07:48+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-11-05T04:39:12+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-ledger-fold):
   - `## r3-ledger-fold`
-  - `M prompts/vlm/requirement-planner.md`
-  - `M scripts/r3_a0/planner_only.py`
-  - `M scripts/wp10_vlm_live_requalification.py`
-  - `M scripts/wp13_qwen_live.py`
-  - `M src/image_correction/contracts.py`
-  - `M src/image_correction/correction_production.py`
+  - `M contracts/DATA_MODEL.md`
+  - `M contracts/README.md`
+  - `M contracts/REQUIREMENT_PLANNER.md`
+  - `M prompts/README.md`
+  - `M prompts/vlm/merged-vlm.md`
+  - `M src/image_correction/auto_reference_synthesis.py`
+  - `M src/image_correction/correction_jobs_api.py`
   - `M src/image_correction/edit_e2e_service.py`
-  - `M src/image_correction/generation_planning.py`
-  - `M src/image_correction/merged_vlm_edit.py`
-  - `M src/image_correction/merged_vlm_generation.py`
-  - `M src/image_correction/merged_vlm_repair.py`
-  - `M src/image_correction/merged_vlm_service.py`
-  - `M src/image_correction/planner_wire_schema.py`
+  - `M src/image_correction/observation_audit.py`
   - `M src/image_correction/requirement_ledger.py`
-  - `... 27 more lines`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/a2_taskfile3.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/a2_taskfile2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/src/image_correction/planner_wire_schema.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/src/image_correction/requirement_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/a2_taskfile.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/mk_mut_a2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/a2_append.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/a2_replay_patch.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/a2_marker_fix5.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/probe2.py`
-- last assistant text: Only the known date-dependent test failed. Record this in the task file, then clean scratch.
+  - `M src/image_correction/requirement_reconciliation.py`
+  - `M src/image_correction/support_assembly.py`
+  - `M tasks/R3_LEDGER_FOLD_TASK.md`
+  - `M tests/unit/ledger_fold_shapes.py`
+  - `... 6 more lines`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f10_replay.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f9_fix_scripts.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/tests/unit/test_ledger_fold_carrier.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/peek.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f7_frozen.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f6_taskfile.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f5_tests1.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f4_docs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f3_route.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-ledger-fold/.tmp/ledger-fold/f2b_n1.py`
+- last assistant text: Status: applying the docs now (item 4). I'm inspecting the five doc locations and updating them to the V22 contract plus the carrier and residue rules.

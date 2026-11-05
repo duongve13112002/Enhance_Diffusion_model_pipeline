@@ -23,7 +23,7 @@ from pydantic import (
 )
 
 from image_correction.admitted_threads import OperationGroup, run_admitted_thread
-from image_correction.audit_plan import RequirementKind, RequirementStatus
+from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_audit import inline_judgement
 from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
@@ -48,6 +48,7 @@ from image_correction.qwen_client import (
     managed_qwen_client_pool_from_settings,
     qwen_client_from_settings,
 )
+from image_correction.requirement_reconciliation import plan_inapplicable_requirement_ids
 from image_correction.technical_verifier import (
     TechnicalOutcome,
     TechnicalVerificationReport,
@@ -151,11 +152,7 @@ class _ParsedVisualContext(VerificationModel):
         plan_kinds = tuple((item.id, item.kind) for item in reviewed_plan.plan.requirements)
         if self.requirement_kinds != plan_kinds or self.reviewed_requirement_kinds != plan_kinds:
             raise ValueError("visual requirement kinds differ from reviewed plan")
-        plan_inapplicable = tuple(
-            item.id
-            for item in reviewed_plan.plan.requirements
-            if item.status is RequirementStatus.NOT_APPLICABLE
-        )
+        plan_inapplicable = plan_inapplicable_requirement_ids(reviewed_plan.plan.requirements)
         if self.inapplicable_requirement_ids != plan_inapplicable:
             raise ValueError("visual applicability differs from reviewed plan")
         return self
@@ -213,10 +210,8 @@ class ReviewedVisualContext(_ParsedVisualContext):
                 "reviewed_requirement_kinds": tuple(
                     (item.id, item.kind) for item in reviewed_plan.plan.requirements
                 ),
-                "inapplicable_requirement_ids": tuple(
-                    item.id
-                    for item in reviewed_plan.plan.requirements
-                    if item.status is RequirementStatus.NOT_APPLICABLE
+                "inapplicable_requirement_ids": plan_inapplicable_requirement_ids(
+                    reviewed_plan.plan.requirements
                 ),
                 "applicable_knowledge": applicable_knowledge or {},
                 "reviewed": provenance.reviewed,

@@ -237,7 +237,9 @@ class CorrectionEditService:
 
         envelope = self._envelope(submission)
         try:
-            admitted = await self._dispatcher.submit(envelope, submission.source_bytes, actor_id)
+            admitted = await self._dispatcher.submit(
+                envelope, submission.source_bytes, actor_id, edit_entry=True
+            )
         except CorrectionAuthenticationError:
             # The key is another actor's job: nothing of this run was started.
             raise EditRefusedError("edit_job_forbidden") from None

@@ -45,7 +45,6 @@ from image_correction.audit_plan import (
     KnowledgeApplicability,
     RegionKind,
     RegionSelection,
-    RequirementStatus,
 )
 from image_correction.audit_receipt import planner_evidence_source
 from image_correction.auto_reference_access import (
@@ -117,7 +116,10 @@ from image_correction.requirement_ledger import (
     CoverageVerdict,
     RequirementLedger,
 )
-from image_correction.requirement_reconciliation import ObservationReconciliation
+from image_correction.requirement_reconciliation import (
+    ObservationReconciliation,
+    plan_inapplicable_requirement_ids,
+)
 from image_correction.support_assembly import (
     CandidateApproval,
     ReferenceImageEvidence,
@@ -1969,9 +1971,7 @@ class ReviewedExecutionRegistry:
             raise ReviewedAuthorizationError(
                 "authorization requirement kinds differ from reviewed plan or ledger"
             )
-        expected_inapplicable = tuple(
-            item.id for item in plan.requirements if item.status is RequirementStatus.NOT_APPLICABLE
-        )
+        expected_inapplicable = plan_inapplicable_requirement_ids(plan.requirements)
         expected_knowledge = {
             item.record_id: {
                 "applicability": item.applicability.value,

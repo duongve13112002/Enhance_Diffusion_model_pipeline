@@ -60,6 +60,14 @@ def flag_events(rows: tuple[Row, ...]) -> tuple[Row, ...]:
 
 EDIT10_V22: tuple[Row, ...] = flag_events(EDIT10)
 EDIT9_V22: tuple[Row, ...] = flag_events(EDIT9)
+# SIMULATED (decision 562): the V22 prompt tells the planner to flag the order's own verb as an
+# event beside the flagged negative ("change X into Y" = flagged negative X, flagged event
+# "change"); the saved edit10 reply has no event for "Đổi", so it is added here. Not stored
+# model output; the re-span of the negative needs it (every other word must be a flagged command).
+EDIT10_V22_VERB: tuple[Row, ...] = (
+    *EDIT10_V22,
+    ("event", 0, 3, "object_replace", True, (0,)),
+)
 
 GENERATION_PROMPT = "A cat holding a red umbrella."
 

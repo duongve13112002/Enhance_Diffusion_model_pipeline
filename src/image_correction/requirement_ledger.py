@@ -2127,7 +2127,7 @@ def ledger_from_planner_payload(
         planner_payload_version="3" if payload.contract_version == "3" else None,
         clarification=payload.clarification,
         unbound_text_items=sum(item.code == "text_unbound" for item in issues),
-        folded_fragments=folded,
+        folded_fragments=() if any(item.code.startswith("binding_") for item in issues) else folded,
     )
 
 
@@ -2152,6 +2152,54 @@ _QUALIFYING_KINDS: Final = frozenset(
 )
 
 
+def _order_has_carrier(event: BoundRequirement, requirements: tuple[BoundRequirement, ...]) -> bool:
+    """True when a flagged command event's order is still carried by a retained requirement.
+
+    Dropping the event is safe only when something else in its segment still states the edit: a
+    flagged negative for a removal or replacement (it is never dropped, and a re-span keeps it),
+    a non-event ``object_add`` requirement for an addition. Otherwise the event is the only
+    carrier of the order and stays, so the job goes to review (decision 562).
+    """
+
+    same = [item for item in requirements if item.segment.index == event.segment.index]
+    if event.change_kind is ChangeKind.OBJECT_ADD:
+        return any(
+            item.kind is not RequirementKind.EVENT and item.change_kind is ChangeKind.OBJECT_ADD
+            for item in same
+        )
+    return any(
+        item.provider_authored and item.kind is RequirementKind.NEGATIVE and item.requested_edit
+        for item in same
+    )
+
+
+def _only_command_words_remain(
+    raw: str,
+    negative: BoundRequirement,
+    target: BoundRequirement,
+    requirements: Iterable[BoundRequirement],
+) -> bool:
+    """True when every letter or digit of ``negative`` outside ``target`` is a flagged command.
+
+    The residue of a re-span ("Đổi" in "Đổi bát mì") must be the planner's own flagged command
+    event; an exception ("except the cat") or a new object ("with a dog") is unflagged text and
+    keeps the span. Characters, not words: no word list, any script.
+    """
+
+    covered = [(target.start, target.end)] + [
+        (item.start, item.end)
+        for item in requirements
+        if item.provider_authored
+        and item.kind is RequirementKind.EVENT
+        and item.edit_command
+        and item.segment.index == negative.segment.index
+    ]
+    return all(
+        any(start <= position < end for start, end in covered) or not raw[position].isalnum()
+        for position in range(negative.start, negative.end)
+    )
+
+
 def fold_edit_fragments(
     original: PromptEnvelope,
     requirements: tuple[BoundRequirement, ...],
@@ -2169,12 +2217,15 @@ def fold_edit_fragments(
       ``edit_command``, decision 561: the event IS the edit operation, not an action the image
       shows; it never reaches the ledger requirement), tagged
       with an object-level change kind, with a declared non-empty ``depends_on``, overlapping
-      no entity span, sharing its span with no other item. Dropped; its span is credited so
-      the words stay covered. An event without the flag is kept: a depicted action ("add a
-      dog catching a ball") is never dropped, on an edit job or any other.
+      no entity span, sharing its span with no other item, and whose order survives in a
+      retained carrier of its segment (``_order_has_carrier``, decision 562). Dropped; its span
+      is credited so the words stay covered. An event without the flag is kept: a depicted
+      action ("add a dog catching a ball") is never dropped, on an edit job or any other.
     * ``requested_edit_negative_respan``: a provider negative flagged ``requested_edit`` whose
       only dependency (declared, else the entities inside its span) is one entity strictly
-      inside its span, and whose span holds no count, attribute, relation or identity item.
+      inside its span, whose span holds no count, attribute, relation or identity item, and
+      whose every other word lies inside a flagged command-event span of its segment (the
+      verb of the order, never an exception or a new object; decision 562).
       Narrowed to that entity's span (kind, flag and change kind unchanged, no explicit
       binding, as the planner's own clean form); the original span is credited. It stays an
       audited requirement; nothing is exempted (F1, decision 516).
@@ -2228,6 +2279,7 @@ def fold_edit_fragments(
                 for entity in entities
             )
             and occupied[(item.start, item.end)] == 1
+            and _order_has_carrier(item, requirements)
         ):
             dropped.append(item)
         elif (
@@ -2246,8 +2298,10 @@ def fold_edit_fragments(
             target_key = (target.start, target.end, RequirementKind.ENTITY)
             declared = item.explicit_dependencies
             new_key = (target.start, target.end, RequirementKind.NEGATIVE)
-            if (declared is not None and set(declared) != {target_key}) or (
-                new_key in keys or new_key in new_keys
+            if (
+                (declared is not None and set(declared) != {target_key})
+                or (new_key in keys or new_key in new_keys)
+                or not _only_command_words_remain(raw, item, target, requirements)
             ):
                 continue
             new_keys.add(new_key)
