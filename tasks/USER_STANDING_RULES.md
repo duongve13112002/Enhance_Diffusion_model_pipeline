@@ -23,7 +23,7 @@ S18 | Reviews: Gemini first, else Sonnet; Haiku reviews only Haiku work; high-ri
 S19 | Relay every worker finding in full, conflicts with decisions first; check a cited decision verbatim before relaying a question | memory relay-all-findings | remembered only
 S20 | Each own mistake gets a line with its prevention rule or gate | 2026-10-17 (verbatim: archive) | memory pm-mistake-log
 S21 | Scout audit for forgotten plan items once per wave and before a long away | 2026-10-28, 10-30 "thường xuyên kiểm tra plan" | `audit_brief.md`
-S22 | Periodic audit: Haiku 5.5, effort high, profile `scout`, one-shot, read-only; daily while work is active, before every GPU round, once after T-MEM; input = `audit_extract.py` digest + this file; each rule met / not met / cannot tell with an evidence path; the PM verifies every "not met" | 2026-10-29 "gọi agent kiểm tra định kỳ ... tui suggest dùng haiku 5.5" | `audit_brief.md`, `audit_extract.py`
+S22 | Periodic audit: Haiku 5.5 high `scout`, one-shot, read-only; daily while active, before GPU rounds; met/not met/cannot tell + evidence; PM verifies "not met" | 2026-10-29 (verbatim: archive) | `audit_brief.md`, `audit_extract.py`
 S23 | Config everything: no source constant for a limit, window, provider or model; an absent key is refused | decisions 315, 457 | config sweep tests; G3 `test_src_no_literal_tables.py` (literal grant tables ratchet, ceiling 0)
 S24 | Lean live files within their character budgets; repo text English, replies to the user in Vietnamese | decisions 165, 263 | `doc_budgets.json` via `session_context.py`
 S25 | Facts from the store or the run record, never from memory; references 0 = pipeline bug | 2026-10-18 "bạn lại làm sai requirement và quên những gì đã disscuss" | G1 `preflight_check.py` `references_zero` (reasons only from `zero_reference_allowed_reasons`)
@@ -31,3 +31,4 @@ S26 | Supervisor every 45 min while work is active, never 120 | memory superviso
 S27 | Multilingual: no per-language spelling or negation rules; prefer model-based checks | memory multilingual-no-rule-growth | remembered only
 S28 | A status-update request also refreshes tracked `tasks/STATUS.md` | memory stay-on-flow | remembered only
 S29 | Wait for the user only on a truly important decision, else keep working | 2026-10-28 (verbatim: archive) | remembered only
+S30 | Prefer the ambitious, experiment-proven option over the safest; budgets, gates, S01 unchanged | decision 567 | remembered only
