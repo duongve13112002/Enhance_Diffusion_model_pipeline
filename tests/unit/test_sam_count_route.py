@@ -826,7 +826,7 @@ def test_the_script_runs_the_sam_route_with_its_concurrency(
     sam = ScriptedSam(sam_count_identity(runtime(document)), sam_truth(count_set))
     opened: list[str] = []
 
-    def no_concepts(_resolved: Any) -> Any:
+    def no_concepts(_resolved: Any, _call_ceiling: int | None = None) -> Any:
         @contextmanager
         def owned() -> Iterator[Any]:
             opened.append("vlm")

@@ -18,10 +18,23 @@
     entity to its English concept and is stopped; then SAM counts each concept once per
     image through the configured segmentation service (which loads SAM on demand), with
     ``--concurrency`` images in flight.
+    ``sam`` with ``count_verification.sam.concept_provider_id`` ``claude`` or ``gemini``
+    (decision 564): the cloud provider converts the concepts (ENTITY text only, no image) and
+    no local VLM starts. ``--max-concept-calls`` is required (an operator ceiling over the whole
+    run); the run is refused unless ``1 + conversions`` fit it and the profile's
+    ``concept_max_calls_per_job``, and unless the pinned arm manifest or window registers the
+    set's qualification job (``concept-job``), all before the first call. ``run --concept-smoke``
+    makes the one smoke call and writes no report. Whether a Gemini window may be spent is the
+    operator's call; this build only runs what the profile and ``--confirm-live`` allow.
     ``claude`` (pre-mortem Flaw 4): before the first call the whole batch is priced against
     the escalation ledger (rolling-day calls left, API-error stop, monthly USD guard at the
     sum of every call's worst case) and refused unless all of it fits; calls run one at a
     time unless ``--concurrency`` says otherwise; any refused call stops the run.
+``concept-plan`` / ``concept-job``
+    No call, no credential. ``concept-plan`` prints the provider and model, the set's
+    conversions K (each one provider call), the profile's per-job cap and the job identity;
+    ``concept-job`` prints the ``("edit", original_sha256)`` entry a pinned arm manifest registers
+    for the set's qualification job (the manifest itself is the PM's).
 ``combine``
     Route ``agreement`` (design 5, 6): build the agreement report from the two member
     reports (``--member-report``, once per member, under ``runs/``) without any call. Each
@@ -52,12 +65,11 @@ import sys
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
     from image_correction.count_qualification import CountQualificationReport, CountVerifier
-    from image_correction.qwen_client import QwenClient
     from image_correction.visual_verifier import VisualVerificationRequest
 
 
@@ -163,33 +175,84 @@ def _gemini_reader(
     return reader, preflight
 
 
-def _concept_client(
-    resolved: ResolvedRuntimeSettings,
-) -> Callable[[], AbstractContextManager[QwenClient]]:
-    """The verification VLM for the sam route's English concepts; the context owns it.
+def _cloud_concept_provider(resolved: ResolvedRuntimeSettings) -> str | None:
+    """``claude`` or ``gemini`` when the sam route's English concept is a cloud call, else None."""
 
-    A managed-local VLM is started for the concept phase and stopped on exit, before SAM
-    takes the GPU (one heavy model at a time, design 4a). Production jobs use the same
-    context (``count_source_counter.verification_client_context``).
-    """
-
-    from image_correction.count_source_counter import verification_client_context
     from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 
     block = resolved.settings.count_verification
     sam = None if block is None else block.sam
-    if sam is not None and sam.concept_provider_id not in {None, PROVIDER_LOCAL}:
-        # The route identity names the cloud translator, so a library caller can qualify it with
-        # a bound client; this CLI has no registered qualification job to bind one to yet.
-        raise ValueError(
-            "this script runs the local concept provider only: a cloud concept call needs a "
-            "registered qualification job (open question, decision 564 point 5)"
+    provider = None if sam is None else sam.concept_provider_id
+    return None if provider in {None, PROVIDER_LOCAL} else provider
+
+
+def _concept_client(
+    resolved: ResolvedRuntimeSettings, call_ceiling: int | None = None
+) -> Callable[[], AbstractContextManager[Any]]:
+    """The English-concept client of the sam route; the context owns it.
+
+    ``local``: the verification VLM, started for the concept phase and stopped on exit, before
+    SAM takes the GPU (one heavy model at a time, design 4a; production jobs use the same
+    context, ``count_source_counter.verification_client_context``). ``claude`` or ``gemini``
+    (decision 564): the cloud client of ``concept_provider_clients``, which the library binds to
+    the set's qualification job; ``call_ceiling`` (``--max-concept-calls``) is required and caps
+    every call of the run. No credential is read until a call is made.
+    """
+
+    from image_correction.count_source_counter import verification_client_context
+
+    if _cloud_concept_provider(resolved) is None:
+        if call_ceiling is not None:
+            raise ValueError("--max-concept-calls applies to a cloud concept provider only")
+        return verification_client_context(resolved)
+    if call_ceiling is None:
+        raise ValueError("a cloud concept provider needs --max-concept-calls (at least 1)")
+    from image_correction.concept_provider_clients import cloud_concept_client_factory
+
+    return cloud_concept_client_factory(resolved, call_ceiling=call_ceiling)
+
+
+def _check_concept_calls(
+    resolved: ResolvedRuntimeSettings, count_set: object, ceiling: int | None, *, smoke: bool
+) -> int:
+    """Refuse a cloud run the ceiling or the profile's per-job cap cannot hold (no call).
+
+    A run reserves one call for its smoke: ``1 + K`` must fit ``--max-concept-calls``; the
+    smoke alone needs one. K must also fit ``count_verification.sam.concept_max_calls_per_job``.
+    Returns K, the calls the set converts.
+    """
+
+    from image_correction.count_qualification import (
+        CountQualificationError,
+        CountVerifierSet,
+        concept_plan,
+    )
+
+    if not isinstance(count_set, CountVerifierSet):
+        raise ValueError("the count set is invalid")
+    if ceiling is None or type(ceiling) is not int or ceiling < 1:
+        raise CountQualificationError("--max-concept-calls (at least 1) is required")
+    calls = concept_plan(count_set).calls
+    needed = 1 if smoke else 1 + calls
+    if needed > ceiling:
+        raise CountQualificationError(
+            f"--max-concept-calls {ceiling} cannot hold "
+            + ("the smoke call" if smoke else f"the smoke call and the set's {calls} conversions")
         )
-    return verification_client_context(resolved)
+    block = resolved.settings.count_verification
+    cap = None if block is None or block.sam is None else block.sam.concept_max_calls_per_job
+    if not smoke and cap is not None and calls > cap:
+        raise CountQualificationError(
+            f"the set converts {calls} ENTITY texts but concept_max_calls_per_job is {cap}"
+        )
+    return calls
 
 
 def _run_sam(
-    resolved: ResolvedRuntimeSettings, count_set: object, concurrency: int
+    resolved: ResolvedRuntimeSettings,
+    count_set: object,
+    concurrency: int,
+    call_ceiling: int | None = None,
 ) -> CountQualificationReport:
     from image_correction.correction_production import _support_preview_executor
     from image_correction.count_qualification import CountVerifierSet, run_sam_qualification
@@ -201,13 +264,147 @@ def _run_sam(
             resolved.settings,
             resolved.project_paths,
             count_set,
-            concept_client=_concept_client(resolved),
+            concept_client=_concept_client(resolved, call_ceiling),
             # The configured segmentation service, one client per request (SAM on demand).
             sam_executor=_support_preview_executor(resolved),
             concurrency=concurrency,
             owner_run_id=f"count-qual-sam.{secrets.token_hex(6)}",
         )
     )
+
+
+def _run_concept_smoke(
+    resolved: ResolvedRuntimeSettings, count_set: object, call_ceiling: int | None
+) -> int:
+    """One real conversion of the set's first ENTITY text; prints a record, writes no report.
+
+    Books one ``sam_concept`` call in the provider's window (the smoke before the run, decision
+    564). Exit 0 when the translator returned an accepted phrase, 1 when it returned none.
+    """
+
+    from image_correction.claude_call_ledger import ClaudeLedgerError
+    from image_correction.claude_capabilities import ClaudeSetupError
+    from image_correction.count_qualification import (
+        CountQualificationError,
+        CountVerifierSet,
+        cloud_translator_identity,
+        run_concept_smoke,
+    )
+    from image_correction.vlm_providers import ProviderSetupError
+
+    try:
+        if not isinstance(count_set, CountVerifierSet):
+            raise ValueError("the count set is invalid")
+        key, record = run_concept_smoke(
+            resolved.settings,
+            count_set,
+            concept_client=_concept_client(resolved, call_ceiling),
+            owner_run_id=f"count-qual-smoke.{secrets.token_hex(6)}",
+        )
+        translator = cloud_translator_identity(resolved.settings)
+    except (
+        CountQualificationError,
+        ClaudeSetupError,
+        ClaudeLedgerError,
+        ProviderSetupError,
+        ValueError,
+    ) as error:
+        return _refused(error)
+    print(
+        json.dumps(
+            {
+                "status": "smoke_passed" if record.phrase is not None else "smoke_failed",
+                "provider_id": translator["provider_id"],
+                "model_id": translator["model_id"],
+                "entity": key[0],
+                "languages": sorted(key[1]),
+                "concept_source": record.concept_source,
+                "phrase": record.phrase,
+                "refusal": record.refusal,
+                "calls": 1,
+            }
+        )
+    )
+    return 0 if record.phrase is not None else 1
+
+
+def command_concept_plan(args: argparse.Namespace) -> int:
+    """The cloud calls a set needs and the profile's limits for them; no call, no credential."""
+
+    from image_correction.config import ConfigurationError, load_runtime_settings
+    from image_correction.count_qualification import (
+        CountQualificationError,
+        cloud_translator_identity,
+        concept_job_sha256,
+        concept_plan,
+        load_set,
+        set_digest,
+    )
+    from image_correction.vlm_selection import identity_digest
+
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        provider = _cloud_concept_provider(resolved)
+        if provider is None:
+            raise CountQualificationError("the profile has no cloud sam concept provider")
+        count_set = load_set(resolved.project_paths, args.set)
+        plan = concept_plan(count_set)
+        block = resolved.settings.count_verification
+        assert block is not None and block.sam is not None and block.qualification is not None
+        translator = cloud_translator_identity(resolved.settings)
+        summary = {
+            "provider_id": provider,
+            "model_id": translator["model_id"],
+            "translator_sha256": identity_digest(translator),
+            "set_sha256": set_digest(count_set),
+            "profile_set_sha256": block.qualification.set_sha256,
+            "distinct_keys": len(plan.distinct),
+            "conversions": plan.calls,
+            "smoke_calls": 1,
+            "min_max_concept_calls": 1 + plan.calls,
+            "concept_max_calls_per_job": block.sam.concept_max_calls_per_job,
+            "job": {"mode": "edit", "original_sha256": concept_job_sha256(plan.set_sha256)},
+            "keys": [
+                {"entity": entity, "languages": sorted(languages)}
+                for entity, languages in plan.converted
+            ],
+        }
+    except (CountQualificationError, ConfigurationError, ValueError) as error:
+        return _refused(error)
+    print(json.dumps(summary, ensure_ascii=False))
+    return 0
+
+
+def command_concept_job(args: argparse.Namespace) -> int:
+    """The pinned-manifest entry of a set's cloud concept qualification job; no call."""
+
+    from image_correction.count_qualification import (
+        CONCEPT_JOB_LABEL,
+        CountQualificationError,
+        concept_job_sha256,
+        load_set,
+        set_digest,
+    )
+    from image_correction.language_tables import configure_language_data_root
+    from image_correction.paths import ProjectPaths
+    from image_correction.sam_count_route import SAM_CONCEPT_REVISION
+
+    try:
+        configure_language_data_root(args.project_root)
+        digest = set_digest(load_set(ProjectPaths(args.project_root), args.set))
+    except (CountQualificationError, ValueError) as error:
+        return _refused(error)
+    print(
+        json.dumps(
+            {
+                "job": {"mode": "edit", "original_sha256": concept_job_sha256(digest)},
+                "label": CONCEPT_JOB_LABEL,
+                "prompt_revision": SAM_CONCEPT_REVISION,
+                "set_sha256": digest,
+            }
+        )
+    )
+    return 0
 
 
 def command_run(args: argparse.Namespace) -> int:
@@ -231,10 +428,20 @@ def command_run(args: argparse.Namespace) -> int:
     close: Callable[[], None] | None = None
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
-        output = resolved.project_paths.resolve(
-            args.output, approved_directories=REPORT_DIRECTORIES
+        smoke = bool(args.concept_smoke)
+        if smoke:
+            if args.output is not None:
+                raise CountQualificationError("--concept-smoke writes no report: drop --output")
+        elif args.output is None:
+            raise CountQualificationError("--output is required")
+        output = (
+            None
+            if smoke
+            else resolved.project_paths.resolve(
+                args.output, approved_directories=REPORT_DIRECTORIES
+            )
         )
-        if output.exists():
+        if output is not None and output.exists():
             raise CountQualificationError("the output report already exists")
         count_set = load_set(resolved.project_paths, args.set)
         # R-256: the operator names the route; it must be the profile's, never substituted.
@@ -244,9 +451,25 @@ def command_run(args: argparse.Namespace) -> int:
             raise CountQualificationError(
                 f"--route {args.route} is not the configured count_verification.route {configured}"
             )
+        cloud_concept = args.route == "sam" and _cloud_concept_provider(resolved) is not None
+        if smoke and not cloud_concept:
+            raise CountQualificationError("--concept-smoke needs a cloud sam concept provider")
+        if cloud_concept:
+            # Decision 564: the ceiling and the per-job cap hold the whole set before any call.
+            _check_concept_calls(resolved, count_set, args.max_concept_calls, smoke=smoke)
+        elif args.max_concept_calls is not None:
+            raise CountQualificationError(
+                "--max-concept-calls applies to a cloud sam concept provider only"
+            )
+        if smoke:
+            return _run_concept_smoke(resolved, count_set, args.max_concept_calls)
+        assert output is not None
         # Step 1 of every GPU run (decision 337(2)): before any server start or paid call.
-        # The GPUs are the profile's own managed sections for the route's groups.
+        # The GPUs are the profile's own managed sections for the route's groups; a cloud
+        # concept translator starts no local VLM.
         route_groups = _ROUTE_GROUPS.get(args.route, ())
+        if cloud_concept:
+            route_groups = ("sam3",)
         refused = enforce_preflight(
             args.project_root,
             args.preflight_profile,
@@ -294,7 +517,7 @@ def command_run(args: argparse.Namespace) -> int:
         return _refused(error)
     try:
         if args.route == "sam":
-            report = _run_sam(resolved, count_set, concurrency)
+            report = _run_sam(resolved, count_set, concurrency, args.max_concept_calls)
         else:
             report = asyncio.run(
                 run_qualification(
@@ -429,16 +652,47 @@ def _parser() -> argparse.ArgumentParser:
         help="the profile's count_verification.route (run qualifies vlm, claude, gemini, sam)",
     )
     run.add_argument("--set", required=True, help="project-relative registered set file")
-    run.add_argument("--output", required=True, help="new report file under runs/")
+    run.add_argument(
+        "--output", default=None, help="new report file under runs/ (not with --concept-smoke)"
+    )
     run.add_argument(
         "--concurrency",
         type=int,
         default=None,
         help="calls in flight (at least 1); required for local routes, default 1 for cloud",
     )
+    run.add_argument(
+        "--max-concept-calls",
+        type=int,
+        default=None,
+        help=(
+            "route sam with a cloud concept provider: the ceiling on its provider calls; a run "
+            "needs 1 + the set's conversions (see concept-plan), the smoke needs 1"
+        ),
+    )
+    run.add_argument(
+        "--concept-smoke",
+        action="store_true",
+        help="route sam, cloud concept: convert the first ENTITY text once; no report, no SAM",
+    )
     run.add_argument("--confirm-live", action="store_true")
     add_preflight_argument(run)
     run.set_defaults(handler=command_run)
+    plan = commands.add_parser(
+        "concept-plan",
+        parents=[shared],
+        help="the cloud calls a set needs and the profile's limits for them (no call)",
+    )
+    plan.add_argument("--config", required=True, help="project-relative profile under configs/")
+    plan.add_argument("--set", required=True, help="project-relative set file")
+    plan.set_defaults(handler=command_concept_plan)
+    job = commands.add_parser(
+        "concept-job",
+        parents=[shared],
+        help="the pinned-manifest entry of a set's cloud concept qualification job (no call)",
+    )
+    job.add_argument("--set", required=True, help="project-relative set file")
+    job.set_defaults(handler=command_concept_job)
     combine = commands.add_parser(
         "combine", parents=[shared], help="build the agreement report from member reports"
     )

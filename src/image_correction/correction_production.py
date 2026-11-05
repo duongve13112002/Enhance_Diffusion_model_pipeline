@@ -740,7 +740,8 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
                 concept_client = verification_client_context(resolved)
             else:
                 # Decision 555 (1B): the cloud translator is named by provider and model in the
-                # route identity (the loader refuses ``use: attest`` until a report binds it).
+                # route identity (the loader admits ``use: attest`` only with a passing report
+                # that names it and the provider listed as an attester, decision 564).
                 from image_correction.concept_provider_clients import cloud_concept_client_factory
 
                 concept_client = cloud_concept_client_factory(resolved)

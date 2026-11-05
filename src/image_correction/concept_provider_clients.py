@@ -14,9 +14,11 @@ its owned raw response (``sam_concept_reply_invalid``). Nothing falls back to an
 
 A translation is not a verdict, so it needs no ``verification.attesting_providers`` entry. A count
 route that attests is bound to a qualification report naming its translator. The route identity
-names a cloud translator (provider and model), so a ``qualify_only`` run can qualify it; until a
-report binds that identity the loader refuses ``use: attest`` with a cloud concept provider, so
-the cloud concept path is inert for attestation.
+names a cloud translator (provider, model, SDK revision and the settings that change the reply),
+so ``scripts/count_verifier_qualification.py`` qualifies it with a client bound to the set's
+qualification job (``count_qualification.bind_concept_client``). ``use: attest`` loads with a
+cloud concept provider only when a passing report names exactly that translator and the
+provider is listed in ``verification.attesting_providers`` (decision 564).
 """
 
 from __future__ import annotations
@@ -58,6 +60,8 @@ CODE_NOT_ADMITTED: Final = "sam_concept_job_not_admitted"
 # Safety-bound: the memory bound of the per-job call table (a job is a few bytes; the oldest
 # job leaves a full table, and a job that many starts old has ended).
 MAX_TRACKED_JOBS: Final = 4096
+# Protocol-bound: the one key a run-wide ceiling counter books every call under.
+RUN_CEILING_KEY: Final = "run"
 
 
 class ConceptVerifier(Protocol):
@@ -126,14 +130,31 @@ class CloudConceptClient:
     """A cloud provider behind ``ConceptClient.request_validated`` for one read of one job."""
 
     def __init__(
-        self, *, provider_id: str, verifier: ConceptVerifier, counter: JobCallCounter
+        self,
+        *,
+        provider_id: str,
+        verifier: ConceptVerifier,
+        counter: JobCallCounter,
+        ceiling: JobCallCounter | None = None,
     ) -> None:
         if provider_id not in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
             raise ValueError("a cloud concept client serves claude or gemini")
         self.provider_id = provider_id
         self._verifier = verifier
         self._counter = counter
+        # An operator's ceiling over every job of one run (a qualification run), or ``None``.
+        self._ceiling = ceiling
         self._job: _Job | None = None
+
+    def admission_refusal(self) -> str | None:
+        """The closed code that refuses the bound job before any call, else ``None`` (no call)."""
+
+        job = self._job
+        if job is None:
+            return CODE_NOT_BOUND
+        return self._verifier.admission_refusal(
+            allow_cloud=job.allow_cloud, original_prompt_sha256=job.original_prompt_sha256
+        )
 
     def bind_job(
         self, *, job_id: str, allow_cloud: bool, original_prompt_sha256: str | None
@@ -166,14 +187,11 @@ class CloudConceptClient:
             raise _error(CODE_IMAGE_REFUSED)
         if expected_schema is None or timeout_seconds is None:
             raise _error(CODE_NOT_BOUND)
-        if (
-            self._verifier.admission_refusal(
-                allow_cloud=job.allow_cloud, original_prompt_sha256=job.original_prompt_sha256
-            )
-            is not None
-        ):
+        if self.admission_refusal() is not None:
             raise _error(CODE_NOT_ADMITTED)
         if not self._counter.reserve(job.job_id):
+            raise _error(CODE_CALL_CAP)
+        if self._ceiling is not None and not self._ceiling.reserve(RUN_CEILING_KEY):
             raise _error(CODE_CALL_CAP)
         try:
             reply = self._verifier(
@@ -264,12 +282,18 @@ def cloud_concept_client_factory(
     claude_client_factory: Any = None,
     gemini_client_factory: Any = None,
     secret_loader: Any = None,
+    call_ceiling: int | None = None,
 ) -> Callable[[], Any]:
     """A factory of one fresh, unbound cloud concept client per read, over one shared counter.
 
     Composition is inert (no credential read, nothing sent). The returned callable is a context
     manager factory, the shape ``SamCountRouteReader`` takes; the entered client still needs
-    ``bind_job``. A profile that does not enable the provider's window or role is refused."""
+    ``bind_job``. A profile that does not enable the provider's window or role is refused.
+    ``call_ceiling`` (a qualification run's ``--max-concept-calls``) additionally caps the calls
+    of every client the factory yields together; it is an operator value, never a default."""
+
+    if call_ceiling is not None and (type(call_ceiling) is not int or call_ceiling < 1):
+        raise ValueError("the concept call ceiling is a positive integer")
 
     sam = _sam_block(resolved)
     provider = sam.concept_provider_id
@@ -311,10 +335,13 @@ def cloud_concept_client_factory(
     else:
         raise ValueError("the sam concept provider is not a cloud provider")
     counter = JobCallCounter(cap)
+    ceiling = None if call_ceiling is None else JobCallCounter(call_ceiling)
 
     @contextmanager
     def owned() -> Iterator[CloudConceptClient]:
-        yield CloudConceptClient(provider_id=provider, verifier=verifier, counter=counter)
+        yield CloudConceptClient(
+            provider_id=provider, verifier=verifier, counter=counter, ceiling=ceiling
+        )
 
     return owned
 

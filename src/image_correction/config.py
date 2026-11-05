@@ -12894,11 +12894,11 @@ class RuntimeSettings(FrozenConfigModel):
         provider must be ``local``. ``claude`` books the arm role ``sam_concept`` and ``gemini``
         the stage ``sam_concept``; both send the ENTITY text (never an image) to a third party, so
         both need the cloud policy and a per-job limit the window can hold. A translation is not a
-        verdict, so no ``attesting_providers`` entry is needed, but a route that attests a count
-        (``use: attest``) is bound to a qualification report that names its translator. The route
-        identity names a cloud translator (provider and model), so a ``qualify_only`` run can
-        qualify it; until a report binds that identity ``use: attest`` is refused with a cloud
-        provider (fail closed, decision 555). The Gemini stage is granted exactly when used.
+        verdict, so a ``qualify_only`` run needs no ``attesting_providers`` entry. A route that
+        attests a count (``use: attest``) is bound to a qualification report that names its
+        translator (``verified_route`` compares the cloud translator identity field by field at
+        load) and, decision 564, lists the provider in ``verification.attesting_providers``.
+        The Gemini stage is granted exactly when used.
         """
 
         sam = block.sam
@@ -12917,10 +12917,14 @@ class RuntimeSettings(FrozenConfigModel):
             return
         if provider not in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
             raise ValueError(f"{UNKNOWN_ID_CODE}: count_verification.sam.concept_provider_id")
-        if block.use == "attest":
+        if block.use == "attest" and not verifier_may_attest(
+            provider, self.verification.attesting_providers
+        ):
+            # Decisions 537, 564: a count that attests through a cloud translator needs that
+            # provider listed; the report that binds the translator is checked by load.
             raise ValueError(
-                "count_verification.sam.concept_provider_id must be local under use: attest "
-                "(inert for attestation until a qualification report binds the cloud translator)"
+                f"a {provider} sam concept provider under use: attest needs {provider} listed "
+                "in verification.attesting_providers"
             )
         if self.policy.allow_cloud is not True:
             raise ValueError("a cloud sam concept provider requires policy.allow_cloud")
