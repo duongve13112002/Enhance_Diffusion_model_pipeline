@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>R3 test UI</title>
+<style nonce="{{NONCE}}">
+body{font:14px system-ui,sans-serif;margin:1rem auto;max-width:70rem;padding:0 1rem;color:#1b1b1b}
+fieldset{margin:0 0 1rem;border:1px solid #bbb}
+textarea{width:100%;min-height:5rem}
+img{max-width:22rem;max-height:22rem;border:1px solid #999;margin:.25rem}
+table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.2rem .5rem;text-align:left}
+.err{color:#a00}.note{color:#555}
+</style>
+</head>
+<body>
+<h1>R3 test UI</h1>
+<p class="note">Drives already running services. It starts no model. Verdicts you give here are stored as your own labels.</p>
+<fieldset><legend>New run</legend>
+<p><label>Profile <select id="profile"></select></label>
+<label>Flow <select id="flow"></select></label></p>
+<p><label>Prompt<textarea id="prompt"></textarea></label></p>
+<p id="uploadRow"><label>Source image (edit flow) <input type="file" id="upload" accept="image/png,image/jpeg,image/webp"></label></p>
+<p id="paidRow"><span id="paidText"></span> <button id="confirm" type="button">Confirm paid run</button></p>
+<p><button id="start" type="button">Start run</button> <span id="startMsg" class="err"></span></p>
+</fieldset>
+<fieldset><legend>Runs</legend><table id="runs"></table></fieldset>
+<fieldset><legend>Run</legend><div id="detail">Select a run.</div></fieldset>
+<script nonce="{{NONCE}}">
+"use strict";
+const TOKEN = "{{TOKEN}}";
+const $ = (id) => document.getElementById(id);
+let profiles = [], limits = {}, confirmToken = null, selected = null, timer = null;
+
+function el(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  if (cls) node.className = cls;
+  return node;
+}
+async function api(path, method, body) {
+  const init = {method: method || "GET", headers: {}};
+  if (init.method !== "GET") {
+    init.headers["Content-Type"] = "application/json";
+    init.headers["X-UI-Token"] = TOKEN;
+    init.body = JSON.stringify(body || {});
+  }
+  const response = await fetch(path, init);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "request_failed");
+  return data;
+}
+function currentProfile() { return profiles.find((p) => p.profile_id === $("profile").value); }
+function refreshForm() {
+  const profile = currentProfile();
+  const flow = $("flow");
+  flow.replaceChildren(...(profile ? profile.flows : []).map((f) => el("option", f)));
+  $("uploadRow").hidden = flow.value !== "edit";
+  confirmToken = null;
+  const paid = profile && profile.paid;
+  $("paidRow").hidden = !paid;
+  if (paid) $("paidText").textContent = paid.window_granted
+    ? "This profile may spend up to " + paid.calls_per_run + " " + paid.provider + " calls per run."
+    : "No paid window is granted for this profile; paid runs are refused.";
+}
+async function load() {
+  const data = await api("/api/profiles");
+  profiles = data.profiles; limits = data.limits;
+  $("profile").replaceChildren(...profiles.map((p) => { const o = el("option", p.label); o.value = p.profile_id; return o; }));
+  refreshForm(); await refreshRuns();
+}
+$("profile").addEventListener("change", refreshForm);
+$("flow").addEventListener("change", () => { $("uploadRow").hidden = $("flow").value !== "edit"; });
+$("confirm").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/paid-gate", "POST", {profile_id: $("profile").value});
+    confirmToken = r.confirm_token;
+    $("startMsg").textContent = "Confirmed for " + r.calls + " calls, valid " + r.valid_seconds + " s.";
+  } catch (e) { $("startMsg").textContent = e.message; }
+});
+function readBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+    reader.onerror = () => reject(new Error("upload_unreadable"));
+    reader.readAsDataURL(file);
+  });
+}
+$("start").addEventListener("click", async () => {
+  $("startMsg").textContent = "";
+  try {
+    const body = {flow: $("flow").value, profile_id: $("profile").value, prompt: $("prompt").value};
+    if (body.flow === "edit") {
+      const file = $("upload").files[0];
+      if (!file) throw new Error("upload_missing");
+      if (file.size > limits.max_upload_bytes) throw new Error("upload_too_large");
+      body.image_base64 = await readBase64(file);
+    }
+    if (confirmToken) { body.confirm_token = confirmToken; confirmToken = null; }
+    const run = await api("/api/runs", "POST", body);
+    selected = run.run_id; await refreshRuns(); await showRun(selected);
+  } catch (e) { $("startMsg").textContent = e.message; }
+});
+async function refreshRuns() {
+  const data = await api("/api/runs");
+  const table = $("runs");
+  table.replaceChildren();
+  const head = el("tr"); ["Run", "Flow", "Profile", "State"].forEach((h) => head.append(el("th", h)));
+  table.append(head);
+  for (const run of data.runs) {
+    const row = el("tr");
+    const link = el("a", run.run_id); link.href = "#"; link.addEventListener("click", (ev) => { ev.preventDefault(); selected = run.run_id; showRun(run.run_id); });
+    const cell = el("td"); cell.append(link); row.append(cell);
+    [run.flow, run.profile_id, run.state].forEach((v) => row.append(el("td", v)));
+    table.append(row);
+  }
+}
+function kv(title, value) {
+  const p = el("p"); p.append(el("b", title + ": "));
+  p.append(document.createTextNode(value === null || value === undefined ? "not exposed by the service" : JSON.stringify(value)));
+  return p;
+}
+function stageBlock(run, stage) {
+  const box = el("fieldset"); box.append(el("legend", stage.kind + " (" + stage.state + ")"));
+  if (stage.reason) box.append(kv("reason", stage.reason));
+  if (stage.parent_run_id) box.append(kv("source from run", stage.parent_run_id));
+  if (stage.run_id) {
+    box.append(kv("passed", stage.passed), kv("exit code", stage.exit_code));
+    const terminal = stage.terminal;
+    if (terminal) box.append(kv("terminal row", terminal));
+    const d = stage.details;
+    box.append(kv("rewritten prompt text", null));
+    if (d) {
+      box.append(kv("verdict", d.verdict), kv("requirements", d.requirements),
+                 kv("preservation checks", d.preservation), kv("stage timings", d.stage_timings));
+    } else if (stage.kind === "edit") box.append(el("p", "Details are not available for this stage.", "note"));
+    (stage.images || []).forEach((name, index) => {
+      const img = el("img"); img.alt = name; img.src = "/api/stages/" + encodeURIComponent(stage.run_id) + "/images/" + index;
+      box.append(img);
+    });
+    box.append(labelForm(stage.run_id));
+  }
+  return box;
+}
+function labelForm(stageRunId) {
+  const form = el("div"); form.append(el("b", "Your verdict: "));
+  const verdict = el("select"); ["pass", "fail"].forEach((v) => verdict.append(el("option", v)));
+  const crit = {};
+  form.append(verdict);
+  ["T4", "T5", "T7"].forEach((name) => {
+    const s = el("select"); ["na", "pass", "fail"].forEach((v) => s.append(el("option", v))); crit[name] = s;
+    form.append(el("span", " " + name + " ")); form.append(s);
+  });
+  const note = el("input"); note.maxLength = limits.max_note_characters; note.placeholder = "note";
+  const save = el("button", "Save label"); save.type = "button";
+  const out = el("span", "", "note");
+  save.addEventListener("click", async () => {
+    try {
+      const criteria = {}; Object.keys(crit).forEach((k) => { criteria[k] = crit[k].value; });
+      const r = await api("/api/labels", "POST", {run_id: stageRunId, case_id: "case-1", verdict: verdict.value, criteria, note: note.value});
+      out.textContent = " saved #" + r.ordinal;
+    } catch (e) { out.textContent = " " + e.message; out.className = "err"; }
+  });
+  form.append(note, save, out);
+  return form;
+}
+async function showRun(runId) {
+  const run = await api("/api/runs/" + encodeURIComponent(runId));
+  const box = $("detail"); box.replaceChildren();
+  box.append(kv("run", run.run_id), kv("flow", run.flow), kv("state", run.state), kv("error", run.error_code));
+  if (run.state === "running") {
+    const cancel = el("button", "Cancel"); cancel.type = "button";
+    cancel.addEventListener("click", async () => { await api("/api/runs/" + encodeURIComponent(runId) + "/cancel", "POST"); showRun(runId); });
+    box.append(cancel);
+  }
+  run.stages.forEach((s) => box.append(stageBlock(run, s)));
+  clearTimeout(timer);
+  if (run.state === "running") timer = setTimeout(() => { if (selected === runId) { refreshRuns(); showRun(runId); } }, 3000);
+}
+load().catch((e) => { $("startMsg").textContent = e.message; });
+</script>
+</body>
+</html>

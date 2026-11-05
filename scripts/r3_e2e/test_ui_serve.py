@@ -1,0 +1,543 @@
+"""Entry of the R3 test UI (R-267, decision 542): serve the page, or export the user's labels.
+
+``serve`` starts only the loopback page. It starts no model or service: every run drives the
+already running ``correction-serve`` listener(s) named by the chosen profile's client files,
+through the same driver (``run_generation_e2e.run_plan``) and evidence layout as a command-line
+run, one case per run under ``<runs_subdir>/runs/<run id>/case-1``. A user-uploaded edit source is
+not a registered set, so the source-approval check of the command line (decision 485) does not
+apply; the digest of the uploaded bytes is bound in the case row like any other source.
+
+``export-labels`` writes a ``judging-user-verdicts/1`` file for one run from the labels the page
+stored. It is the only path from a label to R-261.
+
+Exit codes: 0 ok, 2 setup or refusal (one JSON line with a fixed reason), 3 unexpected error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import importlib.util
+import json
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Final
+
+_DRIVER_MODULE: Final = "run_generation_e2e"
+_DRIVER_FILE: Final = "run_generation_e2e.py"
+_REGISTERED_SET: Final = (
+    "R3 test UI run (R-267): a prompt entered on the page, not a registered set"
+)
+CASE_ID: Final = "case-1"
+
+
+class UiBackendError(RuntimeError):
+    """A setup refusal of the backend with a fixed ``code`` (never a path or provider text)."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def load_driver() -> ModuleType:
+    """The command-line driver, loaded from the sibling file (scripts are not packages)."""
+
+    existing = sys.modules.get(_DRIVER_MODULE)
+    if existing is not None:
+        return existing
+    spec = importlib.util.spec_from_file_location(
+        _DRIVER_MODULE, Path(__file__).resolve().with_name(_DRIVER_FILE)
+    )
+    if spec is None or spec.loader is None:
+        raise UiBackendError("driver_unavailable")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[_DRIVER_MODULE] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def plan_sha256(document: Mapping[str, Any]) -> str:
+    text = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def _numbers(profile: Any, output_root: str) -> dict[str, Any]:
+    return {
+        "registered_set": _REGISTERED_SET,
+        "output_root": output_root,
+        "job_deadline_seconds": profile.job_deadline_seconds,
+        "run_deadline_seconds": profile.run_deadline_seconds,
+        "cancel_grace_seconds": profile.cancel_grace_seconds,
+        "poll_interval_seconds": profile.poll_interval_seconds,
+        "inter_job_cooldown_seconds": profile.inter_job_cooldown_seconds,
+    }
+
+
+def generation_plan_document(
+    driver: ModuleType, profile: Any, *, case_id: str, prompt: str, output_root: str
+) -> dict[str, Any]:
+    return {
+        "schema": driver.PLAN_SCHEMA,
+        **_numbers(profile, output_root),
+        "gemini_success_budget": profile.success_budget,
+        "cases": [
+            {
+                "case_id": case_id,
+                "prompt": prompt,
+                "n": profile.images,
+                "generator_id": profile.generator_id,
+                "seed": profile.seed,
+                "allow_cloud": profile.allow_cloud,
+                "aspect_ratio": profile.aspect_ratio,
+                "size": profile.size,
+            }
+        ],
+    }
+
+
+def edit_plan_document(
+    driver: ModuleType,
+    profile: Any,
+    *,
+    case_id: str,
+    prompt: str,
+    output_root: str,
+    source_path: str,
+    source_sha256: str,
+) -> dict[str, Any]:
+    return {
+        "schema": driver.EDIT_PLAN_SCHEMA,
+        **_numbers(profile, output_root),
+        "provider_profile_id": profile.edit_provider_profile_id,
+        "policy": dict(profile.edit_policy),
+        "cases": [
+            {
+                "case_id": case_id,
+                "prompt": prompt,
+                "source_image": source_path,
+                "source_sha256": source_sha256,
+            }
+        ],
+    }
+
+
+class TrackedGeneration:
+    """The generation HTTP service plus the ids of the jobs this run submitted.
+
+    It delegates every driver call unchanged; ``cancel_open`` is the shutdown path that asks the
+    service to cancel any job of this run that is still going."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.job_ids: set[str] = set()
+
+    async def submit(self, *, actor_id: str, idempotency_key: str, submission: Any) -> Any:
+        result = await self._inner.submit(
+            actor_id=actor_id, idempotency_key=idempotency_key, submission=submission
+        )
+        self.job_ids.add(result[0].job_id)
+        return result
+
+    async def get(self, actor_id: str, job_id: str) -> Any:
+        return await self._inner.get(actor_id, job_id)
+
+    async def cancel(self, actor_id: str, job_id: str) -> Any:
+        return await self._inner.cancel(actor_id, job_id)
+
+    async def candidate_bytes(self, actor_id: str, job_id: str, index: int) -> Any:
+        return await self._inner.candidate_bytes(actor_id, job_id, index)
+
+    async def deliverable_bytes(self, actor_id: str, job_id: str) -> Any:
+        return await self._inner.deliverable_bytes(actor_id, job_id)
+
+    async def cancel_open(self) -> int:
+        return await _cancel_open(self._inner, self.job_ids)
+
+
+class TrackedEdit:
+    """The edit HTTP service plus the job ids it submitted and each job's details document."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.job_ids: set[str] = set()
+        self.details: dict[str, Any] = {}
+
+    async def submit_edit(self, *, actor_id: str, submission: Any) -> Any:
+        job = await self._inner.submit_edit(actor_id=actor_id, submission=submission)
+        self.job_ids.add(job.job_id)
+        return job
+
+    async def get(self, actor_id: str, job_id: str) -> Any:
+        return await self._inner.get(actor_id, job_id)
+
+    async def cancel(self, actor_id: str, job_id: str) -> Any:
+        return await self._inner.cancel(actor_id, job_id)
+
+    async def outputs(self, actor_id: str, job_id: str) -> Any:
+        outputs = await self._inner.outputs(actor_id, job_id)
+        self.details[job_id] = await self._inner.details(job_id)
+        return outputs
+
+    async def cancel_open(self) -> int:
+        return await _cancel_open(self._inner, self.job_ids)
+
+
+async def _cancel_open(inner: Any, job_ids: set[str]) -> int:
+    """Cancel every submitted job that is not settled; return how many could not be reached."""
+
+    failed = 0
+    for job_id in sorted(job_ids):
+        try:
+            job = await inner.get("", job_id)
+            if not job.terminal:
+                await inner.cancel("", job_id)
+        except Exception:
+            failed += 1
+    return failed
+
+
+class DriverBackend:
+    """``FlowBackend`` over the command-line driver and the two HTTP services."""
+
+    def __init__(self, ui: Any, paths: Any, driver: ModuleType, *, root: Path) -> None:
+        self._ui = ui
+        self._paths = paths
+        self._driver = driver
+        self._runs_root = (root / "runs").relative_to(paths.root).as_posix()
+        self._active: dict[str, Any] = {}
+        self.cancel_failures = 0
+
+    def _resolved(self, profile: Any, runtime_profile: str) -> tuple[Any, Path]:
+        from image_correction.config import ConfigurationError, load_runtime_settings
+        from image_correction.paths import ProjectPathError
+
+        try:
+            config = self._paths.resolve(
+                runtime_profile, approved_directories={"configs"}, require_exists=True
+            )
+        except ProjectPathError:
+            raise UiBackendError("local_profile_missing") from None
+        try:
+            return load_runtime_settings(config, self._paths.root), config
+        except ConfigurationError:
+            raise UiBackendError("runtime_profile_invalid") from None
+
+    def _outcome(self, run_id: str, case_id: str, exit_code: int) -> Any:
+        from image_correction.test_ui.runs import StageOutcome
+
+        case_dir = self._paths.root / self._runs_root / run_id / case_id
+        try:
+            row = json.loads((case_dir / "terminal.json").read_bytes())
+        except (OSError, ValueError):
+            row = {}
+        row = row if isinstance(row, dict) else {}
+        deliverable = row.get("deliverable_file")
+        digest = row.get("deliverable_sha256")
+        passed = (
+            row.get("status") == "completed"
+            and row.get("pipeline_passed") is True
+            and isinstance(deliverable, str)
+            and isinstance(digest, str)
+        )
+        final = (
+            (case_dir / deliverable).relative_to(self._paths.root).as_posix() if passed else None
+        )
+        return StageOutcome(run_id, exit_code, passed, final, digest if passed else None)
+
+    async def generate(self, profile: Any, *, run_id: str, case_id: str, prompt: str) -> Any:
+        driver = self._driver
+        resolved, config = self._resolved(profile, profile.generation_runtime_profile)
+        from image_correction.reviewed_authorizations import runtime_config_sha256
+
+        document = generation_plan_document(
+            driver, profile, case_id=case_id, prompt=prompt, output_root=self._runs_root
+        )
+        plan = driver.parse_plan(document)
+        runtime_sha = runtime_config_sha256(resolved)
+        pipeline = resolved.settings.generation_pipeline
+        if pipeline is None or not pipeline.enabled:
+            raise UiBackendError("generation_pipeline_disabled")
+        service, _settings, mode = await driver._start_http_service(
+            resolved,
+            self._paths,
+            Path(profile.generation_client_config),
+            runtime_sha256=runtime_sha,
+            correction=getattr(pipeline, "correction", None),
+        )
+        tracked = TrackedGeneration(service)
+        self._active[run_id] = tracked
+        try:
+            environment = driver.environment_document(
+                resolved,
+                config_path=config.relative_to(self._paths.root),
+                config_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),
+                runtime_config_sha256=runtime_sha,
+                gpu=None,
+                methods=driver.method_labels(resolved.settings),
+                generation_service=mode,
+            )
+            code, _summary = await driver.run_plan(
+                plan,
+                paths=self._paths,
+                service=tracked,
+                claude=None,
+                run_id=run_id,
+                environment=environment,
+                plan_sha256=plan_sha256(document),
+                vlm_arm=driver.vlm_arm_from_settings(resolved.settings),
+            )
+        finally:
+            try:
+                self.cancel_failures += await tracked.cancel_open()
+            finally:
+                self._active.pop(run_id, None)
+                await service.aclose()
+        return self._outcome(run_id, case_id, code)
+
+    async def edit(
+        self, profile: Any, *, run_id: str, case_id: str, prompt: str, source: Any
+    ) -> Any:
+        from image_correction.correction_http_client import (
+            HttpEditService,
+            load_correction_http_client_settings,
+        )
+        from image_correction.generation_http_client import loopback_endpoint
+        from image_correction.reviewed_authorizations import runtime_config_sha256
+
+        driver = self._driver
+        resolved, config = self._resolved(profile, profile.edit_runtime_profile)
+        document = edit_plan_document(
+            driver,
+            profile,
+            case_id=case_id,
+            prompt=prompt,
+            output_root=self._runs_root,
+            source_path=source.path,
+            source_sha256=source.sha256,
+        )
+        plan = driver.parse_plan(document)
+        driver._require_edit_profile(resolved, None, plan)
+        client_path = Path(profile.edit_client_config)
+        client_settings = load_correction_http_client_settings(self._paths, client_path)
+        client_file = self._paths.resolve(
+            client_path, approved_directories={"configs"}, require_exists=True
+        )
+        service = HttpEditService.from_resolved(client_settings, resolved)
+        await service.start()
+        tracked = TrackedEdit(service)
+        self._active[run_id] = tracked
+        try:
+            runtime_sha = runtime_config_sha256(resolved)
+            environment = driver.environment_document(
+                resolved,
+                config_path=config.relative_to(self._paths.root),
+                config_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),
+                runtime_config_sha256=runtime_sha,
+                gpu=None,
+                methods=driver.method_labels(resolved.settings),
+                generation_service={
+                    "mode": "http_edit",
+                    "contract": client_settings.contract,
+                    "base_url": client_settings.url,
+                    "authenticated": client_settings.api_key_file is not None,
+                    "client_config": client_file.relative_to(self._paths.root).as_posix(),
+                    "client_config_sha256": hashlib.sha256(client_file.read_bytes()).hexdigest(),
+                    "service_id": client_settings.expected_service_id,
+                    # The edit route reports no profile digest: identity is the service id only.
+                    "profile_digest_match": None,
+                },
+            )
+            claude = (
+                driver._claude_counter(resolved) if loopback_endpoint(client_settings.url) else None
+            )
+            code, _summary = await driver.run_plan(
+                plan,
+                paths=self._paths,
+                service=tracked,
+                claude=claude,
+                run_id=run_id,
+                environment=environment,
+                plan_sha256=plan_sha256(document),
+                vlm_arm=driver.vlm_arm_from_settings(resolved.settings),
+            )
+            self._write_details(run_id, case_id, tracked)
+        finally:
+            try:
+                self.cancel_failures += await tracked.cancel_open()
+            finally:
+                self._active.pop(run_id, None)
+                await service.aclose()
+        return self._outcome(run_id, case_id, code)
+
+    def _write_details(self, run_id: str, case_id: str, tracked: TrackedEdit) -> None:
+        """Store the service's read-only details beside the case row (not part of any digest)."""
+
+        case_dir = self._paths.root / self._runs_root / run_id / case_id
+        if not case_dir.is_dir() or not tracked.details:
+            return
+        (job_id,) = list(tracked.details)[:1]
+        data = json.dumps(tracked.details[job_id], ensure_ascii=False, allow_nan=False, indent=2)
+        with (case_dir / "details.json").open("x", encoding="utf-8") as handle:
+            handle.write(data)
+
+    async def cancel_all(self) -> None:
+        for tracked in list(self._active.values()):
+            self.cancel_failures += await tracked.cancel_open()
+
+    async def aclose(self) -> None:
+        self._active.clear()
+
+
+def make_window_reader(ui: Any, paths: Any) -> Any:
+    """Read a profile's provider window from the ledger on THIS host; anything else is refused.
+
+    The ledger lives on the service host. A profile whose services are not both on loopback has
+    a ledger this process cannot read, so the reader raises (fail closed)."""
+
+    from image_correction.claude_call_ledger import ClaudeCallLedger
+    from image_correction.config import ConfigurationError, load_runtime_settings
+    from image_correction.correction_http_client import load_correction_http_client_settings
+    from image_correction.generation_http_client import (
+        load_generation_http_client_settings,
+        loopback_endpoint,
+    )
+    from image_correction.test_ui.paid_gate import WindowReading, WindowUnreadableError
+
+    def read(profile: Any) -> Any:
+        paid = profile.paid
+        if paid is None or paid.provider != "claude" or paid.window_decision is None:
+            raise WindowUnreadableError
+        try:
+            edit = load_correction_http_client_settings(paths, profile.edit_client_config)
+            generation = load_generation_http_client_settings(
+                paths, profile.generation_client_config
+            )
+            if not (loopback_endpoint(edit.url) and loopback_endpoint(generation.base_url)):
+                raise WindowUnreadableError
+            resolved = load_runtime_settings(
+                paths.resolve(
+                    profile.edit_runtime_profile,
+                    approved_directories={"configs"},
+                    require_exists=True,
+                ),
+                paths.root,
+            )
+            claude = resolved.settings.claude
+            if claude is None or not claude.enabled:
+                raise WindowUnreadableError
+            status = ClaudeCallLedger(resolved.project_paths, claude.ledger).arm_window_status(
+                paid.window_decision
+            )
+        except WindowUnreadableError:
+            raise
+        except (ConfigurationError, OSError, ValueError, RuntimeError, LookupError):
+            raise WindowUnreadableError from None
+        if status is None:
+            return None
+        return WindowReading(
+            int(status.used), None if status.ceiling is None else int(status.ceiling)
+        )
+
+    del ui
+    return read
+
+
+def _build(args: argparse.Namespace) -> tuple[Any, Any, Any, Any, Any, Any]:
+    from image_correction.paths import ProjectPaths
+    from image_correction.test_ui.labels import LabelStore
+    from image_correction.test_ui.paid_gate import PaidGate
+    from image_correction.test_ui.runs import RunManager
+    from image_correction.test_ui.settings import load_ui_settings
+
+    paths = ProjectPaths(args.project_root)
+    ui = load_ui_settings(paths, args.config)
+    root = paths.resolve(ui.runs_subdir, approved_directories={"runs"})
+    root.mkdir(parents=True, exist_ok=True)
+    root = paths.resolve(ui.runs_subdir, approved_directories={"runs"}, require_exists=True)
+    driver = load_driver()
+    labels = LabelStore(root / "labels", root / "runs", max_note_characters=ui.max_note_characters)
+    return paths, ui, root, driver, labels, (PaidGate, RunManager)
+
+
+async def _serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from image_correction.test_ui.app import create_app
+
+    paths, ui, root, driver, labels, (paid_gate_class, manager_class) = _build(args)
+    driver._require_project_environment(paths)
+    gate = paid_gate_class(
+        make_window_reader(ui, paths), lifetime_seconds=ui.confirm_token_lifetime_seconds
+    )
+    root.joinpath("runs").mkdir(exist_ok=True)
+    backend = DriverBackend(ui, paths, driver, root=root)
+    manager = manager_class(ui, backend, gate, project_root=paths.root, root=root)
+    app = create_app(ui, manager, gate, labels)
+    config = uvicorn.Config(
+        app,
+        host=ui.bind_host,
+        port=ui.port,
+        log_level="warning",
+        access_log=False,
+        server_header=False,
+        lifespan="on",
+    )
+    await uvicorn.Server(config).serve()
+    return 0
+
+
+def _export(args: argparse.Namespace) -> int:
+    paths, _ui, root, _driver, labels, _classes = _build(args)
+    target = labels.export(args.run_id, root / "exports")
+    print(json.dumps({"status": "ok", "export": target.relative_to(paths.root).as_posix()}))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--project-root", type=Path, required=True)
+    parser.add_argument("--config", type=Path, required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
+    serve = commands.add_parser("serve", help="serve the loopback page")
+    serve.add_argument(
+        "--confirm-live",
+        action="store_true",
+        help="required: runs from the page drive real, already running services",
+    )
+    export = commands.add_parser("export-labels", help="write the R-261 user-verdict file")
+    export.add_argument("--run-id", required=True)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    from image_correction.config import ConfigurationError
+    from image_correction.test_ui.labels import LabelRefusedError
+
+    try:
+        if args.command == "export-labels":
+            return _export(args)
+        if not args.confirm_live:
+            print(json.dumps({"status": "failed", "reason": "confirm_live_required"}))
+            return 2
+        return asyncio.run(_serve(args))
+    except LabelRefusedError as error:
+        print(json.dumps({"status": "failed", "reason": error.code}))
+        return 2
+    except UiBackendError as error:
+        print(json.dumps({"status": "failed", "reason": error.code}))
+        return 2
+    except (ConfigurationError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "test_ui_setup"}))
+        return 2
+    except RuntimeError as error:
+        # The class name only: a message may carry a path or a provider detail.
+        print(json.dumps({"status": "error", "error_class": type(error).__name__}))
+        return 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

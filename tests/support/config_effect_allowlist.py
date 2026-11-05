@@ -194,6 +194,18 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "correction_http_client.CorrectionHttpClientSettings",
+        "the R-267 test UI's edit client configuration (decision 542), read only by "
+        "scripts/r3_e2e/test_ui_serve.py, not a runtime or served profile; every key is required "
+        "and has an override and a refusal test in tests/unit/test_correction_http_client.py",
+    ),
+    (
+        "test_ui.settings.UiSettings",
+        "the R-267 test UI's own profile (decision 542), read only by "
+        "scripts/r3_e2e/test_ui_serve.py, not a runtime or served profile; every key is required "
+        "and has an override and a refusal test in tests/unit/test_test_ui_core.py",
+    ),
+    (
         "reference_bundles.FrozenReferenceBundle",
         "a stored caller bundle read back by the licence provenance check (evidence data frozen "
         "at submission), not profile settings; its limits arrive through the scanned "
@@ -373,8 +385,20 @@ _PREFLIGHT = (
 )
 _WP8 = "WP8 evaluation driver (offline suite scoring and live runs); no served path imports it"
 _RETRIEVAL = "R3-CONCEPT-RETRIEVAL evaluation, driven by scripts/retrieval_eval; no served path"
+_TEST_UI = (
+    "R-267 test UI (decision 542), driven by scripts/r3_e2e/test_ui_serve.py; an evaluation tool "
+    "for services that already run, so no served path imports it"
+)
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
+    ("correction_http_client", _TEST_UI + " (its edit client)"),
+    ("test_ui", _TEST_UI),
+    ("test_ui.app", _TEST_UI),
+    ("test_ui.ids", _TEST_UI),
+    ("test_ui.labels", _TEST_UI),
+    ("test_ui.paid_gate", _TEST_UI),
+    ("test_ui.runs", _TEST_UI),
+    ("test_ui.settings", _TEST_UI),
     ("concept_cards", _RETRIEVAL),
     (
         "planner_failure_replay",

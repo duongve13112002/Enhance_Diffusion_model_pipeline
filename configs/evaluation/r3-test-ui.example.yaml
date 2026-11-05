@@ -1,0 +1,105 @@
+# R-267 (decision 542): the R3 test UI. A loopback page that drives the generation, edit and
+# generate-then-edit flows of services that are ALREADY RUNNING; it starts no model or service.
+# Every setting is required (no source default). Start it with scripts/r3_e2e/test_ui_serve.py.
+#
+# Guards: bind_host must be a loopback IP literal; allowed_hosts / allowed_origins must name the
+# same port (a Host or Origin outside them is refused: DNS rebinding and cross-site posts).
+# max_concurrent_runs: further runs are refused with HTTP 429. max_request_bytes bounds the whole
+# JSON body (the upload travels as base64, so it must cover max_upload_bytes * 4 / 3 plus the
+# prompt). Runs, uploads, labels and exports live under runs_subdir; R-261 sees a label only
+# through the export-labels command of the entry script.
+#
+# Profiles: one per target service pair. paid: null means the profile never spends. A profile with
+# paid set may run only after the paid gate confirmed its window; window_decision null means no
+# window is granted and every paid run of the profile is refused (the Haiku entry ships that way:
+# the user grants the window and enters the decision id and the local runtime profile before use).
+#
+# generation_runtime_profile / edit_runtime_profile: the runtime profile of the service the
+# profile targets. The generation one must have generation_pipeline.enabled: true; the tracked
+# example profiles keep it false, so a real run needs a local copy under configs/local/.
+contract: r3-test-ui/1
+bind_host: 127.0.0.1
+port: 8765
+allowed_hosts:
+- 127.0.0.1:8765
+- localhost:8765
+allowed_origins:
+- http://127.0.0.1:8765
+- http://localhost:8765
+max_concurrent_runs: 1
+max_prompt_characters: 4000
+max_upload_bytes: 33554432
+max_upload_pixels: 33554432
+max_note_characters: 2000
+max_request_bytes: 46137344
+confirm_token_lifetime_seconds: 120.0
+shutdown_grace_seconds: 30.0
+runs_subdir: runs/test-ui
+profiles:
+- profile_id: local-8gb
+  label: Local 8 GB profile (FLUX.2 Klein, local VLM)
+  flows: [generation, edit, generate_edit]
+  generation_runtime_profile: configs/evaluation/r3-gen-8gb-correction.example.yaml
+  edit_runtime_profile: configs/evaluation/r3-gen-8gb-correction.example.yaml
+  generation_client_config: configs/evaluation/r3-gen-8gb-correction-client.example.yaml
+  edit_client_config: configs/evaluation/r3-edit-8gb-correction-client.example.yaml
+  job_deadline_seconds: 3600.0
+  run_deadline_seconds: 14400.0
+  cancel_grace_seconds: 120.0
+  poll_interval_seconds: 5.0
+  inter_job_cooldown_seconds: 0.0
+  success_budget: 0
+  images: 1
+  generator_id: null
+  seed: null
+  allow_cloud: false
+  aspect_ratio: null
+  size: null
+  edit_provider_profile_id: flux2-klein-images-edit
+  edit_policy:
+    allow_cloud: false
+    allow_pose_change: false
+    allow_layout_change: false
+    allow_global_edit: false
+    placement_approval: review_required
+    preservation_mode: semantic
+    require_same_size: true
+    max_edit_rounds: null
+    max_reference_images: null
+    max_extra_vlm_calls: 1
+  paid: null
+- profile_id: haiku-primary-arm
+  label: Haiku 5.5 primary VLM arm (paid; no window granted)
+  flows: [generation, edit, generate_edit]
+  generation_runtime_profile: configs/local/r3-test-ui-haiku.local.yaml
+  edit_runtime_profile: configs/local/r3-test-ui-haiku.local.yaml
+  generation_client_config: configs/evaluation/r3-gen-8gb-correction-client.example.yaml
+  edit_client_config: configs/evaluation/r3-edit-8gb-correction-client.example.yaml
+  job_deadline_seconds: 3600.0
+  run_deadline_seconds: 14400.0
+  cancel_grace_seconds: 120.0
+  poll_interval_seconds: 5.0
+  inter_job_cooldown_seconds: 0.0
+  success_budget: 0
+  images: 1
+  generator_id: null
+  seed: null
+  allow_cloud: false
+  aspect_ratio: null
+  size: null
+  edit_provider_profile_id: flux2-klein-images-edit
+  edit_policy:
+    allow_cloud: false
+    allow_pose_change: false
+    allow_layout_change: false
+    allow_global_edit: false
+    placement_approval: review_required
+    preservation_mode: semantic
+    require_same_size: true
+    max_edit_rounds: null
+    max_reference_images: null
+    max_extra_vlm_calls: 1
+  paid:
+    provider: claude
+    window_decision: null
+    calls_per_run: 60

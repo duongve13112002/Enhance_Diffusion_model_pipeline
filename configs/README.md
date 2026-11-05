@@ -643,6 +643,8 @@ Refusals tied to these keys: 403 `cloud_not_allowed` (Gemini without `allow_clou
 
 `evaluation/r3-gen-8gb-correction.example.yaml` is `r3-gen-8gb.example.yaml` with exactly two settings changed (`generation_pipeline.correction.mode: after_generation`, `provider_profile_id: flux2-klein-images-edit`); `evaluation/r3-gen-8gb-correction-client.example.yaml` is the HTTP client configuration for its loopback `correction-serve` listener (127.0.0.1:8070; every field required, no credential in the file). Correction-on runs only through that service (`run_generation_e2e.py --service-client`, [runbook](../tasks/R3_GPU_BATCH_RUNBOOK.md) arm C). The client's `contract` is `generation-jobs/2`.
 
+R-267 test UI (decision 542): `evaluation/r3-test-ui.example.yaml` is the UI profile (every field required; profiles `local-8gb` and `haiku-primary-arm`, the latter with `paid.window_decision: null` = no window granted); `evaluation/r3-edit-8gb-correction-client.example.yaml` is the HTTP edit client configuration (`contract: correction-edit-jobs/1`, loopback `correction-serve` 127.0.0.1:8070, no credential in the file). See [scripts/r3_e2e/README.md](../scripts/r3_e2e/README.md).
+
 Generation keys added by R3-REQUEST-V2 (request contract: [generation-pipeline.md](../docs/generation-pipeline.md#request-contract-generation-jobs2-r-260-f-13-decision-355-phase-a)):
 
 | Key | Range / values | Committed value | Rule |

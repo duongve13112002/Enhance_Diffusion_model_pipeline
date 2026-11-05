@@ -1,0 +1,538 @@
+"""Runs of the R3 test UI (R-267): admission, the three flows, lifecycle and read-only views.
+
+The manager owns no model, client or driver: every stage goes through an injected
+:class:`FlowBackend`. It enforces the bounds (prompt, upload, concurrent runs), the paid gate,
+the layout under the UI root, and the shutdown contract (every task cancelled and awaited, then
+the backend cancels its remote jobs and closes its clients).
+
+Layout below ``root`` (the validated ``runs_subdir``): ``uploads/<run>/source.<ext>``,
+``runs/<stage run>/<case>/...`` (the driver's output), ``flows/<run>.json`` (the record, with the
+parent link of a generate-then-edit chain), ``labels/`` and ``exports/`` (``labels.py``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import os
+import re
+import secrets
+import tempfile
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final, Protocol
+
+from image_correction.image_headers import read_encoded_image_header
+from image_correction.test_ui.ids import (
+    IdRefusedError,
+    check_profile_id,
+    check_run_id,
+    contained_child,
+)
+from image_correction.test_ui.paid_gate import PaidGate, PaidGateRefusedError
+from image_correction.test_ui.settings import FLOWS, ProfileSettings, UiSettings
+
+FLOW_SCHEMA: Final = "r3-test-ui-flow/1"
+CASE_ID: Final = "case-1"
+_ERROR_CODE: Final = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_EXTENSIONS: Final = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+_IMAGE_SUFFIXES: Final = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+# Safety-bound: how much of any stored JSON the page reads back, and how many runs it lists.
+_MAX_JSON_BYTES: Final = 4_194_304
+_MAX_LISTED_RUNS: Final = 50
+_MAX_IMAGES_PER_RUN: Final = 64
+
+
+class RunRefusedError(Exception):
+    """An admission or lookup refusal: a fixed ``code`` and the HTTP status that carries it."""
+
+    def __init__(self, code: str, status: int) -> None:
+        super().__init__(code)
+        self.code = code
+        self.status = status
+
+
+@dataclass(frozen=True, slots=True)
+class SourceRef:
+    """An edit source: a project-relative path under ``uploads/`` or a delivered image."""
+
+    path: str
+    sha256: str
+    media_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class StageOutcome:
+    """What one driver run reports back to the flow."""
+
+    run_id: str
+    exit_code: int
+    passed: bool
+    final_path: str | None
+    final_sha256: str | None
+
+
+class FlowBackend(Protocol):
+    """The services behind the page. It never starts a model; it drives running services."""
+
+    async def generate(
+        self, profile: ProfileSettings, *, run_id: str, case_id: str, prompt: str
+    ) -> StageOutcome: ...
+
+    async def edit(
+        self,
+        profile: ProfileSettings,
+        *,
+        run_id: str,
+        case_id: str,
+        prompt: str,
+        source: SourceRef,
+    ) -> StageOutcome: ...
+
+    async def cancel_all(self) -> None: ...
+
+    async def aclose(self) -> None: ...
+
+
+@dataclass(slots=True)
+class RunRecord:
+    run_id: str
+    flow: str
+    profile_id: str
+    prompt_sha256: str
+    prompt_characters: int
+    created_at: str
+    state: str = "running"
+    error_code: str | None = None
+    stages: list[dict[str, Any]] = field(default_factory=list)
+    paid_calls_reserved: int = 0
+
+    def document(self) -> dict[str, Any]:
+        return {
+            "schema": FLOW_SCHEMA,
+            "run_id": self.run_id,
+            "flow": self.flow,
+            "profile_id": self.profile_id,
+            "prompt_sha256": self.prompt_sha256,
+            "prompt_characters": self.prompt_characters,
+            "created_at": self.created_at,
+            "state": self.state,
+            "error_code": self.error_code,
+            "stages": [dict(stage) for stage in self.stages],
+            "paid_calls_reserved": self.paid_calls_reserved,
+        }
+
+
+def _write_atomic(path: Path, document: Mapping[str, Any]) -> None:
+    data = json.dumps(document, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".flow-", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+        os.replace(name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+        raise
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(_MAX_JSON_BYTES + 1)
+    except OSError:
+        return None
+    if len(raw) > _MAX_JSON_BYTES:
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+class RunManager:
+    def __init__(
+        self,
+        settings: UiSettings,
+        backend: FlowBackend,
+        gate: PaidGate,
+        *,
+        project_root: Path,
+        root: Path,
+    ) -> None:
+        self._settings = settings
+        self._backend = backend
+        self._gate = gate
+        self._project_root = project_root.resolve(strict=True)
+        self._root = root.resolve(strict=True)
+        if not self._root.is_relative_to(self._project_root):
+            raise ValueError("the UI root must stay inside the project")
+        for name in ("uploads", "runs", "flows", "labels", "exports"):
+            (self._root / name).mkdir(exist_ok=True)
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._records: dict[str, RunRecord] = {}
+        self._closed = False
+
+    @property
+    def root(self) -> Path:
+        return self._root
+
+    @property
+    def runs_dir(self) -> Path:
+        return self._root / "runs"
+
+    @property
+    def active(self) -> int:
+        return sum(1 for task in self._tasks.values() if not task.done())
+
+    # --- admission ---------------------------------------------------------------------
+
+    def profiles(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "profile_id": item.profile_id,
+                "label": item.label,
+                "flows": list(item.flows),
+                "paid": None
+                if item.paid is None
+                else {
+                    "provider": item.paid.provider,
+                    "calls_per_run": item.paid.calls_per_run,
+                    "window_granted": item.paid.window_decision is not None,
+                },
+            }
+            for item in self._settings.profiles
+        ]
+
+    def profile(self, profile_id: object) -> ProfileSettings:
+        try:
+            checked = check_profile_id(profile_id)
+        except IdRefusedError:
+            raise RunRefusedError("profile_unknown", 404) from None
+        profile = self._settings.profile(checked)
+        if profile is None:
+            raise RunRefusedError("profile_unknown", 404)
+        return profile
+
+    def _check_upload(self, data: object) -> tuple[bytes, str]:
+        settings = self._settings
+        if not isinstance(data, bytes) or not data:
+            raise RunRefusedError("upload_missing", 422)
+        if len(data) > settings.max_upload_bytes:
+            raise RunRefusedError("upload_too_large", 413)
+        try:
+            header = read_encoded_image_header(data, max_image_pixels=settings.max_upload_pixels)
+        except ValueError:
+            raise RunRefusedError("upload_invalid", 422) from None
+        return data, header.media_type
+
+    async def start(
+        self,
+        *,
+        flow: object,
+        profile_id: object,
+        prompt: object,
+        upload: bytes | None,
+        token: object,
+    ) -> dict[str, Any]:
+        if self._closed:
+            raise RunRefusedError("ui_shutting_down", 503)
+        profile = self.profile(profile_id)
+        if flow not in FLOWS or flow not in profile.flows:
+            raise RunRefusedError("flow_not_offered", 422)
+        if (
+            not isinstance(prompt, str)
+            or not prompt.strip()
+            or len(prompt) > self._settings.max_prompt_characters
+            or "\x00" in prompt
+        ):
+            raise RunRefusedError("prompt_invalid", 422)
+        source: tuple[bytes, str] | None = None
+        if flow == "edit":
+            source = self._check_upload(upload)
+        elif upload is not None:
+            raise RunRefusedError("upload_not_accepted", 422)
+        if self.active >= self._settings.max_concurrent_runs:
+            raise RunRefusedError("too_many_runs", 429)
+        run_id = f"ui-{datetime.now(UTC):%Y%m%dt%H%M%S}-{secrets.token_hex(3)}"
+        reserved = 0
+        if profile.paid is not None:
+            try:
+                self._gate.reserve(profile, token, run_id)
+            except PaidGateRefusedError as refusal:
+                raise RunRefusedError(refusal.code, 403) from None
+            reserved = profile.paid.calls_per_run
+        record = RunRecord(
+            run_id=run_id,
+            flow=str(flow),
+            profile_id=profile.profile_id,
+            prompt_sha256=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+            prompt_characters=len(prompt),
+            created_at=datetime.now(UTC).isoformat(),
+            paid_calls_reserved=reserved,
+        )
+        try:
+            source_ref = self._store_upload(run_id, source) if source is not None else None
+            self._records[run_id] = record
+            self._save(record)
+            task = asyncio.create_task(
+                self._run(record, profile, prompt, source_ref), name=f"test-ui-{run_id}"
+            )
+        except BaseException:
+            self._records.pop(run_id, None)
+            self._gate.release(profile.profile_id, run_id)
+            raise
+        self._tasks[run_id] = task
+        return record.document()
+
+    def _store_upload(self, run_id: str, source: tuple[bytes, str]) -> SourceRef:
+        data, media_type = source
+        directory = contained_child(self._root / "uploads", run_id)
+        directory.mkdir()
+        target = directory / f"source.{_EXTENSIONS[media_type]}"
+        with target.open("xb") as handle:
+            handle.write(data)
+        return SourceRef(
+            target.relative_to(self._project_root).as_posix(),
+            hashlib.sha256(data).hexdigest(),
+            media_type,
+        )
+
+    def _save(self, record: RunRecord) -> None:
+        _write_atomic(self._root / "flows" / f"{record.run_id}.json", record.document())
+
+    # --- the flows ---------------------------------------------------------------------
+
+    async def _run(
+        self, record: RunRecord, profile: ProfileSettings, prompt: str, source: SourceRef | None
+    ) -> None:
+        try:
+            if record.flow == "generation":
+                await self._stage(record, "generation", self._generate(profile, record, prompt))
+            elif record.flow == "edit":
+                if source is None:
+                    raise RunRefusedError("upload_missing", 422)
+                await self._stage(
+                    record,
+                    "edit",
+                    self._edit(profile, record, prompt, source),
+                    source_sha256=source.sha256,
+                )
+            else:
+                await self._generate_then_edit(record, profile, prompt)
+            if record.state == "running":
+                record.state = "completed"
+        except asyncio.CancelledError:
+            record.state = "cancelled"
+            raise
+        except RunRefusedError as refusal:
+            record.state, record.error_code = "failed", refusal.code
+        except Exception as error:
+            # The backend's error text is never shown. Only a fixed ``code`` token of the
+            # driver or client errors is kept (they carry no path, prompt or provider text).
+            code = getattr(error, "code", None)
+            record.state = "failed"
+            record.error_code = (
+                code if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else "run_failed"
+            )
+        finally:
+            self._gate.release(profile.profile_id, record.run_id)
+            with contextlib.suppress(OSError):
+                self._save(record)
+
+    async def _stage(self, record: RunRecord, kind: str, work: Any, **fields: Any) -> StageOutcome:
+        entry: dict[str, Any] = {"kind": kind, "state": "running", **fields}
+        record.stages.append(entry)
+        self._save(record)
+        try:
+            outcome: StageOutcome = await work
+        except asyncio.CancelledError:
+            entry["state"] = "cancelled"
+            raise
+        except BaseException:
+            entry["state"] = "failed"
+            raise
+        entry.update(
+            state="finished",
+            run_id=outcome.run_id,
+            exit_code=outcome.exit_code,
+            passed=outcome.passed,
+            final_sha256=outcome.final_sha256,
+        )
+        self._save(record)
+        return outcome
+
+    def _generate(self, profile: ProfileSettings, record: RunRecord, prompt: str) -> Any:
+        suffix = "-g" if record.flow == "generate_edit" else ""
+        stage_id = check_run_id(f"{record.run_id}{suffix}")
+        return self._backend.generate(profile, run_id=stage_id, case_id=CASE_ID, prompt=prompt)
+
+    def _edit(
+        self,
+        profile: ProfileSettings,
+        record: RunRecord,
+        prompt: str,
+        source: SourceRef,
+    ) -> Any:
+        suffix = "-e" if record.flow == "generate_edit" else ""
+        stage_id = check_run_id(f"{record.run_id}{suffix}")
+        return self._backend.edit(
+            profile, run_id=stage_id, case_id=CASE_ID, prompt=prompt, source=source
+        )
+
+    async def _generate_then_edit(
+        self, record: RunRecord, profile: ProfileSettings, prompt: str
+    ) -> None:
+        generated = await self._stage(record, "generation", self._generate(profile, record, prompt))
+        if not generated.passed or generated.final_path is None or generated.final_sha256 is None:
+            # Nothing verified was generated: the edit of "the just-generated image" has no input.
+            record.stages.append({"kind": "edit", "state": "skipped", "reason": "no_pass"})
+            return
+        source = self._adopt_generated(record.run_id, generated)
+        await self._stage(
+            record,
+            "edit",
+            self._edit(profile, record, prompt, source),
+            parent_run_id=generated.run_id,
+            source_sha256=source.sha256,
+        )
+
+    def _adopt_generated(self, run_id: str, generated: StageOutcome) -> SourceRef:
+        """Copy the delivered image into this run's uploads after re-hashing it.
+
+        The edit stage edits exactly the bytes the generation stage reported (a changed or
+        unreadable file is a refusal), never a path that may change between the two stages."""
+
+        if generated.final_path is None or generated.final_sha256 is None:
+            raise RunRefusedError("generated_image_unreadable", 500)
+        path = contained_child(self._project_root, *Path(generated.final_path).parts)
+        try:
+            data = path.read_bytes()
+        except OSError:
+            raise RunRefusedError("generated_image_unreadable", 500) from None
+        if hashlib.sha256(data).hexdigest() != generated.final_sha256:
+            raise RunRefusedError("generated_image_changed", 500)
+        data, media_type = self._check_upload(data)
+        return self._store_upload(run_id, (data, media_type))
+
+    # --- control and lifecycle --------------------------------------------------------
+
+    async def cancel(self, run_id: object) -> dict[str, Any]:
+        try:
+            checked = check_run_id(run_id)
+        except IdRefusedError:
+            raise RunRefusedError("run_unknown", 404) from None
+        task = self._tasks.get(checked)
+        record = self._records.get(checked)
+        if task is None or record is None:
+            raise RunRefusedError("run_unknown", 404)
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task}, timeout=self._settings.shutdown_grace_seconds)
+        return record.document()
+
+    async def shutdown(self) -> None:
+        """Cancel and await every run, then cancel remote jobs and close the clients."""
+
+        self._closed = True
+        tasks = [task for task in self._tasks.values() if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=self._settings.shutdown_grace_seconds)
+        try:
+            await self._backend.cancel_all()
+        finally:
+            await self._backend.aclose()
+
+    # --- read-only views --------------------------------------------------------------
+
+    def list_runs(self) -> list[dict[str, Any]]:
+        flows = self._root / "flows"
+        try:
+            names = sorted((item.name for item in flows.iterdir()), reverse=True)
+        except OSError:
+            return []
+        rows: list[dict[str, Any]] = []
+        for name in names:
+            stem = name.removesuffix(".json")
+            if stem == name:
+                continue
+            try:
+                run_id = check_run_id(stem)
+            except IdRefusedError:
+                continue
+            live = self._records.get(run_id)
+            document = live.document() if live is not None else _read_json(flows / name)
+            if isinstance(document, dict) and document.get("schema") == FLOW_SCHEMA:
+                rows.append(document)
+            if len(rows) >= _MAX_LISTED_RUNS:
+                break
+        return rows
+
+    def view(self, run_id: object) -> dict[str, Any]:
+        """The record plus, for every finished stage, its case rows (terminal, details, images)."""
+
+        try:
+            checked = check_run_id(run_id)
+        except IdRefusedError:
+            raise RunRefusedError("run_unknown", 404) from None
+        live = self._records.get(checked)
+        document = (
+            live.document()
+            if live is not None
+            else _read_json(self._root / "flows" / f"{checked}.json")
+        )
+        if not isinstance(document, dict) or document.get("schema") != FLOW_SCHEMA:
+            raise RunRefusedError("run_unknown", 404)
+        stages = []
+        for stage in document.get("stages", []):
+            stage_view = dict(stage)
+            stage_run = stage.get("run_id")
+            if isinstance(stage_run, str):
+                stage_view.update(self._case_view(stage_run))
+            stages.append(stage_view)
+        return {**document, "stages": stages}
+
+    def _case_view(self, stage_run_id: str) -> dict[str, Any]:
+        try:
+            case_dir = contained_child(self.runs_dir, check_run_id(stage_run_id), CASE_ID)
+        except IdRefusedError:
+            return {"terminal": None, "details": None, "images": []}
+        terminal = _read_json(case_dir / "terminal.json")
+        details = _read_json(case_dir / "details.json")
+        return {
+            "terminal": terminal if isinstance(terminal, dict) else None,
+            "details": details if isinstance(details, dict) else None,
+            "images": [item.name for item in self.images(stage_run_id)],
+        }
+
+    def images(self, stage_run_id: str) -> Sequence[Path]:
+        """Image files of one stage's case, in a stable order (the page addresses them by index)."""
+
+        case_dir = contained_child(self.runs_dir, check_run_id(stage_run_id), CASE_ID)
+        found: list[Path] = []
+        if not case_dir.is_dir():
+            return found
+        for base, names, files in os.walk(case_dir, followlinks=False):
+            names[:] = sorted(name for name in names if not (Path(base) / name).is_symlink())
+            for name in sorted(files):
+                path = Path(base) / name
+                if path.suffix.lower() in _IMAGE_SUFFIXES and not path.is_symlink():
+                    found.append(path)
+            if len(found) >= _MAX_IMAGES_PER_RUN:
+                break
+        return sorted(found)[:_MAX_IMAGES_PER_RUN]
+
+    def image_path(self, stage_run_id: str, index: object) -> Path:
+        files = self.images(stage_run_id)
+        if type(index) is not int or not 0 <= index < len(files):
+            raise RunRefusedError("image_unknown", 404)
+        resolved = files[index].resolve(strict=True)
+        if not resolved.is_relative_to(self.runs_dir.resolve(strict=True)):
+            raise RunRefusedError("image_unknown", 404)
+        return resolved

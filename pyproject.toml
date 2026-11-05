@@ -22,6 +22,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 image_correction = ["legacy_arm_grants.json"]
+"image_correction.test_ui" = ["page.html"]
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-config --strict-markers --basetemp=.tmp/pytest"

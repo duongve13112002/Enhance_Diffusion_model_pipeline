@@ -1,0 +1,293 @@
+"""R-267: the entry script of the R3 test UI (plan documents, tracked services, labels export).
+
+Nothing here starts a service, a model or a server; the HTTP services are labelled doubles and the
+driver is the real one, loaded the way the script loads it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import shutil
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import pytest
+import yaml
+
+from image_correction.paths import ProjectPaths
+from image_correction.test_ui.paid_gate import WindowUnreadableError
+from image_correction.test_ui.settings import ProfileSettings, load_ui_settings
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "r3_e2e" / "test_ui_serve.py"
+EXAMPLE = "configs/evaluation/r3-test-ui.example.yaml"
+
+
+def _load() -> ModuleType:
+    name = "test_ui_serve_under_test"
+    spec = importlib.util.spec_from_file_location(name, SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+serve = _load()
+
+
+def profile(index: int = 0, **updates: Any) -> ProfileSettings:
+    raw = yaml.safe_load((ROOT / EXAMPLE).read_text("utf-8"))["profiles"][index]
+    return ProfileSettings.model_validate(raw | updates)
+
+
+def test_the_generation_plan_document_is_a_plan_the_driver_accepts() -> None:
+    driver = serve.load_driver()
+    document = serve.generation_plan_document(
+        driver,
+        profile(images=3, seed=5, success_budget=2, allow_cloud=True),
+        case_id="case-1",
+        prompt="a red cup",
+        output_root="runs/test-ui/runs",
+    )
+    plan = driver.parse_plan(document)
+    (case,) = plan.cases
+    assert (case.case_id, case.prompt, case.n, case.seed, case.allow_cloud) == (
+        "case-1",
+        "a red cup",
+        3,
+        5,
+        True,
+    )
+    assert plan.output_root == "runs/test-ui/runs" and plan.gemini_success_budget == 2
+    assert plan.edit is None and plan.poll_interval_seconds == 5.0
+
+
+def test_the_edit_plan_document_is_a_plan_the_driver_accepts_and_states_every_permission() -> None:
+    driver = serve.load_driver()
+    document = serve.edit_plan_document(
+        driver,
+        profile(),
+        case_id="case-1",
+        prompt="add a cup",
+        output_root="runs/test-ui/runs",
+        source_path="runs/test-ui/uploads/ui-x/source.png",
+        source_sha256="a" * 64,
+    )
+    plan = driver.parse_plan(document)
+    assert plan.edit is not None and plan.edit.provider_profile_id == "flux2-klein-images-edit"
+    assert plan.edit.policy.preservation_mode == "semantic"
+    assert plan.cases[0].source_image == "runs/test-ui/uploads/ui-x/source.png"
+    assert serve.plan_sha256(document) == serve.plan_sha256(json.loads(json.dumps(document)))
+
+
+def test_a_profile_override_reaches_the_plan() -> None:
+    driver = serve.load_driver()
+    policy = dict(profile().edit_policy) | {"preservation_mode": "pixel_exact"}
+    document = serve.edit_plan_document(
+        driver,
+        profile(
+            edit_policy=policy,
+            edit_provider_profile_id="sdxl-images-edit",
+            job_deadline_seconds=10.0,
+            run_deadline_seconds=20.0,
+        ),
+        case_id="case-1",
+        prompt="x",
+        output_root="runs/test-ui/runs",
+        source_path="runs/test-ui/uploads/ui-x/source.png",
+        source_sha256="b" * 64,
+    )
+    plan = driver.parse_plan(document)
+    assert plan.edit is not None
+    assert (plan.edit.provider_profile_id, plan.edit.policy.preservation_mode) == (
+        "sdxl-images-edit",
+        "pixel_exact",
+    )
+    assert (plan.job_deadline_seconds, plan.run_deadline_seconds) == (10.0, 20.0)
+
+
+def test_the_tracked_services_match_exactly_one_driver_protocol() -> None:
+    driver = serve.load_driver()
+    generation, edit = serve.TrackedGeneration(object()), serve.TrackedEdit(object())
+    assert isinstance(generation, driver.DeliverableService)
+    assert not isinstance(generation, driver.EditServiceLike)
+    assert isinstance(edit, driver.EditServiceLike)
+    assert not hasattr(edit, "submit") and not hasattr(generation, "submit_edit")
+
+
+class _Inner:
+    def __init__(self, states: dict[str, str]) -> None:
+        self.states, self.cancelled = states, []
+
+    async def get(self, _actor: str, job_id: str) -> Any:
+        if self.states[job_id] == "boom":
+            raise RuntimeError("unreachable")
+        return SimpleNamespace(job_id=job_id, terminal=self.states[job_id] == "done")
+
+    async def cancel(self, _actor: str, job_id: str) -> Any:
+        self.cancelled.append(job_id)
+
+    async def submit(self, *, actor_id: str, idempotency_key: str, submission: Any) -> Any:
+        return SimpleNamespace(job_id=idempotency_key), True
+
+    async def submit_edit(self, *, actor_id: str, submission: Any) -> Any:
+        return SimpleNamespace(job_id=submission)
+
+    async def outputs(self, _actor: str, job_id: str) -> Any:
+        return SimpleNamespace(job_id=job_id)
+
+    async def details(self, job_id: str) -> Any:
+        return {"job_id": job_id}
+
+
+def test_shutdown_cancels_only_unsettled_jobs_and_counts_the_unreachable() -> None:
+    async def run() -> None:
+        inner = _Inner({"a": "running", "b": "done", "c": "boom", "d": "running"})
+        tracked = serve.TrackedGeneration(inner)
+        for job in ("a", "b", "c", "d"):
+            await tracked.submit(actor_id="x", idempotency_key=job, submission=None)
+        assert await tracked.cancel_open() == 1
+        assert inner.cancelled == ["a", "d"]
+
+    asyncio.run(run())
+
+
+def test_the_edit_wrapper_keeps_the_details_of_each_job() -> None:
+    async def run() -> None:
+        tracked = serve.TrackedEdit(_Inner({"job-1": "done"}))
+        job = await tracked.submit_edit(actor_id="x", submission="job-1")
+        await tracked.outputs("x", job.job_id)
+        assert tracked.details == {"job-1": {"job_id": "job-1"}}
+
+    asyncio.run(run())
+
+
+def _backend(tmp_path: Path) -> Any:
+    (tmp_path / "runs" / "test-ui" / "runs").mkdir(parents=True)
+    paths = ProjectPaths(tmp_path)
+    ui = SimpleNamespace()
+    return serve.DriverBackend(ui, paths, serve.load_driver(), root=tmp_path / "runs" / "test-ui")
+
+
+def _row(tmp_path: Path, run_id: str, row: dict[str, Any]) -> None:
+    case = tmp_path / "runs" / "test-ui" / "runs" / run_id / "case-1"
+    case.mkdir(parents=True)
+    (case / "terminal.json").write_text(json.dumps(row), encoding="utf-8")
+
+
+def test_only_a_completed_pipeline_pass_with_a_bound_deliverable_names_a_final_image(
+    tmp_path: Path,
+) -> None:
+    backend = _backend(tmp_path)
+    digest = "c" * 64
+    good = {
+        "status": "completed",
+        "pipeline_passed": True,
+        "deliverable_file": "deliverable.png",
+        "deliverable_sha256": digest,
+    }
+    _row(tmp_path, "ui-ok", good)
+    outcome = backend._outcome("ui-ok", "case-1", 0)
+    assert outcome.passed and outcome.final_sha256 == digest
+    assert outcome.final_path == "runs/test-ui/runs/ui-ok/case-1/deliverable.png"
+    for index, broken in enumerate(
+        [
+            good | {"status": "evidence_incomplete"},
+            good | {"pipeline_passed": False},
+            good | {"pipeline_passed": None},
+            good | {"deliverable_file": None},
+            good | {"deliverable_sha256": None},
+        ]
+    ):
+        _row(tmp_path, f"ui-bad{index}", broken)
+        result = backend._outcome(f"ui-bad{index}", "case-1", 1)
+        assert not result.passed and result.final_path is None and result.final_sha256 is None
+    missing = backend._outcome("ui-absent", "case-1", 1)
+    assert not missing.passed
+
+
+def test_edit_details_are_written_once_beside_the_case_row(tmp_path: Path) -> None:
+    backend = _backend(tmp_path)
+    _row(tmp_path, "ui-d", {"status": "completed"})
+    tracked = serve.TrackedEdit(object())
+    tracked.details["job-1"] = {"verdict": None}
+    backend._write_details("ui-d", "case-1", tracked)
+    path = tmp_path / "runs" / "test-ui" / "runs" / "ui-d" / "case-1" / "details.json"
+    assert json.loads(path.read_text("utf-8")) == {"verdict": None}
+    with pytest.raises(FileExistsError):
+        backend._write_details("ui-d", "case-1", tracked)
+
+
+def test_a_missing_local_runtime_profile_is_a_fixed_setup_refusal(tmp_path: Path) -> None:
+    backend = _backend(tmp_path)
+    (tmp_path / "configs").mkdir()
+    with pytest.raises(serve.UiBackendError) as caught:
+        backend._resolved(profile(1), "configs/local/r3-test-ui-haiku.local.yaml")
+    assert caught.value.code == "local_profile_missing"
+
+
+def test_the_window_reader_refuses_a_profile_without_a_granted_claude_window() -> None:
+    read = serve.make_window_reader(SimpleNamespace(), ProjectPaths(ROOT))
+    shipped = load_ui_settings(ProjectPaths(ROOT), EXAMPLE).profiles
+    with pytest.raises(WindowUnreadableError):
+        read(shipped[0])  # a free profile has no window
+    with pytest.raises(WindowUnreadableError):
+        read(shipped[1])  # the shipped Haiku entry names no decision
+    paid = shipped[1].paid
+    assert paid is not None
+    other = shipped[1].model_copy(
+        update={"paid": paid.model_copy(update={"provider": "gemini", "window_decision": "x"})}
+    )
+    with pytest.raises(WindowUnreadableError):
+        read(other)
+
+
+def _project(tmp_path: Path) -> Path:
+    (tmp_path / "configs" / "evaluation").mkdir(parents=True)
+    shutil.copy(ROOT / EXAMPLE, tmp_path / EXAMPLE)
+    return tmp_path
+
+
+def test_serve_needs_the_live_confirmation_and_names_no_text(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _project(tmp_path)
+    code = serve.main(
+        ["--project-root", str(project), "--config", EXAMPLE, "serve"],
+    )
+    assert code == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "failed",
+        "reason": "confirm_live_required",
+    }
+
+
+def test_export_labels_writes_the_bound_user_verdict_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _project(tmp_path)
+    run = project / "runs" / "test-ui" / "runs" / "ui-run-1" / "case-1"
+    run.mkdir(parents=True)
+    (run / "terminal.json").write_text("{}", encoding="utf-8")
+    from image_correction.test_ui.labels import LabelStore
+
+    store = LabelStore(
+        project / "runs" / "test-ui" / "labels",
+        project / "runs" / "test-ui" / "runs",
+        max_note_characters=100,
+    )
+    store.add("ui-run-1", "case-1", verdict="pass", criteria={}, note="")
+    argv = ["--project-root", str(project), "--config", EXAMPLE, "export-labels"]
+    assert serve.main([*argv, "--run-id", "ui-run-1"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    exported = project / out["export"]
+    assert exported.parent.name == "exports"
+    assert json.loads(exported.read_text("utf-8"))["schema"] == "judging-user-verdicts/1"
+    # A run with no labels, and an id that is not a run id, are fixed refusals.
+    assert serve.main([*argv, "--run-id", "ui-run-2"]) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "failed"

@@ -1210,9 +1210,10 @@ def edit_job_document(job: EditJob) -> dict[str, Any]:
         "state": job.state.value,
         "reason_code": job.reason_code,
         "version": job.version,
-        "created_at": _iso(job.created_at),
-        "updated_at": _iso(job.updated_at),
-        "deadline_at": _iso(job.deadline_at),
+        # An HTTP-read job has no row facts (``EditJob``): null, never a made-up time.
+        "created_at": None if job.created_at is None else _iso(job.created_at),
+        "updated_at": None if job.updated_at is None else _iso(job.updated_at),
+        "deadline_at": None if job.deadline_at is None else _iso(job.deadline_at),
         "cancel_requested": job.cancel_requested,
         "request_sha256": job.request_sha256,
         "candidate_review_mode": job.candidate_review_mode,

@@ -939,15 +939,24 @@ def test_the_in_process_submission_refuses_a_marked_request() -> None:
 
 
 def test_only_the_images_edit_entry_passes_edit_entry_true() -> None:
+    # R-267 (decision 542) added the second, HTTP edit entry `POST /v1/correction/edit-jobs`: the
+    # route passes a literal True to `_submit_job`, which forwards it to `dispatcher.submit` only
+    # in its edit branch. The generic route passes a literal False. Any other caller still fails.
     callers = []
     for path in sorted(SRC.glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
+                callee = ast.unparse(node.func).rsplit(".", 1)[-1]
                 for keyword in node.keywords:
                     if keyword.arg == "edit_entry":
-                        callers.append(path.name)
-    assert callers == ["edit_e2e_service.py"]
+                        callers.append((path.name, callee, ast.unparse(keyword.value)))
+    assert callers == [
+        ("correction_jobs_api.py", "_submit_job", "False"),
+        ("correction_jobs_api.py", "_submit_job", "True"),
+        ("correction_jobs_api.py", "submit", "True"),
+        ("edit_e2e_service.py", "submit", "True"),
+    ]
 
 
 def _replaced_entity_plan(payload: dict[str, Any]) -> None:
