@@ -2,8 +2,9 @@
 
 Fail-closed invariant: a cloud concept client is composed only for a profile that names a cloud
 provider in ``count_verification.sam``; a local or missing choice is refused. A cloud translator
-has a route identity (provider and model) so a ``qualify_only`` run can qualify it, while the
-loader keeps ``use: attest`` refused until a report binds it. CPU only, no key and no socket; the
+has a route identity (provider, model, SDK revision and the settings that change the reply) so a
+run can qualify it; ``use: attest`` is covered in ``test_concept_qualification.py``. CPU only,
+no key and no socket; the
 profile is a real validated one and the resolved settings a labelled stand-in.
 """
 
@@ -160,21 +161,58 @@ def test_the_local_translator_identity_is_the_verification_vlm_for_every_provide
     assert set(reader) == {"verification", "vision", "request_parameters"}
 
 
-def test_the_cloud_translator_identity_names_provider_and_model_only() -> None:
+def test_the_gemini_translator_identity_names_the_model_and_its_reply_settings() -> None:
     settings = load(sam_gemini_raw())
     resolved = SimpleNamespace(settings=settings)
     identity = cloud_translator_identity(resolved)  # type: ignore[arg-type]
-    assert set(identity) == {"provider_id", "model_id"}
-    model = settings.gemini_vlm.model  # type: ignore[union-attr]
-    assert identity == {"provider_id": "gemini", "model_id": model}
+    window = settings.gemini_vlm
+    assert window is not None
+    assert set(identity) == {"provider_id", "model_id", "runtime_revision", "label", "client"}
+    assert (identity["provider_id"], identity["model_id"]) == ("gemini", window.model)
+    assert identity["label"] == {"stage": "sam_concept"}
+    assert identity["client"]["thinking_level"] == window.thinking_level
+    assert identity["client"]["max_output_tokens"] == window.max_output_tokens
+    assert "images" not in identity["client"]  # only the ENTITY text is sent
 
 
-def test_a_claude_translator_identity_names_the_claude_model() -> None:
+def test_a_claude_translator_identity_names_the_model_the_role_and_its_inference_row() -> None:
     settings = load(sam_raw())
     resolved = SimpleNamespace(settings=settings)
     identity = cloud_translator_identity(resolved)  # type: ignore[arg-type]
-    model = settings.claude.model_id  # type: ignore[union-attr]
-    assert identity == {"provider_id": "claude", "model_id": model}
+    claude = settings.claude
+    assert claude is not None
+    assert set(identity) == {"provider_id", "model_id", "runtime_revision", "label", "client"}
+    assert (identity["provider_id"], identity["model_id"]) == ("claude", claude.model_id)
+    assert identity["label"] == {"role": "sam_concept"}
+    assert identity["client"]["inference"] == claude.role_inference.sam_concept.model_dump()
+    assert "max_images" not in identity["client"]  # text only
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("claude", "max_output_tokens"), 777),
+        (("claude", "sampling_temperature"), 0.5),
+        (("claude", "role_inference", "sam_concept", "effort"), "low"),
+    ],
+    ids=["max-output", "temperature", "role-inference"],
+)
+def test_a_changed_claude_reply_setting_is_another_translator(
+    path: tuple[str, ...], value: Any
+) -> None:
+    raw = sam_raw()
+    base = identity_digest(sam_translator_identity(load(raw)))
+    node = raw
+    for key in path[:-1]:
+        node = node[key]
+    node[path[-1]] = value
+    assert identity_digest(sam_translator_identity(load(raw))) != base
+
+
+def test_the_local_translator_identity_is_unchanged_by_the_cloud_identity_fields() -> None:
+    # Decision 564 (Q4): only a cloud translator gained fields; the local one keeps its shape.
+    local = sam_translator_identity(load(sam_raw(provider="local")))
+    assert set(local) == {"verification", "vision", "request_parameters"}
 
 
 def test_a_cloud_translator_identity_without_its_block_is_refused() -> None:

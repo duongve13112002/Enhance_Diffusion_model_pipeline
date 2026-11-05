@@ -74,12 +74,32 @@ class DoubleVerifier:
         raw: str | None = None,
         error: Exception | None = None,
         registered: Sequence[str] = (ORIGINAL,),
+        prior: int = 0,
+        window: int | None = None,
+        ledger_error: Exception | None = None,
     ) -> None:
         self.phrases = dict(phrases or {})
         self.raw = raw
         self.error = error
         self.registered = frozenset(registered)
         self.calls: list[dict[str, Any]] = []
+        # The ledger side of the double: calls booked before this process (``prior``), the
+        # window's total size (``None``: unlimited) and an unreadable ledger (``ledger_error``).
+        self.prior = prior
+        self.window = window
+        self.ledger_error = ledger_error
+
+    def booked_calls(self, job_prefix: str) -> int:
+        if self.ledger_error is not None:
+            raise self.ledger_error
+        return self.prior + sum(call["job"].startswith(job_prefix) for call in self.calls)
+
+    def window_remaining(self) -> int | None:
+        if self.ledger_error is not None:
+            raise self.ledger_error
+        if self.window is None:
+            return None
+        return max(0, self.window - self.prior - len(self.calls))
 
     def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
         if allow_cloud is not True:

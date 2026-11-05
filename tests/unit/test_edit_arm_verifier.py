@@ -561,8 +561,12 @@ def test_the_composition_has_no_evaluation_fallback_for_a_window_that_does_not_g
 # verifier adds no ledger code, so a ledger written by the base code is read and extended by
 # exactly the same rules.
 BASE_LEDGER_STACK: Final = {
+    # T-CONCEPT-QUAL fix round 1 (decision 564, reviews A and B): ``claude_call_ledger.py`` gained
+    # the read-only ``escalation_role_reservations_under`` (one SELECT over a job-id prefix, so a
+    # qualification run counts the calls its smoke already booked); 4193f6b5... is the sha before
+    # it. No ledger table, row check or reservation rule changed.
     "src/image_correction/claude_call_ledger.py": (
-        "4193f6b5034628bf3c350b755600e4eff0e7dcb48aaf2ff6459858b353bc5ade"
+        "fdcbe75ac5efdf3df4b30237e9313e4e7588d89f5c271d588aea7ab5900d34b0"
     ),
     "src/image_correction/arm_window_store.py": (
         "c6057a03efe06733131ab9dc22e5ce56276aea8223845b3740c84181c682de65"
