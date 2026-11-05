@@ -270,24 +270,12 @@ Requirements: R-261, R-236, R-262. Decisions 558, 560. Research evidence rows ad
 
 **FLUX-hashed / evidence-manifest files I will touch:** `qwen3_vl_embedding_backend.py`, `knowledge_production.py`, `embedding_live_smoke.py` (own `_IMPLEMENTATION_FILES`), possibly `managed_embeddings.py`, `embedding_families.py`; `vast_host.py` is not FLUX-listed (host JSON and plan tests only). Hashes move again, so the PM's FLUX requal repeats.
 
-## AUTO PROGRESS 2026-11-05T03:09:16+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-11-05T05:42:22+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-vl-embed):
   - `## r3-vl-embed`
-  - `M configs/README.md`
-  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein-9b.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein.example.yaml`
-  - `M configs/r1-c06-three-route-evaluation.example.yaml`
-  - `M configs/r1-gemini-planner-e2e.example.yaml`
-  - `M configs/r1-private-flux-evaluation.example.yaml`
-  - `M configs/r1-white-mug-e2e.example.yaml`
-  - `M configs/services/embedding-b3-single-gpu.example.yaml`
-  - `M configs/services/embedding-b3.example.yaml`
-  - `M configs/services/embedding.example.yaml`
-  - `M configs/services/knowledge.example.yaml`
-  - `M configs/vast/l40s-host.json`
-  - `M configs/vast/rtx5090-host.json`
-  - `... 31 more lines`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed/run_mut2.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed/run_mut.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/tests/unit/test_knowledge_text_projection.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/docs/note/README.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/implementation-notes.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/tasks/R3_VL_EMBED_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed/run_all.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed/m8/src/image_correction/embedding_live_smoke.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed/m7/src/image_correction/vast_host.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed/m6/src/image_correction/knowledge_production.py`
-- last assistant text: Waiting for the m1 and m5 results.
+  - `M tasks/R3_VL_EMBED_TASK.md`
+  - `?? tasks/R3_VL_EMBED_REVIEW_A.md`
+  - `?? tasks/R3_VL_EMBED_REVIEW_B.md`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-b/verify_snapshot.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-b/run_probe.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-b/probe/test_vl_backend_frame_probe.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-b/golden.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/tasks/R3_VL_EMBED_REVIEW_B.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-b/run_main.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-b/extension.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-b/qtab.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-vl-embed/.tmp/r3-vl-embed-review-b/mklist.py`
+- last assistant text: Status: I'm writing a CPU probe that pins the pooling index, the query/document instruction and the generation prompt. My first Write call had a bad parameter, so I'm retrying.
