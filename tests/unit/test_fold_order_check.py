@@ -29,6 +29,7 @@ from hypothesis import strategies as st
 from image_correction.fold_order_check import (
     MAX_ORDER_CANDIDATES,
     MAX_ORDER_ENTITIES,
+    ORDER_CHECK_REVISION,
     MergedOrderCheck,
     OrderCheckReplyError,
     parse_order_verdicts,
@@ -68,6 +69,8 @@ Spec = tuple[str | tuple[str, int], str, str | None, bool, tuple[int, ...] | Non
 
 SHA = "a" * 64
 MAX_BYTES = 1_048_576
+V01_TEXT_SHA256 = "07a108277abb91266a7a6982ae97169bafe0222bbe9c8fe7688560f78034e126"
+V02_TEXT_SHA256 = "dc8c2cb01a6001ed538fe974a5cd50d0176ae01744b240ae5aacb692ed69585a"
 
 
 def payload_for(prompt: str, specs: tuple[Spec, ...]) -> RequirementPlannerPayload:
@@ -574,7 +577,7 @@ def test_render_refuses_zero_or_too_many_candidates_and_oversized_entity_lists()
 
 def test_the_rendered_request_is_text_only_and_bound_to_its_revision() -> None:
     rendered = render_order_check(ONE)
-    assert rendered.prompt_revision == "FOLD_ORDER_CHECK_V01"
+    assert rendered.prompt_revision == "FOLD_ORDER_CHECK_V02" == ORDER_CHECK_REVISION
     assert rendered.candidates == ONE
     body = json.loads(
         rendered.user_text.split("\nOUTPUT_SCHEMA:\n")[0].removeprefix("CANDIDATES:\n")
@@ -584,6 +587,32 @@ def test_the_rendered_request_is_text_only_and_bound_to_its_revision() -> None:
     ]
     assert rendered.sha256 == render_order_check(ONE).sha256
     assert rendered.sha256 != render_order_check((candidate(),)).sha256
+
+
+def test_v02_is_v01_plus_the_one_attachment_rule_and_both_stay_renderable() -> None:
+    v01 = render_order_check(ONE, revision="FOLD_ORDER_CHECK_V01")
+    v02 = render_order_check(ONE, revision="FOLD_ORDER_CHECK_V02")
+    assert v01.prompt_revision == "FOLD_ORDER_CHECK_V01"
+    assert v02.prompt_revision == "FOLD_ORDER_CHECK_V02"
+    # Same request body and schema; only the system text (one added rule) and the digest differ.
+    assert v01.user_text == v02.user_text and v01.response_schema == v02.response_schema
+    assert v01.sha256 != v02.sha256
+    head, tail = v01.system_text.split(" Any language.")
+    assert v02.system_text.startswith(head) and v02.system_text.endswith(" Any language." + tail)
+    added = v02.system_text[len(head) : -len(" Any language." + tail)]
+    assert "directly follows a noun phrase" in added and "set off from that noun phrase" in added
+    # Language-neutral by construction: no per-language rule or word list (decision 569, S27).
+    assert not any(ord(char) > 127 for char in v02.system_text)
+    # V01 is exactly the text of the first records (712 characters, probes 1 and 2); V02 is pinned
+    # so that a prompt edit needs a new revision name.
+    assert hashlib.sha256(v01.system_text.encode()).hexdigest() == V01_TEXT_SHA256
+    assert hashlib.sha256(v02.system_text.encode()).hexdigest() == V02_TEXT_SHA256
+
+
+def test_an_unknown_revision_is_refused_not_mapped_to_another_text() -> None:
+    for name in ("FOLD_ORDER_CHECK_V03", "FOLD_ORDER_CHECK_V0", "", "v02"):
+        with pytest.raises(ValueError, match="unknown order check revision"):
+            render_order_check(ONE, revision=name)
 
 
 # --- run_order_check: every failure keeps every event. -------------------------------------------
@@ -635,6 +664,61 @@ async def test_a_completed_check_reports_confirmed_and_binds_the_reply_hash() ->
     assert run_.evidence.response_sha256 == hashlib.sha256(text.encode()).hexdigest()
     assert run_.verdicts.response_sha256 == run_.evidence.response_sha256
     assert run_.verdicts.verdicts[(0, 6)].role == "order"
+
+
+@pytest.mark.asyncio
+async def test_the_evidence_names_the_revision_that_was_asked_and_the_prompt_sent() -> None:
+    text = reply({"candidate": 0, "role": "order", "taken": [0]})
+    now = asyncio.get_running_loop().time()
+    for revision in ("FOLD_ORDER_CHECK_V01", "FOLD_ORDER_CHECK_V02"):
+        checker = Checker([text])
+        run_ = await run_order_check(
+            checker,
+            request_id="r1",
+            allow_cloud=False,
+            attempt="normal",
+            candidates=ONE,
+            timeout_seconds=5.0,
+            deadline=now + 30,
+            work_deadline=now + 30,
+            max_response_bytes=MAX_BYTES,
+            revision=revision,
+        )
+        assert run_.evidence.prompt_revision == revision
+        assert checker.calls[0]["prompt"].prompt_revision == revision
+    # No revision given: the current one, in the request and in the evidence.
+    default = await run(Checker([text]))
+    assert default.evidence.prompt_revision == ORDER_CHECK_REVISION
+
+
+@pytest.mark.asyncio
+async def test_a_failed_check_names_the_revision_unless_it_ended_before_rendering() -> None:
+    refused = await run(Checker(["garbage"]))
+    assert refused.evidence.prompt_revision == ORDER_CHECK_REVISION
+    failed = await run(Checker([PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)]))
+    assert failed.evidence.prompt_revision == ORDER_CHECK_REVISION
+    expired = await run(Checker([reply()]), budget=-1.0)  # ended before a prompt was rendered
+    assert expired.evidence.outcome == "deadline_exceeded"
+    assert expired.evidence.prompt_revision is None
+    assert unsupported_order_check(ONE).evidence.prompt_revision is None
+
+
+def test_the_evidence_serialisation_omits_an_absent_revision_and_refuses_an_unknown_one() -> None:
+    from pydantic import ValidationError
+
+    from image_correction.requirement_ledger import OrderCheckEvidence
+
+    base: dict[str, Any] = {
+        "outcome": "provider_failure",
+        "candidates": 1,
+        "confirmed": 0,
+        "elapsed_ms": 3,
+    }
+    assert "prompt_revision" not in OrderCheckEvidence(**base).model_dump(mode="json")
+    named = OrderCheckEvidence(**base, prompt_revision="FOLD_ORDER_CHECK_V02")
+    assert named.model_dump(mode="json")["prompt_revision"] == "FOLD_ORDER_CHECK_V02"
+    with pytest.raises(ValidationError):
+        OrderCheckEvidence(**base, prompt_revision="FOLD_ORDER_CHECK_V03")
 
 
 @pytest.mark.asyncio

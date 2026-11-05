@@ -395,13 +395,18 @@ OrderCheckOutcome = Literal[
     "too_many_candidates",
     "provider_unsupported",
 ]
+# The checker prompt revisions a record can name (``fold_order_check`` keeps the texts and
+# asserts it offers exactly these names).
+OrderCheckRevision = Literal["FOLD_ORDER_CHECK_V01", "FOLD_ORDER_CHECK_V02"]
 
 
 class OrderCheckEvidence(LedgerModel):
     """What the second key of the edit-fragment fold did for one reply (T-FOLD-RISKS).
 
-    Counts, a digest and the time the check added; never prompt text or reply text. Absent when
-    the profile's ``edit_fold_check`` is ``off`` or the reply flagged no event.
+    Counts, a digest, the prompt revision and the time the check added; never prompt text or
+    reply text. Absent when the profile's ``edit_fold_check`` is ``off`` or the reply flagged no
+    event. ``prompt_revision`` is omitted while absent (a record written before V02, or a check
+    that ended before a prompt was rendered), so stored evidence keeps its bytes.
     """
 
     outcome: OrderCheckOutcome
@@ -409,6 +414,9 @@ class OrderCheckEvidence(LedgerModel):
     confirmed: StrictInt = Field(ge=0)
     response_sha256: Sha256Digest | None = None
     elapsed_ms: StrictInt = Field(ge=0)
+    prompt_revision: OrderCheckRevision | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def counts_follow_the_outcome(self) -> Self:

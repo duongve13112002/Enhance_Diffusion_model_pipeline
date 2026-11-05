@@ -97,6 +97,39 @@ def test_the_second_probe_has_thirty_replace_depictions_thirty_orders_and_six_la
             assert 0 <= index < len(candidate.entities)
 
 
+PATH_3 = ROOT / "tests" / "fixtures" / "fold_risks_checker_probe_3.json"
+PROBE_3_SHA256 = "6478ba793ca6484ad3a66e0d64b3ef24a10c1117a441cdbf5b9531130cc10038"
+
+
+def test_the_third_probe_is_pinned_and_matches_its_pre_registered_shape() -> None:
+    assert hashlib.sha256(PATH_3.read_bytes()).hexdigest() == PROBE_3_SHA256
+    probe_id, rows = PROBE.load_probe_file(PATH_3, PROBE_3_SHA256)
+    assert probe_id == "FOLD-RISKS-CHECKER-PROBE-3"
+    assert len({row["id"] for row in rows}) == len(rows) == 60
+    assert [row["label"] for row in rows].count("depiction") == 30
+    subtypes = {s: [r["subtype"] for r in rows].count(s) for s in {r["subtype"] for r in rows}}
+    assert subtypes == {
+        "bare": 14, "clause": 4, "medium": 6, "reflection_story": 6,
+        "separated_participle": 13, "replace": 8, "add_replace": 9,
+    }  # fmt: skip
+    assert len({row["lang"] for row in rows}) == 10
+    # Nothing is copied from the earlier probes (a copied sentence would not be a new test).
+    earlier = {
+        r["segment"]
+        for path in (PATH, PATH_2)
+        for r in json.loads(path.read_text("utf-8"))["items"]
+    }
+    assert not earlier & {row["segment"] for row in rows}
+    for row in rows:
+        assert (row["label"] == "order") == ("expected_taken" in row)
+        candidate = PROBE.build_candidate(row)
+        spans = [(start, end) for start, end, _ in candidate.entities]
+        assert len(set(spans)) == len(spans)
+        assert all(end <= candidate.start or start >= candidate.end for start, end in spans)
+        for index in row.get("expected_taken", ()):
+            assert 0 <= index < len(candidate.entities)
+
+
 def test_select_items_keeps_the_file_order_and_refuses_unknown_ids() -> None:
     rows = items_2()
     assert [r["id"] for r in PROBE.select_items(rows, [], [])] == [r["id"] for r in rows]
@@ -218,11 +251,11 @@ def test_the_probe_refuses_a_cap_below_the_item_count_and_a_path_outside_the_roo
     (root / "probe.json").write_bytes(PATH.read_bytes())
     monkeypatch.chdir(elsewhere)
 
-    def arguments(max_calls: int, out: str) -> list[str]:
+    def arguments(max_calls: int, out: str, revision: str = "FOLD_ORDER_CHECK_V02") -> list[str]:
         return [
             "--profile", "p.yaml", "--project-root", str(root), "--probe-file", "probe.json",
             "--probe-sha256", PROBE_SHA256, "--max-calls", str(max_calls),
-            "--claude-ledger", "l.sqlite3", "--out", out,
+            "--claude-ledger", "l.sqlite3", "--out", out, "--revision", revision,
         ]  # fmt: skip
 
     with pytest.raises(SystemExit, match="must cover one checker call"):
@@ -232,3 +265,11 @@ def test_the_probe_refuses_a_cap_below_the_item_count_and_a_path_outside_the_roo
     with pytest.raises(SystemExit) as stop:
         PROBE.main(arguments(0, "o"))
     assert stop.value.code == 2
+    # An unknown revision stops before the profile is read (the profile does not exist here).
+    with pytest.raises(SystemExit, match="--revision refused: unknown order check revision"):
+        PROBE.main(arguments(20, "o", "FOLD_ORDER_CHECK_V03"))
+    with pytest.raises(SystemExit, match="no probe item selected"):
+        PROBE.main([*arguments(20, "o"), "--only-ids", "D01", "--skip-ids", "D01"])
+    with pytest.raises(SystemExit) as missing:  # the revision is required, never defaulted
+        PROBE.main(arguments(20, "o")[:-2])
+    assert missing.value.code == 2

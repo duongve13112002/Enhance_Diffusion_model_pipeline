@@ -26,7 +26,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import resolve_in_root, sha256_file
 from fold_risks_live import Recorder, ledger_counts
 
-PROBE_IDS = frozenset({"FOLD-RISKS-CHECKER-PROBE-1", "FOLD-RISKS-CHECKER-PROBE-2"})
+PROBE_IDS = frozenset(
+    {"FOLD-RISKS-CHECKER-PROBE-1", "FOLD-RISKS-CHECKER-PROBE-2", "FOLD-RISKS-CHECKER-PROBE-3"}
+)
 ROLES = ("order", "depiction", "unsure")
 
 
@@ -147,7 +149,7 @@ async def run(args: argparse.Namespace) -> int:
         raise SystemExit(f"path argument refused: {error}") from error
 
     from image_correction.config import load_runtime_settings
-    from image_correction.fold_order_check import run_order_check
+    from image_correction.fold_order_check import render_order_check, run_order_check
     from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
     from image_correction.vlm_arm import vlm_arm_from_settings
 
@@ -155,6 +157,13 @@ async def run(args: argparse.Namespace) -> int:
     items = select_items(all_items, args.only_ids, args.skip_ids)
     if args.max_calls < len(items):
         raise SystemExit("--max-calls must cover one checker call per probe item")
+    if not items:
+        raise SystemExit("no probe item selected")
+    candidates = [build_candidate(item) for item in items]
+    try:  # an unknown revision is refused before any profile is read or paid call made
+        render_order_check(candidates[:1], revision=args.revision)
+    except ValueError as error:
+        raise SystemExit(f"--revision refused: {error}") from error
     resolved = load_runtime_settings(profile_path, root)
     settings = resolved.settings
     planner_settings = settings.requirement_planner
@@ -168,7 +177,6 @@ async def run(args: argparse.Namespace) -> int:
     if not settings.policy.allow_cloud:
         raise SystemExit("the probe needs allow_cloud in the profile")
     ledger_settings = claude.ledger
-    candidates = [build_candidate(item) for item in items]
 
     runtime = requirement_audit_runtime_from_settings(resolved)
     shared = Recorder(
@@ -180,6 +188,7 @@ async def run(args: argparse.Namespace) -> int:
         "label": "fold-risks checker probe, not a qualification",
         "probe_id": probe_id,
         "item_ids": [item["id"] for item in items],
+        "prompt_revision": args.revision,
         "probe_sha256": args.probe_sha256,
         "profile": str(profile_path),
         "profile_sha256": sha256_file(profile_path),
@@ -212,6 +221,7 @@ async def run(args: argparse.Namespace) -> int:
                 deadline=limit,
                 work_deadline=limit,
                 max_response_bytes=planner_settings.max_response_bytes,
+                revision=args.revision,
             )
             verdict = run_result.verdicts.verdicts.get((candidate.start, candidate.end))
             row: dict[str, Any] = {
@@ -271,6 +281,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-calls", type=int, required=True, help="paid-call cap for this run")
     parser.add_argument("--claude-ledger", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--revision",
+        required=True,
+        help="checker prompt revision to ask with (FOLD_ORDER_CHECK_V01 or FOLD_ORDER_CHECK_V02)",
+    )
     parser.add_argument("--only-ids", default="", help="comma list: run only these item ids")
     parser.add_argument("--skip-ids", default="", help="comma list: leave these item ids out")
     args = parser.parse_args(argv)
