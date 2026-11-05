@@ -1422,30 +1422,35 @@ STACKS: dict[str, Callable[[], Any]] = {
 # Previous pins: 412 6d45cdaf..., 429 7b141e65..., 439 a9c9ffae..., 451 c4ab959d...,
 # claude-escalation c4579287..., 439-attest 549974a0..., 451-attest 712be345..., dev 79d68aa0...,
 # linux-h200 b0d186ff....
+# Decision 566 (T-VL-EMBED) then moved all nine again by the dense gate alone,
+# ``knowledge.auto_bundle.min_dense_cosine`` 0.75 -> 0.42. Proof: the same revert helper puts 0.75
+# back, which the PRE_UNTRUSTED table below reproduces. Pins before: 412 421603ea..., 429
+# f126379b..., 439 eddc4727..., 451 36a495e3..., claude-escalation 4eab6676..., 439-attest
+# 8886c840..., 451-attest 5038bbe4..., dev 7fa4d7c8..., linux-h200 3a20efa3....
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "421603eae8151a4fff1e949085561f19730dcc31f8ffeb74cf9cb828c41bed7f",
-    "429": "f126379b4a25fe7e0c417fd2343ebde7360ad7b65ba6a6be07d1039a80614934",
-    "439": "eddc4727390a4b35ad7eb81933885d75a61659a2a5fa6049508e4bc468b45a9b",
-    "451": "36a495e32fa709544a23c09c2b15f31b3fe6fa67ea6cd05ed6d1d363db5319a5",
+    "412": "dffa0d64a9f8f3659df58e0543001f16cb9a1757be785cbba6d986f74890b4fb",
+    "429": "ad2b1f59168e6b5ea35e4a58585eefbc203f0be29c3c42536e3ca47b8ba13df9",
+    "439": "dc1ec9918bee213679444d42b688cf7642e0193dadba7626d40066da8c67159b",
+    "451": "a1ec74660c562156470fb521097015b3c37916ee29e30320f5664a9d818db73f",
     # Decision 537 (T-GEMINI-EDIT-FIX2) moved this one pin: the decision-236 overlay now writes
     # ``verification.attesting_providers: [local, claude]`` itself (the escalated verdict is
     # Claude's, so a profile that enables the role without listing it is refused at load). Old pin
     # 7bb6770e... before the untrusted ledger, 7c077693... after it; one leaf. Three-way proof:
     # replacing that leaf by ["local"] in the new dump reproduces the old pin exactly
     # (PYTHONHASHSEED unset; .tmp/gemini-edit-vlm/pins.py).
-    "claude-escalation": "4eab6676a50febd822663154cca22e7129629764de3a0471a9307d5805a518c2",
+    "claude-escalation": "6e257008786d4576f5eae5ea26a5a1e329add1c3ef389fa3b0b63a5fcef30545",
     # New pins, nothing moved: 439 and 451 with the tracked claude-edit-attest overlay applied
     # last. Reverting the one leaf reproduces the 439 and 451 pins above.
-    "439-attest": "8886c8402a1a59e24a372d151f3111ad1735b03e5d0c13ff8b75f381e503299a",
-    "451-attest": "5038bbe4439ee8a18ce9727b52ae3e44445b08c825e41e569ffdbf27032ac546",
-    "dev": "7fa4d7c80d20fe090609d607078d7b697b98f213855f31b888e0e818db3a4062",
+    "439-attest": "827c446eae7f3cf957ba808dd2099b93ad4649ce459363567013700023d03fce",
+    "451-attest": "80fdac454eb139b1e38ff69e20314551c9f32c3dd5c4f22baa7ce40f7acf1f55",
+    "dev": "5143ed1a84f9a6ac2df4fdd053ae3de954badd39e242bef42786eb29319b264b",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
     # (19a488ad... is the r3-merge pin). Proof: the stack dump with
     # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
     # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
     # R3-AUTO-B1: the global_structure and clarification blocks (52800410... is the previous pin).
-    "linux-h200": "3a20efa34d29deb822aa696e31e0dd2014149946fd43c6cb22111f923c8ebeb0",
+    "linux-h200": "56a0312de462b75bf4917021bc54f5ca745edc76846301424526f3ad73b85a77",
 }
 PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
     "412": "c6ff963cf4b46d3d8572fc8cd7cbdb814bae96069643fed900c4f776843adcbc",

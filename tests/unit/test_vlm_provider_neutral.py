@@ -693,6 +693,10 @@ POST_R1_DIGESTS = {
 # a5d1ed08..., pc_r1 454a933f..., pc_r2 d9554ec9..., linux-h200+arm412 815474b2.... The test sets
 # the cap back to 8192 (``_revert_decision_540``) and every older pin still reproduces (checked).
 MERGED_DIGESTS = {
+    # Decision 566 (T-VL-EMBED): the dense gate ``knowledge.auto_bundle.min_dense_cosine`` 0.75 ->
+    # 0.42 moved all eight alone; the test puts 0.75 back with the binding revert below (digests
+    # before: dev+bare 176cfa2b..., arm412 66e55f44..., base439 70c479f5..., pc_r1 24f9feec...,
+    # pc_r2 fd625507..., local 48087746..., linux-h200+bare 4141e347..., arm412 4a9f95a9...).
     # Decision 560 (T-VL-EMBED): the committed knowledge embedding binding (Qwen3-VL-Embedding-2B,
     # service port 8099) moved all eight alone; the test reverts it (tests/support/
     # vl_binding_history.py) right after the image-channel key. Digests before: dev+bare
@@ -713,18 +717,18 @@ MERGED_DIGESTS = {
     # (the digests before: dev+bare 4ba2789f..., arm412 52bc64be..., base439 a74219a5...,
     # pc_r1 44cad68a..., pc_r2 86ecd380..., local c2afb6b6..., linux-h200+bare a472872b...,
     # arm412 227ce459...).
-    "dev+bare": "176cfa2bc1c751618bfbaf459aa9992f1b7e4b47d0396a292c75aac203c32e63",
-    "dev+arm412": "66e55f44b47dd40b0d18ef5da79c4625c8a0ee1776bb8ea5a60184454ebd5bad",
-    "dev+base439": "70c479f5583857101d5d61964899fd367636316646cef6c5c352c03237a7c560",
-    "dev+pc_r1": "24f9feecf4bc9df107e8030dbe394f43a0e71231d177968ab0b2233bfc65fa8c",
-    "dev+pc_r2": "fd62550799c58c85d620816cb933228342f364aaf6a74e4d22cf434fe3485682",
-    "dev+local": "480877466f7587e86d8cb579c630fbc1c7bfc09be6cde2b4533c4277dd109c1b",
+    "dev+bare": "99728286d5e4f04d8d58c9ea343ef54101eac32998d5f8291c429535ceeca903",
+    "dev+arm412": "2b24d3b4d5e4563806962927397723de1572cbb6b0d6746188ac4416627a45c3",
+    "dev+base439": "4a3bf811709603de4cc4b7b79e429763173407d0e0325a3bf7a323c6169ed2f8",
+    "dev+pc_r1": "f715531e54dc08ff20af6bbd0050e8a62abdf28b20688b4b98d4927fb77b0c53",
+    "dev+pc_r2": "d3acdcef5f54ed625f89789422de3f6abd4331e88a92709785dc31fd94b77925",
+    "dev+local": "284173d247322acd9defe6434c4e7f63c7410dd44cf1e7a982faae2bc4496a63",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "4141e347c4d833df5f39bb098d705b293a491d29c55641b0410eef94dc6d1875",
-    "linux-h200+arm412": "4a9f95a9ae591db424daa9e87e78556e5c21f2a944d3fc22561b4790c108e998",
+    "linux-h200+bare": "0336460fcd55c9dc710178bfa849ba83db12ab7a50e6dbe7c9ae8b69d3199b03",
+    "linux-h200+arm412": "a814027cda9d93b8feeae25224c7081160c3037113faa9f1ea681486621c1620",
 }
 # The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition; since
 # decision 540 they still carry the per-role inference table (the test reverts it afterwards).

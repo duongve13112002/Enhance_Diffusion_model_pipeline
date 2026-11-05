@@ -946,14 +946,14 @@ knowledge:
   image_channel: null
   # R3-A2 automatic multi-keyword reference bundle for the correction_retrieval service
   # principal. Disabled until an operator creates that principal's key under .secrets/.
-  # min_dense_cosine is a raw cosine and PROVISIONAL: it awaits the R3-A4 calibration
-  # (note N059 section 8) and is bound to the embedding identity by the threshold digest.
-  # UNMEASURED for this profile's embedding model and width: the stored correct top-1 cosines
-  # have a median near 0.62, so 0.75 rejects most correct matches. Keep auto_bundle off until
-  # the N059 run (60+ no-match queries, one-sided Clopper-Pearson bound) has fitted it.
+  # min_dense_cosine is a raw cosine bound to the embedding identity by the threshold digest.
+  # Decision 566: 0.42 for this profile's Qwen3-VL-Embedding-2B at 1024 dimensions, the user's
+  # chosen N059 dense gate (the rule value on the v2 frozen run is 0.4242). RECORDED SHORTFALL:
+  # the one-sided false-accept upper bound is 0.268 at that gate (11 of 64 confirm negatives)
+  # against the 0.10 target; it is remeasured in the GPU round, never read as passing.
   auto_bundle:
     enabled: false
-    min_dense_cosine: 0.75
+    min_dense_cosine: 0.42
     per_keyword_max_references: 2
     max_keywords: 8
     max_age_seconds: 3600

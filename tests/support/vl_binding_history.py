@@ -9,6 +9,8 @@ reverting exactly the values that step moved in the current resolved payload, no
 - in-process ``managed_local`` profiles (attempt 3): family, model, instruction, revision,
   snapshot path and dtype.
 
+Decision 566 then moved ``knowledge.auto_bundle.min_dense_cosine`` from 0.75 to 0.42 in every
+profile with the new binding; the same helpers put 0.75 back, so the older tables still hold.
 A profile that does not carry the new binding is returned unchanged.
 """
 
@@ -24,6 +26,10 @@ NEW_FAMILY = "qwen3_vl_embedding"
 NEW_MODEL = "Qwen/Qwen3-VL-Embedding-2B"
 NEW_BACKEND_REVISION = "qwen3-vl-embedding-service-2026-11-04"
 NEW_URL = "http://127.0.0.1:8099/v1"
+# ``knowledge.auto_bundle.min_dense_cosine``: 0.75 before decision 566, the user's 0.42 after it
+# (test-only history values; the profiles own the number).
+OLD_GATE = 0.75
+NEW_GATE = 0.42
 
 # The managed_local engine values attempt 3 replaced (the 0.6B pinned identity).
 OLD_MANAGED = {
@@ -52,7 +58,7 @@ NEW_MANAGED = {
 
 
 def revert_vl_binding_payload(payload: dict[str, Any]) -> None:
-    """Put the 0.6B binding back into an identity payload (in place)."""
+    """Put the 0.6B binding and the pre-566 dense gate back into an identity payload (in place)."""
 
     knowledge = payload.get("knowledge")
     if knowledge is None:
@@ -60,6 +66,9 @@ def revert_vl_binding_payload(payload: dict[str, Any]) -> None:
     embedding = knowledge["embedding"]
     if embedding["family"] != NEW_FAMILY:
         return
+    # Decision 566: the committed gate moved with the VL-2B binding in every profile.
+    assert knowledge["auto_bundle"]["min_dense_cosine"] == NEW_GATE
+    knowledge["auto_bundle"]["min_dense_cosine"] = OLD_GATE
     if embedding["provider"] == "managed_local":
         assert {key: embedding[key] for key in NEW_MANAGED} == NEW_MANAGED
         embedding.update(OLD_MANAGED)
@@ -79,6 +88,12 @@ def revert_vl_binding_settings(settings: Any) -> Any:
     if knowledge is None or knowledge.embedding.family != NEW_FAMILY:
         return settings
     embedding = knowledge.embedding
+    assert knowledge.auto_bundle.min_dense_cosine == NEW_GATE
+    knowledge = knowledge.model_copy(
+        update={
+            "auto_bundle": knowledge.auto_bundle.model_copy(update={"min_dense_cosine": OLD_GATE})
+        }
+    )
     if embedding.provider == "managed_local":
         old = embedding.model_copy(update=dict(OLD_MANAGED))
     else:
