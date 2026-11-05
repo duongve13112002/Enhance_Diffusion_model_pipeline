@@ -47,7 +47,11 @@ from image_correction.requirement_ledger import (
     ledger_from_planner_payload,
     repair_raises_edit_command,
 )
-from image_correction.requirement_reconciliation import replaced_entity_ids
+from image_correction.requirement_reconciliation import (
+    plan_inapplicable_requirement_ids,
+    plan_replaced_entity_ids,
+    replaced_entity_ids,
+)
 from image_correction.result_gate import (
     BLOCK_OPTIONAL_CHECKS,
     CandidateExecutionStatus,
@@ -79,8 +83,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src" / "image_correction"
 V = RequirementStatus
 
-# (excerpt, kind, change_kind, flagged, depends_on as row indexes or None)
-Spec = tuple[str, str, str, bool, tuple[int, ...] | None]
+# (excerpt or (excerpt, nth occurrence), kind, change_kind, flagged, depends_on as row indexes)
+Spec = tuple[str | tuple[str, int], str, str, bool, tuple[int, ...] | None]
 
 
 def build(prompt: str, specs: tuple[Spec, ...], *, fold: bool = True) -> RequirementLedger:
@@ -89,8 +93,11 @@ def build(prompt: str, specs: tuple[Spec, ...], *, fold: bool = True) -> Require
     envelope = shapes.envelope(prompt)
     segments = segment_prompt(envelope)
     items: list[dict[str, Any]] = []
-    for excerpt, kind, change, flagged, deps in specs:
-        start = prompt.index(excerpt)
+    for place, kind, change, flagged, deps in specs:
+        excerpt, nth = (place, 0) if isinstance(place, str) else place
+        start = -1
+        for _ in range(nth + 1):
+            start = prompt.index(excerpt, start + 1)
         segment = next(item.index for item in segments if item.start <= start < item.end)
         item: dict[str, Any] = {
             "segment": segment,
@@ -216,6 +223,94 @@ def test_a_carrier_in_another_segment_is_not_a_carrier() -> None:
     ledger = build(prompt, specs)
     assert ("event", "Remove") in texts(ledger)
     assert ledger.folded_fragments == ()
+
+
+# --- D2: the carrier must be tied to THIS event's objects, not just to its segment. -----------
+
+TWO = "Replace the cup with a vase and remove the hat."
+TWO_BASE: tuple[Spec, ...] = (
+    ("the cup", "entity", "object_replace", False, None),
+    ("a vase", "entity", "object_add", False, None),
+    ("the hat", "entity", "object_remove", False, None),
+    ("the cup", "negative", "object_replace", True, (0,)),
+    ("Replace", "event", "object_replace", True, (0, 1)),
+    ("remove", "event", "object_remove", True, (2,)),
+)
+
+
+def event_texts(ledger: RequirementLedger) -> list[str]:
+    return [text for kind, text in texts(ledger) if kind == "event"]
+
+
+def test_two_orders_in_one_segment_the_order_without_its_own_carrier_stays() -> None:
+    # Reviewer D2 probe: no negative for the hat, so "remove" is the only carrier of that order.
+    ledger = build(TWO, TWO_BASE)
+    assert event_texts(ledger) == ["remove"]
+    assert [(f.reason, f.start) for f in ledger.folded_fragments] == [("edit_verb_event", 0)]
+
+
+def test_two_orders_in_one_segment_each_with_its_carrier_both_fold() -> None:
+    both = build(TWO, (*TWO_BASE, ("the hat", "negative", "object_remove", True, (2,))))
+    assert event_texts(both) == []
+    assert reasons(both) == ["edit_verb_event", "edit_verb_event"]
+
+
+def test_a_negative_that_covers_only_another_orders_object_is_not_a_carrier() -> None:
+    # The cup negative covers the cup (a dependency of "Replace"), never the hat of "remove".
+    only_hat_event = build(TWO, tuple(spec for spec in TWO_BASE if spec[0] != "Replace"))
+    assert event_texts(only_hat_event) == ["remove"]
+    # Unflagged hat negative: still no carrier.
+    unflagged = build(TWO, (*TWO_BASE, ("the hat", "negative", "object_remove", False, (2,))))
+    assert event_texts(unflagged) == ["remove"]
+
+
+def test_the_second_order_in_another_segment_needs_its_own_carrier() -> None:
+    prompt = "Replace the cup with a vase.\nRemove the hat."
+    specs: tuple[Spec, ...] = (
+        ("the cup", "entity", "object_replace", False, None),
+        ("a vase", "entity", "object_add", False, None),
+        ("the hat", "entity", "object_remove", False, None),
+        ("the cup", "negative", "object_replace", True, (0,)),
+        ("Replace", "event", "object_replace", True, (0, 1)),
+        ("Remove", "event", "object_remove", True, (2,)),
+    )
+    assert event_texts(build(prompt, specs)) == ["Remove"]
+
+
+def test_add_events_are_carried_only_by_their_own_object_add_entity() -> None:
+    prompt = "Add a dog and insert a hat."
+    both_added: tuple[Spec, ...] = (
+        ("a dog", "entity", "object_add", False, None),
+        ("a hat", "entity", "object_add", False, None),
+        ("Add", "event", "object_add", True, (0,)),
+        ("insert", "event", "object_add", True, (1,)),
+    )
+    assert event_texts(build(prompt, both_added)) == []
+    hat_not_added = (
+        both_added[0],
+        ("a hat", "entity", "layout", False, None),
+        *both_added[2:],
+    )
+    # The first event keeps its carrier, the second order has none.
+    assert event_texts(build(prompt, hat_not_added)) == ["insert"]
+
+
+def test_a_replace_event_linked_to_the_incoming_object_alone_needs_every_removal_covered() -> None:
+    # A reply that links "into Y" to Y alone (saved edit9): carried only when every entity the
+    # segment takes away has a flagged negative; a second removal without one keeps both events.
+    prompt = "Replace the cup with a vase and swap the hat with a cap."
+    base: tuple[Spec, ...] = (
+        ("the cup", "entity", "object_replace", False, None),
+        ("a vase", "entity", "object_add", False, None),
+        ("the hat", "entity", "object_replace", False, None),
+        ("a cap", "entity", "object_add", False, None),
+        ("the cup", "negative", "object_replace", True, (0,)),
+        ("Replace", "event", "object_replace", True, (1,)),
+        ("swap", "event", "object_replace", True, (3,)),
+    )
+    assert event_texts(build(prompt, base)) == ["Replace", "swap"]
+    with_hat = (*base, ("the hat", "negative", "object_replace", True, (2,)))
+    assert event_texts(build(prompt, with_hat)) == []
 
 
 def test_demo_two_edit10_and_edit9_still_fold_with_the_simulated_flags() -> None:
@@ -368,13 +463,15 @@ def test_a_ledger_at_the_512_item_cap_folds_without_overflow() -> None:
     assert reasons(folded) == ["edit_verb_event", "requested_edit_negative_respan"]
 
 
-# --- Accepted residual B-F2, pinned visibly. ---------------------------------------------------
+# --- B-F2 is OPEN (decision 562): pinned as today's behaviour, handled by T-FOLD-RISKS. --------
 
 
-def test_a_wrongly_flagged_depicted_action_is_dropped_accepted_residual() -> None:
-    # B-F2 (accepted, decision 561 Option A): only the model's flag separates an edit command from
-    # a depicted action, so a wrongly flagged "catching" is dropped. The offsets stay recorded in
+def test_a_wrongly_flagged_depicted_action_is_dropped_current_behaviour_not_acceptance() -> None:
+    # B-F2 is NOT accepted: decision 562 sends it to the PM's experiment task T-FOLD-RISKS. This
+    # pins what the code does today: only the model's flag separates an edit command from a
+    # depicted action, so a wrongly flagged "catching" is dropped. The offsets stay recorded in
     # the folded fragments and the dropped words stay covered; nothing re-checks the action.
+    # A fix by that task changes this test on purpose.
     prompt = "Add a dog catching a ball"
     specs: tuple[Spec, ...] = (
         ("a dog", "entity", "object_add", False, None),
@@ -451,27 +548,182 @@ def test_a_span_above_the_atomic_limit_is_never_credited_to_hide_its_words() -> 
 # --- Ruling 2 (N1): the removed or replaced object is neither preserved nor required after. ------
 
 
-def row(identifier: str, kind: RequirementKind, text: str, status: V) -> tuple[Any, ...]:
-    return (identifier, kind, text, status)
+def row(
+    identifier: str, kind: RequirementKind, status: V, depends_on: tuple[str, ...] = ()
+) -> tuple[Any, ...]:
+    return (identifier, kind, status, depends_on)
 
 
 E, N = RequirementKind.ENTITY, RequirementKind.NEGATIVE
 
 
-def test_replaced_entity_ids_names_only_a_satisfied_entity_of_a_violated_negative() -> None:
+def test_replaced_entity_ids_names_only_the_dependency_of_a_violated_edited_negative() -> None:
     rows = [
-        row("e1", E, "bowl", V.SATISFIED),
-        row("n1", N, "bowl", V.VIOLATED),
-        row("e2", E, "cup", V.SATISFIED),
-        row("n2", N, "cup", V.SATISFIED),
-        row("e3", E, "plate", V.VIOLATED),
-        row("n3", N, "plate", V.VIOLATED),
-        row("e4", E, "dish", V.SATISFIED),
-        row("n4", N, "other", V.VIOLATED),
-        row("c1", RequirementKind.COUNT, "bowl", V.SATISFIED),
+        row("e1", E, V.SATISFIED),
+        row("n1", N, V.VIOLATED, ("e1",)),
+        row("e2", E, V.SATISFIED),
+        row("n2", N, V.SATISFIED, ("e2",)),  # a satisfied negative takes nothing away
+        row("e3", E, V.VIOLATED),
+        row("n3", N, V.VIOLATED, ("e3",)),  # the entity is not satisfied: nothing to exempt
+        row("e4", E, V.SATISFIED),
+        row("n4", N, V.VIOLATED),  # no dependency on e4 (same text is irrelevant)
+        row("c1", RequirementKind.COUNT, V.SATISFIED, ("e1",)),  # only entities
     ]
-    assert replaced_entity_ids(rows) == {"e1"}
-    assert replaced_entity_ids([]) == frozenset()
+    assert replaced_entity_ids(rows, {"n1", "n2", "n3", "n4"}) == {"e1"}
+    assert replaced_entity_ids(rows, set()) == frozenset()  # no edit carries a negative
+    assert replaced_entity_ids(rows, {"n2", "n3", "n4"}) == frozenset()  # n1 is not edited
+    assert replaced_entity_ids([], {"n1"}) == frozenset()
+
+
+def _plan(rows: list[tuple[Any, ...]], edits: list[list[str]]) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        requirements=[
+            SimpleNamespace(id=i, kind=k, status=s, depends_on=d, text="x") for i, k, s, d in rows
+        ],
+        edits=[SimpleNamespace(requirement_ids=ids) for ids in edits],
+    )
+
+
+def test_a_same_text_entity_that_is_not_the_dependency_stays_applicable_and_checked() -> None:
+    # Reviewer D1 cup/vase: "Replace the cup with a vase. Keep the cup on the right." The line-1
+    # cup is the dependency of the violated negative; the kept cup has the same text and is not.
+    rows = [
+        row("cup1", E, V.SATISFIED),
+        row("vase", E, V.VIOLATED),
+        row("neg", N, V.VIOLATED, ("cup1",)),
+        row("cup2", E, V.SATISFIED),
+    ]
+    plan = _plan(rows, [["neg"]])
+    assert plan_replaced_entity_ids(plan) == {"cup1"}
+    assert plan_inapplicable_requirement_ids(plan) == ("cup1",)
+
+
+def test_a_violated_negative_that_no_edit_carries_exempts_nothing_dog_sofa() -> None:
+    # Reviewer D1 dog/sofa: a generation job's ordinary negative "No dog on the floor" is never
+    # bound to an edit (the change-kind gate refuses an unflagged negative), so the required
+    # "dog" entity keeps its presence check.
+    rows = [
+        row("dog", E, V.SATISFIED),
+        row("sofa", E, V.SATISFIED),
+        row("neg", N, V.VIOLATED, ("dog",)),
+    ]
+    assert plan_replaced_entity_ids(_plan(rows, [])) == frozenset()
+    assert plan_replaced_entity_ids(_plan(rows, [["sofa"]])) == frozenset()
+    assert plan_replaced_entity_ids(_plan(rows, [["neg"]])) == {"dog"}  # an edit-bound order
+
+
+CUP = "Replace the cup with a vase.\nKeep the cup on the right."
+CUP_SPECS: tuple[Spec, ...] = (
+    ("the cup", "entity", "object_replace", False, None),
+    ("a vase", "entity", "object_add", False, None),
+    (("the cup", 1), "entity", "layout", False, None),
+    ("the cup", "negative", "object_replace", True, (0,)),
+    ("Replace", "event", "object_replace", True, (0, 1)),
+)
+
+
+def _cup_verdicts(ledger: RequirementLedger) -> tuple[ObservationVerdict, ...]:
+    out = []
+    for item in ledger.requirements:
+        violated = item.kind is RequirementKind.NEGATIVE or item.text == "a vase"
+        status = V.VIOLATED if violated else V.SATISFIED
+        out.append(ObservationVerdict(status, ObservationType.VISIBLE, "Seen."))
+    return tuple(out)
+
+
+def test_the_ledger_rule_exempts_only_the_cup_the_negative_depends_on() -> None:
+    ledger = build(CUP, CUP_SPECS)
+    verdicts = _cup_verdicts(ledger)
+    cups = [
+        item.id
+        for item in ledger.requirements
+        if item.kind is RequirementKind.ENTITY and item.text == "the cup"
+    ]
+    assert len(cups) == 2
+    rows = [
+        (item.id, item.kind, verdict.status, item.depends_on)
+        for item, verdict in zip(ledger.requirements, verdicts, strict=True)
+    ]
+    flagged = {item.id for item in ledger.requirements if item.requested_edit}
+    assert replaced_entity_ids(rows, flagged) == {cups[0]}
+    # The kept cup is still a fact to preserve (before the fix the list fell to the default).
+    goals = preservation_goals(ledger, verdicts)
+    assert "the cup" in goals and goals != (
+        "all image content that the change instruction does not name",
+    )
+
+
+def test_a_flagged_negative_with_the_span_of_its_entity_depends_on_that_entity_only() -> None:
+    # The planner-clean or re-spanned form (negative span == entity span, no declared binding)
+    # keeps the link the wider span had; an unflagged negative and a flagged one of another
+    # entity do not gain it.
+    flagged = build(HAT, (*HAT_BASE, ("the hat", "negative", "object_remove", True, None)))
+    by_text = {(item.kind.value, item.text): item for item in flagged.requirements}
+    hat, cat = by_text[("entity", "the hat")], by_text[("entity", "the cat")]
+    assert by_text[("negative", "the hat")].depends_on == (hat.id,)
+    assert cat.id not in by_text[("negative", "the hat")].depends_on
+    plain = build(HAT, (*HAT_BASE, ("the hat", "negative", "object_remove", False, None)))
+    assert {(i.kind.value, i.text): i for i in plain.requirements}[
+        ("negative", "the hat")
+    ].depends_on == ()
+    # Another job keeps its ledger bytes: a flagged negative on a non-edit job gains no link.
+    other_job = build(
+        HAT, (*HAT_BASE, ("the hat", "negative", "object_remove", True, None)), fold=False
+    )
+    assert {(i.kind.value, i.text): i for i in other_job.requirements}[
+        ("negative", "the hat")
+    ].depends_on == ()
+
+
+def test_a_generation_job_ledger_without_a_flagged_negative_exempts_nothing() -> None:
+    # The negative "dog on the floor" contains the entity "dog" (so it depends on it) and is
+    # violated, but it is no planner-flagged order: the "dog" stays a fact to preserve.
+    prompt = "A dog on a sofa.\nNo dog on the floor."
+    ledger = build(
+        prompt,
+        (
+            ("A dog", "entity", "object_add", False, None),
+            ("a sofa", "entity", "object_add", False, None),
+            (("dog", 1), "entity", "object_add", False, None),
+            ("dog on the floor", "negative", "object_remove", False, None),
+        ),
+        fold=False,
+    )
+    negative = next(i for i in ledger.requirements if i.kind is RequirementKind.NEGATIVE)
+    assert negative.depends_on  # the link exists, the missing edit order is what matters
+    verdicts = tuple(
+        ObservationVerdict(
+            V.VIOLATED if item.kind is RequirementKind.NEGATIVE else V.SATISFIED,
+            ObservationType.VISIBLE,
+            "Seen.",
+        )
+        for item in ledger.requirements
+    )
+    goals = preservation_goals(ledger, verdicts)
+    assert "A dog" in goals and "a sofa" in goals and "dog" in goals
+
+
+def _payload_rows() -> list[dict[str, Any]]:
+    def item(identifier: str, kind: str, text: str, status: str, deps: list[str]) -> dict[str, Any]:
+        return {"id": identifier, "kind": kind, "text": text, "status": status, "depends_on": deps}
+
+    return [
+        item("dog", "entity", "dog", "satisfied", []),
+        item("sofa", "entity", "sofa", "satisfied", []),
+        item("neg", "negative", "dog", "violated", ["dog"]),
+    ]
+
+
+def test_the_auto_reference_preserve_list_exempts_only_an_edit_bound_negatives_entity() -> None:
+    from image_correction.auto_reference_synthesis import _preserve_list
+
+    rows = _payload_rows()
+    unbound = _preserve_list({"requirements": rows, "edits": [{"requirement_ids": ["sofa"]}]})
+    assert unbound == ["dog", "sofa"]
+    bound = _preserve_list({"requirements": rows, "edits": [{"requirement_ids": ["neg"]}]})
+    assert bound == ["sofa"]
 
 
 def folded_edit10_plan() -> tuple[RequirementLedger, Any]:
@@ -702,7 +954,14 @@ def _replaced_entity_plan(payload: dict[str, Any]) -> None:
     base = payload["requirements"][0]
     text = "Fix the target item."
     entity = {**base, "id": "q1", "kind": "entity", "status": "satisfied", "text": text}
-    negative = {**base, "id": "q2", "kind": "negative", "status": "violated", "text": text}
+    negative = {
+        **base,
+        "id": "q2",
+        "kind": "negative",
+        "status": "violated",
+        "text": text,
+        "depends_on": ["q1"],
+    }
     payload["requirements"] = [entity, negative]
     payload["edits"][0]["requirement_ids"] = ["q2"]
 
@@ -711,7 +970,6 @@ def test_support_assembly_the_pipeline_input_and_the_visual_context_agree_on_the
     None
 ):
     from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
-    from image_correction.requirement_reconciliation import plan_inapplicable_requirement_ids
     from image_correction.support_assembly import assemble_correction_pipeline_input
     from tests.unit import test_support_assembly as sa
 
@@ -725,4 +983,4 @@ def test_support_assembly_the_pipeline_input_and_the_visual_context_agree_on_the
         ("q1", True, False),
         ("q2", True, True),
     ]
-    assert plan_inapplicable_requirement_ids(work.reviewed_plan.plan.requirements) == ("q1",)
+    assert plan_inapplicable_requirement_ids(work.reviewed_plan.plan) == ("q1",)

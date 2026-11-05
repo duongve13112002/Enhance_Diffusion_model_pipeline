@@ -116,31 +116,48 @@ class ObservationReconciliation(ReconciliationModel):
 
 
 def replaced_entity_ids(
-    rows: Iterable[tuple[str, RequirementKind, str, RequirementStatus]],
+    rows: Iterable[tuple[str, RequirementKind, RequirementStatus, tuple[str, ...]]],
+    edit_ids: Collection[str],
 ) -> frozenset[str]:
-    """Entity rows that name the object a violated negative takes away (decision 562).
+    """Entity rows that a violated, edited negative takes away (decision 562).
 
-    ``rows`` are ``(id, kind, text, status)`` of a ledger or of a plan, so every site that
-    derives a preserve list or the frozen post-edit requirements reads one rule. A SATISFIED
-    entity whose text equals a VIOLATED negative's text is the object the edit removes or
-    replaces ("Đổi bát mì": the negative "bát mì" and the entity "bát mì" on the same
-    span): after a faithful edit it is gone by design, so it is neither a fact to preserve nor
-    a thing that must still be there. The negative itself carries the check and stays
-    mandatory (F1, decision 516). Plain text equality, no word list.
+    ``rows`` are ``(id, kind, status, depends_on)`` of a ledger or of a plan, ``edit_ids`` the
+    requirement ids an edit is bound to, so every site that derives a preserve list or the frozen
+    post-edit requirements reads one rule. A SATISFIED entity is the object the edit removes or
+    replaces only when it is a declared dependency (``depends_on``) of a VIOLATED negative that
+    an edit carries ("Đổi bát mì": the negative "bát mì" depends on the entity "bát mì"): after
+    a faithful edit it is gone by design, so it is neither a fact to preserve nor a thing that
+    must still be there. An entity of the same text that no such negative depends on stays a
+    mandatory, preserved fact ("Replace the cup with a vase. Keep the cup on the right."), and
+    a negative no edit carries exempts nothing (a generation job's ordinary negative). The
+    negative itself carries the check and stays mandatory (F1, decision 516). Structure only.
     """
 
     items = tuple(rows)
+    edits = frozenset(edit_ids)
     taken = {
-        text
-        for _, kind, text, status in items
-        if kind is RequirementKind.NEGATIVE and status is RequirementStatus.VIOLATED
+        dependency
+        for identifier, kind, status, depends_on in items
+        if kind is RequirementKind.NEGATIVE
+        and status is RequirementStatus.VIOLATED
+        and identifier in edits
+        for dependency in depends_on
     }
     return frozenset(
         identifier
-        for identifier, kind, text, status in items
+        for identifier, kind, status, _ in items
         if kind is RequirementKind.ENTITY
         and status is RequirementStatus.SATISFIED
-        and text in taken
+        and identifier in taken
+    )
+
+
+def plan_replaced_entity_ids(plan: Any) -> frozenset[str]:
+    """``replaced_entity_ids`` over a plan: its edits' bound requirements are the edit ids."""
+
+    return replaced_entity_ids(
+        ((item.id, item.kind, item.status, tuple(item.depends_on)) for item in plan.requirements),
+        {identifier for edit in plan.edits for identifier in edit.requirement_ids},
     )
 
 
@@ -170,7 +187,7 @@ def pending_recheck_ids(
     )
 
 
-def plan_inapplicable_requirement_ids(requirements: Iterable[Any]) -> tuple[str, ...]:
+def plan_inapplicable_requirement_ids(plan: Any) -> tuple[str, ...]:
     """Plan requirement ids frozen inapplicable for the post-edit check, in plan order.
 
     The planned ``not_applicable`` rows plus the replaced entities of decision 562. Every site
@@ -179,11 +196,10 @@ def plan_inapplicable_requirement_ids(requirements: Iterable[Any]) -> tuple[str,
     them can disagree about which rows the verifier must answer ``not_applicable``.
     """
 
-    items = tuple(requirements)
-    replaced = replaced_entity_ids((item.id, item.kind, item.text, item.status) for item in items)
+    replaced = plan_replaced_entity_ids(plan)
     return tuple(
         item.id
-        for item in items
+        for item in plan.requirements
         if item.status is RequirementStatus.NOT_APPLICABLE or item.id in replaced
     )
 

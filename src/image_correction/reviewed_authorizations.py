@@ -1971,7 +1971,7 @@ class ReviewedExecutionRegistry:
             raise ReviewedAuthorizationError(
                 "authorization requirement kinds differ from reviewed plan or ledger"
             )
-        expected_inapplicable = plan_inapplicable_requirement_ids(plan.requirements)
+        expected_inapplicable = plan_inapplicable_requirement_ids(plan)
         expected_knowledge = {
             item.record_id: {
                 "applicability": item.applicability.value,

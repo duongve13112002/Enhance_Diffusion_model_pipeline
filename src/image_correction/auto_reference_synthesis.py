@@ -510,8 +510,16 @@ def _preserve_list(payload: Mapping[str, Any]) -> list[str]:
         {key for key, status in statuses.items() if status is RequirementStatus.VIOLATED},
     )
     replaced = replaced_entity_ids(
-        (item["id"], RequirementKind(item["kind"]), item["text"], statuses[item["id"]])
-        for item in rows
+        (
+            (
+                item["id"],
+                RequirementKind(item["kind"]),
+                statuses[item["id"]],
+                tuple(item["depends_on"]),
+            )
+            for item in rows
+        ),
+        {key for edit in payload["edits"] for key in edit["requirement_ids"]},
     )
     texts = [
         item["text"]

@@ -2128,6 +2128,7 @@ def ledger_from_planner_payload(
         clarification=payload.clarification,
         unbound_text_items=sum(item.code == "text_unbound" for item in issues),
         folded_fragments=() if any(item.code.startswith("binding_") for item in issues) else folded,
+        edit_job=edit_instruction,
     )
 
 
@@ -2155,21 +2156,59 @@ _QUALIFYING_KINDS: Final = frozenset(
 def _order_has_carrier(event: BoundRequirement, requirements: tuple[BoundRequirement, ...]) -> bool:
     """True when a flagged command event's order is still carried by a retained requirement.
 
-    Dropping the event is safe only when something else in its segment still states the edit: a
-    flagged negative for a removal or replacement (it is never dropped, and a re-span keeps it),
-    a non-event ``object_add`` requirement for an addition. Otherwise the event is the only
-    carrier of the order and stays, so the job goes to review (decision 562).
+    Dropping the event is safe only when a requirement tied to THIS event's own objects still
+    states the edit (decision 562). Tied means the event's declared dependency entities, never
+    just the segment: a second order next to it ("... and remove the hat") has its own objects.
+
+    * ``object_add``: a retained non-event ``object_add`` requirement that is one of the event's
+      declared dependencies (the entity to add).
+    * ``object_remove`` and ``object_replace``: a provider-authored flagged negative whose span
+      contains or equals one of the event's dependency entities, or that declares one of them as
+      its dependency (a negative is never dropped, and a re-span keeps its entity).
+    * ``object_replace`` whose dependencies are only the incoming (``object_add``) entities, as in
+      a reply that links "into Y" to Y alone: carried by a flagged negative of the segment only
+      when every entity the segment takes away (``object_remove``/``object_replace``) is covered
+      by such a negative, so no second removal is left without its carrier.
+
+    Otherwise the event is the only carrier of the order and stays, so the job goes to review.
     """
 
     same = [item for item in requirements if item.segment.index == event.segment.index]
+    by_key = {(item.start, item.end, item.kind): item for item in same}
+    linked = [by_key[key] for key in event.explicit_dependencies or () if key in by_key]
     if event.change_kind is ChangeKind.OBJECT_ADD:
         return any(
             item.kind is not RequirementKind.EVENT and item.change_kind is ChangeKind.OBJECT_ADD
-            for item in same
+            for item in linked
         )
-    return any(
-        item.provider_authored and item.kind is RequirementKind.NEGATIVE and item.requested_edit
+    negatives = [
+        item
         for item in same
+        if item.provider_authored and item.kind is RequirementKind.NEGATIVE and item.requested_edit
+    ]
+
+    def takes(negative: BoundRequirement, target: BoundRequirement) -> bool:
+        return (negative.start <= target.start and target.end <= negative.end) or (
+            target.start,
+            target.end,
+            target.kind,
+        ) in (negative.explicit_dependencies or ())
+
+    entities = [item for item in linked if item.kind is RequirementKind.ENTITY]
+    if any(takes(negative, entity) for negative in negatives for entity in entities):
+        return True
+    if event.change_kind is not ChangeKind.OBJECT_REPLACE or not negatives:
+        return False
+    if not entities or any(entity.change_kind is not ChangeKind.OBJECT_ADD for entity in entities):
+        return False
+    outgoing = [
+        item
+        for item in same
+        if item.kind is RequirementKind.ENTITY
+        and item.change_kind in {ChangeKind.OBJECT_REMOVE, ChangeKind.OBJECT_REPLACE}
+    ]
+    return bool(outgoing) and all(
+        any(takes(negative, item) for negative in negatives) for item in outgoing
     )
 
 
@@ -2447,6 +2486,7 @@ def _ledger(
     clarification: PlannerClarification | None = None,
     unbound_text_items: int = 0,
     folded_fragments: tuple[FoldedFragment, ...] = (),
+    edit_job: bool = False,
 ) -> RequirementLedger:
     raw = original.raw_content
     minted: list[tuple[BoundRequirement, str, str]] = []
@@ -2458,7 +2498,14 @@ def _ledger(
     minted_ids = {(item.start, item.end, item.kind): item_id for item, _, item_id in minted}
     for item, locator, requirement_id in minted:
         # A dependent requirement relies on each entity whose span it strictly contains
-        # in the same segment: a structural derivation that needs no vocabulary.
+        # in the same segment: a structural derivation that needs no vocabulary. On an edit job
+        # a flagged removal order also relies on the entity it names with the SAME span (the
+        # re-spanned or planner-clean form of "remove the hat"): the link tells the post-edit
+        # rules which entity the order takes away (decision 562) and is the one the wider,
+        # un-narrowed span already had. Other jobs keep their ledger bytes.
+        names_its_entity = (
+            edit_job and item.kind is RequirementKind.NEGATIVE and item.requested_edit
+        )
         depends_on = tuple(
             other_id
             for other, _other_locator, other_id in minted
@@ -2467,7 +2514,7 @@ def _ledger(
             and other.segment.index == item.segment.index
             and item.start <= other.start
             and other.end <= item.end
-            and (other.start, other.end) != (item.start, item.end)
+            and (names_its_entity or (other.start, other.end) != (item.start, item.end))
         )
         if item.explicit_dependencies is not None:
             depends_on = tuple(dict.fromkeys(minted_ids[key] for key in item.explicit_dependencies))

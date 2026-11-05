@@ -621,9 +621,15 @@ def preservation_goals(
     decision 562): the edit removes it by design.
     """
 
+    # The edit that takes the object away is the planner-flagged order (``requested_edit``): an
+    # ordinary negative is never bound to an edit, so it exempts nothing.
+    edit_ids = {item.id for item in ledger.requirements if item.requested_edit}
     exclude_ids = exclude_ids | replaced_entity_ids(
-        (item.id, item.kind, item.text, verdict.status)
-        for item, verdict in zip(ledger.requirements, verdicts, strict=True)
+        (
+            (item.id, item.kind, verdict.status, item.depends_on)
+            for item, verdict in zip(ledger.requirements, verdicts, strict=True)
+        ),
+        edit_ids,
     )
     satisfied = tuple(
         dict.fromkeys(

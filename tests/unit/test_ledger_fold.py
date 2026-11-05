@@ -401,8 +401,9 @@ def test_one_blocking_dependency_among_several_keeps_the_conflict() -> None:
     outcome, codes = reasons(answers, (("entity", "bát mì"),))
     assert outcome is ReconciliationOutcome.NEEDS_REVIEW
     assert "observation_dependency_conflict" in codes
-    both = {("entity", "bát mì"): WRONG, ("entity", "bàn"): WRONG}
-    slated = (("entity", "bát mì"), ("entity", "bàn"))
+    # The flagged negative relies on the bowl it names (decision 562), so it is violated with it.
+    both = {("entity", "bát mì"): WRONG, ("entity", "bàn"): WRONG, BOWL: WRONG}
+    slated = (("entity", "bát mì"), ("entity", "bàn"), BOWL)
     assert reasons(both, slated)[0] is ReconciliationOutcome.EDIT
 
 

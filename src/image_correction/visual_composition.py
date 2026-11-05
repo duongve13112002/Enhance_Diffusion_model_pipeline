@@ -152,7 +152,7 @@ class _ParsedVisualContext(VerificationModel):
         plan_kinds = tuple((item.id, item.kind) for item in reviewed_plan.plan.requirements)
         if self.requirement_kinds != plan_kinds or self.reviewed_requirement_kinds != plan_kinds:
             raise ValueError("visual requirement kinds differ from reviewed plan")
-        plan_inapplicable = plan_inapplicable_requirement_ids(reviewed_plan.plan.requirements)
+        plan_inapplicable = plan_inapplicable_requirement_ids(reviewed_plan.plan)
         if self.inapplicable_requirement_ids != plan_inapplicable:
             raise ValueError("visual applicability differs from reviewed plan")
         return self
@@ -211,7 +211,7 @@ class ReviewedVisualContext(_ParsedVisualContext):
                     (item.id, item.kind) for item in reviewed_plan.plan.requirements
                 ),
                 "inapplicable_requirement_ids": plan_inapplicable_requirement_ids(
-                    reviewed_plan.plan.requirements
+                    reviewed_plan.plan
                 ),
                 "applicable_knowledge": applicable_knowledge or {},
                 "reviewed": provenance.reviewed,

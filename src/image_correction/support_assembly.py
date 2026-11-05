@@ -94,7 +94,7 @@ from .region_scope import (
     validated_drop,
     withheld_requirement_ids,
 )
-from .requirement_reconciliation import replaced_entity_ids
+from .requirement_reconciliation import plan_replaced_entity_ids
 from .sam3_contracts import (
     NormalizedBox,
     SamCandidate,
@@ -548,9 +548,7 @@ def frozen_requirements(plan: AuditPlan, *, automatic_boxes: bool) -> tuple[Froz
     while the negative stays mandatory and carries the check.
     """
 
-    replaced = replaced_entity_ids(
-        (item.id, item.kind, item.text, item.status) for item in plan.requirements
-    )
+    replaced = plan_replaced_entity_ids(plan)
     return tuple(
         FrozenRequirement(
             requirement_id=item.id,
