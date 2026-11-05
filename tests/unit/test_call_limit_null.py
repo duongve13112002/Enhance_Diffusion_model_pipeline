@@ -68,6 +68,7 @@ from image_correction.evaluation_cases import load_evaluation_suite
 from image_correction.generation_registry import GeminiGeneratorSettings
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
+from tests.support.vl_binding_history import revert_vl_binding_settings
 from tests.unit.claude_fixtures import USD_CALL, escalation_budget, reserve_evaluation
 from tests.unit.route_a_doubles import overlay_values
 from tests.unit.test_claude_arm_config import arm_raw
@@ -1426,30 +1427,44 @@ STACKS: dict[str, Callable[[], Any]] = {
 # key (false) to the six committed profiles, so every stack in both tables moved by that one
 # leaf. Proof: excluding ``generation.enhancement.claude_ledger_recheck`` from each new dump
 # reproduces the previous pin (test_claude_ledger_recheck pins the key per profile).
+# Decision 560 (T-VL-EMBED) moved all nine pins below, and the golden profile pins, by the
+# committed knowledge embedding binding alone: family qwen3_embedding -> qwen3_vl_embedding, model
+# Qwen3-Embedding-0.6B -> Qwen3-VL-Embedding-2B, backend_revision qwen3-embedding-service-2026-09-19
+# -> qwen3-vl-embedding-service-2026-11-04 and the loopback port 8093 -> 8099. Proof: reverting
+# those four values (tests/support/vl_binding_history.py) reproduces the previous pins, which the
+# PRE_UNTRUSTED table below (rebuilt the same way) and test_attest_listing_paths check.
+# Previous pins: 412 6d45cdaf..., 429 7b141e65..., 439 a9c9ffae..., 451 c4ab959d...,
+# claude-escalation c4579287..., 439-attest 549974a0..., 451-attest 712be345..., dev 79d68aa0...,
+# linux-h200 b0d186ff....
+# Decision 566 (T-VL-EMBED) then moved all nine again by the dense gate alone,
+# ``knowledge.auto_bundle.min_dense_cosine`` 0.75 -> 0.42. Proof: the same revert helper puts 0.75
+# back, which the PRE_UNTRUSTED table below reproduces. Pins before: 412 421603ea..., 429
+# f126379b..., 439 eddc4727..., 451 36a495e3..., claude-escalation 4eab6676..., 439-attest
+# 8886c840..., 451-attest 5038bbe4..., dev 7fa4d7c8..., linux-h200 3a20efa3....
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "452beea6a7ea982d5b42679078ebdd9e8aab8251477c7dac9de318a2c5920ca8",
-    "429": "1b7c09aacb554016243dc2eb50b9227ac3bbb0748fd3ee91a28449d7d329364c",
-    "439": "554677575287ac420283f58dbc0814fcd2299f3eb236993743c07a3ed8e150da",
-    "451": "45373f454e6f28af21f7db05808dbd3f1bee43852e75f3b01f92e140c3f2abef",
+    "412": "dffa0d64a9f8f3659df58e0543001f16cb9a1757be785cbba6d986f74890b4fb",
+    "429": "ad2b1f59168e6b5ea35e4a58585eefbc203f0be29c3c42536e3ca47b8ba13df9",
+    "439": "dc1ec9918bee213679444d42b688cf7642e0193dadba7626d40066da8c67159b",
+    "451": "a1ec74660c562156470fb521097015b3c37916ee29e30320f5664a9d818db73f",
     # Decision 537 (T-GEMINI-EDIT-FIX2) moved this one pin: the decision-236 overlay now writes
     # ``verification.attesting_providers: [local, claude]`` itself (the escalated verdict is
     # Claude's, so a profile that enables the role without listing it is refused at load). Old pin
     # 7bb6770e... before the untrusted ledger, 7c077693... after it; one leaf. Three-way proof:
     # replacing that leaf by ["local"] in the new dump reproduces the old pin exactly
     # (PYTHONHASHSEED unset; .tmp/gemini-edit-vlm/pins.py).
-    "claude-escalation": "33635146c6e7e98e5f05f16d21503fddb69e7afa4c47fc7b0101623faa51ab9c",
+    "claude-escalation": "6e257008786d4576f5eae5ea26a5a1e329add1c3ef389fa3b0b63a5fcef30545",
     # New pins, nothing moved: 439 and 451 with the tracked claude-edit-attest overlay applied
     # last. Reverting the one leaf reproduces the 439 and 451 pins above.
-    "439-attest": "03ca5028c8ff951a3102f27c4c2141c9d8e49fcca4bafd1a17eb19c9b22809f9",
-    "451-attest": "cc4ba399dc1c1ce1b7c4ba87acb6974078af2199ddbebfe7a1529fe5d3aea60f",
-    "dev": "e4a2a5f240feae60284d663d0b86b7fe5b4b4c2525c6b9fb55e0387833cd0b0d",
+    "439-attest": "827c446eae7f3cf957ba808dd2099b93ad4649ce459363567013700023d03fce",
+    "451-attest": "80fdac454eb139b1e38ff69e20314551c9f32c3dd5c4f22baa7ce40f7acf1f55",
+    "dev": "5143ed1a84f9a6ac2df4fdd053ae3de954badd39e242bef42786eb29319b264b",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
     # (19a488ad... is the r3-merge pin). Proof: the stack dump with
     # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
     # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
     # R3-AUTO-B1: the global_structure and clarification blocks (52800410... is the previous pin).
-    "linux-h200": "3eba4d958890f65ca8fde544f0fd2681af35777e37d7935d8e972c6018432cb2",
+    "linux-h200": "56a0312de462b75bf4917021bc54f5ca745edc76846301424526f3ad73b85a77",
 }
 PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
     "412": "c6ff963cf4b46d3d8572fc8cd7cbdb814bae96069643fed900c4f776843adcbc",
@@ -1550,6 +1565,8 @@ def test_the_reference_verifier_limit_of_every_shipped_stack_is_explicitly_unlim
 
 @pytest.mark.parametrize("name", sorted(PRE_UNTRUSTED_STACK_SHA256))
 def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> None:
+    # T-VL-EMBED (decision 558): the required ``knowledge.image_channel`` key moved the current
+    # pins too, so this older table is rebuilt without it.
     exclude = {
         **_GRANTED_ROLES,
         "generation_pipeline": {
@@ -1558,8 +1575,10 @@ def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> Non
                 "reference_verification": {"max_calls_per_job"},
             }
         },
+        "knowledge": {"image_channel"},
     }
-    dump = STACKS[name]().model_dump_json(exclude=exclude)
+    # Decision 560: the committed embedding binding is put back to the 0.6B one as well.
+    dump = revert_vl_binding_settings(STACKS[name]()).model_dump_json(exclude=exclude)
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == PRE_UNTRUSTED_STACK_SHA256[name]
     assert PRE_UNTRUSTED_STACK_SHA256[name] != RESOLVED_STACK_SHA256[name]

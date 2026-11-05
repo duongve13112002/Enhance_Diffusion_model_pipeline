@@ -1030,8 +1030,15 @@ def test_every_committed_profile_with_a_knowledge_index_names_the_projection() -
             # knowledge, so it keeps v1. A restrictive grant is the 8 GB experiment profiles,
             # which serve imported knowledge whose description only semantic_text_v3 indexes.
             grants = index.get("rights_class_uses") or {}
+            # T-VL-EMBED (PM ruling Q1): the committed permissive class lists every use except
+            # ``image_index``, which only the image-channel overlay grants.
+            permissive_uses = {
+                member.value
+                for member in RightsClassUse
+                if member is not RightsClassUse.IMAGE_INDEX
+            }
             permissive = bool(grants) and all(
-                set(uses) == {member.value for member in RightsClassUse} for uses in grants.values()
+                set(uses) == permissive_uses for uses in grants.values()
             )
             expected = "semantic_text_v3" if grants and not permissive else "canonical_json_v1"
             assert index["text_projection"] == expected, path.name

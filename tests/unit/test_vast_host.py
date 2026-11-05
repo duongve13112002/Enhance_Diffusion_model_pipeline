@@ -817,9 +817,60 @@ def test_derived_profile_changes_only_the_vlm_and_runtime_keys() -> None:
         "checkpoint",
         "projector",
     }
-    # The dev-derived profile no longer touches the embedding client (decision 426): the host's
-    # dtype lives in the embedding service profile.
+    # The dev-derived profile leaves the embedding client alone (decision 560: the host serves
+    # the same Qwen3-VL-Embedding-2B the client names); the dtype lives in the service profile.
     assert changed <= allowed, changed - allowed
+
+
+def test_the_derived_profile_keeps_the_committed_vl_knowledge_client() -> None:
+    derived = render_vast_profile(_base_text(), _profile())
+    block = derived[derived.index("\n  embedding:\n    provider: openai_embeddings\n") :]
+    block = block[: block.index("\n  embedding_service:\n")]
+    assert "    family: qwen3_vl_embedding\n    model: Qwen/Qwen3-VL-Embedding-2B\n" in block
+    assert "    backend_revision: qwen3-vl-embedding-service-2026-11-04\n" in block
+    assert "    - url: http://127.0.0.1:8099/v1\n" in block
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        ("    family: qwen3_vl_embedding\n", "    family: qwen3_embedding\n"),
+        ("    model: Qwen/Qwen3-VL-Embedding-2B\n", "    model: Qwen/Qwen3-VL-Embedding-8B\n"),
+    ],
+)
+def test_the_host_refuses_a_client_and_service_that_name_different_embedding_models(
+    drift: tuple[str, str],
+) -> None:
+    with pytest.raises(VastHostError, match="different embedding models"):
+        render_vast_embedding_profile(_embedding_text(), _swap(_base_text(), *drift), _profile())
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        ("    family: qwen3_vl_embedding\n", "    family: qwen3_embedding\n"),
+        ("    model: Qwen/Qwen3-VL-Embedding-2B\n", "    model: Qwen/Qwen3-VL-Embedding-8B\n"),
+    ],
+)
+def test_the_host_refuses_a_service_profile_that_names_another_model_than_the_client(
+    drift: tuple[str, str],
+) -> None:
+    with pytest.raises(VastHostError, match="different embedding models"):
+        render_vast_embedding_profile(_swap(_embedding_text(), *drift), _base_text(), _profile())
+
+
+def test_the_committed_host_plans_download_and_check_the_vl_embedding_manifest() -> None:
+    for path in (L40S_PROFILE, RTX5090_PROFILE):
+        profile = _profile(path)
+        manifest = profile.artifacts["embedding_manifest"]
+        assert manifest == (
+            "configs/artifacts/qwen3-vl-embedding-2b-9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda.json"
+        )
+        assert (ROOT / manifest).is_file()
+        residency = [
+            item for item in profile.resident_services if item.service_id == "embedding-qwen3"
+        ]
+        assert len(residency) == 1 and residency[0].manifests == (manifest,)
 
 
 # --------------------------------------------------------------------------------------
@@ -849,7 +900,8 @@ def test_committed_dev_and_embedding_example_render_the_host_embedding_service_i
 
     profile = _profile(path)
     example = load_runtime_settings(EMBEDDING_EXAMPLE, ROOT).settings.embedding
-    assert example is not None and example.engine.dtype == "float16"
+    assert example is not None and example.engine.dtype == "bfloat16"
+    assert example.engine.family == "qwen3_vl_embedding"
     rendered = _load_embedding_text(
         tmp_path, render_vast_embedding_profile(_embedding_text(), _base_text(), profile)
     )
@@ -879,11 +931,11 @@ def test_embedding_profile_changes_only_the_dtype_the_gpu_and_the_loopback_pairi
         for before, line in zip(old, new, strict=True)
         if before != line
     }
-    # `port` is absent: the committed host port equals the example's (8093); the non-default
-    # test below proves the override.
+    # `port` is present: the committed host port is the client's (8099, decision 560) while
+    # the service example listens on 8093. The example is bfloat16 already, so dtype is unchanged.
     assert changed == {
         "profile",
-        "dtype",
+        "port",
         "gpu_ids",
         "0",
         "bind_host",
@@ -893,7 +945,7 @@ def test_embedding_profile_changes_only_the_dtype_the_gpu_and_the_loopback_pairi
         "certificate_file",
         "private_key_file",
     }
-    assert "    dtype: bfloat16" in new and "    dtype: float16" in old
+    assert "    dtype: bfloat16" in new and "    dtype: bfloat16" in old
 
 
 def test_embedding_profile_takes_non_default_host_values(tmp_path: Path) -> None:
@@ -905,7 +957,7 @@ def test_embedding_profile_takes_non_default_host_values(tmp_path: Path) -> None
         "embedding_port": 8094,
     }
     profile = parse_host_profile(raw)
-    base = _base_text().replace("http://127.0.0.1:8093/v1", "http://127.0.0.1:8094/v1", 1)
+    base = _base_text().replace("http://127.0.0.1:8099/v1", "http://127.0.0.1:8094/v1", 1)
     text = render_vast_embedding_profile(_embedding_text(), base, profile)
     assert "      gpu_ids: [1]\n" in text and "        1: 6442450944\n" in text
     assert "    port: 8094\n" in text and "    dtype: float32\n" in text
@@ -914,7 +966,7 @@ def test_embedding_profile_takes_non_default_host_values(tmp_path: Path) -> None
     assert service.engine.dtype == "float32"
     assert tuple(service.engine.resources.gpu_ids) == (1,)
     assert service.api.port == 8094
-    with pytest.raises(VastHostError, match="differs from the knowledge client port 8093"):
+    with pytest.raises(VastHostError, match="differs from the knowledge client port 8099"):
         render_vast_embedding_profile(_embedding_text(), _base_text(), profile)
 
 
@@ -926,7 +978,7 @@ def _swap(text: str, old: str, new: str) -> str:
 EMBEDDING_SERVICE_DRIFT = [
     ("\nembedding:\n  engine:\n", "\nembedding_x:\n  engine:\n", "was not found"),
     ("\n  api:\n", "\n  api_x:\n", "was not found"),
-    ("    dtype: float16\n", "    dtype_x: float16\n", "dtype matched 0 times"),
+    ("    dtype: bfloat16\n", "    dtype_x: bfloat16\n", "dtype matched 0 times"),
     ("      gpu_ids: [3]\n", "      gpu_ids_x: [3]\n", "gpu_ids matched 0 times"),
     ("        3: 6442450944\n", "        4: 6442450944\n", "disagree"),
     ("    bind_host: 0.0.0.0\n", "    bind_x: 0.0.0.0\n", "bind_host matched 0 times"),
@@ -947,8 +999,8 @@ def test_embedding_profile_refuses_a_drifted_service_profile(
 EMBEDDING_CLIENT_DRIFT = [
     # The pre-decision-426 marker: a managed in-process embedding has no service to configure.
     ("    provider: openai_embeddings\n", "    provider: managed_local\n", "no openai_embeddings"),
-    ("http://127.0.0.1:8093/v1", "http://127.0.0.1:8099/v1", "differs from the knowledge client"),
-    ("http://127.0.0.1:8093/v1", "http://10.0.0.5:8093/v1", "loopback"),
+    ("http://127.0.0.1:8099/v1", "http://127.0.0.1:8101/v1", "differs from the knowledge client"),
+    ("http://127.0.0.1:8099/v1", "http://10.0.0.5:8099/v1", "loopback"),
     ("    service_api_key_file: ./.secrets/embedding-service.api-key\n", "", "one loopback"),
 ]
 

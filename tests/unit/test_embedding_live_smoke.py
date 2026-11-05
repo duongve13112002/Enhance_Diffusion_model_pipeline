@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from uuid import uuid4
 
@@ -24,7 +25,11 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingBackendResult,
     ManagedEmbeddingSettings,
 )
-from tests.support.embedding_service_profile import embedding_service_resolved
+from image_correction.qwen3_vl_embedding_artifacts import QWEN3_VL_EMBEDDING_MANIFEST_SHA256
+from tests.support.embedding_service_profile import (
+    QWEN3_VL_TEXT_ENGINE,
+    embedding_service_resolved,
+)
 
 
 def _basis(index: int, dimensions: int) -> tuple[float, ...]:
@@ -126,6 +131,122 @@ def _runtime_sample(
                 compute_capability="12.0",
             ),
         ),
+    )
+
+
+class FakeRoleBackend:
+    """A role-aware double of the Qwen3-VL backend: ``encode_role`` instead of ``encode``."""
+
+    def __init__(self, dimensions: int, closed: list[int]) -> None:
+        self._dimensions = dimensions
+        self._closed = closed
+
+    async def encode_role(
+        self,
+        inputs: Sequence[object],
+        *,
+        role: str,
+    ) -> ManagedEmbeddingBackendResult:
+        query_index = {text: index for index, text in enumerate(smoke_module._QUERIES)}
+        document_index = {
+            text: (index if offset == 0 else (index + 1) % 4)
+            for index, pair in enumerate(smoke_module._DOCUMENT_PAIRS)
+            for offset, text in enumerate(pair)
+        }
+        selected = query_index if role == "query" else document_index
+        return ManagedEmbeddingBackendResult(
+            vectors=tuple(_basis(selected[str(text)], self._dimensions) for text in inputs),
+            token_counts=tuple(1 for _ in inputs),
+        )
+
+    async def aclose(self) -> None:
+        self._closed.append(1)
+
+
+class FakeRoleFactory:
+    def __init__(self) -> None:
+        self.closed: list[int] = []
+
+    async def __call__(
+        self, settings: ManagedEmbeddingSettings, *, device_id: str
+    ) -> FakeRoleBackend:
+        assert device_id in settings.device_ids
+        return FakeRoleBackend(settings.dimensions, self.closed)
+
+
+@pytest.mark.asyncio
+async def test_live_smoke_qualifies_the_qwen3_vl_default_with_its_own_manifest(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolved = embedding_service_resolved(project_root, project_tmp, engine=QWEN3_VL_TEXT_ENGINE)
+    snapshot = resolved.component_paths["embedding_snapshot"]
+    snapshot.mkdir(parents=True)
+    verified: list[object] = []
+
+    def verifier(settings: object) -> Path:
+        verified.append(settings)
+        return snapshot
+
+    # The default verifier is the VL one, never the 0.6B verifier.
+    monkeypatch.setattr(smoke_module, "verify_qwen3_vl_embedding_snapshot", verifier)
+    monkeypatch.setattr(
+        smoke_module,
+        "verify_qwen3_embedding_snapshot",
+        lambda _settings: pytest.fail("the 0.6B verifier must not run for the VL family"),
+    )
+    factory = FakeRoleFactory()
+
+    evidence = await run_managed_embedding_live_smoke(
+        resolved,
+        output_directory=Path("runs") / f"embedding-live-{uuid4().hex}",
+        backend_factory=factory,
+        cuda_memory_sampler=_cuda_sample,
+        host_memory_sampler=_host_sample,
+        runtime_environment_sampler=_runtime_sample,
+    )
+
+    assert len(verified) == 1
+    assert evidence.passed
+    assert evidence.model == "Qwen/Qwen3-VL-Embedding-2B"
+    assert evidence.revision == "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda"
+    assert evidence.artifact_manifest_sha256 == QWEN3_VL_EMBEDDING_MANIFEST_SHA256
+    assert evidence.dimensions == 1024
+    assert evidence.semantic_smoke_passed and evidence.concurrent_query_batch_requests == 2
+
+
+@pytest.mark.asyncio
+async def test_live_smoke_text_roles_refuse_an_image_capable_vl_profile(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    resolved = embedding_service_resolved(
+        project_root,
+        project_tmp,
+        engine={
+            **QWEN3_VL_TEXT_ENGINE,
+            "modalities": ["text", "image"],
+            "image_max_soft_tokens": 1280,
+            "max_images_per_input": 1,
+            "max_image_bytes": 16777216,
+            "max_image_pixels": 16777216,
+            "allowed_image_media_types": ["image/png", "image/jpeg", "image/webp"],
+        },
+        api={"max_request_bytes": 33554432},
+    )
+
+    with pytest.raises(EmbeddingLiveSmokeError, match="text roles only"):
+        await run_managed_embedding_live_smoke(
+            resolved,
+            output_directory=Path("runs") / f"embedding-live-{uuid4().hex}",
+            artifact_verifier=lambda _settings: pytest.fail("refusal must precede verification"),
+        )
+
+
+def test_the_live_smoke_implementation_hash_binds_the_vl_modules() -> None:
+    assert {"qwen3_vl_embedding_backend.py", "qwen3_vl_embedding_artifacts.py"} <= set(
+        smoke_module._IMPLEMENTATION_FILES
     )
 
 

@@ -1,0 +1,159 @@
+# Standalone managed Qwen3-VL-Embedding-2B embedding service (decision 558, T-VL-EMBED).
+# Text and image embeddings from Qwen/Qwen3-VL-Embedding-2B at its pinned revision, beside the
+# Qwen3 text embedding service of embedding.example.yaml. It runs from the project .venv
+# (transformers 5.17.0, plain Qwen3VLModel + AutoProcessor, trust_remote_code off). The knowledge
+# service reaches it as an external openai_embeddings provider with prompt_owner: server and the
+# input_kind_header_v1 policy, admitted only from openai_embeddings_role_probe_v1 capability
+# evidence of this exact service; the in-process managed embedding refuses this family.
+# Roles: the query role applies `instruction` as the system turn; documents and images use the
+# card default ("Represent the user's input."). dimensions is a Matryoshka slice (64..2048),
+# sliced then renormalised: 2048 is native; 1024 is the committed default (decision 560: the
+# T-VL-EMBED evaluation held the adopt rule at 1024, and the old 0.6B index was 1024 wide).
+# image_max_soft_tokens is the visual-token cap after the 2 x 2 merge (max pixels = tokens x 1024).
+# The service has its own `embedding` section (decision 364); resources charge
+# workers_per_gpu x (budget + reserve) per GPU and time_shared uses the host lease.
+# Key, certificate and private-key files are created locally by the operator under .secrets/
+# and are never committed. Apache-2.0 model; the VRAM and soft-token values are unmeasured
+# proposals the evaluation of decision 558 replaces.
+schema_version: '0.5'
+profile: embedding_qwen3_vl_service_example
+verification:
+  provider_id: local
+  attesting_providers: [local]
+  model_id: qwen35-2b
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
+  independence_scope: trust_all
+service_profile: embedding
+scaling:
+  max_replicas: 1
+  # S2: >= embedding.api.request_timeout_seconds (65), the longest served request timeout.
+  drain_deadline_seconds: 65
+  # S6 (decision 418): a user choice. latency_gated needs min_replicas >= 1; batch may use 0 with an idle period >= 1.
+  # min_replicas counts running service processes, never resident model weights (weights still load on demand and unload when idle).
+  workload_class: latency_gated
+  min_replicas: 1
+  # Unmeasured; no effect while min_replicas == max_replicas.
+  idle_period_seconds: 300
+signals:
+  retry_after_seconds: 5
+  metrics_enabled: false
+  ready_public: false
+loopback_test_security: null
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
+model_setup:
+  download_missing: false
+  allow_network: false
+  hf_token_file: ./.secrets/huggingface.token
+  bootstrap_stale_lock_seconds: 3600.0
+  bootstrap_lock_timeout_seconds: 30.0
+embedding:
+  engine:
+    provider: managed_local
+    family: qwen3_vl_embedding
+    model: Qwen/Qwen3-VL-Embedding-2B
+    dimensions: 1024
+    instruction: Retrieve images or text relevant to the user's query.
+    query_prompt_name: null
+    document_prompt_name: null
+    modalities:
+    - text
+    - image
+    image_max_soft_tokens: 1280
+    max_images_per_input: 1
+    max_image_bytes: 16777216
+    max_image_pixels: 16777216
+    allowed_image_media_types:
+    - image/png
+    - image/jpeg
+    - image/webp
+    max_batch_inputs: 32
+    max_concurrent_requests: 4
+    max_queue_requests: 64
+    max_input_characters: 32768
+    max_total_characters: 262144
+    request_timeout_seconds: 60.0
+    close_timeout_seconds: 20.0
+    revision: 9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda
+    snapshot_path: ./models/embeddings/qwen3-vl-embedding-2b-9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda
+    # bfloat16 or float32 only.
+    dtype: bfloat16
+    allow_tf32: false
+    attention_implementation: sdpa
+    max_length_tokens: 8192
+    backend_close_timeout_seconds: 10.0
+    batch_window_seconds: 0.01
+    idle_ram_tolerance_bytes: 67108864
+    resource_probe_timeout_seconds: 10.0
+    cache_path: ./.cache/embeddings-qwen3-vl
+    temp_path: ./.tmp/embeddings-qwen3-vl
+    protocol_revision: null
+    backend_revision: null
+    endpoint_route: null
+    endpoints: []
+    dispatch: null
+    tls_ca_bundle_file: null
+    allow_remote_endpoint: false
+    service_api_key_file: null
+    capability_evidence_path: null
+    capability_evidence_sha256: null
+    encoding_format: null
+    max_response_bytes: null
+    transport_retries: null
+    backend_extension_policy: null
+    prompt_owner: null
+    resources:
+      device: cuda
+      gpu_ids: [0]
+      workers_per_gpu: 1
+      gpu_vram_budget_bytes:
+        0: 6442450944
+      gpu_reserve_bytes: 1073741824
+      ram_budget_bytes: 8589934592
+      cpu_threads: 4
+      share: time_shared
+      cap: none
+      lifecycle:
+        unload: on_drain
+        idle_timeout_seconds: null
+        release_proof: allocator_zero
+    gpu_lease:
+      lease_directory: ./.tmp/gpu-leases
+      lease_timeout_seconds: 30.0
+      # null on purpose (reviews A F-2 / B B-2): the static set check proves this 7 GiB peak (6 GiB
+      # budget + 1 GiB reserve) plus its allocator_zero idle CUDA context (1 GiB) cannot share the
+      # 8 GB board with DINO's 7 GiB peak, so listing it in dev-8gb would be refused. The runtime
+      # lease directory above still serialises it with every in-repo GPU service; docs/deployment.md
+      # gives the order against the external VLM and FLUX processes, and
+      # tests/unit/test_host_service_set_b2.py pins the refusal and an admissible host.
+      host_service_set: null
+  api:
+    enabled: true
+    bind_host: 0.0.0.0
+    port: 8099
+    allow_remote_bind: true
+    default_input_kind: query
+    # Must hold one base64 data-URI image of max_image_bytes plus the JSON envelope
+    # (4,096 bytes): 33,554,432 >= 22,369,624 + 4,096. The config validator checks it.
+    max_request_bytes: 33554432
+    max_response_bytes: 4194304
+    max_concurrent_requests: 4
+    request_timeout_seconds: 65.0
+    cleanup_timeout_seconds: 5.0
+    server_backlog: 128
+    keep_alive_timeout_seconds: 5
+    server_graceful_shutdown_seconds: 10
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    inbound_api_key_file: ./.secrets/embedding-qwen3-vl-inbound.api-key
+    tls:
+      mode: service
+      certificate_file: ./.secrets/embedding-qwen3-vl-tls.crt
+      private_key_file: ./.secrets/embedding-qwen3-vl-tls.key
+      trusted_proxy_addresses: []
+    server_header_enabled: false
+# R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+vlm_diagnostic: null

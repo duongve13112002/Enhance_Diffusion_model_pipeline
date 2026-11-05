@@ -347,7 +347,9 @@ def test_tracked_loopback_profiles_load_with_the_server_owned_external_block(
     embedding = knowledge.embedding
     assert embedding.provider == "openai_embeddings"
     assert embedding.allow_remote_endpoint is False
-    assert [entry.url for entry in embedding.endpoints] == ["http://127.0.0.1:8093/v1"]
+    # Decision 560: the committed loopback client reaches the Qwen3-VL-Embedding-2B service (8099;
+    # 8095 is the Surya OCR service port).
+    assert [entry.url for entry in embedding.endpoints] == ["http://127.0.0.1:8099/v1"]
     assert embedding.prompt_owner == "server"
     assert embedding.backend_extension_policy == "input_kind_header_v1"
     assert embedding.instruction is None

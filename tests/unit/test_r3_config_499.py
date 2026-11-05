@@ -58,6 +58,12 @@ from tests.unit.test_reference_bundles import NOW, bundle_settings, ledger, resu
 ROOT = Path(__file__).resolve().parents[2]
 EVERY_USE = sorted(use.value for use in RightsClassUse)
 PERMISSIVE_CLASS = "rnd_noncommercial"
+# The one fragment that grants the image-index use: an operator applies it to switch the image
+# channel on (decision 558); it is never loaded alone and no committed profile carries it.
+IMAGE_CHANNEL_OVERLAY_PATH = "configs/overlays/image-channel.example.yaml"
+# Committed maps grant the image-index use nowhere (decision 558, Q1): embedding an asset's pixels
+# is a separate, operator-granted use, so the committed permissive class lists every other use.
+COMMITTED_USES = [use for use in EVERY_USE if use != RightsClassUse.IMAGE_INDEX.value]
 # Evaluation profiles keep their restrictive maps (decision 498, Q2): their runs are pinned.
 RESTRICTIVE_PROFILES = frozenset(
     {
@@ -127,6 +133,8 @@ def values_of(node: Any, key: str) -> list[Any]:
 def class_maps() -> dict[str, Any]:
     maps: dict[str, Any] = {}
     for name, raw in committed_yaml().items():
+        if name == IMAGE_CHANNEL_OVERLAY_PATH:
+            continue  # an operator fragment, not a committed profile (checked separately)
         found = values_of(raw, "rights_class_uses")
         assert len(found) <= 1, name
         if found:
@@ -269,11 +277,24 @@ def test_the_sweep_finds_the_profiles_with_a_rights_class_map() -> None:
 def test_every_other_committed_profile_declares_the_permissive_class() -> None:
     for name, declared in class_maps().items():
         if name in RESTRICTIVE_PROFILES:
-            assert sorted_uses(declared) != {PERMISSIVE_CLASS: EVERY_USE}, name
+            assert sorted_uses(declared) != {PERMISSIVE_CLASS: COMMITTED_USES}, name
             continue
-        assert sorted_uses(declared) == {PERMISSIVE_CLASS: EVERY_USE}, name
+        assert sorted_uses(declared) == {PERMISSIVE_CLASS: COMMITTED_USES}, name
         parsed = parse_rights_class_uses(declared)
-        assert parsed[PERMISSIVE_CLASS] == frozenset(RightsClassUse), name
+        assert parsed[PERMISSIVE_CLASS] == frozenset(RightsClassUse) - {RightsClassUse.IMAGE_INDEX}
+
+
+def test_only_the_image_channel_overlay_grants_the_image_index_use() -> None:
+    granting = [
+        name
+        for name, raw in committed_yaml().items()
+        if any(
+            RightsClassUse.IMAGE_INDEX.value in uses
+            for declared in values_of(raw, "rights_class_uses")
+            for uses in declared.values()
+        )
+    ]
+    assert granting == [IMAGE_CHANNEL_OVERLAY_PATH]
 
 
 def test_the_permissive_class_does_not_lift_the_cloud_opt_in() -> None:
@@ -358,7 +379,7 @@ def test_the_generation_partial_ceiling_may_not_exceed_the_deployment_switch(
 def test_the_class_map_is_dumped_sorted() -> None:
     resolved = load_runtime_settings("configs/dev.yaml", ROOT).settings
     dumped = resolved.model_dump(mode="json")["knowledge"]["index"]["rights_class_uses"]
-    assert dumped == {PERMISSIVE_CLASS: EVERY_USE}
+    assert dumped == {PERMISSIVE_CLASS: COMMITTED_USES}
     assert yaml.safe_load(yaml.safe_dump(dumped)) == dumped
 
 

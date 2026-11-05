@@ -495,6 +495,11 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "embedding_gemma2_artifacts.py",
     "embedding_gemma2_backend.py",
     "embedding_inputs.py",
+    # T-VL-EMBED: the Qwen3-VL embedding backend and the image channel embedding_server and
+    # knowledge_production import.
+    "qwen3_vl_embedding_artifacts.py",
+    "qwen3_vl_embedding_backend.py",
+    "reference_image_channel.py",
     "gemini_correction_route.py",
     "gemini_editor.py",
     "gemini_reference_smoke.py",

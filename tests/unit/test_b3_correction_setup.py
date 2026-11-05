@@ -44,6 +44,7 @@ from image_correction.openai_embeddings import (
 from image_correction.secrets import LoadedSecret, SecretLoader
 from image_correction.service_boundary import InboundSecurity
 from image_correction.vlm_prompts import VlmPromptRenderer
+from tests.support.embedding_service_profile import LEGACY_QWEN3_ENGINE
 from tests.support.tracked_configs import copy_tracked_tree
 
 ROUTE = "editor-images-edit"
@@ -368,9 +369,13 @@ def test_the_forbid_policy_still_composes_with_its_plain_probe_evidence(
     knowledge = overlays["knowledge"]
     embedding = knowledge.raw["knowledge"]["embedding"]
     assert embedding["backend_extension_policy"] == "input_kind_header_v1"
+    # Client-owned prompts exist for the qwen3_embedding family only (decision 560 made the
+    # shipped example the server-owned VL family).
     embedding.update(
         backend_extension_policy="forbid",
         prompt_owner="client",
+        family=LEGACY_QWEN3_ENGINE["family"],
+        model=LEGACY_QWEN3_ENGINE["model"],
         instruction="Given an image-correction requirement, retrieve applicable authoritative "
         "reference evidence.",
     )

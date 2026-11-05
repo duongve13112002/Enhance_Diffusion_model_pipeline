@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import math
@@ -14,7 +15,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel, ConfigDict, StrictFloat, StrictInt, field_validator, model_validator
 
@@ -47,6 +48,7 @@ EMBEDDING_PROBE_REVISION: Literal["openai_embeddings_probe_v2"] = "openai_embedd
 EMBEDDING_ROLE_PROBE_REVISION: Literal["openai_embeddings_role_probe_v1"] = (
     "openai_embeddings_role_probe_v1"
 )
+_ParsedT = TypeVar("_ParsedT")
 
 
 def _unique_service_info_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -223,6 +225,10 @@ EMBEDDING_INPUT_KIND_HEADER: Literal["X-Image-Correction-Input-Kind"] = (
     "X-Image-Correction-Input-Kind"
 )
 _INPUT_KIND_VALUES = {"query": "query-v1", "document": "document-v1"}
+# Protocol-bound: the role the service echoes for an image batch, and the media types its
+# data-URI grammar accepts (the service re-checks the configured subset).
+_IMAGE_ROLE_VALUE = "image-v1"
+_IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 # Both text roles, in the order a role probe exercises them.
 _PROBED_ROLES: tuple[Literal["query", "document"], ...] = ("query", "document")
 
@@ -524,6 +530,72 @@ class _OfficialAsyncEmbeddingTransport:
         raw = await self._client.embeddings.with_raw_response.create(**kwargs)
         return _raw_embedding_role_reply(raw, extra_headers)
 
+    async def create_image_embeddings(
+        self,
+        *,
+        conversations: Sequence[object],
+        model: str,
+        dimensions: int | None,
+        timeout_seconds: float,
+        bind_identity: bool,
+    ) -> EmbeddingRoleReply:
+        """POST one ``messages`` image batch through the same hardened HTTP owner.
+
+        The OpenAI SDK's ``embeddings.create`` requires the ``input`` form, so the vLLM-style
+        ``messages`` body is sent directly. One attempt only: the caller owns any retry.
+        """
+
+        config = self._config
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": list(conversations),
+            "encoding_format": "float",
+        }
+        if dimensions is not None:
+            body["dimensions"] = dimensions
+        headers = {
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+            "Authorization": "Bearer " + self._client.api_key,
+        }
+        if bind_identity:
+            headers[EMBEDDING_IDENTITY_REQUEST_HEADER] = EMBEDDING_IDENTITY_SCHEMA
+        async with self._http_client.stream(
+            "POST",
+            config.base_url.rstrip("/") + OPENAI_EMBEDDINGS_ROUTE,
+            json=body,
+            headers=headers,
+            timeout=bounded_wait(timeout_seconds),
+        ) as response:
+            if response.status_code != 200:
+                raise OpenAIEmbeddingError(
+                    "embedding_request_failed",
+                    "Embedding request failed.",
+                    retryable=response.status_code in {502, 503, 504},
+                )
+            content = bytearray()
+            # Protocol-bound streaming granule: never accumulate past the configured cap.
+            async for chunk in response.aiter_bytes(
+                chunk_size=min(config.max_response_bytes + 1, 65_536)
+            ):
+                if len(content) + len(chunk) > config.max_response_bytes:
+                    raise OpenAIEmbeddingError(
+                        "embedding_response_invalid",
+                        "Embedding response exceeds its response bound.",
+                    )
+                content.extend(chunk)
+            acknowledged = response.headers.get(EMBEDDING_INPUT_KIND_HEADER)
+            identity = response.headers.get(EMBEDDING_IDENTITY_RESPONSE_HEADER)
+        parsed = loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH)
+        if not isinstance(parsed, dict):
+            raise OpenAIEmbeddingError(
+                "embedding_response_invalid", "Embedding response is invalid."
+            )
+        if bind_identity:
+            # Protocol-bound internal field: overwrite any body-supplied identity.
+            parsed["_identity_sha256"] = identity
+        return EmbeddingRoleReply(response=parsed, acknowledged_input_kind=acknowledged)
+
     async def close(self) -> None:
         await self._client.close()
 
@@ -665,6 +737,27 @@ class _AsyncDispatchingEmbeddingTransport:
             timeout_seconds,
         )
 
+    async def create_image_embeddings(
+        self,
+        *,
+        conversations: Sequence[object],
+        model: str,
+        dimensions: int | None,
+        timeout_seconds: float,
+        bind_identity: bool,
+    ) -> EmbeddingRoleReply:
+        reply: EmbeddingRoleReply = await self._dispatcher.call(
+            lambda url, remaining: self._inner[url].create_image_embeddings(
+                conversations=conversations,
+                model=model,
+                dimensions=dimensions,
+                timeout_seconds=remaining,
+                bind_identity=bind_identity,
+            ),
+            timeout_seconds,
+        )
+        return reply
+
     async def close(self) -> None:
         for transport in self._inner.values():
             await transport.close()
@@ -755,6 +848,18 @@ class AsyncOpenAIEmbeddingClient:
     async def service_info(self) -> EmbeddingRunIdentity:
         """Require complete schema-0.2 evidence; unsupported transports fail closed."""
 
+        return await self._read_service_info(EmbeddingRunIdentity.from_service_info)
+
+    async def image_preprocessing(self) -> dict[str, object]:
+        """The pixel pipeline and bounds an image-serving Qwen3-VL service echoes.
+
+        Read from the same service-info document as the identity; a service that does not echo
+        a block this build would derive itself is refused (reviews A F-5 and B B-6).
+        """
+
+        return await self._read_service_info(EmbeddingRunIdentity.image_preprocessing_of)
+
+    async def _read_service_info(self, parse: Callable[[object], _ParsedT]) -> _ParsedT:
         if self._closed:
             raise OpenAIEmbeddingError("embedding_client_closed", "Embedding client is closed.")
         if self._active_requests >= self._config.max_concurrent_requests:
@@ -767,7 +872,7 @@ class AsyncOpenAIEmbeddingClient:
                 raise ValueError("embedding service-info is unsupported")
             async with asyncio.timeout(self._config.request_timeout_seconds):
                 payload = await operation()
-            return EmbeddingRunIdentity.from_service_info(payload)
+            return parse(payload)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -889,6 +994,120 @@ class AsyncOpenAIEmbeddingClient:
             try:
                 # Admitted work retains backing ownership and revokes on owner cancel.
                 return await response_future, acknowledged
+            except asyncio.CancelledError:
+                release_here = False
+                self._detach_operation(response_future, cancel=False)
+                raise
+        finally:
+            if release_here:
+                self._release_active_request()
+
+    async def embed_images(
+        self,
+        images: Sequence[tuple[str, bytes]],
+        *,
+        max_image_bytes: int,
+        bind_identity: bool = False,
+    ) -> EmbeddingBatchResult:
+        """Embed one bounded batch of ``(media_type, bytes)`` images via the ``messages`` wire.
+
+        Images travel only as ``data:`` URIs, one image per conversation, and the endpoint
+        must echo the ``image-v1`` role (an image's role is fixed by its modality, so no
+        input-kind header is sent). ``max_image_bytes`` is the caller's validated bound
+        (``knowledge.embedding.max_image_bytes``); the service re-checks every limit.
+        """
+
+        if self._closed:
+            raise OpenAIEmbeddingError("embedding_client_closed", "Embedding client is closed.")
+        if self._active_requests >= self._config.max_concurrent_requests:
+            raise OpenAIEmbeddingError(
+                "embedding_overloaded",
+                "Embedding client has reached its configured concurrent capacity.",
+            )
+        operation = getattr(self._transport, "create_image_embeddings", None)
+        if not callable(operation):
+            raise OpenAIEmbeddingError(
+                "embedding_image_unsupported", "This embedding transport carries no images."
+            )
+        self._active_requests += 1
+        self._idle.clear()
+        release_here = True
+        transport_task: asyncio.Task[Any] | None = None
+        try:
+            input_future = submit_ephemeral_cpu_work(
+                _image_conversations, self._config, images, max_image_bytes
+            )
+            try:
+                conversations = await input_future
+            except asyncio.CancelledError:
+                release_here = False
+                self._detach_operation(input_future, cancel=False)
+                raise
+            transport_task = asyncio.create_task(
+                operation(
+                    conversations=conversations,
+                    model=self._config.model,
+                    dimensions=self._config.dimensions,
+                    timeout_seconds=self._config.request_timeout_seconds,
+                    bind_identity=bind_identity,
+                )
+            )
+            try:
+                done, _ = await asyncio.wait(
+                    (transport_task,), timeout=self._config.request_timeout_seconds
+                )
+            except asyncio.CancelledError:
+                if not transport_task.done():
+                    release_here = False
+                    self._detach_operation(transport_task, cancel=True)
+                else:
+                    with suppress(asyncio.CancelledError, Exception):
+                        transport_task.result()
+                raise
+            if not done:
+                release_here = False
+                self._detach_operation(transport_task, cancel=True)
+                raise OpenAIEmbeddingError(
+                    "embedding_timeout",
+                    "Embedding request reached its deadline with an ambiguous outcome.",
+                )
+            try:
+                reply = transport_task.result()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                if isinstance(error, OpenAIEmbeddingError):
+                    raise
+                if _is_timeout_error(error):
+                    raise OpenAIEmbeddingError(
+                        "embedding_timeout",
+                        "Embedding request reached its deadline with an ambiguous outcome.",
+                    ) from None
+                raise OpenAIEmbeddingError(
+                    "embedding_request_failed", "Embedding request failed."
+                ) from None
+            if not isinstance(reply, EmbeddingRoleReply) or (
+                reply.acknowledged_input_kind != _IMAGE_ROLE_VALUE
+            ):
+                raise OpenAIEmbeddingError(
+                    "embedding_role_not_acknowledged",
+                    "Embedding endpoint did not acknowledge the image role.",
+                )
+            if bind_identity:
+                identity = _field(reply.response, "_identity_sha256")
+                if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity):
+                    raise OpenAIEmbeddingError(
+                        "embedding_identity_unavailable",
+                        "Embedding endpoint did not return a valid identity digest.",
+                    )
+            response_future = submit_ephemeral_cpu_work(
+                _validate_embedding_response_safely,
+                self._config,
+                reply.response,
+                expected_count=len(conversations),
+            )
+            try:
+                return await response_future
             except asyncio.CancelledError:
                 release_here = False
                 self._detach_operation(response_future, cancel=False)
@@ -1125,6 +1344,51 @@ class OpenAIEmbeddingClient:
             observations,
             backend_revision=backend_revision,
         )
+
+
+def _image_conversations(
+    config: OpenAIEmbeddingConfig,
+    images: Sequence[tuple[str, bytes]],
+    max_image_bytes: int,
+) -> list[list[dict[str, object]]]:
+    """Validate one image batch and render it as one ``messages`` conversation per image."""
+
+    if isinstance(images, (str, bytes)) or not isinstance(images, Sequence):
+        raise TypeError("images must be a sequence of (media_type, bytes) pairs")
+    if not 1 <= len(images) <= config.max_batch_size:
+        raise OpenAIEmbeddingError(
+            "embedding_batch_size_invalid",
+            "Embedding batch size is outside its configured bound.",
+        )
+    if type(max_image_bytes) is not int or max_image_bytes < 1:
+        raise OpenAIEmbeddingError(
+            "embedding_input_invalid", "Embedding image byte bound is invalid."
+        )
+    conversations: list[list[dict[str, object]]] = []
+    for item in images:
+        if not isinstance(item, tuple) or len(item) != 2:
+            raise OpenAIEmbeddingError(
+                "embedding_input_invalid", "Embedding images must be (media_type, bytes) pairs."
+            )
+        media_type, data = item
+        if media_type not in _IMAGE_MEDIA_TYPES or not isinstance(data, bytes) or not data:
+            raise OpenAIEmbeddingError(
+                "embedding_input_invalid", "Embedding image media type or bytes are invalid."
+            )
+        if len(data) > max_image_bytes:
+            raise OpenAIEmbeddingError(
+                "embedding_input_too_large", "Embedding image exceeds its configured byte bound."
+            )
+        uri = f"data:{media_type};base64," + base64.b64encode(data).decode("ascii")
+        conversations.append(
+            [
+                {
+                    "role": "user",
+                    "content": [{"type": "image_url", "image_url": {"url": uri}}],
+                }
+            ]
+        )
+    return conversations
 
 
 def _embedding_request_headers(

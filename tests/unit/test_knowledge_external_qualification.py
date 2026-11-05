@@ -266,6 +266,10 @@ def test_external_production_runtime_requires_redacted_secret_loader(
         "configs/external-knowledge.example.yaml", project_root
     ).settings.model_dump(mode="python")
     payload["knowledge"]["embedding"].update(
+        # Decision 560: client-owned prompts exist for the text family only.
+        family="qwen3_embedding",
+        model="Qwen/Qwen3-Embedding-0.6B",
+        backend_revision="qwen3-embedding-service-2026-09-19",
         prompt_owner="client",
         backend_extension_policy="forbid",
         instruction="Given an image-correction requirement, retrieve applicable authoritative "

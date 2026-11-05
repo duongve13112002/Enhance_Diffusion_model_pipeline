@@ -34,6 +34,12 @@ class RightsClassUse(StrEnum):
     """A use of a class-marked record that a profile may permit."""
 
     TEXT_INDEX = "text_index"
+    # The asset's image pixels are embedded into the retrieval index (decision 558); separate
+    # from ``text_index``, which only lets the asset's metadata text be embedded. The pixels are
+    # sent to the configured embedding service, which may be a remote host over HTTPS, so this
+    # use also covers that transfer: a class that allows only local processing of its pixels
+    # must not list it when the embedding service is not on the same host (review B B-9).
+    IMAGE_INDEX = "image_index"
     EDITOR_REFERENCE = "editor_reference"
     LOCAL_VLM = "local_vlm"
     CLOUD_VLM = "cloud_vlm"

@@ -255,6 +255,19 @@ All numeric defaults in this section are proposals (`assumption`) except the bin
 
 **What is not in the procedure.** No pairwise-pair F1 optimisation across all pairs (dominated by easy negatives), no ROC AUC as the selection criterion (it ignores the operating point), no per-pair threshold on the fused score.
 
+### 8.1 Decision 566: the VL-2B dense gate (measured on the v2 frozen run, 2026-11-05; user-chosen value; shortfall recorded)
+
+Evidence class: `computed` (frozen run `runs/retrieval-eval/vl-embed/20261105-vl-embed-2`, production hybrid scorer, saved vectors, CPU recompute; details in [R3-vl-embedding-image-channel.md](R3-vl-embedding-image-channel.md)). The rule of step 5 (smallest 4-decimal value above every fit-negative top-1 raw cosine, judged on the confirm negatives with a one-sided Clopper-Pearson bound, target 0.10) gives, per arm:
+
+| Arm (1024) | Rule gate | Confirm false accepts (n = 64) | One-sided 95% upper bound | Target 0.10 |
+|---|---|---|---|---|
+| A0 Qwen3-Embedding-0.6B | 0.4228 | 4 | 0.137 | not met |
+| A1 Qwen3-VL-Embedding-2B | 0.4242 | 11 | 0.268 | not met |
+
+The user (decision 566, option A) chose `auto_bundle.min_dense_cosine` = **0.42** for the VL-2B text channel at 1024 dimensions, in the 13 committed profiles that carry that engine (the image channel stays off). At 0.42 on the same run: fit false accepts 1/32, confirm false accepts 11/64 (upper bound 0.268, unchanged), no-match 4/49, near-miss 7/15, correct positives kept 497/712 = 0.698 (0.695 at 0.4242). The value lives only in the profiles (a required key; no source default or constant); the gate is bound to the embedding identity by the threshold digest.
+
+**Recorded shortfall:** the false-accept upper bound 0.268 is above the 0.10 target at the gate, so this gate is **not** a passing result and must never be presented as one. It is a user-chosen working value; the GPU round remeasures it on the pre-registered set (R-261). A different number is a profile edit plus the digest re-pin listed in `tasks/R3_VL_EMBED_TASK.md`.
+
 ## 9. Synthetic evaluation set specification (proposal)
 
 All images below are **synthetic test data**. Every image, record and case carries `synthetic_test_data: true` in its manifest, the generator and revision, the prompt, the seed and the sha256. None may be presented as an authentic photograph, an authentic insignia or an official reference. No real person or real brand is a target; keep generated faces incidental, avoid readable text and real unit emblems, and keep the set out of the repository (project-local ignored path, as for other evidence).

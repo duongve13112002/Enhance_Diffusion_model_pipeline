@@ -115,6 +115,10 @@ from .model_artifacts import (
     relocate_manifest_for_files,
 )
 from .paths import ProjectPathError, ProjectPaths
+from .qwen3_vl_embedding_artifacts import (
+    Qwen3VLEmbeddingArtifactError,
+    bootstrap_qwen3_vl_embedding_snapshot,
+)
 from .qwen21_acquisition import Qwen21AcquisitionError, acquire_qwen21_package
 from .qwen21_artifacts import Qwen21Component, Qwen21PackageError, Qwen21PackageSettings
 from .qwen21_qualification import (
@@ -662,6 +666,8 @@ def _require_project_environment(resolved: ResolvedRuntimeSettings) -> None:
 _EMBEDDING_FAMILY_ENVIRONMENTS: dict[str, str] = {
     "qwen3_embedding": ".venv",
     "embeddinggemma2": ".venv-embedding-gemma2",
+    # Qwen3-VL-Embedding runs on the transformers release of the qualified .venv (5.17.0).
+    "qwen3_vl_embedding": ".venv",
 }
 
 
@@ -986,11 +992,14 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
             token_path=(setup.hf_token_file if setup is not None and args.use_hf_token else None),
         )
         # The family selects its own pinned manifest; nothing falls back across families.
-        bootstrap = (
-            bootstrap_embeddinggemma2_snapshot
-            if managed.family == "embeddinggemma2"
-            else bootstrap_qwen3_embedding_snapshot
-        )
+        bootstraps = {
+            "embeddinggemma2": bootstrap_embeddinggemma2_snapshot,
+            "qwen3_embedding": bootstrap_qwen3_embedding_snapshot,
+            "qwen3_vl_embedding": bootstrap_qwen3_vl_embedding_snapshot,
+        }
+        bootstrap = bootstraps.get(managed.family)
+        if bootstrap is None:
+            raise ConfigurationError("embedding family has no artifact bootstrap")
         verified = bootstrap(
             managed,
             policy=policy,
@@ -1004,6 +1013,7 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
         ConfigurationError,
         EmbeddingGemma2ArtifactError,
         KnowledgeRuntimeConfigurationError,
+        Qwen3VLEmbeddingArtifactError,
         QwenEmbeddingArtifactError,
         SecretLoadError,
         OSError,
