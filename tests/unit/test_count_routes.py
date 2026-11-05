@@ -93,7 +93,13 @@ QUALIFICATION = {
 ENFORCEMENT = {"generation": "qualified_route", "editor_placed_add": "qualified_route"}
 SAM = {"max_count": SAM_COUNT_MAX, "timeout_seconds": 300.0}
 # A SAM counter that reads (route sam or an agreement member) names its English-concept call.
-SAM_READING = SAM | {"concept_timeout_seconds": 30.0, "concept_copy_max_distance": 1}
+# Decision 555 (1B): it also names the provider of that call and the calls one job may make to it.
+SAM_READING = SAM | {
+    "concept_timeout_seconds": 30.0,
+    "concept_copy_max_distance": 1,
+    "concept_provider_id": "local",
+    "concept_max_calls_per_job": None,
+}
 CLAUDE = {"model_id": "claude-haiku-5-5", "max_calls_per_job": 1, "timeout_seconds": 60.0}
 NO_COUNT_BUDGET = r"needs claude\.escalation enabled with roles\.count"
 
@@ -159,6 +165,9 @@ def block(**changes: Any) -> dict[str, Any]:
         ({"sam": SAM_READING | {"concept_timeout_seconds": float("inf")}}, "finite"),
         ({"sam": SAM_READING | {"concept_copy_max_distance": -1}}, "greater than or equal"),
         ({"sam": SAM_READING | {"concept_copy_max_distance": 1.0}}, "valid integer"),
+        ({"sam": SAM | {"concept_provider_id": "local"}}, "belong exactly"),
+        ({"sam": SAM | {"concept_max_calls_per_job": None}}, "belong exactly"),
+        ({"sam": SAM | {"concept_max_calls_per_job": 3}}, "belong exactly"),
         ({"claude": CLAUDE | {"model_id": "gpt-5"}, "route": "claude"}, "pattern"),
         ({"claude": CLAUDE | {"max_calls_per_job": 0}, "route": "claude"}, "greater than"),
         ({"enforcement": {"generation": "qualified_route"}}, "editor_placed_add"),

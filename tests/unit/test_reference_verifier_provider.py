@@ -145,18 +145,35 @@ def test_the_claude_reference_composition_itself_refuses_an_unlisted_claude() ->
             stub("claude", attesting=("local",)),
             ledger=object(),  # type: ignore[arg-type]
         )
-    # The model-memory confirmation has its own provider list: this check does not apply to it.
+    # Decision 555 (1B): a model-memory confirmation lifts a cap, so it needs the listing too;
+    # a listed one proceeds to the profile check.
+    unlisted = SimpleNamespace(
+        settings=SimpleNamespace(
+            claude=None, verification=SimpleNamespace(attesting_providers=("local",))
+        )
+    )
+    with pytest.raises(ClaudeSetupError, match="reference_verifier_not_listed"):
+        claude_reference_verifier_from_settings(
+            unlisted,  # type: ignore[arg-type]
+            ledger=None,
+            role="model_memory_confirm",
+        )
     with pytest.raises(ClaudeSetupError, match="Claude profile and ledger"):
         claude_reference_verifier_from_settings(
-            SimpleNamespace(settings=SimpleNamespace(claude=None)),  # type: ignore[arg-type]
+            SimpleNamespace(  # type: ignore[arg-type]
+                settings=SimpleNamespace(
+                    claude=None, verification=SimpleNamespace(attesting_providers=("claude",))
+                )
+            ),
             ledger=None,
             role="model_memory_confirm",
         )
 
 
-def test_an_unknown_provider_has_no_adapter_and_is_refused() -> None:
-    # Decision 526 gave gemini an edit verifier only; the reference verifier still has none.
-    with pytest.raises(ValidationError, match="gemini has no reference verifier adapter"):
+def test_a_gemini_reference_verifier_needs_its_window_stage() -> None:
+    # Decision 555 (1B) gave gemini a reference verifier: it books the stage ``reference_verify``,
+    # which the window must list (the full provider gates: tests/unit/test_vlm_gaps_1b_config.py).
+    with pytest.raises(ValidationError, match="lists reference_verify exactly when"):
         load(payload("gemini"))
 
 
@@ -282,8 +299,12 @@ def test_the_claude_provider_composes_the_arm_verifier_and_its_admission_rule(
 
 
 def test_an_unknown_provider_is_refused_by_name_and_never_served_locally() -> None:
-    with pytest.raises(ClaudeSetupError, match=r"reference_verification\.provider_id 'gemini'"):
-        reference_verifier_from_settings(stub("gemini"), local_context=lambda: None, ledger=None)
+    with pytest.raises(ClaudeSetupError, match=r"reference_verification\.provider_id 'openai'"):
+        reference_verifier_from_settings(
+            stub("openai", attesting=("local", "claude", "openai")),
+            local_context=lambda: None,
+            ledger=None,
+        )
 
 
 def test_an_off_check_composes_nothing_cloud(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,0 +1,314 @@
+"""The SAM English-concept call on a cloud provider (decision 555, part 1B).
+
+``count_verification.sam.concept_provider_id`` names who converts the ENTITY text of a claim into
+an English noun phrase for SAM: ``local`` (the verification VLM, ``count_source_counter``),
+``claude`` (the arm role ``sam_concept``) or ``gemini`` (the stage ``sam_concept``). This module
+is the cloud half. Its client has the exact ``request_validated`` shape ``english_concept``
+calls, so the concept record, its refusals and the copy guard are unchanged; only the call moves.
+
+Fail-closed invariant (an allowlist): a call is made only for a job bound with ``bind_job`` that
+allows cloud use and that the pinned manifest lists (mode ``edit``), under the profile's per-job
+limit, with no image, one counted provider call and no repair. A failed, refused, over-limit or
+unverified call has no reply (``sam_concept_vlm_failed``); a reply that does not validate keeps
+its owned raw response (``sam_concept_reply_invalid``). Nothing falls back to another provider.
+
+A translation is not a verdict, so it needs no ``verification.attesting_providers`` entry; but a
+count route that attests is bound to a qualification report naming its translator, and no report
+can name a cloud translator in this build, so the loader refuses ``use: attest`` with a cloud
+concept provider and ``count_qualification`` refuses to build such a route identity.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from threading import Lock
+from typing import TYPE_CHECKING, Any, Final, Protocol
+
+from image_correction.call_limits import admits
+from image_correction.generation_reference_verification import VerifierReply
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.qwen_client import (
+    LocalImageAttachment,
+    OwnedRawResponse,
+    QwenClientError,
+    QwenValidatedResult,
+)
+from image_correction.sam_count_route import SAM_CONCEPT_REVISION
+from image_correction.vlm_prompts import RenderedVlmPrompt
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
+
+if TYPE_CHECKING:
+    from image_correction.config import ResolvedRuntimeSettings
+
+# Protocol-bound: the stage name of the owned raw response and the Claude ledger call-id prefix.
+CONCEPT_CALL_STAGE: Final = "sam_concept"
+CLAUDE_SAM_CONCEPT_CALL_PREFIX: Final = "claude-sam-concept"
+# Protocol-bound closed codes of a call that never reached (or never got) a reply.
+CODE_NOT_BOUND: Final = "sam_concept_job_not_bound"
+CODE_IMAGE_REFUSED: Final = "sam_concept_image_refused"
+CODE_CALL_CAP: Final = "sam_concept_call_cap_reached"
+CODE_REPLY_INVALID: Final = "sam_concept_reply_invalid"
+CODE_PROVIDER_FAILED: Final = "sam_concept_provider_failed"
+CODE_NOT_ADMITTED: Final = "sam_concept_job_not_admitted"
+
+
+class ConceptVerifier(Protocol):
+    """The metered text call of a cloud provider (``ClaudeReferenceVerifier`` with the
+    ``sam_concept`` role, or ``GeminiGenerationVerifier`` on the ``sam_concept`` stage)."""
+
+    model_id: str
+
+    def admission_refusal(
+        self, *, allow_cloud: bool, original_prompt_sha256: str
+    ) -> str | None: ...
+
+    def __call__(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[Any],
+        owner_run_id: str,
+        response_schema: Mapping[str, Any],
+        timeout_seconds: float,
+    ) -> VerifierReply: ...
+
+
+class JobCallCounter:
+    """Concept calls booked per job across the clients of one factory (thread-safe).
+
+    The provider ledger enforces the window's own limits; this counter enforces the profile's
+    ``concept_max_calls_per_job`` for every provider the same way, before the call is sent. A
+    call is booked when it is attempted, so a failed call still counts."""
+
+    def __init__(self, limit: int | None) -> None:
+        self._limit = limit
+        self._lock = Lock()
+        self._spent: dict[str, int] = {}
+
+    def reserve(self, job_id: str) -> bool:
+        with self._lock:
+            spent = self._spent.get(job_id, 0)
+            if not admits(spent + 1, self._limit):
+                return False
+            self._spent[job_id] = spent + 1
+            return True
+
+    def spent(self, job_id: str) -> int:
+        with self._lock:
+            return self._spent.get(job_id, 0)
+
+
+@dataclass(frozen=True, slots=True)
+class _Job:
+    job_id: str
+    allow_cloud: bool
+    original_prompt_sha256: str
+
+
+class CloudConceptClient:
+    """A cloud provider behind ``ConceptClient.request_validated`` for one read of one job."""
+
+    def __init__(
+        self, *, provider_id: str, verifier: ConceptVerifier, counter: JobCallCounter
+    ) -> None:
+        if provider_id not in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
+            raise ValueError("a cloud concept client serves claude or gemini")
+        self.provider_id = provider_id
+        self._verifier = verifier
+        self._counter = counter
+        self._job: _Job | None = None
+
+    def bind_job(
+        self, *, job_id: str, allow_cloud: bool, original_prompt_sha256: str | None
+    ) -> None:
+        """Name the job whose calls this client books (a later call needs it admitted)."""
+
+        self._job = (
+            _Job(job_id, allow_cloud, original_prompt_sha256)
+            if type(original_prompt_sha256) is str and original_prompt_sha256 and job_id
+            else None
+        )
+
+    def request_validated(
+        self,
+        *,
+        prompt: RenderedVlmPrompt,
+        images: Sequence[LocalImageAttachment],
+        owner_run_id: str,
+        validator: Callable[[Mapping[str, Any]], Any],
+        expected_schema: Mapping[str, Any] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> QwenValidatedResult[Any]:
+        """One counted provider call over the ENTITY text; no repair, no retry."""
+
+        job = self._job
+        if job is None:
+            raise _error(CODE_NOT_BOUND)
+        if images:
+            # Safety-bound: only the ENTITY text leaves the machine, never an image.
+            raise _error(CODE_IMAGE_REFUSED)
+        if expected_schema is None or timeout_seconds is None:
+            raise _error(CODE_NOT_BOUND)
+        if (
+            self._verifier.admission_refusal(
+                allow_cloud=job.allow_cloud, original_prompt_sha256=job.original_prompt_sha256
+            )
+            is not None
+        ):
+            raise _error(CODE_NOT_ADMITTED)
+        if not self._counter.reserve(job.job_id):
+            raise _error(CODE_CALL_CAP)
+        try:
+            reply = self._verifier(
+                system_text=prompt.system_text,
+                user_text=prompt.user_text,
+                images=(),
+                owner_run_id=job.job_id,
+                response_schema=expected_schema,
+                timeout_seconds=timeout_seconds,
+            )
+        except Exception:  # Any provider fault, a ReferenceVerifierError included, fails the call.
+            raise _error(CODE_PROVIDER_FAILED) from None
+        try:
+            encoded = reply.content.encode("utf-8")
+        except UnicodeEncodeError:
+            raise _error(CODE_PROVIDER_FAILED) from None
+        if hashlib.sha256(encoded).hexdigest() != reply.sha256:
+            raise _error(CODE_PROVIDER_FAILED)
+        raw = OwnedRawResponse(
+            owner_run_id=owner_run_id,
+            stage=CONCEPT_CALL_STAGE,
+            content=reply.content,
+            sha256=reply.sha256,
+            utf8_bytes=len(encoded),
+            response_id=None,
+            model=self._verifier.model_id,
+            finish_reason="stop",
+            model_identity=self._verifier.model_id,
+            provider_id=self.provider_id,
+            request_sha256=_request_sha256(self.provider_id, self._verifier.model_id, prompt),
+            call_id_sha256=hashlib.sha256((reply.call_id or "").encode("utf-8")).hexdigest(),
+            prompt_revision=SAM_CONCEPT_REVISION,
+            identity_verified=True,
+        )
+        try:
+            payload = loads_bounded(reply.content, max_depth=MAX_STORED_JSON_DEPTH)
+            if not isinstance(payload, dict):
+                raise ValueError("the concept reply is not a JSON object")
+            value = validator(payload)
+        except Exception:
+            raise _error(CODE_REPLY_INVALID, raw=(raw,)) from None
+        return QwenValidatedResult(value, (raw,), False)
+
+
+def _error(code: str, *, raw: Sequence[OwnedRawResponse] = ()) -> QwenClientError:
+    return QwenClientError(code, "The cloud concept call failed.", raw_responses=raw)
+
+
+def _request_sha256(provider_id: str, model_id: str, prompt: RenderedVlmPrompt) -> str:
+    return hashlib.sha256(
+        "\x00".join(
+            (provider_id, model_id, SAM_CONCEPT_REVISION, prompt.system_text, prompt.user_text)
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def cloud_translator_identity(resolved: ResolvedRuntimeSettings) -> dict[str, Any]:
+    """The identity a cloud concept provider is held to (provider, model, booked role or stage).
+
+    It names the translator in a reading's concept record. It is not a qualified route identity:
+    ``count_qualification`` refuses a cloud translator, so nothing attests with it."""
+
+    sam = _sam_block(resolved)
+    provider = sam.concept_provider_id
+    if provider == PROVIDER_CLAUDE and resolved.settings.claude is not None:
+        return {"provider_id": provider, "model_id": resolved.settings.claude.model_id}
+    gemini = resolved.settings.gemini_vlm
+    if provider == PROVIDER_GEMINI and gemini is not None:
+        return {"provider_id": provider, "model_id": gemini.model}
+    raise ValueError("the sam concept provider is not a configured cloud provider")
+
+
+def _sam_block(resolved: ResolvedRuntimeSettings) -> Any:
+    block = resolved.settings.count_verification
+    sam = None if block is None else block.sam
+    if sam is None or sam.concept_provider_id is None:
+        raise ValueError("count_verification.sam with concept_provider_id is required")
+    return sam
+
+
+def cloud_concept_client_factory(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    claude_client_factory: Any = None,
+    gemini_client_factory: Any = None,
+    secret_loader: Any = None,
+) -> Callable[[], Any]:
+    """A factory of one fresh, unbound cloud concept client per read, over one shared counter.
+
+    Composition is inert (no credential read, nothing sent). The returned callable is a context
+    manager factory, the shape ``SamCountRouteReader`` takes; the entered client still needs
+    ``bind_job``. A profile that does not enable the provider's window or role is refused."""
+
+    sam = _sam_block(resolved)
+    provider = sam.concept_provider_id
+    cap = sam.concept_max_calls_per_job
+    verifier: ConceptVerifier
+    if provider == PROVIDER_GEMINI:
+        from image_correction.gemini_generation_verifiers import (
+            gemini_generation_verifier_from_settings,
+        )
+        from image_correction.gemini_vlm_settings import GEMINI_SAM_CONCEPT_STAGE
+
+        verifier = gemini_generation_verifier_from_settings(
+            resolved,
+            stage=GEMINI_SAM_CONCEPT_STAGE,
+            client_factory=gemini_client_factory,
+            secret_loader=secret_loader,
+            role_cap=cap,
+        )
+    elif provider == PROVIDER_CLAUDE:
+        from image_correction.claude_call_ledger import ClaudeCallLedger
+        from image_correction.claude_reference_verifier import (
+            claude_reference_verifier_from_settings,
+        )
+        from image_correction.claude_settings import CLAUDE_SAM_CONCEPT_ROLE
+
+        claude = resolved.settings.claude
+        if claude is None:
+            raise ValueError("a claude sam concept provider needs the claude block")
+        verifier = claude_reference_verifier_from_settings(
+            resolved,
+            ledger=ClaudeCallLedger(resolved.project_paths, claude.ledger),
+            client_factory=claude_client_factory,
+            secret_loader=secret_loader,
+            role=CLAUDE_SAM_CONCEPT_ROLE,
+            call_prefix=CLAUDE_SAM_CONCEPT_CALL_PREFIX,
+            job_mode="edit",
+            prompt_revision=SAM_CONCEPT_REVISION,
+        )
+    else:
+        raise ValueError("the sam concept provider is not a cloud provider")
+    counter = JobCallCounter(cap)
+
+    @contextmanager
+    def owned() -> Iterator[CloudConceptClient]:
+        yield CloudConceptClient(provider_id=provider, verifier=verifier, counter=counter)
+
+    return owned
+
+
+__all__ = [
+    "CLAUDE_SAM_CONCEPT_CALL_PREFIX",
+    "CODE_CALL_CAP",
+    "CONCEPT_CALL_STAGE",
+    "CloudConceptClient",
+    "ConceptVerifier",
+    "JobCallCounter",
+    "cloud_concept_client_factory",
+    "cloud_translator_identity",
+]

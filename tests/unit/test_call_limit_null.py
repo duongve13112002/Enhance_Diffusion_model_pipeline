@@ -786,10 +786,20 @@ def test_the_committed_profile_keeps_finite_numbers_and_no_shared_profile_is_unl
         # The two gemini stage limits (decision 457, T-VLM-GAPS-1A) are explicit ``null`` in every
         # committed profile: the window ledger already caps the calls, so the per-job leaf is
         # declared unlimited rather than invented.
-        unlimited = {"max_window_calls", "gemini_max_calls_per_job", "judge_max_calls_per_job"}
+        # T-VLM-GAPS-1B (decision 555): ``concept_max_calls_per_job`` and the reference verifier's
+        # ``max_calls_per_job`` are explicit ``null`` in every committed profile that declares
+        # them (the line says "decision 555; null = unlimited"), for the same reason.
+        unlimited = {
+            "max_window_calls",
+            "gemini_max_calls_per_job",
+            "judge_max_calls_per_job",
+            "concept_max_calls_per_job",
+        }
         for key in sorted(set(CALL_LIMIT_KEYS) - unlimited):
             for line in text.splitlines():
                 stripped = line.strip()
+                if "(decision 555); null = unlimited" in stripped:
+                    continue
                 if stripped.startswith(f"{key}:"):
                     value = stripped.split(":", 1)[1].split("#")[0].strip()
                     assert value.casefold() not in {"null", "none", "~", ""}, (name.name, stripped)
@@ -1468,13 +1478,22 @@ PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
 # ``vlm.enhancement.gemini_max_calls_per_job`` and ``correction.references.judge_max_calls_per_job``
 # (explicit ``null`` in every committed profile): excluded the same way, pinned per stack by
 # test_the_gemini_stage_limits_of_every_shipped_stack_are_explicitly_unlimited below.
+# T-VLM-GAPS-1B (decision 555 part 1B) added the required leaf ``generation_pipeline.retrieval.
+# reference_verification.max_calls_per_job`` (explicit ``null``) and the ``sam_concept`` row of
+# ``claude.role_inference`` to the committed profiles that carry them: excluded here the same way
+# (both are pinned per stack by test_the_reference_verifier_limit_of_every_shipped_stack_is_
+# explicitly_unlimited below).
 _CAPTURE_LEAF = {
     "requirement_planner": {"schema_failure_capture", "audit_provider_id", "audit_failure_capture"},
     "vlm": {"enhancement": {"provider_id", "gemini_max_calls_per_job"}},
     "correction": {"references": {"judge_max_calls_per_job"}},
 }
 _GRANTED_ROLES = {
-    "claude": {"escalation": {"primary_vlm_arm": {"granted_roles"}}},
+    "claude": {
+        "escalation": {"primary_vlm_arm": {"granted_roles"}},
+        "role_inference": {"sam_concept"},
+    },
+    "generation_pipeline": {"retrieval": {"reference_verification": {"max_calls_per_job"}}},
     **_CAPTURE_LEAF,
 }
 
@@ -1518,9 +1537,28 @@ def test_the_gemini_stage_limits_of_every_shipped_stack_are_explicitly_unlimited
         assert settings.correction.references.judge_max_calls_per_job is None
 
 
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_reference_verifier_limit_of_every_shipped_stack_is_explicitly_unlimited(
+    name: str,
+) -> None:
+    pipeline = STACKS[name]().generation_pipeline
+    if pipeline is None:
+        pytest.skip("this stack carries no generation pipeline")
+    assert pipeline.retrieval.reference_verification.max_calls_per_job is None
+    assert STACKS[name]().claude.role_inference.sam_concept is not None
+
+
 @pytest.mark.parametrize("name", sorted(PRE_UNTRUSTED_STACK_SHA256))
 def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> None:
-    exclude = {**_GRANTED_ROLES, "generation_pipeline": {"retrieval": {"untrusted_ledger"}}}
+    exclude = {
+        **_GRANTED_ROLES,
+        "generation_pipeline": {
+            "retrieval": {
+                "untrusted_ledger": True,
+                "reference_verification": {"max_calls_per_job"},
+            }
+        },
+    }
     dump = STACKS[name]().model_dump_json(exclude=exclude)
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == PRE_UNTRUSTED_STACK_SHA256[name]

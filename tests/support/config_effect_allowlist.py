@@ -697,8 +697,19 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
                 "concept_select_primary",
                 "reference_verify_primary",
                 "model_memory_confirm",
+                "sam_concept",
             )
         ),
+    ),
+    *_mapping(
+        "concept_provider_clients.py",
+        "cloud_concept_client_factory",
+        (
+            "decision 555 (1B): the sam block is read through the untyped helper _sam_block; its "
+            "concept_max_calls_per_job is the JobCallCounter limit and the Gemini role cap of the "
+            "cloud concept client"
+        ),
+        ("config.SamCountRouteSettings.concept_max_calls_per_job",),
     ),
     *_mapping(
         "claude_call_ledger.py",

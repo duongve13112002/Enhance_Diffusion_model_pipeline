@@ -1595,6 +1595,14 @@ def _translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
     verification request parameters (the call leases the verification client)."""
 
     selection = settings.verification
+    sam = None if settings.count_verification is None else settings.count_verification.sam
+    if sam is not None and sam.concept_provider_id not in {None, PROVIDER_LOCAL}:
+        # Decision 555 (1B): a cloud translator is built and tested with doubles, but no report
+        # can name it yet, so no route identity (and no attestation) exists for it.
+        raise CountQualificationError(
+            "the sam route's English concept is converted by the local verifier only "
+            "(a cloud concept provider cannot be qualified in this build)"
+        )
     if selection.provider_id != PROVIDER_LOCAL:
         raise CountQualificationError(
             "the sam route's English concept is converted by the local verifier only"

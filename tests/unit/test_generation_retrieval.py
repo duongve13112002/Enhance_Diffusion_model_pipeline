@@ -139,6 +139,7 @@ REFERENCE_VERIFICATION: dict[str, Any] = {
     # The shared fixture is the 286b baseline (no refill); the refill tests set their own value.
     "provider_id": "local",
     "max_refills_per_concept": 0,
+    "max_calls_per_job": None,
 }
 
 

@@ -88,6 +88,8 @@ SAM_BLOCK = {
     "timeout_seconds": 60.0,
     "concept_timeout_seconds": 30.0,
     "concept_copy_max_distance": 1,
+    "concept_provider_id": "local",
+    "concept_max_calls_per_job": None,
 }
 REPORT = "runs/count/sam.json"
 SIDE = 4
@@ -518,6 +520,8 @@ def test_the_concept_timeout_belongs_exactly_to_a_reading_sam_route() -> None:
     source_only = yaml.safe_load((ROOT / PROFILE).read_text(encoding="utf-8"))
     source_only["count_verification"]["sam"]["concept_timeout_seconds"] = 30.0
     source_only["count_verification"]["sam"]["concept_copy_max_distance"] = 1
+    source_only["count_verification"]["sam"]["concept_provider_id"] = "local"
+    source_only["count_verification"]["sam"]["concept_max_calls_per_job"] = None
     with pytest.raises(ValidationError, match="concept_timeout_seconds"):
         runtime(source_only)
 

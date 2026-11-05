@@ -542,6 +542,16 @@
     "reason": "Knowledge-service concept-pool response: read under the configured byte cap, then decoded at the request-wire depth with duplicate keys and non-finite constants refused; any failure maps to a closed pool error code. R3-ROUTE-A-W2."
   },
   {
+    "file": "concept_provider_clients.py",
+    "function": "request_validated",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(reply.content, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The cloud SAM concept reply text (decision 555 part 1B) uses the shared bounded JSON guard before the concept validator; a depth refusal or any invalid shape ends as the closed reply_invalid code with the raw reply kept for the ledger (fail closed, never a concept)."
+  },
+  {
     "file": "concept_retrieval_client.py",
     "function": "_error_code",
     "parser": "loads_bounded",

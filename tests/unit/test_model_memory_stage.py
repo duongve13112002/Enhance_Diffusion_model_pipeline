@@ -619,12 +619,13 @@ def test_a_local_confirmer_without_its_stage_is_refused() -> None:
 
 
 def test_a_provider_without_an_adapter_is_refused_by_name() -> None:
-    with pytest.raises(ClaudeSetupError, match="confirmer 'gemini' has no adapter"):
+    # Decision 555 (1B) gave gemini an adapter, so a still-unknown family stands for the rule.
+    with pytest.raises(ClaudeSetupError, match="confirmer 'openai' has no adapter"):
         model_memory_stage_from_settings(
             settings_stub(
                 "on",
                 confirmer_stub("local", "qwen35-2b", "audit"),
-                confirmer_stub("gemini", "gemini-x"),
+                confirmer_stub("openai", "gpt-x"),
             ),
             stage_contexts={"audit": lambda: None},
             ledger=None,

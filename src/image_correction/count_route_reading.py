@@ -422,7 +422,8 @@ class SamCountRouteReader:
     SOURCE when a relative row needs it. Every SAM answer is held to the qualified identity
     (``count_on_image``). A failed concept call or SAM call is ``count_route_call_failed``;
     a refused concept (the copy guard's included) or an unclean count is a measured reading
-    that never attests.
+    that never attests. The concept client is the local verification VLM or, by the profile's
+    ``concept_provider_id`` (decision 555, 1B), a counted cloud translator bound to the job.
     """
 
     def __init__(
@@ -462,13 +463,22 @@ class SamCountRouteReader:
         deadline_monotonic: float | None = None,
         original_prompt_sha256: str | None = None,
     ) -> CountRouteReadings:
-        del planner_provider_id, planner_model_id, allow_cloud  # Local counter, no planner.
-        del original_prompt_sha256
+        del planner_provider_id, planner_model_id  # No planner: SAM counts, a VLM translates.
         items = tuple(rows)
         if not items:
             return CountRouteReadings((), COUNT_ROUTE_ROW_UNMEASURED)
+        # ``allow_cloud`` and the original-prompt digest reach only a cloud concept client (decision
+        # 555, 1B); the local one ignores them.
         return await asyncio.to_thread(
-            self._read, job_id, service_id, items, source, candidate, deadline_monotonic
+            self._read,
+            job_id,
+            service_id,
+            items,
+            source,
+            candidate,
+            deadline_monotonic,
+            allow_cloud,
+            original_prompt_sha256,
         )
 
     def _read(
@@ -479,7 +489,10 @@ class SamCountRouteReader:
         source: ImagePayload,
         candidate: ImagePayload,
         deadline_monotonic: float | None,
+        allow_cloud: bool = False,
+        original_prompt_sha256: str | None = None,
     ) -> CountRouteReadings:
+        from image_correction.concept_provider_clients import CloudConceptClient
         from image_correction.count_claims import claim_languages
         from image_correction.count_qualification import SAM_FAILED_CALLS
         from image_correction.sam_count_route import (
@@ -519,6 +532,12 @@ class SamCountRouteReader:
                 if self._concept_client is None:
                     raise RuntimeError("no concept client")
                 with self._concept_client() as client:
+                    if isinstance(client, CloudConceptClient):
+                        client.bind_job(
+                            job_id=job_id,
+                            allow_cloud=allow_cloud,
+                            original_prompt_sha256=original_prompt_sha256,
+                        )
                     for key in converted:
                         concept_of(key, client)
             except Exception:  # The VLM could not start or stop: every unread concept fails.

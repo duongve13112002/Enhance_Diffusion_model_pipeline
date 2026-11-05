@@ -401,7 +401,12 @@ EXPECTED_PROFILE_DIGESTS = {
     # ``vlm.enhancement.gemini_max_calls_per_job`` and
     # ``correction.references.judge_max_calls_per_job`` leaves (explicit ``null``) moved all
     # nine pins alone; LIMIT_LEAVES_PREVIOUS below holds the pins before them (dev 9ce1b288...).
-    "configs/dev.yaml": "d9cc3eac65779f821fa250d9ad373603ef294e029196e999858182c94cf31eb7",
+    # T-VLM-GAPS-1B (decision 555 part 1B): the required ``generation_pipeline.retrieval.
+    # reference_verification.max_calls_per_job`` (``null``) and the ``sam_concept`` row of
+    # ``claude.role_inference`` moved dev and linux-h200 alone (the other seven profiles carry
+    # neither a generation pipeline nor a Claude block and keep their pins);
+    # GAPS_1B_PREVIOUS below holds the pins before them (dev d9cc3eac...).
+    "configs/dev.yaml": "ea5c6f3e8ebfc2a6a4e1b9477cdf4892065529c893f1490e1d63b19ead4c6d0c",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -449,7 +454,8 @@ EXPECTED_PROFILE_DIGESTS = {
     # T-RETRIEVAL-UNTRUSTED: as dev, the ``untrusted_ledger`` block alone (485334e3... is the
     # previous digest; deleting the key reproduces it).
     # Decision 540: as dev (58370e75... is the previous digest).
-    "configs/linux-h200.yaml": "c691729c4fbe634d067e91cd0edd4746afe21c8f500ac03f6f4a3771e9f0d75a",
+    # T-VLM-GAPS-1B: as dev (c691729c... is the previous digest).
+    "configs/linux-h200.yaml": "977e46d933bdc1bdbcabfe32855bb0fa287275db959cdd61e6aa6a40833cb06c",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -640,9 +646,32 @@ AUDIT_LEAVES_PREVIOUS = {
 _AUDIT_LEAVES = ("audit_provider_id", "audit_failure_capture")
 
 
+# T-VLM-GAPS-1B (decision 555 part 1B): the pins of dev and linux-h200 before the required
+# ``generation_pipeline.retrieval.reference_verification.max_calls_per_job`` leaf (``null``) and
+# the ``sam_concept`` row of ``claude.role_inference``, which moved those two pins and nothing
+# else. Deleting both from each resolved identity payload reproduces these.
+GAPS_1B_PREVIOUS = {
+    "configs/dev.yaml": "d9cc3eac65779f821fa250d9ad373603ef294e029196e999858182c94cf31eb7",
+    "configs/linux-h200.yaml": "c691729c4fbe634d067e91cd0edd4746afe21c8f500ac03f6f4a3771e9f0d75a",
+}
+
+
+def _drop_gaps_1b_leaves(payload: dict) -> None:
+    """Delete the decision-555 part 1B leaves, as every pin below predates them."""
+
+    pipeline = payload.get("generation_pipeline")
+    if pipeline is not None:
+        del pipeline["retrieval"]["reference_verification"]["max_calls_per_job"]
+    # A profile without a Claude block (the seven example profiles) has no table to strip.
+    claude = payload.get("claude")
+    if claude is not None:
+        del claude["role_inference"]["sam_concept"]
+
+
 def _drop_limit_leaves(payload: dict) -> None:
     """Delete the two decision-457 limit leaves, as the pins before them predate both."""
 
+    _drop_gaps_1b_leaves(payload)
     del payload["vlm"]["enhancement"]["gemini_max_calls_per_job"]
     # An inert (``off``) references block is omitted from the identity payload, so it may be absent.
     references = payload["correction"].get("references")
@@ -790,6 +819,19 @@ def test_the_limit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     _drop_limit_leaves(payload)
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
     assert before == LIMIT_LEAVES_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
+
+
+@pytest.mark.parametrize("profile", sorted(GAPS_1B_PREVIOUS))
+def test_the_gaps_1b_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
+    settings = load_runtime_settings(profile, ROOT).settings
+    payload = runtime_settings_identity_payload(settings)
+    verification = payload["generation_pipeline"]["retrieval"]["reference_verification"]
+    assert verification["provider_id"] == "local"
+    assert verification["max_calls_per_job"] is None
+    assert "sam_concept" in payload["claude"]["role_inference"]
+    _drop_gaps_1b_leaves(payload)
+    before = hashlib.sha256(_canonical_json(payload)).hexdigest()
+    assert before == GAPS_1B_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
 
 
 def test_the_sglang_profile_loads_with_its_runtime_specific_prompt_contract() -> None:

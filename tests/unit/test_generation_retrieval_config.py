@@ -651,6 +651,7 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
         reply_excerpt_bytes=2048,
         provider_id="claude",
         max_refills_per_concept=3,
+        max_calls_per_job=7,
     ).reference_verification
     assert settings.model_dump(mode="json") == {
         "mode": "off",
@@ -663,6 +664,7 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
         "reply_excerpt_bytes": 2048,
         "provider_id": "claude",
         "max_refills_per_concept": 3,
+        "max_calls_per_job": 7,
     }
 
 
@@ -677,6 +679,13 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
         ({"max_refills_per_concept": 1.0}, "valid integer"),
         ({"max_refills_per_concept": True}, "valid integer"),
         ({"max_refills_per_concept": None}, "valid integer"),
+        # Decision 555 (1B): a limit is an integer of at least one or an explicit null; a bool,
+        # a float, a string and zero are never unlimited.
+        ({"max_calls_per_job": 0}, "greater than or equal to 1"),
+        ({"max_calls_per_job": -1}, "greater than or equal to 1"),
+        ({"max_calls_per_job": True}, "valid integer"),
+        ({"max_calls_per_job": 1.0}, "valid integer"),
+        ({"max_calls_per_job": "None"}, "valid integer"),
         ({"mode": "maybe"}, "Input should be"),
         ({"mode": True}, "Input should be"),
         ({"vlm_stage": "planner"}, "Input should be"),

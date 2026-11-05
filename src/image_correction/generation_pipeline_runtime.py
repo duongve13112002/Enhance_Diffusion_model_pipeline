@@ -204,7 +204,7 @@ from image_correction.requirement_planner import (
 from image_correction.route_a_evidence import RouteAPick
 from image_correction.verifier_attestation import configured_verifier_rule, verifier_may_attest
 from image_correction.visual_verifier import VisualVerifier
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 from image_correction.wait_limits import bounded_offset, bounded_wait
 
 if TYPE_CHECKING:
@@ -1696,8 +1696,9 @@ def model_memory_stage_from_settings(
     None when the block is absent or ``off``: nothing is composed, read or sent. An allowlist on
     the provider id: ``local`` leases the stage client the confirmer names (``vlm_stage``);
     ``claude`` composes the metered arm verifier under its own ledger role
-    (``model_memory_confirm``) and the admission rule of the arm; anything else (Gemini never
-    attests, decision 475) is refused by name, never served by another family. Inert: no
+    (``model_memory_confirm``) and the admission rule of the arm; ``gemini`` composes the Gemini
+    verifier of its ``model_memory`` stage (decision 555, 1B) with the admission rule of the
+    pinned job list; anything else is refused by name, never served by another family. Inert: no
     credential is read and nothing is sent here.
     """
 
@@ -1745,6 +1746,32 @@ def model_memory_stage_from_settings(
                     confirmer.timeout_seconds,
                 )
             )
+        elif confirmer.provider_id == PROVIDER_GEMINI:
+            # Lazy: the Gemini provider imports the SDK, so only a gemini profile pays for it.
+            from image_correction.gemini_generation_verifiers import (
+                gemini_generation_verifier_from_settings,
+            )
+            from image_correction.gemini_vlm_settings import GEMINI_MODEL_MEMORY_STAGE
+
+            # At most one Gemini confirmer exists (its model id is the window's), so its calls are
+            # one per cell: the pass's per-job limit divided over the confirmers (validated >= 1).
+            share = (
+                None
+                if block.max_calls_per_job is None
+                else block.max_calls_per_job // len(block.confirmers)
+            )
+            gemini = gemini_generation_verifier_from_settings(
+                resolved, stage=GEMINI_MODEL_MEMORY_STAGE, role_cap=share
+            )
+            handles.append(
+                ConfirmerHandle(
+                    confirmer.provider_id,
+                    confirmer.model_id,
+                    gemini,
+                    gemini.admission_refusal,
+                    confirmer.timeout_seconds,
+                )
+            )
         else:
             raise ClaudeSetupError(
                 f"vlm_provider_unavailable: model_memory_pass confirmer {confirmer.provider_id!r} "
@@ -1789,7 +1816,11 @@ def reference_verifier_from_settings(
     check = pipeline.retrieval.reference_verification
     if check.mode == "off":
         return qwen_reference_verifier(local_context), None
-    if check.provider_id in (PROVIDER_LOCAL, PROVIDER_CLAUDE) and not verifier_may_attest(
+    if check.provider_id in (
+        PROVIDER_LOCAL,
+        PROVIDER_CLAUDE,
+        PROVIDER_GEMINI,
+    ) and not verifier_may_attest(
         check.provider_id, resolved.settings.verification.attesting_providers
     ):
         # Decision 537, defence in depth beside the loader: an unlisted provider's reference
@@ -1803,6 +1834,19 @@ def reference_verifier_from_settings(
     if check.provider_id == PROVIDER_CLAUDE:
         verifier = claude_reference_verifier_from_settings(resolved, ledger=ledger)
         return verifier, verifier.admission_refusal
+    if check.provider_id == PROVIDER_GEMINI:
+        # Lazy: the Gemini provider imports the SDK, so only a gemini profile pays for it.
+        from image_correction.gemini_generation_verifiers import (
+            gemini_generation_verifier_from_settings,
+        )
+        from image_correction.gemini_vlm_settings import GEMINI_REFERENCE_VERIFY_STAGE
+
+        gemini = gemini_generation_verifier_from_settings(
+            resolved,
+            stage=GEMINI_REFERENCE_VERIFY_STAGE,
+            role_cap=check.max_calls_per_job,
+        )
+        return gemini, gemini.admission_refusal
     raise ClaudeSetupError(
         f"vlm_provider_unavailable: reference_verification.provider_id {check.provider_id!r} "
         "has no adapter in this build"

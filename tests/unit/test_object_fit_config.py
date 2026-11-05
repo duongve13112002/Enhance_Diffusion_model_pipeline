@@ -102,10 +102,14 @@ PRE_BLOCK_DIGESTS = {
     # gemini_max_calls_per_job`` and ``correction.references.judge_max_calls_per_job`` leaves
     # (``null``) moved all nine pins alone (proof in test_auto_reference_off_golden,
     # LIMIT_LEAVES_PREVIOUS; dev was 9ce1b288...).
-    "configs/dev.yaml": "d9cc3eac65779f821fa250d9ad373603ef294e029196e999858182c94cf31eb7",
+    # T-VLM-GAPS-1B (decision 555 part 1B): equals the current golden pin again; the required
+    # ``reference_verification.max_calls_per_job`` leaf and the ``sam_concept`` role_inference row
+    # moved dev and linux-h200 alone (dev was d9cc3eac..., linux-h200 c691729c... before; proof in
+    # test_auto_reference_off_golden, GAPS_1B_PREVIOUS).
+    "configs/dev.yaml": "ea5c6f3e8ebfc2a6a4e1b9477cdf4892065529c893f1490e1d63b19ead4c6d0c",
     # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
     # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
-    "configs/linux-h200.yaml": "c691729c4fbe634d067e91cd0edd4746afe21c8f500ac03f6f4a3771e9f0d75a",
+    "configs/linux-h200.yaml": "977e46d933bdc1bdbcabfe32855bb0fa287275db959cdd61e6aa6a40833cb06c",
     "configs/services/correction.example.yaml": (
         "b3a440e4c3be0e37255873233937a584385e9678c3887469a868f52bd4ac18b0"
     ),

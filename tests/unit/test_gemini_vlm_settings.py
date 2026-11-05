@@ -705,6 +705,9 @@ def test_the_stage_vocabulary_is_exactly_the_adopted_stages() -> None:
         "count",
         "prompt_enhancement",
         "reference_judge",
+        "reference_verify",
+        "model_memory",
+        "sam_concept",
     )
     settings = build()
     assert settings.stage_limit("concept_select") == 20
