@@ -45,10 +45,11 @@ from image_correction.requirement_ledger import (
 
 ORDER_CHECK_REVISION_V01: Final = "FOLD_ORDER_CHECK_V01"
 ORDER_CHECK_REVISION_V02: Final = "FOLD_ORDER_CHECK_V02"
-# The revision a runtime asks with (artifact-bound: the prompt text below is the artifact). V01
-# stays renderable by name so its records can be reproduced; the revision is part of the checker
-# request digest and of the evidence, so V01 and V02 records never mix.
-ORDER_CHECK_REVISION: Final = ORDER_CHECK_REVISION_V02
+ORDER_CHECK_REVISION_V03: Final = "FOLD_ORDER_CHECK_V03"
+# The revision a runtime asks with (artifact-bound: the prompt text below is the artifact). Older
+# revisions stay renderable by name so their records can be reproduced; the revision is part of
+# the checker request digest and of the evidence, so records of different revisions never mix.
+ORDER_CHECK_REVISION: Final = ORDER_CHECK_REVISION_V03
 ORDER_CHECK_STAGE: Final = "fold_order_check"
 # Protocol-bound wire limits of the checker prompt and reply (not a deployment choice): a reply
 # that flags more events or entities than this is never asked, so every event stays.
@@ -81,9 +82,28 @@ _ATTACHMENT_RULE: Final = (
 _SYSTEM_TEXT_V02: Final = _SYSTEM_TEXT_V01.replace(
     " Any language.", _ATTACHMENT_RULE + " Any language.", 1
 )
+
+# V03 = V01 plus one rule that replaces V02's punctuation cue by the meaning the decision itself
+# uses (decision 569: the added subject does the act and the original object stays): who performs
+# the act and on what. Commas and word order differ by language (ru and de require a comma before
+# every participial or relative clause), so they are named as no evidence; no per-language rule.
+_AGENT_RULE: Final = (
+    " Decide an act by who performs it and on what, never by punctuation or word order, which"
+    " differ by language. If the entity the sentence adds or places performs the act as part of"
+    " what it shows or does in the finished picture, the excerpt is a depiction, and what the act"
+    " touches stays in the picture (in add a child replacing a toy with a book, the child does"
+    " the replacing, so the toy is shown, not removed). If the act is a change that the"
+    " instruction itself asks the editor to make to the existing picture, with no pictured entity"
+    " performing it, the excerpt is an order (in add a vase, replacing the old one, the editor"
+    " removes the old vase)."
+)
+_SYSTEM_TEXT_V03: Final = _SYSTEM_TEXT_V01.replace(
+    " Any language.", _AGENT_RULE + " Any language.", 1
+)
 _SYSTEM_TEXTS: Final = {
     ORDER_CHECK_REVISION_V01: _SYSTEM_TEXT_V01,
     ORDER_CHECK_REVISION_V02: _SYSTEM_TEXT_V02,
+    ORDER_CHECK_REVISION_V03: _SYSTEM_TEXT_V03,
 }
 if set(_SYSTEM_TEXTS) != set(get_args(OrderCheckRevision)):
     raise RuntimeError("the order check revisions and the ledger evidence names diverged")

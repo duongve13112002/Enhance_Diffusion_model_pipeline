@@ -27,7 +27,12 @@ from common import resolve_in_root, sha256_file
 from fold_risks_live import Recorder, ledger_counts
 
 PROBE_IDS = frozenset(
-    {"FOLD-RISKS-CHECKER-PROBE-1", "FOLD-RISKS-CHECKER-PROBE-2", "FOLD-RISKS-CHECKER-PROBE-3"}
+    {
+        "FOLD-RISKS-CHECKER-PROBE-1",
+        "FOLD-RISKS-CHECKER-PROBE-2",
+        "FOLD-RISKS-CHECKER-PROBE-3",
+        "FOLD-RISKS-CHECKER-PROBE-4",
+    }
 )
 ROLES = ("order", "depiction", "unsure")
 
@@ -284,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--revision",
         required=True,
-        help="checker prompt revision to ask with (FOLD_ORDER_CHECK_V01 or FOLD_ORDER_CHECK_V02)",
+        help="checker prompt revision to ask with (FOLD_ORDER_CHECK_V01, _V02 or _V03)",
     )
     parser.add_argument("--only-ids", default="", help="comma list: run only these item ids")
     parser.add_argument("--skip-ids", default="", help="comma list: leave these item ids out")

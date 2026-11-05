@@ -130,6 +130,44 @@ def test_the_third_probe_is_pinned_and_matches_its_pre_registered_shape() -> Non
             assert 0 <= index < len(candidate.entities)
 
 
+PATH_4 = ROOT / "tests" / "fixtures" / "fold_risks_checker_probe_4.json"
+PROBE_4_SHA256 = "e826c665a74e2e443a45bb00e00a73b7b2afd9670f91abe1d685baaa0f6bf579"
+
+
+def test_the_fourth_probe_is_pinned_and_matches_its_pre_registered_shape() -> None:
+    assert hashlib.sha256(PATH_4.read_bytes()).hexdigest() == PROBE_4_SHA256
+    probe_id, rows = PROBE.load_probe_file(PATH_4, PROBE_4_SHA256)
+    assert probe_id == "FOLD-RISKS-CHECKER-PROBE-4"
+    assert len({row["id"] for row in rows}) == len(rows) == 60
+    assert [row["label"] for row in rows].count("depiction") == 30
+    subtypes = {s: [r["subtype"] for r in rows].count(s) for s in {r["subtype"] for r in rows}}
+    assert subtypes == {
+        "bare": 14, "clause": 6, "medium": 6, "reflection_story": 4,
+        "separated_participle": 18, "replace": 8, "add_replace": 4,
+    }  # fmt: skip
+    languages = {row["lang"] for row in rows}
+    assert len(languages) == 12 and {"ru", "de"} <= languages
+    for lang in ("ru", "de"):  # the mandatory-comma languages appear on both sides
+        assert {row["label"] for row in rows if row["lang"] == lang} == {"depiction", "order"}
+    earlier = {
+        r["segment"]
+        for path in (PATH, PATH_2, PATH_3)
+        for r in json.loads(path.read_text("utf-8"))["items"]
+    }
+    assert not earlier & {row["segment"] for row in rows}
+    # The rule examples of V02 and V03 (child, toy, book, vase) appear in no English item.
+    english = " ".join(row["segment"].lower() for row in rows if row["lang"] == "en")
+    assert not any(word in english for word in ("child", " toy", "book", "vase"))
+    for row in rows:
+        assert (row["label"] == "order") == ("expected_taken" in row)
+        candidate = PROBE.build_candidate(row)
+        spans = [(start, end) for start, end, _ in candidate.entities]
+        assert len(set(spans)) == len(spans)
+        assert all(end <= candidate.start or start >= candidate.end for start, end in spans)
+        for index in row.get("expected_taken", ()):
+            assert 0 <= index < len(candidate.entities)
+
+
 def test_select_items_keeps_the_file_order_and_refuses_unknown_ids() -> None:
     rows = items_2()
     assert [r["id"] for r in PROBE.select_items(rows, [], [])] == [r["id"] for r in rows]
@@ -267,7 +305,7 @@ def test_the_probe_refuses_a_cap_below_the_item_count_and_a_path_outside_the_roo
     assert stop.value.code == 2
     # An unknown revision stops before the profile is read (the profile does not exist here).
     with pytest.raises(SystemExit, match="--revision refused: unknown order check revision"):
-        PROBE.main(arguments(20, "o", "FOLD_ORDER_CHECK_V03"))
+        PROBE.main(arguments(20, "o", "FOLD_ORDER_CHECK_V04"))
     with pytest.raises(SystemExit, match="no probe item selected"):
         PROBE.main([*arguments(20, "o"), "--only-ids", "D01", "--skip-ids", "D01"])
     with pytest.raises(SystemExit) as missing:  # the revision is required, never defaulted

@@ -71,6 +71,7 @@ SHA = "a" * 64
 MAX_BYTES = 1_048_576
 V01_TEXT_SHA256 = "07a108277abb91266a7a6982ae97169bafe0222bbe9c8fe7688560f78034e126"
 V02_TEXT_SHA256 = "dc8c2cb01a6001ed538fe974a5cd50d0176ae01744b240ae5aacb692ed69585a"
+V03_TEXT_SHA256 = "ebbe765cd59f617ba42b310093ab8be3cdd97adbae13131137e97c4cf1ae85e7"
 
 
 def payload_for(prompt: str, specs: tuple[Spec, ...]) -> RequirementPlannerPayload:
@@ -577,7 +578,7 @@ def test_render_refuses_zero_or_too_many_candidates_and_oversized_entity_lists()
 
 def test_the_rendered_request_is_text_only_and_bound_to_its_revision() -> None:
     rendered = render_order_check(ONE)
-    assert rendered.prompt_revision == "FOLD_ORDER_CHECK_V02" == ORDER_CHECK_REVISION
+    assert rendered.prompt_revision == "FOLD_ORDER_CHECK_V03" == ORDER_CHECK_REVISION
     assert rendered.candidates == ONE
     body = json.loads(
         rendered.user_text.split("\nOUTPUT_SCHEMA:\n")[0].removeprefix("CANDIDATES:\n")
@@ -609,8 +610,28 @@ def test_v02_is_v01_plus_the_one_attachment_rule_and_both_stay_renderable() -> N
     assert hashlib.sha256(v02.system_text.encode()).hexdigest() == V02_TEXT_SHA256
 
 
+def test_v03_is_v01_plus_the_one_agent_rule_and_all_revisions_stay_renderable() -> None:
+    v01 = render_order_check(ONE, revision="FOLD_ORDER_CHECK_V01")
+    v02 = render_order_check(ONE, revision="FOLD_ORDER_CHECK_V02")
+    v03 = render_order_check(ONE, revision="FOLD_ORDER_CHECK_V03")
+    assert v03.prompt_revision == "FOLD_ORDER_CHECK_V03"
+    assert v01.user_text == v03.user_text and v01.response_schema == v03.response_schema
+    assert len({v01.sha256, v02.sha256, v03.sha256}) == 3
+    head, tail = v01.system_text.split(" Any language.")
+    assert v03.system_text.startswith(head) and v03.system_text.endswith(" Any language." + tail)
+    added = v03.system_text[len(head) : -len(" Any language." + tail)]
+    # The rule decides by who performs the act and says punctuation and word order are no cue;
+    # V02's punctuation cue is gone. No per-language rule or word list (decision 569, S27).
+    assert "who performs it and on what" in added
+    assert "never by punctuation or word order" in added
+    assert "set off" not in added and "comma" not in added
+    assert not any(ord(char) > 127 for char in v03.system_text)
+    assert hashlib.sha256(v03.system_text.encode()).hexdigest() == V03_TEXT_SHA256
+    assert hashlib.sha256(v02.system_text.encode()).hexdigest() == V02_TEXT_SHA256
+
+
 def test_an_unknown_revision_is_refused_not_mapped_to_another_text() -> None:
-    for name in ("FOLD_ORDER_CHECK_V03", "FOLD_ORDER_CHECK_V0", "", "v02"):
+    for name in ("FOLD_ORDER_CHECK_V04", "FOLD_ORDER_CHECK_V0", "", "v03"):
         with pytest.raises(ValueError, match="unknown order check revision"):
             render_order_check(ONE, revision=name)
 
@@ -670,7 +691,7 @@ async def test_a_completed_check_reports_confirmed_and_binds_the_reply_hash() ->
 async def test_the_evidence_names_the_revision_that_was_asked_and_the_prompt_sent() -> None:
     text = reply({"candidate": 0, "role": "order", "taken": [0]})
     now = asyncio.get_running_loop().time()
-    for revision in ("FOLD_ORDER_CHECK_V01", "FOLD_ORDER_CHECK_V02"):
+    for revision in ("FOLD_ORDER_CHECK_V01", "FOLD_ORDER_CHECK_V02", "FOLD_ORDER_CHECK_V03"):
         checker = Checker([text])
         run_ = await run_order_check(
             checker,
@@ -715,10 +736,11 @@ def test_the_evidence_serialisation_omits_an_absent_revision_and_refuses_an_unkn
         "elapsed_ms": 3,
     }
     assert "prompt_revision" not in OrderCheckEvidence(**base).model_dump(mode="json")
-    named = OrderCheckEvidence(**base, prompt_revision="FOLD_ORDER_CHECK_V02")
-    assert named.model_dump(mode="json")["prompt_revision"] == "FOLD_ORDER_CHECK_V02"
+    for name in ("FOLD_ORDER_CHECK_V02", "FOLD_ORDER_CHECK_V03"):
+        named = OrderCheckEvidence(**base, prompt_revision=name)
+        assert named.model_dump(mode="json")["prompt_revision"] == name
     with pytest.raises(ValidationError):
-        OrderCheckEvidence(**base, prompt_revision="FOLD_ORDER_CHECK_V03")
+        OrderCheckEvidence(**base, prompt_revision="FOLD_ORDER_CHECK_V04")
 
 
 @pytest.mark.asyncio

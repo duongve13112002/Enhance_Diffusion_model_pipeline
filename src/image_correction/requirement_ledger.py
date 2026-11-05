@@ -397,7 +397,7 @@ OrderCheckOutcome = Literal[
 ]
 # The checker prompt revisions a record can name (``fold_order_check`` keeps the texts and
 # asserts it offers exactly these names).
-OrderCheckRevision = Literal["FOLD_ORDER_CHECK_V01", "FOLD_ORDER_CHECK_V02"]
+OrderCheckRevision = Literal["FOLD_ORDER_CHECK_V01", "FOLD_ORDER_CHECK_V02", "FOLD_ORDER_CHECK_V03"]
 
 
 class OrderCheckEvidence(LedgerModel):

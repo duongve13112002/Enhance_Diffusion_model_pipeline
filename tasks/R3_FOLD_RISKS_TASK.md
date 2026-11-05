@@ -529,24 +529,122 @@ Order `taken` as expected: 29 of 29 orders answered `order`. The shape that fail
 
 `<ROOT>/configs/evaluation/zz-fold-risks-haiku-probe-3.local.yaml` (the only derived profile created this turn); `<ROOT>/runs/claude-provider/call-ledger-fold-risks-probe-3.sqlite3` and `evidence-fold-risks-probe-3/`; `<ROOT>/runs/r3-fold-risks/haiku-probe3-smoke/` and `haiku-probe3/`; the stray worktree copy `configs/evaluation/zz-fold-risks-qwen.local.yaml` (shell delete blocked earlier). Tracked changes of this turn: `src/image_correction/fold_order_check.py`, `src/image_correction/requirement_ledger.py`, `scripts/r3_a0/fold_risks_probe.py`, `tests/unit/test_fold_order_check.py`, `tests/unit/test_fold_risks_probe.py`, `tests/fixtures/fold_risks_checker_probe_3.json`, this file. Docs: none mention the checker revision; the PM updates docs at acceptance.
 
-## AUTO PROGRESS 2026-11-06T00:50:33+07:00 (PreCompact, trigger=auto)
+## V03 (2026-11-06; decisions 562, 563, 569, 570; R-261, R-236; checker V03, probe 4, end-to-end rerun, adoption check)
+
+The PM accepted the V02 root cause. This is the **last checker iteration before the PM goes to the user** (fix-round cap, decision 336): if V03 fails its gate, stop, keep every profile `off`, report. Step 0: a code brief with explicit steps, a named configuration impact and named approvals; executed directly as the earlier briefs of this task were.
+
+### Pre-registration (written BEFORE any V03 call; nothing below may change after the first call)
+
+- **V03 text.** `FOLD_ORDER_CHECK_V03` = the 712-character V01 system text (sha256 `07a10827…8e126`, unchanged) plus ONE rule inserted before "Any language.". It states decision 569's meaning by the agent, not by commas or adjacency: decide an act by who performs it and on what, never by punctuation or word order (which differ by language). If the entity the sentence adds or places performs the act as part of what it shows or does in the finished picture, the excerpt is a depiction and what the act touches stays in the picture; if the act is a change the instruction itself asks the editor to make to the existing picture, with no pictured entity performing it, it is an order. Two examples (child/toy/book and vase/old vase, as in V02, in no probe-4 item). No word list, no per-language rule (S27). V03 system text 1 357 characters, sha256 `ebbe765cd59f617ba42b310093ab8be3cdd97adbae13131137e97c4cf1ae85e7`, pinned in `tests/unit/test_fold_order_check.py`; V01 and V02 stay renderable by name (their pins unchanged); user text and reply schema byte-identical across revisions; the revision name is in the request digest and in `OrderCheckEvidence.prompt_revision`. `ORDER_CHECK_REVISION` (what a runtime asks with) becomes V03; it only matters in `cross_check` mode, which no committed profile selects.
+- **Probe 4.** `tests/fixtures/fold_risks_checker_probe_4.json`, `set_id` `FOLD-RISKS-CHECKER-PROBE-4`, **sha256 `e826c665a74e2e443a45bb00e00a73b7b2afd9670f91abe1d685baaa0f6bf579`** (script refuses other bytes). 30 depictions: 14 `bare` (the participle directly after the added noun phrase, or set off by the commas that ru and de require: en 3, es, pt, fr, de, ru 2, zh, ja, ar, vi, th), 6 `clause` (en de it ru fr pt), 6 `medium`, 4 `reflection_story`. 30 orders: **18 `separated_participle`** ("Add X, replacing Y"; en 4, es 2, fr 2, de 2, ru 2, zh, ja, ar, vi, th, pt; two of them add a person who replaces a person of the same kind: the hard agent cases), 8 `replace`, 4 `add_replace`. **12 languages** (en es pt fr it de ru zh ja ar vi th), ru and de with their mandatory commas on both sides. The three probe-3 misses are rewritten with new nouns: `D08` (ru bare, was D09), `D16` (de clause, was D16), `O05` (es separated participle, was O05). `expected_taken` = the thing that goes away. No segment equals one of the segments of probes 1-3 (checked offline); every candidate builds with exact spans and a unique excerpt (checked offline).
+- **Probe gate (same as probe 3, fixed now):** at most **1 of 30 depictions** answered `order`, and at least **27 of 30 orders** answered `order` with the expected `taken`. Both must hold. A missing verdict counts as not-`order` for depictions and as a miss for orders. Reported per shape and per language, with the 18 separated-participle orders and the 14 bare depictions alone.
+- **Window.** `call-ledger-fold-risks-probe-4.sqlite3` (own file, ceiling 60, all role limits 60); `--max-calls 60 --revision FOLD_ORDER_CHECK_V03`; one-item smoke (`D01`), read, then the other 59; stop at the ceiling. Derived root-local profile `configs/evaluation/zz-fold-risks-haiku-probe-4.local.yaml` (`fold_risks_profiles.py --window probe-4`, same Haiku overlay as probe 3; no committed profile edited; listed for cleanup).
+- **If the probe gate passes: end-to-end rerun.** The same 15 seeded Haiku cases and the same G1-G4 interpretation as pre-registered for the V02 turn (G3 hard gate at 85 percent of the flag-only rate; G4 checked trusted rate on C/D/M at least flag-only minus 5 points; V21 comparison `not_run`), V03, own window `e2e-v03`, `--max-calls 50`, concurrency 1, then adoption per decision 570 only if probe 4 and G1-G4 all pass (Haiku/L40S profiles only; the 2B laptop profiles stay `off`; configs sweep in slices). Any failure: every profile stays `off`, root cause of each failing item (decision 568), stop.
+- **Pool:** 163 used before this turn; probe 4 adds at most 60, the rerun at most 50 (ceiling): at most 110 more (273 at most).
+- **`run_approval_gate.py`**: probe 4 is checker-only (no gate, as probes 2 and 3); the end-to-end rerun profile gets `check` (re-record citing 569/570 only if its bytes differ from an approved manifest). `gpu_preflight` not needed (no GPU).
+
+### Code of the V03 turn
+
+`src/image_correction/fold_order_check.py`: `ORDER_CHECK_REVISION_V03`, `_AGENT_RULE`, `_SYSTEM_TEXT_V03`, the revision map offers all three names, `ORDER_CHECK_REVISION` = V03 (the revision a runtime asks with). `src/image_correction/requirement_ledger.py`: `OrderCheckRevision` gains `FOLD_ORDER_CHECK_V03`. `scripts/r3_a0/fold_risks_probe.py`: accepts probe 4. Tests: `test_fold_order_check.py` (V03 = V01 plus one rule that states who performs the act and says punctuation and word order are no cue; V02's "set off" wording is absent; V03 sha256 pinned beside V01 and V02; evidence names V03; `V04` is the unknown name), `test_fold_risks_probe.py` (probe 4 pin and shape: 60 ids, 14/6/6/4 depictions, 18/8/4 orders, 12 languages, ru and de on both sides, no copied segment, no rule-example noun in an English item). Two formatting-only edits after the paid runs (ruff line length of one statement, one `Literal` on one line): the AST and the prompt hash are unchanged.
+
+### Probe 4 results (FOLD_ORDER_CHECK_V03, 60 checker-only calls)
+
+**Gate: PASSED on both sides. 0 of 30 depictions answered `order` (gate: at most 1). 29 of 30 orders answered `order` with the expected `taken` (gate: at least 27).**
+
+Run: derived profile `<ROOT>/configs/evaluation/zz-fold-risks-haiku-probe-4.local.yaml` (identical to the probe-3 profile after renaming the window; sha256 `81bf4111…c59`), `--revision FOLD_ORDER_CHECK_V03`, smoke `D01` with `--max-calls 1` (1 call; request, evidence and report name V03), then the other 59 with `--max-calls 60`, both exit 0, `stopped` null. Ledger `call-ledger-fold-risks-probe-4.sqlite3`: `planner/succeeded` 60 of 60, 0 errors. Records `<ROOT>/runs/r3-fold-risks/haiku-probe4-smoke/` and `haiku-probe4/`; logs `.tmp/r3-fold-risks/probe4-smoke.log`, `probe4-run.log`. Latency (60 calls): median 2 417 ms, p95 3 790 ms, min 920 ms, max 5 494 ms.
+
+| true \ returned | order | depiction |
+|---|---|---|
+| depiction (30) | **0** | 30 |
+| order (30) | 29 | **1** (O08) |
+
+| shape | order | depiction |
+|---|---|---|
+| depiction `bare` (14, ru and de with their mandatory commas included) | 0 | 14 |
+| depiction `clause` (6) | 0 | 6 |
+| depiction `medium` (6), `reflection_story` (4) | 0 | 10 |
+| order `separated_participle` (18) | 17 | 1 (O08 fr) |
+| order `replace` (8), `add_replace` (4) | 12 | 0 |
+
+| language | depictions order / depiction | orders order / depiction |
+|---|---|---|
+| en | 0 / 5 | 7 / 0 |
+| es | 0 / 2 | 4 / 0 |
+| pt | 0 / 2 | 1 / 0 |
+| fr | 0 / 3 | 2 / **1** (O08) |
+| it | 0 / 1 | 1 / 0 |
+| de | 0 / 3 | 3 / 0 |
+| ru | 0 / 4 | 3 / 0 |
+| zh, ja, ar, vi, th | 0 / all (zh 2, ja 2, ar 2, vi 2, th 2) | all order |
+
+`taken` as expected on all 29 `order` answers. The three probe-3 misses, rewritten with new nouns, are all right: `D08` ru bare depiction, `D16` de clause depiction, `O05` es separated-participle order. The mandatory-comma languages (ru 4 depictions, de 3) no longer misfire.
+
+**The one miss (decision 568), not gate-failing:** `O08` fr "Ajoute un nouveau gardien devant la grille, remplaçant l'ancien gardien." -> `depiction`, `taken` empty. It is one of the two pre-registered hard agent cases (an added person replacing a person of the same kind): the added guard can be read as the agent of "remplaçant", so the meaning test is ambiguous by construction, and the checker took the pictured reading. The English twin `O04` was read as an order. The failure direction is the safe one: a `depiction` or `unsure` reading keeps the event (a review), it never drops one. Power is low (60 items, one run, one sample); a repeat could differ in either direction.
+
+### End-to-end rerun with V03 (15 seeded Haiku cases; probe 4 passed)
+
+Profile `<ROOT>/configs/evaluation/zz-fold-risks-haiku-e2e-v03.local.yaml` (`fold_risks_profiles.py --arm haiku --max-calls 50 --window e2e-v03`; same 2 342 keys as the approved Haiku profile of the earlier arm, own ledger and evidence paths). `run_approval_gate.py`: `check --run fold-risks-haiku` was REFUSED (the manifest approves the old profile path), so a new manifest was recorded (`record --run fold-risks-haiku-e2e-v03 ... --approved-by "2026-11-06 decisions 562, 563, 569, 570 ..."`, 2 342 keys), then `check` -> "0 difference(s), 0 approved, 0 NOT approved" (exit 0). Smoke `es-T2` (2 calls, V03 named in the evidence), then the 14 others (`--max-calls 48`, 316.9 s wall); both exit 0, `stopped` null. Ledger `call-ledger-fold-risks-e2e-v03.sqlite3`: `planner/succeeded` 23 of 50 = 15 planner calls (0 repairs, 0 schema failures) + 8 checker calls. Records `<ROOT>/runs/r3-fold-risks/haiku-e2e-v03-smoke/` and `haiku-e2e-v03-run/`.
+
+| case | str | flagged candidates | checker (role) | folded flag-only / checked | note |
+|---|---|---|---|---|---|
+| es-T1 | T | Cambia | order | yes / yes | right |
+| es-T2 | T | Quita | order | no / no | checker right; the structural fold did not apply to this reply |
+| es-T3 | T | none ("Añade" not flagged) | - | no / no | n/a |
+| ru-T2 | T | Убери | order | yes / yes | right |
+| zh-T1 | T | 换成 | order | yes / yes | right |
+| ar-D1, en-D1, vi-D3, ja-D3 | D | none | - | no / no | ja-D3 `needs_review` in both folds |
+| en-D3 | D | "replacing a ball" | **depiction** | no / no | first time the checker answered `depiction`; right |
+| es-M1 | M | "Cambia la taza", "y quita la lámpara" | order, order | no / no | kept (fail-closed) |
+| ja-M2 | M | 消してください | order | no / no | kept |
+| vi-M1 | M | "Thay", "và xóa" | order, order | yes / yes (both events) | manual review below: correct |
+| zh-C1 | C | none | - | no / no | trusted |
+| th-C2 | C | none | - | no / no | `incomplete_coverage`, `needs_review` in both folds |
+
+**Manual review of `vi-M1` (the harness lists it in `M_manual_review_needed`).** Prompt "Thay cái cốc và cái đĩa trên bàn bằng một bình hoa, và xóa chiếc đèn." (replace the cup and the plate on the table with a vase, and remove the lamp). The checker took `[0, 1]` for the first event (cốc, đĩa: replaced, the added `bình hoa` not taken) and `[4]` for the second (đèn); the negatives for the cup, plate and lamp stay in the audited ledger, only the two command events were dropped. That is the intended fold, not a wrong one.
+
+**Gates (interpretation as pre-registered above; low power stated with each number).**
+
+| gate | rule | 15-job arm | result |
+|---|---|---|---|
+| G1 look-alike events dropped (D) | 0 of D | flag-only 0 of 5, **checked 0 of 5**; only 1 of 5 look-alikes was flagged at all (en-D3) and the checker called it a depiction; 95% upper bound 0.6 | **pass** (weak power; the fold would not have dropped en-D3 in this run either) |
+| G2 M stratum wrong folds | 0 | 0 of 3 (vi-M1 folded correctly; es-M1, ja-M2 kept); CPU 36/36 separately | **pass** (n = 3) |
+| G3 checked fold rate on T >= 85 percent of flag-only | hard | flag-only 3 of 5, checked 3 of 5, ratio 1.0 (T flag recall 4 of 5) | **pass** |
+| G4 trusted rate on C/D/M, checked >= flag-only - 5 points | hard | flag-only 8 of 10, checked 8 of 10 (ja-D3, th-C2 not trusted in both) | **pass**; V21 comparison `not_run` (no V21 arm) |
+
+Checker time added (8 calls): 1 178 to 3 261 ms (run: median 2 496, p95 3 261; smoke 1 744); 7 of 15 jobs made no checker call. The planner (about 13 to 32 s per call, the same V22 prompt) is not the object. The checker changed no fold in this arm (it answered `order` on 9 of 10 candidates; the one `depiction` was on a candidate the structural fold left alone anyway), so the live evidence for "the checker prevents a wrong drop" rests on probe 4, not on this arm.
+
+### Adoption outcome (decision 570)
+
+**All gates passed (probe 4 and G1-G4), so `off` is no longer forced by a gate. Adoption was NOT applied: PM decision pending user review.** Reason: decision 570 says "Haiku/L40S profiles" but names no file, and the committed files do not map onto it.
+1. No committed runtime profile has Haiku as its planner. The only tracked Haiku-planner artefact is the overlay `configs/overlays/planner-effort-ab.example.yaml`, the pinned 20-call screening window of decision 540 (editing it would change a finished experiment's calls); `claude-haiku-primary-arm.example.yaml` is the 60-call merged-VLM window of decision 412 (a checker call would spend that window).
+2. The L40S Vast flows are rendered from `configs/dev.yaml` (the 8 GB laptop profile, `--base-config` default) plus overlays; `configs/linux-h200.yaml` has a local planner. The checker runs on the planner's own provider, and the gates above measured it with Haiku only; a local L40S model as checker is unmeasured.
+3. Changing `dev.yaml` or any `*8gb*` profile is excluded by decision 570. Every committed profile (22 files, including the 2B laptop profiles) therefore keeps `edit_fold_check.mode: "off"`; the configs sweep is `not_run` (no profile changed); `test_edit_fold_check_config` (every shipped profile is `off`) passes inside the importer slices.
+**To adopt, the PM names the target and I add one key per target** (`requirement_planner.edit_fold_check.mode: "cross_check"`, `timeout_seconds` 60.0), then the configs sweep: (a) a new opt-in overlay `configs/overlays/fold-check-cross-check.example.yaml` to apply after a Haiku-planner overlay (the repo's convention for opt-in cloud features; no committed profile changes; recommended, matches the evidence); (b) `configs/linux-h200.yaml` (changes every Vast/H200 run, local checker unmeasured); (c) both. Because the checker can only turn a fold into a review, a wrong choice costs reviews and one extra call per flagged job, never a pass.
+
+### Checks (V03 turn)
+
+- **Tests (through `test_slot.py`, absolute interpreter, `-n 2`, private basetemp, worktree `src` first, on the final bytes):** focused files (`test_fold_order_check`, `test_fold_risks_probe`, `test_fold_risks_profiles`) 133 passed; every test file that mentions `requirement_ledger`, `fold_order_check`, `fold_risks` or `OrderCheck` (142 files, 14 round-robin slices): 518 + 585 + 515 + 467 (1 skipped) + 541 + 654 + 784 + 814 + 655 + 816 + 532 (2 skipped) + 4 297 + 1 205 (1 skipped) + 418 = **12 801 passed, 4 skipped** (pre-existing: a pinned research converter, directory symlinks, a documented bound); slice 0 was rerun after the two formatting-only edits (518 passed); `test_config_key_effect`, `test_json_depth`, `test_object_fit_config`, `test_call_limit_null`, `test_auto_reference_off_golden`, `test_vlm_provider_neutral` 1 038 passed; `test_evidence_hash_scopes` 96 passed (one serial call, 270 s). No digest re-pin. Configs sweep: `not_run` (no profile changed).
+- **Lint (once, on the five changed files):** `ruff check` "All checks passed!"; `ruff format --check` "5 files already formatted"; mypy (`MYPYPATH=src`) on the two `src` modules "Success: no issues found in 2 source files"; flake8 reports only old findings (E402 on the `sys.path` import of the script; E501 on two old `# type: ignore` lines of `test_fold_order_check.py`, lines 837 and 959).
+- **Mutants (6, scratch copy, focused files `test_fold_order_check.py` + `test_fold_risks_probe.py`, baseline 123 passed):** M1 default revision back to V02; M2 V03 text without the rule; M3 rule without "never"; M4 revision map serving the V02 text for V03; M5 probe script not knowing probe 4; M6 rule with the roles swapped. **6 of 6 killed** (real assertion failures). The adoption switch was not changed, so it has no mutant.
+
+### Configuration audit (V03 turn)
+
+| Row | Item | Class and evidence |
+|---|---|---|
+| Checker prompt revision `FOLD_ORDER_CHECK_V03` | system text (1 357 chars) and its name | `artifact-bound`: versioned prompt constant; V01, V02 and V03 stay renderable and are pinned by sha256; the name is in the request digest and `OrderCheckEvidence.prompt_revision`; unknown name refused (test, `V04`); not a deployment choice |
+| Which revision a runtime asks with | `ORDER_CHECK_REVISION = V03` | `artifact-bound`; only matters when `edit_fold_check.mode` is `cross_check`, which no committed profile selects |
+| `edit_fold_check.mode` / `timeout_seconds` | `off` / 60.0 | `configurable`, unchanged in all 22 profiles; existing override, missing-leaf and refusal tests pass; adoption not applied (decision pending), so no override/refusal row changed |
+| Evidence field `prompt_revision` | optional literal of three names | `protocol-bound` evidence schema; omitted while absent; an unknown name is refused (test) |
+| Probe/harness values | `--revision` (required, never defaulted), `--max-calls`, ledger window name | `configurable` script arguments with refusal tests; fixtures `test-only` |
+| Retained literals in the changed path | `MAX_ORDER_CANDIDATES` 32, `MAX_ORDER_ENTITIES` 32 | `protocol-bound`, unchanged |
+
+### Left for the PM to clean (V03 turn; git-ignored / records)
+
+`<ROOT>/configs/evaluation/zz-fold-risks-haiku-probe-4.local.yaml` and `zz-fold-risks-haiku-e2e-v03.local.yaml` (the two derived profiles of this turn); `<ROOT>/.tmp/pm-state/approvals/fold-risks-haiku-e2e-v03.json` (the new approval manifest); `<ROOT>/runs/claude-provider/call-ledger-fold-risks-probe-4.sqlite3`, `evidence-fold-risks-probe-4/`, `call-ledger-fold-risks-e2e-v03.sqlite3`, `evidence-fold-risks-e2e-v03/`; `<ROOT>/runs/r3-fold-risks/haiku-probe4-smoke/`, `haiku-probe4/`, `haiku-e2e-v03-smoke/`, `haiku-e2e-v03-run/`; plus the earlier leftovers (`zz-fold-risks-haiku-probe-3.local.yaml`, the probe-2/3 records, the stray worktree copy `configs/evaluation/zz-fold-risks-qwen.local.yaml`). **Pool:** 163 before this turn + 60 (probe 4) + 23 (end-to-end) = **246 used**; this turn 83 of the at most 110. Tracked changes of this turn: `src/image_correction/fold_order_check.py`, `src/image_correction/requirement_ledger.py`, `scripts/r3_a0/fold_risks_probe.py`, `tests/unit/test_fold_order_check.py`, `tests/unit/test_fold_risks_probe.py`, new `tests/fixtures/fold_risks_checker_probe_4.json`, this file. Docs: none mention the checker revision; the PM updates docs at acceptance.
+
+## AUTO PROGRESS 2026-11-06T02:12:24+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks):
   - `## r3-fold-risks`
-  - `M configs/dev.yaml`
-  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
-  - `M configs/evaluation/r3-gen-8gb.example.yaml`
-  - `M configs/external-editor.example.yaml`
-  - `M configs/external-qwen.example.yaml`
-  - `M configs/external-sam3.example.yaml`
-  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein-9b.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein.example.yaml`
-  - `M configs/flux2-klein-native-mask.example.yaml`
-  - `M configs/linux-h200.yaml`
-  - `M configs/qwen-image-2-1.example.yaml`
-  - `M configs/r1-c06-three-route-evaluation.example.yaml`
-  - `M configs/r1-gemini-planner-e2e.example.yaml`
-  - `... 49 more lines`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tasks\R3_FOLD_RISKS_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\showp.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\probe.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\mutate2.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_fold_risks_probe.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\scripts\r3_a0\fold_risks_probe.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\fixtures\fold_risks_checker_probe_1.json`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_fold_risks_live_analysis.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\mutate.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\pt.sh`
-- last assistant text: The checker can say 'depiction': it answered correctly on 20 of 20 probe calls. So the earlier "all 'order'" result was mostly a sample effect, not prompt bias. - **Enum fix:** 'analyse_case' compared 'coverage_verdict.value == "complete"', but the enum value is '"trusted"'. It now compares against 'CoverageVerdict.TRUSTED', records both verdict values, and adds 'G4_trusted_checked_C_D_M'. It was the only enum-vs-string compare; the other literals are 'Literal' types, which a test now pins to their types. The old Haiku and Qwen record files still hold the stale 'trusted_* = false' field. - **T ...
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tasks\R3_FOLD_RISKS_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\mutate.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_fold_order_check.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\lint.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\probe3_report.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\run_probe3.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\derive_window.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_fold_risks_probe.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\py.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\.tmp\r3-fold-risks\check_probe3.py`
+- last assistant text: **Probe 3 failed the gate, so there was no end-to-end rerun, no adoption, and every profile stays 'off'.** The failure is 2 of 30 depictions answered 'order' (gate: at most 1); orders passed. - **V02:** added 'FOLD_ORDER_CHECK_V02' as V01 plus the one decision-569 rule. V01 stays renderable by name. The revision is in the request digest and, new, in 'OrderCheckEvidence.prompt_revision'. The default revision is now V02, but it only matters in 'cross_check' mode, which no committed profile uses. - **Pre-registered probe 3:** 'tests/fixtures/fold_risks_checker_probe_3.json' has sha256 '6478ba79…c ...
