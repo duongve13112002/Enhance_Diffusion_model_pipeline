@@ -6670,9 +6670,10 @@ class KnowledgeImageChannelSettings(FrozenConfigModel):
     """The prompt-text to reference-image retrieval channel (decision 558).
 
     A present block turns the channel on; an explicit ``knowledge.image_channel: null`` keeps the
-    text channel alone (the key itself is required). The channel embeds each indexed asset's pixels with the same
-    embedding binding and merges its ranking with the text ranking by weighted reciprocal-rank
-    fusion. Every value is a deployment choice, so each is declared; nothing is clamped here.
+    text channel alone (the key itself is required). The channel embeds each indexed asset's
+    pixels with the same embedding binding and merges its ranking with the text ranking by weighted
+    reciprocal-rank fusion. Every value is a deployment choice, so each is declared; nothing is
+    clamped here.
     """
 
     # How many best image hits join the fusion per keyword.
