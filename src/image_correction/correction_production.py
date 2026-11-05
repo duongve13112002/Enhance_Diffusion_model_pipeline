@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -140,6 +141,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.user_mask import USER_MASK_EDITOR_UNSUPPORTED, order_routes_for_user_mask
 from image_correction.vlm_prompts import ImageManifestEntry
+from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 from image_correction.wait_limits import bounded_int32, bounded_wait
 
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
@@ -724,12 +726,24 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             if resolved.settings.count_verification is None
             else (resolved.settings.count_verification.sam)
         )
-        if sam is None or sam.concept_timeout_seconds is None:
-            raise ValueError("count_verification.sam with concept_timeout_seconds is required")
+        if sam is None or sam.concept_timeout_seconds is None or sam.concept_provider_id is None:
+            raise ValueError(
+                "count_verification.sam with concept_timeout_seconds and concept_provider_id "
+                "is required"
+            )
+        concept_client: Callable[[], AbstractContextManager[Any]]
         try:
             identity = sam_count_identity(resolved.settings)
             route = sam_route_identity(resolved.settings)
             translator = identity_digest(route["concept"]["translator"])
+            if sam.concept_provider_id == PROVIDER_LOCAL:
+                concept_client = verification_client_context(resolved)
+            else:
+                # Decision 555 (1B): the cloud translator is named by provider and model in the
+                # route identity (the loader refuses ``use: attest`` until a report binds it).
+                from image_correction.concept_provider_clients import cloud_concept_client_factory
+
+                concept_client = cloud_concept_client_factory(resolved)
         except CountQualificationError as error:
             raise ValueError(str(error)) from None
         return SamCountRouteReader(
@@ -737,7 +751,7 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             translator_sha256=translator,
             # The configured segmentation service, one client per request (SAM on demand).
             executor=_support_preview_executor(resolved),
-            concept_client=verification_client_context(resolved),
+            concept_client=concept_client,
             timeout_seconds=float(sam.timeout_seconds),
             concept_timeout_seconds=float(sam.concept_timeout_seconds),
             # The copy guard (decisions 333(2), 339(2)); the route identity binds the same

@@ -149,6 +149,7 @@ claude:
     concept_select_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     reference_verify_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     model_memory_confirm: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    sam_concept: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
   # Decision 540: stored thinking summaries (runs/<evidence_directory>/claude-<token>.thinking.json);
   # on exactly when a row above says summarized. The cap is on the stored text only.
   thinking_evidence:

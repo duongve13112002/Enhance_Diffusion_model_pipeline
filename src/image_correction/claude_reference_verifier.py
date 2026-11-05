@@ -27,7 +27,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
-from image_correction.claude_arm_manifest import ArmJobManifest
+from image_correction.claude_arm_manifest import ARM_JOB_MODES, ArmJobManifest
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import (
     ClaudeClientFactory,
@@ -40,6 +40,7 @@ from image_correction.claude_settings import (
     CLAUDE_MODEL_MEMORY_ROLE,
     CLAUDE_PRIMARY_VLM_TRIGGER,
     CLAUDE_REFERENCE_VERIFY_ROLE,
+    CLAUDE_SAM_CONCEPT_ROLE,
     ArmLimits,
     ClaudeCallRole,
 )
@@ -107,13 +108,23 @@ class ClaudeReferenceVerifier:
         role: ClaudeCallRole = CLAUDE_REFERENCE_VERIFY_ROLE,
         call_prefix: str = CALL_PREFIX,
         candidate_image: bool = False,
+        job_mode: str = _ARM_GENERATION_MODE,
+        prompt_revision: str = _PROMPT_REVISION,
     ) -> None:
         # ``role``, ``call_prefix`` and ``candidate_image`` let the model-memory confirmation
         # (T-E2f) reuse this one image-capable choke point under its own ledger role; the defaults
         # are the reference verifier's, unchanged. ``candidate_image`` labels the one attached
-        # image ``CANDIDATE`` (a generated image) instead of ``REFERENCE:<label>``.
-        if role not in {CLAUDE_REFERENCE_VERIFY_ROLE, CLAUDE_MODEL_MEMORY_ROLE}:
-            raise ClaudeSetupError("this verifier serves only the reference or memory role")
+        # image ``CANDIDATE`` (a generated image) instead of ``REFERENCE:<label>``. The sam
+        # English-concept call (decision 555, 1B) is a text-only call of an edit job: it passes
+        # ``job_mode`` ``edit`` and its own ``prompt_revision``.
+        if role not in {
+            CLAUDE_REFERENCE_VERIFY_ROLE,
+            CLAUDE_MODEL_MEMORY_ROLE,
+            CLAUDE_SAM_CONCEPT_ROLE,
+        }:
+            raise ClaudeSetupError("verifier serves only the reference, memory or concept role")
+        if job_mode not in ARM_JOB_MODES:
+            raise ClaudeSetupError("the arm job mode is unknown")
         if not controller.allows(role):
             raise ClaudeSetupError(f"the Claude {role} role is not enabled")
         # No arm binding, no verifier: the window, its limits and its granted roles come from here.
@@ -127,6 +138,8 @@ class ClaudeReferenceVerifier:
         self._role: ClaudeCallRole = role
         self._call_prefix = call_prefix
         self._candidate_image = candidate_image
+        self._job_mode = job_mode
+        self._prompt_revision = prompt_revision
         self.model_id = controller.model_id
 
     def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
@@ -137,9 +150,7 @@ class ClaudeReferenceVerifier:
 
         if allow_cloud is not True:
             return CLOUD_NOT_ALLOWED
-        if not self._manifest.admits(
-            mode=_ARM_GENERATION_MODE, original_sha256=original_prompt_sha256
-        ):
+        if not self._manifest.admits(mode=self._job_mode, original_sha256=original_prompt_sha256):
             return JOB_NOT_REGISTERED
         return None
 
@@ -205,7 +216,7 @@ class ClaudeReferenceVerifier:
         request = ClaudeStageRequest(
             role=self._role,
             call_id=call_id,
-            prompt_revision=_PROMPT_REVISION,
+            prompt_revision=self._prompt_revision,
             system_text=system_text,
             user_text=user_text,
             schema=schema,
@@ -281,6 +292,8 @@ def claude_reference_verifier_from_settings(
     role: ClaudeCallRole = CLAUDE_REFERENCE_VERIFY_ROLE,
     call_prefix: str = CALL_PREFIX,
     candidate_image: bool = False,
+    job_mode: str = _ARM_GENERATION_MODE,
+    prompt_revision: str = _PROMPT_REVISION,
 ) -> ClaudeReferenceVerifier:
     """The Claude reference verifier of a profile whose provider is ``claude``.
 
@@ -292,10 +305,12 @@ def claude_reference_verifier_from_settings(
     from image_correction.claude_arm_manifest import load_arm_job_manifest
     from image_correction.claude_escalation import escalation_controller_from_settings
 
-    if role == CLAUDE_REFERENCE_VERIFY_ROLE and not verifier_may_attest(
+    if role != CLAUDE_SAM_CONCEPT_ROLE and not verifier_may_attest(
         PROVIDER_CLAUDE, resolved.settings.verification.attesting_providers
     ):
-        # Decision 537: the reference verdict of an unlisted provider is not an attestation.
+        # Decision 537: the verdict of an unlisted provider (a reference verdict, or a model-memory
+        # confirmation that lifts a cap) is not an attestation. The concept call returns a
+        # translation, not a verdict, so it needs no listing.
         raise ClaudeSetupError(
             "reference_verifier_not_listed: claude is not in verification.attesting_providers"
         )
@@ -320,6 +335,8 @@ def claude_reference_verifier_from_settings(
         role=role,
         call_prefix=call_prefix,
         candidate_image=candidate_image,
+        job_mode=job_mode,
+        prompt_revision=prompt_revision,
     )
 
 

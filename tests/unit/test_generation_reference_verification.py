@@ -374,6 +374,37 @@ def test_every_failure_kind_sends_nothing_and_caps(kind: str) -> None:
     assert is_verification_of(bundle, result.bundle, template_id=TEMPLATE_ID)
 
 
+@pytest.mark.parametrize("provider", ["local", "claude", "gemini"])
+def test_the_per_job_call_limit_refuses_the_next_call_and_caps(provider: str) -> None:
+    # Decision 555 (1B): at the profile's per-job limit the next call is not made and is recorded.
+    bundle, images, ledger = retrieved()
+    unlimited = ScriptedVerifier()
+    verify(unlimited, bundle, images, ledger)
+    calls = len(unlimited.calls)
+    assert calls >= 2  # the default pair needs more than one chunk, or this test proves nothing
+
+    verifier = ScriptedVerifier()
+    settings = with_settings(provider_id=provider, max_calls_per_job=calls - 1)
+    result = verify(verifier, bundle, images, ledger, settings=settings)
+
+    assert len(verifier.calls) == calls - 1
+    assert_unavailable(result, "call_cap_reached")
+    record = result.bundle.reference_verification
+    assert record is not None and record.calls == calls - 1
+
+
+@pytest.mark.parametrize("provider", ["local", "claude", "gemini"])
+def test_a_limit_that_holds_every_call_or_no_limit_verifies(provider: str) -> None:
+    bundle, images, ledger = retrieved()
+    probe = ScriptedVerifier()
+    verify(probe, bundle, images, ledger)
+    for limit in (len(probe.calls), None):
+        verifier = ScriptedVerifier()
+        settings = with_settings(provider_id=provider, max_calls_per_job=limit)
+        result = verify(verifier, bundle, images, ledger, settings=settings)
+        assert result.status == "verified" and len(verifier.calls) == len(probe.calls)
+
+
 def test_correction_reuses_a_frozen_bundle_only_when_every_member_was_kept() -> None:
     """F1: the one rule every correction consumer applies (pipeline and adapter)."""
 

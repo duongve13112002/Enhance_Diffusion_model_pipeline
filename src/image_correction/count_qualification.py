@@ -159,6 +159,7 @@ from image_correction.visual_verifier import (
 )
 from image_correction.vlm_provider_ids import (
     LEGACY_PROVIDER_ALIASES,
+    PROVIDER_CLAUDE,
     PROVIDER_GEMINI,
     PROVIDER_LOCAL,
     same_provider,
@@ -1589,10 +1590,40 @@ def route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     )
 
 
+def cloud_translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
+    """A cloud concept provider's translator: its provider and configured model (decision 555,
+    1B). A report that names it binds a ``qualify_only`` run to that exact provider and model;
+    ``use: attest`` stays refused until such a report is bound."""
+
+    sam = None if settings.count_verification is None else settings.count_verification.sam
+    provider = None if sam is None else sam.concept_provider_id
+    if provider == PROVIDER_CLAUDE and settings.claude is not None:
+        return {"provider_id": provider, "model_id": settings.claude.model_id}
+    if provider == PROVIDER_GEMINI and settings.gemini_vlm is not None:
+        return {"provider_id": provider, "model_id": settings.gemini_vlm.model}
+    raise CountQualificationError(
+        "the sam concept provider is not a configured cloud provider (its block is absent)"
+    )
+
+
+def sam_translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
+    """Who writes the sam route's English concept: the cloud provider and model when
+    ``count_verification.sam.concept_provider_id`` names one, else the local verification VLM
+    (``_translator_identity``). Only the sam route reads the concept provider; the local VLM
+    SOURCE counter of method B keeps ``_translator_identity`` whatever the concept provider is."""
+
+    sam = None if settings.count_verification is None else settings.count_verification.sam
+    if sam is not None and sam.concept_provider_id not in {None, PROVIDER_LOCAL}:
+        return cloud_translator_identity(settings)
+    return _translator_identity(settings)
+
+
 def _translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
     """The local VLM that converts the sam route's English concept (316(5), 318): the
     verification provider and model, every vision field that changes a reading and the
-    verification request parameters (the call leases the verification client)."""
+    verification request parameters (the call leases the verification client). It is also the
+    reader identity of the method-B vlm source counter, which never uses a cloud concept
+    provider."""
 
     selection = settings.verification
     if selection.provider_id != PROVIDER_LOCAL:
@@ -1665,7 +1696,7 @@ def sam_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
             "source": "vlm_english_v1",
             "prompt_revision": SAM_CONCEPT_REVISION,
             "prompt_sha256": concept_prompt_sha256(),
-            "translator": _translator_identity(settings),
+            "translator": sam_translator_identity(settings),
             "copy_guard": {
                 "rule": CONCEPT_COPY_RULE,
                 "max_distance": block.sam.concept_copy_max_distance,
@@ -1709,7 +1740,9 @@ def agreement_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     by kind, and the pair's ``independence_scope`` (decision 318, Q-N4):
     ``shared_translation`` when the sam member's English concept is written by the same VLM
     (verification provider, model and vision fields) as the vlm member, else
-    ``independent``."""
+    ``independent``. A cloud translator (provider and model only) is ``independent``: the vlm
+    member is the local verifier (``vlm_route_identity`` refuses any other provider), so a
+    ``claude`` or ``gemini`` translator is never its model."""
 
     block = settings.count_verification
     if block is None or block.agreement is None:
@@ -1719,12 +1752,13 @@ def agreement_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     sam, vlm = members.get("sam"), members.get("vlm")
     if sam is not None and vlm is not None:
         translator = sam["concept"]["translator"]
-        same_model = all(
-            translator["verification"][name] == vlm["verification"][name]
-            for name in ("provider_id", "model_id")
-        )
-        if same_model and translator["vision"] == vlm["vision"]:
-            scope = "shared_translation"
+        local = translator.get("verification")
+        if local is not None:
+            same_model = all(
+                local[name] == vlm["verification"][name] for name in ("provider_id", "model_id")
+            )
+            if same_model and translator["vision"] == vlm["vision"]:
+                scope = "shared_translation"
     return {"rule": AGREEMENT_RULE, "independence_scope": scope, "members": members}
 
 

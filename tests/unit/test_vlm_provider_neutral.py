@@ -713,18 +713,24 @@ MERGED_DIGESTS = {
     # right after ``provider_id``, so every older pin still reproduces (the digests before:
     # dev+bare 9ce1b288..., arm412 7253b3f1..., base439 343bc25d..., pc_r1 37bc099b..., pc_r2
     # 413b59bd..., local f4459190..., linux-h200+bare 153a7e4e..., arm412 d63d4ee3...).
-    "dev+bare": "d9cc3eac65779f821fa250d9ad373603ef294e029196e999858182c94cf31eb7",
-    "dev+arm412": "f18707574311624d4741481e33e1a7a4f72a4aad118cc28116c0c5f8d8c7692a",
-    "dev+base439": "a5a3cadd8a41a3378c018c5e6bbfb6c29e226d9e0d349844243356f6d8b9b4ef",
-    "dev+pc_r1": "f27a76582e437cfb33a7381c576ba10a2b4220d81209aa145ffdfe466d2702ec",
-    "dev+pc_r2": "288a936fa62e19298293fe42be81adc8feb401784493e35159de8c746608b65c",
-    "dev+local": "30baa5dcbdd47cd2e8fde71bbec9e7e12b0ff0ec0fab8952c33a2959f359fb69",
+    # T-VLM-GAPS-1B (decision 555 part 1B): the required ``reference_verification.
+    # max_calls_per_job`` (null; generation pipeline only) and the ``sam_concept`` role_inference
+    # row moved all eight alone; the test deletes both first, so every older pin still reproduces
+    # (the digests before: dev+bare d9cc3eac..., arm412 f1870757..., base439 a5a3cadd..., pc_r1
+    # f27a7658..., pc_r2 288a936f..., local 30baa5dc..., linux-h200+bare c691729c..., arm412
+    # 92488cb8...).
+    "dev+bare": "ea5c6f3e8ebfc2a6a4e1b9477cdf4892065529c893f1490e1d63b19ead4c6d0c",
+    "dev+arm412": "89420c45d7e28820453bfd9e9465524ffbdb25a838ac85538495c6bcb9a91674",
+    "dev+base439": "bf6f1be04e5fd025b241a096e9d714e267e3d719f6db197994ac951c8f1eac2f",
+    "dev+pc_r1": "93071271e2be8f771f362c42d620b1782ec7df0743c8be06c8596d672573c242",
+    "dev+pc_r2": "e0f0e719b6b78d4db6c719469999c9d373e8a8e1944bb209354ac9a1fd305c4e",
+    "dev+local": "7e2e93a795aac10f591fc765ad081c5eeeab2afea0e3b330c345fcb58aee6032",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "c691729c4fbe634d067e91cd0edd4746afe21c8f500ac03f6f4a3771e9f0d75a",
-    "linux-h200+arm412": "92488cb874e814e3ee653f037266d42bb617b8a7da9963c570f2e841eeba74b4",
+    "linux-h200+bare": "977e46d933bdc1bdbcabfe32855bb0fa287275db959cdd61e6aa6a40833cb06c",
+    "linux-h200+arm412": "f900b6460ade43946948018b73512424e94895a02234fffef6d1f5a131c32367",
 }
 # The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition; since
 # decision 540 they still carry the per-role inference table (the test reverts it afterwards).
@@ -839,6 +845,15 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
     payload = runtime_settings_identity_payload(settings)
+    # T-VLM-GAPS-1B (decision 555 part 1B): the required ``reference_verification.
+    # max_calls_per_job`` (null) and the ``sam_concept`` row of the Claude inference table are the
+    # last keys; deleting both reproduces the pins before them.
+    if payload.get("generation_pipeline") is not None:
+        verification = payload["generation_pipeline"]["retrieval"]["reference_verification"]
+        assert verification["max_calls_per_job"] is None
+        del verification["max_calls_per_job"]
+    assert "sam_concept" in payload["claude"]["role_inference"]
+    del payload["claude"]["role_inference"]["sam_concept"]
     # T-VLM-GAPS-1A (decision 555 part 1A): the enhancement provider (local) is the last key.
     assert payload["vlm"]["enhancement"]["provider_id"] == "local"
     del payload["vlm"]["enhancement"]["provider_id"]

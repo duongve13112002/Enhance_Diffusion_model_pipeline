@@ -17,6 +17,7 @@ would have blocked.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import time
 from collections.abc import Callable, Sequence
@@ -189,8 +190,12 @@ class ModelMemoryStage:
                     budget = min(stage_end - time.monotonic(), remaining())
                     if budget <= 0:
                         return record(readings, calls, REASON_DEADLINE)
+                    # Each task runs in its own copy of the caller's context: a cloud confirmer's
+                    # admission (``admission``, answered above in this thread) is bound to the
+                    # context and must reach the pool's worker threads.
                     futures = [
                         pool.submit(
+                            contextvars.copy_context().run,
                             _ask_one,
                             handle,
                             _cell_attachment(image, headers[image.sha256], item_index),

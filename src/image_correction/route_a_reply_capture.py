@@ -16,7 +16,7 @@ split forms). The key is read from the factory call and goes nowhere else.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -39,6 +39,10 @@ class ReplyCapture:
     code: str | None = None
     # Kept out of the repr so a logged capture never echoes a reply.
     text: str | None = field(default=None, repr=False)
+    # What a provider that fits its images before sending recorded per image (decision 555, 1B:
+    # the Gemini adapter, so a reference sent to a third party is in the job record); empty
+    # otherwise. The digests and sizes only, never bytes.
+    image_transfers: tuple[Mapping[str, Any], ...] = ()
 
 
 _CAPTURE: ContextVar[ReplyCapture | None] = ContextVar("route_a_reply_capture", default=None)

@@ -99,6 +99,22 @@ def language_data_root_is_the_repository() -> None:
 
 
 @pytest.fixture(autouse=True)
+def gemini_job_binding_is_test_local() -> Generator[None, None, None]:
+    """No test leaves a Gemini job admission in the worker's main context.
+
+    A synchronous ``GeminiVlmProvider.admission_refusal`` binds the job in the calling context.
+    In a pytest worker that is the worker's main context, which a later ``asyncio.run`` copies,
+    so a test that expects "no admission reached this task" could ride on an earlier test's
+    binding. Only a module that a test already imported can hold a binding.
+    """
+
+    yield
+    module = sys.modules.get("image_correction.gemini_vlm_provider")
+    if module is not None:
+        module._JOB_BINDING.set(None)
+
+
+@pytest.fixture(autouse=True)
 def labelled_precision_unit_ownership(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ):

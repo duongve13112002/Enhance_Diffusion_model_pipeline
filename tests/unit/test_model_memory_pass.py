@@ -28,7 +28,6 @@ from hypothesis import strategies as st
 
 from image_correction.model_memory_pass import (
     CODE_DUPLICATE,
-    CODE_GEMINI_NEVER_ATTESTS,
     CODE_PROVIDER_UNSUPPORTED,
     CODE_PROVIDERS_NOT_DISTINCT,
     FAILED,
@@ -259,14 +258,13 @@ def test_collision_key_folds_compatibility_forms() -> None:
     assert collision_key("a") != collision_key("b")
 
 
-def test_gemini_never_attests_and_unknown_providers_have_no_adapter() -> None:
-    refusal = provider_refusal("gemini")
-    assert refusal is not None and refusal.startswith(CODE_GEMINI_NEVER_ATTESTS)
-    assert "475" in refusal
+def test_three_families_confirm_and_unknown_providers_have_no_adapter() -> None:
+    # Decision 555 (1B): Gemini confirms in its own stage (listing is checked by the settings).
     for other in ("openai", "qwen", "claude-api", "LOCAL", "", None, 3):
         refusal = provider_refusal(other)
         assert refusal is not None and refusal.startswith(CODE_PROVIDER_UNSUPPORTED)
-    assert provider_refusal("local") is None and provider_refusal("claude") is None
+    for family in ("local", "claude", "gemini"):
+        assert provider_refusal(family) is None
 
 
 @given(

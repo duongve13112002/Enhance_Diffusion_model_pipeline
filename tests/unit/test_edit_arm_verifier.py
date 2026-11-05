@@ -573,8 +573,10 @@ BASE_LEDGER_STACK: Final = {
     # T-VLM-GAPS-1A fix round 1 (decision 457, review A-F5): CALL_LIMIT_KEYS gained the two
     # ``gemini_max_calls_per_job`` / ``judge_max_calls_per_job`` entries (the only difference);
     # b5cc9c75... is the sha before them. No ledger table or reservation rule changed.
+    # T-VLM-GAPS-1B (decision 555): ``concept_max_calls_per_job`` is the one new entry;
+    # 63dd41c7... is the sha before it. No ledger table or reservation rule changed.
     "src/image_correction/call_limits.py": (
-        "63dd41c7759697cfc59faa8f1a0c985613208663ff7a60b86cd5d1b2fea0367f"
+        "d3c26412cf288ccc0bf24a6a0049c790d2c389ae6a1e5adc770aae7db5f4776c"
     ),
 }
 LEDGER_TABLES: Final = (

@@ -66,7 +66,7 @@ def test_a_full_profile_names_every_role_row_explicitly() -> None:
     for name, block in claude_blocks().items():
         if name.startswith("configs/overlays/"):
             continue  # overlays are partial; the merged profile is validated where they are used
-        assert len(block["role_inference"]) == 12, name
+        assert len(block["role_inference"]) == 13, name  # decision 555 (1B) added sam_concept
         for row in block["role_inference"].values():
             assert set(row) == {
                 "thinking_mode",
