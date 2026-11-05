@@ -370,7 +370,8 @@ def _edit_instruction_arguments() -> list[tuple[str, str, ast.expr]]:
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") in CALLEES:
                 keywords = {k.arg: k.value for k in node.keywords}
                 assert "edit_instruction" in keywords, (path.name, node.lineno)
-                found.append((path.name, node.func.id, keywords["edit_instruction"]))  # type: ignore[attr-defined]
+                name = node.func.id  # type: ignore[attr-defined]
+                found.append((path.name, name, keywords["edit_instruction"]))
     return found
 
 

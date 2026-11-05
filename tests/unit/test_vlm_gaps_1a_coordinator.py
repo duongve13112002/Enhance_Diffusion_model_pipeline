@@ -31,8 +31,8 @@ from test_claude_count_attestation import (
     assert_passed,
     decodable,
     reasons,
-    stored_source,  # noqa: F401  (pytest fixture)
 )
+from test_claude_count_attestation import stored_source  # noqa: F401  (pytest fixture)
 from test_count_attestation import SERVICE, assert_g17, count_plan, counted_result
 
 from image_correction.candidate_coordinator import CandidateCoordinator, CandidateExecutionContext

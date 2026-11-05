@@ -82,7 +82,8 @@ def test_the_route_identity_names_a_cloud_translator_for_a_qualify_only_run(
 ) -> None:
     settings = load(raw)
     translator = sam_translator_identity(settings)
-    assert translator == cloud_translator_identity(SimpleNamespace(settings=settings))  # type: ignore[arg-type]
+    resolved = SimpleNamespace(settings=settings)
+    assert translator == cloud_translator_identity(resolved)  # type: ignore[arg-type]
     route = sam_route_identity(settings)
     assert route["concept"]["translator"] == translator
     # The identity binds provider and model: another model is another translator.
@@ -164,13 +165,16 @@ def test_the_cloud_translator_identity_names_provider_and_model_only() -> None:
     resolved = SimpleNamespace(settings=settings)
     identity = cloud_translator_identity(resolved)  # type: ignore[arg-type]
     assert set(identity) == {"provider_id", "model_id"}
-    assert identity == {"provider_id": "gemini", "model_id": settings.gemini_vlm.model}  # type: ignore[union-attr]
+    model = settings.gemini_vlm.model  # type: ignore[union-attr]
+    assert identity == {"provider_id": "gemini", "model_id": model}
 
 
 def test_a_claude_translator_identity_names_the_claude_model() -> None:
     settings = load(sam_raw())
-    identity = cloud_translator_identity(SimpleNamespace(settings=settings))  # type: ignore[arg-type]
-    assert identity == {"provider_id": "claude", "model_id": settings.claude.model_id}  # type: ignore[union-attr]
+    resolved = SimpleNamespace(settings=settings)
+    identity = cloud_translator_identity(resolved)  # type: ignore[arg-type]
+    model = settings.claude.model_id  # type: ignore[union-attr]
+    assert identity == {"provider_id": "claude", "model_id": model}
 
 
 def test_a_cloud_translator_identity_without_its_block_is_refused() -> None:
