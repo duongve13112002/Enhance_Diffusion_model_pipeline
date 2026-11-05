@@ -223,6 +223,100 @@ def test_edit_details_are_written_once_beside_the_case_row(tmp_path: Path) -> No
         backend._write_details("ui-d", "case-1", tracked)
 
 
+class _Held:
+    """A details reply: ``available`` with the two texts, or the service's own "gone"."""
+
+    def __init__(self, generator: str | None, enhanced: str | None = None) -> None:
+        self.generator_prompt, self.enhanced_prompt = generator, enhanced
+
+    @property
+    def available(self) -> bool:
+        return self.generator_prompt is not None
+
+
+class _WithDetails(_Inner):
+    def __init__(self, states: dict[str, str], replies: list[Any]) -> None:
+        super().__init__(states)
+        self.replies, self.asked = replies, []
+
+    async def details(self, actor_id: str, job_id: str) -> Any:  # type: ignore[override]
+        self.asked.append((actor_id, job_id))
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+def test_the_generation_wrapper_copies_the_text_once_while_the_service_holds_it() -> None:
+    async def run() -> None:
+        inner = _WithDetails(
+            {"job-1": "running"},
+            [_Held(None), RuntimeError("down"), _Held("rewritten", "enhanced"), _Held("again")],
+        )
+        tracked = serve.TrackedGeneration(inner)
+        for _ in range(3):
+            await tracked.get("x", "job-1")  # gone, error, then the text
+        assert list(tracked.prompt_views) == ["job-1"]
+        assert tracked.prompt_views["job-1"].generator_prompt == "rewritten"
+        await tracked.get("x", "job-1")
+        await tracked.capture_prompt("x", "job-1")
+        assert len(inner.asked) == 3  # a captured text is never asked for again
+        assert tracked.prompt_views["job-1"].generator_prompt == "rewritten"
+
+    asyncio.run(run())
+
+
+def test_a_service_without_a_details_route_leaves_the_slot_empty_without_an_error() -> None:
+    async def run() -> None:
+        class Plain:
+            async def get(self, _actor: str, job_id: str) -> Any:
+                return SimpleNamespace(job_id=job_id, terminal=False)
+
+        tracked = serve.TrackedGeneration(Plain())
+        await tracked.get("x", "job-1")
+        assert tracked.prompt_views == {}
+
+    asyncio.run(run())
+
+
+def test_the_text_is_stored_beside_the_label_ids_once_and_a_failure_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction.test_ui.prompt_texts import PromptTextStore
+
+    backend = _backend(tmp_path)
+    ui_root = tmp_path / "runs" / "test-ui"
+
+    async def run(tracked: Any) -> None:
+        await backend._store_prompt_text("ui-run-1", "case-1", tracked)
+
+    inner = _WithDetails({"job-1": "done"}, [_Held("rewritten", "enhanced")])
+    tracked = serve.TrackedGeneration(inner)
+    tracked.job_ids.add("job-1")
+    asyncio.run(run(tracked))  # the final ask is the only one
+    assert PromptTextStore(ui_root).read("ui-run-1", "case-1") == {
+        "generator_prompt": "rewritten",
+        "enhanced_prompt": "enhanced",
+    }
+    assert inner.asked == [("", "job-1")]
+    asyncio.run(run(tracked))  # create-only: a second copy changes nothing
+    kept: Any = PromptTextStore(ui_root).read("ui-run-1", "case-1")
+    assert kept["generator_prompt"] == "rewritten"
+
+    gone = serve.TrackedGeneration(_WithDetails({"job-2": "done"}, [_Held(None)]))
+    gone.job_ids.add("job-2")
+    asyncio.run(backend._store_prompt_text("ui-run-2", "case-1", gone))
+    assert PromptTextStore(ui_root).read("ui-run-2", "case-1") is None  # nothing invented
+
+    def full_disk(*_args: Any, **_kwargs: Any) -> bool:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(PromptTextStore, "write", full_disk)
+    failing = serve.TrackedGeneration(_WithDetails({"job-3": "done"}, [_Held("x")]))
+    failing.job_ids.add("job-3")
+    asyncio.run(backend._store_prompt_text("ui-run-3", "case-1", failing))  # no exception
+
+
 def test_a_missing_local_runtime_profile_is_a_fixed_setup_refusal(tmp_path: Path) -> None:
     backend = _backend(tmp_path)
     (tmp_path / "configs").mkdir()

@@ -397,6 +397,7 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("test_ui.ids", _TEST_UI),
     ("test_ui.labels", _TEST_UI),
     ("test_ui.paid_gate", _TEST_UI),
+    ("test_ui.prompt_texts", _TEST_UI),
     ("test_ui.runs", _TEST_UI),
     ("test_ui.settings", _TEST_UI),
     ("concept_cards", _RETRIEVAL),

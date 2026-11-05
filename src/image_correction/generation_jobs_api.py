@@ -38,6 +38,7 @@ from image_correction.generation_pipeline import (
     GenerationPipelineError,
     GenerationPipelineService,
     GenerationSubmission,
+    PromptTexts,
     RequestImage,
     ResolvedSubmission,
     deliverable_record,
@@ -60,6 +61,8 @@ _REQUEST_PART_NAMES = re.compile(r"metadata|input_image|user_reference-(?:0|[1-9
 _IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 ROUTE_PREFIX = "/v1/generation/jobs"
 SERVICE_INFO_PATH = "/v1/generation/service-info"
+# Protocol-bound: the schema id of the read-only details document (decision 567).
+DETAILS_SCHEMA = "generation-job-details/1"
 
 
 class _ApiModel(BaseModel):
@@ -357,6 +360,36 @@ def _receipt_response(job: GenerationJob, status: int, limits: CorrectionJobsApi
     return _json_response(content, status, limits)
 
 
+def _details_response(
+    job: GenerationJob, texts: PromptTexts | None, limits: CorrectionJobsApiLimits
+) -> Response:
+    """The read-only details of one job: its state and the held rewritten prompt text, or
+    ``available: false`` once the service no longer holds it (never an empty or invented text).
+    The text is sent ``no-store`` and appears nowhere else."""
+
+    rewritten: dict[str, Any] = (
+        {"available": False}
+        if texts is None
+        else {
+            "available": True,
+            "generator_prompt": texts.generator_prompt,
+            "enhanced_prompt": texts.enhanced_prompt,
+        }
+    )
+    response = _json_response(
+        {
+            "schema": DETAILS_SCHEMA,
+            "job_id": job.job_id,
+            "state": job.state.value,
+            "rewritten_prompt": rewritten,
+        },
+        200,
+        limits,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def _error(status: int, code: str, limits: CorrectionJobsApiLimits, detail: str = "") -> Response:
     body = {"error": code, "detail": detail} if detail else {"error": code}
     encoded = json.dumps(body, separators=(",", ":")).encode()
@@ -475,6 +508,16 @@ def create_generation_jobs_router(
             request,
             lambda actor_id: service.get(actor_id, _checked_job_id(job_id)),
             success=lambda job: _receipt_response(job, 200, limits),
+        )
+
+    @router.get(ROUTE_PREFIX + "/{job_id}/details")
+    async def details(job_id: str, request: Request) -> Response:
+        """R-267 (decision 567): the rewritten prompt text while the service still holds it."""
+
+        return await handled(
+            request,
+            lambda actor_id: service.prompt_text_view(actor_id, _checked_job_id(job_id)),
+            success=lambda view: _details_response(view[0], view[1], limits),
         )
 
     @router.post(ROUTE_PREFIX + "/{job_id}/cancel")

@@ -771,6 +771,9 @@ def generation_admission_payload(**overrides: object) -> dict[str, object]:
         "generator_busy_backoff_seconds": 5.0,
         "max_prompt_characters": 8_192,
         "default_allow_cloud": False,
+        "prompt_text_hold_entries": 32,
+        "prompt_text_hold_bytes": 4_194_304,
+        "prompt_text_hold_seconds": 3600.0,
     }
     block.update(overrides)
     return block

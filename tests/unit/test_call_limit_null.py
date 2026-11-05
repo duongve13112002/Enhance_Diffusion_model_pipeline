@@ -1498,6 +1498,15 @@ PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
 # ``claude.role_inference`` to the committed profiles that carry them: excluded here the same way
 # (both are pinned per stack by test_the_reference_verifier_limit_of_every_shipped_stack_is_
 # explicitly_unlimited below).
+# Decision 567 (R-267) added the three required ``generation_pipeline.admission.prompt_text_hold_*``
+# keys (32, 4194304, 3600.0) to the committed generation-service profiles. They are excluded the
+# same way, so every pin below keeps meaning "unchanged apart from that leaf"; they are pinned per
+# stack by test_the_prompt_text_hold_of_every_shipped_stack_is_todays_value below.
+_PROMPT_TEXT_HOLD = {
+    "prompt_text_hold_entries",
+    "prompt_text_hold_bytes",
+    "prompt_text_hold_seconds",
+}
 _CAPTURE_LEAF = {
     "requirement_planner": {"schema_failure_capture", "audit_provider_id", "audit_failure_capture"},
     "vlm": {"enhancement": {"provider_id", "gemini_max_calls_per_job"}},
@@ -1508,7 +1517,10 @@ _GRANTED_ROLES = {
         "escalation": {"primary_vlm_arm": {"granted_roles"}},
         "role_inference": {"sam_concept"},
     },
-    "generation_pipeline": {"retrieval": {"reference_verification": {"max_calls_per_job"}}},
+    "generation_pipeline": {
+        "retrieval": {"reference_verification": {"max_calls_per_job"}},
+        "admission": _PROMPT_TEXT_HOLD,
+    },
     **_CAPTURE_LEAF,
 }
 
@@ -1563,6 +1575,17 @@ def test_the_reference_verifier_limit_of_every_shipped_stack_is_explicitly_unlim
     assert STACKS[name]().claude.role_inference.sam_concept is not None
 
 
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_prompt_text_hold_of_every_shipped_stack_is_todays_value(name: str) -> None:
+    pipeline = STACKS[name]().generation_pipeline
+    if pipeline is None:
+        pytest.skip("this stack carries no generation pipeline")
+    admission = pipeline.admission
+    assert admission.prompt_text_hold_entries == 32
+    assert admission.prompt_text_hold_bytes == 4_194_304
+    assert admission.prompt_text_hold_seconds == 3_600.0
+
+
 @pytest.mark.parametrize("name", sorted(PRE_UNTRUSTED_STACK_SHA256))
 def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> None:
     # T-VL-EMBED (decision 558): the required ``knowledge.image_channel`` key moved the current
@@ -1573,7 +1596,8 @@ def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> Non
             "retrieval": {
                 "untrusted_ledger": True,
                 "reference_verification": {"max_calls_per_job"},
-            }
+            },
+            "admission": _PROMPT_TEXT_HOLD,
         },
         "knowledge": {"image_channel"},
     }

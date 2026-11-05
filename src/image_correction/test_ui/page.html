@@ -129,7 +129,13 @@ function stageBlock(run, stage) {
     const terminal = stage.terminal;
     if (terminal) box.append(kv("terminal row", terminal));
     const d = stage.details;
-    box.append(kv("rewritten prompt text", null));
+    if (stage.kind === "generation") {
+      const t = stage.prompt_text;
+      if (t) {
+        box.append(kv("prompt sent to the generator", t.generator_prompt));
+        box.append(kv("enhanced prompt", t.enhanced_prompt === null ? "(none: the enhancer did not run)" : t.enhanced_prompt));
+      } else box.append(el("p", "Rewritten prompt text: not available (the service no longer held it when the page asked, or it was restarted).", "note"));
+    }
     if (d) {
       box.append(kv("verdict", d.verdict), kv("requirements", d.requirements),
                  kv("preservation checks", d.preservation), kv("stage timings", d.stage_timings));

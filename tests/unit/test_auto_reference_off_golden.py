@@ -417,7 +417,10 @@ EXPECTED_PROFILE_DIGESTS = {
     # the 0.42 gate reproduces the batch pin (dev ea5c6f3e...); dropping the 1A and 1B leaves
     # reproduces the vl-embed pin (dev 99728286...); the older tables below drop both groups
     # (proof: tasks/R3_VL_EMBED_TASK.md, "Integration into the batch").
-    "configs/dev.yaml": "c6a8cefdf56b7b3621a876f484b56ca0063310c7bb1a7cc83735f39465db58e5",
+    # Decision 567 (R-267): the three required ``generation_pipeline.admission.prompt_text_hold_*``
+    # keys moved the two profiles with a generation pipeline alone (dev was c6a8cefd..., linux-
+    # h200 117d33e4...; PROMPT_TEXT_HOLD_PREVIOUS below, proved by deleting the three keys).
+    "configs/dev.yaml": "0051bbf9a0c5cae3151593a6907d30b6f38e69ca8ff3bc0610527fc489e5336c",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -466,7 +469,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # previous digest; deleting the key reproduces it).
     # Decision 540: as dev (58370e75... is the previous digest).
     # T-VLM-GAPS-1B: as dev (c691729c... is the previous digest).
-    "configs/linux-h200.yaml": "117d33e4b58c386485880b376b32de514aafadad8a5ed1b3e90ff643ccc35428",
+    "configs/linux-h200.yaml": "d75e61b9d249b401892f1b9be58c98501241b0659f82937c300c7f69585566eb",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -696,10 +699,27 @@ def _drop_limit_leaves(payload: dict) -> None:
         del references["judge_max_calls_per_job"]
 
 
+_HOLD_KEYS = ("prompt_text_hold_entries", "prompt_text_hold_bytes", "prompt_text_hold_seconds")
+
+
+def _drop_prompt_text_hold(payload: dict) -> None:  # type: ignore[type-arg]
+    """Decision 567: the three required ``generation_pipeline.admission.prompt_text_hold_*`` keys
+    (today's values 32, 4194304 and 3600.0) moved the current pins and nothing else; every older
+    table predates them. A profile without a generation pipeline has none."""
+
+    pipeline = payload.get("generation_pipeline")
+    if pipeline is not None:
+        admission = pipeline["admission"]
+        assert [admission[key] for key in _HOLD_KEYS] == [32, 4_194_304, 3_600.0]
+        for key in _HOLD_KEYS:
+            del admission[key]
+
+
 def _drop_image_channel(payload: dict) -> None:  # type: ignore[type-arg]
     """T-VL-EMBED (decision 558): the required ``knowledge.image_channel`` key moved the current
     pins above and nothing else; the older tables predate it, so they are rebuilt without it."""
 
+    _drop_prompt_text_hold(payload)
     knowledge = payload.get("knowledge")
     if knowledge is not None:
         assert knowledge.pop("image_channel") is None
@@ -868,6 +888,25 @@ def test_the_gaps_1b_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     _drop_image_channel(payload)
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
     assert before == GAPS_1B_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
+
+
+# Decision 567 (R-267): the pins of dev and linux-h200 before the three required
+# ``generation_pipeline.admission.prompt_text_hold_*`` keys, which moved those two pins and nothing
+# else (the seven example profiles carry no generation pipeline). Deleting the keys from each
+# resolved identity payload reproduces these.
+PROMPT_TEXT_HOLD_PREVIOUS = {
+    "configs/dev.yaml": "c6a8cefdf56b7b3621a876f484b56ca0063310c7bb1a7cc83735f39465db58e5",
+    "configs/linux-h200.yaml": "117d33e4b58c386485880b376b32de514aafadad8a5ed1b3e90ff643ccc35428",
+}
+
+
+@pytest.mark.parametrize("profile", sorted(PROMPT_TEXT_HOLD_PREVIOUS))
+def test_the_prompt_text_hold_keys_alone_moved_the_pinned_digest(profile: str) -> None:
+    settings = load_runtime_settings(profile, ROOT).settings
+    payload = runtime_settings_identity_payload(settings)
+    _drop_prompt_text_hold(payload)
+    before = hashlib.sha256(_canonical_json(payload)).hexdigest()
+    assert before == PROMPT_TEXT_HOLD_PREVIOUS[profile] != EXPECTED_PROFILE_DIGESTS[profile]
 
 
 def test_the_sglang_profile_loads_with_its_runtime_specific_prompt_contract() -> None:

@@ -9999,6 +9999,15 @@ class GenerationAdmissionSettings(FrozenConfigModel):
     # the 8 GB profiles, whose Claude escalation then runs without a per-job opt-in; a request
     # may still set ``allow_cloud`` false. A hosted generator always needs an explicit true.
     default_allow_cloud: StrictBool
+    # R-267 (decision 567): the rewritten prompt text of a job stays in service memory, never on
+    # disk, after the job ends. At most ``prompt_text_hold_entries`` jobs and
+    # ``prompt_text_hold_bytes`` UTF-8 bytes in total are kept (the oldest is dropped first; a
+    # text larger than the byte bound is not kept), each for ``prompt_text_hold_seconds`` after the
+    # job's terminal state. A zero in any of the three keeps nothing after the job ends. A live
+    # job's text is bounded by the job limits above.
+    prompt_text_hold_entries: StrictInt = Field(ge=0)
+    prompt_text_hold_bytes: StrictInt = Field(ge=0)
+    prompt_text_hold_seconds: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
 
     @model_validator(mode="before")
     @classmethod

@@ -133,6 +133,8 @@ class TrackedGeneration:
     def __init__(self, inner: Any) -> None:
         self._inner = inner
         self.job_ids: set[str] = set()
+        # Decision 567: the rewritten prompt text of each job, copied while the service holds it.
+        self.prompt_views: dict[str, Any] = {}
 
     async def submit(self, *, actor_id: str, idempotency_key: str, submission: Any) -> Any:
         result = await self._inner.submit(
@@ -142,7 +144,26 @@ class TrackedGeneration:
         return result
 
     async def get(self, actor_id: str, job_id: str) -> Any:
-        return await self._inner.get(actor_id, job_id)
+        job = await self._inner.get(actor_id, job_id)
+        await self.capture_prompt(actor_id, job_id)
+        return job
+
+    async def capture_prompt(self, actor_id: str, job_id: str) -> None:
+        """Ask the service for the text until one answer holds it; a failed ask is not an error.
+
+        The text is only a convenience for the page: a service that does not answer, answers
+        ``available: false`` or has no details route leaves the slot empty, and no other part of
+        the run depends on it."""
+
+        details = getattr(self._inner, "details", None)
+        if details is None or job_id in self.prompt_views:
+            return
+        try:
+            view = await details(actor_id, job_id)
+        except Exception:
+            return
+        if view.available:
+            self.prompt_views[job_id] = view
 
     async def cancel(self, actor_id: str, job_id: str) -> Any:
         return await self._inner.cancel(actor_id, job_id)
@@ -206,6 +227,7 @@ class DriverBackend:
         self._ui = ui
         self._paths = paths
         self._driver = driver
+        self._ui_root = root
         self._runs_root = (root / "runs").relative_to(paths.root).as_posix()
         self._active: dict[str, Any] = {}
         self.cancel_failures = 0
@@ -289,6 +311,7 @@ class DriverBackend:
                 plan_sha256=plan_sha256(document),
                 vlm_arm=driver.vlm_arm_from_settings(resolved.settings),
             )
+            await self._store_prompt_text(run_id, case_id, tracked)
         finally:
             try:
                 self.cancel_failures += await tracked.cancel_open()
@@ -296,6 +319,31 @@ class DriverBackend:
                 self._active.pop(run_id, None)
                 await service.aclose()
         return self._outcome(run_id, case_id, code)
+
+    async def _store_prompt_text(
+        self, run_id: str, case_id: str, tracked: TrackedGeneration
+    ) -> None:
+        """Copy the rewritten prompt text next to the label's ids (decision 567), once."""
+
+        from image_correction.test_ui.prompt_texts import PromptTextStore
+
+        for job_id in sorted(tracked.job_ids):
+            # One last ask: the service keeps the text for a while after the job ends.
+            await tracked.capture_prompt("", job_id)
+        if not tracked.prompt_views:
+            return
+        (job_id,) = sorted(tracked.prompt_views)[:1]
+        view = tracked.prompt_views[job_id]
+        try:
+            PromptTextStore(self._ui_root).write(
+                run_id,
+                case_id,
+                job_id=job_id,
+                generator_prompt=view.generator_prompt,
+                enhanced_prompt=view.enhanced_prompt,
+            )
+        except OSError:
+            return  # a convenience copy: a full disk never fails the run
 
     async def edit(
         self, profile: Any, *, run_id: str, case_id: str, prompt: str, source: Any

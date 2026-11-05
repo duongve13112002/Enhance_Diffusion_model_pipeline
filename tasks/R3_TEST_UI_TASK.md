@@ -176,29 +176,78 @@ Foreground runs of b1 (864 s) and slices 0, 2, 4 (735 s, 635 s, 669 s) exceeded 
 - `not_run`: any live service (`correction-serve` with the new routes, generation, edit), the paid gate against a real ledger, GPU, Windows+Linux Actions dispatch, symlink tests. The 2 reviewers and the FLUX/Qwen/Gemini requalification are the PM's.
 - Docs: `scripts/r3_e2e/README.md` (Test UI section), `configs/README.md`, the example config header. `AGENTS.md`/`CLAUDE.md` unchanged.
 
+### Decision 567 (2026-11-05, user: "Tui nghĩ option A nha") and its Step 0 (read-only; no code yet)
+**Answer (option A):** the service keeps the rewritten prompt text in memory only while the job is live, never on disk, never in `record_document`, evidence or digests (F2 unchanged), and serves it on a read-only details route under the same auth; once the job is evicted or the service restarts the route says "not available" (never empty or invented text). The UI stores the text next to the user's label under `runs/test-ui/` (ignored by Git).
+
+**Research (code inspection at `8006f97b` + this worktree; nothing run):**
+| Fact | Source | Class |
+|---|---|---|
+| The rewritten prompt is `PromptOutcome.generator_prompt` (and `.enhanced_prompt`), a local value of `_execute` after `_prepare_prompt` (the enhancement stage, with its overrun fallback, untrusted-roster and plain paths) | `generation_pipeline.py:908-921, 3534-3538, 4211-4279` | source-verified |
+| The record keeps only digests of it (`run.record["prompt"]`, `record_document` lengths) and the text goes to disk only as the resume artifact when `interruption_policy == "resume"` | `:3563-3577`, `:587-599` | source-verified |
+| In-memory job state = `GenerationPipeline._runs[job_id]` (a `_Run`), plus `_pending[job_id].run` while a manual choice waits; both are bounded by the existing `admission.max_concurrent_jobs + max_queue_jobs` and the selection deadline. `_runs` is popped when the terminal state is written; a restart leaves only a `_RestoredWait` with no run | `:2042, 2384, 2431, 2454-2462, 5975`, `_Pending` at `:1951` | source-verified |
+| `_Run` is never serialised (no `asdict`/`vars` use); the persisted thing is `run.record` | grep | source-verified |
+| Generation has no details route yet (the `/details` I added is the correction one); routes are `GET /v1/generation/jobs/{id}` etc. under one router with the service-wide auth | `generation_jobs_api.py:472-529` | source-verified |
+| None of the four qualified manifests lists `generation_pipeline.py` or `generation_jobs_api.py` (grep of `src` and `scripts`: only comments in `preflight_check.py`), so this change should not move them | grep | source-verified; `test_evidence_hash_scopes` to confirm |
+
+**Plan (checkable):** (1) `_Run.prompt_texts: PromptTexts | None` (frozen: `generator_prompt`, `enhanced_prompt`), set once right after the prompt stage (fresh or resumed), never copied into `record`, logs or errors; `GenerationPipeline.live_prompt_texts(actor_id, job_id)` returns it only while `_runs` or `_pending` still holds the run, after the same actor/ownership check as `get`; otherwise `None`. (2) `GET /v1/generation/jobs/{job_id}/details` (schema `generation-job-details/1`: `job_id`, `state`, `rewritten_prompt` = `{"available": false}` or `{"available": true, "generator_prompt": ..., "enhanced_prompt": ...|null}`), same auth/limits/error shapes and `Cache-Control: no-store`, read-only, receipt model untouched. (3) `HttpGenerationService.details(job_id)` with the same exactness checks as the edit client's. (4) The UI backend asks for the text on every poll of a live generation job, keeps the last available value in memory, and on the stage's end writes it once, create-only, to `runs/test-ui/prompt-texts/<stage run id>/<case id>.json` (outside the driver run dir so no evidence digest sees it); the page shows it, or "not available (the job ended before it was read, or the service restarted)". (5) Tests: visible while live and while pending; absent after the terminal state, after a simulated restart (`_RestoredWait`) and after `shutdown`; absent from the job record file, `record_document`, every digest and every log line; same auth refusals as the neighbouring routes; 404/invalid id shapes; Unicode (NFC/NFD, astral, bidi, NUL refused) and size bounds; UI file create-only, contained, never overwritten; Hypothesis property on the id grammar already covers the path. (6) Mutants on the hold/eviction, the actor check and the "never in record" rule.
+
+**Configuration impact:** None new, with reason: the hold is one text pair per live run, so it is bounded by the existing profile values `admission.max_concurrent_jobs`, `admission.max_queue_jobs`, `admission.max_prompt_characters` and the selection deadline; the route adds no tunable and the UI adds no cap. If you want the text kept for a window after the job ends, that needs new required profile values (count, bytes, time) and a shipped value in every committed profile: see question 1.
+
+**Questions (ranked):**
+1. **Live-only or a short post-completion window?** As coded, `_runs` is popped when the terminal state is written, so "live" ends at completion: the UI can read the text only while it polls a running or pending job, and a fast job can finish between two polls (the page then says "not available"). Recommendation: live-only (matches decision 567, no new config); the poll interval is already a profile value. A retention window would add a bounded cache and three required profile values.
+2. **Where the UI file lives.** Decision text says `runs/test-ui/<run_id>/`; the existing layout already uses fixed subdirectories (`uploads`, `runs`, `flows`, `labels`, `exports`) and a run-id directory at the top could collide with them. Recommendation: `runs/test-ui/prompt-texts/<stage run id>/<case id>.json`.
+3. **High-risk label:** a service change in the generation path (auth, memory retention of prompt text). Recommendation: two reviewers and the pre-mortem attack classes (cross-actor read, text in a log or error, eviction leak, restart, oversize/Unicode).
+
+**Finish line:** the tests above pass under the limiter (new files, every test importing `generation_pipeline` or `generation_jobs_api`, `test_config_key_effect`, `test_evidence_hash_scopes` in parts, `test_json_depth`, the digest-pin suites, the configs sweep only if a profile changes); ruff/format/flake8/mypy clean; 3-10 mutants killed; no text on disk except the UI file; scratch removed. **Not run:** live service, GPU, paid calls.
+
+### Option A build (PM approval 2026-11-05/06; answers: hold AFTER completion, path with the label's run/case ids, high-risk + 2 reviewers)
+**Design (fixed):** `GenerationAdmissionSettings` gains three REQUIRED values `prompt_text_hold_entries` (ge=0), `prompt_text_hold_bytes` (ge=0), `prompt_text_hold_seconds` (ge=0.0), no `le=`, no default; a zero keeps nothing after the job ends. Today's value in every committed generation profile (dev, linux-h200, qwen-image-2-1, external-sglang-qwen-image-2-1, r3-gen-8gb, r3-gen-8gb-correction): 32 / 4194304 / 3600.0; `tests/config_factories.generation_admission_payload` too. Pipeline: `PromptTexts` (frozen), `_Run.prompt_texts` set after the prompt stage (not for the edit-source flow), moved at `_finalize` into an insertion-ordered map `_held_texts` (oldest evicted first by count or total UTF-8 bytes; a text above the byte bound is not kept and evicts nothing; expired entries purged on insert and read; cleared at `aclose`); `GenerationPipelineService.prompt_text_view(actor_id, job_id)` does the `get` ownership check first (foreign = 404 like unknown). Route `GET /v1/generation/jobs/{id}/details` (`generation-job-details/1`), `no-store`. Client `HttpGenerationService.details`. UI: glue captures on poll and at stage end, writes create-only `runs/test-ui/prompt-texts/<stage run id>/<case id>.json` (same ids as the label); the export does not include it.
+**Progress (turn 2):** DONE code: config + 6 profiles + factory, pipeline hold (`byte_size` uses `surrogatepass` so a lone surrogate never raises in `_finalize`), details route, client `details`, UI store/page/runs, glue. DONE tests (all passing under the limiter, `-n 2`): `tests/unit/test_generation_prompt_text_hold.py` (30), details tests in `test_generation_jobs_api.py` (4) and `test_generation_http_client.py` (client parse + route round trip), admission override/refusal rows in `test_generation_pipeline_config.py`, `test_test_ui_prompt_texts.py`, app/serve tests. Pins moved, each with cause: `test_auto_reference_off_golden.py` (dev 0051bbf9, h200 d75e61b9; `PROMPT_TEXT_HOLD_PREVIOUS` + `_drop_prompt_text_hold` proof), `test_object_fit_config.py` (same two), `test_vlm_provider_neutral.py` (8 MERGED pins, `PRE_PROMPT_TEXT_HOLD_DIGESTS`), `test_call_limit_null.py` (three keys EXCLUDED like the other leaves + per-stack value test; no pin moved), `tests/support/config_effect_allowlist.py` (`test_ui.prompt_texts` review row). Scratch/runner scripts: `.tmp/r3-test-ui/t.sh`, `runlist.sh`, `gen_part_0{0,1,2}` (136 generation-related test files in 3 parts). DONE after turn 2: all verification below, docs (`docs/generation-pipeline.md`, `configs/README.md`, `scripts/r3_e2e/README.md`). Note: Python `write_text` on Windows writes CRLF; run `eol_check.py --fix` after any script edit.
+
+**Configuration audit (Option A, R-267, R-261, decision 567).**
+
+| Value | Validated config | Profiles + factory | Override test | Refusal test | Class |
+|---|---|---|---|---|---|
+| `admission.prompt_text_hold_entries` | `StrictInt`, `ge=0`, required, no default, no `le=` | 6 committed profiles + `generation_admission_payload`: 32 | `test_generation_pipeline_config.py` + `test_generation_prompt_text_hold.py` (bound 1, 2, 3) | missing, negative, bool, float refused | configurable |
+| `admission.prompt_text_hold_bytes` | `StrictInt`, `ge=0`, required | same: 4194304 | exact-bound tests (equal kept, one over not kept, evicts nothing) | missing, negative refused | configurable |
+| `admission.prompt_text_hold_seconds` | `StrictFloat`, `ge=0.0`, `allow_inf_nan=False`, required | same: 3600.0 | expiry at `expires_at <= now` with the injected clock | missing, negative, NaN, inf refused | configurable |
+
+Literals in the changed path: `_MAX_FILE_BYTES` 2,097,152 in `test_ui/prompt_texts.py` = safety-bound (reads a stored file); schema ids `generation-job-details/1` and `r3-test-ui-prompt-text/1`, the route `/v1/generation/jobs/{id}/details` and the `Cache-Control: no-store` header = protocol-bound; the `32 / 4194304 / 3600.0` profile values = configurable (profile data, not source). No `defect` found. No `*.local.yaml` was edited: **the user's local generation profiles need the three keys** or they are refused at load.
+
+**Verification (limiter `test_slot.py`, absolute `.venv`, `-n 2`, private basetemp, no GPU, no network, no paid call).**
+- New: `test_generation_prompt_text_hold.py` (30), `test_test_ui_prompt_texts.py`; extended: `test_generation_jobs_api.py` (4 details tests), `test_generation_http_client.py`, `test_generation_pipeline_config.py`, `test_test_ui_app.py`, `test_test_ui_serve.py`. Pre-mortem classes covered as tests: foreign reader, eviction order, expiry, exact bounds, restart, Unicode/lone surrogate/max-length prompts, `record_document` and digests unchanged, `no-store`, UI store create-only and containment.
+- 136 generation-related test files in three parts, the digest-pin suites, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, the ceiling tests and the full `configs/` sweep: all passed. Last re-run after the lint edits: `test_test_ui_serve.py` + `test_vlm_diagnostic_config.py`, 93 passed.
+- Pins moved, each with cause (the three required leaves are part of the admission digest): dev and linux-h200 config digests (`test_auto_reference_off_golden.py`, `test_object_fit_config.py`), 8 merged pins in `test_vlm_provider_neutral.py`. Previous values stay in tables with a drop-the-leaves proof. **The PM must requalify any run evidence or manifest that pins the dev or linux-h200 config digest.** The four qualified manifests did not move (`test_evidence_hash_scopes` passed).
+- Mutants (scratch copy, focused tests, 10 of 10 killed): M1 no hold at finalize, M2 evict newest, M3 byte bound exclusive, M4 expiry off by one, M5 no owner check, M6 count bound exclusive, M7 text in the record, M8 details cacheable, M9 byte size ASCII only, M10 hold kept after `aclose`.
+- Lint on the 21 changed `.py` files: `ruff format --check`: `21 files already formatted`. `ruff check` and flake8: one finding, `src/image_correction/config.py:6673` E501 (113 > 100), **pre-existing** (blame commit ff79a6fb6, a `knowledge.image_channel` docstring; my hunk starts at line 10002), left unchanged. mypy `src/image_correction`: `Success: no issues found in 474 source files`. `eol_check.py`: clean.
+
+**not_run:** live service, GPU, real paid or network calls, the two reviewers, GitHub Actions, the full suite (worktree rule), `tests/fixtures/precision_*_probe.py` (not tests). **Caveats:** the wp8 tests are slow; the `superseded` finalize outcome (text not held) is not mutation-tested; the page script is not executed by CPU tests.
+
+**Handoff labels.** Current status: build complete and self-reviewed, awaiting the 2 reviewers and the PM commit (no Git write done). What was already done: config, hold, route, client, UI store and page, glue, tests, pins, docs, the audit above. What the next agent must do: review (high-risk, 2 reviewers), requalify the dev and linux-h200 digest pins in any evidence, add the three keys to local profiles, run Ubuntu CI. What must not be repeated: the 136-file runs, the pin analysis and the 10 mutants unless the code changes.
+
 ### Options for the PM (superseded by the decision above)
 1. Add `POST /v1/correction/edit-jobs` (calls `dispatcher.submit(..., edit_entry=True)`, same auth and limits) plus the read-only details block in ONE change to `correction_jobs_api.py`, with one requalification of the four manifests and 2 reviewers (the user accepted this cost in 2A). Then build the edit part of the UI on it.
 2. Meanwhile build the transport-independent part (settings, profiles, paid gate, labels, guards, concurrency, generation flow); edit and generate+edit stay `unavailable` until option 1 lands.
 3. In-process edit inside the UI (no service change, but it locks the store against `correction-serve` and cannot serve two overlapping edits): not recommended.
 
-## AUTO PROGRESS 2026-11-05T23:54:14+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-11-06T04:18:41+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui):
   - `## r3-test-ui`
-  - `M scripts/r3_e2e/run_generation_e2e.py`
-  - `M src/image_correction/correction_jobs_api.py`
-  - `M src/image_correction/edit_e2e_service.py`
-  - `M src/image_correction/judging_report.py`
-  - `M tasks/R3_TEST_UI_TASK.md`
-  - `M tests/fixtures/r3_depth_inventory.json`
-  - `?? configs/evaluation/r3-edit-8gb-correction-client.example.yaml`
-  - `?? configs/evaluation/r3-test-ui.example.yaml`
-  - `?? scripts/r3_e2e/test_ui_serve.py`
-  - `?? src/image_correction/correction_http_client.py`
-  - `?? src/image_correction/test_ui/`
-  - `?? tests/unit/test_correction_edit_route.py`
-  - `?? tests/unit/test_correction_http_client.py`
-  - `?? tests/unit/test_test_ui_app.py`
-  - `... 2 more lines`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\tests\unit\test_test_ui_app.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\tests\unit\test_test_ui_serve.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\scripts\r3_e2e\test_ui_serve.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\src\image_correction\test_ui\runs.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\tasks\R3_TEST_UI_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\src\image_correction\test_ui\app.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\tests\unit\test_test_ui_core.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\configs\evaluation\r3-test-ui.example.yaml`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\src\image_correction\test_ui\settings.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\src\image_correction\test_ui\page.html`
-- last assistant text: Status: the UI package and its tests are green (core 131, app 42). I'm now writing the glue entry script 'scripts/r3_e2e/test_ui_serve.py', which connects the UI to the driver and the HTTP clients.
+  - `M configs/dev.yaml`
+  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
+  - `M configs/evaluation/r3-gen-8gb.example.yaml`
+  - `M configs/evaluation/r3-test-ui.example.yaml`
+  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
+  - `M configs/linux-h200.yaml`
+  - `M configs/qwen-image-2-1.example.yaml`
+  - `M scripts/r3_e2e/test_ui_serve.py`
+  - `M src/image_correction/config.py`
+  - `M src/image_correction/generation_http_client.py`
+  - `M src/image_correction/generation_jobs_api.py`
+  - `M src/image_correction/generation_pipeline.py`
+  - `M src/image_correction/test_ui/page.html`
+  - `M src/image_correction/test_ui/runs.py`
+  - `... 16 more lines`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\tests\unit\test_vlm_diagnostic_config.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\.tmp\r3-test-ui\mut.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\.tmp\r3-test-ui\mut.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\tasks\R3_TEST_UI_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\tests\unit\test_test_ui_app.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\tests\unit\test_test_ui_serve.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\tests\support\config_effect_allowlist.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\tests\unit\test_call_limit_null.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\tests\unit\test_object_fit_config.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-test-ui\tests\unit\test_auto_reference_off_golden.py`
+- last assistant text: M1, M2 killed. Next batch.

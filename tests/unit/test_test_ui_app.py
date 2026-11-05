@@ -25,6 +25,7 @@ from PIL import Image
 from image_correction.test_ui.app import CSRF_HEADER, create_app
 from image_correction.test_ui.labels import LabelStore
 from image_correction.test_ui.paid_gate import PaidGate, WindowReading
+from image_correction.test_ui.prompt_texts import PromptTextStore
 from image_correction.test_ui.runs import (
     CASE_ID,
     FlowBackend,
@@ -316,6 +317,57 @@ async def test_the_generation_flow_runs_the_backend_and_records_no_prompt_text(
         assert "private prompt" not in record and "prompt_sha256" in record
         listing = (await ui.client.get("/api/runs")).json()["runs"]
         assert [row["run_id"] for row in listing] == [run_id]
+
+
+@pytest.mark.asyncio
+async def test_a_stored_rewritten_prompt_text_shows_on_its_stage_and_nowhere_else(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+        run_id = (await ui.start(prompt="a red cup")).json()["run_id"]
+        before = (await ui.finish(run_id))["stages"][0]
+        assert before["prompt_text"] is None  # nothing was copied: nothing is invented
+        store = PromptTextStore(ui.manager.root)
+        assert store.write(
+            run_id,
+            CASE_ID,
+            job_id="gen-" + "a" * 24,
+            generator_prompt="ZQX rewritten text",
+            enhanced_prompt=None,
+        )
+        view = (await ui.client.get(f"/api/runs/{run_id}")).json()
+        assert view["stages"][0]["prompt_text"] == {
+            "generator_prompt": "ZQX rewritten text",
+            "enhanced_prompt": None,
+        }
+        # The run list, the flow record and the label store never carry the text.
+        assert "ZQX" not in (await ui.client.get("/api/runs")).text
+        record = (ui.manager.root / "flows" / f"{run_id}.json").read_text("utf-8")
+        assert "ZQX" not in record
+        labelled = await ui.post(
+            "/api/labels",
+            {
+                "run_id": run_id,
+                "case_id": CASE_ID,
+                "verdict": "pass",
+                "criteria": {},
+                "note": "ok",
+            },
+        )
+        assert labelled.status_code == 201
+        assert "ZQX" not in (await ui.client.get(f"/api/labels/{run_id}/{CASE_ID}")).text
+        for path in (ui.manager.root / "labels").rglob("*"):
+            assert path.is_dir() or b"ZQX" not in path.read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_the_page_names_the_not_available_case_for_the_rewritten_text(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+        page = (await ui.client.get("/")).text
+        assert "Rewritten prompt text: not available" in page
+        assert "t.generator_prompt" in page and "t.enhanced_prompt" in page
 
 
 @pytest.mark.asyncio

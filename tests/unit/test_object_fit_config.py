@@ -112,10 +112,14 @@ PRE_BLOCK_DIGESTS = {
     # test_auto_reference_off_golden, GAPS_1B_PREVIOUS).
     # Integration T-MERGE-VL: equals the combined golden pins again (vl-embed engine and 1A/1B
     # leaves together; proof in test_auto_reference_off_golden and tasks/R3_VL_EMBED_TASK.md).
-    "configs/dev.yaml": "c6a8cefdf56b7b3621a876f484b56ca0063310c7bb1a7cc83735f39465db58e5",
+    # Decision 567 (R-267): equals the current golden pins again; the three required
+    # ``generation_pipeline.admission.prompt_text_hold_*`` keys moved dev (c6a8cefd... before) and
+    # linux-h200 (117d33e4... before) alone (proof in test_auto_reference_off_golden,
+    # PROMPT_TEXT_HOLD_PREVIOUS).
+    "configs/dev.yaml": "0051bbf9a0c5cae3151593a6907d30b6f38e69ca8ff3bc0610527fc489e5336c",
     # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
     # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
-    "configs/linux-h200.yaml": "117d33e4b58c386485880b376b32de514aafadad8a5ed1b3e90ff643ccc35428",
+    "configs/linux-h200.yaml": "d75e61b9d249b401892f1b9be58c98501241b0659f82937c300c7f69585566eb",
     "configs/services/correction.example.yaml": (
         "b3a440e4c3be0e37255873233937a584385e9678c3887469a868f52bd4ac18b0"
     ),

@@ -34,6 +34,7 @@ from image_correction.test_ui.ids import (
     contained_child,
 )
 from image_correction.test_ui.paid_gate import PaidGate, PaidGateRefusedError
+from image_correction.test_ui.prompt_texts import PromptTextStore
 from image_correction.test_ui.settings import FLOWS, ProfileSettings, UiSettings
 
 FLOW_SCHEMA: Final = "r3-test-ui-flow/1"
@@ -502,12 +503,14 @@ class RunManager:
         try:
             case_dir = contained_child(self.runs_dir, check_run_id(stage_run_id), CASE_ID)
         except IdRefusedError:
-            return {"terminal": None, "details": None, "images": []}
+            return {"terminal": None, "details": None, "prompt_text": None, "images": []}
         terminal = _read_json(case_dir / "terminal.json")
         details = _read_json(case_dir / "details.json")
         return {
             "terminal": terminal if isinstance(terminal, dict) else None,
             "details": details if isinstance(details, dict) else None,
+            # Decision 567: the rewritten prompt text the UI copied while the service held it.
+            "prompt_text": PromptTextStore(self._root).read(stage_run_id, CASE_ID),
             "images": [item.name for item in self.images(stage_run_id)],
         }
 
