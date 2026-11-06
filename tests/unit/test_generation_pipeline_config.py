@@ -221,6 +221,12 @@ def test_the_committed_store_paths_resolve_inside_the_project() -> None:
         ("generator_busy_backoff_seconds", 0.5),
         ("max_prompt_characters", 1),
         ("max_prompt_characters", 65_536),
+        ("prompt_text_hold_entries", 0),
+        ("prompt_text_hold_entries", 5_000),
+        ("prompt_text_hold_bytes", 0),
+        ("prompt_text_hold_bytes", 10**10),
+        ("prompt_text_hold_seconds", 0.0),
+        ("prompt_text_hold_seconds", 1e9),
     ],
 )
 def test_each_admission_setting_takes_a_non_default_value(field: str, value: object) -> None:
@@ -250,6 +256,18 @@ def test_every_admission_setting_must_be_declared(field: str) -> None:
         ({"max_prompt_characters": 0}, "max_prompt_characters"),
         ({"max_prompt_characters": True}, "max_prompt_characters"),
         ({"max_prompt_characters": 8.5}, "max_prompt_characters"),
+        ({"prompt_text_hold_entries": -1}, "prompt_text_hold_entries"),
+        ({"prompt_text_hold_entries": True}, "prompt_text_hold_entries"),
+        ({"prompt_text_hold_entries": 2.5}, "prompt_text_hold_entries"),
+        ({"prompt_text_hold_entries": "32"}, "prompt_text_hold_entries"),
+        ({"prompt_text_hold_bytes": -1}, "prompt_text_hold_bytes"),
+        ({"prompt_text_hold_bytes": True}, "prompt_text_hold_bytes"),
+        ({"prompt_text_hold_bytes": 1.5}, "prompt_text_hold_bytes"),
+        ({"prompt_text_hold_seconds": -0.1}, "prompt_text_hold_seconds"),
+        ({"prompt_text_hold_seconds": float("inf")}, "prompt_text_hold_seconds"),
+        ({"prompt_text_hold_seconds": float("nan")}, "prompt_text_hold_seconds"),
+        ({"prompt_text_hold_seconds": "60"}, "prompt_text_hold_seconds"),
+        ({"prompt_text_hold_seconds": None}, "prompt_text_hold_seconds"),
     ],
 )
 def test_admission_refuses_invalid_values(updates: dict[str, Any], message: str) -> None:
@@ -268,6 +286,9 @@ def test_generation_limits_above_the_former_ceilings_are_profile_values() -> Non
     assert store(max_resumes_per_job=101).max_resumes_per_job == 101
     assert admission(max_queue_jobs=4_097).max_queue_jobs == 4_097
     assert admission(max_prompt_characters=65_537).max_prompt_characters == 65_537
+    assert admission(prompt_text_hold_entries=10**9).prompt_text_hold_entries == 10**9
+    assert admission(prompt_text_hold_bytes=10**15).prompt_text_hold_bytes == 10**15
+    assert admission(prompt_text_hold_seconds=1e15).prompt_text_hold_seconds == 1e15
     assert admission(generator_busy_retries=11).generator_busy_retries == 11
     assert acceptance(max_identity_references_per_call=65).max_identity_references_per_call == 65
     assert acceptance(max_identity_extra_calls=9).max_identity_extra_calls == 9
@@ -363,6 +384,10 @@ def test_the_committed_profiles_keep_the_pipeline_off_and_declare_every_new_sett
     assert pipeline.store.interruption_policy == "fail"
     assert pipeline.store.max_resumes_per_job == 2
     assert pipeline.admission.max_prompt_characters == 8_192
+    # Decision 567: today's values of the three prompt-text hold bounds, in every profile.
+    assert pipeline.admission.prompt_text_hold_entries == 32
+    assert pipeline.admission.prompt_text_hold_bytes == 4_194_304
+    assert pipeline.admission.prompt_text_hold_seconds == 3_600.0
 
 
 @pytest.mark.parametrize("profile", PROFILES)
@@ -376,6 +401,9 @@ def test_the_profile_text_names_each_new_setting(profile: str) -> None:
         "interruption_policy: fail",
         "max_resumes_per_job: 2",
         "max_prompt_characters:",
+        "prompt_text_hold_entries: 32",
+        "prompt_text_hold_bytes: 4194304",
+        "prompt_text_hold_seconds: 3600.0",
         "max_identity_references_per_call:",
         "max_identity_extra_calls:",
     ):

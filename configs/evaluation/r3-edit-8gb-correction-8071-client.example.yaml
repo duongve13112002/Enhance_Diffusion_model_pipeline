@@ -1,0 +1,23 @@
+# R-267: client of the SECOND correction-serve the R3 test UI needs for the generate-then-edit
+# flow and for the catalog's edit leg (POST /v1/correction/edit-jobs). It is
+# r3-edit-8gb-correction-client.example.yaml with exactly one difference: the endpoint is port
+# 8071. The service on 8071 must run the edit runtime profile the catalog entry names (its local
+# copy of r3-gen-8gb-correction.example.yaml with correction.service.port 8071 and its own two
+# sqlite store paths, see scripts/r3_e2e/README.md): the client refuses a service whose reported
+# profile digest is not that profile's (server_profile_mismatch). The generation service keeps
+# port 8070, because the edit stage must not run on a service whose generation pipeline is on.
+# Every setting is required; this file holds no credential. A non-loopback endpoint needs https,
+# a key file (a direct child of .secrets) and allow_remote_endpoint true (decision 265).
+contract: correction-edit-jobs/1
+expected_service_id: correction
+url: http://127.0.0.1:8071
+allow_remote_endpoint: false
+api_key_file: null
+tls_ca_bundle_file: null
+connect_timeout_seconds: 5.0
+read_timeout_seconds: 60.0
+request_deadline_seconds: 120.0
+retry_backoff_seconds: 2.0
+max_attempts: 3
+max_receipt_bytes: 8388608
+max_image_bytes: 33554432

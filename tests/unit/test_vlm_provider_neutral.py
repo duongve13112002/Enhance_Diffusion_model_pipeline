@@ -738,16 +738,29 @@ MERGED_DIGESTS = {
     # values. Dropping ``image_channel``, the engine binding and the 0.42 gate reproduces the batch
     # pins (dev+bare ea5c6f3e..., linux-h200+bare 977e46d9...); dropping the 1A and 1B leaves
     # reproduces the vl-embed pins (99728286..., 0336460f...); the test below drops both groups.
+    "dev+bare": "0051bbf9a0c5cae3151593a6907d30b6f38e69ca8ff3bc0610527fc489e5336c",
+    "dev+arm412": "a0d02bfbaeba0236f404fe70890a7f65f9df3314c2e72e8057904cb55f0373a9",
+    "dev+base439": "5f4cd46a1b9d4d2feb801c63b6fb94fabf14b9eda28e4a7551bba15d886e1b34",
+    "dev+pc_r1": "9fef349fcfff0a8c852a2c672890aac52c56b1214199bd572a242b8fb9733235",
+    "dev+pc_r2": "a90ad253333ee102920b1ccedbe553287719b002611706d8589dfc121bcd89b8",
+    "dev+local": "38d73baf9028bd22c913bf17dd02eace96d2568be1590afffaf593426181aa22",
+    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
+    # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
+    # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
+    # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
+    "linux-h200+bare": "d75e61b9d249b401892f1b9be58c98501241b0659f82937c300c7f69585566eb",
+    "linux-h200+arm412": "959669e532213a78bf7b865e7c4c89324b560d123d6b1295dfb0d8d4d65ca4f9",
+}
+# Decision 567 (R-267): the MERGED_DIGESTS before the three required
+# ``generation_pipeline.admission.prompt_text_hold_*`` keys, which moved all eight alone; the
+# test deletes the keys first and the stripped payload reproduces these.
+PRE_PROMPT_TEXT_HOLD_DIGESTS = {
     "dev+bare": "c6a8cefdf56b7b3621a876f484b56ca0063310c7bb1a7cc83735f39465db58e5",
     "dev+arm412": "1dd9c17206680998f052f3a776027aa8000ecabace8c983f24b09a86d4eeb420",
     "dev+base439": "e0d24a4860a1eca2e1aa57095674b4e0079580e70aabc6dab20d55920884d330",
     "dev+pc_r1": "70ba5899db4784b3f2b108d620417a3d38127e92c7ce34b85a8e150a6d6fc39e",
     "dev+pc_r2": "160d84ec50cfd30af43a59a1712ee5dc48d1966d0ea12211d4ecbae8fbb96089",
     "dev+local": "c19b36493163b753217f6019cd71440b05438a5f309e688b9542693f4d576ebd",
-    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
-    # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
-    # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
-    # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
     "linux-h200+bare": "117d33e4b58c386485880b376b32de514aafadad8a5ed1b3e90ff643ccc35428",
     "linux-h200+arm412": "203b4845fd9af25f4490ebe77aec3dfad77a8edf1926140eb1892b662aa45df7",
 }
@@ -763,6 +776,9 @@ PRE_UNTRUSTED_DIGESTS = {
     "linux-h200+bare": "da8acb08d65e4dd46b1da879ebc7a08addd44a54578e5675617ddc76ee307daa",
     "linux-h200+arm412": "12dc880080c6f29e32624520bde6cb7afa943965165f83b57e093b69bdfabb3f",
 }
+
+
+_HOLD_KEYS = ("prompt_text_hold_entries", "prompt_text_hold_bytes", "prompt_text_hold_seconds")
 
 
 def _revert_decision_540(payload: dict[str, Any]) -> None:
@@ -864,6 +880,13 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
     payload = runtime_settings_identity_payload(settings)
+    # Decision 567 (R-267): the three required ``admission.prompt_text_hold_*`` keys (32,
+    # 4194304, 3600.0) are the last keys; deleting them reproduces the pins before them.
+    admission = payload["generation_pipeline"]["admission"]
+    assert [admission[key_] for key_ in _HOLD_KEYS] == [32, 4_194_304, 3_600.0]
+    for key_ in _HOLD_KEYS:
+        del admission[key_]
+    assert canonical_sha256(payload) == PRE_PROMPT_TEXT_HOLD_DIGESTS[key]
     # T-VLM-GAPS-1B (decision 555 part 1B): the required ``reference_verification.
     # max_calls_per_job`` (null) and the ``sam_concept`` row of the Claude inference table are the
     # last keys; deleting both reproduces the pins before them.

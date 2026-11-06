@@ -366,6 +366,55 @@ class RemoteDeliverable:
     label: DeliverableLabel
 
 
+@dataclass(frozen=True, slots=True)
+class RemotePromptView:
+    """The details document of one job: its state and the held rewritten prompt text, if any."""
+
+    job_id: str
+    state: str
+    generator_prompt: str | None
+    enhanced_prompt: str | None
+
+    @property
+    def available(self) -> bool:
+        return self.generator_prompt is not None
+
+
+# Protocol-bound: the schema id of the service's details document (generation_jobs_api).
+_DETAILS_SCHEMA: Final = "generation-job-details/1"
+
+
+def parse_prompt_view(data: bytes, *, expected_job_id: str) -> RemotePromptView:
+    """Parse a details reply exactly: schema, job id, state and one of the two text shapes."""
+
+    document = _json_object(data)
+    if set(document) != {"schema", "job_id", "state", "rewritten_prompt"}:
+        raise _malformed()
+    state, rewritten = document["state"], document["rewritten_prompt"]
+    if (
+        document["schema"] != _DETAILS_SCHEMA
+        or document["job_id"] != expected_job_id
+        or not isinstance(state, str)
+        or not isinstance(rewritten, dict)
+    ):
+        raise _malformed()
+    if rewritten == {"available": False}:
+        return RemotePromptView(expected_job_id, state, None, None)
+    if set(rewritten) != {"available", "generator_prompt", "enhanced_prompt"}:
+        raise _malformed()
+    generator, enhanced = rewritten["generator_prompt"], rewritten["enhanced_prompt"]
+    if (
+        rewritten["available"] is not True
+        or not isinstance(generator, str)
+        or not generator
+        or (enhanced is not None and (not isinstance(enhanced, str) or not enhanced))
+        or "\x00" in generator
+        or (enhanced is not None and "\x00" in enhanced)
+    ):
+        raise _malformed()
+    return RemotePromptView(expected_job_id, state, generator, enhanced)
+
+
 def _malformed() -> GenerationPipelineError:
     return GenerationPipelineError("generation_reply_malformed", 502)
 
@@ -648,6 +697,23 @@ class HttpGenerationService:
             media_types=_JSON,
         )
         return parse_receipt(reply.body, expected_job_id=job_id)
+
+    async def details(self, actor_id: str, job_id: str) -> RemotePromptView:
+        """The job's rewritten prompt text while the service still holds it (decision 567).
+
+        ``available`` False is the service's own answer after eviction, expiry or a restart; the
+        reply is checked field by field and nothing is filled in for a missing text.
+        """
+
+        del actor_id
+        reply = await self._exchange(
+            "GET",
+            f"{_ROUTE_PREFIX}/{_checked(job_id)}/details",
+            expected=(200,),
+            limit=self._settings.max_receipt_bytes,
+            media_types=_JSON,
+        )
+        return parse_prompt_view(reply.body, expected_job_id=job_id)
 
     async def cancel(self, actor_id: str, job_id: str) -> RemoteGenerationJob:
         del actor_id
@@ -1038,10 +1104,12 @@ __all__ = [
     "GenerationRefusedError",
     "HttpGenerationService",
     "RemoteGenerationJob",
+    "RemotePromptView",
     "ServiceIdentity",
     "bearer_authorization",
     "load_generation_http_client_settings",
     "loopback_endpoint",
+    "parse_prompt_view",
     "parse_receipt",
     "parse_service_identity",
 ]

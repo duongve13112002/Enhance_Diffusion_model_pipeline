@@ -104,7 +104,11 @@ class EditSubmission:
 
 @dataclass(frozen=True, slots=True)
 class EditJob:
-    """A correction job row as the driver records it."""
+    """A correction job row as the driver records it.
+
+    The in-process store row always has the four row facts below. A job read over HTTP
+    (``correction_http_client``) has none of them: the job receipt does not carry them, so they
+    are ``None`` there and the evidence says nothing instead of inventing a time or a digest."""
 
     job_id: str
     actor_id: str
@@ -112,11 +116,11 @@ class EditJob:
     reason_code: str | None
     version: int
     etag: str
-    created_at: datetime
-    updated_at: datetime
-    deadline_at: datetime
+    created_at: datetime | None
+    updated_at: datetime | None
+    deadline_at: datetime | None
     cancel_requested: bool
-    request_sha256: str
+    request_sha256: str | None
     candidate_review_mode: str | None
 
     @property
@@ -286,40 +290,17 @@ class CorrectionEditService:
     def _envelope(self, submission: EditSubmission) -> CorrectionJobSubmissionEnvelope:
         from image_correction.correction_jobs_api import CorrectionJobSubmissionEnvelope
 
-        # The byte bound the HTTP submit route applies (``correction.service.max_image_bytes``);
-        # the runtime re-checks the header, digest and pixel bound itself.
-        data = submission.source_bytes
-        if len(data) > self._max_source_bytes:
-            raise EditRefusedError("source_too_large")
-        if hashlib.sha256(data).hexdigest() != submission.source_sha256:
-            raise EditRefusedError("source_digest_mismatch")
+        request, media_type = build_edit_request(
+            submission,
+            max_source_bytes=self._max_source_bytes,
+            max_source_pixels=self._max_source_pixels,
+        )
         try:
-            header = read_encoded_image_header(data, max_image_pixels=self._max_source_pixels)
-        except ValueError:
-            raise EditRefusedError("source_image_invalid") from None
-        settings = submission.settings
-        try:
-            request = CorrectionRequest(
-                request_id=submission.request_id,
-                original_prompt=submission.prompt,
-                enhanced_prompt=None,
-                source_image_id=submission.source_image_id,
-                source_sha256=submission.source_sha256,
-                source_size=ImageSize(width=header.width, height=header.height),
-                user_selections={},
-                explicit_reference_ids=(),
-                policy=settings.policy,
-                provider_profile_id=settings.provider_profile_id,
-                output_dir=submission.output_dir,
-                upstream_metadata=dict(submission.upstream_metadata),
-                # The Images Edit entry types its job as an edit job (decision 561).
-                edit_job="edit-v1",
-            )
             return CorrectionJobSubmissionEnvelope(
                 idempotency_key=submission.request_id,
                 request=request,
-                source_media_type=cast(_MediaType, header.media_type),
-                source_byte_count=len(data),
+                source_media_type=cast(_MediaType, media_type),
+                source_byte_count=len(submission.source_bytes),
             )
         except ValidationError:
             raise EditRefusedError("edit_request_invalid") from None
@@ -404,6 +385,47 @@ class CorrectionEditService:
         )
 
 
+def build_edit_request(
+    submission: EditSubmission, *, max_source_bytes: int, max_source_pixels: int
+) -> tuple[CorrectionRequest, str]:
+    """The typed edit request of one case and the source's media type, or a refusal.
+
+    Shared by the in-process service and the HTTP client, so both send the same request. The byte
+    bound is the one the HTTP submit route applies (``correction.service.max_image_bytes``); the
+    runtime re-checks the header, digest and pixel bound itself."""
+
+    data = submission.source_bytes
+    if len(data) > max_source_bytes:
+        raise EditRefusedError("source_too_large")
+    if hashlib.sha256(data).hexdigest() != submission.source_sha256:
+        raise EditRefusedError("source_digest_mismatch")
+    try:
+        header = read_encoded_image_header(data, max_image_pixels=max_source_pixels)
+    except ValueError:
+        raise EditRefusedError("source_image_invalid") from None
+    settings = submission.settings
+    try:
+        request = CorrectionRequest(
+            request_id=submission.request_id,
+            original_prompt=submission.prompt,
+            enhanced_prompt=None,
+            source_image_id=submission.source_image_id,
+            source_sha256=submission.source_sha256,
+            source_size=ImageSize(width=header.width, height=header.height),
+            user_selections={},
+            explicit_reference_ids=(),
+            policy=settings.policy,
+            provider_profile_id=settings.provider_profile_id,
+            output_dir=submission.output_dir,
+            upstream_metadata=dict(submission.upstream_metadata),
+            # The Images Edit entry types its job as an edit job (decision 561).
+            edit_job="edit-v1",
+        )
+    except ValidationError:
+        raise EditRefusedError("edit_request_invalid") from None
+    return request, header.media_type
+
+
 def _finite_timings(value: object) -> list[Any] | None:
     """The stored timing list when every entry is JSON-safe (finite seconds), else None."""
 
@@ -429,4 +451,5 @@ __all__ = [
     "EditRequestSettings",
     "EditServiceError",
     "EditSubmission",
+    "build_edit_request",
 ]

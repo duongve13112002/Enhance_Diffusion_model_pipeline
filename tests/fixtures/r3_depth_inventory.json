@@ -622,6 +622,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "correction_http_client.py",
+    "function": "load_correction_http_client_settings",
+    "parser": "yaml.load",
+    "ordinal": 1,
+    "call": "yaml.load(encoded.decode('utf-8'), Loader=UniqueKeySafeLoader)",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "Operator-owned client configuration; UniqueKeySafeLoader rejects duplicates, caps container depth at 64 and refuses cycles; the reader takes at most MAX_CONFIG_BYTES + 1 and refuses above MAX_CONFIG_BYTES."
+  },
+  {
     "file": "correction_jobs.py",
     "function": "_plan_candidate_deliverable",
     "parser": "loads_bounded",
@@ -707,6 +717,36 @@
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(data, parse_constant=reject_constant, object_pairs_hook=unique_object, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs_api.py",
+    "function": "_details_verdict",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(records[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs_api.py",
+    "function": "_details_requirement_texts",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(record.payload_artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs_api.py",
+    "function": "_job_details",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."

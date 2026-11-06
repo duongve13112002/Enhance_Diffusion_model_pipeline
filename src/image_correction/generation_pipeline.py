@@ -922,6 +922,35 @@ class PromptOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class PromptTexts:
+    """The rewritten prompt text a job sent to its generator (R-267, decision 567).
+
+    Held in service memory only (never in the job record, a digest, a log line or an error):
+    for the life of the run and, bounded by ``admission.prompt_text_hold_*``, after its
+    terminal state. ``enhanced_prompt`` is None when the enhancer did not run.
+    """
+
+    # ``repr=False``: a later log of the object (or of a run holding it) can never show the text.
+    generator_prompt: str = field(repr=False)
+    enhanced_prompt: str | None = field(repr=False)
+
+    @property
+    def byte_size(self) -> int:
+        # ``surrogatepass``: a model reply may carry a lone surrogate, which must size (3 bytes)
+        # and never raise inside the terminal write.
+        enhanced = self.enhanced_prompt
+        return len(self.generator_prompt.encode("utf-8", "surrogatepass")) + (
+            0 if enhanced is None else len(enhanced.encode("utf-8", "surrogatepass"))
+        )
+
+
+@dataclass(slots=True)
+class _HeldTexts:
+    texts: PromptTexts = field(repr=False)
+    expires_at: float
+
+
+@dataclass(frozen=True, slots=True)
 class GeneratedChunk:
     """The reply of one generator call: bytes, effective seeds, digests and identity.
 
@@ -1911,6 +1940,8 @@ class _Run:
     request_images: tuple[bytes, ...] = ()
     # The geometry decided from the first sent reference (None: the admitted one stays).
     output_geometry: OutputGeometry | None = None
+    # Decision 567: the rewritten prompt text, memory only; never copied into ``record``.
+    prompt_texts: PromptTexts | None = field(default=None, repr=False)
 
     def context(self) -> StageContext:
         return StageContext(
@@ -2040,6 +2071,8 @@ class GenerationPipelineService:
         # ends, before its terminal write, so idling and closing wait on this set instead.
         self._runners: set[asyncio.Task[None]] = set()
         self._runs: dict[str, _Run] = {}
+        # Decision 567: the rewritten prompt texts of ended jobs, oldest first, memory only.
+        self._held_texts: dict[str, _HeldTexts] = {}
         self._pending: dict[str, _Pending] = {}
         # Jobs inside ``_conclude`` (any path); the event is set when it has unwound.
         self._concluding: dict[str, asyncio.Event] = {}
@@ -2179,8 +2212,15 @@ class GenerationPipelineService:
         await asyncio.gather(
             *(event.wait() for event in list(self._concluding.values())), return_exceptions=True
         )
+        # Decision 567: no text stays reachable after close, also for a run that returned without
+        # a terminal write (policy ``resume`` on shutdown keeps its ``_Run`` in ``_runs``).
+        for run in self._runs.values():
+            run.prompt_texts = None
+        for pending in self._pending.values():
+            pending.run.prompt_texts = None
         self._pending.clear()
         self._restored.clear()
+        self._held_texts.clear()
         try:
             if self._corrector is not None:
                 await self._corrector.aclose()
@@ -2443,6 +2483,52 @@ class GenerationPipelineService:
         if job is None or job.actor_id != actor_id:
             raise GenerationPipelineError("generation_job_not_found", 404)
         return job
+
+    async def prompt_text_view(
+        self, actor_id: str, job_id: str
+    ) -> tuple[GenerationJob, PromptTexts | None]:
+        """The job and its rewritten prompt text, or None once it is gone (decision 567).
+
+        The owner check is :meth:`get`'s: a foreign job answers like an unknown one. The text is
+        found on the live run or in the bounded hold of ended jobs; after eviction, expiry or a
+        restart there is none, and nothing is invented in its place.
+        """
+
+        job = await self.get(actor_id, job_id)
+        run = self._runs.get(job_id)
+        if run is not None and run.prompt_texts is not None:
+            return job, run.prompt_texts
+        self._purge_held_texts()
+        held = self._held_texts.get(job_id)
+        return job, None if held is None else held.texts
+
+    def _purge_held_texts(self) -> None:
+        now = self._monotonic()
+        for job_id in [key for key, item in self._held_texts.items() if item.expires_at <= now]:
+            del self._held_texts[job_id]
+
+    def _hold_prompt_texts(self, job_id: str, texts: PromptTexts) -> None:
+        """Keep an ended job's text within the three admission bounds (oldest dropped first)."""
+
+        admission = self._settings.admission
+        self._purge_held_texts()
+        self._held_texts.pop(job_id, None)
+        if (
+            admission.prompt_text_hold_entries < 1
+            or admission.prompt_text_hold_seconds <= 0.0
+            or texts.byte_size > admission.prompt_text_hold_bytes
+        ):
+            return
+        self._held_texts[job_id] = _HeldTexts(
+            texts, self._monotonic() + admission.prompt_text_hold_seconds
+        )
+        total = sum(item.texts.byte_size for item in self._held_texts.values())
+        while self._held_texts and (
+            len(self._held_texts) > admission.prompt_text_hold_entries
+            or total > admission.prompt_text_hold_bytes
+        ):
+            oldest = next(iter(self._held_texts))
+            total -= self._held_texts.pop(oldest).texts.byte_size
 
     async def cancel(self, actor_id: str, job_id: str) -> GenerationJob:
         """Request a cancel; the job ends ``cancelled`` unless another terminal state won."""
@@ -3537,6 +3623,9 @@ class GenerationPipelineService:
                 run, plan, trusted, references, send_images, context
             )
         run.caps.update(prompt.cap_reasons)
+        if edit_source is None:
+            # Decision 567: memory only. The record below keeps digests of these texts, never text.
+            run.prompt_texts = PromptTexts(prompt.generator_prompt, prompt.enhanced_prompt)
         send = prompt.send_references and bool(references)
         if user_records and not send:
             # The user's references are the point of the request: never generate without them.
@@ -5972,7 +6061,14 @@ class GenerationPipelineService:
         )
         if outcome == "failed":
             self._stranded[job_id] = epoch
-        self._runs.pop(job_id, None)
+        ended = self._runs.pop(job_id, None)
+        if (
+            ended is not None
+            and ended.prompt_texts is not None
+            and outcome in ("written", "failed")
+        ):
+            self._hold_prompt_texts(job_id, ended.prompt_texts)
+            ended.prompt_texts = None
         with suppress(Exception):
             await self._db(self._store.sweep_expired, self._clock())
         return outcome in ("written", "failed")
@@ -6402,6 +6498,7 @@ __all__ = [
     "GeneratorLimits",
     "PlanOutcome",
     "PromptOutcome",
+    "PromptTexts",
     "ResolvedSubmission",
     "StageContext",
     "StageFailureError",
