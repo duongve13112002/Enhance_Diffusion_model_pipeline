@@ -86,7 +86,7 @@
       "sha256": "ff3782d6855920d525a0ff4b1c1360a91cf830daa97876b15efd18f784b80ebd"
     }
   },
-  "frozen_by": null,
+  "frozen_by": "PM, 2026-11-06, after the Gemini comparison (84/84 agreed) at 4ed18350",
   "label_authors": "first: planner agent (Claude family), no native review; second: Gemini via agy (decision 578), blind to the first labels",
   "list_negation_languages": [
     "de",
@@ -109,5 +109,5 @@
     "saw": "id, langs, prompt and LABELLING_GUIDE.md only"
   },
   "set": "LMF-1",
-  "status": "ready-to-freeze"
+  "status": "frozen"
 }
