@@ -2020,16 +2020,22 @@ def flagged_event_spans(
 def repair_raises_edit_command(
     flagged: frozenset[tuple[int, int]], folded: Iterable[FoldedFragment]
 ) -> bool:
-    """True when a repaired ledger folds an event the first reply did not flag ``edit_command``.
+    """True when a repaired ledger folds on an event flag the first reply did not set.
 
-    The fold drops only a flagged event, so a dropped event outside every first-reply flagged
-    span means the repair turned the flag on (decision 561), the same hold as the edit flag of a
-    negative. ``flagged`` is empty when the first reply was unreadable or had no plan.
+    ``edit_verb_event`` drops a flagged event, so a dropped event outside every first-reply
+    flagged span means the repair turned the flag on (decision 561), the same hold as the edit
+    flag of a negative. ``edit_connective`` rests on a flagged event it does not drop (the order
+    naming the taken or added object), so any connective fold with no first-reply flagged event
+    at all is a raise (decision 568; conservative, a miss ends in review, never in a fold).
+    ``flagged`` is empty when the first reply was unreadable or had no plan.
     """
 
     return any(
-        fragment.reason == "edit_verb_event"
-        and not any(start <= fragment.start and fragment.end <= end for start, end in flagged)
+        (
+            fragment.reason == "edit_verb_event"
+            and not any(start <= fragment.start and fragment.end <= end for start, end in flagged)
+        )
+        or (fragment.reason == "edit_connective" and not flagged)
         for fragment in folded
     )
 
@@ -2263,6 +2269,8 @@ def _edit_connectives(requirements: tuple[BoundRequirement, ...]) -> list[BoundR
     ``object_replace`` command event of the segment depends on X or Y; the item's span overlaps
     no other item (it holds no thing) and nothing declares a dependency on it. A real relation
     ("on the table", "next to Y") has another change kind or another dependency set and stays.
+    At most one item folds per (X, Y) pair: when two or more qualify ("with" and "in the same
+    pose"), none does and the ledger stays in review.
     """
 
     keyed = {(item.segment.index, item.start, item.end, item.kind): item for item in requirements}
@@ -2279,7 +2287,7 @@ def _edit_connectives(requirements: tuple[BoundRequirement, ...]) -> list[BoundR
             or (target.start, target.end, target.kind) in (negative.explicit_dependencies or ())
         )
 
-    found: list[BoundRequirement] = []
+    candidates: dict[frozenset[tuple[int, int, int, RequirementKind]], list[BoundRequirement]] = {}
     for item in requirements:
         dependencies = item.explicit_dependencies
         if (
@@ -2326,9 +2334,14 @@ def _edit_connectives(requirements: tuple[BoundRequirement, ...]) -> list[BoundR
                     for command in requirements
                 )
             ):
-                found.append(item)
+                pair = frozenset(
+                    (item.segment.index, end.start, end.end, end.kind) for end in (taken, added)
+                )
+                candidates.setdefault(pair, []).append(item)
                 break
-    return found
+    # One connective links one taken object to one replacement. A second item over the same pair
+    # ("in the same pose") may be a real constraint, so no item of a shared pair folds.
+    return [items[0] for items in candidates.values() if len(items) == 1]
 
 
 def fold_edit_fragments(
@@ -2361,8 +2374,9 @@ def fold_edit_fragments(
       binding, as the planner's own clean form); the original span is credited. It stays an
       audited requirement; nothing is exempted (F1, decision 516).
 
-    * ``edit_connective`` (``_edit_connectives``): the unflagged relation or event linking the taken
-      object to its replacement of a flagged replace order. Dropped, its span credited.
+    * ``edit_connective`` (``_edit_connectives``): the one unflagged relation or event linking the
+      taken object to its replacement of a flagged replace order. Dropped, its span credited; two
+      such items over one pair fold neither.
 
     A fold that would leave no requirement is not applied. Everything is decided on the input
     list, never on earlier folds, so the result does not depend on order.

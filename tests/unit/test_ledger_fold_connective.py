@@ -12,6 +12,7 @@ import asyncio
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -29,17 +30,23 @@ from image_correction.audit_plan import (
 )
 from image_correction.change_kinds import ChangeKind
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest
+from image_correction.merged_vlm_repair import REPAIR_RAISED_EDIT_FLAG, repair_flag_refusal
 from image_correction.observation_audit import EditProposal, ObservationVerdict, assemble_audit_plan
 from image_correction.requirement_ledger import (
     FoldedFragment,
     RequirementLedger,
     fold_edit_fragments,
+    repair_raises_edit_command,
     resolve_planner_credit,
 )
 from image_correction.requirement_planner import (
+    REPAIR_DROPPED_REQUIREMENT_CODE,
+    FirstReplyBindings,
     PlannerProviderKind,
     RequirementPlannerService,
     RequirementPlanningInvocation,
+    _hold_repair_to_first_reply,
+    _trusted,
 )
 from image_correction.requirement_reconciliation import (
     ReconciliationOutcome,
@@ -750,3 +757,216 @@ def test_the_connective_is_folded_exactly_when_the_structure_says_so(
         (RequirementKind.EVENT, "Replace"),
     }
     assert on.status is off.status
+
+
+# --- Fix round 1 (decision 568): the repair hold and one connective per pair ------------------
+
+CAT = "Replace the cat with a dog."
+
+
+def cat_rows(*, verb_flagged: bool) -> tuple[Row, ...]:
+    """Review A's F1 shape: the flagged verb cannot fold (an attribute shares its span)."""
+
+    return (
+        ("entity", 8, 15, "object_replace", False, None),
+        ("entity", 21, 26, "object_add", False, None),
+        ("negative", 8, 15, "object_replace", True, None),
+        ("event", 0, 7, "object_replace", verb_flagged, (0,)),
+        ("attribute", 0, 7, "attribute", False, (0,)),
+        ("relation", 16, 20, "object_replace", False, (0, 1)),
+    )
+
+
+def cat_ledger() -> RequirementLedger:
+    return shapes.ledger(CAT, cat_rows(verb_flagged=True), edit_instruction=True)
+
+
+def test_review_a_f1_only_the_connective_folds_and_the_hold_sees_it() -> None:
+    ledger = cat_ledger()
+    assert [(f.reason, f.start, f.end) for f in ledger.folded_fragments] == [
+        ("edit_connective", 16, 20)
+    ]
+    assert repair_raises_edit_command(frozenset(), ledger.folded_fragments) is True
+    assert repair_raises_edit_command(frozenset({(0, 7)}), ledger.folded_fragments) is False
+
+
+def test_the_planner_hold_refuses_a_repair_that_only_the_connective_fold_reveals() -> None:
+    repaired = cat_ledger()
+    original = shapes.envelope(CAT)
+
+    def bindings(events: frozenset[tuple[int, int]]) -> FirstReplyBindings:
+        return FirstReplyBindings(
+            obligations=frozenset(),
+            entity_kinds=frozenset(),
+            flagged_negatives=frozenset({(8, 15)}),
+            text_carriers=None,
+            flagged_events=events,
+        )
+
+    assert _trusted(repaired)
+    held = _hold_repair_to_first_reply(repaired, bindings(frozenset()), (), original)
+    assert not _trusted(held) and REPAIR_DROPPED_REQUIREMENT_CODE in {
+        item.code for item in held.diagnostics
+    }
+    kept = _hold_repair_to_first_reply(repaired, bindings(frozenset({(0, 7)})), (), original)
+    assert kept == repaired
+
+
+@pytest.mark.parametrize(("first_flagged", "refused"), [(None, True), (False, True), (True, False)])
+def test_the_merged_hold_refuses_a_connective_fold_the_first_reply_did_not_flag(
+    first_flagged: bool | None, refused: bool
+) -> None:
+    first = (
+        None
+        if first_flagged is None
+        else SimpleNamespace(plan=shapes.payload(CAT, cat_rows(verb_flagged=first_flagged)))
+    )
+    verdict = repair_flag_refusal(
+        shapes.envelope(CAT),
+        first,  # type: ignore[arg-type]
+        cat_ledger(),
+        max_atomic_excerpt_units=4,
+    )
+    assert verdict == (REPAIR_RAISED_EDIT_FLAG if refused else None)
+
+
+def test_the_hold_reads_the_connective_reason_not_only_the_verb_reason() -> None:
+    connective = FoldedFragment(
+        reason="edit_connective",
+        kind=RequirementKind.RELATION,
+        start=12,
+        end=16,
+        change_kind=ChangeKind.OBJECT_REPLACE,
+    )
+    assert repair_raises_edit_command(frozenset(), [connective])
+    # Kept: the first reply flagged an order, so the connective that rests on it may fold.
+    assert not repair_raises_edit_command(frozenset({(0, 7)}), [connective])
+    assert not repair_raises_edit_command(frozenset(), [])
+
+
+# (prompt, connective, extra constraint, taken, added) in three languages.
+SECOND_ITEMS = {
+    "en": ("Replace cup with vase in the same pose", "with", "in the same pose", "cup", "vase"),
+    "vi": (
+        "Đổi bát mì thành bát phở giữ nguyên tư thế",
+        "thành",
+        "giữ nguyên tư thế",
+        "bát mì",
+        "bát phở",
+    ),
+    "de": (
+        "Ersetze Tasse durch Vase in derselben Pose",
+        "durch",
+        "in derselben Pose",
+        "Tasse",
+        "Vase",
+    ),
+}
+
+
+def two_candidate_ledger(
+    key: str, *, second_kind: str = "relation", second_deps: tuple[int, ...] = (0, 1)
+) -> RequirementLedger:
+    prompt, connective, extra, taken, added = SECOND_ITEMS[key]
+    verb = prompt.split(" ", 1)[0]
+
+    def span(text: str) -> tuple[int, int]:
+        start = prompt.index(text)
+        return start, start + len(text)
+
+    rows: tuple[Row, ...] = (
+        ("entity", *span(taken), "object_replace", False, None),
+        ("entity", *span(added), "object_add", False, None),
+        ("negative", *span(taken), "object_replace", True, None),
+        ("event", *span(verb), "object_replace", True, (0,)),
+        ("relation", *span(connective), "object_replace", False, (0, 1)),
+        (second_kind, *span(extra), "object_replace", False, second_deps),
+    )
+    return shapes.ledger(prompt, rows, edit_instruction=True)
+
+
+@pytest.mark.parametrize("key", sorted(SECOND_ITEMS))
+@pytest.mark.parametrize("second_kind", ["relation", "event"])
+@pytest.mark.parametrize("second_deps", [(0, 1), (1, 0)])
+def test_two_connective_candidates_over_one_pair_fold_neither(
+    key: str, second_kind: str, second_deps: tuple[int, ...]
+) -> None:
+    ledger = two_candidate_ledger(key, second_kind=second_kind, second_deps=second_deps)
+    assert ledger.requirements, "the binding refused this shape, so the test proves nothing"
+    _, connective, extra, _, _ = SECOND_ITEMS[key]
+    assert reasons(ledger) == ["edit_verb_event"]
+    assert ("relation", connective) in texts(ledger) and (second_kind, extra) in texts(ledger)
+
+
+def test_a_second_item_that_is_not_a_candidate_does_not_block_the_connective() -> None:
+    prompt, connective, extra, _, _ = SECOND_ITEMS["en"]
+    extra_start = prompt.index(extra)
+    start = prompt.index(connective)
+    rows: tuple[Row, ...] = (
+        ("entity", 8, 11, "object_replace", False, None),
+        ("entity", 17, 21, "object_add", False, None),
+        ("negative", 8, 11, "object_replace", True, None),
+        ("event", 0, 7, "object_replace", True, (0,)),
+        ("relation", start, start + len(connective), "object_replace", False, (0, 1)),
+        ("relation", extra_start, extra_start + len(extra), "layout", False, (0, 1)),
+    )
+    ledger = shapes.ledger(prompt, rows, edit_instruction=True)
+    assert sorted(reasons(ledger)) == ["edit_connective", "edit_verb_event"]
+    assert ("relation", extra) in texts(ledger)
+
+
+def test_two_orders_with_their_own_pairs_fold_one_connective_each() -> None:
+    # The uniqueness is per (taken, added) pair: another order's connective still folds.
+    prompt = "Replace cup with vase and swap hat for cap"
+
+    def span(text: str) -> tuple[int, int]:
+        return prompt.index(text), prompt.index(text) + len(text)
+
+    rows: tuple[Row, ...] = (
+        ("entity", *span("cup"), "object_replace", False, None),
+        ("entity", *span("vase"), "object_add", False, None),
+        ("negative", *span("cup"), "object_replace", True, None),
+        ("event", *span("Replace"), "object_replace", True, (0,)),
+        ("entity", *span("hat"), "object_replace", False, None),
+        ("entity", *span("cap"), "object_add", False, None),
+        ("negative", *span("hat"), "object_replace", True, None),
+        ("event", *span("swap"), "object_replace", True, (4,)),
+        ("relation", *span("with"), "object_replace", False, (0, 1)),
+        ("relation", *span("for"), "object_replace", False, (4, 5)),
+    )
+    ledger = shapes.ledger(prompt, rows, edit_instruction=True)
+    assert sorted(reasons(ledger)) == ["edit_connective"] * 2 + ["edit_verb_event"] * 2
+
+
+@settings(deadline=None, max_examples=60)
+@given(
+    kinds=st.lists(st.sampled_from(["relation", "event"]), min_size=1, max_size=3),
+    reverse=st.lists(st.booleans(), min_size=3, max_size=3),
+)
+def test_a_fold_never_removes_two_items_over_the_same_order_and_pair(
+    kinds: list[str], reverse: list[bool]
+) -> None:
+    # Up to three unflagged object_replace items over one {cup, vase} pair behind one flagged order.
+    prompt = "Replace cup with vase into x by y"
+    spans_ = [
+        (prompt.index(word), prompt.index(word) + len(word)) for word in ("with", "into", "by")
+    ]
+    rows: list[Row] = [
+        ("entity", 8, 11, "object_replace", False, None),
+        ("entity", 17, 21, "object_add", False, None),
+        ("negative", 8, 11, "object_replace", True, None),
+        ("event", 0, 7, "object_replace", True, (0,)),
+    ]
+    for (start, end), kind, flip in zip(spans_, kinds, reverse, strict=False):
+        rows.append((kind, start, end, "object_replace", False, (1, 0) if flip else (0, 1)))
+    try:
+        ledger = shapes.ledger(prompt, tuple(rows), edit_instruction=True)
+    except (ValidationError, ValueError):
+        event("wire refused")
+        return
+    if not ledger.requirements:
+        event("binding refused")
+        return
+    folded = [f for f in ledger.folded_fragments if f.reason == "edit_connective"]
+    event(f"{len(kinds)} candidates")
+    assert len(folded) == (1 if len(kinds) == 1 else 0)

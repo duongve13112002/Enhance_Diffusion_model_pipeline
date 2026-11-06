@@ -111,6 +111,36 @@ Every retained literal in the changed path: `"edit_connective"`, `_CONNECTIVE_KI
 
 Textual, in `requirement_ledger.py`: (1) `FoldedFragment` block (their `order_check_sha256` field sits right below `change_kind`, my docstring/validator lines are above/inside `span_follows_the_reason`); (2) `fold_edit_fragments`: my `connectives = _edit_connectives(requirements)`, `change_of.update(...)`, `dropped.extend(connectives)` block sits just before `if not dropped and not respanned:`, and my `reason="edit_connective" if item in connectives else "edit_verb_event",` line is in the `FoldedFragment(` emission they also touch (`order_check_sha256=check_sha,` below `change_kind`). `_edit_connectives` is a new module-level function placed between `_only_command_words_remain` and `fold_edit_fragments` (their `_only_command_words_remain` gains a `confirmed` parameter right above it). Tests: `tests/unit/test_ledger_fold.py` (their 12-line edit and my three small property edits near the end of the file). Follow-up after the merge: gate the connective fold on `confirmed[(command.start, command.end)]` for the flagged event it relies on; `test_the_fold_stays_free_of_profile_values` in my file and `test_no_profile_value_reaches_the_fold` in theirs (signature pin) both need to name `order_verdicts` then.
 
+## Fix round 1 (decision 568; reviews A and B, head `bf69978b`)
+
+Root cause: a new fold reason was added without updating every consumer of the folded-fragment set, and the connective rule had no bound on how many items it may drop.
+
+**Reader sweep** (`folded_fragments` / `FoldReason` / `edit_verb_event` in `src/`, `scripts/`, `contracts/`, `prompts/`, `configs/`):
+
+| Reader | Needs `edit_connective`? | State |
+|---|---|---|
+| `repair_raises_edit_command` (`requirement_ledger.py`) | yes: repair hold (decision 561) | fixed: a connective fold with no first-reply flagged event is a raise |
+| `requirement_planner.py` `_hold_repair_to_first_reply` | yes, through the function above | covered by the fix (test: planner hold) |
+| `merged_vlm_repair.py` `repair_flag_refusal` | yes, through the function above | covered by the fix (test: merged hold) |
+| `FoldedFragment` validator / `_FOLDED_KINDS_BY_REASON` | yes: wire pair | already done in the first attempt |
+| `fold_edit_fragments` emission and credit (`extra` spans) | yes: coverage credit | already done (reason chosen per item; span credited) |
+| `ledger_from_planner_payload` (`folded_fragments=() if binding_* issue`) | reason-agnostic | no change |
+| `RequirementLedger` field and `exclude_if` hash block | reason-agnostic (empty tuple keeps legacy bytes) | no change |
+| `requirement_reconciliation`, audit, evidence/report writers, UI / test-ui | no reader of fragments exists (grep: only the sites above) | no change |
+
+**F1 fix:** `repair_raises_edit_command` also counts `edit_connective` when the first-reply flagged set is empty (conservative: a miss ends in review, never in a fold); docstring updated. Residual, accepted: if the first reply flagged some other event and the repair flags the one the connective rests on, the hold stays silent; the exact form needs the relied-on order span in the fragment (wire change, left to the T-FOLD-RISKS merge, where the `order_verdicts` gate lands).
+
+**F2 fix:** `_edit_connectives` groups qualifying items by their (segment, X, Y) pair and returns only the groups with one item; two or more fold none (fail closed, ledger stays in review).
+
+**Tests** (`test_ledger_fold_connective.py`, 103 → 122; calls 1-2 ran 121, the two-orders test came after, by direct call): review A's F1 probe, planner hold, merged hold (3 first-reply states), hold reason test, two-candidate case in en/vi/de x relation/event x both dependency orders (12), a non-candidate second item does not block, two orders with own pairs fold one each, Hypothesis property "at most one connective fold per pair" (1-3 candidates).
+
+**Mutants (5 + baseline, scratch copy):** M1 `len==1`→`>=1` killed; M2 pair scope dropped survived the first set (no test had two qualifying pairs), test `test_two_orders_with_their_own_pairs...` added, then killed (direct call on the mutated copy); M3 hold ignores connective killed; M4 hold inverted killed; M5 `<=2` killed; baseline passed (223).
+
+**Checks (5 pytest calls):** (1) connective file 121 passed; (2) five fold files + `test_merged_vlm_repair_edit_flag` with `--hypothesis-profile=explore`: 271 passed; (3) `test_ledger_fold_classes`, `test_requirement_ledger*`, `test_requirement_reconciliation*`, `test_requirement_planner*`, `test_planner_*`, `test_clarification_contract`, `test_merged_vlm_repair*`: 999 passed, 1 skipped (pinned research converter unavailable); (4) first mutant run: invalid (scratch lacked `.tmp/`, INTERNALERROR), discarded; (5) mutant rerun above. The new two-orders test ran by direct call (cap reached). Ruff format/check clean on the two changed files; mypy: no error in the changed files (22 pre-existing errors in imported test helpers `config_factories`, `test_contracts`, `test_requirement_planner`, unchanged).
+`not_run` (cap of 5 pytest calls): `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, digest-pin suites; no config, prompt, schema or digest input changed (one `src` file, docs), CI covers.
+
+**Required integration step (out of scope, T-FOLD-RISKS merge):** review B F-2: gate `edit_connective` on the checker's `order` verdict of the flagged event inside the `any(command ...)` of `_edit_connectives`, pass `confirmed` in, stamp `order_check_sha256` only for a gated connective; add `order_verdicts=None` to `test_ledger_fold_connective.py` direct `fold_edit_fragments` calls (about lines 496, 510 before this round) and name it in both signature-pin tests.
+
 ## Handoff
 
 - **Current status:** built and tested; broad test sets result below; no Git write done.
