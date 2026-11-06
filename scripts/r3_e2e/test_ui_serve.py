@@ -21,7 +21,7 @@ import hashlib
 import importlib.util
 import json
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final
@@ -566,6 +566,23 @@ def _build(args: argparse.Namespace) -> tuple[Any, Any, Any, Any, Any, Any]:
     return paths, ui, root, driver, labels, (PaidGate, RunManager)
 
 
+def recovering_server(config: Any, on_started: Callable[[], None]) -> Any:
+    """A uvicorn server that calls ``on_started`` once it holds its port, never before.
+
+    uvicorn runs the lifespan startup first and binds afterwards; a failed bind exits before
+    ``started`` is set, so ``on_started`` does not run for a process that never served."""
+
+    import uvicorn
+
+    class RecoveringServer(uvicorn.Server):
+        async def startup(self, sockets: Any = None) -> None:
+            await super().startup(sockets=sockets)
+            if self.started:
+                on_started()
+
+    return RecoveringServer(config)
+
+
 async def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -601,7 +618,9 @@ async def _serve(args: argparse.Namespace) -> int:
         server_header=False,
         lifespan="on",
     )
-    await uvicorn.Server(config).serve()
+    # Interrupted-run recovery waits until this process owns the port: a second serve on the same
+    # root that fails to bind must not mark the live process's runs interrupted.
+    await recovering_server(config, manager.recover_interrupted_runs).serve()
     return 0
 
 

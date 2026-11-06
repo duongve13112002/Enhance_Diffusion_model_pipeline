@@ -232,6 +232,10 @@ requirement_planner:
     enabled: false
     directory: ./runs/audit-failure-capture
     max_bytes: 262144
+  # Second key of the edit-fragment fold (T-FOLD-RISKS, decision 562); see configs/dev.yaml.
+  edit_fold_check:
+    mode: "off"
+    timeout_seconds: 60.0
   sqlite_driver: pysqlite3
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null

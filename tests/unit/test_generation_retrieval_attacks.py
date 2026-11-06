@@ -114,6 +114,7 @@ def _prose(
         max_atomic_excerpt_units=FIXTURE_ATOMIC_LIMIT,
         min_blocking_uncovered_run_units=PLANNER.min_blocking_uncovered_run_units,
         max_uncovered_unit_fraction=PLANNER.max_uncovered_unit_fraction,
+        order_verdicts=None,
     )
     assert ledger.status is LedgerStatus.COMPLETE
     assert ledger.coverage_verdict is CoverageVerdict.TRUSTED, ledger.diagnostics

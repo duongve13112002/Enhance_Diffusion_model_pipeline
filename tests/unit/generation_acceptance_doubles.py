@@ -197,6 +197,7 @@ def count_ledger(
         max_atomic_excerpt_units=planner.max_atomic_excerpt_units,
         min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,
         max_uncovered_unit_fraction=planner.max_uncovered_unit_fraction,
+        order_verdicts=None,
     )
     assert is_trusted_generation_ledger(ledger)
     return text, ledger

@@ -320,6 +320,7 @@ def test_plan_authority_is_strictly_gated_by_the_trusted_predicate(
         max_atomic_excerpt_units=PLANNING.max_atomic_excerpt_units,
         min_blocking_uncovered_run_units=PLANNING.min_blocking_uncovered_run_units,
         max_uncovered_unit_fraction=PLANNING.max_uncovered_unit_fraction,
+        order_check=None,
     )
 
     # Independent oracle: a plan with no excerpt that occurs in the prompt anchors nothing.

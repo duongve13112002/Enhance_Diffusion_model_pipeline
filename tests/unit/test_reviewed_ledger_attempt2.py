@@ -364,6 +364,7 @@ def test_property_terminal_proof_binds_exact_untrusted_ledger(
             max_atomic_excerpt_units=4,
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
+            order_verdicts=None,
         )
     )
     kwargs: dict[str, Any] = {

@@ -200,11 +200,14 @@ class RunManager:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._records: dict[str, RunRecord] = {}
         self._closed = False
-        self._mark_interrupted_runs()
 
-    def _mark_interrupted_runs(self) -> None:
+    def recover_interrupted_runs(self) -> None:
         """A record still ``running`` on disk belongs to a UI process that is gone (a crash or a
-        kill): this manager has no task for it, so it is marked ``interrupted`` once, here."""
+        kill): this manager has no task for it, so it is marked ``interrupted`` once.
+
+        The caller invokes this only after its own server holds the port. Construction never
+        recovers, so a second ``serve`` on the same root that then fails to bind leaves the live
+        process's records alone. A run this manager started itself is never touched."""
 
         flows = self._root / "flows"
         try:
@@ -218,16 +221,20 @@ class RunManager:
                 not isinstance(document, dict)
                 or document.get("schema") != FLOW_SCHEMA
                 or document.get("state") != "running"
+                or path.stem in self._records
             ):
                 continue
             document["state"] = "interrupted"
             document["error_code"] = "ui_interrupted"
-            document["stages"] = [
-                {**stage, "state": "interrupted"}
-                if isinstance(stage, dict) and stage.get("state") == "running"
-                else stage
-                for stage in document.get("stages", [])
-            ]
+            stages = document.get("stages")
+            # A hand-edited record may carry no stage list (null or another type): it is kept as is.
+            if isinstance(stages, list):
+                document["stages"] = [
+                    {**stage, "state": "interrupted"}
+                    if isinstance(stage, dict) and stage.get("state") == "running"
+                    else stage
+                    for stage in stages
+                ]
             with contextlib.suppress(OSError):
                 _write_atomic(path, document)
 

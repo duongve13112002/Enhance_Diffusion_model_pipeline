@@ -630,6 +630,7 @@ def preservation_goals(
             for item, verdict in zip(ledger.requirements, verdicts, strict=True)
         ),
         edit_ids,
+        edit_job=ledger.edit_job is not None,
     )
     satisfied = tuple(
         dict.fromkeys(
@@ -758,6 +759,10 @@ def assemble_audit_plan(
             "application assembled entities, regions and edits."
         ),
     }
+    if ledger.edit_job is not None:
+        # Open point 1 (decision 562): the plan says it came from an edit job, so the readers
+        # of a replaced entity exempt it; no marker, no exemption.
+        base["edit_job"] = ledger.edit_job
     unresolved = any(
         status in {RequirementStatus.UNVERIFIABLE, RequirementStatus.NOT_APPLICABLE}
         for status in statuses

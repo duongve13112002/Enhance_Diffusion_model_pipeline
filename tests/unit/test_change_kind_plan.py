@@ -103,6 +103,7 @@ def ledger(
         provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=4,
+        order_verdicts=None,
     )
     assert result.status is LedgerStatus.COMPLETE
     return result

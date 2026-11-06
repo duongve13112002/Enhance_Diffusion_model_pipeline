@@ -167,7 +167,9 @@ def test_only_the_images_edit_entry_sets_the_marker() -> None:
     for path in sorted(SRC.rglob("*.py")):
         if path.name in {"edit_e2e_service.py", "contracts.py"}:
             continue
-        for keywords in _keywords(path.name, "CorrectionRequest"):
+        # The relative path, not the bare name: a module in a subpackage (``test_ui/app.py``)
+        # is not at ``SRC / name`` (T-INTEG-1106: the test-ui package arrived after this test).
+        for keywords in _keywords(path.relative_to(SRC).as_posix(), "CorrectionRequest"):
             assert "edit_job" not in keywords, path.name
     (generation,) = _keywords("generation_correction.py", "CorrectionRequest")
     assert "edit_job" not in generation

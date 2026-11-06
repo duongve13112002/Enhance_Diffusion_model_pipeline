@@ -206,6 +206,11 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "and has an override and a refusal test in tests/unit/test_test_ui_core.py",
     ),
     (
+        "fold_order_check._Reply",
+        "the wire reply of the fold order check (T-FOLD-RISKS) parsed from a model response, not "
+        "profile settings; its limits are the protocol-bound MAX_ORDER_* constants",
+    ),
+    (
         "reference_bundles.FrozenReferenceBundle",
         "a stored caller bundle read back by the licence provenance check (evidence data frozen "
         "at submission), not profile settings; its limits arrive through the scanned "

@@ -124,6 +124,7 @@ def build(prompt: str, specs: tuple[Spec, ...], *, fold: bool = True) -> Require
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         edit_instruction=fold,
+        order_verdicts=None,
     )
 
 
@@ -185,6 +186,7 @@ def test_the_saved_edit8_reply_flagging_only_the_event_keeps_the_event() -> None
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         edit_instruction=True,
+        order_verdicts=None,
     )
     assert ("event", "Đổi") in texts(ledger)
     assert ledger.folded_fragments == ()
@@ -468,10 +470,11 @@ def test_a_ledger_at_the_512_item_cap_folds_without_overflow() -> None:
 
 def test_a_wrongly_flagged_depicted_action_is_dropped_current_behaviour_not_acceptance() -> None:
     # B-F2 is NOT accepted: decision 562 sends it to the PM's experiment task T-FOLD-RISKS. This
-    # pins what the code does today: only the model's flag separates an edit command from a
-    # depicted action, so a wrongly flagged "catching" is dropped. The offsets stay recorded in
-    # the folded fragments and the dropped words stay covered; nothing re-checks the action.
-    # A fix by that task changes this test on purpose.
+    # pins the flag-only fold (``requirement_planner.edit_fold_check`` off, the committed value):
+    # only the model's flag separates an edit command from a depicted action, so a wrongly
+    # flagged "catching" is dropped. The offsets stay recorded in the folded fragments and the
+    # dropped words stay covered. The second key (``fold_order_check``) keeps such an event on a
+    # ``depiction`` reading: tests/unit/test_fold_order_check.py (B-F2 cases).
     prompt = "Add a dog catching a ball"
     specs: tuple[Spec, ...] = (
         ("a dog", "entity", "object_add", False, None),
@@ -569,16 +572,23 @@ def test_replaced_entity_ids_names_only_the_dependency_of_a_violated_edited_nega
         row("n4", N, V.VIOLATED),  # no dependency on e4 (same text is irrelevant)
         row("c1", RequirementKind.COUNT, V.SATISFIED, ("e1",)),  # only entities
     ]
-    assert replaced_entity_ids(rows, {"n1", "n2", "n3", "n4"}) == {"e1"}
-    assert replaced_entity_ids(rows, set()) == frozenset()  # no edit carries a negative
-    assert replaced_entity_ids(rows, {"n2", "n3", "n4"}) == frozenset()  # n1 is not edited
-    assert replaced_entity_ids([], {"n1"}) == frozenset()
+    assert replaced_entity_ids(rows, {"n1", "n2", "n3", "n4"}, edit_job=True) == {"e1"}
+    # No edit carries a negative.
+    assert replaced_entity_ids(rows, set(), edit_job=True) == frozenset()
+    # n1 is not edited.
+    assert replaced_entity_ids(rows, {"n2", "n3", "n4"}, edit_job=True) == frozenset()
+    assert replaced_entity_ids([], {"n1"}, edit_job=True) == frozenset()
+    # Open point 1: a job that is not an edit job exempts nothing, flagged negative or not.
+    assert replaced_entity_ids(rows, {"n1", "n2", "n3", "n4"}, edit_job=False) == frozenset()
 
 
-def _plan(rows: list[tuple[Any, ...]], edits: list[list[str]]) -> Any:
+def _plan(
+    rows: list[tuple[Any, ...]], edits: list[list[str]], edit_job: str | None = "edit-v1"
+) -> Any:
     from types import SimpleNamespace
 
     return SimpleNamespace(
+        edit_job=edit_job,
         requirements=[
             SimpleNamespace(id=i, kind=k, status=s, depends_on=d, text="x") for i, k, s, d in rows
         ],
@@ -647,7 +657,7 @@ def test_the_ledger_rule_exempts_only_the_cup_the_negative_depends_on() -> None:
         for item, verdict in zip(ledger.requirements, verdicts, strict=True)
     ]
     flagged = {item.id for item in ledger.requirements if item.requested_edit}
-    assert replaced_entity_ids(rows, flagged) == {cups[0]}
+    assert replaced_entity_ids(rows, flagged, edit_job=ledger.edit_job is not None) == {cups[0]}
     # The kept cup is still a fact to preserve (before the fix the list fell to the default).
     goals = preservation_goals(ledger, verdicts)
     assert "the cup" in goals and goals != (
@@ -722,7 +732,10 @@ def test_the_auto_reference_preserve_list_exempts_only_an_edit_bound_negatives_e
     rows = _payload_rows()
     unbound = _preserve_list({"requirements": rows, "edits": [{"requirement_ids": ["sofa"]}]})
     assert unbound == ["dog", "sofa"]
-    bound = _preserve_list({"requirements": rows, "edits": [{"requirement_ids": ["neg"]}]})
+    edits = [{"requirement_ids": ["neg"]}]
+    # Open point 1: a payload that does not say it came from an edit job exempts nothing.
+    assert _preserve_list({"requirements": rows, "edits": edits}) == ["dog", "sofa"]
+    bound = _preserve_list({"requirements": rows, "edits": edits, "edit_job": "edit-v1"})
     assert bound == ["sofa"]
 
 
@@ -973,6 +986,7 @@ def _replaced_entity_plan(payload: dict[str, Any]) -> None:
     }
     payload["requirements"] = [entity, negative]
     payload["edits"][0]["requirement_ids"] = ["q2"]
+    payload["edit_job"] = "edit-v1"
 
 
 def test_support_assembly_the_pipeline_input_and_the_visual_context_agree_on_the_replaced_row() -> (
@@ -1015,7 +1029,7 @@ def _exempt_texts(prompt: str, specs: tuple[Spec, ...]) -> tuple[set[str], tuple
         for item, verdict in zip(ledger.requirements, verdicts, strict=True)
     ]
     flagged = {item.id for item in ledger.requirements if item.requested_edit}
-    replaced = replaced_entity_ids(rows, flagged)
+    replaced = replaced_entity_ids(rows, flagged, edit_job=ledger.edit_job is not None)
     names = {item.text for item in ledger.requirements if item.id in replaced}
     return names, preservation_goals(ledger, verdicts)
 

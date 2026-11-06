@@ -283,6 +283,7 @@ def test_pre_mortem_4_4_conflicting_duplicate_flags_block_the_ledger() -> None:
         provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=4,
+        order_verdicts=None,
     )
     assert ledger.status.value != "complete" or ledger.coverage_verdict.value != "trusted"
 

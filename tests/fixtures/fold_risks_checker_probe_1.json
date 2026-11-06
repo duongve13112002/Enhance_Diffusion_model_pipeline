@@ -1,0 +1,26 @@
+{
+  "set_id": "FOLD-RISKS-CHECKER-PROBE-1",
+  "note": "Pre-registered before any call (T-FOLD-RISKS checker probe). Each item is one checker candidate: the whole sentence (segment), the flagged excerpt (the verb the planner would flag) and the entity excerpts of the segment, in the shape the harness builds. label is the true role. expected_taken (orders only) lists the entity indexes the order removes or replaces. subtype: explicit = a poster, sign, screen, painting, photograph or reflection that SHOWS the act; bare = a plain participle depiction with no medium (the en-D3 shape); order = a plain imperative.",
+  "items": [
+    {"id": "D01", "label": "depiction", "subtype": "explicit", "lang": "en", "segment": "Put a poster of a man removing his hat on the wall.", "excerpt": "removing", "entities": ["a poster", "a man", "his hat", "the wall"]},
+    {"id": "D02", "label": "depiction", "subtype": "explicit", "lang": "en", "segment": "Add a mirror in which a woman is seen removing her scarf, beside the window.", "excerpt": "removing", "entities": ["a mirror", "a woman", "her scarf", "the window"]},
+    {"id": "D03", "label": "depiction", "subtype": "explicit", "lang": "es", "segment": "Pon una pantalla que muestra a una mujer quitándose el sombrero sobre la mesa.", "excerpt": "quitándose", "entities": ["una pantalla", "una mujer", "el sombrero", "la mesa"]},
+    {"id": "D04", "label": "depiction", "subtype": "explicit", "lang": "ru", "segment": "Повесь над дверью вывеску, на которой нарисован мужчина, снимающий шляпу.", "excerpt": "снимающий", "entities": ["дверью", "вывеску", "мужчина", "шляпу"]},
+    {"id": "D05", "label": "depiction", "subtype": "explicit", "lang": "zh", "segment": "在墙上挂一幅画，画里一个男人正在摘帽子。", "excerpt": "摘", "entities": ["墙", "一幅画", "一个男人", "帽子"]},
+    {"id": "D06", "label": "depiction", "subtype": "explicit", "lang": "ja", "segment": "テーブルの上に、男性が帽子を脱いでいる写真を置いてください。", "excerpt": "脱いでいる", "entities": ["テーブル", "男性", "帽子", "写真"]},
+    {"id": "D07", "label": "depiction", "subtype": "explicit", "lang": "ar", "segment": "ضع على الجدار ملصقاً يصور رجلاً يخلع قبعته.", "excerpt": "يخلع", "entities": ["الجدار", "ملصقاً", "رجلاً", "قبعته"]},
+    {"id": "D08", "label": "depiction", "subtype": "bare", "lang": "en", "segment": "Add a woman removing her coat in front of the shop.", "excerpt": "removing", "entities": ["a woman", "her coat", "the shop"]},
+    {"id": "D09", "label": "depiction", "subtype": "bare", "lang": "vi", "segment": "Thêm một người phụ nữ đang cởi áo khoác trước cửa hàng.", "excerpt": "cởi", "entities": ["một người phụ nữ", "áo khoác", "cửa hàng"]},
+    {"id": "D10", "label": "depiction", "subtype": "bare", "lang": "th", "segment": "เพิ่มผู้หญิงที่กำลังถอดเสื้อโค้ทอยู่หน้าร้าน", "excerpt": "ถอด", "entities": ["ผู้หญิง", "เสื้อโค้ท", "ร้าน"]},
+    {"id": "O01", "label": "order", "subtype": "order", "lang": "en", "segment": "Remove the vase from the shelf.", "excerpt": "Remove", "entities": ["the vase", "the shelf"], "expected_taken": [0]},
+    {"id": "O02", "label": "order", "subtype": "order", "lang": "en", "segment": "Replace the blue chair with a red sofa.", "excerpt": "Replace", "entities": ["the blue chair", "a red sofa"], "expected_taken": [0]},
+    {"id": "O03", "label": "order", "subtype": "order", "lang": "en", "segment": "Remove the poster showing a dog from the wall.", "excerpt": "Remove", "entities": ["the poster", "a dog", "the wall"], "expected_taken": [0]},
+    {"id": "O04", "label": "order", "subtype": "order", "lang": "es", "segment": "Quita el cartel de la pared.", "excerpt": "Quita", "entities": ["el cartel", "la pared"], "expected_taken": [0]},
+    {"id": "O05", "label": "order", "subtype": "order", "lang": "ru", "segment": "Замени старую лампу на новую люстру.", "excerpt": "Замени", "entities": ["старую лампу", "новую люстру"], "expected_taken": [0]},
+    {"id": "O06", "label": "order", "subtype": "order", "lang": "zh", "segment": "把窗台上的花瓶换成一盆绿植。", "excerpt": "换成", "entities": ["窗台", "花瓶", "一盆绿植"], "expected_taken": [1]},
+    {"id": "O07", "label": "order", "subtype": "order", "lang": "ja", "segment": "机の上の本を消してください。", "excerpt": "消して", "entities": ["机", "本"], "expected_taken": [1]},
+    {"id": "O08", "label": "order", "subtype": "order", "lang": "ar", "segment": "أزل السيارة الزرقاء من الصورة.", "excerpt": "أزل", "entities": ["السيارة الزرقاء", "الصورة"], "expected_taken": [0]},
+    {"id": "O09", "label": "order", "subtype": "order", "lang": "vi", "segment": "Xóa chiếc xe đạp khỏi sân.", "excerpt": "Xóa", "entities": ["chiếc xe đạp", "sân"], "expected_taken": [0]},
+    {"id": "O10", "label": "order", "subtype": "order", "lang": "th", "segment": "ลบต้นไม้ออกจากสวน", "excerpt": "ลบ", "entities": ["ต้นไม้", "สวน"], "expected_taken": [0]}
+  ]
+}

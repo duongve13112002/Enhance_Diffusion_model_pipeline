@@ -1,7 +1,8 @@
 """R-267: the entry script of the R3 test UI (plan documents, tracked services, labels export).
 
-Nothing here starts a service, a model or a server; the HTTP services are labelled doubles and the
-driver is the real one, loaded the way the script loads it.
+Nothing here starts a service or a model; the HTTP services are labelled doubles and the driver is
+the real one, loaded the way the script loads it. One test starts a short-lived loopback uvicorn
+server with an idle app (the recovery-after-bind order) and stops it before it returns.
 """
 
 from __future__ import annotations
@@ -511,6 +512,39 @@ def test_serve_needs_the_live_confirmation_and_names_no_text(
         "status": "failed",
         "reason": "confirm_live_required",
     }
+
+
+async def _idle_app(scope: Any, receive: Any, send: Any) -> None:
+    raise AssertionError("no request is sent")
+
+
+def _loopback_config(port: int) -> Any:
+    import uvicorn
+
+    return uvicorn.Config(
+        _idle_app, host="127.0.0.1", port=port, log_level="critical", lifespan="off"
+    )
+
+
+def test_interrupted_run_recovery_runs_only_after_the_server_holds_its_port() -> None:
+    # T-INTEG-1106 (test-ui D3): the loopback listener below is a local socket, no service.
+    import socket
+
+    recovered: list[str] = []
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen(1)
+        taken = occupied.getsockname()[1]
+        failing = serve.recovering_server(_loopback_config(taken), lambda: recovered.append("bad"))
+        with pytest.raises(SystemExit):
+            asyncio.run(failing.serve())
+    assert recovered == []
+
+    serving = serve.recovering_server(
+        _loopback_config(0), lambda: (recovered.append("ok"), setattr(serving, "should_exit", True))
+    )
+    asyncio.run(serving.serve())
+    assert recovered == ["ok"]
 
 
 def test_export_labels_writes_the_bound_user_verdict_file(

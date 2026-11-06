@@ -5105,6 +5105,27 @@ class SqliteRuntimeIdentity(FrozenConfigModel):
         return self
 
 
+class EditFoldCheckSettings(FrozenConfigModel):
+    """The second key of the edit-fragment fold (T-FOLD-RISKS, decision 562).
+
+    ``off`` folds a planner-flagged command event on the flag alone (today's behaviour).
+    ``cross_check`` also asks the planner's own model one small text-only question per flagged
+    event (``fold_order_check``) and drops an event only when it answers ``order``; the check
+    can only keep more events. ``timeout_seconds`` caps that one call, always inside the planner
+    attempt's own deadline. Required, no source default; a committed profile states both.
+    """
+
+    mode: Literal["off", "cross_check"]
+    timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("edit_fold_check must declare every setting explicitly")
+        return value
+
+
 class PlannerSchemaFailureCaptureSettings(FrozenConfigModel):
     """Opt-in saved copy of a planner or merged-VLM reply that failed the schema (decision 551).
 
@@ -5204,6 +5225,9 @@ class RequirementPlannerSettings(SqliteSettings):
     # and the opt-in capture of an audit reply that failed validation. Both required.
     audit_provider_id: str
     audit_failure_capture: AuditFailureCaptureSettings
+    # T-FOLD-RISKS (decision 562): the fold's second key; required, ``off`` in every committed
+    # profile until the PM and the user adopt ``cross_check`` on measured numbers.
+    edit_fold_check: EditFoldCheckSettings
 
     @field_validator("audit_provider_id", mode="before")
     @classmethod
@@ -5240,6 +5264,17 @@ class RequirementPlannerSettings(SqliteSettings):
             raise ValueError("Gemini planner repair needs the gemini chain member")
         if self.gemini_fallback.repair_attempts and kinds[0] != "gemini":
             raise ValueError("Gemini planner repair is implemented for a Gemini primary only")
+        if self.edit_fold_check.mode == "cross_check":
+            if kinds[0] == "gemini":
+                raise ValueError(
+                    "requirement_planner.edit_fold_check.mode cross_check needs a local or "
+                    "Claude primary planner: the Gemini planner cannot answer the order check"
+                )
+            if self.edit_fold_check.timeout_seconds >= self.request_timeout_seconds:
+                raise ValueError(
+                    "requirement_planner.edit_fold_check.timeout_seconds must be smaller than "
+                    "the planner request_timeout_seconds"
+                )
         return self
 
     @model_validator(mode="after")

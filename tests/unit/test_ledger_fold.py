@@ -147,6 +147,7 @@ def test_the_job_kind_keyword_is_required_and_must_be_a_bool() -> None:
         "max_atomic_excerpt_units": 4,
         "min_blocking_uncovered_run_units": 1,
         "max_uncovered_unit_fraction": 0.34,
+        "order_verdicts": None,
     }
     with pytest.raises(TypeError, match="edit_instruction"):
         ledger_from_planner_payload(**arguments)
@@ -552,14 +553,18 @@ def test_an_event_another_item_depends_on_stays() -> None:
         max_atomic_excerpt_units=4,
     )
     event = next(item for item in bound if item.kind is RequirementKind.EVENT)
-    control, _, folded = fold_edit_fragments(original, bound, credited, max_atomic_excerpt_units=4)
+    control, _, folded = fold_edit_fragments(
+        original, bound, credited, max_atomic_excerpt_units=4, order_verdicts=None
+    )
     assert event not in control and len(folded) == 1
     dependent = replace(
         next(item for item in bound if item.kind is RequirementKind.ENTITY),
         explicit_dependencies=((event.start, event.end, RequirementKind.EVENT),),
     )
     guarded = tuple(dependent if item.kind is RequirementKind.ENTITY else item for item in bound)
-    kept, _, none = fold_edit_fragments(original, guarded, credited, max_atomic_excerpt_units=4)
+    kept, _, none = fold_edit_fragments(
+        original, guarded, credited, max_atomic_excerpt_units=4, order_verdicts=None
+    )
     assert event in kept and none == ()
 
 
@@ -606,9 +611,17 @@ def test_a_fold_never_empties_the_ledger() -> None:
 def test_no_profile_value_reaches_the_fold() -> None:
     # Decision 559 (Q4): structural, protocol-bound, no profile switch. The fold takes the prompt,
     # the bound items and the atomic limit the planner path already uses; the other two coverage
-    # thresholds change the verdict only, never what is folded.
+    # thresholds change the verdict only, never what is folded. T-FOLD-RISKS (decision 562): the
+    # one added input is the checker's verdict object, never a profile value (the profile switch
+    # is read by the planner service, which asks the checker, not by the fold).
     parameters = list(inspect.signature(fold_edit_fragments).parameters)
-    assert parameters == ["original", "requirements", "credited", "max_atomic_excerpt_units"]
+    assert parameters == [
+        "original",
+        "requirements",
+        "credited",
+        "max_atomic_excerpt_units",
+        "order_verdicts",
+    ]
     base = edit10(fold=True)
     for overrides in (
         {"min_blocking_uncovered_run_units": 3},

@@ -481,6 +481,7 @@ async def test_a_refused_merged_plan_is_saved_with_its_closed_code(tmp_path: Pat
         settings=merged_settings(**FAST),
         planning=fast_planning(),
         failure_capture=_capture(tmp_path),
+        order_check=None,
     )
     outcome = await service.run(step_for(GEN_PROMPT, concepts=[CAT, HAT]))
     assert not outcome.ledger_trusted
@@ -501,6 +502,7 @@ async def test_the_merged_service_writes_nothing_when_the_switch_is_off(tmp_path
         transport=TransportDouble(default=_bad_plan_double()),
         settings=merged_settings(**FAST),
         planning=fast_planning(),
+        order_check=None,
     )
     outcome = await service.run(step_for(GEN_PROMPT, concepts=[CAT, HAT]))
     assert all(a.schema_failure_capture is None for a in outcome.ledger.planner_attempts)
@@ -514,6 +516,7 @@ async def test_a_merged_reply_over_the_bound_is_not_saved_or_labelled(tmp_path: 
         settings=merged_settings(**FAST),
         planning=fast_planning(max_response_bytes=64),
         failure_capture=_capture(tmp_path),
+        order_check=None,
     )
     outcome = await service.run(step_for(GEN_PROMPT, concepts=[CAT, HAT]))
     assert outcome.failure == "response_too_large"

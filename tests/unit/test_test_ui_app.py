@@ -945,11 +945,49 @@ async def test_a_run_left_running_by_a_crashed_page_is_marked_interrupted_on_res
     backend = FakeBackend(tmp_path, root / "runs")
     gate = PaidGate(lambda _paid: None, lifetime_seconds=ui_settings.confirm_token_lifetime_seconds)
     manager = RunManager(ui_settings, backend, gate, project_root=tmp_path, root=root)
+    # T-INTEG-1106 (test-ui D3): construction recovers nothing, so a second ``serve`` that then
+    # fails to bind leaves the live process's running records alone.
+    assert manager.view("ui-20260101t000000-aaaaaa")["state"] == "running"
+    manager.recover_interrupted_runs()
     view = manager.view("ui-20260101t000000-aaaaaa")
     assert (view["state"], view["error_code"]) == ("interrupted", "ui_interrupted")
     assert view["stages"] == [{"kind": "generation", "state": "interrupted"}]
     assert manager.view("ui-20260101t000000-bbbbbb")["state"] == "completed"
     assert manager.active == 0
+
+
+@pytest.mark.asyncio
+async def test_recovery_skips_its_own_runs_and_tolerates_a_record_without_a_stage_list(
+    tmp_path: Path,
+) -> None:
+    # T-INTEG-1106 (test-ui D3): a hand-edited record with ``"stages": null`` must not crash the
+    # recovery, and a run this manager started itself is never marked interrupted.
+    async with served(tmp_path) as first:
+        flows = first.manager.root / "flows"
+        base = {
+            "schema": "r3-test-ui-flow/1",
+            "flow": "generation",
+            "profile_id": "local-8gb",
+            "state": "running",
+            "error_code": None,
+        }
+        null_stages = dict(base, run_id="ui-20260101t000000-dddddd", stages=None)
+        own = dict(base, run_id="ui-20260101t000000-eeeeee", stages=[])
+        for document in (null_stages, own):
+            (flows / f"{document['run_id']}.json").write_text(json.dumps(document), "utf-8")
+        first.manager._records[str(own["run_id"])] = object()  # type: ignore[assignment]
+        first.manager.recover_interrupted_runs()
+        stored = {
+            name: json.loads((flows / f"{document['run_id']}.json").read_text("utf-8"))
+            for name, document in (("null", null_stages), ("own", own))
+        }
+        assert (stored["null"]["state"], stored["null"]["error_code"]) == (
+            "interrupted",
+            "ui_interrupted",
+        )
+        assert stored["null"]["stages"] is None
+        assert stored["own"]["state"] == "running"
+        first.manager._records.pop(str(own["run_id"]))
 
 
 # --- fix round 1: ids the platform reserves (C4) -----------------------------------------

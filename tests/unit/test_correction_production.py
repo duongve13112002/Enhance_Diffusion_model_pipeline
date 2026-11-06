@@ -478,6 +478,9 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     assert executor["config"].prompt_projection == "sdxl_clip_v1"
     assert executor["credential_provider"] == ("credentials", images)
     assert executor["prompt_token_counter"] is counter
+    # T-INTEG-1106 (test-ui D2): the profile digest reaches the jobs app, so service-info reports
+    # it and the test UI's edit client does not refuse with ``server_profile_mismatch``.
+    assert captured_app["config_sha256"] == "c" * 64
     resolver = captured_app["review_resolver"]
     assert resolver("missing", "actor-1") is None  # type: ignore[operator]
     resolved_review = resolver("authorization-1", "actor-1")  # type: ignore[operator]

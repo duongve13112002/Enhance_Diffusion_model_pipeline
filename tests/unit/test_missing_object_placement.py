@@ -206,6 +206,7 @@ def make_ledger(
         provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=max_excerpt_units,
+        order_verdicts=None,
     )
 
 

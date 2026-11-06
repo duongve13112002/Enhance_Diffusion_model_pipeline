@@ -18,7 +18,13 @@ experiment arms and the transfer list. A rental renders them after the ``profile
   qualification reports under ``--run-dir``; a flow whose report is missing is ``not_run`` with
   ``missing_input`` and no profile is written for it;
 * every ``on`` row of the stage table is checked against the rendered documents, so a stage that
-  the profile does not really switch on fails the render instead of passing silently.
+  the profile does not really switch on fails the render instead of passing silently;
+* ``--fold-check`` (off by default; decisions 569, 570) merges ``FOLD_CHECK_OVERLAY`` into every
+  rendered flow or arm runtime profile, which sets ``requirement_planner.edit_fold_check`` to
+  ``cross_check``. It is for after the local checker passed its gate
+  (docs/note/R3-vast-round-plan.md section 10a) and renders only with ``--fold-check-record``, the
+  ``results.json`` of a complete probe-4 run on the local checker whose own gate reads ``PASS``
+  (``require_passing_fold_gate``); no document of the spec lists the overlay.
 
 Nothing here starts a service, reads a credential or touches a GPU.
 """
@@ -66,6 +72,13 @@ STAGE_STATES: Final = (
 )
 DOCUMENT_KINDS: Final = ("runtime", "service", "client", "preflight")
 FLOW_CONFIG_REFERENCE: Final = "@flow"
+# T-FOLD-ADOPT (decisions 569, 570): merged into the flow runtime profiles only on an explicit
+# --fold-check; artifact-bound overlay path, not a document of the spec.
+FOLD_CHECK_OVERLAY: Final = "configs/overlays/vast-fold-check-cross-check.yaml"
+# Artifact-bound identity of the pre-registered probe whose pass lets --fold-check render
+# (tests/fixtures/fold_risks_checker_probe_4.json; decision 570).
+FOLD_GATE_PROBE_ID: Final = "FOLD-RISKS-CHECKER-PROBE-4"
+FOLD_GATE_PROBE_SHA256: Final = "e826c665a74e2e443a45bb00e00a73b7b2afd9670f91abe1d685baaa0f6bf579"
 _GENERATED_DIRECTORIES: Final = ("configs/evaluation", "configs/preflight")
 _SAFE_RELATIVE: Final = re.compile(r"^[A-Za-z0-9.][A-Za-z0-9._/-]*$")
 _KEY_FILE_KEYS: Final = ("api_key_file", "service_api_key_file", "inbound_api_key_file")
@@ -889,6 +902,40 @@ def _read_json_file(path: Path) -> Any:
     return _loads_bounded(data.decode("utf-8"))
 
 
+def require_passing_fold_gate(root: Path, record: object) -> dict[str, Any]:
+    """The probe record that lets ``--fold-check`` render, refused unless it shows a pass.
+
+    Reads the ``results.json`` of a finished ``fold_risks_probe.py --route local`` run (review
+    B-F6): probe 4 by its pinned sha256, on the local checker, every item run, the gate written
+    by the probe itself ``PASS``. A missing, unreadable, other-probe, incomplete or failing record
+    refuses the render, so the switch cannot be flipped on a number read by eye.
+    """
+
+    if record is None:
+        raise FlowProfileError("--fold-check needs --fold-check-record (the passing probe record)")
+    relative = relative_path(record, "fold check record", prefixes=("runs",))
+    try:
+        data = _read_json_file(root / relative)
+    except (OSError, ValueError) as error:
+        raise FlowProfileError(f"fold check record {relative} is unreadable") from error
+    gate = data.get("gate") if isinstance(data, dict) else None
+    if not (
+        isinstance(data, dict)
+        and isinstance(gate, dict)
+        and data.get("probe_id") == FOLD_GATE_PROBE_ID
+        and data.get("probe_sha256") == FOLD_GATE_PROBE_SHA256
+        and data.get("route") == "local"
+        and data.get("stopped") is None
+        and gate.get("status") == "PASS"
+        and gate.get("complete_run") is True
+    ):
+        raise FlowProfileError(
+            f"fold check record {relative} is not a complete, passing {FOLD_GATE_PROBE_ID} "
+            "run on the local checker"
+        )
+    return data
+
+
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     keys = [key for key, _ in pairs]
     if len(set(keys)) != len(keys):
@@ -1109,6 +1156,8 @@ class RenderContext:
     base_config: str
     run_dir: str
     built: dict[str, dict[str, Any]]
+    # Off unless the caller passes --fold-check (the local checker passed its gate).
+    fold_check: bool = False
 
 
 def _plan_output_root(root: Path, plan: str) -> str:
@@ -1197,8 +1246,13 @@ def render_flow(
         ctx.root,
         config_doc,
         base_config=ctx.base_config,
-        extra_overlays=(arm.overlay,) if arm else (),
+        extra_overlays=(
+            *((arm.overlay,) if arm else ()),
+            *((FOLD_CHECK_OVERLAY,) if ctx.fold_check else ()),
+        ),
     )
+    if ctx.fold_check:
+        result["fold_check"] = "cross_check"
     missing, unbound = bind_evidence(built, rows, ctx.root, ctx.run_dir)
     result["unbound_evidence"] = unbound
     # The stage table is checked on the built profile even when the flow cannot run yet.
@@ -1303,13 +1357,14 @@ def render_all(
     base_config: str,
     run_dir: str,
     flows: Sequence[str] | None = None,
+    fold_check: bool = False,
 ) -> dict[str, Any]:
     """Render the selected flows (default all) with their service documents."""
 
     selected = list(flows) if flows else list(spec.flows)
     _known(spec.flows, selected, "flow")
     relative_path(run_dir, "run dir", prefixes=("runs",))
-    ctx = RenderContext(root, spec, base_config, run_dir, {})
+    ctx = RenderContext(root, spec, base_config, run_dir, {}, fold_check)
     service_docs = sorted(
         {name for flow_id in selected for name in spec.flows[flow_id].service_docs}
     )
@@ -1380,11 +1435,17 @@ def arm_case_ids(root: Path, spec: FlowProfileSpec, arm: ArmSpec) -> list[str]:
 
 
 def render_arm(
-    root: Path, spec: FlowProfileSpec, arm_id: str, *, base_config: str, run_dir: str
+    root: Path,
+    spec: FlowProfileSpec,
+    arm_id: str,
+    *,
+    base_config: str,
+    run_dir: str,
+    fold_check: bool = False,
 ) -> dict[str, Any]:
     arm = runnable_arm(spec, arm_id)
     flow = spec.flows[arm.flow]
-    ctx = RenderContext(root, spec, base_config, run_dir, {})
+    ctx = RenderContext(root, spec, base_config, run_dir, {}, fold_check)
     plan = derive_arm_plan(root, spec, arm)
     # The shared service documents are the flow's own and are rendered by `render`; the arm
     # only changes the runtime profile (and so the listeners the arm names).
@@ -1736,6 +1797,20 @@ def build_parser() -> argparse.ArgumentParser:
         command = sub.add_parser(name)
         command.add_argument("--base-config", default="configs/evaluation/vast-l40s.local.yaml")
         command.add_argument("--run-dir", required=True, help="runs/vast/<id> of this rental")
+        command.add_argument(
+            "--fold-check",
+            action="store_true",
+            help="switch requirement_planner.edit_fold_check to cross_check in the flow runtime "
+            "profiles; off by default, needs --fold-check-record, the results.json of a "
+            "passing probe 4 run on the local checker (docs/note/R3-vast-round-plan.md "
+            "section 10a)",
+        )
+        command.add_argument(
+            "--fold-check-record",
+            default=None,
+            help="project-relative runs/... results.json of fold_risks_probe.py --route local; "
+            "its gate must read PASS for probe 4 (required with --fold-check)",
+        )
         return command
 
     render = rendered("render")
@@ -1777,14 +1852,33 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _run(args: argparse.Namespace, root: Path, spec: FlowProfileSpec) -> int:
     command = args.command
+    if command in {"render", "render-arm"}:
+        if args.fold_check:
+            require_passing_fold_gate(root, args.fold_check_record)
+        elif args.fold_check_record is not None:
+            raise FlowProfileError("--fold-check-record only goes with --fold-check")
     if command == "render":
         _emit(
             render_all(
-                root, spec, base_config=args.base_config, run_dir=args.run_dir, flows=args.flow
+                root,
+                spec,
+                base_config=args.base_config,
+                run_dir=args.run_dir,
+                flows=args.flow,
+                fold_check=args.fold_check,
             )
         )
     elif command == "render-arm":
-        _emit(render_arm(root, spec, args.arm, base_config=args.base_config, run_dir=args.run_dir))
+        _emit(
+            render_arm(
+                root,
+                spec,
+                args.arm,
+                base_config=args.base_config,
+                run_dir=args.run_dir,
+                fold_check=args.fold_check,
+            )
+        )
     elif command == "services":
         for row in flow_service_table(spec, args.flow, args.arm):
             fields = [

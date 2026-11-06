@@ -97,6 +97,7 @@ def _job_ledger(job: dict[str, Any]) -> RequirementLedger:
         provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=4,
+        order_verdicts=None,
     )
     assert [item.text for item in result.requirements] == [
         row["excerpt"] for row in job["requirements"]

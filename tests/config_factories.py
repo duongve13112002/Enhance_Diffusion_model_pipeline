@@ -409,6 +409,8 @@ def make_requirement_planner_service[PlannerT: RequirementPlannerService](
                 "timeout_seconds": 120.0,
                 "cleanup_timeout_seconds": 25.0,
                 "max_response_bytes": 1_048_576,
+                # The fold's second key is off unless a test turns it on.
+                "order_check_timeout_seconds": None,
             },
         )
     )

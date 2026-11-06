@@ -157,6 +157,7 @@ def provider_ledger(
 ) -> RequirementLedger:
     return ledger_from_planner_payload(
         edit_instruction=False,
+        order_verdicts=None,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         original=original,
@@ -439,6 +440,7 @@ def test_non_default_coverage_threshold_changes_only_the_authorization_verdict()
     payload = reply((0, "attribute", "red mug"), (0, "entity", "plates"))
     strict = ledger_from_planner_payload(
         edit_instruction=False,
+        order_verdicts=None,
         original=original,
         enhanced=None,
         payload=payload,
@@ -451,6 +453,7 @@ def test_non_default_coverage_threshold_changes_only_the_authorization_verdict()
     )
     relaxed = ledger_from_planner_payload(
         edit_instruction=False,
+        order_verdicts=None,
         original=original,
         enhanced=None,
         payload=payload,
@@ -466,6 +469,7 @@ def test_non_default_coverage_threshold_changes_only_the_authorization_verdict()
     assert relaxed.coverage_verdict.value == "trusted"
     fraction_blocked = ledger_from_planner_payload(
         edit_instruction=False,
+        order_verdicts=None,
         original=original,
         enhanced=None,
         payload=payload,

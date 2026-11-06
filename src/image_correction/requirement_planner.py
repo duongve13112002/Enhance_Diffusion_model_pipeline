@@ -10,7 +10,7 @@ import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Any, Literal, NamedTuple, Protocol, Self, get_args
+from typing import Annotated, Any, Literal, NamedTuple, Protocol, Self, cast, get_args
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import (
@@ -27,6 +27,13 @@ from pydantic import (
 from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ChangeKind
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryId, Sha256Digest
+from image_correction.fold_order_check import (
+    OrderCheckProvider,
+    OrderCheckRun,
+    run_order_check,
+    supports_order_check,
+    unsupported_order_check,
+)
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.planner_failure_capture import FailedReply, PlannerFailureCapture
 from image_correction.planner_schema_diagnostics import (
@@ -73,6 +80,7 @@ from image_correction.requirement_ledger import (
     flagged_event_spans,
     flagged_negative_spans,
     ledger_from_planner_payload,
+    planner_order_candidates,
     qwen_failure_code_matches_outcome,
     repair_changes_text,
     repair_raises_edit_command,
@@ -446,7 +454,17 @@ class RequirementPlannerService:
         local_attempts: int,
         max_attempts: int,
         failure_capture: PlannerFailureCapture | None = None,
+        order_check_timeout_seconds: float | None,
     ) -> None:
+        if order_check_timeout_seconds is not None and (
+            isinstance(order_check_timeout_seconds, bool)
+            or not isinstance(order_check_timeout_seconds, (int, float))
+            or not math.isfinite(order_check_timeout_seconds)
+            or not 0 < order_check_timeout_seconds < timeout_seconds
+        ):
+            raise ValueError("planner order check timeout must be positive and inside the deadline")
+        if order_check_timeout_seconds is not None and not supports_order_check(primary):
+            raise ValueError("the fold order check needs a primary planner that implements it")
         if type(max_attempts) is not int or not 1 <= max_attempts <= PLANNER_ATTEMPT_PROTOCOL_LIMIT:
             raise ValueError(
                 f"planner attempt cap must be in [1, {PLANNER_ATTEMPT_PROTOCOL_LIMIT}]"
@@ -546,6 +564,10 @@ class RequirementPlannerService:
         self._max_response_bytes = max_response_bytes
         # ``None`` is ``requirement_planner.schema_failure_capture.enabled: false`` (decision 551).
         self._failure_capture = failure_capture
+        # ``None`` is ``requirement_planner.edit_fold_check.mode: off`` (flag-only fold).
+        self._order_check_timeout = (
+            None if order_check_timeout_seconds is None else float(order_check_timeout_seconds)
+        )
         self._state_lock = threading.Lock()
         self._admitted = 0
         self._completed = 0
@@ -1129,6 +1151,45 @@ class RequirementPlannerService:
             fallback_used=fallback_used,
         )
 
+    async def _order_check(
+        self,
+        *,
+        provider: PlannerProvider,
+        invocation: RequirementPlanningInvocation,
+        payload: RequirementPlannerPayload,
+        attempt: PlannerAttemptKind,
+        deadline: float,
+        work_deadline: float,
+    ) -> OrderCheckRun | None:
+        """The fold's second key (T-FOLD-RISKS); ``None`` when it is off or not an edit job.
+
+        With the switch on, every failure yields an empty verdict object (every flagged event
+        stays); a provider without ``check_order`` is recorded as ``provider_unsupported``.
+        """
+
+        if self._order_check_timeout is None or not invocation.edit_instruction:
+            return None
+        candidates = planner_order_candidates(
+            invocation.original_prompt,
+            payload,
+            max_atomic_excerpt_units=self._max_atomic_excerpt_units,
+        )
+        if not candidates:
+            return None
+        if not supports_order_check(provider):
+            return unsupported_order_check(candidates)
+        return await run_order_check(
+            cast("OrderCheckProvider", provider),
+            request_id=invocation.request_id,
+            allow_cloud=invocation.allow_cloud,
+            attempt="repair" if attempt is PlannerAttemptKind.REPAIR else "normal",
+            candidates=candidates,
+            timeout_seconds=self._order_check_timeout,
+            deadline=deadline,
+            work_deadline=work_deadline,
+            max_response_bytes=self._max_response_bytes,
+        )
+
     async def _attempt(
         self,
         *,
@@ -1320,6 +1381,16 @@ class RequirementPlannerService:
             # The detail overran a protocol bound: record it as cut and keep the plan untrusted.
             _record_attempt(attempts, evidence)
             return outcome, None, completion.content, issues
+        order_run = await self._order_check(
+            provider=provider,
+            invocation=invocation,
+            payload=payload,
+            attempt=attempt,
+            deadline=deadline,
+            work_deadline=work_deadline,
+        )
+        if order_run is not None and order_run.evidence is not None:
+            evidence = evidence.model_copy(update={"order_check": order_run.evidence})
         prospective_attempts = (*attempts, evidence)
         try:
             ledger = ledger_from_planner_payload(
@@ -1333,6 +1404,7 @@ class RequirementPlannerService:
                 min_blocking_uncovered_run_units=self._min_blocking_uncovered_run_units,
                 max_uncovered_unit_fraction=self._max_uncovered_unit_fraction,
                 edit_instruction=invocation.edit_instruction,
+                order_verdicts=None if order_run is None else order_run.verdicts,
             )
         except (ValueError, ValidationError):
             outcome = PlannerAttemptOutcome.DOMAIN_FAILURE
@@ -2114,6 +2186,7 @@ def bind_merged_plan(
     min_blocking_uncovered_run_units: int,
     max_uncovered_unit_fraction: float,
     edit_instruction: bool,
+    order_check: OrderCheckRun | None,
     escalation_trigger: Literal["per_request", "failure_rate_window", "primary_vlm_route"]
     | None = None,
 ) -> MergedPlanBinding:
@@ -2142,6 +2215,8 @@ def bind_merged_plan(
     if outcome is PlannerAttemptOutcome.DOMAIN_FAILURE:
         # The detail overran a protocol bound (recorded as cut): no ledger, never trusted.
         return MergedPlanBinding(ledger=None, trusted=False, attempt=evidence)
+    if order_check is not None and order_check.evidence is not None:
+        evidence = evidence.model_copy(update={"order_check": order_check.evidence})
     try:
         ledger = ledger_from_planner_payload(
             original=original,
@@ -2154,6 +2229,7 @@ def bind_merged_plan(
             min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
             max_uncovered_unit_fraction=max_uncovered_unit_fraction,
             edit_instruction=edit_instruction,
+            order_verdicts=None if order_check is None else order_check.verdicts,
         )
     except (ValueError, ValidationError):
         return MergedPlanBinding(

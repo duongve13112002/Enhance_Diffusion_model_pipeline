@@ -266,6 +266,7 @@ def service_for(
         settings=settings(**updates),
         planning=planning,
         escalation=escalation,
+        order_check=None,
     )
 
 

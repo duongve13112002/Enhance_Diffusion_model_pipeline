@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from typing import Any
 
+from image_correction.fold_order_check import ORDER_CHECK_STAGE, RenderedOrderCheck
 from image_correction.qwen_client import (
     AsyncQwenClient,
     InlineImageAttachment,
@@ -183,6 +184,52 @@ class QwenRequirementPlannerProvider:
                 response_sha256=response_sha256,
                 qwen_failure_code=_redacted_failure_code(error.code, outcome),
             ) from error
+        except QwenServiceError:
+            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+        return PlannerProviderCompletion(
+            provider_id=self.descriptor.provider_id,
+            model_id=self.descriptor.model_id,
+            content=raw.content,
+            sha256=raw.sha256,
+        )
+
+    async def check_order(
+        self,
+        *,
+        request_id: str,
+        allow_cloud: bool,
+        attempt: str,
+        prompt: RenderedOrderCheck,
+        deadline: float,
+        work_deadline: float,
+    ) -> PlannerProviderCompletion:
+        """The fold order check (T-FOLD-RISKS): one text-only call on the planner's own model.
+
+        A local model has no cloud boundary and no per-attempt call id, so ``allow_cloud`` and
+        ``attempt`` are part of the shared protocol only.
+        """
+
+        if prompt.stage != ORDER_CHECK_STAGE or work_deadline > deadline:
+            raise ValueError("Qwen order check request is invalid")
+        try:
+            raw = await run_qwen_inline_completion(
+                self._client_context,
+                system_text=prompt.system_text,
+                user_text=prompt.user_text,
+                response_schema=prompt.response_schema,
+                image=None,
+                owner_run_id=request_id,
+                stage="requirement_fold_order_check",
+                deadline=deadline,
+                work_deadline=work_deadline,
+                request_timeout_seconds=self._request_timeout_seconds,
+            )
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError as error:
+            raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED) from error
+        except QwenClientError as error:
+            raise planner_provider_error_from_qwen(error) from error
         except QwenServiceError:
             raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
         return PlannerProviderCompletion(

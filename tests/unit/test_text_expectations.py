@@ -168,6 +168,7 @@ def test_an_untrusted_ledger_is_never_none_and_its_text_items_are_not_read() -> 
     prompt = 'The sign says "OPEN NOW" above the door.'
     untrusted = ledger_from_planner_payload(
         edit_instruction=False,
+        order_verdicts=None,
         original=env(prompt),
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(
@@ -342,6 +343,7 @@ def test_a_request_text_on_an_untrusted_ledger_is_checked_and_the_planner_is_nam
     prompt = 'The sign says "OPEN NOW" above the door.'
     untrusted = ledger_from_planner_payload(
         edit_instruction=False,
+        order_verdicts=None,
         original=env(prompt),
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(body([entry("The sign", "entity")])),

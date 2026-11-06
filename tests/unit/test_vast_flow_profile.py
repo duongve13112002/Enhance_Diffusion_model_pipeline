@@ -1807,3 +1807,216 @@ def test_run_flow_script_traps_exit_and_signals_and_stops_in_reverse_order() -> 
     assert "trap flow_cleanup EXIT" in text and "INT" in text and "TERM" in text
     assert "index = ${#PIDS[@]} - 1; index >= 0" in text
     assert "\r" not in text
+
+
+# ---------------------------------------------------------------------------------------
+# --fold-check (T-FOLD-ADOPT; decisions 569, 570): off unless asked for, on after the gate
+# ---------------------------------------------------------------------------------------
+
+
+def _with_fold_overlay(project: Path, text: str | None = None) -> None:
+    """The overlay is a new file: copy it into the throw-away tree (tracked copies skip it)."""
+
+    target = project / vfp.FOLD_CHECK_OVERLAY
+    target.parent.mkdir(parents=True, exist_ok=True)
+    source = ROOT / vfp.FOLD_CHECK_OVERLAY
+    target.write_text(text or source.read_text("utf-8"), encoding="utf-8", newline="\n")
+
+
+def _fold_block(project: Path, relative: str) -> dict[str, Any]:
+    raw = yaml.safe_load((project / relative).read_text("utf-8"))
+    block: dict[str, Any] = raw["requirement_planner"]["edit_fold_check"]
+    return block
+
+
+def test_a_plain_render_keeps_the_fold_check_off_in_every_flow(project: Path) -> None:
+    _with_fold_overlay(project)
+    spec = _spec_with_set_plans(project)
+    _reports(project, spec)
+    report = vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR)
+    assert [row["status"] for row in report["flows"]] == ["rendered"] * len(FLOWS)
+    for row in report["flows"]:
+        assert "fold_check" not in row
+        assert _fold_block(project, row["documents"]["config"]) == {
+            "mode": "off",
+            "timeout_seconds": 60.0,
+        }
+
+
+def test_the_fold_check_flag_switches_every_flow_runtime_profile_to_cross_check(
+    project: Path,
+) -> None:
+    _with_fold_overlay(project)
+    spec = _spec_with_set_plans(project)
+    _reports(project, spec)
+    report = vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, fold_check=True
+    )
+    assert [row["status"] for row in report["flows"]] == ["rendered"] * len(FLOWS)
+    for row in report["flows"]:
+        assert row["fold_check"] == "cross_check"
+        assert _fold_block(project, row["documents"]["config"]) == {
+            "mode": "cross_check",
+            "timeout_seconds": 60.0,
+        }
+    # Only the planner's second key moves: the preflight document is untouched.
+    preflight = yaml.safe_load(
+        (project / spec.documents["generation-preflight"].output).read_text("utf-8")
+    )
+    assert "requirement_planner" not in preflight
+
+
+def test_the_fold_check_flag_reaches_an_arm_profile_and_defaults_to_off(project: Path) -> None:
+    _with_fold_overlay(project)
+    spec = _spec()
+    _reports(project, spec)
+    arm = "add-editor-placed"
+    plain = vfp.render_arm(project, spec, arm, base_config=BASE_CONFIG, run_dir=RUN_DIR)
+    assert _fold_block(project, plain["documents"]["config"])["mode"] == "off"
+    flagged = vfp.render_arm(
+        project, spec, arm, base_config=BASE_CONFIG, run_dir=RUN_DIR, fold_check=True
+    )
+    assert flagged["fold_check"] == "cross_check"
+    assert _fold_block(project, flagged["documents"]["config"])["mode"] == "cross_check"
+
+
+def test_a_fold_check_timeout_not_below_the_planner_deadline_fails_the_render(
+    project: Path,
+) -> None:
+    text = (ROOT / vfp.FOLD_CHECK_OVERLAY).read_text("utf-8")
+    assert "timeout_seconds: 60.0" in text
+    _with_fold_overlay(project, text.replace("timeout_seconds: 60.0", "timeout_seconds: 99999.0"))
+    spec = _spec()
+    _reports(project, spec)
+    with pytest.raises(FlowProfileError, match="refused by its loader"):
+        vfp.render_all(
+            project,
+            spec,
+            base_config=BASE_CONFIG,
+            run_dir=RUN_DIR,
+            flows=["edit"],
+            fold_check=True,
+        )
+    assert not (project / spec.documents["edit-config"].output).exists()
+
+
+def test_a_missing_overlay_file_fails_the_flagged_render_not_the_plain_one(project: Path) -> None:
+    spec = _spec()
+    _reports(project, spec)
+    (project / vfp.FOLD_CHECK_OVERLAY).unlink(missing_ok=True)
+    vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit"])
+    with pytest.raises(FlowProfileError):
+        vfp.render_all(
+            project,
+            spec,
+            base_config=BASE_CONFIG,
+            run_dir=RUN_DIR,
+            flows=["edit"],
+            fold_check=True,
+        )
+
+
+def test_the_fold_check_flag_is_off_by_default_on_the_command_line() -> None:
+    parser = vfp.build_parser()
+    assert parser.parse_args(["render", "--run-dir", RUN_DIR]).fold_check is False
+    assert parser.parse_args(["render", "--run-dir", RUN_DIR, "--fold-check"]).fold_check is True
+    arm = parser.parse_args(["render-arm", "--run-dir", RUN_DIR, "--arm", "sdxl-10"])
+    assert arm.fold_check is False
+
+
+PASSING_RECORD = {
+    "probe_id": vfp.FOLD_GATE_PROBE_ID,
+    "probe_sha256": vfp.FOLD_GATE_PROBE_SHA256,
+    "route": "local",
+    "stopped": None,
+    "gate": {"status": "PASS", "complete_run": True},
+}
+RECORD_PATH = "runs/vast/test/fold-check-probe-4-27b/results.json"
+
+
+def _write_record(project: Path, record: object, relative: str = RECORD_PATH) -> None:
+    target = project / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(record), encoding="utf-8", newline="\n")
+
+
+def test_the_probe_four_identity_the_render_gate_pins_is_the_registered_fixture() -> None:
+    listed = json.loads((ROOT / "tests/fixtures/fold_risks_preregistered.json").read_text("utf-8"))
+    entry = next(item for item in listed["fixtures"] if item["set_id"] == vfp.FOLD_GATE_PROBE_ID)
+    assert entry["sha256"] == vfp.FOLD_GATE_PROBE_SHA256
+    path = ROOT / entry["file"]
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == vfp.FOLD_GATE_PROBE_SHA256
+
+
+def test_a_complete_passing_probe_four_record_lets_the_fold_check_render(project: Path) -> None:
+    _write_record(project, PASSING_RECORD)
+    assert vfp.require_passing_fold_gate(project, RECORD_PATH)["gate"]["status"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"probe_id": "FOLD-RISKS-CHECKER-PROBE-3"},  # another probe
+        {"probe_sha256": "0" * 64},  # the pinned file is not the one that ran
+        {"route": "claude"},  # not the local checker the rental serves
+        {"stopped": "call cap reached"},
+        {"gate": {"status": "FAIL", "complete_run": True}},
+        {"gate": {"status": "INCOMPLETE", "complete_run": False}},
+        {"gate": {"status": "PASS", "complete_run": False}},
+        {"gate": {"status": "none_registered"}},
+        {"gate": None},
+    ],
+)
+def test_a_record_that_is_not_a_complete_passing_probe_four_run_refuses_the_render(
+    project: Path, change: dict[str, Any]
+) -> None:
+    _write_record(project, {**PASSING_RECORD, **change})
+    with pytest.raises(FlowProfileError, match="not a complete, passing"):
+        vfp.require_passing_fold_gate(project, RECORD_PATH)
+
+
+def test_a_missing_unreadable_or_misplaced_record_refuses_the_render(project: Path) -> None:
+    with pytest.raises(FlowProfileError, match="needs --fold-check-record"):
+        vfp.require_passing_fold_gate(project, None)
+    with pytest.raises(FlowProfileError, match="unreadable"):
+        vfp.require_passing_fold_gate(project, RECORD_PATH)
+    (project / RECORD_PATH).parent.mkdir(parents=True, exist_ok=True)
+    (project / RECORD_PATH).write_text("not json", encoding="utf-8")
+    with pytest.raises(FlowProfileError, match="unreadable"):
+        vfp.require_passing_fold_gate(project, RECORD_PATH)
+    _write_record(project, [PASSING_RECORD])  # a JSON list is no record
+    with pytest.raises(FlowProfileError, match="not a complete, passing"):
+        vfp.require_passing_fold_gate(project, RECORD_PATH)
+    _write_record(project, PASSING_RECORD, "docs/results.json")
+    with pytest.raises(FlowProfileError):  # only a file under runs/ counts
+        vfp.require_passing_fold_gate(project, "docs/results.json")
+
+
+def test_the_command_line_renders_with_the_fold_check_only_on_a_passing_record(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _with_fold_overlay(project)
+    _reports(project, _spec())
+    base = ["--project-root", str(project), "render", "--run-dir", RUN_DIR, "--flow", "edit"]
+    base += ["--base-config", BASE_CONFIG]
+    assert vfp.main([*base, "--fold-check"]) == 2  # the flag alone no longer switches the check
+    assert "--fold-check-record" in capsys.readouterr().err
+    assert vfp.main([*base, "--fold-check-record", RECORD_PATH]) == 2  # a record alone is refused
+    assert "only goes with --fold-check" in capsys.readouterr().err
+    _write_record(project, {**PASSING_RECORD, "gate": {"status": "FAIL", "complete_run": True}})
+    assert vfp.main([*base, "--fold-check", "--fold-check-record", RECORD_PATH]) == 2
+    _write_record(project, PASSING_RECORD)
+    capsys.readouterr()
+    assert vfp.main([*base, "--fold-check", "--fold-check-record", RECORD_PATH]) == 0
+    assert '"fold_check": "cross_check"' in capsys.readouterr().out
+
+
+def test_no_document_or_arm_of_the_committed_spec_lists_the_fold_check_overlay() -> None:
+    spec = _spec()
+    listed = {overlay for doc in spec.documents.values() for overlay in doc.overlays}
+    listed |= {arm.overlay for arm in spec.arms.values()}
+    assert vfp.FOLD_CHECK_OVERLAY not in listed
+    overlay = yaml.safe_load((ROOT / vfp.FOLD_CHECK_OVERLAY).read_text("utf-8"))
+    assert overlay == {
+        "requirement_planner": {"edit_fold_check": {"mode": "cross_check", "timeout_seconds": 60.0}}
+    }

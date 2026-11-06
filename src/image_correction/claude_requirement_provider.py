@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Literal
+from collections.abc import Mapping
+from typing import Any, Literal
 
 from image_correction.claude_call_ledger import ClaudeLedgerError
 from image_correction.claude_capabilities import ClaudeSetupError
@@ -14,6 +15,7 @@ from image_correction.claude_settings import (
     CLAUDE_RUNTIME_REVISION,
     ClaudeFallbackTrigger,
 )
+from image_correction.fold_order_check import ORDER_CHECK_STAGE, RenderedOrderCheck
 from image_correction.requirement_ledger import (
     PlannerAttemptKind,
     PlannerAttemptOutcome,
@@ -93,6 +95,59 @@ class ClaudeRequirementPlannerProvider:
             content=completion.content,
             sha256=completion.sha256,
         )
+
+    async def check_order(
+        self,
+        *,
+        request_id: str,
+        allow_cloud: bool,
+        attempt: str,
+        prompt: RenderedOrderCheck,
+        deadline: float,
+        work_deadline: float,
+    ) -> PlannerProviderCompletion:
+        """The fold order check (T-FOLD-RISKS): one text-only Claude call, counted in the ledger.
+
+        It passes through the same client, admission and call ledger as the planner call, under
+        the ``planner`` role with its own prompt revision and call id, so the arm's window counts
+        it. Only a primary planner serves it: a fallback or escalation planner has its own caps.
+        """
+
+        if (
+            not allow_cloud
+            or not self._client.settings.roles.planner_primary.enabled
+            or prompt.stage != ORDER_CHECK_STAGE
+        ):
+            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
+        request_identity = hashlib.sha256(request_id.encode()).hexdigest()
+        request = ClaudeStageRequest(
+            role="planner",
+            call_id=f"claude-planner:{request_identity}:fold-order-{attempt}",
+            prompt_revision=prompt.prompt_revision,
+            system_text=prompt.system_text,
+            user_text=prompt.user_text,
+            schema=prompt.response_schema,
+            images=(),
+            attempt="first",
+        )
+        try:
+            completion = await self._client.complete(
+                request, _reply_object, deadline=work_deadline or deadline
+            )
+        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError):
+            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+        return PlannerProviderCompletion(
+            provider_id=self.descriptor.provider_id,
+            model_id=self.descriptor.model_id,
+            content=completion.content,
+            sha256=completion.sha256,
+        )
+
+
+def _reply_object(payload: Mapping[str, Any]) -> dict[str, object]:
+    """The checker reply is parsed strictly by ``fold_order_check``; the client needs an object."""
+
+    return dict(payload)
 
 
 def _source_images(

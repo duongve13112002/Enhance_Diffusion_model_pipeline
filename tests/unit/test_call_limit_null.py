@@ -1507,8 +1507,16 @@ _PROMPT_TEXT_HOLD = {
     "prompt_text_hold_bytes",
     "prompt_text_hold_seconds",
 }
+# T-FOLD-RISKS (decision 562) added the required leaf ``requirement_planner.edit_fold_check``
+# (``mode: off``, ``timeout_seconds: 60.0`` in every committed profile) the same way: excluded
+# here, pinned per stack by test_the_fold_check_of_every_shipped_stack_is_off below.
 _CAPTURE_LEAF = {
-    "requirement_planner": {"schema_failure_capture", "audit_provider_id", "audit_failure_capture"},
+    "requirement_planner": {
+        "schema_failure_capture",
+        "audit_provider_id",
+        "audit_failure_capture",
+        "edit_fold_check",
+    },
     "vlm": {"enhancement": {"provider_id", "gemini_max_calls_per_job"}},
     "correction": {"references": {"judge_max_calls_per_job"}},
 }
@@ -1544,6 +1552,13 @@ def test_the_audit_leaves_of_every_shipped_stack_are_the_local_defaults(name: st
         "./runs/audit-failure-capture",
         262144,
     )
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_fold_check_of_every_shipped_stack_is_off(name: str) -> None:
+    planner = STACKS[name]().requirement_planner
+    assert planner is not None
+    assert (planner.edit_fold_check.mode, planner.edit_fold_check.timeout_seconds) == ("off", 60.0)
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))

@@ -738,16 +738,35 @@ MERGED_DIGESTS = {
     # values. Dropping ``image_channel``, the engine binding and the 0.42 gate reproduces the batch
     # pins (dev+bare ea5c6f3e..., linux-h200+bare 977e46d9...); dropping the 1A and 1B leaves
     # reproduces the vl-embed pins (99728286..., 0336460f...); the test below drops both groups.
+    # T-FOLD-RISKS (decision 562): the required ``requirement_planner.edit_fold_check`` leaf
+    # (``off``, 60 s) moved all eight alone; the test deletes it first (PRE_FOLD_DIGESTS), so every
+    # older pin still reproduces. T-INTEG-1106: test-ui (decision 567) and fold-risks each pinned
+    # their own tree, so the eight values below are recomputed on the combined tree with this
+    # test's own procedure (dev+bare was 0051bbf9... without the fold leaf and f307d16f... on the
+    # fold-risks branch without the hold keys; digest table in tasks/R3_INTEG_1106_TASK.md).
+    "dev+bare": "5148dea9038fd77e691aed3eb83bb799fead539ee482654cc3f9e51453b7cea9",
+    "dev+arm412": "eb6928889f3fa8bc3a1fdbf32a3c73ce5b1250334c535902a5667f2a5dd59255",
+    "dev+base439": "48a981b5b1a658505ee3c9e484c923f63dc047cba29d3359b446baea0cb6413a",
+    "dev+pc_r1": "f5ce3653a1e122cbd46851592528d0402efbed427263ba081a3a17e816976cea",
+    "dev+pc_r2": "0b67c881b1a0734776c0010ca06a8a2446b7c3c0c495c03a4858021e95b38d12",
+    "dev+local": "a17966a9b557fbc10a03aee6ecbdd6828854c74721d098e7638bd0fff08ba22e",
+    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
+    # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
+    # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
+    # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
+    "linux-h200+bare": "217d7f769e5c252de1a1ec5d0eb21847bbfa845d8ea5ba1f01b3ce522d58195c",
+    "linux-h200+arm412": "a55cc9ab7b4a4b9a159705a15e2f9dd14b63875859e4f9b266d921825e3c8f35",
+}
+# T-FOLD-RISKS (decision 562): the MERGED_DIGESTS before the required ``requirement_planner.
+# edit_fold_check`` leaf, which moved all eight alone; the test deletes the leaf first and the
+# stripped payload reproduces these (the digests of the tree before the fold-risks merge).
+PRE_FOLD_DIGESTS = {
     "dev+bare": "0051bbf9a0c5cae3151593a6907d30b6f38e69ca8ff3bc0610527fc489e5336c",
     "dev+arm412": "a0d02bfbaeba0236f404fe70890a7f65f9df3314c2e72e8057904cb55f0373a9",
     "dev+base439": "5f4cd46a1b9d4d2feb801c63b6fb94fabf14b9eda28e4a7551bba15d886e1b34",
     "dev+pc_r1": "9fef349fcfff0a8c852a2c672890aac52c56b1214199bd572a242b8fb9733235",
     "dev+pc_r2": "a90ad253333ee102920b1ccedbe553287719b002611706d8589dfc121bcd89b8",
     "dev+local": "38d73baf9028bd22c913bf17dd02eace96d2568be1590afffaf593426181aa22",
-    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
-    # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
-    # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
-    # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
     "linux-h200+bare": "d75e61b9d249b401892f1b9be58c98501241b0659f82937c300c7f69585566eb",
     "linux-h200+arm412": "959669e532213a78bf7b865e7c4c89324b560d123d6b1295dfb0d8d4d65ca4f9",
 }
@@ -880,6 +899,13 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
     payload = runtime_settings_identity_payload(settings)
+    # T-FOLD-RISKS (decision 562): the fold check (off) is the very last leaf; deleting it
+    # reproduces the pins of the tree before the fold-risks merge.
+    planner = payload.get("requirement_planner")
+    if planner is not None:
+        assert planner["edit_fold_check"]["mode"] == "off"
+        del planner["edit_fold_check"]
+    assert canonical_sha256(payload) == PRE_FOLD_DIGESTS[key]
     # Decision 567 (R-267): the three required ``admission.prompt_text_hold_*`` keys (32,
     # 4194304, 3600.0) are the last keys; deleting them reproduces the pins before them.
     admission = payload["generation_pipeline"]["admission"]
@@ -918,7 +944,6 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     revert_vl_binding_payload(payload)
     # T-SCHEMA-DIAG (decision 551): the required planner capture leaf (off, a ``runs/`` directory)
     # is the last key of every composition that has a planner.
-    planner = payload.get("requirement_planner")
     if planner is not None:
         # T-AUDIT-NEUTRAL (decision 555): the audit provider (local) and the audit capture leaf
         # (off) are the last keys; deleting both reproduces the pins of decision 551.
