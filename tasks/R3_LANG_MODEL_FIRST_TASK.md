@@ -326,6 +326,37 @@ Retained literals in the changed path: `MAX_FIELD_COUNT_VALUE`, `MAX_FIELD_IMAGE
 
 **Residuals (named, not hidden):** ledger carry of the fields; runtime second-reader plumbing and an `authority_basis: fields_v1` marker; `restorer.eligible_languages`; `negation_judgement.mode`; registered fail-closed residuals G4b, G7b, G6; the `required` planner-prompt slot fit (V23 adds about 1.4 kB; no `required` profile is committed); S3 measurement, the LMF report and the freeze (PM runs the second labeller); S4 deletions.
 
+## Attempt 1, part 2 (S2 finish; progress kept current)
+
+Step 0 v2 stands (approved); no new Step 0. Slots used: 2 of 8 (slot 1: pytest INTERNALERROR, the private basetemp parent was missing, no test ran; slot 2: `test_evidence_hash_scopes` + `test_json_depth` + `test_edit_fold_check_config` + `language_*` ran 10 minutes at 4 cores and was killed with about 60 dots and no `F`, so **`test_evidence_hash_scopes` is too slow to share a call**; no stray process of this worktree is left).
+
+**Wiring done (no pytest yet; imports checked, ruff clean):**
+- Ledger carry: `RequirementLedger.language_fields: LanguageFieldsRecord | None` (omitted while None; item index + segment + status + reason codes; segment shapes; the `max_quote_characters` the check ran with). `RequirementPlannerService(language_fields_max_quote_characters=...)` (None under `off`, required under `required`, refused otherwise) runs `evaluate_fields` on the reply over `segment_prompt(original)` and attaches the record after the repair hold; `requirement_runtime.py` passes the profile value. Not carried yet: the merged-on `plan` ledger and the enhancer candidate ledger (they do not run the check).
+- Second reader, merged-off path: `AutoReferenceStage._language_decisions` (needs `mode required` + `reviewed_second_reader.mode judge` + a ledger record) turns the verdicts of the keyword judge the stage already asked for into per-segment `AuthorityDecision` (`AutoReferenceStageResult.language_decisions`); no extra call.
+- Second reader, reviewed fork: `fork_reviewed_child(..., second_reader=...)` under `required` + `judge` and a reviewed ledger replacement: no judge -> `reviewed_second_reader_unavailable`; one call bounded by `reviewed_second_reader.timeout_seconds` (`auto_reference_negation_judge.run_reviewed_second_reader`); anything but a full `affirmed` -> `reviewed_second_reader_not_affirmed`. The CLI does not lease a judge yet, so a `judge` profile refuses the CLI fork (fail closed, residual).
+- New pure helpers in `language_fields.py`: `ledger_record`, `reader_verdict`, `ledger_segment_decisions`, `requirement_segments`.
+- The four `known-defect:T-LANG-MODEL-FIRST` rows and their findings-note section are deleted; the offline scanner run reports 0 ineffective keys, 0 stale rows, all four keys `effective`.
+
+**Tests and fixes (all 8 foreground slots used; no stray process left):**
+- Cause of the earlier slice failures: (a) `language_fields.py` was missing from the four evidence-closure lists (fixed; closure equality of all 5 scopes verified offline, `.tmp/lmf2/hash_probe.py`, 0 failed); (b) four ignored keys (now wired, rows deleted); (c) `verify_authority_entries` used unbounded `json.loads`, failing `test_closed_capability_inventory` (now `loads_bounded(max_depth=MAX_STORED_JSON_DEPTH)`, a `BOUNDED` row added to `tests/fixtures/r3_depth_inventory.json`; the offline inventory probe reports 343 = 343 rows, equal).
+- Slot 4: 875 passed, 2 skipped, 2 failed (the `numerals` identity test and the depth inventory above). The identity test then passed when re-run alone (`[gate]` and `[numerals]` both PASSED); it failed once in a shared xdist worker, so it is an order-dependent flake, **cause not found** (my tests do not touch the language tables).
+- Slot 6: `test_config_key_effect.py` 24 passed (162 s): the four rows' removal holds.
+- Slots 7 and 8 hit the 240 s timeout (planner/binding/merged/digest-pin suites at 81%, fork/judge/language_fields suites at 45%) with dots only and no `F` other than the killed node; no summary, so these are **not a pass**.
+- `ruff check`, `ruff format --check` (10 files already formatted), `flake8` clean on the changed files; `mypy` of `language_fields.py` clean (the other errors it printed were in untouched files, `test_requirement_planner.py`).
+
+**Configuration audit rows (new behaviour):**
+
+| Key / literal | Read by | Override test | Refusal test | Class |
+|---|---|---|---|---|
+| `language_fields.max_quote_characters` | `requirement_runtime.py` -> `RequirementPlannerService(language_fields_max_quote_characters)` -> `evaluate_fields`, ledger record | bound 3 vs 2 changes the count-item status; record carries the bound | ctor refuses `(required, None)`, `(off, 64)`, `0`, `-3`, `True` | configurable |
+| `language_fields.reviewed_second_reader.mode` | `AutoReferenceStage._language_decisions`, `require_reviewed_second_reader` | `judge` under `required` earns decisions; fork asks the judge | non-planner settings refused; no judge -> `reviewed_second_reader_unavailable`; not asked when the profile names no judge | configurable |
+| `language_fields.reviewed_second_reader.timeout_seconds` | `require_reviewed_second_reader` -> `run_reviewed_second_reader` | 7.5 passes through to the judge | negated / unknown / broken digest refused | configurable |
+| `MAX_FIELD_REASONS=16`, reason-code pattern | `requirement_ledger.py` | record shape tests | reason-code refusal in the record model | protocol-bound |
+
+**Not run (`not_run`):** targeted mutants (caps exhausted; candidates: negated-wins in `reader_verdict`, all-affirmed to any-affirmed, bound ignored, judge-missing check removed, timeout ignored); full `test_evidence_hash_scopes.py` (too slow locally, closure verified offline; CI); configs sweep; the tail of the planner/merged/digest-pin slice and of the fork/judge slice (the slices passed with no failure before the timeout, but they have no summary); `test_reviewed_ledger_attempt2..6`, `test_a3_synthesized_placement`, `test_semantic_default_a2` and other importers of the changed stage/operator/judge; the `required` prompt slot-fit check by pytest (no run finished; no `required` profile is committed).
+
+**Next (PM):** run the `not_run` list on CI; S3 measurement after the second labeller's labels; S4 deletions.
+
 ## Pre-mortem (reviewer)
 
 Read-only review of the Step 0 at `c0a6e701` against `src/image_correction/` (reasoned from source; nothing run, no calls, `.secrets/` not opened, `ANTHROPIC_*` unset). Evidence class: `reasoned` = full path read in the cited lines; no finding is `reproduced`. Paths are under `src/image_correction/` unless noted.
@@ -385,24 +416,22 @@ LMF-1 can show T2, T3 (weakly: ~7 cases per uncovered language), T4 value/unit, 
 
 Yes, in three parts, none needing a word list: (1) **Two independent readers for authority**: non-removal authority on a segment needs planner `affirmative` AND a different-reader agreement (merged verdict, final verifier reading, or multilingual NLI); one reader = review. This is the only change that closes F1 and costs no extra LLM call. (2) **Attestation by measured identity** (decision 537 pattern): fields attest only for planner identities listed in the profile with the experiment-report sha; this closes F2 and makes the 8 GB / unmeasured-27B behaviour explicit. (3) **Staged cutover per consumer**, each behind its own threshold, instead of S4 as one flag day: A1/A4/A5 first (carrier proven), B1/B2 model texts, the untrusted path, the pool service and B6 only after a named carrier exists. Narrow options dropped: keeping the lexicons as a taint-only union (it can only add refusals, but 576 forbids it; kept only as the stop-rule fallback the Step 0 already has); a per-segment extra annotation call (breaks zero-call); a bool `refers_to_input_image` (F11).
 
-## AUTO PROGRESS 2026-11-06T13:19:39+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-11-06T14:19:09+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model):
   - `## r3-lang-model`
   - `M configs/README.md`
-  - `M configs/dev.yaml`
-  - `M configs/evaluation/r3-gen-8gb-correction.example.yaml`
-  - `M configs/evaluation/r3-gen-8gb.example.yaml`
-  - `M configs/external-editor.example.yaml`
-  - `M configs/external-qwen.example.yaml`
-  - `M configs/external-sam3.example.yaml`
-  - `M configs/external-sglang-qwen-image-2-1.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein-9b.example.yaml`
-  - `M configs/external-vllm-omni-flux2-klein.example.yaml`
-  - `M configs/flux2-klein-native-mask.example.yaml`
-  - `M configs/linux-h200.yaml`
-  - `M configs/qwen-image-2-1.example.yaml`
-  - `M configs/r1-c06-three-route-evaluation.example.yaml`
-  - `... 33 more lines`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\requirement_planner.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tasks\R3_LANG_MODEL_FIRST_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tests\unit\test_lmf1_set.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tests\unit\test_language_table_ratchet.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tests\support\language_table_scan.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tests\unit\test_language_fields_protocol.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tests\unit\test_language_fields.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tests\fixtures\lmf1\list_baseline.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\language_fields.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf\probe3.py`
-- last assistant text: Status: lint, format and flake8 pass, and mypy is still running in the background. I'm writing the mutation harness on a scratch copy.
+  - `M docs/note/R3-config-effect-findings.md`
+  - `M src/image_correction/auto_reference_negation_judge.py`
+  - `M src/image_correction/auto_reference_stage.py`
+  - `M src/image_correction/config.py`
+  - `M src/image_correction/correction_review_operator.py`
+  - `M src/image_correction/language_fields.py`
+  - `M src/image_correction/requirement_ledger.py`
+  - `M src/image_correction/requirement_planner.py`
+  - `M src/image_correction/requirement_runtime.py`
+  - `M tasks/R3_LANG_MODEL_FIRST_TASK.md`
+  - `M tests/support/config_effect_allowlist.py`
+  - `?? tests/unit/test_language_fields_runtime.py`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\configs\README.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\config.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf2\hash_probe.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tests\unit\test_language_fields_runtime.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tasks\R3_LANG_MODEL_FIRST_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf2\edit_stage.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\language_fields.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\requirement_ledger.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\docs\note\R3-config-effect-findings.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tests\support\config_effect_allowlist.py`
+- last assistant text: Slot 4 is still running, and its summary will arrive on the monitor. The failing test names are the one thing I need from it.

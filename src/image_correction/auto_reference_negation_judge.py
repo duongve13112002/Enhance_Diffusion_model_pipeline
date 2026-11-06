@@ -32,6 +32,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
+from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_keywords import NEGATION_VERDICTS, NegationQuestion
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.qwen_client import OwnedRawResponse, QwenClient, QwenClientError
@@ -326,6 +327,47 @@ def parse_negation_verdicts(
     return result if set(result) == known else None
 
 
+def reviewed_second_reader_questions(ledger: RequirementLedger) -> tuple[NegationQuestion, ...]:
+    """The wanted requirements of a reviewed ledger: every one that is not a reviewer's removal."""
+
+    return tuple(
+        NegationQuestion(item.id, item.text, (item.source.excerpt,))
+        for item in ledger.requirements
+        if item.kind is not RequirementKind.NEGATIVE
+    )
+
+
+def run_reviewed_second_reader(
+    judge: NegationJudgeCallable,
+    *,
+    ledger: RequirementLedger,
+    request_text: str,
+    timeout_seconds: float,
+    owner_run_id: str,
+) -> bool:
+    """Whether one judge call affirms every wanted requirement of a reviewed ledger.
+
+    This is the second reader of the reviewed fork (T-LANG-MODEL-FIRST): the operator's typing is
+    the first reader, the judge reads the whole request independently. One call at most, bounded by
+    ``timeout_seconds``; a failed, partial or unbound reply, ``unknown`` or ``negated`` is ``False``
+    (the fork then refuses), never a pass.
+    """
+
+    questions = reviewed_second_reader_questions(ledger)
+    run = run_negation_judgement(
+        judge,
+        questions=questions,
+        request_text=request_text,
+        ledger=ledger,
+        timeout_seconds=timeout_seconds,
+        owner_run_id=owner_run_id,
+    )
+    verdicts = run.verdicts
+    return verdicts is not None and all(
+        verdicts.get(question.requirement_id) == "affirmed" for question in questions
+    )
+
+
 __all__ = [
     "CORRECTION_NEGATION_JUDGE_TEMPLATE_ID",
     "CORRECTION_NEGATION_JUDGE_TEMPLATE_SHA256",
@@ -337,5 +379,7 @@ __all__ = [
     "parse_negation_verdicts",
     "qwen_negation_judge",
     "response_schema",
+    "reviewed_second_reader_questions",
     "run_negation_judgement",
+    "run_reviewed_second_reader",
 ]

@@ -777,6 +777,59 @@ class PlannerClarification(LedgerModel):
         return value
 
 
+# Protocol-bound vocabularies of the structure check recorded on a ledger (T-LANG-MODEL-FIRST). They
+# mirror ``language_fields.FieldStatus`` and ``SegmentShape`` as plain strings so this module needs
+# no import of the checker; a test pins both sides to the same values.
+#
+# Parser limits, not deployment choices: a JSON-safe integer bound for a count, the number of input
+# images one request can carry and the number of language tags a payload may name.
+MAX_FIELD_COUNT_VALUE: Final = 1_000_000
+MAX_FIELD_IMAGE_INDEX: Final = 64
+MAX_PAYLOAD_LANGUAGES: Final = 8
+# Protocol-bound shape of a language tag (BCP 47 subset: ``und`` or 2-3 letters plus subtags). The
+# tag is data about the prompt, never a list of languages the code knows.
+LANGUAGE_TAG_PATTERN: Final = r"^(?:und|[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,3})$"
+FieldStatusName = Literal["ok", "absent", "unknown", "mixed", "refused"]
+SegmentShapeName = Literal["affirmative", "removal_only", "unproven", "refused"]
+# Safety-bound: one record never lists more reasons per item than the checker has distinct checks.
+MAX_FIELD_REASONS: Final = 16
+_REASON_CODE: Final = r"^[a-z][a-z0-9_]{0,63}$"
+
+
+class LanguageItemRecord(LedgerModel):
+    """The structure verdict of one planner item (index in reply order); no text, no offsets."""
+
+    item: StrictInt = Field(ge=0, le=MAX_LEDGER_REQUIREMENTS)
+    segment: StrictInt = Field(ge=0)
+    status: FieldStatusName
+    reasons: tuple[Annotated[str, Field(pattern=_REASON_CODE)], ...] = Field(
+        default=(), max_length=MAX_FIELD_REASONS
+    )
+
+
+class LanguageShapeRecord(LedgerModel):
+    segment: StrictInt = Field(ge=0)
+    shape: SegmentShapeName
+
+
+class LanguageFieldsRecord(LedgerModel):
+    """What the structure check said about the reply the ledger was minted from.
+
+    Carried only under ``requirement_planner.language_fields.mode: required`` and omitted while
+    absent, so every ``off`` ledger keeps its bytes. ``max_quote_characters`` is the bound the check
+    ran with, so a stored ledger says which profile value judged its quotes. The record grants
+    nothing: authority also needs a listed identity and a second reader
+    (``language_fields.segment_authority``).
+    """
+
+    max_quote_characters: StrictInt = Field(ge=1)
+    language: tuple[Annotated[str, Field(pattern=LANGUAGE_TAG_PATTERN)], ...] | None = Field(
+        default=None, max_length=MAX_PAYLOAD_LANGUAGES, exclude_if=lambda value: value is None
+    )
+    items: tuple[LanguageItemRecord, ...] = Field(max_length=MAX_LEDGER_REQUIREMENTS)
+    shapes: tuple[LanguageShapeRecord, ...] = Field(max_length=MAX_LEDGER_REQUIREMENTS)
+
+
 class RequirementLedger(LedgerModel):
     """Canonical mandatory obligations whose IDs are application-owned and stable."""
 
@@ -830,6 +883,12 @@ class RequirementLedger(LedgerModel):
     edit_job: Literal["edit-v1"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # T-LANG-MODEL-FIRST: the structure verdict of a ``language_fields: required`` reply, omitted
+    # while None (every ``off`` ledger and stored digest keeps its bytes); part of ``sha256`` once
+    # present, so a later stage reads the verdict the ledger was minted with.
+    language_fields: LanguageFieldsRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -856,6 +915,7 @@ class RequirementLedger(LedgerModel):
                 "unbound_text_items",
                 "folded_fragments",
                 "edit_job",
+                "language_fields",
             }
             if set(value) - v1_fields:
                 raise ValueError("v1 ledger contains fields outside the v1 schema")
@@ -991,14 +1051,6 @@ PLANNER_PAYLOAD_CONTRACT_VERSION: Literal["3"] = "3"
 PolarityName = Literal["affirmative", "negative", "mixed", "unknown"]
 CountBasisName = Literal["total", "added", "removed", "at_least", "at_most", "range", "ordinal"]
 CountUnitName = Literal["single", "pair", "dozen", "set", "group", "other"]
-# Parser limits, not deployment choices: a JSON-safe integer bound for a count and the number of
-# input images one request can carry.
-MAX_FIELD_COUNT_VALUE: Final = 1_000_000
-MAX_FIELD_IMAGE_INDEX: Final = 64
-MAX_PAYLOAD_LANGUAGES: Final = 8
-# Protocol-bound shape of a language tag (BCP 47 subset: ``und`` or 2-3 letters plus subtags). The
-# tag is data about the prompt, never a list of languages the code knows.
-LANGUAGE_TAG_PATTERN: Final = r"^(?:und|[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,3})$"
 _OptionalQuote = Annotated[
     str | None,
     Field(

@@ -52,6 +52,10 @@ from image_correction.audit_receipt import (
     verify_audit_receipt,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
+from image_correction.auto_reference_negation_judge import (
+    NegationJudgeCallable,
+    run_reviewed_second_reader,
+)
 from image_correction.automatic_placement import (
     AutomaticPlacementError,
     active_placement_route,
@@ -2187,12 +2191,48 @@ def register_automatic_plan(
     )
 
 
+def require_reviewed_second_reader(
+    planner: object,
+    ledger: RequirementLedger,
+    *,
+    request_text: str,
+    parent_job_id: str,
+    second_reader: NegationJudgeCallable | None,
+) -> None:
+    """Refuse a reviewed child whose wanted requirements no second reader affirmed.
+
+    T-LANG-MODEL-FIRST: under ``language_fields.mode: required`` with
+    ``reviewed_second_reader.mode: judge`` the operator's reviewed typing is one reader and the
+    configured judge is the other. One call inside the operator path, bounded by the profile's
+    ``timeout_seconds``; no judge, or anything but a full affirmation, refuses before a write.
+    """
+
+    from image_correction.config import RequirementPlannerSettings
+
+    if not isinstance(planner, RequirementPlannerSettings):
+        raise OperatorReviewError("current requirement planner is unavailable")
+    fields = planner.language_fields
+    if fields.mode != "required" or fields.reviewed_second_reader.mode != "judge":
+        return
+    if second_reader is None:
+        raise OperatorReviewError("reviewed_second_reader_unavailable")
+    if not run_reviewed_second_reader(
+        second_reader,
+        ledger=ledger,
+        request_text=request_text,
+        timeout_seconds=fields.reviewed_second_reader.timeout_seconds,
+        owner_run_id=f"{parent_job_id}.reviewed-second-reader"[:256],
+    ):
+        raise OperatorReviewError("reviewed_second_reader_not_affirmed")
+
+
 def fork_reviewed_child(
     composition: CorrectionProductionComposition,
     packet: ReviewedForkPacketFile | PlacementAcceptancePacket,
     *,
     evaluated_at: datetime,
     reviewer_id: str | None = None,
+    second_reader: NegationJudgeCallable | None = None,
 ) -> ReviewedForkResult | PlacementDecisionResult:
     """Create one reviewed child job from re-verified parent evidence (create-only).
 
@@ -2305,6 +2345,14 @@ def fork_reviewed_child(
             raise OperatorReviewError("ledger_proposal_invalid") from error
     if ledger is None:
         raise OperatorReviewError("ledger_replacement_required")
+    if ledger_review is not None:
+        require_reviewed_second_reader(
+            planner,
+            ledger,
+            request_text=original.raw_content,
+            parent_job_id=packet.parent_job_id,
+            second_reader=second_reader,
+        )
     if packet.plan_source is ReviewedPlanSource.QWEN_LIVE_PARENT and (
         not same_stored_identity(packet.planner_provider_id, LOCAL_PLANNER_PROVIDER_ID)
         or packet.planner_model_id != configured_planner_identity(resolved)[1]

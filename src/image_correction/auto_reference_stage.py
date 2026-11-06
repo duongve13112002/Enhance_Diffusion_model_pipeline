@@ -116,10 +116,16 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleKeyword,
     AutoBundleRequest,
 )
+from image_correction.language_fields import (
+    AuthorityDecision,
+    ledger_segment_decisions,
+    requirement_segments,
+)
 from image_correction.merged_concept_evidence import edit_reason_for
 from image_correction.merged_vlm_references import MergedConceptInput
 from image_correction.observation_audit import PlacementLimits
 from image_correction.paths import ProjectPathError, resolve_project_path
+from image_correction.prompt_segments import segment_prompt
 from image_correction.prompts import PromptEnvelope
 from image_correction.qwen_client import (
     InlineImageAttachment,
@@ -158,6 +164,9 @@ class AutoReferenceStageResult:
     placement_proposal: PendingPlacementEvidence | None = None
     placement_receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2 | None = None
     placement_prompt_sha256: str | None = None
+    # T-LANG-MODEL-FIRST: the authority each segment earns from the ledger's language fields and
+    # the keyword negation judge as second reader; ``None`` unless the profile asks for it.
+    language_decisions: Mapping[int, AuthorityDecision] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,6 +320,32 @@ class AutoReferenceStage:
         payload.update(destination="cloud", judge_receipt=receipt)
         return replace(result, evidence=AutoReferenceEvidence.model_validate(payload))
 
+    def _language_decisions(
+        self, ledger: RequirementLedger, original: PromptEnvelope, run: NegationRun | None
+    ) -> Mapping[int, AuthorityDecision] | None:
+        """The authority the ledger's language fields earn when the keyword judge reads them too.
+
+        Needs ``language_fields.mode: required``, ``reviewed_second_reader.mode: judge`` and a
+        ledger that carries the structure record; the judge verdicts are the ones the stage already
+        asked for (no extra call). Without a judged run every segment has no second reader.
+        """
+
+        fields = self._planner_settings.language_fields
+        if (
+            fields.mode != "required"
+            or fields.reviewed_second_reader.mode != "judge"
+            or ledger.language_fields is None
+        ):
+            return None
+        spans = [(item.index, item.start, item.end) for item in segment_prompt(original)]
+        return ledger_segment_decisions(
+            ledger,
+            mode=fields.mode,
+            listed=[(item.provider_id, item.model) for item in fields.authority],
+            requirement_segments=requirement_segments(ledger, spans),
+            verdicts=None if run is None else run.verdicts,
+        )
+
     def _run(
         self,
         *,
@@ -389,6 +424,7 @@ class AutoReferenceStage:
             negation_judge=None if negation_judge is None else judge_negation,
         )
         negation_run = negation_runs[-1] if negation_runs else None
+        language_decisions = self._language_decisions(ledger, original, negation_run)
         negation = self._negation_record(
             ledger, negation_run, rejected=extraction.failure is not None
         )
@@ -408,6 +444,7 @@ class AutoReferenceStage:
                 ),
                 plan=plan,
                 replies=negation_replies,
+                language_decisions=language_decisions,
             )
         requested = extraction.requested
         retrieved: RetrievedBundle | None = None
@@ -613,7 +650,12 @@ class AutoReferenceStage:
                 ).encode()
             ).hexdigest()
         if retrieved is None:
-            return AutoReferenceStageResult(evidence=evidence, plan=decided.plan, replies=stored)
+            return AutoReferenceStageResult(
+                evidence=evidence,
+                plan=decided.plan,
+                replies=stored,
+                language_decisions=language_decisions,
+            )
         media = {
             entry.blob.blob_id: entry.blob.media_type
             for keyword in retrieved.bundle.keywords
@@ -622,6 +664,7 @@ class AutoReferenceStage:
         return AutoReferenceStageResult(
             evidence=evidence,
             plan=decided.plan,
+            language_decisions=language_decisions,
             bundle_bytes=retrieved.bundle_bytes,
             blobs=MappingProxyType(
                 {blob_id: (media[blob_id], data) for blob_id, data in retrieved.blobs.items()}

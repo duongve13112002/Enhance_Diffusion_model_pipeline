@@ -2040,6 +2040,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "language_fields.py",
+    "function": "verify_authority_entries",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Bounded by loads_bounded(max_depth=MAX_STORED_JSON_DEPTH); pinned-sha256 report read at most MAX_AUTHORITY_REPORT_BYTES; a depth refusal is a ValueError mapped to LanguageFieldsAuthorityError."
+  },
+  {
     "file": "language_tables.py",
     "function": "_read_json",
     "parser": "loads_bounded",

@@ -20,13 +20,13 @@ absent field gives removal-only scope or no authority, never non-removal authori
 fields are correlated with the model's own NEGATIVE typing, so the second reader is not optional.
 
 Nothing here reads configuration or a clock; the caller passes the mode, the listed identities and
-the reader's verdict. The ledger carry of these fields and the consumers' cutover are later steps.
+the reader's verdict. ``ledger_record`` is the ledger's copy of an evaluation; the consumers'
+cutover (deleting the word lists) is a later step.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import unicodedata
 from collections.abc import Collection, Mapping, Sequence
@@ -36,9 +36,14 @@ from typing import Final, Literal
 
 from image_correction.add_counts import CountUnreadableError, numeral_values
 from image_correction.audit_plan import RequirementKind
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.requirement_ledger import (
+    LanguageFieldsRecord,
+    LanguageItemRecord,
+    LanguageShapeRecord,
     PlannerRequirementItem,
+    RequirementLedger,
     RequirementPlannerPayload,
 )
 
@@ -644,7 +649,7 @@ def verify_authority_entries(
         if not data or hashlib.sha256(data).hexdigest() != expected:
             raise LanguageFieldsAuthorityError("authority report differs from its pinned sha256")
         try:
-            report = json.loads(data)
+            report = loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)
         except ValueError as error:
             raise LanguageFieldsAuthorityError("authority report is not JSON") from error
         if (
@@ -660,3 +665,105 @@ def verify_authority_entries(
             )
         listed.append((provider_id, model))
     return tuple(listed)
+
+
+def ledger_record(
+    evaluation: FieldsEvaluation, *, max_quote_characters: int
+) -> LanguageFieldsRecord:
+    """The ledger's compact copy of an evaluation: statuses, reason codes and segment shapes.
+
+    No quote, offset or text is stored: a later stage re-reads the prompt, never a carried span.
+    """
+
+    return LanguageFieldsRecord(
+        max_quote_characters=max_quote_characters,
+        language=evaluation.language,
+        items=tuple(
+            LanguageItemRecord(
+                item=verdict.index,
+                segment=verdict.segment,
+                status=verdict.status.value,
+                reasons=verdict.reasons,
+            )
+            for verdict in evaluation.items
+        ),
+        shapes=tuple(
+            LanguageShapeRecord(segment=segment, shape=shape.value)
+            for segment, shape in sorted(evaluation.shapes.items())
+        ),
+    )
+
+
+def reader_verdict(
+    verdicts: Mapping[str, str] | None, requirement_ids: Collection[str]
+) -> ReaderVerdict:
+    """Fold a judge's per-requirement verdicts into the verdict on one segment.
+
+    ``affirmed`` needs every listed requirement answered ``affirmed``; one ``negated`` negates the
+    segment; a missing answer, ``unknown``, a failed call or no requirement at all is ``ABSENT``
+    (no reader), which grants nothing.
+    """
+
+    if not verdicts or not requirement_ids:
+        return ReaderVerdict.ABSENT
+    answers = [verdicts.get(item) for item in requirement_ids]
+    if any(answer == "negated" for answer in answers):
+        return ReaderVerdict.NEGATED
+    if all(answer == "affirmed" for answer in answers):
+        return ReaderVerdict.AFFIRMED
+    return ReaderVerdict.ABSENT
+
+
+def ledger_segment_decisions(
+    ledger: RequirementLedger,
+    *,
+    mode: str,
+    listed: Collection[tuple[str, str]],
+    requirement_segments: Mapping[str, int],
+    verdicts: Mapping[str, str] | None,
+) -> Mapping[int, AuthorityDecision]:
+    """The authority every segment of a ledger's carried record earns with a second reader.
+
+    ``requirement_segments`` maps a ledger requirement id to its prompt segment (the caller derives
+    it from the requirement's source span); ``verdicts`` are the second reader's answers by
+    requirement id. A ledger with no record (``off``, or a reply without fields) earns nothing.
+    """
+
+    record = ledger.language_fields
+    if record is None:
+        return {}
+    produced_by = [(item.provider_id, item.model_id) for item in ledger.planner_attempts]
+    by_segment: dict[int, list[str]] = {}
+    for requirement_id, segment in requirement_segments.items():
+        by_segment.setdefault(segment, []).append(requirement_id)
+    return {
+        shape.segment: segment_authority(
+            mode=mode,
+            shape=SegmentShape(shape.shape),
+            produced_by=produced_by,
+            listed=listed,
+            reader=reader_verdict(verdicts, by_segment.get(shape.segment, ())),
+        )
+        for shape in record.shapes
+    }
+
+
+def requirement_segments(
+    ledger: RequirementLedger, spans: Sequence[tuple[int, int, int]]
+) -> Mapping[str, int]:
+    """Map each ledger requirement to the prompt segment its source span lies in.
+
+    ``spans`` are ``(segment index, start, end)`` offsets of the original prompt's segments. A
+    requirement without exact offsets, or one that straddles two segments, is left out: it has no
+    segment, so no second-reader verdict can reach it.
+    """
+
+    found: dict[str, int] = {}
+    for item in ledger.requirements:
+        start, end = item.source.start, item.source.end
+        if start is None or end is None:
+            continue
+        inside = [index for index, low, high in spans if low <= start and end <= high]
+        if len(inside) == 1:
+            found[item.id] = inside[0]
+    return found

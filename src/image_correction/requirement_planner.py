@@ -38,6 +38,8 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.language_fields import (
     LANGUAGE_FIELDS_MODES,
     LanguageFieldsMode,
+    evaluate_fields,
+    ledger_record,
     refuse_ignored_fields,
 )
 from image_correction.planner_failure_capture import FailedReply, PlannerFailureCapture
@@ -52,7 +54,7 @@ from image_correction.planner_wire_schema import (
     project_requirement_planner_wire_schema,
     requirement_planner_wire_schema_sha256,
 )
-from image_correction.prompt_segments import excerpt_units
+from image_correction.prompt_segments import excerpt_units, segment_prompt
 from image_correction.prompts import PromptEnvelope, PromptRole
 from image_correction.qwen_client import (
     JsonStructureError,
@@ -472,9 +474,21 @@ class RequirementPlannerService:
         failure_capture: PlannerFailureCapture | None = None,
         order_check_timeout_seconds: float | None,
         language_fields_mode: LanguageFieldsMode,
+        language_fields_max_quote_characters: int | None = None,
     ) -> None:
         if language_fields_mode not in LANGUAGE_FIELDS_MODES:
             raise ValueError("language_fields_mode must be off or required")
+        # ``required`` judges every quote against the profile bound; ``off`` has nothing to judge,
+        # so a bound beside it is an ignored value and refused (decision 315).
+        if (language_fields_mode == "required") != (
+            language_fields_max_quote_characters is not None
+        ):
+            raise ValueError("language_fields_max_quote_characters belongs to mode required only")
+        if language_fields_max_quote_characters is not None and (
+            type(language_fields_max_quote_characters) is not int
+            or language_fields_max_quote_characters < 1
+        ):
+            raise ValueError("language_fields_max_quote_characters must be a positive integer")
         if order_check_timeout_seconds is not None and (
             isinstance(order_check_timeout_seconds, bool)
             or not isinstance(order_check_timeout_seconds, (int, float))
@@ -589,6 +603,7 @@ class RequirementPlannerService:
         )
         # ``requirement_planner.language_fields.mode``: ``required`` renders prompt V23 / wire-v8.
         self._language_fields_mode: LanguageFieldsMode = language_fields_mode
+        self._language_fields_max_quote = language_fields_max_quote_characters
         self._state_lock = threading.Lock()
         self._admitted = 0
         self._completed = 0
@@ -1475,7 +1490,29 @@ class RequirementPlannerService:
             ledger = _hold_repair_to_first_reply(
                 ledger, bindings, tuple(attempts), invocation.original_prompt
             )
+        if self._language_fields_max_quote is not None:
+            ledger = self._with_language_record(ledger, payload, invocation.original_prompt)
         return outcome, ledger, completion.content, issues
+
+    def _with_language_record(
+        self,
+        ledger: RequirementLedger,
+        payload: RequirementPlannerPayload,
+        original: PromptEnvelope,
+    ) -> RequirementLedger:
+        """Carry the structure verdict of a ``required`` reply on the ledger it minted.
+
+        The check runs on the reply's own segments of the original prompt, so a quote is judged
+        against the text the model read, after any fold has already narrowed the ledger.
+        """
+
+        assert self._language_fields_max_quote is not None
+        segments = {item.index: item.text for item in segment_prompt(original)}
+        evaluation = evaluate_fields(
+            payload, segments, max_quote_characters=self._language_fields_max_quote
+        )
+        record = ledger_record(evaluation, max_quote_characters=self._language_fields_max_quote)
+        return ledger.model_copy(update={"language_fields": record})
 
 
 _QWEN_RETRY_OUTCOMES = frozenset(

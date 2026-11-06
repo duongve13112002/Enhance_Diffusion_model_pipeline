@@ -5171,9 +5171,12 @@ class LanguageFieldAuthorityIdentity(FrozenConfigModel):
 class ReviewedSecondReaderSettings(FrozenConfigModel):
     """The independent reader of a reviewed-path segment (T-LANG-MODEL-FIRST, decision 577).
 
-    ``judge`` asks the existing negation judge about a segment whose planner fields claim
-    non-removal authority; ``off`` grants no authority on the reviewed path. The call stays
-    inside the existing operator-path budget; ``timeout_seconds`` caps that one call.
+    ``judge`` makes the existing negation judge the second reader: the auto-reference stage turns
+    the verdicts of the keyword judgement it already asked for into per-segment authority, and the
+    reviewed fork asks it once about the reviewed ledger's wanted requirements and refuses the
+    child unless every one is ``affirmed`` (no judge available is a refusal too). ``off`` asks
+    nothing and grants no authority from the fields. The fork call stays inside the existing
+    operator-path budget; ``timeout_seconds`` caps that one call.
     """
 
     mode: Literal["off", "judge"]

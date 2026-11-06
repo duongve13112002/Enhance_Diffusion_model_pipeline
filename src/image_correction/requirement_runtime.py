@@ -397,7 +397,8 @@ def requirement_audit_runtime_from_settings(
     fold_check = planner_settings.edit_fold_check
     language_fields = planner_settings.language_fields
     # T-LANG-MODEL-FIRST: a listed identity is proven by its pinned report before anything starts;
-    # a stale or substituted report refuses the profile (no consumer of the list exists before S4).
+    # a stale or substituted report refuses the profile. The stage and the reviewed fork read the
+    # same list from the settings they already hold.
     verify_authority_entries(
         [
             (item.provider_id, item.model, item.report_path, item.report_sha256)
@@ -429,6 +430,9 @@ def requirement_audit_runtime_from_settings(
         ),
         order_check_timeout_seconds=order_check_timeout,
         language_fields_mode=language_fields.mode,
+        language_fields_max_quote_characters=(
+            language_fields.max_quote_characters if language_fields.mode == "required" else None
+        ),
     )
     merged_step: MergedEditPlanner | None = None
     merged_service: MergedVlmService | None = None

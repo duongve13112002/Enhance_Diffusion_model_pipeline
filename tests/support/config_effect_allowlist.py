@@ -1153,21 +1153,6 @@ _ROOT_MARKER_REASON = MARKER_REASON + "; the cited loader model_validates the ro
 
 EXEMPTIONS: tuple[Exemption, ...] = (
     *_exempt(
-        DEFECT_PREFIX + "T-LANG-MODEL-FIRST",
-        (
-            "language_fields keys validated at load (decision 577); the ledger carry and the "
-            "second-reader plumbing that read them land in S3/S4, no served path reads them "
-            "before; the row goes stale, and fails, when they do"
-        ),
-        "",
-        (
-            "config.LanguageFieldsSettings.max_quote_characters",
-            "config.LanguageFieldsSettings.reviewed_second_reader",
-            "config.ReviewedSecondReaderSettings.mode",
-            "config.ReviewedSecondReaderSettings.timeout_seconds",
-        ),
-    ),
-    *_exempt(
         DEFECT_PREFIX + "R3-FEATURES-E2E",
         (
             "text_verification keys (E2c): validated and credential-registered at load, read by "
