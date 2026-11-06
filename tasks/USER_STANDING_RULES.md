@@ -19,7 +19,7 @@ S14 | Delegate per `.agents/ORCHESTRATION.md` (read it before each assignment); 
 S15 | Reuse warm agents; LARGE build = fresh worker if warm one > ~120K; retire > ~250K or area change | 2026-10-28, 10-29 (verbatim: archive) | remembered only
 S16 | Every brief: Step 0 then STOP, footer, `Kind:`, R-IDs (feature), class test sets (code), "`ANTHROPIC_BASE_URL` unset" | decisions 183, 336 | `brief_lint.py` via `cli_worker.py start/send`
 S17 | Effort per task: high for builds, P2+ and high-risk reviews; medium for lint, merge, pins, P3 | decision 513 | remembered only
-S18 | Reviews: Gemini first, else Sonnet; Haiku reviews only Haiku work; high-risk = pre-mortem plus 2 reviewers | decisions 377, 130 | remembered only
+S18 | Reviews: Gemini first, else Sonnet; Haiku gate-reviews only Haiku work (Gemini out: Haiku writes notes, extra non-gate pass only); high-risk = pre-mortem plus 2 reviewers | decisions 377, 130, 583 | remembered only
 S19 | Relay every worker finding in full, conflicts with decisions first; check a cited decision verbatim before relaying a question | memory relay-all-findings | remembered only
 S20 | Each own mistake gets a line with its prevention rule or gate | 2026-10-17 (verbatim: archive) | memory pm-mistake-log
 S21 | Scout audit for forgotten plan items once per wave and before a long away | 2026-10-28, 10-30 "thường xuyên kiểm tra plan" | `audit_brief.md`

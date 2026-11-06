@@ -130,6 +130,7 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 578 | 2026-11-06 | Second labeller, other-family passes: Gemini via agy, never GPT-OSS. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | LMF-1 labels |
 | 579 | 2026-11-06 | "Ok nha theo 2 lời đề nghị" (1A): LMF run 2 narrow miss, 0 false authority -> cut over, unsure -> review, shortfall reported. | applied: pending | T-LANG-MODEL-FIRST |
 | 580 | 2026-11-06 | Same answer (2A): run 2 adds a Haiku planner effort-low arm (~40 pool-563 calls); default moves only if quality holds. | applied: pending | T-LANG-MODEL-FIRST |
+| 583 | 2026-11-06 | Gemini out: Haiku writes notes; gate reviews stay Sonnet, Haiku extra only. | applied: .agents/ORCHESTRATION.md | S18 |
 | 582 | 2026-11-06 | Gemini approach note goes to the implementer. | applied: .agents/ORCHESTRATION.md | scout |
 | 581 | 2026-11-06 | Code to target, no wait; save usage, best quality; agy first. | applied: pending | agy routing |
 | 571 | 2026-11-06 | Option A: Haiku `cross_check` via overlay; L40S `off` until the 27B checker passes probe 4 there. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | T-FOLD-RISKS |
@@ -139,12 +140,12 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 567 | 2026-11-05 | UI prompt text in memory only; S30 ambitious option. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | T-TEST-UI; S30 |
 | 566 | 2026-11-05 | VL-2B 1024 text arm, cosine 0.42; FA shortfall, GPU remeasure. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: tests/unit/test_vl_dense_gate_profiles.py | merged `b9ed7841` |
 | 565 | 2026-11-05 | Claude reference limit above arm budget refused. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VLM-GAPS-1B |
-| 564 | 2026-11-05 | "Ok cả 5 nha": 1B keeps 3 providers selectable; 5 PM rules. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VLM-GAPS-1B |
-| 563 | 2026-11-05 | User "tui cho bạn hẳn 50 call ... budget là 1000 ... cứ lấy trong đó": Haiku pool 1000 calls, no per-run ask inside; V21/V22 A/B <= 50. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-FOLD-RISKS |
-| 562 | 2026-11-05 | "A nha": one carrier rule for both folds; fix the 2 fold risks. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-LEDGER-FOLD |
-| 561 | 2026-11-05 | User "Option A nha": V22 edit-verb flag; fold only flagged, on Images Edit jobs. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-LEDGER-FOLD |
+| 564 | 2026-11-05 | 1B keeps 3 providers selectable; 5 PM rules. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VLM-GAPS-1B |
+| 563 | 2026-11-05 | "budget là 1000": Haiku pool 1000 calls, no per-run ask; V21/V22 A/B <= 50. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-FOLD-RISKS |
+| 562 | 2026-11-05 | One carrier rule for both folds; fix 2 fold risks. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-LEDGER-FOLD |
+| 561 | 2026-11-05 | V22 edit-verb flag; fold only flagged, on Images Edit jobs. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-LEDGER-FOLD |
 | 559 | 2026-11-04 | "1A 2A": dependent of edited target re-checked; edit negative re-spanned. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-LEDGER-FOLD |
-| 560 | 2026-11-04 | User "1 A nha / 2 ok nha": VL-2B 1024 text default; image channel after parity + FLUX residency. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VL-EMBED |
+| 560 | 2026-11-04 | VL-2B 1024 text default; image channel after parity + FLUX residency. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VL-EMBED |
 | 558 | 2026-11-04 | User "A nha": Qwen3-VL-Embedding-2B text + image channel, on a pre-registered set mixing all languages. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VL-EMBED |
 | 557 | 2026-11-04 | "A nha": Haiku 200 calls/job (439 keeps 500); one job at a time. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | demo 2, 504, e2e-027 |
 
