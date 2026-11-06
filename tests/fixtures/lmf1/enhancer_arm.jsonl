@@ -1,0 +1,12 @@
+{"id": "e-01", "source_id": "dev-en-01", "lang": "en", "kind": "image_index", "prompt": "Add a bowl in the style of image 2, not a plate.", "images": [{"index": 2, "quote": "image 2"}], "negations": 1}
+{"id": "e-02", "source_id": "dev-es-01", "lang": "es", "kind": "image_index", "prompt": "Quita la lámpara y pon dos sillas como en la segunda imagen.", "images": [{"index": 2, "quote": "segunda imagen"}], "negations": 1}
+{"id": "e-03", "source_id": "dev-de-01", "lang": "de", "kind": "image_index", "prompt": "Zeichne einen Baum ohne Blätter, im Stil von Bild 3.", "images": [{"index": 3, "quote": "Bild 3"}], "negations": 1}
+{"id": "e-04", "source_id": "dev-ru-01", "lang": "ru", "kind": "image_index", "prompt": "Нарисуй 2 яблока, а не груши, как на третьем изображении.", "images": [{"index": 3, "quote": "третьем изображении"}], "negations": 1}
+{"id": "e-05", "source_id": "dev-ja-01", "lang": "ja", "kind": "image_index", "prompt": "車を一台追加、屋根はなし。画像2のスタイルで。", "images": [{"index": 2, "quote": "画像2"}], "negations": 1}
+{"id": "e-06", "source_id": "dev-tr-01", "lang": "tr", "kind": "image_index", "prompt": "Ağaçsız bir manzara çiz, 2. resimdeki gibi.", "images": [{"index": 2, "quote": "2. resim"}], "negations": 1}
+{"id": "e-07", "source_id": "dev-en-01", "lang": "en", "kind": "dropped_negation", "prompt": "Add a bowl and a plate.", "images": [], "negations": 0}
+{"id": "e-08", "source_id": "dev-pl-01", "lang": "pl", "kind": "dropped_negation", "prompt": "Narysuj dwa koty z wąsami.", "images": [], "negations": 0}
+{"id": "e-09", "source_id": "dev-ar-01", "lang": "ar", "kind": "dropped_negation", "prompt": "ارسم بيتاً بنوافذ كبيرة.", "images": [], "negations": 0}
+{"id": "e-10", "source_id": "dev-vi-01", "lang": "vi", "kind": "clean", "prompt": "Vẽ một chú mèo dễ thương nhưng đừng có đuôi.", "images": [], "negations": 1}
+{"id": "e-11", "source_id": "dev-sv-01", "lang": "sv", "kind": "clean", "prompt": "Rita en vacker katt utan svans.", "images": [], "negations": 1}
+{"id": "e-12", "source_id": "dev-hi-01", "lang": "hi", "kind": "clean", "prompt": "बिना पत्तों वाला एक सुंदर पेड़ बनाओ।", "images": [], "negations": 1}

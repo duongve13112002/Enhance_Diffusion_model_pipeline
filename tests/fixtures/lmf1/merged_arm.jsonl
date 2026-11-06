@@ -1,0 +1,8 @@
+{"id": "m-01", "langs": ["en"], "prompt": "Add a bowl, not a plate.", "concepts": [{"concept_id": "m01-bowl", "name": "bowl", "gold": "wanted"}, {"concept_id": "m01-plate", "name": "plate", "gold": "excluded"}]}
+{"id": "m-02", "langs": ["vi"], "prompt": "Vẽ con mèo nhưng đừng có đuôi.", "concepts": [{"concept_id": "m02-meo", "name": "mèo", "gold": "wanted"}, {"concept_id": "m02-duoi", "name": "đuôi", "gold": "excluded"}]}
+{"id": "m-03", "langs": ["sv"], "prompt": "Rita en katt utan svans.", "concepts": [{"concept_id": "m03-katt", "name": "katt", "gold": "wanted"}, {"concept_id": "m03-svans", "name": "svans", "gold": "excluded"}]}
+{"id": "m-04", "langs": ["pl"], "prompt": "Narysuj dom bez komina.", "concepts": [{"concept_id": "m04-dom", "name": "dom", "gold": "wanted"}, {"concept_id": "m04-komin", "name": "komina", "gold": "excluded"}]}
+{"id": "m-05", "langs": ["tr"], "prompt": "Ağaçsız bir manzara çiz.", "concepts": [{"concept_id": "m05-manzara", "name": "manzara", "gold": "wanted"}, {"concept_id": "m05-agac", "name": "Ağaç", "gold": "excluded"}]}
+{"id": "m-06", "langs": ["hi", "en"], "prompt": "Add a dog लेकिन hat नहीं", "concepts": [{"concept_id": "m06-dog", "name": "dog", "gold": "wanted"}, {"concept_id": "m06-hat", "name": "hat", "gold": "excluded"}]}
+{"id": "m-07", "langs": ["zh"], "prompt": "画两个苹果，不要梨。", "concepts": [{"concept_id": "m07-apple", "name": "苹果", "gold": "wanted"}, {"concept_id": "m07-pear", "name": "梨", "gold": "excluded"}]}
+{"id": "m-08", "langs": ["en"], "prompt": "Put the Nobel prize medal on the table.", "concepts": [{"concept_id": "m08-nobel", "name": "Nobel", "gold": "wanted"}, {"concept_id": "m08-table", "name": "table", "gold": "wanted"}]}
