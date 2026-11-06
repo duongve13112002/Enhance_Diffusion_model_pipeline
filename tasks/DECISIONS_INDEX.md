@@ -130,14 +130,15 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 578 | 2026-11-06 | Second labeller, other-family passes: Gemini via agy, never GPT-OSS. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | LMF-1 labels |
 | 579 | 2026-11-06 | "Ok nha theo 2 lời đề nghị" (1A): LMF run 2 narrow miss, 0 false authority -> cut over, unsure -> review, shortfall reported. | applied: pending | T-LANG-MODEL-FIRST |
 | 580 | 2026-11-06 | Same answer (2A): run 2 adds a Haiku planner effort-low arm (~40 pool-563 calls); default moves only if quality holds. | applied: pending | T-LANG-MODEL-FIRST |
+| 581 | 2026-11-06 | Code to target, no waiting; save usage, best quality; Antigravity supports first. | applied: pending | agy routing |
 | 571 | 2026-11-06 | Option A: Haiku `cross_check` via overlay; L40S `off` until the 27B checker passes probe 4 there. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | T-FOLD-RISKS |
 | 570 | 2026-11-06 | Option A: gates pass -> `edit_fold_check` `cross_check` in Haiku/L40S only; 2B `off`. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | T-FOLD-RISKS |
 | 569 | 2026-11-06 | Option A: adjacent participle = depiction, separated = order; V02 on a pre-registered set. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | T-FOLD-RISKS |
 | 568 | 2026-11-05 | No fix loops: root cause + class audit first (S31). [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: tools/agent-workflow/brief_lint.py | gate `root-cause` |
 | 567 | 2026-11-05 | UI prompt text in memory only; S30 ambitious option. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | T-TEST-UI; S30 |
-| 566 | 2026-11-05 | Option A: VL-2B 1024 text arm, `min_dense_cosine` 0.42 profile value; FA 0.268 vs 0.10 = shortfall, GPU remeasure. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: tests/unit/test_vl_dense_gate_profiles.py | merged `b9ed7841` |
+| 566 | 2026-11-05 | VL-2B 1024 text arm, cosine 0.42; FA shortfall, GPU remeasure. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: tests/unit/test_vl_dense_gate_profiles.py | merged `b9ed7841` |
 | 565 | 2026-11-05 | User "Option A nha": Claude reference limit above the arm budget refused at load. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VLM-GAPS-1B |
-| 564 | 2026-11-05 | User "Ok cả 5 nha": 1B keeps local, Claude, Gemini selectable; 5 PM rules (role `sam_concept`, 537 listing, frozen overlays, doubles only). [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VLM-GAPS-1B |
+| 564 | 2026-11-05 | "Ok cả 5 nha": 1B keeps 3 providers selectable; 5 PM rules. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VLM-GAPS-1B |
 | 563 | 2026-11-05 | User "tui cho bạn hẳn 50 call ... budget là 1000 ... cứ lấy trong đó": Haiku pool 1000 calls, no per-run ask inside; V21/V22 A/B <= 50. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-FOLD-RISKS |
 | 562 | 2026-11-05 | User "A nha": one carrier rule for both folds; also fix (not accept) the 2 residual fold risks by experiment. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-LEDGER-FOLD |
 | 561 | 2026-11-05 | User "Option A nha": V22 edit-verb flag; fold only flagged, on Images Edit jobs. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-LEDGER-FOLD |
