@@ -36,8 +36,17 @@ BASE_OK = "Run with `ANTHROPIC_BASE_URL` unset (remove the variable, never set i
 SMOKE = "Smoke one job first (one-job smoke), `run_approval_gate.py check`, `gpu_preflight.py`.\n"
 
 
-def brief(kind: str = "docs", extra: str = "", footer: str = FOOTER, rids: str = "") -> str:
-    head = f"[NEW TASK: X]\nKind: {kind}\n" + (f"R-IDs: {rids}\n" if rids else "")
+APPROACH = "Approach note: docs/note/R3-approach.md\n"
+
+
+def brief(
+    kind: str = "docs",
+    extra: str = "",
+    footer: str = FOOTER,
+    rids: str = "",
+    approach: str = APPROACH,
+) -> str:
+    head = f"[NEW TASK: X]\nKind: {kind}\n" + approach + (f"R-IDs: {rids}\n" if rids else "")
     return head + "Goal: do it.\n" + extra + "\n\n" + footer
 
 
@@ -63,7 +72,13 @@ RCA = (
 
 
 def fix_brief(tag: str, kind: str = "code", extra: str = "") -> str:
-    return f"[NEW TASK: {tag}]\nKind: {kind}\nGoal: do it.\n" + SETS + extra + "\n\n" + FOOTER
+    return (
+        f"[NEW TASK: {tag}]\nKind: {kind}\n{APPROACH}Goal: do it.\n"
+        + SETS
+        + extra
+        + "\n\n"
+        + FOOTER
+    )
 
 
 @pytest.mark.parametrize(
@@ -76,6 +91,27 @@ def test_a_fix_brief_needs_root_cause_and_class_sweep(tag: str) -> None:
     assert rules(fix_brief(tag, extra=short)) == {"root-cause"}
     only_cause = RCA.split("\n")[0] + "\n"
     assert rules(fix_brief(tag, extra=only_cause)) == {"root-cause"}
+
+
+def test_a_feature_or_code_brief_with_an_approach_note_passes() -> None:
+    assert (
+        rules(brief("code", SETS, approach="Approach note: none: one-line fix, nothing to reuse\n"))
+        == set()
+    )
+    assert rules(brief("feature", SETS + BASE_OK, rids="R-261", approach=APPROACH)) == set()
+
+
+def test_a_feature_or_code_brief_without_an_approach_note_is_flagged() -> None:
+    assert rules(brief("code", SETS, approach="")) == {"approach-note"}
+    assert rules(brief("feature", SETS, rids="R-261", approach="")) == {"approach-note"}
+
+
+def test_an_approach_note_shorter_than_twenty_characters_is_flagged() -> None:
+    assert rules(brief("code", SETS, approach="Approach note: none: x\n")) == {"approach-note"}
+
+
+def test_a_review_brief_needs_no_approach_note() -> None:
+    assert rules(brief("review", SETS, approach="")) == set()
 
 
 def test_root_cause_rule_scope() -> None:
@@ -103,7 +139,8 @@ def test_kind_header_is_required_and_checked() -> None:
 
 def test_footer_must_be_verbatim() -> None:
     assert rules(brief("docs", footer="")) == {"footer"}
-    assert rules(brief("docs", footer=FOOTER.replace("Breaking", "Breaking."))) == {"footer"}
+    # Position-based, so a later footer rewording cannot turn this into a no-op.
+    assert rules(brief("docs", footer=FOOTER[:-40] + "x" + FOOTER[-40:])) == {"footer"}
     assert rules(brief("docs", footer=FOOTER.replace("\n", "\r\n"))) == set()
     assert rules(brief("docs"), footer=None) == {"footer"}
     assert rules(brief("docs"), footer="") == {"footer"}

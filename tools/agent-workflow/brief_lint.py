@@ -30,6 +30,8 @@ line in any case or a `Kind:` header outside a fence):
 - root-cause (decision 568): a non-review brief whose `[NEW TASK ...]` tag names a fix carries `Root cause:` and
   `Class sweep:` header lines (at least 20 characters each), so no fix goes out before its root cause and the audit
   of every sibling site.
+- approach-note (decision 582): a feature or code brief carries an `Approach note:` header line, at least 20
+  characters, naming a project-relative path or `none: <reason>` (the approach scout comes before the code).
 """
 
 from __future__ import annotations
@@ -185,9 +187,11 @@ class Finding(NamedTuple):
 KINDS = ("feature", "code", "review", "docs", "scout", "run", "trivial")
 # Kinds whose diff or subject can change code, configs or contracts: they carry the class test sets (#25).
 SETS_KINDS = ("feature", "code", "review")
+# Kinds that change code and so carry the approach note (decision 582): the approach scout comes first.
+APPROACH_KINDS = ("feature", "code")
 BASE_URL = "ANTHROPIC_BASE_URL"
 _HEADER = re.compile(
-    r"^\s*(?:[-*]\s+)?\*{0,2}(Kind|R-IDs|Task file|Root cause|Class sweep)\*{0,2}"
+    r"^\s*(?:[-*]\s+)?\*{0,2}(Kind|R-IDs|Task file|Root cause|Class sweep|Approach note)\*{0,2}"
     r"\s*:\s*\*{0,2}\s*(.*?)\s*$",
     re.IGNORECASE,
 )
@@ -197,6 +201,8 @@ _TAG_TEXT = re.compile(r"^(?:[\s#>*_`+|-]|<!--)*\[\s*new\s+task([^\]\n]*)", re.I
 _FIX_WORD = re.compile(r"(?<![a-z])fix", re.IGNORECASE)
 # Layout of the wording check, not a deployment choice: shortest header value that can name a cause or a sweep.
 _RCA_MIN_CHARS = 20
+# Same layout reason for the approach note: shortest value that can name a project path or `none: <reason>`.
+_APPROACH_MIN_CHARS = 20
 _RID = re.compile(r"(?<![\w-])R-\d+[a-z]?(?![\w-])")
 _SETS_WAIVER = re.compile(
     r"^\s*(?:[-*]\s+)?\*{0,2}Test sets\*{0,2}\s*:\s*\*{0,2}\s*not applicable\s*:\s*(\S.{9,})$",
@@ -249,7 +255,8 @@ def _clean(text: str) -> str:
 
 
 def header_fields(text: str) -> dict[str, tuple[int, str]]:
-    """First `Kind:`, `R-IDs:`, `Task file:`, `Root cause:` and `Class sweep:` header line outside fenced code:
+    """First `Kind:`, `R-IDs:`, `Task file:`, `Root cause:`, `Class sweep:` and `Approach note:` header line outside
+    fenced code:
     key -> (line, value)."""
     found: dict[str, tuple[int, str]] = {}
     in_fence = False
@@ -449,6 +456,15 @@ def _brief_findings(
                 "root cause and the audit of every sibling site come before any fix (decision 568)"
             )
             findings.append(Finding("root-cause", 1, message))
+    if (
+        kind in APPROACH_KINDS
+        and len(header.get("approach note", (0, ""))[1]) < _APPROACH_MIN_CHARS
+    ):
+        message = (
+            "a feature or code brief states `Approach note:` (a project-relative path or `none: <reason>`, "
+            f"at least {_APPROACH_MIN_CHARS} characters): the approach scout comes before the code (decision 582)"
+        )
+        findings.append(Finding("approach-note", 1, message))
     if kind == "run":
         needs = [
             label
