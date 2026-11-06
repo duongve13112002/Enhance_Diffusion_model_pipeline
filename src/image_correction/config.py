@@ -5194,7 +5194,7 @@ class LanguageFieldsSettings(FrozenConfigModel):
     """Model-structured language fields of the planner reply (T-LANG-MODEL-FIRST, 576/577).
 
     ``off`` is the wire-v7 protocol and prompt V22 byte for byte, with no authority list and no
-    second reader. ``required`` asks the planner for wire-v9 (prompt V23): the model reads
+    second reader. ``required`` asks the planner for wire-v10 (prompt V23): the model reads
     polarity, counts and image positions in the prompt's own language, the code only checks
     structure, and no field grants non-removal authority without a listed identity and a second
     reader. ``max_quote_characters`` bounds one quoted span. Required, no source default.

@@ -435,7 +435,7 @@ class MergedPlanningLimits:
     max_atomic_excerpt_units: int
     min_blocking_uncovered_run_units: int
     max_uncovered_unit_fraction: float
-    # ``requirement_planner.language_fields.mode == "required"`` (prompt V23, wire-v9, merged
+    # ``requirement_planner.language_fields.mode == "required"`` (prompt V23, wire-v10, merged
     # template v02); ``from_settings`` is the one production source.
     language_fields: bool = False
     # ``requirement_planner.language_fields.max_quote_characters`` under ``required``; the bound the

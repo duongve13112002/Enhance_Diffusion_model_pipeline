@@ -61,7 +61,7 @@ MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v1"
 # Artifact-bound: the template id and its digest are recorded in evidence.
 MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v01"
 # T-LANG-MODEL-FIRST: the template of a profile with ``language_fields.mode: required`` (planner
-# prompt V23, wire-v9). ``off`` renders ``merged_vlm_v01`` byte for byte.
+# prompt V23, wire-v10). ``off`` renders ``merged_vlm_v01`` byte for byte.
 MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v02"
 
 
@@ -361,7 +361,7 @@ class MergedRequest:
     plan_segments: tuple[PromptSegment, ...]
     plan_required: bool
     source_image: PlannerImage | None = field(default=None, repr=False)
-    # ``requirement_planner.language_fields.mode == "required"``: planner prompt V23, wire-v9 and
+    # ``requirement_planner.language_fields.mode == "required"``: planner prompt V23, wire-v10 and
     # template ``merged_vlm_v02``; the production caller passes the profile's mode explicitly.
     language_fields: bool = False
 

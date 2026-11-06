@@ -61,6 +61,11 @@ VERIFIER_OVERLAY = ROOT / "configs/overlays/claude-haiku-primary-verifier.exampl
 ROUTE_A_OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
 MEASUREMENT_OVERLAY = ROOT / "configs/overlays/route-a-measurement.example.yaml"
 PLANNER_AB_OVERLAY = ROOT / "configs/overlays/planner-effort-ab.example.yaml"
+FOLD_CHECK_OVERLAY = ROOT / "configs/overlays/haiku-planner-fold-check.example.yaml"
+LMF_OVERLAYS = (
+    ROOT / "configs/overlays/haiku-planner-lmf1.example.yaml",
+    ROOT / "configs/overlays/haiku-planner-lmf2.example.yaml",
+)
 CONCEPTS_OVERLAY = ROOT / "configs/overlays/merged-concepts.example.yaml"
 MANIFEST = ROOT / "configs/evaluation/haiku-arm-jobs.example.json"
 ARM_ROLE = "merged_vlm_primary"
@@ -289,9 +294,10 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
             }
             assert block["escalation"]["primary_vlm_arm"]["authorizing_decision"] == "451"
             continue
-        if path == PLANNER_AB_OVERLAY:
-            # The planner effort A/B overlay (decision 540) keeps the whole escalation block off
-            # and names no role or window.
+        if path in {PLANNER_AB_OVERLAY, FOLD_CHECK_OVERLAY, *LMF_OVERLAYS}:
+            # The planner effort A/B overlay (decision 540), the fold-check Haiku-planner overlay
+            # (decision 570) and the two LMF experiment overlays (decision 563) keep the whole
+            # escalation block off and name no role or window.
             assert block["escalation"] == {"enabled": False}
             continue
         assert block["escalation"]["roles"][ARM_ROLE] == {"enabled": False}, path.name

@@ -1,14 +1,15 @@
 """T-LANG-MODEL-FIRST: the ``language_fields.mode: required`` planner prompt against the slot.
 
 ``test_planner_wf_fix`` pins the ``off`` prompt (V22, 3 720 system bytes) at 10 bytes of headroom in
-every committed profile's slot. The ``required`` prompt (V23) is larger, and since wire-v9 (24 item
-branches, the schema is part of the prompt) it no longer fits the 2B slot. The pre-registered
-8-branch fallback is gone: the provider refuses it as well (58 optional parameters against a limit
-of 24, part 5c), so it was never a valid wire. No committed profile enables ``required`` (the test
-below refuses one that would not fit). Two bounds:
+every committed profile's slot. The ``required`` prompt (V23) is larger (the wire schema is part of
+the prompt). The wire is v10, the flat item the provider accepted (part 5e); the 24-branch v9 would
+have needed 11 399 tokens and the 8-branch fallback holds 48 optional parameters (limit 24), so
+neither was a valid wire. Both 2B profiles now hold the prompt, with the measured margin below; no
+committed profile enables ``required`` (the PM decides that, and the test below refuses one that
+would not fit). Two bounds:
 
 * **Byte bound** (every profile): the prompt's UTF-8 bytes, an upper bound on tokens that needs no
-  tokenizer. It says no committed profile fits, but it overstates the use about 3.7 times.
+  tokenizer. It is negative for every committed profile, but it overstates the use about 3.7 times.
 * **Measured tokens** (profiles whose ``vision.gguf_sha256`` is the Qwen3.5-2B file): the real count
   from ``scripts/gguf_token_counter.py``, a BPE rebuilt offline from that GGUF's own metadata and
   proven id-for-id against the canonical CPU ``llama-server`` ``/tokenize`` (29 of 29 texts, see
@@ -36,9 +37,9 @@ PROBE_PROMPTS = ("red cup plate", "蓝色杯子", "cốc xanh")
 # Measured 2026-11-06 with the three probe prompts: the V23 system prompt and the slack of the
 # byte bound in the committed 14 336-token slot (context 14 336, one slot, 8 192 output tokens).
 V23_SYSTEM_BYTES = 5035
-# Wire-v9 after part 5c, 24 item branches with 20 optional parameters (part 5 had -28388; the v8
-# flat schema was -2890).
-V23_BYTE_SLACK = -27722
+# Wire-v10 (part 5e), the flat item with 20 optional parameters (the 24-branch v9 was -27722; the
+# v8 flat schema was -2890).
+V23_BYTE_SLACK = -3216
 
 # Artifact-bound: the Qwen3.5-2B GGUF the committed profiles pin, and the measured tokens of the
 # V23 prompt (system + user text) with the proven counter: the V23 system text alone, and the
@@ -46,8 +47,8 @@ V23_BYTE_SLACK = -27722
 QWEN35_2B_GGUF_SHA256 = "dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb663ed8f58b38ccb"
 QWEN35_2B_GGUF = Path("models/qwen35-2b/Qwen3.5-2B-UD-Q2_K_XL.gguf")
 V23_SYSTEM_TOKENS = 1120
-# Wire-v9 with 24 item branches and 20 optional parameters (part 5: 11 574; v8 flat schema: 2 429).
-V23_WORST_PROMPT_TOKENS = 11399
+# Wire-v10 (part 5e; the 24-branch v9 was 11 399, the v8 flat schema 2 429).
+V23_WORST_PROMPT_TOKENS = 2783
 # Ids the CPU llama-server returned for these strings; the rebuilt counter reproduced them.
 SERVER_IDS = {
     "red cup plate": [1114, 10212, 11629],
@@ -135,7 +136,7 @@ def test_the_required_prompt_byte_bound_is_pinned_for_every_committed_profile(
 
 @pytest.mark.parametrize("profile", PROFILES, ids=lambda path: path.relative_to(ROOT).as_posix())
 def test_the_measured_token_fit_of_each_committed_profile(profile: Path) -> None:
-    """No Qwen3.5-2B profile holds the wire-v9 V23 prompt (the provider-valid 24 branches).
+    """Every Qwen3.5-2B profile holds the wire-v10 V23 prompt with 3 361 tokens to spare.
 
     The 27B has no proven counter and keeps the (negative) byte bound.
     """
@@ -143,8 +144,8 @@ def test_the_measured_token_fit_of_each_committed_profile(profile: Path) -> None
     margin = token_slack(profile)
     config = yaml.safe_load(profile.read_text(encoding="utf-8"))
     if config["vision"]["model_alias"] == "qwen35-2b":
-        assert margin is not None and margin < 0, profile.name
-        assert margin == 14336 - V23_WORST_PROMPT_TOKENS - 8192 == -5255, profile.name
+        assert margin is not None and margin >= 0, profile.name
+        assert margin == 14336 - V23_WORST_PROMPT_TOKENS - 8192 == 3361, profile.name
     else:
         assert margin is None, profile.name
         assert slack(profile, language_fields=True)[1] < 0, profile.name

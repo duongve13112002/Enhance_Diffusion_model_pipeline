@@ -790,14 +790,17 @@ PM decision: Option A (D1 as built); the 2B slot miss of 5 255 tokens is a recor
 - Paid calls this task: 2 (part 5c 1, part 5d 1). Pool (now 1000): about 361 spent after both calls (PM figure of about 359 before, +2; billing of a 400 unconfirmed, counted).
 - ruff format/check clean on all changed files; mypy clean on the 5 src files (part 5c); `scripts/lmf1_experiment.py` shows 2 mypy errors at lines 994-995 outside my hunks (pre-existing, not touched).
 
-## AUTO PROGRESS 2026-11-06T19:28:53+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-11-06T20:14:22+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model):
   - `## r3-lang-model`
+  - `M configs/evaluation/lmf1-experiment.example.yaml`
+  - `M configs/evaluation/lmf2-experiment.example.yaml`
+  - `M scripts/lmf1_experiment.py`
+  - `M src/image_correction/config.py`
   - `M src/image_correction/merged_vlm_contract.py`
-  - `M src/image_correction/merged_vlm_references.py`
+  - `M src/image_correction/merged_vlm_service.py`
   - `M src/image_correction/planner_wire_schema.py`
-  - `M tasks/R3_LANG_MODEL_FIRST_TASK.md`
-  - `?? scripts/claude_schema_complexity.py`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\merged_vlm_contract.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\planner_wire_schema.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\grammar.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\share_only.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\fit_defs.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\fit.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tasks\R3_LANG_MODEL_FIRST_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\merged_vlm_references.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\diagnose.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\count_planner.py`
-- last assistant text: Now the remaining 'discriminated_counts' plumbing.
+  - `M src/image_correction/requirement_planner.py`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\configs\evaluation\lmf1-experiment.example.yaml`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\configs\evaluation\lmf2-experiment.example.yaml`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\scripts\lmf1_experiment.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\requirement_planner.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\merged_vlm_service.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\merged_vlm_contract.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\config.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\diagnose.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\planner_wire_schema.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\shape.py`
+- last assistant text: Now the profiles ('h_stab_rows: 15', comments).

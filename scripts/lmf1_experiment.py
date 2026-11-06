@@ -1097,6 +1097,7 @@ def build_report(
         verdicts = {unit: record.get("verdicts", {}) for unit, record in merged_units.items()}
         metrics["merged"] = scoring.score_merged(list(inputs.merged), plans, verdicts)
     stab = evidence.get("h_stab", {})
+    t8_rows: dict[str, int] | None = None
     if stab:
         unpaired = sorted(unit for unit in stab if unit not in predictions)
         if unpaired:
@@ -1116,6 +1117,7 @@ def build_report(
             for unit, record in stab.items()
         }
         metrics["stability"] = scoring.score_stability([rows[u] for u in repeats], repeats)
+        t8_rows = {"paired_rows": len(repeats), "requested_rows": profile.h_stab_rows}
     thresholds = scoring.evaluate_thresholds(metrics, profile.thresholds.model_dump())
     gated = {name: thresholds[name]["met"] for name in profile.gated}
     complete = all(value is not None for value in gated.values())
@@ -1133,6 +1135,8 @@ def build_report(
         "gated": list(profile.gated),
         "thresholds": thresholds,
         "metrics": metrics,
+        # T8 is scored on the paired rows only; the report says how many, next to the request.
+        "t8_rows": t8_rows,
         "arms_run": arms_run,
         "manifest_sha256": inputs.manifest_sha256,
         "calls": {

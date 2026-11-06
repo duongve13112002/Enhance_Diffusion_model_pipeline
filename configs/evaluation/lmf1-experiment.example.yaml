@@ -36,7 +36,7 @@ max_consecutive_failures: 3
 repair_attempts: 1
 # H-real: 68 stratified rows (every enhancer source included) + 12 enhancer rewrites = 80 calls,
 # plus at most 20 repairs in total (Step 0: 80 + 20). Worst case of the whole experiment:
-# 80 + 20 (H-real) + 14 (H-batch) + 8 (H-merged) + 20 (H-stab, later go) = 142 <= 150.
+# 80 + 20 (H-real) + 14 (H-batch) + 8 (H-merged) + 15 (H-stab, later go) = 137 <= 150.
 h_real_repair_budget: 20
 max_quote_characters: 64
 call_deadline_seconds: 180.0
@@ -45,8 +45,11 @@ h_real_rows: 68
 h_real_seed: 563
 h_batch_rows_per_call: 6
 h_batch_seed: 577
-h_stab_rows: 20
-# Adversarial subset of T8 (first h_stab_rows ids by sorted id among rows carrying any of these tags).
+h_stab_rows: 15
+# Adversarial subset of T8 (first h_stab_rows ids by sorted id among the rows that carry any of
+# these tags AND are H-real units, so each has the first reading T8 compares: on the frozen set 15
+# tagged rows are H-real units, the other 11 tagged rows have no pair). The report states "15 paired
+# rows"; a larger value is refused by a live H-stab run.
 stability_tags: [trap, lookalike, exception, messy, mixed]
 
 merged:

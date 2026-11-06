@@ -1,6 +1,6 @@
 # T-LANG-MODEL-FIRST overlay (decisions 563, 576, 577, 578): Claude Haiku 5.5 as the PRIMARY
 # requirement planner with requirement_planner.language_fields.mode "required" (planner prompt V23,
-# wire-v9), for the LMF-1 experiment (scripts/lmf1_experiment.py). This is the only tracked place
+# wire-v10), for the LMF-1 experiment (scripts/lmf1_experiment.py). This is the only tracked place
 # that selects "required"; every committed profile keeps "off".
 #
 # Not a runtime profile (no schema_version or profile key) and never loaded by itself. The harness

@@ -662,8 +662,8 @@ def test_the_plan_fits_the_run_two_cap_with_the_probe_and_names_the_effort_setti
         + plan["h_effort"]["calls"]
     )
     # 162 in the pre-registration counted 20 T8 units; only 15 tagged rows are H-real units (the
-    # other 5 selected had no pair), so the paired plan is 157 and the profile still asks for 20.
-    assert plan["h_stab"]["calls"] == 15 and plan["h_stab"]["requested_rows"] == 20
+    # other 5 selected had no pair), so T8 is 15 paired rows and the profile asks for exactly 15.
+    assert plan["h_stab"]["calls"] == 15 and plan["h_stab"]["requested_rows"] == 15
     assert base == 157 and base + 2 <= two.max_billed_calls  # two probe calls at most
     assert plan["h_stab"]["runs_only_on_a_later_go"] is False
     assert (plan["h_effort"]["thinking_mode"], plan["h_effort"]["effort"]) == ("disabled", "low")
@@ -794,6 +794,22 @@ def test_the_stab_and_effort_arms_refuse_a_unit_outside_h_real(
                     *("--rows", outside, "--live", "--max-calls", "1"),
                 ]
             )
+
+
+def test_the_report_labels_t8_as_the_paired_rows_beside_the_requested_count(
+    two: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    report = harness.build_report(two, inputs, _full_run_two_evidence(two, inputs), spent=140)
+    assert two.h_stab_rows == 15
+    assert report["t8_rows"] == {"paired_rows": 15, "requested_rows": 15}
+
+
+def test_the_report_has_no_t8_label_when_the_stability_arm_did_not_run(
+    two: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    evidence = _full_run_two_evidence(two, inputs)
+    evidence["h_stab"] = {}
+    assert harness.build_report(two, inputs, evidence, spent=140)["t8_rows"] is None
 
 
 def test_the_report_refuses_a_stability_unit_without_its_h_real_pair(

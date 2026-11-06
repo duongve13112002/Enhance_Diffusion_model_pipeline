@@ -1,10 +1,14 @@
-"""T-LANG-MODEL-FIRST part 5: wire v9 item branches and the one repair of a refused field.
+"""T-LANG-MODEL-FIRST part 5e: wire v10 and the one repair of a refused field.
 
 LMF-1 run 1 lost 12 of 80 units because the hosted structured-output projection drops
 ``minLength``/``minimum``, Haiku filled optional quotes with ``""`` and ``image_index`` with ``0``,
-and the payload model refused the whole reply (``RESPONSE_FAILURE``, never repaired). Wire v9 makes
-that state unrepresentable (a field exists only in the branch that requires it; the image index is
-an integer ``enum``), and a payload refused for one field's presence or bound is repaired once.
+and the payload model refused the whole reply (``RESPONSE_FAILURE``, never repaired). Wire v9 tried
+to make that unrepresentable with 24 item branches; the provider refused it twice (part 5c: 50
+optional parameters against a limit of 24; part 5d: "compiled grammar is too large"). Wire v10 is
+the flat item with the additions that cost the provider nothing (``polarity`` and, on the dependent
+branch, ``requested_edit`` required; ``image_index`` an integer ``enum``; a root ``language`` with
+``minItems: 1``); an empty quote can still be written, so a payload refused for one field's
+presence or bound is repaired once.
 
 The stdlib mini validator below checks the construct subset the projection keeps (``jsonschema`` is
 not installed); it is a test oracle, not the provider.
@@ -17,7 +21,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from typing import Any, ClassVar, get_args
+from typing import Any, ClassVar
 
 import pytest
 from hypothesis import given, settings
@@ -26,7 +30,6 @@ from pydantic import ValidationError
 
 from image_correction.claude_schema import project_claude_response_schema
 from image_correction.generation_planning import is_trusted_generation_ledger
-from image_correction.language_fields import evaluate_fields
 from image_correction.merged_vlm_contract import (
     MergedVlmLimits,
     build_merged_request,
@@ -40,10 +43,7 @@ from image_correction.planner_schema_diagnostics import (
     planner_refusal_repairable,
 )
 from image_correction.planner_wire_schema import (
-    PLANNER_WIRE_SCHEMA_REVISION_V9,
-    QUOTED_POLARITIES,
-    RANGE_COUNT_BASIS,
-    UNQUOTED_POLARITIES,
+    PLANNER_WIRE_SCHEMA_REVISION_V10,
     excerpt_character_pattern,
     planner_wire_schema_revision,
     project_requirement_planner_wire_schema,
@@ -53,11 +53,9 @@ from image_correction.prompts import PromptFormat, PromptRole, build_prompt_enve
 from image_correction.requirement_ledger import (
     MAX_FIELD_COUNT_VALUE,
     MAX_FIELD_IMAGE_INDEX,
-    CountBasisName,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
-    PolarityName,
     RequirementLedger,
     RequirementPlannerPayload,
 )
@@ -150,7 +148,7 @@ def wire_valid(value: object, schema: Mapping[str, Any]) -> bool:
 
 def envelope() -> Any:
     return build_prompt_envelope(
-        prompt_id="wire-v9",
+        prompt_id="wire-v10",
         role=PromptRole.ORIGINAL,
         raw_content=PROMPT,
         declared_format=PromptFormat.NATURAL_LANGUAGE,
@@ -243,95 +241,66 @@ def test_the_reply_base_is_valid_on_the_wire_and_locally() -> None:
     assert local_errors(base_reply()) == set()
 
 
-def test_the_item_has_twenty_four_disjoint_branches() -> None:
+def test_the_item_has_the_two_v7_branches_and_the_flat_language_properties() -> None:
     branches = item_branches(raw_schema())
-    assert len(branches) == 24
-    keys = set()
+    assert len(branches) == 2
+    independent, dependent = branches
+    assert "depends_on" not in independent["properties"]
+    assert "depends_on" in dependent["properties"]
+    flat = {
+        "polarity",
+        "negation_quote",
+        "count_basis",
+        "count_value",
+        "count_value_high",
+        "count_unit",
+        "count_quote",
+        "image_index",
+        "image_index_quote",
+    }
     for branch in branches:
         properties = branch["properties"]
-        assert set(branch["required"]) <= set(properties)
         assert branch["additionalProperties"] is False
-        count = (
-            "range"
-            if "count_value_high" in properties
-            else "single"
-            if "count_basis" in properties
-            else "none"
-        )
-        image = "reference" if "image_index" in properties else "none"
-        keys.add(
-            (
-                tuple(properties["kind"]["enum"]),
-                tuple(properties["polarity"]["enum"]),
-                count,
-                image,
-            )
-        )
-    assert len(keys) == 24
+        assert set(branch["required"]) <= set(properties)
+        assert flat <= set(properties)
+    assert set(independent["properties"]["kind"]["enum"]).isdisjoint(
+        dependent["properties"]["kind"]["enum"]
+    )
 
 
-def test_a_field_exists_only_in_the_branch_that_requires_it() -> None:
-    groups = {
-        "negation_quote": ["polarity", "negation_quote"],
-        "count_value_high": ["count_basis", "count_value", "count_value_high", "count_unit"],
-        "count_value": ["count_basis", "count_value", "count_unit", "count_quote"],
-        "image_index": ["image_index", "image_index_quote"],
-        "image_index_quote": ["image_index", "image_index_quote"],
-    }
-    for branch in item_branches(raw_schema()):
-        properties, required = branch["properties"], set(branch["required"])
-        for lead, needed in groups.items():
-            if lead in properties:
-                assert set(needed) <= required, (lead, sorted(required))
-        # An optional field is allowed only where no companion is ever needed, and the provider
-        # counts every one of them per branch (limit 24; part 5c).
-        optional = set(properties) - required
-        assert optional <= {"plain_noun_phrase", "depends_on"}, optional
-        dependent = "depends_on" in properties
-        assert ("requested_edit" in required) == dependent
-        assert ("plain_noun_phrase" in properties) == (
-            not dependent and "image_index" not in properties
-        )
-
-
-def test_the_polarity_split_covers_the_vocabulary_exactly() -> None:
-    vocabulary = set(get_args(PolarityName))
-    assert set(UNQUOTED_POLARITIES) | set(QUOTED_POLARITIES) == vocabulary
-    assert not set(UNQUOTED_POLARITIES) & set(QUOTED_POLARITIES)
-    for branch in item_branches(raw_schema()):
-        values = set(branch["properties"]["polarity"]["enum"])
-        assert values in (set(UNQUOTED_POLARITIES), set(QUOTED_POLARITIES))
-        assert ("negation_quote" in branch["properties"]) == (values == set(QUOTED_POLARITIES))
-
-
-def test_the_count_split_keeps_range_alone_with_its_upper_bound() -> None:
-    bases = set(get_args(CountBasisName))
-    for branch in item_branches(raw_schema()):
-        properties = branch["properties"]
-        if "count_basis" not in properties:
-            assert not {"count_value", "count_unit", "count_quote"} & set(properties)
-        elif "count_value_high" in properties:
-            assert properties["count_basis"] == {"type": "string", "const": RANGE_COUNT_BASIS}
-        else:
-            assert set(properties["count_basis"]["enum"]) == bases - {RANGE_COUNT_BASIS}
+def test_the_required_and_optional_split_of_the_flat_item() -> None:
+    independent, dependent = item_branches(raw_schema())
+    assert independent["required"] == ["segment", "excerpt", "kind", "change_kind", "polarity"]
+    assert dependent["required"] == [
+        "segment",
+        "excerpt",
+        "kind",
+        "change_kind",
+        "requested_edit",
+        "polarity",
+    ]
+    # ``plain_noun_phrase`` is asked on an entity, so only the independent branch carries it.
+    assert "plain_noun_phrase" in independent["properties"]
+    assert "plain_noun_phrase" not in dependent["properties"]
+    # Only the optional properties the provider counts: depends_on stays optional (absent = infer).
+    for branch in (independent, dependent):
+        optional = set(branch["properties"]) - set(branch["required"])
+        assert "requested_edit" not in optional and "polarity" not in optional
+    assert set(dependent["properties"]) - set(dependent["required"]) >= {"depends_on"}
 
 
 def test_the_image_index_is_an_enum_that_survives_the_projection() -> None:
     expected = list(range(1, MAX_FIELD_IMAGE_INDEX + 1))
     for schema in (raw_schema(), projected()):
-        references = [b for b in item_branches(schema) if "image_index" in b["properties"]]
-        assert len(references) == 12
-        for branch in references:
-            assert branch["properties"]["image_index"]["enum"] == expected
-            # A reference never sits beside ``plain_noun_phrase``: the property is not there.
-            assert "plain_noun_phrase" not in branch["properties"]
+        for branch in item_branches(schema):
+            assert branch["properties"]["image_index"] == {"type": "integer", "enum": expected}
 
 
-def test_the_projection_keeps_the_discriminants_and_drops_only_bounds() -> None:
+def test_the_projection_keeps_the_requireds_and_drops_only_bounds() -> None:
     schema = projected()
     text = json.dumps(schema)
     assert '"pattern"' not in text and '"minimum"' not in text and '"maximum"' not in text
-    assert len(item_branches(schema)) == 24
+    assert len(item_branches(schema)) == 2
     assert schema["properties"]["language"]["minItems"] == 1
     assert schema["properties"]["requirements"]["minItems"] == 1
     for branch in item_branches(schema):
@@ -340,22 +309,23 @@ def test_the_projection_keeps_the_discriminants_and_drops_only_bounds() -> None:
 
 
 def test_the_projected_wire_stays_within_the_providers_optional_parameter_limit() -> None:
-    """Part 5c: the hosted compiler refused wire v9 with 50 optional parameters (limit 24).
+    """Parts 5c/5d: the hosted compiler refused wire v9 (50 optionals, then a grammar too large).
 
-    The count is per place (every ``anyOf`` branch copy counts). 20 is 12 ``depends_on`` (the
-    dependent branches), 6 ``plain_noun_phrase`` (the independent branches without a reference),
-    the root ``clarification`` and the root ``language``. ``requested_edit`` is required; a new
-    optional property must fit under the limit or be argued against it here.
+    The count is per place (every ``anyOf`` branch copy counts). 20 is the independent branch's 9
+    (8 language fields and ``plain_noun_phrase``), the dependent branch's 8 language fields and
+    ``depends_on``, and the root ``clarification`` and ``language``. The provider accepted this
+    shape (HTTP 200, part 5e); a new optional property must fit under the limit or be argued
+    against it here.
     """
 
     complexity = measure(projected())
     assert complexity.optional_per_occurrence == 20
     assert complexity.optional_per_occurrence <= DOCUMENTED_OPTIONAL_LIMIT
-    assert complexity.any_of_branches == 24
+    assert complexity.any_of_branches == 2
 
 
 def test_mode_off_is_the_v7_schema_byte_for_byte() -> None:
-    # Digests computed from the parent revision (ca236d31) before the v9 generator existed.
+    # Digests computed from the parent revision (ca236d31) before the language generator existed.
     golden = {
         (0,): "0d036ae3a7a41e20f2aee81b1af81aa30ca18cdc66375eb121f1ded3ec462d67",
         (0, 2, 5): "1d940617a1b6017caf2bbfa94414d459704c4b798f80d932cc6d734546989235",
@@ -365,11 +335,11 @@ def test_mode_off_is_the_v7_schema_byte_for_byte() -> None:
         assert requirement_planner_wire_schema_sha256(schema) == digest
         assert len(item_branches(schema)) == 2
         assert "language" not in schema["properties"]
-    assert planner_wire_schema_revision(True) == PLANNER_WIRE_SCHEMA_REVISION_V9
-    assert planner_wire_schema_revision(False) != PLANNER_WIRE_SCHEMA_REVISION_V9
+    assert planner_wire_schema_revision(True) == PLANNER_WIRE_SCHEMA_REVISION_V10
+    assert planner_wire_schema_revision(False) != PLANNER_WIRE_SCHEMA_REVISION_V10
 
 
-def test_the_merged_plan_carries_the_same_branches() -> None:
+def test_the_merged_plan_carries_the_same_items() -> None:
     limits = MergedVlmLimits(
         max_concepts_per_call=4, description_max_characters=200, max_reason_characters=200
     )
@@ -442,14 +412,19 @@ SIGNATURES: dict[str, tuple[list[tuple[int, str, object]], set[tuple[int, str, s
 
 
 @pytest.mark.parametrize("name", sorted(SIGNATURES))
-def test_a_captured_placeholder_reply_is_impossible_on_the_wire(name: str) -> None:
+def test_a_captured_placeholder_reply_is_refused_locally_and_only_zero_is_off_the_wire(
+    name: str,
+) -> None:
     edits, expected = SIGNATURES[name]
     reply = with_edits(edits)
     # The synthetic reply reproduces the captured local refusal exactly ...
     assert {(loc[1], loc[2], kind) for loc, kind in local_errors(reply)} == expected
-    # ... and neither the grammar nor the hosted projection can produce it.
+    # ... the grammar rejects every placeholder ("" fails the pattern, 0 the enum) ...
     assert not wire_valid(reply, raw_schema())
-    assert not wire_valid(reply, projected())
+    # ... but the hosted projection drops the pattern, so only an image index of 0 is impossible
+    # there; an empty quote is wire-valid and left to the local check and the field repair.
+    has_zero_index = any(name == "image_index" and value == 0 for _, name, value in edits)
+    assert wire_valid(reply, projected()) is (not has_zero_index)
 
 
 @pytest.mark.parametrize(
@@ -480,7 +455,7 @@ def test_a_captured_placeholder_reply_is_impossible_on_the_wire(name: str) -> No
         ),
     ],
 )
-def test_an_empty_quote_inside_the_branch_that_requires_it_is_refused_precisely(
+def test_an_empty_quote_is_wire_valid_but_refused_locally_at_its_exact_path(
     group: str, edits: list[tuple[int, str, object]], field: str
 ) -> None:
     reply = with_edits(edits)
@@ -520,17 +495,6 @@ def test_zero_and_an_empty_language_list_are_impossible_on_the_wire() -> None:
 
 WORDS = ["red", "cats", "green", "hat", "Add", "two"]
 TAGS = ["en", "und", "tr", "zh-Hans", "pt-BR", "ja"]
-FIELD_PRESENCE_REASONS = frozenset(
-    {
-        "polarity_missing",
-        "negation_quote_missing",
-        "quote_beside_affirmative",
-        "count_incomplete",
-        "count_range_shape",
-        "image_incomplete",
-        "image_index_beside_plain_noun_phrase",
-    }
-)
 _RAW_BRANCHES = item_branches(raw_schema())
 
 
@@ -577,70 +541,62 @@ def wire_replies(draw: st.DrawFn) -> dict[str, Any]:
     return reply
 
 
+_DEPENDENT_KIND_VALUES = frozenset(_RAW_BRANCHES[1]["properties"]["kind"]["enum"])
+_ITEM_REQUIRED = frozenset({"segment", "excerpt", "kind", "change_kind", "polarity"})
+
+
 @settings(max_examples=150, deadline=None)
 @given(reply=wire_replies())
-def test_no_wire_valid_reply_is_refused_for_a_field_presence_reason(reply: dict[str, Any]) -> None:
+def test_every_wire_valid_reply_carries_what_the_wire_requires_and_validates_locally(
+    reply: dict[str, Any],
+) -> None:
     assert wire_valid(reply, raw_schema()) and wire_valid(reply, projected())
-    payload = RequirementPlannerPayload.model_validate(reply)
-    evaluation = evaluate_fields(payload, segment_texts(), max_quote_characters=64)
-    for verdict in evaluation.items:
-        assert not FIELD_PRESENCE_REASONS & set(verdict.reasons), verdict
+    RequirementPlannerPayload.model_validate(reply)
+    for item in reply["requirements"]:
+        assert "polarity" in item
+        assert 1 <= item.get("image_index", 1) <= MAX_FIELD_IMAGE_INDEX
+        if item["kind"] in _DEPENDENT_KIND_VALUES:
+            assert "requested_edit" in item and "plain_noun_phrase" not in item
+        else:
+            assert "requested_edit" not in item and "depends_on" not in item
 
 
 @settings(max_examples=150, deadline=None)
 @given(reply=wire_replies(), data=st.data())
-def test_dropping_one_required_field_or_flipping_a_discriminant_leaves_the_wire(
+def test_dropping_a_required_field_leaves_the_wire_and_dropping_an_optional_one_does_not(
     reply: dict[str, Any], data: st.DataObject
 ) -> None:
     schema = projected()
     index = data.draw(st.integers(0, len(reply["requirements"]) - 1))
     item = reply["requirements"][index]
     name = data.draw(st.sampled_from(sorted(item)))
-    branch_required = {
-        "segment",
-        "excerpt",
-        "kind",
-        "change_kind",
-        "requested_edit",
-        "polarity",
-        "negation_quote",
-        "count_basis",
-        "count_value",
-        "count_value_high",
-        "count_unit",
-        "count_quote",
-        "image_index",
-        "image_index_quote",
-    }
-    if name in branch_required:
-        mutated = copy.deepcopy(reply)
-        del mutated["requirements"][index][name]
-        assert not wire_valid(mutated, schema), name
-    flipped = copy.deepcopy(reply)
-    polarity = flipped["requirements"][index]["polarity"]
-    flipped["requirements"][index]["polarity"] = (
-        "negative" if polarity in UNQUOTED_POLARITIES else "affirmative"
+    mutated = copy.deepcopy(reply)
+    del mutated["requirements"][index][name]
+    required = _ITEM_REQUIRED | (
+        {"requested_edit"} if item["kind"] in _DEPENDENT_KIND_VALUES else set()
     )
-    assert not wire_valid(flipped, schema)
+    assert wire_valid(mutated, schema) is (name not in required), name
 
 
 @settings(max_examples=100, deadline=None)
-@given(reply=wire_replies())
-def test_a_single_basis_cannot_carry_a_range_and_a_range_needs_its_upper_end(
-    reply: dict[str, Any],
+@given(reply=wire_replies(), data=st.data())
+def test_a_value_outside_a_closed_enum_or_a_property_outside_its_branch_leaves_the_wire(
+    reply: dict[str, Any], data: st.DataObject
 ) -> None:
-    for position, item in enumerate(reply["requirements"]):
-        if "count_basis" not in item:
-            continue
+    schema = projected()
+    index = data.draw(st.integers(0, len(reply["requirements"]) - 1))
+    probe = copy.deepcopy(reply)
+    target = probe["requirements"][index]
+    target["image_index"] = data.draw(st.sampled_from([0, -1, MAX_FIELD_IMAGE_INDEX + 1]))
+    assert not wire_valid(probe, schema)
+    probe = copy.deepcopy(reply)
+    target = probe["requirements"][index]
+    target["polarity"] = "maybe"
+    assert not wire_valid(probe, schema)
+    if target["kind"] in _DEPENDENT_KIND_VALUES:
         probe = copy.deepcopy(reply)
-        target = probe["requirements"][position]
-        if item["count_basis"] == RANGE_COUNT_BASIS:
-            del target["count_value_high"]
-        elif "count_value_high" not in item:
-            target["count_value_high"] = 3
-        else:  # pragma: no cover - a single basis never carries the upper end
-            raise AssertionError(item)
-        assert not wire_valid(probe, projected())
+        probe["requirements"][index]["plain_noun_phrase"] = True
+        assert not wire_valid(probe, schema)
 
 
 # ---- the refusal message ------------------------------------------------------------------------

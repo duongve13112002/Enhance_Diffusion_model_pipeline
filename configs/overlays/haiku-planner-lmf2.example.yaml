@@ -1,6 +1,6 @@
 # T-LANG-MODEL-FIRST run 2 overlay (decisions 563, 576, 579, 580): Claude Haiku 5.5 as the PRIMARY
 # requirement planner with requirement_planner.language_fields.mode "required" (planner prompt V23,
-# wire-v9), for the second LMF-1 run (scripts/lmf1_experiment.py, configs/evaluation/
+# wire-v10), for the second LMF-1 run (scripts/lmf1_experiment.py, configs/evaluation/
 # lmf2-experiment.example.yaml). Run 1 keeps its own overlay, ledger and output directory untouched.
 #
 # Not a runtime profile (no schema_version or profile key) and never loaded by itself. The harness

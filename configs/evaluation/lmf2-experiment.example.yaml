@@ -1,6 +1,6 @@
 # LMF-1 run 2 experiment profile (T-LANG-MODEL-FIRST, decisions 563, 576, 579, 580), read by
 # scripts/lmf1_experiment.py. Labelled arm: Claude Haiku 5.5 as the requirement planner with
-# language_fields.mode "required" (prompt V23, wire-v9). It says nothing about a 2B or 27B planner
+# language_fields.mode "required" (prompt V23, wire-v10). It says nothing about a 2B or 27B planner
 # (decision 344). Run 1 (configs/evaluation/lmf1-experiment.example.yaml, runs/lmf1) is untouched.
 #
 # Every number below is pre-registered in tasks/R3_LANG_MODEL_FIRST_TASK.md ("run 2
@@ -36,7 +36,7 @@ max_billed_calls: 180
 max_consecutive_failures: 3
 repair_attempts: 1
 # Per planner stage (H-real, T8, effort-low): at most this many repair calls beyond one call per
-# unit. Base calls: H-real 80 + H-batch 14 + H-merged 8 + T8 20 + effort-low 40 = 162, plus the
+# unit. Base calls: H-real 80 + H-batch 14 + H-merged 8 + T8 15 + effort-low 40 = 157, plus the
 # 1-2 call compile-only probe counted in the same ledger; the 180 cap is the hard stop and leaves
 # 16-17 calls for repairs across the whole run.
 h_real_repair_budget: 10
@@ -47,8 +47,11 @@ h_real_rows: 68
 h_real_seed: 563
 h_batch_rows_per_call: 6
 h_batch_seed: 577
-h_stab_rows: 20
-# Adversarial subset of T8 (first h_stab_rows ids by sorted id among rows carrying any of these tags).
+h_stab_rows: 15
+# Adversarial subset of T8 (first h_stab_rows ids by sorted id among the rows that carry any of
+# these tags AND are H-real units, so each has the first reading T8 compares: on the frozen set 15
+# tagged rows are H-real units, the other 11 tagged rows have no pair). The report states "15 paired
+# rows"; a larger value is refused by a live H-stab run.
 stability_tags: [trap, lookalike, exception, messy, mixed]
 
 merged:
