@@ -4,10 +4,10 @@ Fail-closed invariant I2 (an allowlist, not a denylist): a keyword is emitted on
 an ENTITY requirement that passes every positive test below. Anything else yields no
 keyword, and the reason is recorded.
 
-1. The ledger's application-computed negative scope (``reviewed_negative_scope``: the
-   closed negation lexicon over the raw prompt segment, every NEGATIVE requirement, its
-   targets, overlapping spans and every dependent) does not contain it. If that scope
-   cannot be proven, no keyword is emitted at all.
+1. The ledger's application-computed negative scope (``structural_negative_scope``: every
+   NEGATIVE requirement, its targets, overlapping spans, every segment whose structure is not
+   proven affirmative and every dependent; no word is read) does not contain it. If that
+   scope cannot be proven, no keyword is emitted at all.
 2. No reviewed REMOVE edit names it.
 3. No COUNT requirement that depends on it is a proven zero: a trusted exact count of zero,
    or a count text with at least one Unicode ``Nd`` decimal number in which every such
@@ -67,7 +67,7 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
     planner_segments,
 )
-from image_correction.reviewed_ledger import ReviewedLedgerError, reviewed_negative_scope
+from image_correction.reviewed_ledger import ReviewedLedgerError, structural_negative_scope
 
 KeywordStatus = Literal["request", "query_unsupported", "keyword_limit_exceeded"]
 Exclusion = Literal["negated", "removed", "count_zero", "negation_scope_unproven"]
@@ -157,7 +157,7 @@ def extract_reference_keywords(
         raise TypeError("removed_requirement_ids must be a collection of identifiers")
     entities = [item for item in ledger.requirements if item.kind is RequirementKind.ENTITY]
     try:
-        negative = reviewed_negative_scope(ledger, original=original, settings=planner_settings)
+        negative = structural_negative_scope(ledger, original=original, settings=planner_settings)
         segments = planner_segments(
             original, max_atomic_excerpt_units=planner_settings.max_atomic_excerpt_units
         )

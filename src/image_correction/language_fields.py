@@ -747,12 +747,14 @@ def ledger_segment_decisions(
     listed: Collection[tuple[str, str]],
     requirement_segments: Mapping[str, int],
     verdicts: Mapping[str, str] | None,
+    produced_by: Sequence[tuple[str, str]] | None = None,
 ) -> Mapping[int, AuthorityDecision]:
     """The authority every segment of a ledger's carried record earns with a second reader.
 
     ``requirement_segments`` maps a ledger requirement id to its prompt segment (the caller derives
     it from the requirement's source span); ``verdicts`` are the second reader's answers by
-    requirement id. A ledger with no record (``off``, or a reply without fields) earns nothing.
+    requirement id; ``produced_by`` overrides the ledger's attempt list for a ledger that has none
+    (a reviewed replay). A ledger with no record (``off``, or a reply without fields) earns nothing.
 
     Fail closed on placement: a ledger requirement that has no segment (no exact offsets, or a
     span across two segments) may belong to any segment and its reader answer cannot be bound to
@@ -763,7 +765,12 @@ def ledger_segment_decisions(
     record = ledger.language_fields
     if record is None:
         return {}
-    produced_by = [(item.provider_id, item.model_id) for item in ledger.planner_attempts]
+    # A reviewed ledger has no planner attempts; its caller names who typed it.
+    identities = (
+        [(item.provider_id, item.model_id) for item in ledger.planner_attempts]
+        if produced_by is None
+        else list(produced_by)
+    )
     by_segment: dict[int, list[str]] = {}
     for requirement_id, segment in requirement_segments.items():
         by_segment.setdefault(segment, []).append(requirement_id)
@@ -783,7 +790,7 @@ def ledger_segment_decisions(
         shape.segment: segment_authority(
             mode=mode,
             shape=SegmentShape(shape.shape),
-            produced_by=produced_by,
+            produced_by=identities,
             listed=listed,
             reader=segment_reader(shape.segment, SegmentShape(shape.shape)),
         )

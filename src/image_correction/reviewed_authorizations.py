@@ -2193,6 +2193,7 @@ class ReviewedExecutionRegistry:
             request_prompt_envelopes,
             require_affirmative_relation_group,
         )
+        from image_correction.reviewed_plan_lineage import reviewed_authority_from_lineage
 
         if not isinstance(self._resolved, ResolvedRuntimeSettings):
             raise ReviewedAuthorizationError("relation negative-scope settings are unavailable")
@@ -2204,6 +2205,10 @@ class ReviewedExecutionRegistry:
         try:
             # Stored prompt evidence that no longer verifies refuses here too.
             original, _ = request_prompt_envelopes(binding["request"])
+            stored = binding.get("ledger_lineage")
+            authority = reviewed_authority_from_lineage(
+                None if stored is None else stored.ledger_review
+            )
             for approval in evidence.relation_envelopes:
                 require_affirmative_relation_group(
                     binding["ledger"],
@@ -2211,6 +2216,7 @@ class ReviewedExecutionRegistry:
                     approval.group_requirement_ids(),
                     original=original,
                     settings=planner,
+                    authority=authority,
                 )
         except (ReviewedLedgerError, ValueError) as error:
             raise ReviewedAuthorizationError("relation envelope negative scope refused") from error
@@ -2510,6 +2516,7 @@ class ReviewedExecutionRegistry:
         from image_correction.correction_review_operator import _PARENT_NEEDS_REVIEW_REASON
         from image_correction.requirement_ledger import ExtractionMethod
         from image_correction.reviewed_ledger import (
+            ReviewedLedgerError,
             construct_reviewed_ledger,
             request_prompt_envelopes,
             require_qwen_failure_proof,
@@ -2519,6 +2526,7 @@ class ReviewedExecutionRegistry:
             LEDGER_LINEAGE_MEDIA_TYPE,
             decode_lineage,
             encode_lineage,
+            reviewed_authority_from_lineage,
             semantic_content_sha256,
         )
 
@@ -2679,11 +2687,26 @@ class ReviewedExecutionRegistry:
             policy=parent_request.policy,
             provider_id=review.planner_provider_id,
         )
-        if computed != bundle.ledger:
+        # A legacy review (no authority_basis) stored a ledger without the checked record.
+        legacy = review.authority_basis is None
+        if (computed.model_copy(update={"language_fields": None}) if legacy else computed) != (
+            bundle.ledger
+        ):
             raise ReviewedAuthorizationError("ledger lineage recomputation changed")
-        require_reviewed_negative_operations(
-            computed, bundle.audit_plan, original=original, settings=planner
-        )
+        try:
+            require_reviewed_negative_operations(
+                computed,
+                bundle.audit_plan,
+                original=original,
+                settings=planner,
+                authority=reviewed_authority_from_lineage(review),
+            )
+        except ReviewedLedgerError as error:
+            if legacy and str(error) == "ledger_negative_operation_not_allowed":
+                raise ReviewedAuthorizationError(
+                    "legacy_bundle_authority_retired: re-review with fields_v1"
+                ) from error
+            raise
         return lineage
 
     def _placement_metadata_limit(self, job_id: str) -> int | None:

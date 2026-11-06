@@ -176,6 +176,7 @@ from image_correction.reviewed_authorizations import (
     runtime_config_sha256,
 )
 from image_correction.reviewed_ledger import (
+    ReviewedAuthority,
     ReviewedLedgerError,
     ReviewedLedgerProposal,
     construct_reviewed_ledger,
@@ -197,6 +198,7 @@ from image_correction.reviewed_plan_lineage import (
     decode_lineage,
     encode_lineage,
     lineage_sha256,
+    reviewed_authority_from_lineage,
     semantic_content_sha256,
 )
 from image_correction.safe_artifact_io import read_at_most
@@ -853,11 +855,24 @@ class OperatorReviewDecisionFile(_OperatorFileModel):
         )
 
 
+def _stored_reviewed_authority(
+    composition: CorrectionProductionComposition, job_id: str
+) -> ReviewedAuthority | None:
+    """The authority a stored reviewed child recorded; None for a job with no ledger review."""
+
+    record = _lineage_record(composition, job_id)
+    if record is None:
+        return None
+    lineage = decode_lineage(composition.runtime.store.read_artifact(record.artifact_id))
+    return reviewed_authority_from_lineage(lineage.ledger_review)
+
+
 def _require_affirmative_relation_groups(
     bundle: CorrectionReviewBundle,
     request: CorrectionRequest | CorrectionRequestV06,
     planner: object,
     selections: tuple[RelationEnvelopeSelection, ...],
+    authority: ReviewedAuthority | None,
 ) -> None:
     """Repeat the mechanical negative gates at this authority boundary (N055 gate 2)."""
     from image_correction.config import RequirementPlannerSettings
@@ -875,6 +890,7 @@ def _require_affirmative_relation_groups(
                 selection.group_requirement_ids(),
                 original=original,
                 settings=planner,
+                authority=authority,
             )
     except ReviewedLedgerError as error:
         raise OperatorReviewError(f"relation envelope refused: {error}") from error
@@ -1035,7 +1051,11 @@ def propose_relation_envelope(
         raise OperatorReviewError("relation proposal differs from the durable request")
     settings = resolved.settings
     _require_affirmative_relation_groups(
-        bundle, request, settings.requirement_planner, (packet.selection,)
+        bundle,
+        request,
+        settings.requirement_planner,
+        (packet.selection,),
+        _stored_reviewed_authority(composition, packet.job_id),
     )
     # Same planner identity derivation as the support preview; the replay is local
     # review data and is never stored or registered.
@@ -1505,7 +1525,11 @@ def register_human_reviewed_plan(
         # F2 (decision 295): a counted removal is bound only by the automatic VLM selection.
         raise OperatorReviewError("counted removal selection is automatic only")
     _require_affirmative_relation_groups(
-        bundle, request, settings.requirement_planner, evidence.relation_envelopes
+        bundle,
+        request,
+        settings.requirement_planner,
+        evidence.relation_envelopes,
+        _stored_reviewed_authority(composition, decision.job_id),
     )
     provenance = ReviewedPlanProvenance(
         replay_id=decision.authorization_id,
@@ -2198,13 +2222,15 @@ def require_reviewed_second_reader(
     request_text: str,
     parent_job_id: str,
     second_reader: NegationJudgeCallable | None,
-) -> None:
+) -> bool:
     """Refuse a reviewed child whose wanted requirements no second reader affirmed.
 
     T-LANG-MODEL-FIRST: under ``language_fields.mode: required`` with
     ``reviewed_second_reader.mode: judge`` the operator's reviewed typing is one reader and the
     configured judge is the other. One call inside the operator path, bounded by the profile's
     ``timeout_seconds``; no judge, or anything but a full affirmation, refuses before a write.
+    Returns whether the judge ran and affirmed (False when the profile asks for no second reader,
+    so the child keeps removal-only authority).
     """
 
     from image_correction.config import RequirementPlannerSettings
@@ -2213,7 +2239,7 @@ def require_reviewed_second_reader(
         raise OperatorReviewError("current requirement planner is unavailable")
     fields = planner.language_fields
     if fields.mode != "required" or fields.reviewed_second_reader.mode != "judge":
-        return
+        return False
     if second_reader is None:
         raise OperatorReviewError("reviewed_second_reader_unavailable")
     if not run_reviewed_second_reader(
@@ -2224,6 +2250,7 @@ def require_reviewed_second_reader(
         owner_run_id=f"{parent_job_id}.reviewed-second-reader"[:256],
     ):
         raise OperatorReviewError("reviewed_second_reader_not_affirmed")
+    return True
 
 
 def fork_reviewed_child(
@@ -2308,6 +2335,7 @@ def fork_reviewed_child(
     )
     ledger = parent.ledger
     ledger_review = None
+    authority = None
     if packet.reviewed_ledger is not None:
         try:
             require_qwen_failure_proof(
@@ -2346,13 +2374,21 @@ def fork_reviewed_child(
     if ledger is None:
         raise OperatorReviewError("ledger_replacement_required")
     if ledger_review is not None:
-        require_reviewed_second_reader(
+        affirmed = require_reviewed_second_reader(
             planner,
             ledger,
             request_text=original.raw_content,
             parent_job_id=packet.parent_job_id,
             second_reader=second_reader,
         )
+        required = planner.language_fields.mode == "required"
+        ledger_review = ledger_review.model_copy(
+            update={
+                "authority_basis": "fields_v1" if required else None,
+                "second_reader_affirmed": affirmed and required,
+            }
+        )
+        authority = reviewed_authority_from_lineage(ledger_review)
     if packet.plan_source is ReviewedPlanSource.QWEN_LIVE_PARENT and (
         not same_stored_identity(packet.planner_provider_id, LOCAL_PLANNER_PROVIDER_ID)
         or packet.planner_model_id != configured_planner_identity(resolved)[1]
@@ -2411,7 +2447,9 @@ def fork_reviewed_child(
     )
     if ledger_review is not None:
         try:
-            require_reviewed_negative_operations(ledger, plan, original=original, settings=planner)
+            require_reviewed_negative_operations(
+                ledger, plan, original=original, settings=planner, authority=authority
+            )
         except ReviewedLedgerError as error:
             raise OperatorReviewError(str(error)) from error
     try:
@@ -2870,11 +2908,17 @@ def _verify_child_lineage(
             )
         except (TypeError, ValueError) as error:
             raise OperatorReviewError("ledger_reverification_failed") from error
-        if computed != bundle.ledger or computed.sha256 != review.child_ledger_sha256:
+        legacy = review.authority_basis is None
+        stored = computed.model_copy(update={"language_fields": None}) if legacy else computed
+        if stored != bundle.ledger or stored.sha256 != review.child_ledger_sha256:
             raise OperatorReviewError("ledger_lineage_binding_mismatch")
         try:
             require_reviewed_negative_operations(
-                computed, bundle.audit_plan, original=original, settings=planner
+                computed,
+                bundle.audit_plan,
+                original=original,
+                settings=planner,
+                authority=reviewed_authority_from_lineage(review),
             )
         except ReviewedLedgerError as error:
             raise OperatorReviewError(str(error)) from error

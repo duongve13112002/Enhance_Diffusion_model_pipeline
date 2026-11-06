@@ -109,7 +109,7 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
     planner_segments,
 )
-from image_correction.reviewed_ledger import ReviewedLedgerError, reviewed_negative_scope
+from image_correction.reviewed_ledger import ReviewedLedgerError, structural_negative_scope
 
 # The values of ``generation_pipeline.retrieval.name_numerals`` (config mirrors them).
 NameNumerals = Literal["record_match", "refuse"]
@@ -223,7 +223,7 @@ def generation_negative_scope(
     if original.declared_format is not PromptFormat.NATURAL_LANGUAGE:
         try:
             scope.update(
-                reviewed_negative_scope(ledger, original=original, settings=planner_settings)
+                structural_negative_scope(ledger, original=original, settings=planner_settings)
             )
         except ReviewedLedgerError as error:
             raise NegationScopeUnprovenError(str(error)) from error

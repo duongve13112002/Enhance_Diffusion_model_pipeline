@@ -30,7 +30,7 @@ from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.evaluation_replay import HISTORICAL_LUNA_MODEL_ID, PlannerEvidenceSource
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.requirement_ledger import PlannerAttemptEvidence
-from image_correction.reviewed_ledger import ReviewedLedgerProposal
+from image_correction.reviewed_ledger import ReviewedAuthority, ReviewedLedgerProposal
 
 LINEAGE_SCHEMA_VERSION: Literal["reviewed-plan-lineage-v1"] = "reviewed-plan-lineage-v1"
 # Media type of the child job's PLANNING_EVIDENCE artifact; a child's planning evidence
@@ -139,6 +139,32 @@ class ReviewedLedgerLineage(_LineageModel):
     proposal: ReviewedLedgerProposal
     child_ledger_id: RegistryId
     child_ledger_sha256: Sha256Digest
+    # T-LANG-MODEL-FIRST (decision 588): ``fields_v1`` marks a child whose non-removal authority
+    # was computed from the model's checked language fields and a recorded second reader; absent
+    # is a legacy bundle, which keeps removal-only authority and is refused non-removal edits.
+    # ``second_reader_affirmed`` is the fork's own judge verdict, replayed on every recompute.
+    authority_basis: Literal["fields_v1"] | None = None
+    second_reader_affirmed: bool = False
+
+    @model_validator(mode="after")
+    def reader_needs_basis(self) -> Self:
+        if self.second_reader_affirmed and self.authority_basis is None:
+            raise ValueError("a recorded second reader needs authority_basis fields_v1")
+        return self
+
+
+def reviewed_authority_from_lineage(
+    review: ReviewedLedgerLineage | None,
+) -> ReviewedAuthority | None:
+    """The authority a stored reviewed child recorded; None for a legacy or absent review."""
+
+    if review is None or review.authority_basis is None:
+        return None
+    return ReviewedAuthority(
+        produced_by=(review.planner_provider_id, review.planner_model_id),
+        human_reviewed=review.source == "reviewer_corrected",
+        second_reader_affirmed=review.second_reader_affirmed,
+    )
 
 
 class LineageReference(_LineageModel):
@@ -368,6 +394,11 @@ def encode_lineage(lineage: ReviewedPlanLineage) -> bytes:
 
 def _lineage_payload(lineage: ReviewedPlanLineage) -> dict[str, Any]:
     payload = lineage.model_dump(mode="json")
+    review = lineage.ledger_review
+    if review is not None and review.authority_basis is None:
+        # A legacy review keeps its stored bytes: the fields it never had stay omitted.
+        for name in ("authority_basis", "second_reader_affirmed"):
+            payload["ledger_review"].pop(name)
     if lineage.schema_version in {"reviewed-plan-lineage-v1", "reviewed-plan-lineage-v3"}:
         for name in tuple(payload):
             if name.startswith("placement_"):

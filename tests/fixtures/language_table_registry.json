@@ -1109,34 +1109,6 @@
   },
   {
    "file": "src/image_correction/reviewed_ledger.py",
-   "name": "_NEGATION_MARKERS",
-   "class": "residual-negation",
-   "entries": 30,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/reviewed_ledger.py",
-   "name": "_UNSUPPORTED_DENIAL",
-   "class": "residual-negation",
-   "entries": 21,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/reviewed_ledger.py",
-   "name": "_ABSENCE_TAINT",
-   "class": "residual-negation",
-   "entries": 10,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/reviewed_ledger.py",
-   "name": "_DENIED_COORDINATION",
-   "class": "residual-negation",
-   "entries": 11,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/reviewed_ledger.py",
    "name": "_STRUCTURE_NAMES",
    "class": "residual-ledger-lexicon",
    "entries": 45,
