@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from image_correction.config import RuntimeSettings, load_profile_yaml
 from image_correction.vast_flow_profile import merge_overlay
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 OVERLAY = ROOT / "configs/overlays/haiku-planner-fold-check.example.yaml"
@@ -173,11 +174,12 @@ VAST_OVERLAY = ROOT / "configs/overlays/vast-fold-check-cross-check.yaml"
 
 def profile_files() -> list[Path]:
     # The two sanctioned selectors: this overlay and the render-flag overlay of the L40S flows.
-    return sorted(
+    # Tracked files only: "committed" is what git lists, never an ignored local profile.
+    return [
         path
-        for path in (ROOT / "configs").rglob("*.yaml")
+        for path in tracked_configs(ROOT, "*.yaml")
         if not path.name.endswith(".local.yaml") and path not in {OVERLAY, VAST_OVERLAY}
-    )
+    ]
 
 
 def test_no_other_committed_file_selects_cross_check() -> None:

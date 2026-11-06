@@ -893,6 +893,12 @@ RUNTIME_ENTRY_POINTS = (
 )
 
 
+# A planner-only experiment whose arm taxonomy is not the VLM arm record: ``vlm_arm_from_settings``
+# would read its Claude planner profile as the default route, a wrong label. Its report names the
+# provider and model it measured instead (value: the report key that carries the label).
+OWN_LABEL = {"lmf1_experiment.py": '"provider_id": profile.provider_id'}
+
+
 def test_every_script_that_builds_the_runtime_from_a_profile_stamps_the_arm() -> None:
     # Sibling-form sweep: a runner that can run the merged step (hence the arm) writes the arm
     # and the role table it ran, so no unlabelled artifact of an arm run exists.
@@ -903,6 +909,7 @@ def test_every_script_that_builds_the_runtime_from_a_profile_stamps_the_arm() ->
     )
 
     assert [path.name for path in runners] == [
+        "lmf1_experiment.py",  # T-LANG-MODEL-FIRST: labelled by its own report, see OWN_LABEL
         "planner_effort_ab.py",  # decision 540: stamps the arm of each A/B profile
         "edit_capacity.py",
         "fold_risks_live.py",  # T-FOLD-RISKS: stamps the arm of the profile it ran
@@ -913,7 +920,12 @@ def test_every_script_that_builds_the_runtime_from_a_profile_stamps_the_arm() ->
         "wp13_qwen_live.py",
     ]
     for path in runners:
+        if path.name in OWN_LABEL:
+            continue
         assert "vlm_arm_from_settings" in path.read_text(encoding="utf-8"), path.name
+    # The exemption is reviewed: the script must still carry the label the reason names.
+    for name, label in OWN_LABEL.items():
+        assert label in (SCRIPTS / name).read_text(encoding="utf-8"), name
 
 
 def test_the_http_run_carries_the_arm_of_the_profile_the_server_was_checked_against(
