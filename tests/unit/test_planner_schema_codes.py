@@ -22,6 +22,7 @@ from image_correction.planner_schema_diagnostics import (
     schema_evidence_fields,
 )
 from image_correction.requirement_ledger import (
+    _BINDING_MESSAGES,
     PlannerAttemptEvidence,
     PlannerClarification,
     PlannerNonVisualItem,
@@ -333,6 +334,11 @@ def _raised_types(function: Any) -> tuple[set[str], list[str]]:
         name = callee.id if isinstance(callee, ast.Name) else getattr(callee, "attr", "")
         if name == "PydanticCustomError":
             first = node.exc.args[0]
+            if isinstance(first, ast.Name) and first.id == "code":
+                # The binding validator raises the first entry of ``planner_binding_failures``
+                # through the fixed-message table; the table is its complete set of types.
+                custom |= set(_BINDING_MESSAGES)
+                continue
             assert isinstance(first, ast.Constant) and isinstance(first.value, str)
             custom.add(first.value)
         else:

@@ -78,7 +78,7 @@ from image_correction.planner_schema_diagnostics import (
 )
 from image_correction.qwen_client import QwenClientError, parse_single_json_object
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
-from image_correction.requirement_planner import PlannerProviderError
+from image_correction.requirement_planner import PlannerProviderError, provider_failure_detail
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
 from image_correction.wait_limits import bounded_wait
@@ -886,9 +886,14 @@ class ClaudeStageClient:
             except Exception as error:
                 import anthropic
 
+                # Part 6: the class and HTTP status of the failure ride on the error as evidence
+                # (never its message, body or URL), so two provider failures can be told apart.
+                detail = provider_failure_detail(error)
                 if isinstance(error, ClaudeHttp200Error):
                     state = "succeeded"
-                    raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE) from None
+                    raise PlannerProviderError(
+                        PlannerAttemptOutcome.RESPONSE_FAILURE, provider_detail=detail
+                    ) from None
                 if isinstance(error, anthropic.APIStatusError):
                     if error.status_code == 200:
                         state = "succeeded"
@@ -896,10 +901,12 @@ class ClaudeStageClient:
                     else:
                         state = "api_error"
                         outcome = _status_outcome(error)
-                    raise PlannerProviderError(outcome) from None
+                    raise PlannerProviderError(outcome, provider_detail=detail) from None
                 if isinstance(error, anthropic.APIResponseValidationError):
                     state = "succeeded"
-                    raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE) from None
+                    raise PlannerProviderError(
+                        PlannerAttemptOutcome.RESPONSE_FAILURE, provider_detail=detail
+                    ) from None
                 # SDK 1.12.1 raises APITimeoutError/APIConnectionError only when send()
                 # failed before a response (_base_client.py:2053-2062). The flags below
                 # still promote a call whose status line did arrive.
@@ -909,10 +916,14 @@ class ClaudeStageClient:
                 if isinstance(error, (TimeoutError, anthropic.APITimeoutError)):
                     if no_response:
                         state = "no_response"
-                    raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED) from None
+                    raise PlannerProviderError(
+                        PlannerAttemptOutcome.DEADLINE_EXCEEDED, provider_detail=detail
+                    ) from None
                 if no_response:
                     state = "no_response"
-                raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.PROVIDER_FAILURE, provider_detail=detail
+                ) from None
             state = "succeeded"  # Every returned HTTP 200 counts before parsing/validation.
             receipt.update(_safe_receipt(message, loaded.value))
             receipt["response_identity_verified"] = (

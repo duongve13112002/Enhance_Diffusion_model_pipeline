@@ -13,6 +13,7 @@ import asyncio
 import copy
 import hashlib
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -275,6 +276,42 @@ def test_an_unplaced_negated_requirement_denies_the_segment_non_removal_authorit
         **{**arguments, "requirement_segments": everyone},  # type: ignore[arg-type]
     )
     assert granted[0].scope is AuthorityScope.NON_REMOVAL
+
+
+def test_an_unplaced_item_does_not_hide_a_reader_contradiction_on_a_removal_segment() -> None:
+    """P2: demote ``AFFIRMED`` only for an affirmative segment; a removal-only segment keeps it."""
+
+    reqs = list(BASE_LEDGER.requirements)
+    last = reqs[-1]
+    unlocated = last.model_copy(
+        update={"source": last.source.model_copy(update={"start": None, "end": None})}
+    )
+    ledger = BARE_LEDGER.model_copy(update={"requirements": (*reqs[:-1], unlocated)})
+    placed = requirement_segments(ledger, [(0, 0, 10_000)])
+    assert unlocated.id not in placed
+    # The reader affirms every requirement of a segment the planner marked removal-only.
+    verdicts = {item.id: "affirmed" for item in reqs}
+    arguments = {"mode": "required", "listed": {("p", "a")}, "verdicts": verdicts}
+
+    def scope(shape: str, placement: Mapping[str, int]) -> AuthorityScope:
+        marked = carrying(ledger, shape, identities=[("p", "a")])
+        decided = ledger_segment_decisions(
+            marked,
+            requirement_segments=placement,
+            **arguments,  # type: ignore[arg-type]
+        )
+        return decided[0].scope
+
+    everyone = dict.fromkeys((item.id for item in reqs), 0)
+    assert scope("removal_only", everyone) is AuthorityScope.NONE  # contradiction, all placed
+    assert scope("removal_only", placed) is AuthorityScope.NONE  # still, with a gap
+    # A reader that negates, or no reader, leaves the removal grant as before.
+    arguments["verdicts"] = {item.id: "negated" for item in reqs}
+    assert scope("removal_only", placed) is AuthorityScope.REMOVAL_ONLY
+    # The affirmative segment is still denied while a requirement is unplaced.
+    arguments["verdicts"] = {item.id: "affirmed" for item in reqs}
+    assert scope("affirmative", placed) is AuthorityScope.NONE
+    assert scope("affirmative", everyone) is not AuthorityScope.NONE
 
 
 def test_a_ledger_without_a_record_earns_nothing_and_off_grants_nothing() -> None:

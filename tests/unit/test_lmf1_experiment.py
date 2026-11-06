@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import shutil
@@ -421,10 +422,50 @@ def _oracle_evidence(
     return {"h_real": units}
 
 
+def _enhancer_gold(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A label-exact gold row for an enhancer rewrite (image references, else the whole text)."""
+
+    prompt = row["prompt"]
+    items = [
+        {
+            "role": "image",
+            "start": image["start"],
+            "end": image["end"],
+            "polarity": "affirmative",
+            "image": {
+                "index": image["index"],
+                "quote": image["quote"],
+                "quote_start": image["start"],
+            },
+        }
+        for image in row["images"]
+    ] or [{"role": "entity", "start": 0, "end": len(prompt), "polarity": "affirmative"}]
+    return {"id": row["id"], "prompt": prompt, "langs": [row["lang"]], "items": items}
+
+
+def _registered_h_real(
+    profile: harness.Lmf1Profile, inputs: harness.Inputs
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """A perfect H-real arm over exactly the registered units (rows and enhancer rewrites)."""
+
+    by_id = {row["id"]: row for row in inputs.rows}
+    wanted = harness.select_h_real(inputs, profile)
+    units = _oracle_evidence(profile, inputs, [by_id[unit] for unit in wanted])["h_real"]
+    for row in inputs.enhancer:
+        content = scoring.oracle_payload(_enhancer_gold(row)).model_dump_json()
+        sha = hashlib.sha256(content.encode()).hexdigest()
+        units[row["id"]] = {
+            "attempts": [{"attempt": "normal", "outcome": "succeeded", "response_sha256": sha}],
+            "completions": [{"attempt": "normal", "sha256": sha, "content": content}],
+            "accepted_sha256": sha,
+        }
+    return {"h_real": units}
+
+
 def test_a_perfect_reader_passes_every_gated_threshold_and_the_authority_validator(
     profile: harness.Lmf1Profile, inputs: harness.Inputs, tmp_path: Path
 ) -> None:
-    evidence = _oracle_evidence(profile, inputs, list(inputs.rows))
+    evidence = _registered_h_real(profile, inputs)
     report = harness.build_report(profile, inputs, evidence, spent=84)
     gated = {name: report["thresholds"][name] for name in profile.gated}
     assert report["complete"] is True, gated
@@ -787,7 +828,7 @@ def test_the_stab_and_effort_arms_refuse_a_unit_outside_h_real(
     paired = set(harness.select_h_real(inputs, two))
     outside = next(row["id"] for row in inputs.rows if row["id"] not in paired)
     for arm in ("h_stab", "h_effort"):
-        with pytest.raises(harness.Lmf1Error, match="H-real units"):
+        with pytest.raises(harness.Lmf1Error, match="own selection"):
             harness.main(
                 [
                     *("run", "--profile", str(PROFILE_TWO.relative_to(ROOT)), "--arm", arm),
@@ -801,7 +842,11 @@ def test_the_report_labels_t8_as_the_paired_rows_beside_the_requested_count(
 ) -> None:
     report = harness.build_report(two, inputs, _full_run_two_evidence(two, inputs), spent=140)
     assert two.h_stab_rows == 15
-    assert report["t8_rows"] == {"paired_rows": 15, "requested_rows": 15}
+    assert report["t8_rows"] == {
+        "paired_rows": 15,
+        "requested_rows": 15,
+        "rows_without_two_readings": 0,
+    }
 
 
 def test_the_report_has_no_t8_label_when_the_stability_arm_did_not_run(
@@ -890,14 +935,16 @@ def _timed(
 def _full_run_two_evidence(
     two: harness.Lmf1Profile, inputs: harness.Inputs
 ) -> dict[str, dict[str, dict[str, Any]]]:
-    evidence = _oracle_evidence(two, inputs, list(inputs.rows))
+    evidence = _registered_h_real(two, inputs)
     stab = set(harness.select_h_stab(inputs, two))
-    effort = set(harness.select_h_effort(inputs, two))
-    return {
+    full = {
         "h_real": evidence["h_real"],
         "h_stab": {unit: record for unit, record in evidence["h_real"].items() if unit in stab},
-        "h_effort": {unit: record for unit, record in evidence["h_real"].items() if unit in effort},
     }
+    if two.effort_arm is not None:
+        effort = set(harness.select_h_effort(inputs, two))
+        full["h_effort"] = {u: r for u, r in evidence["h_real"].items() if u in effort}
+    return full
 
 
 def test_a_perfect_run_two_passes_with_a_separate_effort_section(
@@ -918,7 +965,7 @@ def test_a_perfect_run_two_passes_with_a_separate_effort_section(
         "median_seconds": 2.0,
         "p95_seconds": 2.0,
     }
-    assert report["latency"]["h_real"]["units"] == len(inputs.rows)
+    assert report["latency"]["h_real"]["units"] == 80
 
 
 def test_the_effort_arm_is_scored_on_its_own_units_not_pooled(
@@ -958,6 +1005,96 @@ def test_a_run_one_report_has_no_run_two_sections(
     assert not {"verdict", "effort_low", "latency", "gaps_points"} & set(report)
 
 
+# ---------------------------------------------------------------------------------------------
+# Run 3 (decision 585, part 6): the one rerun, no effort-low arm, a larger repair budget.
+# ---------------------------------------------------------------------------------------------
+
+PROFILE_THREE = ROOT / "configs/evaluation/lmf3-experiment.example.yaml"
+OVERLAY_THREE = ROOT / "configs/overlays/haiku-planner-lmf3.example.yaml"
+
+
+@pytest.fixture(scope="module")
+def three() -> harness.Lmf1Profile:
+    return harness.load_profile(PROFILE_THREE)
+
+
+def test_run_three_has_its_own_window_and_no_effort_arm(
+    two: harness.Lmf1Profile, three: harness.Lmf1Profile
+) -> None:
+    assert three.schema_version == "lmf1-experiment-profile/3"
+    assert three.effort_arm is None and three.verdict is not None
+    assert three.output_directory == "runs/lmf3" and three.max_billed_calls == 150
+    assert three.h_real_repair_budget == 25
+    assert three.runtime_profile_path != two.runtime_profile_path
+    # Same frozen set, thresholds and gated list as run 2 (hash-pinned), T8 gated, no effort gate.
+    for name in ("manifest_sha256", "baseline_sha256", "enhancer_sha256", "merged_sha256"):
+        assert getattr(three, name) == getattr(two, name)
+    assert three.thresholds == two.thresholds and three.gated == two.gated
+    assert "T8" in three.gated and three.verdict == two.verdict
+    assert three.pool_563_used_before + three.max_billed_calls <= three.pool_563_total
+    new = yaml.safe_load(OVERLAY_THREE.read_text(encoding="utf-8"))["claude"]["ledger"]
+    old = yaml.safe_load(OVERLAY_TWO.read_text(encoding="utf-8"))["claude"]["ledger"]
+    assert new["path"] != old["path"] and new["path"].endswith("call-ledger-lmf3.sqlite3")
+    assert new["max_successful_calls"] == 150 and new["role_limits"]["planner"] == 150
+
+
+def test_run_three_never_writes_into_an_earlier_runs_directories(
+    three: harness.Lmf1Profile,
+) -> None:
+    raw = harness.merged_runtime(ROOT, three)
+    capture = raw["requirement_planner"]["schema_failure_capture"]["directory"]
+    assert capture.startswith("./runs/lmf3/")
+    claude = raw["claude"]
+    assert claude["evidence_directory"].endswith("evidence-lmf3")
+    own = json.dumps(claude["ledger"]) + capture + claude["evidence_directory"]
+    assert "lmf1" not in own and "lmf2" not in own
+    # Only the single planner row exists; the effort-low arm cannot be merged.
+    assert harness.merged_runtime(ROOT, three)["claude"]["role_inference"]["planner"]["effort"] == (
+        "medium"
+    )
+    with pytest.raises(harness.Lmf1Error, match="no effort-low arm"):
+        harness.merged_runtime(ROOT, three, arm="h_effort")
+
+
+def test_the_run_three_plan_has_no_effort_arm_and_fits_the_cap(
+    three: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    plan = harness.plan_report(three, inputs)
+    assert "h_effort" not in plan
+    base = plan["h_real"]["rows"] + plan["h_batch"]["calls"] + plan["h_merged"]["calls"]
+    base += plan["h_stab"]["calls"]
+    assert base == 117 and base + 2 <= three.max_billed_calls  # the probe is at most two calls
+    assert plan["h_real"]["repair_budget"] == 25
+    assert plan["h_real"]["worst_case_calls"] == plan["h_real"]["rows"] + 25
+    assert plan["h_stab"]["runs_only_on_a_later_go"] is False and plan["cap"] == 150
+
+
+def test_a_run_three_report_has_a_verdict_but_no_effort_section(
+    three: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    report = harness.build_report(three, inputs, {}, spent=0)
+    assert "verdict" in report and "effort_low" not in report
+    assert set(report["latency"]) == {"h_real"}
+    assert report["passed"] is False and report["verdict"] == "incomplete"
+
+
+def test_the_run_three_profile_refuses_a_missing_field_and_takes_an_override() -> None:
+    raw = yaml.safe_load(PROFILE_THREE.read_text(encoding="utf-8"))
+    for key in ("effort_arm", "verdict", "h_real_repair_budget", "max_billed_calls", "gated"):
+        broken = json.loads(json.dumps(raw))
+        broken.pop(key)
+        with pytest.raises(ValueError):
+            harness.Lmf1Profile.model_validate(broken)
+    bad_budget = json.loads(json.dumps(raw))
+    bad_budget["h_real_repair_budget"] = -1
+    with pytest.raises(ValueError):
+        harness.Lmf1Profile.model_validate(bad_budget)
+    # The repair budget is a profile value: a non-default number is taken as written.
+    other = json.loads(json.dumps(raw))
+    other["h_real_repair_budget"] = 7
+    assert harness.Lmf1Profile.model_validate(other).h_real_repair_budget == 7
+
+
 def _results(**overrides: dict[str, Any]) -> dict[str, dict[str, Any]]:
     base: dict[str, dict[str, Any]] = {
         "T1": {"met": True, "false_authority": 0, "negative_items": 50, "unusable_rows": 0},
@@ -992,7 +1129,7 @@ def _results(**overrides: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def test_the_verdict_rule_of_decision_579(two: harness.Lmf1Profile) -> None:
     gated = two.gated
-    verdict = harness.run_verdict
+    verdict = functools.partial(harness.run_verdict, rows_complete=True)
     assert verdict(two, _results(), gated)["verdict"] == "pass"
     # 2 points under the registered 0.95: a narrow miss.
     near = _results(T3={"met": False, "uncovered_agreement": 0.93})
@@ -1027,18 +1164,23 @@ def test_the_narrow_miss_width_is_a_profile_value(two: harness.Lmf1Profile) -> N
     rule = two.verdict
     assert rule is not None
     near = _results(T3={"met": False, "uncovered_agreement": 0.93})
-    assert harness.run_verdict(two, near, two.gated)["verdict"] == "narrow_miss"
+    assert harness.run_verdict(two, near, two.gated, rows_complete=True)["verdict"] == "narrow_miss"
     tight = two.model_copy(update={"verdict": rule.model_copy(update={"narrow_miss_points": 1.0})})
-    assert harness.run_verdict(tight, near, two.gated)["verdict"] == "miss"
+    assert harness.run_verdict(tight, near, two.gated, rows_complete=True)["verdict"] == "miss"
     # The allowed false authority is a profile value too (default 0, decision 579).
     lenient = two.model_copy(
         update={"verdict": rule.model_copy(update={"narrow_miss_max_false_authority": 1})}
     )
     one_wrong = _results(T1={"met": False, "false_authority": 1})
-    assert harness.run_verdict(two, one_wrong, two.gated)["verdict"] == "miss"
-    assert harness.run_verdict(lenient, one_wrong, two.gated)["verdict"] == "narrow_miss"
+    assert harness.run_verdict(two, one_wrong, two.gated, rows_complete=True)["verdict"] == "miss"
+    assert (
+        harness.run_verdict(lenient, one_wrong, two.gated, rows_complete=True)["verdict"]
+        == "narrow_miss"
+    )
     two_wrong = _results(T1={"met": False, "false_authority": 2})
-    assert harness.run_verdict(lenient, two_wrong, two.gated)["verdict"] == "miss"
+    assert (
+        harness.run_verdict(lenient, two_wrong, two.gated, rows_complete=True)["verdict"] == "miss"
+    )
 
 
 @settings(max_examples=60, deadline=None)
@@ -1049,7 +1191,7 @@ def test_a_t8_miss_is_narrow_exactly_when_it_is_within_the_registered_width(
     registered = two.thresholds.t8_identical
     met = measured >= registered
     result = _results(T8={"met": met, "rate": measured})
-    out = harness.run_verdict(two, result, two.gated)
+    out = harness.run_verdict(two, result, two.gated, rows_complete=True)
     gap = max(0.0, (registered - measured) * 100.0)
     expected = "pass" if met else ("narrow_miss" if gap <= 5.0 else "miss")
     assert out["verdict"] == expected

@@ -65,6 +65,7 @@ FOLD_CHECK_OVERLAY = ROOT / "configs/overlays/haiku-planner-fold-check.example.y
 LMF_OVERLAYS = (
     ROOT / "configs/overlays/haiku-planner-lmf1.example.yaml",
     ROOT / "configs/overlays/haiku-planner-lmf2.example.yaml",
+    ROOT / "configs/overlays/haiku-planner-lmf3.example.yaml",
 )
 CONCEPTS_OVERLAY = ROOT / "configs/overlays/merged-concepts.example.yaml"
 MANIFEST = ROOT / "configs/evaluation/haiku-arm-jobs.example.json"
@@ -296,7 +297,7 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
             continue
         if path in {PLANNER_AB_OVERLAY, FOLD_CHECK_OVERLAY, *LMF_OVERLAYS}:
             # The planner effort A/B overlay (decision 540), the fold-check Haiku-planner overlay
-            # (decision 570) and the two LMF experiment overlays (decision 563) keep the whole
+            # (decision 570) and the LMF experiment overlays (decision 563) keep the whole
             # escalation block off and name no role or window.
             assert block["escalation"] == {"enabled": False}
             continue

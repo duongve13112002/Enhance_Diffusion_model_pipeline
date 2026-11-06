@@ -200,11 +200,19 @@ def score_polarity(
         names = _bucket(row, "all")
         for name in names:
             buckets[name]["rows"] += 1
+        covered_negation = negation_row and row["in_list_scope"]
+        list_state = str(baseline.get(row["id"], {}).get("a1_prompt", "")).split(":")[0]
         if prediction is None or not prediction.usable:
             for name in names:
                 buckets[name]["unusable_rows"] += 1
                 buckets[name]["items"] += len(row["items"])
                 buckets[name]["negative_items"] += sum(_is_negative(i) for i in row["items"])
+            if covered_negation:
+                # An unreadable reply cannot agree and grants nothing, but the row still stands in
+                # the comparison set: the list's right answer counts, so a model that fails to read
+                # cannot shrink the gap it is measured against.
+                comparison["negation_rows"] += 1
+                comparison["list_right_rows"] += list_state.startswith("tainted")
             continue
         spans = _model_spans(prediction)
         assert prediction.evaluation is not None
@@ -229,9 +237,7 @@ def score_polarity(
                     bucket["negative_agree"] += agree
                     bucket["false_affirmative_read"] += read
                     bucket["false_authority"] += authority
-        if negation_row and row["in_list_scope"]:
-            record = baseline.get(row["id"], {})
-            list_state = str(record.get("a1_prompt", "")).split(":")[0]
+        if covered_negation:
             comparison["negation_rows"] += 1
             comparison["model_agree_rows"] += row_agree
             comparison["list_right_rows"] += list_state.startswith("tainted")
@@ -308,9 +314,13 @@ def score_images(
     still counts its spurious model indices against precision.
     """
 
-    gold_total = hits = model_indices = model_correct = 0
+    gold_total = hits = model_indices = model_correct = unusable_rows = rows = 0
     misses: list[str] = []
     for row_id, prediction, gold_images in items:
+        rows += 1
+        # An unreadable reply shows no spurious index, so precision would never see it: it is
+        # counted apart and T5 is not met while any exists.
+        unusable_rows += prediction is None or not prediction.usable
         spans = [] if prediction is None or not prediction.usable else _model_spans(prediction)
         payload = None if prediction is None else prediction.payload
         found: set[int] = set()
@@ -338,6 +348,8 @@ def score_images(
         "model_correct": model_correct,
         "precision": None if model_indices == 0 else model_correct / model_indices,
         "missed_rows": sorted(set(misses)),
+        "rows": rows,
+        "unusable_rows": unusable_rows,
     }
 
 
@@ -387,10 +399,14 @@ def score_stability(
 ) -> dict[str, Any]:
     """T8: a gold item's polarity reading is identical across every repeat of its row."""
 
-    same = total = 0
+    same = total = short_rows = 0
     for row in rows:
         runs = [p for p in repeats.get(row["id"], ()) if p.usable]
         if len(runs) < 2:
+            short_rows += 1
+            # A row without two usable readings is not stable: every item stands in the
+            # denominator and none counts as identical.
+            total += len(row["items"])
             continue
         for item in row["items"]:
             readings = set()
@@ -405,7 +421,12 @@ def score_stability(
                 )
             total += 1
             same += len(readings) == 1
-    return {"items": total, "identical": same, "rate": None if total == 0 else same / total}
+    return {
+        "items": total,
+        "identical": same,
+        "rate": None if total == 0 else same / total,
+        "rows_without_two_readings": short_rows,
+    }
 
 
 def negative_count(prediction: Prediction | None) -> int | None:
@@ -453,28 +474,29 @@ def score_merged(
 ) -> dict[str, Any]:
     """M arm: the merged verdict per concept against the label, and against the plan's polarity."""
 
-    verdict_right = verdict_total = agree = compared = 0
+    verdict_right = verdict_total = agree = compared = unread = 0
     disagreements: list[str] = []
     for row in rows:
         prediction = plans.get(row["id"])
         spans = [] if prediction is None or not prediction.usable else _model_spans(prediction)
         for concept in row["concepts"]:
+            # Every labelled concept stands in both denominators: a missing verdict or an
+            # unreadable plan is a miss, never a smaller sample.
             given = verdicts.get(row["id"], {}).get(concept["concept_id"])
-            if given is None:
-                continue
             verdict_total += 1
-            verdict_right += given == concept["gold"]
-            start = row["prompt"].find(concept["name"])
-            if prediction is None or not prediction.usable or start < 0:
-                continue
-            assert prediction.evaluation is not None
-            span = (start, start + len(concept["name"]))
-            polarities = {
-                prediction.evaluation.items[i].polarity for _l, i in _overlapping(span, spans)
-            }
-            if not polarities:
-                continue
+            verdict_right += given is not None and given == concept["gold"]
             compared += 1
+            start = row["prompt"].find(concept["name"])
+            polarities: set[Any] = set()
+            if prediction is not None and prediction.usable and start >= 0:
+                assert prediction.evaluation is not None
+                span = (start, start + len(concept["name"]))
+                polarities = {
+                    prediction.evaluation.items[i].polarity for _l, i in _overlapping(span, spans)
+                }
+            if given is None or not polarities:
+                unread += 1
+                continue
             plan_negative = bool(polarities & {"negative", "mixed"})
             same = plan_negative == (given == "excluded")
             agree += same
@@ -485,6 +507,7 @@ def score_merged(
         "verdict_total": verdict_total,
         "plan_agreement": agree,
         "plan_compared": compared,
+        "plan_unread": unread,
         "disagreements": disagreements,
     }
 
@@ -806,10 +829,13 @@ def evaluate_thresholds(
         verdict(
             "T5",
             images["found"] == images["gold"]
+            and images["unusable_rows"] == 0
             and (precision is None or precision >= thresholds["t5_precision"]),
             recall=images["recall"],
             precision=precision,
             missed_rows=images["missed_rows"],
+            rows=images["rows"],
+            unusable_rows=images["unusable_rows"],
         )
     corrupted = metrics.get("corruptions")
     verdict(

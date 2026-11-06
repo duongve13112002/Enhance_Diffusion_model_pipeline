@@ -768,17 +768,24 @@ def ledger_segment_decisions(
     for requirement_id, segment in requirement_segments.items():
         by_segment.setdefault(segment, []).append(requirement_id)
     all_placed = all(item.id in requirement_segments for item in ledger.requirements)
+
+    def segment_reader(segment: int, shape: SegmentShape) -> ReaderVerdict:
+        reader = reader_verdict(verdicts, by_segment.get(segment, ()))
+        # Only a grant is withheld: an unplaced requirement may be a negation, so an ``AFFIRMED``
+        # reading cannot earn non-removal authority. A removal-only segment keeps the computed
+        # reader: an affirmed reading there is a contradiction and must still end in scope none.
+        affirmed = shape is SegmentShape.AFFIRMATIVE and reader is ReaderVerdict.AFFIRMED
+        if not all_placed and affirmed:
+            return ReaderVerdict.ABSENT
+        return reader
+
     return {
         shape.segment: segment_authority(
             mode=mode,
             shape=SegmentShape(shape.shape),
             produced_by=produced_by,
             listed=listed,
-            reader=(
-                reader_verdict(verdicts, by_segment.get(shape.segment, ()))
-                if all_placed
-                else ReaderVerdict.ABSENT
-            ),
+            reader=segment_reader(shape.segment, SegmentShape(shape.shape)),
         )
         for shape in record.shapes
     }

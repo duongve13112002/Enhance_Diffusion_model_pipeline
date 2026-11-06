@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.planner_wire_schema import (
@@ -197,3 +199,59 @@ def test_pinned_python_converter_compiles_segment_enum_and_character_class_when_
     assert "requirements-item-1-depends-on-kv" in rules["requirements-item-1"]
     assert '"0" | "3"' in grammar or '("0" | "3")' in grammar
     assert "蓝" in grammar and "ố" in grammar
+
+
+# The accepted strings of the language tag before part 6, which wrote its groups as ``(?:``.
+_OLD_LANGUAGE_TAG = re.compile(r"^(?:und|[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,3})$")
+
+
+@settings(max_examples=500, deadline=None)
+@given(st.text(alphabet="undabzAZ09-_ é\n", max_size=40))
+def test_the_language_tag_pattern_accepts_the_same_strings_without_a_non_capturing_group(
+    text: str,
+) -> None:
+    from image_correction.requirement_ledger import LANGUAGE_TAG_PATTERN
+
+    assert "(?" not in LANGUAGE_TAG_PATTERN
+    assert (re.search(LANGUAGE_TAG_PATTERN, text) is not None) == (
+        _OLD_LANGUAGE_TAG.search(text) is not None
+    )
+
+
+@pytest.mark.parametrize(
+    ("tag", "accepted"),
+    [
+        ("und", True),
+        ("en", True),
+        ("zh-Hans-CN", True),
+        ("sr-Latn-RS-x", True),
+        ("a", False),
+        ("en_US", False),
+        ("und-", False),
+        ("en-toolongsubtag1", False),
+        ("a-b-c-d-e-f", False),
+    ],
+)
+def test_the_language_tag_pattern_keeps_its_accepted_shapes(tag: str, accepted: bool) -> None:
+    from image_correction.requirement_ledger import LANGUAGE_TAG_PATTERN
+
+    assert (re.search(LANGUAGE_TAG_PATTERN, tag) is not None) is accepted
+
+
+def test_the_pinned_converter_reads_the_local_required_schema_when_available() -> None:
+    """Part 6: ``(?:`` made the whole ``required`` schema unconvertible for the local grammar."""
+
+    root = Path(__file__).resolve().parents[2]
+    converter_path = root / ".cache" / "research" / "llama-b10883" / "json_schema_to_grammar.py"
+    if not converter_path.is_file():
+        pytest.skip("ignored pinned research converter is unavailable on this checkout")
+    converter_class = runpy.run_path(str(converter_path))["SchemaConverter"]
+    converter = converter_class(prop_order={}, allow_fetch=False, dotall=False, raw_pattern=False)
+    converter.visit(
+        project_requirement_planner_wire_schema(
+            [0, 3], excerpt_character_pattern(["cốc sứ", "蓝色"]), language_fields=True
+        ),
+        "",
+    )
+    rules = dict(line.split(" ::= ", 1) for line in converter.format_grammar().splitlines())
+    assert any(name.startswith("language") for name in rules)

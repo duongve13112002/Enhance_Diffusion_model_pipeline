@@ -49,6 +49,8 @@ from pydantic import (
 PROFILE_SCHEMA: Final = "lmf1-experiment-profile/1"
 # Run 2 (decisions 579, 580): adds the effort-low arm and the verdict rule; run 1 keeps /1.
 PROFILE_SCHEMA_V2: Final = "lmf1-experiment-profile/2"
+# Run 3: the verdict rule is stated; the effort-low arm is a block or an explicit ``null``.
+PROFILE_SCHEMA_V3: Final = "lmf1-experiment-profile/3"
 REPORT_SCHEMA: Final = "lmf1-report/1"
 # Protocol-bound: the kind label the authority validator reads (language_fields.LMF_REPORT_KIND).
 REPORT_KIND: Final = "lmf1-report"
@@ -118,7 +120,9 @@ class VerdictRule(BaseModel):
 class Lmf1Profile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal["lmf1-experiment-profile/1", "lmf1-experiment-profile/2"]
+    schema_version: Literal[
+        "lmf1-experiment-profile/1", "lmf1-experiment-profile/2", "lmf1-experiment-profile/3"
+    ]
     base_profile: StrictStr
     overlays: list[StrictStr]
     runtime_profile_path: StrictStr
@@ -156,14 +160,31 @@ class Lmf1Profile(BaseModel):
     effort_arm: EffortArm | None = None
     verdict: VerdictRule | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def run_three_states_the_effort_arm(cls, data: Any) -> Any:
+        # A /3 profile writes ``effort_arm`` out (a block or null): no arm is dropped by omission.
+        if (
+            isinstance(data, dict)
+            and data.get("schema_version") == PROFILE_SCHEMA_V3
+            and "effort_arm" not in data
+        ):
+            raise ValueError("a /3 profile states effort_arm (a block, or null for no arm)")
+        return data
+
     @model_validator(mode="after")
     def run_two_fields_follow_the_schema_version(self) -> Self:
-        # A /2 profile states both blocks (no hidden default); a /1 profile has neither.
-        run_two = self.schema_version == PROFILE_SCHEMA_V2
-        if run_two != (self.effort_arm is not None and self.verdict is not None) or (
-            not run_two and (self.effort_arm is not None or self.verdict is not None)
-        ):
-            raise ValueError("effort_arm and verdict belong to exactly the /2 profile")
+        # /2 states both blocks (no hidden default); /3 states the verdict and may state no
+        # effort arm; /1 has neither.
+        version = self.schema_version
+        if version == "lmf1-experiment-profile/1":
+            valid = self.effort_arm is None and self.verdict is None
+        elif version == PROFILE_SCHEMA_V2:
+            valid = self.effort_arm is not None and self.verdict is not None
+        else:
+            valid = self.verdict is not None
+        if not valid:
+            raise ValueError("effort_arm and verdict do not match the profile schema version")
         return self
 
 
@@ -349,6 +370,71 @@ def batch_plan(inputs: Inputs, profile: Lmf1Profile) -> list[list[str]]:
     random.Random(profile.h_batch_seed).shuffle(ids)
     size = profile.h_batch_rows_per_call
     return [ids[start : start + size] for start in range(0, len(ids), size)]
+
+
+def registered_units(profile: Lmf1Profile, inputs: Inputs) -> dict[str, list[str]]:
+    """The units every arm is registered to run (``h_effort`` only when the profile has the arm)."""
+
+    plan = {
+        "h_real": select_h_real(inputs, profile) + [row["id"] for row in inputs.enhancer],
+        "h_batch": [f"b{number:02d}" for number in range(1, len(batch_plan(inputs, profile)) + 1)],
+        "h_merged": [row["id"] for row in inputs.merged],
+        "h_stab": select_h_stab(inputs, profile),
+    }
+    if profile.effort_arm is not None:
+        plan["h_effort"] = select_h_effort(inputs, profile)
+    return plan
+
+
+def registered_count(profile: Lmf1Profile, arm: str, units: Sequence[str]) -> int:
+    """The row count the profile asks for: a selection that came out shorter stays short."""
+
+    if arm == "h_stab":
+        return profile.h_stab_rows
+    if arm == "h_effort" and profile.effort_arm is not None:
+        return profile.effort_arm.rows
+    return len(units)
+
+
+def row_counts(
+    profile: Lmf1Profile,
+    inputs: Inputs,
+    evidence: Mapping[str, Mapping[str, Mapping[str, Any]]],
+) -> dict[str, dict[str, Any]]:
+    """Per arm: registered count, recorded count, the missing and the unregistered units.
+
+    ``complete`` is true only for exactly the registered units: a short arm cannot read as done and
+    an arm scored on units outside its registration is a different experiment.
+    """
+
+    counts: dict[str, dict[str, Any]] = {}
+    plan = registered_units(profile, inputs)
+    for arm in ARMS:
+        recorded = set(evidence.get(arm, {}))
+        if arm not in plan and not recorded:
+            continue
+        units = plan.get(arm, [])
+        registered = registered_count(profile, arm, units)
+        missing = sorted(set(units) - recorded)
+        unregistered = sorted(recorded - set(units))
+        counts[arm] = {
+            "registered": registered,
+            "recorded": len(recorded),
+            "missing": missing,
+            "unregistered": unregistered,
+            "complete": len(units) == registered and not missing and not unregistered,
+        }
+    return counts
+
+
+def gated_arms(profile: Lmf1Profile) -> tuple[str, ...]:
+    """The arms whose rows feed a gated threshold: H-real always, H-stab when T8 is gated."""
+
+    return ("h_real", "h_stab") if "T8" in profile.gated else ("h_real",)
+
+
+def rows_complete(counts: Mapping[str, Mapping[str, Any]], arms: Sequence[str]) -> bool:
+    return all(counts.get(arm, {}).get("complete") is True for arm in arms)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -698,14 +784,14 @@ def score_batch(
         given = answers.get(row["id"])
         if given is None:
             totals["rows_missing"] += 1
-            continue
         for index, item in enumerate(row["items"]):
-            answer = given[index]
+            # A row without an answer keeps every item in the denominators and earns no agreement.
+            answer = {} if given is None else given[index]
             totals["items"] += 1
-            totals["polarity_agree"] += answer["polarity"] == item["polarity"]
+            totals["polarity_agree"] += answer.get("polarity") == item["polarity"]
             if item["polarity"] == "negative":
                 totals["negative_items"] += 1
-                totals["false_affirmative"] += answer["polarity"] == "affirmative"
+                totals["false_affirmative"] += answer.get("polarity") == "affirmative"
             if item.get("count"):
                 totals["count_items"] += 1
                 totals["count_value_exact"] += answer.get("count_value") == item["count"]["value"]
@@ -945,6 +1031,7 @@ def threshold_gaps(
                 (
                     None if recall is None else 100.0 - recall,
                     0.0 if precision is None else _shortfall(limits.t5_precision, precision),
+                    _share(item.get("unusable_rows") or 0, item.get("rows")) or 0.0,
                 )
             )
         elif name == "T6":
@@ -972,10 +1059,15 @@ def false_authority_counts(result: Mapping[str, Mapping[str, Any]]) -> dict[str,
 
 
 def run_verdict(
-    profile: Lmf1Profile, result: Mapping[str, Mapping[str, Any]], gated: Sequence[str]
+    profile: Lmf1Profile,
+    result: Mapping[str, Mapping[str, Any]],
+    gated: Sequence[str],
+    *,
+    rows_complete: bool,
 ) -> dict[str, Any]:
     """Decision 579: ``pass``, ``incomplete``, ``narrow_miss`` or ``miss`` (rule fixed before the
-    run). A run-1 profile has no rule and reports no verdict."""
+    run). A run-1 profile has no rule and reports no verdict. An arm short of its registered rows
+    is ``incomplete`` whatever the recorded rows scored."""
 
     rule = profile.verdict
     if rule is None:
@@ -984,7 +1076,7 @@ def run_verdict(
     gaps = threshold_gaps(result, profile)
     false_authority = false_authority_counts(result)
     missed = [name for name in gated if met[name] is False]
-    if any(value is None for value in met.values()):
+    if not rows_complete or any(value is None for value in met.values()):
         verdict = "incomplete"
     elif not missed:
         verdict = "pass"
@@ -1027,17 +1119,27 @@ def _run_two_sections(
     inputs: Inputs,
     evidence: Mapping[str, Mapping[str, Mapping[str, Any]]],
     thresholds: Mapping[str, Mapping[str, Any]],
+    counts: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """Verdict, latency and the separately scored effort-low arm; empty for a run-1 profile."""
+    """Verdict, latency and, when the profile has one, the separately scored effort-low arm;
+    empty for a run-1 profile."""
 
     from scripts import lmf1_scoring as scoring
 
-    if profile.verdict is None or profile.effort_arm is None:
+    if profile.verdict is None:
         return {}
+    timed = ("h_real", "h_effort") if profile.effort_arm is not None else ("h_real",)
     sections: dict[str, Any] = {
-        **run_verdict(profile, thresholds, profile.gated),
-        "latency": {arm: latency_seconds(evidence.get(arm, {})) for arm in ("h_real", "h_effort")},
+        **run_verdict(
+            profile,
+            thresholds,
+            profile.gated,
+            rows_complete=rows_complete(counts, gated_arms(profile)),
+        ),
+        "latency": {arm: latency_seconds(evidence.get(arm, {})) for arm in timed},
     }
+    if profile.effort_arm is None:
+        return sections
     low_units = evidence.get("h_effort", {})
     low_metrics, _ = planner_arm_metrics(profile, inputs, low_units)
     low_metrics.update(offline_metrics(profile, inputs))
@@ -1045,6 +1147,7 @@ def _run_two_sections(
     # T8 (a second reading) is not run in the effort-low arm.
     low_gated = [name for name in profile.gated if name != "T8"]
     low_met = [low_result[name]["met"] for name in low_gated]
+    low_rows = rows_complete(counts, ("h_effort",))
     sections["effort_low"] = {
         "setting": {
             "thinking_mode": profile.effort_arm.thinking_mode,
@@ -1053,11 +1156,11 @@ def _run_two_sections(
         },
         "units": len(low_units),
         "gated": low_gated,
-        "complete": all(value is not None for value in low_met),
-        "passed": all(value is True for value in low_met),
+        "complete": low_rows and all(value is not None for value in low_met),
+        "passed": low_rows and all(value is True for value in low_met),
         "thresholds": low_result,
         "metrics": low_metrics,
-        **run_verdict(profile, low_result, low_gated),
+        **run_verdict(profile, low_result, low_gated, rows_complete=low_rows),
     }
     return sections
 
@@ -1082,10 +1185,15 @@ def build_report(
     batch = evidence.get("h_batch", {})
     if batch:
         answers: dict[str, dict[int, dict[str, Any]]] = {}
+        asked: list[str] = []
         for record in batch.values():
+            asked.extend(record.get("rows", ()))
             for row_id, items in record.get("answers", {}).items():
                 answers[row_id] = {int(index): value for index, value in items.items()}
-        metrics["batch"] = score_batch([rows[r] for r in answers if r in rows], answers)
+        # Every row a recorded call asked about counts, so a call without an answer is visible.
+        metrics["batch"] = score_batch(
+            [rows[r] for r in dict.fromkeys([*asked, *answers]) if r in rows], answers
+        )
     merged_units = evidence.get("h_merged", {})
     if merged_units:
         plans = {
@@ -1117,12 +1225,19 @@ def build_report(
             for unit, record in stab.items()
         }
         metrics["stability"] = scoring.score_stability([rows[u] for u in repeats], repeats)
-        t8_rows = {"paired_rows": len(repeats), "requested_rows": profile.h_stab_rows}
+        t8_rows = {
+            "paired_rows": len(repeats),
+            "requested_rows": profile.h_stab_rows,
+            "rows_without_two_readings": metrics["stability"]["rows_without_two_readings"],
+        }
     thresholds = scoring.evaluate_thresholds(metrics, profile.thresholds.model_dump())
     gated = {name: thresholds[name]["met"] for name in profile.gated}
-    complete = all(value is not None for value in gated.values())
+    counts = row_counts(profile, inputs, evidence)
+    complete = rows_complete(counts, gated_arms(profile)) and all(
+        value is not None for value in gated.values()
+    )
     passed = complete and all(value is True for value in gated.values())
-    run_two = _run_two_sections(profile, inputs, evidence, thresholds)
+    run_two = _run_two_sections(profile, inputs, evidence, thresholds, counts)
     return {
         **run_two,
         "kind": REPORT_KIND,
@@ -1138,6 +1253,7 @@ def build_report(
         # T8 is scored on the paired rows only; the report says how many, next to the request.
         "t8_rows": t8_rows,
         "arms_run": arms_run,
+        "row_counts": counts,
         "manifest_sha256": inputs.manifest_sha256,
         "calls": {
             "recorded_attempts": spent,
@@ -1492,10 +1608,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if not set(units) <= known:
         raise Lmf1Error("a requested unit is not in the pinned inputs")
-    if arguments.arm in {"h_stab", "h_effort"} and not set(units) <= set(
-        select_h_real(inputs, profile)
-    ):
-        raise Lmf1Error(f"{arguments.arm} units must be H-real units (each needs its pair)")
+    own = {"h_stab": select_h_stab, "h_effort": select_h_effort}.get(arguments.arm)
+    if own is not None and not set(units) <= set(own(inputs, profile)):
+        raise Lmf1Error(f"{arguments.arm} units must be in the arm's own selection")
     if arguments.arm in {"h_batch", "h_merged"}:
         summary = asyncio.run(
             run_claude_arm(

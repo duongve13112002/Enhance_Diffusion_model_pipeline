@@ -19,6 +19,7 @@ from image_correction.requirement_ledger import (
     PlannerRequirementItem,
     PlannerSchemaCode,
     RequirementPlannerPayload,
+    planner_binding_failures,
 )
 
 PlannerSchemaCategory = Literal["json_structure", "payload_validation"]
@@ -250,10 +251,70 @@ def classify_planner_validation_error(error: ValidationError) -> PlannerSchemaCl
     return PlannerSchemaClassification("payload_validation", tuple(locations), tuple(codes))
 
 
-# Decision 579/580 (part 5): a reply the payload model refused for one field's presence or bound is
-# the one refusal a cloud primary may repair once. Every other refusal (a binding, a wrong shape,
-# an extra key) stays a response failure.
-REPAIRABLE_FIELD_CODES: frozenset[PlannerSchemaCode] = frozenset({"field_missing", "field_invalid"})
+# Decisions 579/580/585: a reply the payload model refused is repaired once when the application
+# can say which item broke which rule and the previous reply holds everything needed to fix it: a
+# field's presence or bound, a blank excerpt, a flag on a kind that cannot carry it, a clarification
+# question that is not one line, and every deterministic binding rule. The repaired reply is
+# validated by the same payload model and held to the first reply like any repair
+# (``_hold_repair_to_first_reply``: the first reply bound nothing, so the repair may carry no edit
+# flag), so a repair raises no authority. A refused repair is final.
+REPAIRABLE_SCHEMA_CODES: frozenset[PlannerSchemaCode] = frozenset(
+    {
+        "field_missing",
+        "field_invalid",
+        "excerpt_blank",
+        "requested_edit_not_negative",
+        "clarification_question_invalid",
+        "binding_duplicate",
+        "binding_self",
+        "binding_range",
+        "binding_cycle",
+        "binding_kind",
+        "binding_target_kind",
+        "binding_segment",
+    }
+)
+# Everything else is final. A wrong shape (no item to point at), an extra key (its name is masked,
+# so no problem could name it), a lone surrogate (cannot be shown back), an unsupported contract
+# version and an unclassified error are refused as before; the historical labels are kept only so
+# durable evidence revalidates and no validator of the current payload raises them.
+FINAL_SCHEMA_CODES: frozenset[PlannerSchemaCode] = frozenset(
+    {
+        "item_non_object",
+        "root_non_object",
+        "non_visual_item_non_object",
+        "clarification_non_object",
+        "field_extra",
+        "string_not_unicode",
+        "binding_version",
+        "other_validation",
+        "reason_pattern_invalid",
+        "reason_length_invalid",
+        "reason_type_invalid",
+        "duplicate_unresolved_reason",
+        "complete_without_requirements",
+        "complete_with_unresolved_reasons",
+        "incomplete_without_reason",
+        "self_dependency",
+        "dependency_out_of_range",
+        "source_offset_pair",
+        "source_offset_order",
+        "duplicate_dependency_index",
+    }
+)
+# Fixed wording of the custom (non-bound) refusals, keyed by their error type; never a value.
+_PROBLEM_PHRASES: dict[str, str] = {
+    "planner_excerpt_blank": "is blank; copy the real text of the prompt",
+    "planner_item_flag": "requested_edit is allowed only on a negative or an event item",
+    "planner_clarification_question": "must be one visible line",
+    "planner_binding_duplicate": "depends_on lists a position more than once",
+    "planner_binding_self": "depends_on lists the item's own position",
+    "planner_binding_range": "depends_on lists a position outside the requirements list",
+    "planner_binding_cycle": "depends_on positions form a cycle",
+    "planner_binding_kind": "depends_on is not allowed on this kind of item",
+    "planner_binding_target_kind": "depends_on lists an item that is not an entity",
+    "planner_binding_segment": "depends_on lists an item of another segment",
+}
 # Fixed wording per pydantic error type: the bound that was broken, never its limit and never the
 # value the model wrote (a repair message must not teach a value).
 _BOUND_LABELS: dict[str, str] = {
@@ -276,13 +337,35 @@ MAX_REFUSAL_PROBLEMS = 8
 
 
 def planner_refusal_repairable(category: str | None, codes: Sequence[str]) -> bool:
-    """Whether every fixed label of a refused payload is a field presence or bound."""
+    """Whether every fixed label of a refused payload is one the application can point at."""
 
     return (
         category == "payload_validation"
         and bool(codes)
-        and all(code in REPAIRABLE_FIELD_CODES for code in codes)
+        and all(code in REPAIRABLE_SCHEMA_CODES for code in codes)
     )
+
+
+def planner_binding_problems(
+    requirements: Sequence[PlannerRequirementItem], *, limit: int = MAX_REFUSAL_PROBLEMS
+) -> tuple[str, ...]:
+    """``requirements[2]: depends_on lists an item that is not an entity (position 5)``.
+
+    A model validator has no item location, so the positions come from the reply's own items
+    through the one rule function the validator uses. Positions are list positions of the
+    previous reply, never text.
+    """
+
+    problems: list[str] = []
+    for code, item, target in planner_binding_failures(requirements):
+        where = "requirements" if item is None else f"requirements[{item}]"
+        suffix = "" if target is None else f" (position {target})"
+        text = f"{where}: {_PROBLEM_PHRASES[code]}{suffix}"
+        if text not in problems:
+            problems.append(text)
+        if len(problems) == limit:
+            break
+    return tuple(problems)
 
 
 def planner_field_problems(
@@ -297,7 +380,11 @@ def planner_field_problems(
     problems: list[str] = []
     seen: set[str] = set()
     for item in error.errors(include_url=False, include_context=False, include_input=False):
-        label = _BOUND_LABELS.get(str(item.get("type")))
+        error_type = str(item.get("type"))
+        # A binding error has no item location here; ``planner_binding_problems`` names them.
+        label = _BOUND_LABELS.get(error_type) or (
+            None if error_type.startswith("planner_binding_") else _PROBLEM_PHRASES.get(error_type)
+        )
         if label is None:
             continue
         path = ""
@@ -327,5 +414,24 @@ def planner_field_problems_of_text(content: str, max_response_bytes: int) -> tup
     try:
         RequirementPlannerPayload.model_validate(parsed)
     except ValidationError as error:
-        return planner_field_problems(error)
+        problems = planner_field_problems(error)
+        if any(
+            str(item.get("type")).startswith("planner_binding_")
+            for item in error.errors(include_url=False, include_context=False, include_input=False)
+        ):
+            # A binding rule only runs after every field was valid, so the items parse alone.
+            items = _valid_items(parsed)
+            if items is not None:
+                problems = (*problems, *planner_binding_problems(items))
+        return problems[:MAX_REFUSAL_PROBLEMS]
     return ()
+
+
+def _valid_items(parsed: Any) -> tuple[PlannerRequirementItem, ...] | None:
+    raw = parsed.get("requirements") if isinstance(parsed, dict) else None
+    if not isinstance(raw, list):
+        return None
+    try:
+        return tuple(PlannerRequirementItem.model_validate(item) for item in raw)
+    except ValidationError:
+        return None

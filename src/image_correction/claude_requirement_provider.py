@@ -29,6 +29,7 @@ from image_correction.requirement_planner import (
     PlannerProviderKind,
     RenderedPlannerPrompt,
     RequirementPlanningInvocation,
+    provider_failure_detail,
     require_prompt_source_image,
 )
 from image_correction.secrets import SecretLoadError
@@ -87,8 +88,13 @@ class ClaudeRequirementPlannerProvider:
                 RequirementPlannerPayload.model_validate,
                 deadline=work_deadline or deadline,
             )
-        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError):
-            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError) as error:
+            # The class name tells a refused reservation (a call id already in the ledger, no
+            # request sent) from a transport failure; no text of the error is kept.
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.PROVIDER_FAILURE,
+                provider_detail=provider_failure_detail(error),
+            ) from None
         return PlannerProviderCompletion(
             provider_id=self.descriptor.provider_id,
             model_id=self.descriptor.model_id,
@@ -134,8 +140,11 @@ class ClaudeRequirementPlannerProvider:
             completion = await self._client.complete(
                 request, _reply_object, deadline=work_deadline or deadline
             )
-        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError):
-            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError) as error:
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.PROVIDER_FAILURE,
+                provider_detail=provider_failure_detail(error),
+            ) from None
         return PlannerProviderCompletion(
             provider_id=self.descriptor.provider_id,
             model_id=self.descriptor.model_id,
@@ -225,8 +234,11 @@ class ClaudeEscalationPlannerProvider:
                 trigger=self._trigger,
                 deadline=work_deadline or deadline,
             )
-        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError):
-            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError) as error:
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.PROVIDER_FAILURE,
+                provider_detail=provider_failure_detail(error),
+            ) from None
         return PlannerProviderCompletion(
             provider_id=self.descriptor.provider_id,
             model_id=self.descriptor.model_id,

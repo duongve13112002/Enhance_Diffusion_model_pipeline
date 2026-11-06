@@ -158,6 +158,8 @@ def planner_evidence(ledger: RequirementLedger) -> dict[str, Any]:
         if attempt.schema_error_category is not None:
             item["schema_error_category"] = attempt.schema_error_category
             item["schema_error_codes"] = list(attempt.schema_error_codes)
+        if attempt.provider_failure_detail is not None:
+            item["provider_failure_detail"] = attempt.provider_failure_detail
         if attempt.escalation_trigger is not None:
             item["escalation_trigger"] = attempt.escalation_trigger
         if attempt.escalation_failure_code is not None:

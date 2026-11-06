@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 import threading
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -110,14 +111,16 @@ from image_correction.vlm_provider_ids import (
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
 PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V22"
 # V23 = V22 plus the language-fields paragraph and wire-v10; only a profile with
-# ``requirement_planner.language_fields.mode: required`` renders it.
-PLANNER_PROMPT_REVISION_V23 = "REQUIREMENT_LEDGER_V23"
+# ``requirement_planner.language_fields.mode: required`` renders it. V24 (part 6) adds the
+# language-neutral rule that a reference image named by number or position is not a count, and
+# the depends_on sentence of the field repair text; V23 is retired (no profile pins it).
+PLANNER_PROMPT_REVISION_V24 = "REQUIREMENT_LEDGER_V24"
 
 
 def planner_prompt_revision(language_fields: bool) -> str:
     """The prompt revision a request with (or without) the language fields is rendered under."""
 
-    return PLANNER_PROMPT_REVISION_V23 if language_fields else PLANNER_PROMPT_REVISION
+    return PLANNER_PROMPT_REVISION_V24 if language_fields else PLANNER_PROMPT_REVISION
 
 
 # Protocol-bound diagnostic code of a repair that dropped or re-typed a first-reply item.
@@ -331,6 +334,23 @@ class PlannerProviderCompletion(PlannerModel):
         return self
 
 
+def provider_failure_detail(error: BaseException) -> str:
+    """``APIStatusError:529``: the class name and HTTP status of a failed call, nothing else.
+
+    Evidence that tells two ``provider_failure`` attempts apart without keeping any text of the
+    exception: no message, body, URL or header. A class name outside the evidence grammar, or a
+    status that is not an HTTP status code, is dropped to the safe part (``Exception``).
+    """
+
+    name = type(error).__name__
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,47}", name) is None:
+        name = "Exception"
+    status = getattr(error, "status_code", None)
+    if type(status) is int and 100 <= status <= 599:
+        return f"{name}:{status}"
+    return name
+
+
 class PlannerProviderError(RuntimeError):
     """Redacted provider failure used for bounded routing decisions."""
 
@@ -345,11 +365,15 @@ class PlannerProviderError(RuntimeError):
         schema_classification: PlannerSchemaClassification | None = None,
         schema_capture: PlannerCaptureLabel | None = None,
         refused_content: str | None = None,
+        provider_detail: str | None = None,
     ) -> None:
         if outcome is PlannerAttemptOutcome.SUCCEEDED:
             raise ValueError("provider failures cannot use a succeeded outcome")
         super().__init__("Requirement planner provider failed.")
         self.outcome = outcome
+        # The exception class (and HTTP status) of a call that returned no reply; the grammar is
+        # checked where the evidence is built, so a malformed value is refused there.
+        self.provider_detail = provider_detail
         self.response_sha256 = response_sha256
         # The text of a reply the payload model refused, so one repair can show it back (decision
         # 580). Held in memory for that repair only: never logged, never part of the message.
@@ -609,7 +633,7 @@ class RequirementPlannerService:
         self._order_check_timeout = (
             None if order_check_timeout_seconds is None else float(order_check_timeout_seconds)
         )
-        # ``requirement_planner.language_fields.mode``: ``required`` renders prompt V23 / wire-v10.
+        # ``requirement_planner.language_fields.mode``: ``required`` renders prompt V24 / wire-v10.
         self._language_fields_mode: LanguageFieldsMode = language_fields_mode
         self._language_fields_max_quote = language_fields_max_quote_characters
         self._state_lock = threading.Lock()
@@ -1317,6 +1341,7 @@ class RequirementPlannerService:
                 escalation_trigger=escalation_trigger,
                 escalation_failure_code=error.escalation_failure_code,
                 no_detail_reason=unparsed_domain_reason(error.outcome),
+                provider_failure_detail=error.provider_detail,
                 **schema_evidence_fields(error.schema_classification, error.schema_capture),
             )
             _record_attempt(attempts, evidence)
@@ -2050,7 +2075,10 @@ _PLANNER_FIELDS_TEXT = (
     "number counts those; other when unsure) and count_quote, the exact text stating the "
     "number as written (digits in any script, or a number word). A reference image named by "
     "position gives image_index (1 is the first) and image_index_quote, the exact referring "
-    "text; otherwise omit both. Set plain_noun_phrase true on an entity that is only a plain "
+    "text; otherwise omit both. A number or position that only names a reference image, in "
+    "any language, is not a count of things in the picture: keep the referring text in the "
+    "item that uses the image, and never make it a separate count requirement. Set "
+    "plain_noun_phrase true on an entity that is only a plain "
     "thing name, not quoted or named text. Put the prompt's BCP 47 languages into language, "
     "most used first, und when unsure. Omit any field that does not apply; never invent a "
     "quote."
@@ -2065,7 +2093,11 @@ _PLANNER_REPAIR_TEXT = (
 _PLANNER_FIELD_REPAIR_TEXT = (
     " schema_validation_problems name each field of the previous reply that the application "
     "refused, as a path with list positions, and the bound it broke. Correct each one: write the "
-    "field's real value copied from the prompt, or omit the field when it does not apply."
+    "field's real value copied from the prompt, or omit the field when it does not apply. "
+    "A depends_on problem names the item by its list position: depends_on lists only the "
+    "zero-based positions, in this reply's requirements list, of distinct entity items of the "
+    "same segment (never the item itself, never a position past the end of the list); omit "
+    "depends_on when the item has no such entity."
 )
 
 

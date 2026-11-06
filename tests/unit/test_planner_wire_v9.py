@@ -647,7 +647,9 @@ def test_missing_and_short_lists_and_unknown_names_are_masked_or_named() -> None
 def test_repairable_means_every_label_is_a_field_presence_or_bound() -> None:
     assert planner_refusal_repairable("payload_validation", ("field_missing", "field_invalid"))
     assert not planner_refusal_repairable("payload_validation", ())
-    assert not planner_refusal_repairable("payload_validation", ("field_invalid", "binding_cycle"))
+    # Part 6: a deterministic binding rule is named by item position, so it is repairable too.
+    assert planner_refusal_repairable("payload_validation", ("field_invalid", "binding_cycle"))
+    assert not planner_refusal_repairable("payload_validation", ("field_invalid", "field_extra"))
     assert not planner_refusal_repairable("json_structure", ("field_invalid",))
     assert not planner_refusal_repairable(None, ("field_invalid",))
     assert not planner_refusal_repairable("payload_validation", ("other_validation",))
@@ -867,16 +869,17 @@ async def test_the_existing_repair_cap_and_attempt_cap_still_gate_it(
 
 @pytest.mark.asyncio
 async def test_other_response_failures_are_not_repaired() -> None:
+    # An unsupported contract version is the one binding label that stays final.
     bad_binding = json.dumps(
         {
-            "contract_version": "3",
+            "contract_version": "2",
             "requirements": [
                 {"segment": 0, "kind": "entity", "excerpt": "fox"},
                 {
                     "segment": 0,
                     "kind": "count",
                     "excerpt": "exactly two tails",
-                    "depends_on": [0, 0],
+                    "depends_on": [0],
                 },
             ],
         }

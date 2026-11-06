@@ -220,6 +220,8 @@ _PARSED_OUTCOMES: Final = frozenset(
     }
 )
 NoDetailReason = Literal["no_plan_requested", "identity_mismatch", "provider_reported"]
+# Protocol-bound grammar of ``provider_failure_detail``: a class name, then an optional HTTP status.
+PROVIDER_FAILURE_DETAIL_PATTERN: Final = r"^[A-Za-z][A-Za-z0-9]{0,47}(:[1-5][0-9]{2})?$"
 
 
 class PlannerDetailItem(LedgerModel):
@@ -477,9 +479,17 @@ class PlannerAttemptEvidence(LedgerModel):
     order_check: OrderCheckEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Part 6: what kind of failure a call that returned no reply was, so two ``provider_failure``
+    # attempts can be told apart: the exception class name and, for an HTTP status error, its
+    # status (``APIStatusError:529``). Never a body, URL or message; omitted while absent.
+    provider_failure_detail: (
+        Annotated[str, Field(pattern=PROVIDER_FAILURE_DETAIL_PATTERN)] | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_detail_evidence(self) -> Self:
+        if self.provider_failure_detail is not None and self.outcome in _PARSED_OUTCOMES:
+            raise ValueError("a provider failure detail needs a failed attempt")
         if self.detail is not None:
             if self.outcome not in _PARSED_OUTCOMES or self.no_detail_reason is not None:
                 raise ValueError("planner detail needs a parsed outcome and no absence reason")
@@ -787,8 +797,9 @@ MAX_FIELD_COUNT_VALUE: Final = 1_000_000
 MAX_FIELD_IMAGE_INDEX: Final = 64
 MAX_PAYLOAD_LANGUAGES: Final = 8
 # Protocol-bound shape of a language tag (BCP 47 subset: ``und`` or 2-3 letters plus subtags). The
-# tag is data about the prompt, never a list of languages the code knows.
-LANGUAGE_TAG_PATTERN: Final = r"^(?:und|[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,3})$"
+# tag is data about the prompt, never a list of languages the code knows. Plain groups, not
+# ``(?:``: the local grammar converter of the pinned llama.cpp does not read a non-capturing group.
+LANGUAGE_TAG_PATTERN: Final = r"^(und|[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3})$"
 FieldStatusName = Literal["ok", "absent", "unknown", "mixed", "refused"]
 SegmentShapeName = Literal["affirmative", "removal_only", "unproven", "refused"]
 # Safety-bound: one record never lists more reasons per item than the checker has distinct checks.
@@ -1174,38 +1185,70 @@ class RequirementPlannerPayload(LedgerModel):
             "depends_on" in item.model_fields_set for item in self.requirements
         ):
             raise PydanticCustomError("planner_binding_version", "bindings require payload v3")
-        graph: dict[str, tuple[str, ...]] = {}
-        for index, item in enumerate(self.requirements):
-            dependencies = item.depends_on or ()
-            if len(dependencies) != len(set(dependencies)):
-                raise PydanticCustomError("planner_binding_duplicate", "duplicate binding index")
-            if index in dependencies:
-                raise PydanticCustomError("planner_binding_self", "self binding is forbidden")
-            if any(target < 0 or target >= len(self.requirements) for target in dependencies):
-                raise PydanticCustomError("planner_binding_range", "binding index is out of range")
-            graph[str(index)] = tuple(str(target) for target in dependencies)
+        failures = planner_binding_failures(self.requirements)
+        if failures:
+            # The first failure in rule order is the one error (and fixed code) of the refusal.
+            code, _item, _target = failures[0]
+            raise PydanticCustomError(code, _BINDING_MESSAGES[code])
+        return self
+
+
+_BINDING_MESSAGES: Final = {
+    "planner_binding_duplicate": "duplicate binding index",
+    "planner_binding_self": "self binding is forbidden",
+    "planner_binding_range": "binding index is out of range",
+    "planner_binding_cycle": "binding cycle is forbidden",
+    "planner_binding_kind": "dependent kind cannot bind entities",
+    "planner_binding_target_kind": "binding target must be an entity",
+    "planner_binding_segment": "cross-segment binding is unsupported",
+}
+
+
+def planner_binding_failures(
+    requirements: Sequence[PlannerRequirementItem],
+) -> tuple[tuple[str, int | None, int | None], ...]:
+    """Every binding rule the reply breaks, as ``(error type, item position, target position)``.
+
+    The single source of the binding rules: ``RequirementPlannerPayload.validate_bindings`` raises
+    the first entry (rule order: per-item duplicate/self/range, the cycle, then per-item kind,
+    target kind and segment), and the repair of a refused reply names all of them by position
+    because a model validator has no item location of its own. ``None`` marks "no single item".
+    """
+
+    found: list[tuple[str, int | None, int | None]] = []
+    graph: dict[str, tuple[str, ...]] = {}
+    count = len(requirements)
+    for index, item in enumerate(requirements):
+        dependencies = item.depends_on or ()
+        if len(dependencies) != len(set(dependencies)):
+            found.append(("planner_binding_duplicate", index, None))
+        if index in dependencies:
+            found.append(("planner_binding_self", index, index))
+        if any(target < 0 or target >= count for target in dependencies):
+            found.append(("planner_binding_range", index, None))
+        # A self edge is already its own failure; the cycle rule names only longer loops.
+        graph[str(index)] = tuple(
+            str(target)
+            for target in dict.fromkeys(dependencies)
+            if 0 <= target < count and target != index
+        )
+    if not any(code == "planner_binding_range" for code, _i, _t in found):
         try:
             _require_acyclic(graph)
-        except ValueError as error:
-            raise PydanticCustomError(
-                "planner_binding_cycle", "binding cycle is forbidden"
-            ) from error
-        for item in self.requirements:
-            if item.depends_on and item.kind not in _DEPENDENT_KINDS:
-                raise PydanticCustomError(
-                    "planner_binding_kind", "dependent kind cannot bind entities"
-                )
-            for target_index in item.depends_on or ():
-                target = self.requirements[target_index]
-                if target.kind is not RequirementKind.ENTITY:
-                    raise PydanticCustomError(
-                        "planner_binding_target_kind", "binding target must be an entity"
-                    )
-                if target.segment != item.segment:
-                    raise PydanticCustomError(
-                        "planner_binding_segment", "cross-segment binding is unsupported"
-                    )
-        return self
+        except ValueError:
+            found.append(("planner_binding_cycle", None, None))
+    for index, item in enumerate(requirements):
+        if item.depends_on and item.kind not in _DEPENDENT_KINDS:
+            found.append(("planner_binding_kind", index, None))
+        for target_index in dict.fromkeys(item.depends_on or ()):
+            if not 0 <= target_index < count:
+                continue
+            target = requirements[target_index]
+            if target.kind is not RequirementKind.ENTITY:
+                found.append(("planner_binding_target_kind", index, target_index))
+            if target.segment != item.segment:
+                found.append(("planner_binding_segment", index, target_index))
+    return tuple(found)
 
 
 @dataclass(frozen=True, slots=True)

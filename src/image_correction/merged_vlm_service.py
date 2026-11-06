@@ -98,6 +98,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningResult,
     bind_merged_plan,
     merged_review_ledger,
+    provider_failure_detail,
 )
 from image_correction.vlm_provider_ids import PRIMARY_VLM_ROUTE_TRIGGER
 
@@ -1052,7 +1053,10 @@ class MergedVlmService:
                         error = (
                             raised
                             if isinstance(raised, PlannerProviderError)
-                            else PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
+                            else PlannerProviderError(
+                                PlannerAttemptOutcome.PROVIDER_FAILURE,
+                                provider_detail=provider_failure_detail(raised),
+                            )
                         )
                         _record_attempt(
                             state.attempts,
@@ -1065,6 +1069,7 @@ class MergedVlmService:
                                 response_sha256=error.response_sha256,
                                 no_detail_reason=unparsed_domain_reason(error.outcome),
                                 qwen_failure_code=error.qwen_failure_code,
+                                provider_failure_detail=error.provider_detail,
                             ),
                         )
                         state.failure = error.outcome.value

@@ -51,7 +51,7 @@ from image_correction.prompts import PromptFormat, PromptRole, build_prompt_enve
 from image_correction.requirement_ledger import PlannerAttemptKind
 from image_correction.requirement_planner import (
     PLANNER_PROMPT_REVISION,
-    PLANNER_PROMPT_REVISION_V23,
+    PLANNER_PROMPT_REVISION_V24,
     render_requirement_planner_prompt_for_envelopes,
 )
 from tests.config_factories import make_requirement_planner_service
@@ -116,7 +116,7 @@ def test_mode_off_renders_the_shipped_v22_protocol_byte_for_byte() -> None:
 
 def test_mode_required_renders_v23_and_wire_v10() -> None:
     rendered = render(language_fields=True)
-    assert rendered.prompt_revision == PLANNER_PROMPT_REVISION_V23 == "REQUIREMENT_LEDGER_V23"
+    assert rendered.prompt_revision == PLANNER_PROMPT_REVISION_V24 == "REQUIREMENT_LEDGER_V24"
     payload = json.loads(rendered.user_text)
     assert payload["output_schema_revision"] == PLANNER_WIRE_SCHEMA_REVISION_V10
     assert payload["output_schema_sha256"] != json.loads(render().user_text)["output_schema_sha256"]

@@ -1,10 +1,11 @@
 """T-LANG-MODEL-FIRST: the ``language_fields.mode: required`` planner prompt against the slot.
 
 ``test_planner_wf_fix`` pins the ``off`` prompt (V22, 3 720 system bytes) at 10 bytes of headroom in
-every committed profile's slot. The ``required`` prompt (V23) is larger (the wire schema is part of
-the prompt). The wire is v10, the flat item the provider accepted (part 5e); the 24-branch v9 would
-have needed 11 399 tokens and the 8-branch fallback holds 48 optional parameters (limit 24), so
-neither was a valid wire. Both 2B profiles now hold the prompt, with the measured margin below; no
+every committed profile's slot. The ``required`` prompt (V24; part 6 added one sentence to V23, so
+the pins below moved) is larger (the wire schema is part of the prompt). The wire is v10, the flat
+item the provider accepted (part 5e); the 24-branch v9 would have needed 11 399 tokens and the
+8-branch fallback holds 48 optional parameters (limit 24), so neither was a valid wire. Both 2B
+profiles now hold the prompt, with the measured margin below; no
 committed profile enables ``required`` (the PM decides that, and the test below refuses one that
 would not fit). Two bounds:
 
@@ -34,21 +35,21 @@ from tests.unit.test_planner_contract_v3 import ROOT
 from tests.unit.test_planner_wf_fix import PROFILES
 
 PROBE_PROMPTS = ("red cup plate", "蓝色杯子", "cốc xanh")
-# Measured 2026-11-06 with the three probe prompts: the V23 system prompt and the slack of the
+# Measured 2026-11-06 with the three probe prompts: the V24 system prompt and the slack of the
 # byte bound in the committed 14 336-token slot (context 14 336, one slot, 8 192 output tokens).
-V23_SYSTEM_BYTES = 5035
+V24_SYSTEM_BYTES = 5254
 # Wire-v10 (part 5e), the flat item with 20 optional parameters (the 24-branch v9 was -27722; the
 # v8 flat schema was -2890).
-V23_BYTE_SLACK = -3216
+V24_BYTE_SLACK = -3431
 
 # Artifact-bound: the Qwen3.5-2B GGUF the committed profiles pin, and the measured tokens of the
-# V23 prompt (system + user text) with the proven counter: the V23 system text alone, and the
+# V24 prompt (system + user text) with the proven counter: the V24 system text alone, and the
 # worst of the probes and the 84 frozen LMF-1 prompts.
 QWEN35_2B_GGUF_SHA256 = "dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb663ed8f58b38ccb"
 QWEN35_2B_GGUF = Path("models/qwen35-2b/Qwen3.5-2B-UD-Q2_K_XL.gguf")
-V23_SYSTEM_TOKENS = 1120
+V24_SYSTEM_TOKENS = 1166
 # Wire-v10 (part 5e; the 24-branch v9 was 11 399, the v8 flat schema 2 429).
-V23_WORST_PROMPT_TOKENS = 2783
+V24_WORST_PROMPT_TOKENS = 2826
 # Ids the CPU llama-server returned for these strings; the rebuilt counter reproduced them.
 SERVER_IDS = {
     "red cup plate": [1114, 10212, 11629],
@@ -102,7 +103,7 @@ def slack(profile: Path, *, language_fields: bool) -> tuple[int, int]:
     return results[0][0], min(value for _system, value in results)
 
 
-def token_slack(profile: Path, *, worst_prompt_tokens: int = V23_WORST_PROMPT_TOKENS) -> int | None:
+def token_slack(profile: Path, *, worst_prompt_tokens: int = V24_WORST_PROMPT_TOKENS) -> int | None:
     """Slack in tokens with the pinned measured count, or ``None`` without a proven tokenizer."""
 
     config = yaml.safe_load(profile.read_text(encoding="utf-8"))
@@ -127,8 +128,8 @@ def test_the_required_prompt_byte_bound_is_pinned_for_every_committed_profile(
     profile: Path,
 ) -> None:
     system_bytes, margin = slack(profile, language_fields=True)
-    assert system_bytes == V23_SYSTEM_BYTES, profile.name
-    assert margin == V23_BYTE_SLACK, (profile.name, margin)
+    assert system_bytes == V24_SYSTEM_BYTES, profile.name
+    assert margin == V24_BYTE_SLACK, (profile.name, margin)
     # The off prompt keeps its V19 prefix and headroom (test_planner_wf_fix pins the exact bytes).
     off_system, off_margin = slack(profile, language_fields=False)
     assert off_system < system_bytes and off_margin > margin
@@ -136,7 +137,7 @@ def test_the_required_prompt_byte_bound_is_pinned_for_every_committed_profile(
 
 @pytest.mark.parametrize("profile", PROFILES, ids=lambda path: path.relative_to(ROOT).as_posix())
 def test_the_measured_token_fit_of_each_committed_profile(profile: Path) -> None:
-    """Every Qwen3.5-2B profile holds the wire-v10 V23 prompt with 3 361 tokens to spare.
+    """Every Qwen3.5-2B profile holds the wire-v10 V24 prompt with 3 318 tokens to spare.
 
     The 27B has no proven counter and keeps the (negative) byte bound.
     """
@@ -145,7 +146,7 @@ def test_the_measured_token_fit_of_each_committed_profile(profile: Path) -> None
     config = yaml.safe_load(profile.read_text(encoding="utf-8"))
     if config["vision"]["model_alias"] == "qwen35-2b":
         assert margin is not None and margin >= 0, profile.name
-        assert margin == 14336 - V23_WORST_PROMPT_TOKENS - 8192 == 3361, profile.name
+        assert margin == 14336 - V24_WORST_PROMPT_TOKENS - 8192 == 3318, profile.name
     else:
         assert margin is None, profile.name
         assert slack(profile, language_fields=True)[1] < 0, profile.name
@@ -192,9 +193,9 @@ def test_the_pinned_token_numbers_are_reproduced_where_the_model_file_is_local()
     worst = 0
     for prompt in prompts:
         rendered = _render(config, prompt, language_fields=True)
-        assert counter.count(rendered.system_text) == V23_SYSTEM_TOKENS
+        assert counter.count(rendered.system_text) == V24_SYSTEM_TOKENS
         worst = max(worst, counter.count(rendered.system_text) + counter.count(rendered.user_text))
-    assert worst == V23_WORST_PROMPT_TOKENS
+    assert worst == V24_WORST_PROMPT_TOKENS
 
 
 def test_the_pinned_gguf_identity_is_the_one_the_committed_profiles_name() -> None:
