@@ -181,7 +181,7 @@ function Get-AgyQuotaNotice {
     $parts = 1..3 | ForEach-Object { if ($Matches[$_]) { [int]$Matches[$_] } else { 0 } }
     $wait = New-TimeSpan -Hours $parts[0] -Minutes $parts[1] -Seconds $parts[2]
     $window = if ($wait.TotalHours -le $ShortWindowHours) { '5-hour window' } else { 'weekly window' }
-    "QUOTA: $window (inferred from the wait), resets in $([int]$wait.TotalHours)h$($wait.Minutes)m at $($Now.Add($wait).ToString('yyyy-MM-dd HH:mm')); probe once before the next call"
+    "QUOTA: $window (inferred from the wait), resets in $([math]::Floor($wait.TotalHours))h$($wait.Minutes)m at $($Now.Add($wait).ToString('yyyy-MM-dd HH:mm')); probe once before the next call"
 }
 
 # F3/F5: -ExpectFile is a workspace-relative path; refuse anything that could point elsewhere before a
