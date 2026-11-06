@@ -672,7 +672,13 @@ class LedgerRequirement(LedgerModel):
         return value
 
 
-FoldReason = Literal["edit_verb_event", "requested_edit_negative_respan"]
+FoldReason = Literal["edit_verb_event", "requested_edit_negative_respan", "edit_connective"]
+# Protocol-bound: the kinds each fold reason may name on the wire.
+_FOLDED_KINDS_BY_REASON: Final[dict[str, frozenset[RequirementKind]]] = {
+    "edit_verb_event": frozenset({RequirementKind.EVENT}),
+    "requested_edit_negative_respan": frozenset({RequirementKind.NEGATIVE}),
+    "edit_connective": frozenset({RequirementKind.RELATION, RequirementKind.EVENT}),
+}
 
 
 class FoldedFragment(LedgerModel):
@@ -682,6 +688,8 @@ class FoldedFragment(LedgerModel):
     nothing leaves the ledger silently and no prompt text is repeated. ``edit_verb_event``: a
     verb-only event dropped; its words stay covered. ``requested_edit_negative_respan``: a flagged
     negative narrowed from ``[start, end)`` to the one entity it names, ``[kept_start, kept_end)``.
+    ``edit_connective``: the unflagged relation or event that links the taken object to the
+    replacement of a flagged replace order ("thành", "into") dropped; its words stay covered.
     """
 
     reason: FoldReason
@@ -703,7 +711,7 @@ class FoldedFragment(LedgerModel):
         if self.end <= self.start:
             raise ValueError("folded fragment offsets must identify a non-empty span")
         respan = self.reason == "requested_edit_negative_respan"
-        if self.kind is not (RequirementKind.NEGATIVE if respan else RequirementKind.EVENT):
+        if self.kind not in _FOLDED_KINDS_BY_REASON[self.reason]:
             raise ValueError("the folded kind must be the one the reason folds")
         if respan != (self.kept_start is not None and self.kept_end is not None) or (
             (self.kept_start is None) != (self.kept_end is None)
@@ -2089,16 +2097,22 @@ def flagged_event_spans(
 def repair_raises_edit_command(
     flagged: frozenset[tuple[int, int]], folded: Iterable[FoldedFragment]
 ) -> bool:
-    """True when a repaired ledger folds an event the first reply did not flag ``edit_command``.
+    """True when a repaired ledger folds on an event flag the first reply did not set.
 
-    The fold drops only a flagged event, so a dropped event outside every first-reply flagged
-    span means the repair turned the flag on (decision 561), the same hold as the edit flag of a
-    negative. ``flagged`` is empty when the first reply was unreadable or had no plan.
+    ``edit_verb_event`` drops a flagged event, so a dropped event outside every first-reply
+    flagged span means the repair turned the flag on (decision 561), the same hold as the edit
+    flag of a negative. ``edit_connective`` rests on a flagged event it does not drop (the order
+    naming the taken or added object), so any connective fold with no first-reply flagged event
+    at all is a raise (decision 568; conservative, a miss ends in review, never in a fold).
+    ``flagged`` is empty when the first reply was unreadable or had no plan.
     """
 
     return any(
-        fragment.reason == "edit_verb_event"
-        and not any(start <= fragment.start and fragment.end <= end for start, end in flagged)
+        (
+            fragment.reason == "edit_verb_event"
+            and not any(start <= fragment.start and fragment.end <= end for start, end in flagged)
+        )
+        or (fragment.reason == "edit_connective" and not flagged)
         for fragment in folded
     )
 
@@ -2350,6 +2364,97 @@ def _only_command_words_remain(
     )
 
 
+# Protocol-bound: the kinds that can declare ``depends_on`` on both the taken and the added object,
+# so the only kinds a replace order's connective ("into", "with") can arrive as.
+_CONNECTIVE_KINDS: Final = frozenset({RequirementKind.RELATION, RequirementKind.EVENT})
+
+
+def _edit_connectives(requirements: tuple[BoundRequirement, ...]) -> list[BoundRequirement]:
+    """The unflagged items that only link the taken object to its replacement (decision 568).
+
+    "Đổi bát mì thành bát phở bò": the planner flags the verb but types "thành" as a normal
+    relation (the wire refuses a flag on a relation), so the fold had nothing to drop. Structure
+    only, every miss keeps the item (S27, no word list): an unflagged relation or event tagged
+    ``object_replace`` whose declared dependencies are exactly two entities of its segment, X (taken
+    by a flagged negative) and Y (an ``object_add`` entity no negative takes); a flagged
+    ``object_replace`` command event of the segment depends on X or Y; the item's span overlaps
+    no other item (it holds no thing) and nothing declares a dependency on it. A real relation
+    ("on the table", "next to Y") has another change kind or another dependency set and stays.
+    At most one item folds per (X, Y) pair: when two or more qualify ("with" and "in the same
+    pose"), none does and the ledger stays in review.
+    """
+
+    keyed = {(item.segment.index, item.start, item.end, item.kind): item for item in requirements}
+    negatives = [
+        item
+        for item in requirements
+        if item.provider_authored and item.kind is RequirementKind.NEGATIVE and item.requested_edit
+    ]
+    referenced = {key for item in requirements for key in item.explicit_dependencies or ()}
+
+    def takes(negative: BoundRequirement, target: BoundRequirement) -> bool:
+        return negative.segment.index == target.segment.index and (
+            (negative.start <= target.start and target.end <= negative.end)
+            or (target.start, target.end, target.kind) in (negative.explicit_dependencies or ())
+        )
+
+    candidates: dict[frozenset[tuple[int, int, int, RequirementKind]], list[BoundRequirement]] = {}
+    for item in requirements:
+        dependencies = item.explicit_dependencies
+        if (
+            not item.provider_authored
+            or item.kind not in _CONNECTIVE_KINDS
+            or item.change_kind is not ChangeKind.OBJECT_REPLACE
+            or item.requested_edit
+            or item.edit_command
+            or dependencies is None
+            or len(dependencies) != 2
+            or (item.start, item.end, item.kind) in referenced
+            or any(
+                other is not item
+                and other.segment.index == item.segment.index
+                and other.start < item.end
+                and item.start < other.end
+                for other in requirements
+            )
+        ):
+            continue
+        first = keyed.get((item.segment.index, *dependencies[0]))
+        second = keyed.get((item.segment.index, *dependencies[1]))
+        if (
+            first is None
+            or second is None
+            or first.kind is not RequirementKind.ENTITY
+            or second.kind is not RequirementKind.ENTITY
+        ):
+            continue
+        for taken, added in ((first, second), (second, first)):
+            if (
+                taken is not added
+                and added.change_kind is ChangeKind.OBJECT_ADD
+                and any(takes(negative, taken) for negative in negatives)
+                and not any(takes(negative, added) for negative in negatives)
+                and any(
+                    command.provider_authored
+                    and command.kind is RequirementKind.EVENT
+                    and command.edit_command
+                    and command.change_kind is ChangeKind.OBJECT_REPLACE
+                    and command.segment.index == item.segment.index
+                    and {(end.start, end.end, end.kind) for end in (taken, added)}
+                    & set(command.explicit_dependencies or ())  # the order names X or Y
+                    for command in requirements
+                )
+            ):
+                pair = frozenset(
+                    (item.segment.index, end.start, end.end, end.kind) for end in (taken, added)
+                )
+                candidates.setdefault(pair, []).append(item)
+                break
+    # One connective links one taken object to one replacement. A second item over the same pair
+    # ("in the same pose") may be a real constraint, so no item of a shared pair folds.
+    return [items[0] for items in candidates.values() if len(items) == 1]
+
+
 def fold_edit_fragments(
     original: PromptEnvelope,
     requirements: tuple[BoundRequirement, ...],
@@ -2383,6 +2488,10 @@ def fold_edit_fragments(
       Narrowed to that entity's span (kind, flag and change kind unchanged, no explicit
       binding, as the planner's own clean form); the original span is credited. It stays an
       audited requirement; nothing is exempted (F1, decision 516).
+
+    * ``edit_connective`` (``_edit_connectives``): the one unflagged relation or event linking the
+      taken object to its replacement of a flagged replace order. Dropped, its span credited; two
+      such items over one pair fold neither.
 
     A fold that would leave no requirement is not applied. Everything is decided on the input
     list, never on earlier folds, so the result does not depend on order.
@@ -2481,6 +2590,9 @@ def fold_edit_fragments(
                 explicit_dependencies=None,
                 binding_evidence=None,
             )
+    connectives = _edit_connectives(requirements)
+    change_of.update(dict.fromkeys(connectives, ChangeKind.OBJECT_REPLACE))
+    dropped.extend(connectives)
     if not dropped and not respanned:
         return requirements, credited, ()
     if len(dropped) >= len(requirements):
@@ -2490,7 +2602,7 @@ def fold_edit_fragments(
     for item in dropped:
         folded.append(
             FoldedFragment(
-                reason="edit_verb_event",
+                reason="edit_connective" if item in connectives else "edit_verb_event",
                 kind=item.kind,
                 start=item.start,
                 end=item.end,

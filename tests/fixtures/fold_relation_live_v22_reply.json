@@ -1,0 +1,136 @@
+{
+  "_label": "LIVE Haiku 5.5 output (one real call, prompt revision REQUIREMENT_LEDGER_V22, edit-vn-02 source prompt 'Đổi bát mì trên bàn thành một bát phở bò.'). Copied verbatim from the root checkout .tmp/requal-1031g/probe-reply.json; only this _label key is added. Not a double.",
+  "prompt_revision": "REQUIREMENT_LEDGER_V22",
+  "factory_calls": 1,
+  "failure": null,
+  "ledger_trusted": true,
+  "route": "claude",
+  "model": "claude-haiku-5-5",
+  "calls": 1,
+  "replies": [
+    {
+      "sha256": "af239c8bbeaae14a6640cb467143d3d22ecab7d19990f243fd917f564e04e926",
+      "content": "{\"contract_version\":\"merged-vlm-v1\",\"plan\":{\"requirements\":[{\"segment\":0,\"excerpt\":\"bát mì\",\"kind\":\"entity\",\"change_kind\":\"object_replace\"},{\"segment\":0,\"excerpt\":\"bát mì\",\"kind\":\"negative\",\"change_kind\":\"object_replace\",\"requested_edit\":true},{\"segment\":0,\"excerpt\":\"Đổi\",\"kind\":\"event\",\"change_kind\":\"object_replace\",\"requested_edit\":true,\"depends_on\":[0]},{\"segment\":0,\"excerpt\":\"bàn\",\"kind\":\"entity\",\"change_kind\":\"layout\"},{\"segment\":0,\"excerpt\":\"trên bàn\",\"kind\":\"relation\",\"change_kind\":\"layout\",\"depends_on\":[0,3]},{\"segment\":0,\"excerpt\":\"thành\",\"kind\":\"relation\",\"change_kind\":\"object_replace\",\"depends_on\":[0,6]},{\"segment\":0,\"excerpt\":\"bát phở bò\",\"kind\":\"entity\",\"change_kind\":\"object_add\"},{\"segment\":0,\"excerpt\":\"một\",\"kind\":\"count\",\"change_kind\":\"count\",\"depends_on\":[6]}],\"non_visual\":[]},\"concepts\":[],\"prompt\":\"Thay bát mì trên bàn bằng một bát phở bò.\"}"
+    }
+  ],
+  "model_prompt": "Thay bát mì trên bàn bằng một bát phở bò.",
+  "planner_payload": {
+    "contract_version": "3",
+    "stage": "requirement_planning",
+    "requirements": [
+      {
+        "segment": 0,
+        "kind": "entity",
+        "excerpt": "bát mì",
+        "change_kind": "object_replace"
+      },
+      {
+        "segment": 0,
+        "kind": "negative",
+        "excerpt": "bát mì",
+        "change_kind": "object_replace",
+        "requested_edit": true
+      },
+      {
+        "segment": 0,
+        "kind": "event",
+        "excerpt": "Đổi",
+        "depends_on": [
+          0
+        ],
+        "change_kind": "object_replace",
+        "requested_edit": true
+      },
+      {
+        "segment": 0,
+        "kind": "entity",
+        "excerpt": "bàn",
+        "change_kind": "layout"
+      },
+      {
+        "segment": 0,
+        "kind": "relation",
+        "excerpt": "trên bàn",
+        "depends_on": [
+          0,
+          3
+        ],
+        "change_kind": "layout"
+      },
+      {
+        "segment": 0,
+        "kind": "relation",
+        "excerpt": "thành",
+        "depends_on": [
+          0,
+          6
+        ],
+        "change_kind": "object_replace"
+      },
+      {
+        "segment": 0,
+        "kind": "entity",
+        "excerpt": "bát phở bò",
+        "change_kind": "object_add"
+      },
+      {
+        "segment": 0,
+        "kind": "count",
+        "excerpt": "một",
+        "depends_on": [
+          6
+        ],
+        "change_kind": "count"
+      }
+    ],
+    "non_visual": []
+  },
+  "ledger": {
+    "requirements": [
+      {
+        "kind": "entity",
+        "text": "bát mì",
+        "id": "req_54d8520794afd62b15c32e89"
+      },
+      {
+        "kind": "negative",
+        "text": "bát mì",
+        "id": "req_d6d5c5ae21708bde6a4c2521"
+      },
+      {
+        "kind": "relation",
+        "text": "trên bàn",
+        "id": "req_3ef3c6aa1d5ca300033453f6"
+      },
+      {
+        "kind": "entity",
+        "text": "bàn",
+        "id": "req_778e4f65863701f453c881d6"
+      },
+      {
+        "kind": "relation",
+        "text": "thành",
+        "id": "req_c41e4fa123736ba0716c15d5"
+      },
+      {
+        "kind": "count",
+        "text": "một",
+        "id": "req_60debd6a4d606265acc43206"
+      },
+      {
+        "kind": "entity",
+        "text": "bát phở bò",
+        "id": "req_dd8095018ae66d9bf56f9772"
+      }
+    ],
+    "folded": [
+      {
+        "reason": "edit_verb_event",
+        "kind": "event",
+        "start": 0,
+        "end": 3,
+        "change_kind": "object_replace"
+      }
+    ]
+  }
+}
