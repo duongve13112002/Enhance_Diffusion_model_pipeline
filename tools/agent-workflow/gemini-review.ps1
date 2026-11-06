@@ -14,6 +14,7 @@ param(
 $ErrorActionPreference = 'Stop'
 # Project root = two levels above this script (tools/agent-workflow/).
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+. (Join-Path $root 'scripts\agy-runner\agy-lib.ps1')
 $ws = Join-Path $root ".tmp\agy-work\$Workspace"
 if (-not (Test-Path -LiteralPath $ws -PathType Container)) { throw "Workspace missing: $Workspace" }
 $prompt = [IO.File]::ReadAllText((Join-Path $root $PromptPath))
@@ -54,5 +55,10 @@ if (-not $reason) {
     elseif (-not "$($reply.response)".Trim()) { $reason = 'empty reply' }
     elseif (@($reply.denied_actions).Where({ $_ }).Count -gt 0) { $reason = 'a tool call was denied' }
 }
-if ($reason) { Write-Host "INCOMPLETE ${JobId}: $reason (see $jsonPath)"; exit 2 }
+if ($reason) {
+    $quota = Get-AgyQuotaNotice -StderrPath $errPath
+    if ($quota) { Write-Host $quota }
+    Write-Host "INCOMPLETE ${JobId}: $reason (see $jsonPath)"
+    exit 2
+}
 Write-Host "DONE $JobId -> $jsonPath"

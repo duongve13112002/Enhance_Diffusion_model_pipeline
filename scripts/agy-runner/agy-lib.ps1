@@ -166,6 +166,24 @@ function Assert-AgyIdle {
     throw (Get-AgyBusyMessage -State ([string]$task.State) -JobJsonPath (Join-Path $ProjectRoot '.tmp\agy-jobs\job.json') -LastRunTime $info.LastRunTime -TaskName $TaskName)
 }
 
+# A 429 names only the wait ("Resets in 4h2m59s"), so the window is inferred from it: a wait of at most
+# $ShortWindowHours is the 5-hour window, a longer one the weekly window. $null when no quota error is in the file.
+function Get-AgyQuotaNotice {
+    param(
+        [Parameter(Mandatory = $true)][string]$StderrPath,
+        [datetime]$Now = (Get-Date),
+        [int]$ShortWindowHours = 5
+    )
+    if (-not (Test-Path -LiteralPath $StderrPath)) { return $null }
+    $text = (Get-Content -LiteralPath $StderrPath -Raw) -replace '\s+', ' '
+    if ($text -notmatch 'RESOURCE_EXHAUSTED|quota reached') { return $null }
+    if ($text -notmatch 'Resets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)(?:\.\d+)?s)?') { return 'QUOTA: limit reached, reset time not stated; probe before the next call' }
+    $parts = 1..3 | ForEach-Object { if ($Matches[$_]) { [int]$Matches[$_] } else { 0 } }
+    $wait = New-TimeSpan -Hours $parts[0] -Minutes $parts[1] -Seconds $parts[2]
+    $window = if ($wait.TotalHours -le $ShortWindowHours) { '5-hour window' } else { 'weekly window' }
+    "QUOTA: $window (inferred from the wait), resets in $([int]$wait.TotalHours)h$($wait.Minutes)m at $($Now.Add($wait).ToString('yyyy-MM-dd HH:mm')); probe once before the next call"
+}
+
 # F3/F5: -ExpectFile is a workspace-relative path; refuse anything that could point elsewhere before a
 # job is submitted (empty means no file is expected).
 function Assert-AgyExpectFile {

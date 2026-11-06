@@ -47,4 +47,8 @@ try {
 } finally {
     Remove-Item -LiteralPath $sent -Force -ErrorAction SilentlyContinue
 }
-if ($code) { exit $code }
+if ($code) {
+    $quota = Get-AgyQuotaNotice -StderrPath (Join-Path $root ".tmp\agy-work\_results\$JobId.stderr.txt")
+    if ($quota) { Write-Host $quota }
+    exit $code
+}
