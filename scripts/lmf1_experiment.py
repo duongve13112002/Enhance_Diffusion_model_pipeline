@@ -417,12 +417,15 @@ def row_counts(
         registered = registered_count(profile, arm, units)
         missing = sorted(set(units) - recorded)
         unregistered = sorted(recorded - set(units))
+        # A lost unit has a record file but no reply: the ledger paid for it, nothing was kept.
+        lost = sorted(unit for unit in recorded if evidence[arm][unit].get("lost") is True)
         counts[arm] = {
             "registered": registered,
             "recorded": len(recorded),
             "missing": missing,
+            "lost": lost,
             "unregistered": unregistered,
-            "complete": len(units) == registered and not missing and not unregistered,
+            "complete": len(units) == registered and not missing and not lost and not unregistered,
         }
     return counts
 
@@ -529,12 +532,39 @@ class UnitOutcome:
     fatal: bool = False
 
 
+UNIT_RECORDED: Final = "recorded"
+UNIT_LOST: Final = "lost"
+
+
 @dataclass(slots=True)
 class RunSummary:
     done: list[str] = field(default_factory=list)
+    # Units that already had a record file (not run again) and units the ledger holds a call for
+    # that have no record (reported lost, no call made).
+    skipped: list[str] = field(default_factory=list)
+    lost: list[str] = field(default_factory=list)
     failures: int = 0
     consecutive: int = 0
     stopped: str | None = None
+
+
+def lost_outcome(unit: str, arm: str, call_id_held: str) -> UnitOutcome:
+    """The record of a unit whose call the ledger already holds but whose reply was never kept.
+
+    It is not a provider failure and no call is made for it: a repeat of the id is refused before
+    any request, so a retry could only overwrite a good paid reply with a failure."""
+
+    return UnitOutcome(
+        unit,
+        False,
+        {
+            "arm": arm,
+            "unit": unit,
+            "lost": True,
+            "lost_reason": "the ledger holds this unit's call id and no record file exists",
+            "ledger_call_id": call_id_held,
+        },
+    )
 
 
 async def run_units(
@@ -547,13 +577,26 @@ async def run_units(
     calls_per_unit: int,
     max_consecutive_failures: int,
     keep: Callable[[UnitOutcome], None],
+    classify: Callable[[str], UnitOutcome | str | None],
 ) -> RunSummary:
     """Run ``units`` one at a time. The counter is read before every unit; a unit that could
-    cross ``cap`` or the stage limit is never started; three failures in a row stop the run."""
+    cross ``cap`` or the stage limit is never started; three failures in a row stop the run.
+
+    ``classify`` is the resume rule: ``UNIT_RECORDED`` skips a unit that already has a record
+    file, a ``UnitOutcome`` (see ``lost_outcome``) is kept as is without a call, ``None`` runs it.
+    Neither of the first two touches the counter or the failure streak."""
 
     summary = RunSummary()
     start = spent()
     for unit in units:
+        decision = classify(unit)
+        if decision == UNIT_RECORDED:
+            summary.skipped.append(unit)
+            continue
+        if isinstance(decision, UnitOutcome):
+            keep(decision)
+            summary.lost.append(unit)
+            continue
         used = spent()
         if used + calls_per_unit > cap:
             summary.stopped = f"call cap {cap} would be crossed"
@@ -1067,7 +1110,8 @@ def run_verdict(
 ) -> dict[str, Any]:
     """Decision 579: ``pass``, ``incomplete``, ``narrow_miss`` or ``miss`` (rule fixed before the
     run). A run-1 profile has no rule and reports no verdict. An arm short of its registered rows
-    is ``incomplete`` whatever the recorded rows scored."""
+    is ``incomplete`` unless a miss is already decided: a gated threshold missed beyond the verdict
+    width, or a false authority above the allowed count, cannot be undone by the missing rows."""
 
     rule = profile.verdict
     if rule is None:
@@ -1076,7 +1120,15 @@ def run_verdict(
     gaps = threshold_gaps(result, profile)
     false_authority = false_authority_counts(result)
     missed = [name for name in gated if met[name] is False]
-    if not rows_complete or any(value is None for value in met.values()):
+    decided_miss = bool(missed) and (
+        max(false_authority.values()) > rule.narrow_miss_max_false_authority
+        or any(
+            (gap := gaps.get(name)) is not None and gap > rule.narrow_miss_points for name in missed
+        )
+    )
+    if decided_miss:
+        verdict = "miss"
+    elif not rows_complete or any(value is None for value in met.values()):
         verdict = "incomplete"
     elif not missed:
         verdict = "pass"
@@ -1111,6 +1163,31 @@ def latency_seconds(units: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
         "units": len(seconds),
         "median_seconds": round(median, 3),
         "p95_seconds": round(seconds[rank - 1], 3),
+    }
+
+
+def reply_summary(units: Mapping[str, Mapping[str, Any]]) -> dict[str, int]:
+    """How the scored replies of a planner arm were reached: scored (an accepted reply), repaired
+    (the accepted attempt was the strict repair), untrusted (the ledger did not reach ``trusted``
+    coverage), the unusable units and the lost ones (call paid, no reply kept)."""
+
+    scored = [unit for unit in units.values() if unit.get("accepted_sha256") is not None]
+    repaired = [
+        unit
+        for unit in scored
+        if any(
+            attempt.get("attempt") == "repair" and attempt.get("outcome") == "succeeded"
+            for attempt in unit.get("attempts", ())
+        )
+    ]
+    return {
+        "units": len(units),
+        "scored": len(scored),
+        "repaired": len(repaired),
+        "untrusted": sum(1 for unit in scored if unit.get("coverage") != "trusted"),
+        "repaired_untrusted": sum(1 for unit in repaired if unit.get("coverage") != "trusted"),
+        "unusable": len(units) - len(scored),
+        "lost": sum(1 for unit in units.values() if unit.get("lost") is True),
     }
 
 
@@ -1206,12 +1283,11 @@ def build_report(
         metrics["merged"] = scoring.score_merged(list(inputs.merged), plans, verdicts)
     stab = evidence.get("h_stab", {})
     t8_rows: dict[str, int] | None = None
+    unpaired: list[str] = []
     if stab:
+        # A stability unit with no H-real reading cannot be compared. It is left out of T8 and named
+        # in the report, and the arm reads incomplete (below), so T8 never shrinks without a trace.
         unpaired = sorted(unit for unit in stab if unit not in predictions)
-        if unpaired:
-            # A stability unit with no H-real reading cannot be compared; skipping it would shrink
-            # T8 without a trace.
-            raise Lmf1Error(f"{len(unpaired)} stability unit(s) have no H-real pair: {unpaired}")
         repeats = {
             unit: [
                 predictions[unit],
@@ -1223,16 +1299,21 @@ def build_report(
                 ),
             ]
             for unit, record in stab.items()
+            if unit in predictions
         }
         metrics["stability"] = scoring.score_stability([rows[u] for u in repeats], repeats)
         t8_rows = {
             "paired_rows": len(repeats),
             "requested_rows": profile.h_stab_rows,
             "rows_without_two_readings": metrics["stability"]["rows_without_two_readings"],
+            "unpaired_units": unpaired,
         }
     thresholds = scoring.evaluate_thresholds(metrics, profile.thresholds.model_dump())
     gated = {name: thresholds[name]["met"] for name in profile.gated}
     counts = row_counts(profile, inputs, evidence)
+    if unpaired and "h_stab" in counts:
+        counts["h_stab"]["unpaired"] = unpaired
+        counts["h_stab"]["complete"] = False
     complete = rows_complete(counts, gated_arms(profile)) and all(
         value is not None for value in gated.values()
     )
@@ -1254,9 +1335,14 @@ def build_report(
         "t8_rows": t8_rows,
         "arms_run": arms_run,
         "row_counts": counts,
+        "replies": {arm: reply_summary(evidence[arm]) for arm in PLANNER_ARMS if arm in evidence},
         "manifest_sha256": inputs.manifest_sha256,
         "calls": {
+            # ``spent`` is the ledger count of record: it holds the compile-only probe and the
+            # lost units too, so the pool figure below is true. ``evidence_attempts`` is what the
+            # unit records account for; the difference is a call whose reply was never kept.
             "recorded_attempts": spent,
+            "evidence_attempts": recorded_calls(evidence),
             "cap": profile.max_billed_calls,
             "pool_563_used_before": profile.pool_563_used_before,
             "pool_563_total": profile.pool_563_total,
@@ -1349,9 +1435,65 @@ def _refuse_local_qwen_async(_deadline: float, _cleanup: float) -> Any:
 
 
 def write_unit(directory: Path, arm: str, outcome: UnitOutcome) -> None:
+    """Write one unit record; an existing record is never overwritten (a paid reply is evidence)."""
+
     target = directory / arm
     target.mkdir(parents=True, exist_ok=True)
-    (target / f"{outcome.unit}.json").write_text(canonical(outcome.evidence), encoding="utf-8")
+    try:
+        with (target / f"{outcome.unit}.json").open("x", encoding="utf-8") as handle:
+            handle.write(canonical(outcome.evidence))
+    except FileExistsError:
+        raise Lmf1Error(f"{arm}/{outcome.unit}: a record exists and is never overwritten") from None
+
+
+def report_spent(root: Path, profile: Lmf1Profile, evidence: Mapping[str, Any]) -> int:
+    """The calls the report charges to the pool: the experiment ledger's count (the compile-only
+    probe and any lost unit included), never less than what the unit records show. Offline: it
+    loads the checked runtime profile but reads no credential."""
+
+    resolved = resolve_settings(root, profile)
+    try:
+        return max(ledger_spent(resolved), recorded_calls(evidence))
+    finally:
+        inside(root, profile.runtime_profile_path).unlink(missing_ok=True)
+
+
+def ledger_call_ids(resolved: Any) -> frozenset[str]:
+    """Call ids the experiment ledger holds a reservation for (read only)."""
+
+    from image_correction.claude_call_ledger import read_ledger_call_ids
+
+    claude = resolved.settings.claude
+    path = inside(Path(resolved.project_paths.root), claude.ledger.path)
+    return read_ledger_call_ids(path, claude.ledger)
+
+
+def resume_rule(
+    directory: Path,
+    arm: str,
+    held: frozenset[str],
+    owns: Callable[[str, str], bool],
+) -> Callable[[str], UnitOutcome | str | None]:
+    """The resume decision of one unit: a record file exists (skip), no record but the ledger holds
+    a call id the unit owns (lost, no call), else run it. ``owns(unit, call_id)`` is the id rule."""
+
+    def classify(unit: str) -> UnitOutcome | str | None:
+        if (directory / arm / f"{unit}.json").exists():
+            return UNIT_RECORDED
+        held_id = next((call_id for call_id in sorted(held) if owns(unit, call_id)), None)
+        return None if held_id is None else lost_outcome(unit, arm, held_id)
+
+    return classify
+
+
+def planner_owns(arm: str) -> Callable[[str, str], bool]:
+    from image_correction.claude_requirement_provider import planner_call_id_prefix
+
+    return lambda unit, call_id: call_id.startswith(planner_call_id_prefix(f"lmf1-{arm}-{unit}"))
+
+
+def claude_owns(arm: str) -> Callable[[str, str], bool]:
+    return lambda unit, call_id: call_id == f"lmf1-{arm}-{unit}"
 
 
 async def run_h_real(
@@ -1383,6 +1525,7 @@ async def run_h_real(
             calls_per_unit=1,
             max_consecutive_failures=profile.max_consecutive_failures,
             keep=lambda outcome: write_unit(directory, arm, outcome),
+            classify=resume_rule(directory, arm, ledger_call_ids(resolved), planner_owns(arm)),
         )
     finally:
         planner._primary.complete = original
@@ -1545,6 +1688,7 @@ async def run_claude_arm(
             calls_per_unit=1,
             max_consecutive_failures=profile.max_consecutive_failures,
             keep=lambda outcome: write_unit(directory, arm, outcome),
+            classify=resume_rule(directory, arm, ledger_call_ids(resolved), claude_owns(arm)),
         )
     finally:
         inside(root, profile.runtime_profile_path).unlink(missing_ok=True)
@@ -1575,7 +1719,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if arguments.command == "report":
         evidence = read_evidence(directory)
-        report = build_report(profile, inputs, evidence, spent=recorded_calls(evidence))
+        spent = report_spent(root, profile, evidence)
+        report = build_report(profile, inputs, evidence, spent=spent)
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "lmf1-report.json").write_text(canonical(report), encoding="utf-8")
         keys = ("passed", "complete", "verdict", "arms_run", "calls")
@@ -1638,7 +1783,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         )
     print(
-        json.dumps({"done": summary.done, "failures": summary.failures, "stopped": summary.stopped})
+        json.dumps(
+            {
+                "done": summary.done,
+                "skipped_with_record": summary.skipped,
+                "lost_not_called": summary.lost,
+                "failures": summary.failures,
+                "stopped": summary.stopped,
+            }
+        )
     )
     return 0
 

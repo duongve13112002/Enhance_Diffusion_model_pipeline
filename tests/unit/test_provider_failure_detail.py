@@ -20,7 +20,11 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from image_correction.claude_requirement_provider import ClaudeRequirementPlannerProvider
+from image_correction.claude_call_ledger import read_ledger_call_ids
+from image_correction.claude_requirement_provider import (
+    ClaudeRequirementPlannerProvider,
+    planner_call_id_prefix,
+)
 from image_correction.requirement_ledger import (
     PROVIDER_FAILURE_DETAIL_PATTERN,
     PlannerAttemptEvidence,
@@ -29,6 +33,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.requirement_planner import PlannerProviderError, provider_failure_detail
 from tests.unit.claude_fixtures import DUMMY_KEY, FakeClient, client, message, request
+from tests.unit.claude_fixtures import settings as claude_settings
 from tests.unit.test_claude_roles import service
 from tests.unit.test_requirement_planner import invocation, valid_payload
 
@@ -100,6 +105,19 @@ async def test_a_second_plan_of_the_same_request_fails_fast_and_says_why(tmp_pat
     assert attempt.outcome is PlannerAttemptOutcome.PROVIDER_FAILURE
     assert attempt.provider_failure_detail == "ClaudeLedgerError"
     assert attempt.model_dump(mode="json")["provider_failure_detail"] == "ClaudeLedgerError"
+
+
+@pytest.mark.asyncio
+async def test_the_ledger_call_ids_are_the_ones_a_resume_looks_for(tmp_path: Path) -> None:
+    fake = FakeClient(message(valid_payload()))
+    transport, ledger, _ = client(tmp_path, fake=fake)
+    one = invocation(allow_cloud=True)
+    await service(ClaudeRequirementPlannerProvider(transport)).plan(one)
+    held = read_ledger_call_ids(ledger._path, claude_settings().ledger)
+    assert held == {f"{planner_call_id_prefix(one.request_id)}normal"}
+    absent = tmp_path / "absent.sqlite3"
+    assert read_ledger_call_ids(absent, claude_settings().ledger) == frozenset()
+    assert not absent.exists()  # a read never creates a ledger
 
 
 @pytest.mark.asyncio

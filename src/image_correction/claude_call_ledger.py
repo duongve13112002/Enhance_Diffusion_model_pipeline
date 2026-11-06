@@ -1385,6 +1385,28 @@ def read_ledger_state_counts(
     return {(str(role), str(state)): int(total) for role, state, total in rows}
 
 
+def read_ledger_call_ids(path: Path, settings: ClaudeLedgerSettings) -> frozenset[str]:
+    """Read-only call ids the ledger file at ``path`` holds a reservation for; empty when absent.
+
+    An operator resume uses it to tell a unit whose call the ledger already holds (a repeat of the
+    id is refused before any request) from a unit that never started. Same driver chokepoint and
+    ``mode=ro`` opening as ``read_ledger_state_counts``.
+    """
+
+    if not path.exists():
+        return frozenset()
+    driver = SqliteDriver(settings.sqlite_policy())
+    with closing(
+        driver.connect(
+            f"{path.as_uri()}?mode=ro",
+            uri=True,
+            timeout=bounded_wait(milliseconds_to_seconds(settings.busy_timeout_ms)),
+        )
+    ) as connection:
+        rows = connection.execute("SELECT call_id FROM claude_call_reservations").fetchall()
+    return frozenset(str(call_id) for (call_id,) in rows)
+
+
 def _receipt_record(receipt_json: object) -> dict[str, object] | None:
     """The stored receipt as an object, or ``None`` when it is absent, malformed or too deep."""
 

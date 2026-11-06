@@ -35,6 +35,12 @@ from image_correction.requirement_planner import (
 from image_correction.secrets import SecretLoadError
 
 
+def planner_call_id_prefix(request_id: str) -> str:
+    """Every Claude planner call id of one request starts with this (the attempt follows it)."""
+
+    return f"claude-planner:{hashlib.sha256(request_id.encode()).hexdigest()}:"
+
+
 def claude_planner_descriptor(model_id: str) -> PlannerProviderDescriptor:
     return PlannerProviderDescriptor(
         provider_id=CLAUDE_PROVIDER_ID,
@@ -71,10 +77,9 @@ class ClaudeRequirementPlannerProvider:
         )
         if not invocation.allow_cloud or attempt not in permitted:
             raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
-        request_identity = hashlib.sha256(invocation.request_id.encode()).hexdigest()
         request = ClaudeStageRequest(
             role="planner",
-            call_id=f"claude-planner:{request_identity}:{attempt.value}",
+            call_id=f"{planner_call_id_prefix(invocation.request_id)}{attempt.value}",
             prompt_revision=prompt.prompt_revision,
             system_text=prompt.system_text,
             user_text=prompt.user_text,
@@ -125,10 +130,9 @@ class ClaudeRequirementPlannerProvider:
             or prompt.stage != ORDER_CHECK_STAGE
         ):
             raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
-        request_identity = hashlib.sha256(request_id.encode()).hexdigest()
         request = ClaudeStageRequest(
             role="planner",
-            call_id=f"claude-planner:{request_identity}:fold-order-{attempt}",
+            call_id=f"{planner_call_id_prefix(request_id)}fold-order-{attempt}",
             prompt_revision=prompt.prompt_revision,
             system_text=prompt.system_text,
             user_text=prompt.user_text,

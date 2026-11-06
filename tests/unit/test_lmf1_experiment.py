@@ -236,6 +236,8 @@ def _run(
     stage: int,
     failures: int = 3,
     fatal: set[str] | None = None,
+    classify: Callable[[str], harness.UnitOutcome | str | None] = lambda unit: None,
+    kept: list[harness.UnitOutcome] | None = None,
 ) -> tuple[harness.RunSummary, list[str]]:
     seen: list[str] = []
 
@@ -253,7 +255,8 @@ def _run(
             stage_limit=stage,
             calls_per_unit=1,
             max_consecutive_failures=failures,
-            keep=lambda outcome: None,
+            keep=lambda outcome: kept.append(outcome) if kept is not None else None,
+            classify=classify,
         )
     )
     return summary, seen
@@ -781,7 +784,7 @@ def test_rows_narrows_every_arm_to_the_named_unit(
 
     async def fake(*args: Any, **kwargs: Any) -> Any:
         seen.append(list(kwargs["units"]))
-        return SimpleNamespace(done=[], failures=[], stopped=None)
+        return SimpleNamespace(done=[], skipped=[], lost=[], failures=[], stopped=None)
 
     monkeypatch.setattr(harness, "run_h_real", fake)
     monkeypatch.setattr(harness, "run_claude_arm", fake)
@@ -846,6 +849,7 @@ def test_the_report_labels_t8_as_the_paired_rows_beside_the_requested_count(
         "paired_rows": 15,
         "requested_rows": 15,
         "rows_without_two_readings": 0,
+        "unpaired_units": [],
     }
 
 
@@ -857,14 +861,149 @@ def test_the_report_has_no_t8_label_when_the_stability_arm_did_not_run(
     assert harness.build_report(two, inputs, evidence, spent=140)["t8_rows"] is None
 
 
-def test_the_report_refuses_a_stability_unit_without_its_h_real_pair(
+def test_a_stability_unit_without_its_h_real_pair_reads_incomplete_and_is_named(
     two: harness.Lmf1Profile, inputs: harness.Inputs
 ) -> None:
     evidence = _full_run_two_evidence(two, inputs)
     unit = harness.select_h_stab(inputs, two)[0]
     del evidence["h_real"][unit]
-    with pytest.raises(harness.Lmf1Error, match="no H-real pair"):
-        harness.build_report(two, inputs, evidence, spent=140)
+    report = harness.build_report(two, inputs, evidence, spent=140)  # no longer raises
+    assert report["t8_rows"]["unpaired_units"] == [unit]
+    assert report["t8_rows"]["paired_rows"] == two.h_stab_rows - 1
+    assert report["row_counts"]["h_stab"]["unpaired"] == [unit]
+    assert report["row_counts"]["h_stab"]["complete"] is False
+    assert report["complete"] is False and report["passed"] is False
+    assert report["verdict"] in {"incomplete", "miss"}  # a decided miss may stand; never a pass
+
+
+def test_a_lost_unit_is_counted_as_lost_and_the_arm_is_not_complete(
+    two: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    evidence = _full_run_two_evidence(two, inputs)
+    unit = harness.select_h_stab(inputs, two)[-1]
+    evidence["h_real"][unit] = harness.lost_outcome(
+        unit, "h_real", "claude-planner:x:normal"
+    ).evidence
+    counts = harness.row_counts(two, inputs, evidence)
+    assert counts["h_real"]["lost"] == [unit] and counts["h_real"]["complete"] is False
+    assert counts["h_real"]["missing"] == []
+    report = harness.build_report(two, inputs, evidence, spent=140)
+    assert report["complete"] is False and report["passed"] is False
+    assert report["replies"]["h_real"]["lost"] == 1
+    # A lost unit makes no call, so it adds no attempts to the records; the ledger count stays.
+    assert report["calls"]["recorded_attempts"] == 140
+    assert report["calls"]["evidence_attempts"] == harness.recorded_calls(evidence)
+    assert report["calls"]["pool_563_used_after"] == two.pool_563_used_before + 140
+
+
+def test_the_reply_summary_counts_repaired_untrusted_unusable_and_lost() -> None:
+    def record(
+        accepted: bool, kinds: tuple[str, ...], coverage: str, lost: bool = False
+    ) -> dict[str, Any]:
+        attempts = [
+            {"attempt": kind, "outcome": "succeeded" if n == len(kinds) - 1 and accepted else "x"}
+            for n, kind in enumerate(kinds)
+        ]
+        return {
+            "attempts": attempts,
+            "accepted_sha256": "ab" if accepted else None,
+            "coverage": coverage,
+            **({"lost": True} if lost else {}),
+        }
+
+    units = {
+        "plain": record(True, ("normal",), "trusted"),
+        "fixed": record(True, ("normal", "repair"), "trusted"),
+        "fixed_open": record(True, ("normal", "repair"), "needs_review"),
+        "open": record(True, ("normal",), "needs_review"),
+        "failed": record(False, ("normal", "repair"), "needs_review"),
+        "gone": record(False, (), "needs_review", lost=True),
+    }
+    assert harness.reply_summary(units) == {
+        "units": 6,
+        "scored": 4,
+        "repaired": 2,
+        "untrusted": 2,
+        "repaired_untrusted": 1,
+        "unusable": 2,
+        "lost": 1,
+    }
+
+
+def test_a_miss_beyond_the_width_stays_a_miss_while_rows_are_short(
+    three: harness.Lmf1Profile,
+) -> None:
+    gated = three.gated
+    short = functools.partial(harness.run_verdict, rows_complete=False)
+    # Decided: T5 recall 50 % is far beyond the 5 point width; more rows cannot undo it.
+    far = _results(T5={"met": False, "recall": 0.5, "precision": 1.0})
+    assert short(three, far, gated)["verdict"] == "miss"
+    # A false authority is a miss at once, whatever the missed rate.
+    unsafe = _results(T1={"met": False, "false_authority": 1, "unusable_rows": 0})
+    assert short(three, unsafe, gated)["verdict"] == "miss"
+    # A miss inside the width could still change with the missing rows: incomplete.
+    near = _results(T3={"met": False, "uncovered_agreement": 0.93})
+    assert short(three, near, gated)["verdict"] == "incomplete"
+    assert short(three, _results(), gated)["verdict"] == "incomplete"
+    # With all rows the same results keep their rule.
+    full = functools.partial(harness.run_verdict, rows_complete=True)
+    assert full(three, far, gated)["verdict"] == "miss"
+    assert full(three, near, gated)["verdict"] == "narrow_miss"
+
+
+def test_write_unit_never_overwrites_a_record(tmp_path: Path) -> None:
+    first = harness.UnitOutcome("u1", True, {"arm": "h_real", "unit": "u1", "content": "paid"})
+    harness.write_unit(tmp_path, "h_real", first)
+    second = harness.UnitOutcome("u1", False, {"arm": "h_real", "unit": "u1", "error": "later"})
+    with pytest.raises(harness.Lmf1Error, match="never overwritten"):
+        harness.write_unit(tmp_path, "h_real", second)
+    assert json.loads((tmp_path / "h_real" / "u1.json").read_text(encoding="utf-8")) == (
+        first.evidence
+    )
+
+
+def test_the_resume_rule_skips_a_record_and_reports_a_held_id_without_a_record(
+    tmp_path: Path,
+) -> None:
+    from image_correction.claude_requirement_provider import planner_call_id_prefix
+
+    recorded = harness.UnitOutcome("u1", True, {"arm": "h_real", "unit": "u1"})
+    harness.write_unit(tmp_path, "h_real", recorded)
+    held = frozenset(
+        {
+            f"{planner_call_id_prefix('lmf1-h_real-u2')}normal",
+            f"{planner_call_id_prefix('lmf1-h_real-u1')}normal",
+        }
+    )
+    classify = harness.resume_rule(tmp_path, "h_real", held, harness.planner_owns("h_real"))
+    assert classify("u1") == harness.UNIT_RECORDED  # the record wins; the ledger is not asked
+    lost = classify("u2")
+    assert isinstance(lost, harness.UnitOutcome) and lost.usable is False and not lost.fatal
+    assert lost.evidence["lost"] is True and lost.evidence["ledger_call_id"] in held
+    assert "error" not in lost.evidence  # never reported as a provider failure
+    assert classify("u3") is None  # never started: run it
+    # Another unit whose name merely starts the same is not the held one.
+    assert (
+        harness.resume_rule(tmp_path, "h_real", held, harness.planner_owns("h_real"))("u") is None
+    )
+    batch = harness.resume_rule(
+        tmp_path, "h_batch", frozenset({"lmf1-h_batch-b11"}), harness.claude_owns("h_batch")
+    )
+    assert batch("b1") is None and isinstance(batch("b11"), harness.UnitOutcome)
+
+
+def test_the_runner_skips_a_recorded_unit_and_keeps_a_lost_one_without_a_call() -> None:
+    counter = _Counter()
+    lost = harness.lost_outcome("b", "h_real", "claude-planner:x:normal")
+    kept: list[harness.UnitOutcome] = []
+    rule: dict[str, harness.UnitOutcome | str | None] = {"a": harness.UNIT_RECORDED, "b": lost}
+    summary, seen = _run(
+        ["a", "b", "c"], {}, counter, cap=150, stage=10, classify=rule.get, kept=kept
+    )
+    assert seen == ["c"] and counter.value == 1  # only "c" spent a call
+    assert summary.skipped == ["a"] and summary.lost == ["b"] and summary.done == ["c"]
+    assert summary.failures == 0 and summary.consecutive == 0 and summary.stopped is None
+    assert kept[0] is lost and [outcome.unit for outcome in kept] == ["b", "c"]
 
 
 def test_the_planner_arm_stage_composes_the_runtime_of_its_own_arm(
@@ -902,6 +1041,7 @@ def test_the_planner_arm_stage_composes_the_runtime_of_its_own_arm(
     monkeypatch.setattr(harness, "compose", compose)
     monkeypatch.setattr(harness, "execute_planner_unit", execute)
     monkeypatch.setattr(harness, "ledger_spent", lambda resolved: spent())
+    monkeypatch.setattr(harness, "ledger_call_ids", lambda resolved: frozenset())
     units = harness.select_h_effort(inputs, two)[:3]
     summary = asyncio.run(
         harness.run_h_real(
