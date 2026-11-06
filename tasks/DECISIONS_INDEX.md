@@ -130,7 +130,7 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 578 | 2026-11-06 | Second labeller, other-family passes: Gemini via agy, never GPT-OSS. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | LMF-1 labels |
 | 579 | 2026-11-06 | "Ok nha theo 2 lời đề nghị" (1A): LMF run 2 narrow miss, 0 false authority -> cut over, unsure -> review, shortfall reported. | applied: pending | T-LANG-MODEL-FIRST |
 | 580 | 2026-11-06 | Same answer (2A): run 2 adds a Haiku planner effort-low arm (~40 pool-563 calls); default moves only if quality holds. | applied: pending | T-LANG-MODEL-FIRST |
-| 581 | 2026-11-06 | Code to target, no waiting; save usage, best quality; Antigravity supports first. | applied: pending | agy routing |
+| 581 | 2026-11-06 | Code to target, no wait; save usage, best quality; agy first. | applied: pending | agy routing |
 | 571 | 2026-11-06 | Option A: Haiku `cross_check` via overlay; L40S `off` until the 27B checker passes probe 4 there. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | T-FOLD-RISKS |
 | 570 | 2026-11-06 | Option A: gates pass -> `edit_fold_check` `cross_check` in Haiku/L40S only; 2B `off`. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | T-FOLD-RISKS |
 | 569 | 2026-11-06 | Option A: adjacent participle = depiction, separated = order; V02 on a pre-registered set. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | T-FOLD-RISKS |
