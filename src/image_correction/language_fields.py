@@ -751,6 +751,11 @@ def ledger_segment_decisions(
     ``requirement_segments`` maps a ledger requirement id to its prompt segment (the caller derives
     it from the requirement's source span); ``verdicts`` are the second reader's answers by
     requirement id. A ledger with no record (``off``, or a reply without fields) earns nothing.
+
+    Fail closed on placement: a ledger requirement that has no segment (no exact offsets, or a
+    span across two segments) may belong to any segment and its reader answer cannot be bound to
+    one, so while any requirement is unplaced no segment has a reader and none earns non-removal
+    authority.
     """
 
     record = ledger.language_fields
@@ -760,13 +765,18 @@ def ledger_segment_decisions(
     by_segment: dict[int, list[str]] = {}
     for requirement_id, segment in requirement_segments.items():
         by_segment.setdefault(segment, []).append(requirement_id)
+    all_placed = all(item.id in requirement_segments for item in ledger.requirements)
     return {
         shape.segment: segment_authority(
             mode=mode,
             shape=SegmentShape(shape.shape),
             produced_by=produced_by,
             listed=listed,
-            reader=reader_verdict(verdicts, by_segment.get(shape.segment, ())),
+            reader=(
+                reader_verdict(verdicts, by_segment.get(shape.segment, ()))
+                if all_placed
+                else ReaderVerdict.ABSENT
+            ),
         )
         for shape in record.shapes
     }

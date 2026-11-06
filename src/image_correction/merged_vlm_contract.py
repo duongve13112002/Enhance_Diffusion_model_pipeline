@@ -48,6 +48,7 @@ from image_correction.requirement_ledger import (
     untyped_planner_segments,
 )
 from image_correction.requirement_planner import (
+    _PLANNER_FIELDS_TEXT,
     PlannerImage,
     render_requirement_planner_prompt_for_envelopes,
 )
@@ -187,6 +188,32 @@ def _planner_rules_head(language_fields: bool) -> str:
 MERGED_VLM_TEMPLATE_SHA256: Final = hashlib.sha256(
     f"{MERGED_VLM_TEMPLATE_ID}\0{_SYSTEM_WITH_PLAN}\0{_SYSTEM_WITHOUT_PLAN}".encode()
 ).hexdigest()
+# The digest of ``merged_vlm_v02``: the v01 system texts plus what makes v02 differ, the wire
+# revision of the plan schema and the language-field instruction appended to the planner rules.
+MERGED_VLM_TEMPLATE_SHA256_V2: Final = hashlib.sha256(
+    (
+        f"{MERGED_VLM_TEMPLATE_ID_V2}\0{_SYSTEM_WITH_PLAN}\0{_SYSTEM_WITHOUT_PLAN}\0"
+        f"{planner_wire_schema_revision(True)}\0{_PLANNER_FIELDS_TEXT}"
+    ).encode()
+).hexdigest()
+
+
+def merged_template_sha256(language_fields: bool) -> str:
+    """The digest of the template ``merged_template_id(language_fields)`` renders."""
+
+    return MERGED_VLM_TEMPLATE_SHA256_V2 if language_fields else MERGED_VLM_TEMPLATE_SHA256
+
+
+def template_identity(prompt_revision: str) -> tuple[str, str]:
+    """(id, digest) of a rendered template, from the revision the request actually carried.
+
+    An unknown revision is refused: evidence never names a template it cannot bind to a digest.
+    """
+
+    for language_fields in (False, True):
+        if merged_template_id(language_fields) == prompt_revision:
+            return prompt_revision, merged_template_sha256(language_fields)
+    raise ValueError("merged VLM template revision is unknown")
 
 
 class MergedReplyError(ValueError):
@@ -662,8 +689,8 @@ def validate_merged_payload(
 
 
 def _validate_plan(plan: object, *, language_fields: bool = False) -> RequirementPlannerPayload:
-    # The wire-v7 ``clarification`` is the one optional key (wire-v8 and later add ``language``); every
-    # other key set is refused.
+    # The wire-v7 ``clarification`` is the one optional key (wire-v8 and later add ``language``);
+    # every other key set is refused.
     optional = {"clarification", "language"} if language_fields else {"clarification"}
     if not isinstance(plan, dict) or set(plan) - optional != {
         "requirements",
@@ -783,6 +810,7 @@ __all__ = [
     "MERGED_VLM_TEMPLATE_ID",
     "MERGED_VLM_TEMPLATE_ID_V2",
     "MERGED_VLM_TEMPLATE_SHA256",
+    "MERGED_VLM_TEMPLATE_SHA256_V2",
     "ConceptDecision",
     "ConceptJudgement",
     "MergedReply",
@@ -796,9 +824,11 @@ __all__ = [
     "build_merged_request",
     "kept_concept_ids",
     "merged_template_id",
+    "merged_template_sha256",
     "parse_merged_reply",
     "project_merged_reply_schema",
     "render_merged_request",
+    "template_identity",
     "text_is_safe",
     "validate_merged_payload",
 ]

@@ -118,31 +118,16 @@ def _polarity_branches(excerpt: dict[str, Any]) -> list[tuple[dict[str, Any], li
     ]
 
 
-def _count_branches(
-    excerpt: dict[str, Any], *, discriminated: bool
-) -> list[tuple[dict[str, Any], list[str]]]:
+def _count_branches(excerpt: dict[str, Any]) -> list[tuple[dict[str, Any], list[str]]]:
     """No count; a single-valued count; a range. Every count field of a state is required there.
 
-    ``discriminated=False`` is the pre-registered fallback: the v8 flat optional count fields (a
-    complexity fallback if the provider refuses the full product; the local check then refuses a
-    partial group with ``count_incomplete``).
+    The pre-registered 8-branch fallback (count group left flat) is gone: its flat count group
+    is five optional properties in each of its branches, which the provider refuses as well
+    (58 optional parameters against the limit of 24; part 5c).
     """
 
     unit = {"type": "string", "enum": list(get_args(CountUnitName))}
     quote = dict(excerpt)
-    if not discriminated:
-        return [
-            (
-                {
-                    "count_basis": {"type": "string", "enum": list(get_args(CountBasisName))},
-                    "count_value": _count_value(),
-                    "count_value_high": _count_value(),
-                    "count_unit": unit,
-                    "count_quote": quote,
-                },
-                [],
-            )
-        ]
     single_bases = [item for item in get_args(CountBasisName) if item != RANGE_COUNT_BASIS]
     single = {
         "count_basis": {"type": "string", "enum": single_bases},
@@ -160,16 +145,22 @@ def _count_branches(
     return [({}, []), (single, list(single)), (ranged, list(ranged))]
 
 
-def _image_branches(excerpt: dict[str, Any]) -> list[tuple[dict[str, Any], list[str]]]:
+def _image_branches(
+    excerpt: dict[str, Any], *, independent: bool
+) -> list[tuple[dict[str, Any], list[str]]]:
     """No image reference; or an index and its quote together.
 
     The index is an integer ``enum`` 1..N, not a ``minimum``: an enum survives the provider
     projection, so 0 cannot be written. ``plain_noun_phrase`` may not be true beside a reference
-    (``image_index_beside_plain_noun_phrase``), so the reference branch pins it to false.
+    (``image_index_beside_plain_noun_phrase``), so the reference branch has no such property at
+    all. It is the one optional language field left in a branch (absent means not stated): it
+    exists only on the independent-kind branches (entity, global), where the prompt asks for it
+    ("on an entity"), because the provider refuses a schema with more than 24 optional
+    parameters, counted once per branch that holds them (the provider's own message, part 5c).
     """
 
     return [
-        ({"plain_noun_phrase": {"type": "boolean"}}, []),
+        ({"plain_noun_phrase": {"type": "boolean"}} if independent else {}, []),
         (
             {
                 "image_index": {
@@ -177,7 +168,6 @@ def _image_branches(excerpt: dict[str, Any]) -> list[tuple[dict[str, Any], list[
                     "enum": list(range(1, MAX_FIELD_IMAGE_INDEX + 1)),
                 },
                 "image_index_quote": dict(excerpt),
-                "plain_noun_phrase": {"type": "boolean", "const": False},
             },
             ["image_index", "image_index_quote"],
         ),
@@ -185,7 +175,7 @@ def _image_branches(excerpt: dict[str, Any]) -> list[tuple[dict[str, Any], list[
 
 
 def _language_branches(
-    excerpt: dict[str, Any], *, discriminated_counts: bool
+    excerpt: dict[str, Any], *, independent: bool
 ) -> list[tuple[dict[str, Any], list[str]]]:
     """The product of the independent field-group states (polarity x count x image).
 
@@ -196,10 +186,10 @@ def _language_branches(
 
     branches: list[tuple[dict[str, Any], list[str]]] = []
     for pol_properties, pol_required in _polarity_branches(excerpt):
-        for count_properties, count_required in _count_branches(
-            excerpt, discriminated=discriminated_counts
-        ):
-            for image_properties, image_required in _image_branches(excerpt):
+        for count_properties, count_required in _count_branches(excerpt):
+            for image_properties, image_required in _image_branches(
+                excerpt, independent=independent
+            ):
                 branches.append(
                     (
                         {**pol_properties, **count_properties, **image_properties},
@@ -214,7 +204,6 @@ def project_planner_requirement_item_schema(
     excerpt: dict[str, Any],
     *,
     language_fields: bool = False,
-    discriminated_counts: bool = True,
 ) -> dict[str, Any]:
     """Project the existing binding-kind invariant into disjoint grammar branches.
 
@@ -222,8 +211,8 @@ def project_planner_requirement_item_schema(
     count and image states, so a field exists only in the branch where it applies and is required
     there (no optional field for a model to fill with ``""`` or ``0``). ``False`` is the v7 item
     exactly (the default is the protocol-compatible "no fields" value, every production caller
-    passes the profile mode). ``discriminated_counts=False`` is the pre-registered fallback that
-    keeps the count group flat.
+    passes the profile mode). The language branches hold 20 optional properties in total (the
+    provider refuses a schema with more than 24 counted once per branch: part 5c).
     """
 
     branches = []
@@ -269,8 +258,14 @@ def project_planner_requirement_item_schema(
                 }
             )
             continue
+        if dependent:
+            # wire-v9 only: the provider counts every optional property of every branch against a
+            # limit of 24, and ``depends_on`` must stay optional (absent = infer, ``[]`` = an
+            # assertion), so the flag is required here. ``false`` is what an omitted flag means
+            # (``requested_edit`` defaults to false and is dropped from dumps): nothing is coerced.
+            required = [*required, "requested_edit"]
         for extra_properties, extra_required in _language_branches(
-            excerpt, discriminated_counts=discriminated_counts
+            excerpt, independent=not dependent
         ):
             branches.append(
                 {

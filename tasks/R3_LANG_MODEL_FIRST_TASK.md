@@ -694,18 +694,110 @@ The project transport drops provider error bodies by design, so the API's messag
 
 **Not run / limits.** `test_json_depth`, `test_config_key_effect`, `test_evidence_hash_scopes`: `not_run` (final slot timed out; foreground slot cap 8 reached). The tracked-config sweeps (new untracked files) and the broader importers: left to CI, `not_run`. mypy ran on `src/image_correction` before the last test-only edits. The 48 v9 tests passed in the scratch copy (final slot); `test_lmf1_experiment` 185 passed together with `test_claude_client` (slot 4) before the two added v9 tests and the verdict simplification were re-run only through the scratch mutants (`test_lmf1_experiment` mutant runs M5-M8 passed on the final harness).
 
-## AUTO PROGRESS 2026-11-06T18:44:51+07:00 (PreCompact, trigger=auto)
+## Attempt 1, part 5c (wire v9 HTTP 400: root cause, class audit, fix; progress kept current)
+
+R-IDs R-261, R-236, R-255; decisions 576, 577. Scratch `.tmp/lmf-p5c/` (deleted at handoff). Step 0: the brief carries the approved plan (Steps 1-4); no separate Step 0 stop.
+
+### 1. Root cause: PROVEN by the provider's own message (paid call 1 of 3, this task)
+
+Diagnostic `diagnose.py` (project settings and prompt, request built by `ClaudeStageClient.prepare`, one call through a plain SDK client so the error body is visible; prints status, error type, message and request id only). 24-branch v9 schema (25 304 bytes projected), profile `max_output_tokens` 16384, adaptive thinking, effort medium, `claude-haiku-5-5`:
+`HTTP 400 invalid_request_error: "Schemas contains too many optional parameters (50), which would make grammar compilation inefficient. Reduce the number of optional parameters in your tool schemas (limit: 24)."` request id `req_011Cgmf8ukA2eLiN6dhjF78K`.
+- The static counter `scripts/claude_schema_complexity.py` (free, written before the call) predicted exactly 50 for the 24-branch schema. Reading: every `properties` entry not in its object's `required`, counted once per place it occurs, so a property repeated in N `anyOf` branches counts N times. v7 = 3, v8 flat (run 1, accepted) = 22, v9 24-branch = 50, v9 8-branch = 58. It is the only one of the readings I computed (distinct names, outside unions, union counts) that is consistent with all four provider outcomes.
+- Ruled out: `max_output_tokens: 256` with adaptive thinking (the same schema at 16384 fails with a message naming optional parameters), the 64-value integer enum and `const: false` (the message names only optional parameters). The 8-branch fallback fails for the same reason (58; it was never a valid fallback: its flat count group alone is 5 optionals x 8 branches).
+- Union-typed limit (16): not reported for these schemas; unproven either way (see the compile probe).
+- Safe logged field (proposal, not built): the transport drops every provider error body (`claude_client.py:259-281`). Record, for HTTP 400 only, the provider `error.type` and `error.message` after redaction (length cap 500; refuse if it contains the credential or a request-body fragment) in the call-ledger row's detail; no prompt, reply or key.
+
+Paid calls this task: 1. Pool 563: about 359 before (PM figure) + 1 = about 360 (billing of a 400 unconfirmed, counted). Free test slots used: 4 of 8 (s1 `test_json_depth` 151 passed; s2 `test_evidence_hash_scopes` 96 passed; s3 `test_config_key_effect` 24 passed, all pre-change; s4 schema-recorder sweep over the Claude suites, 435 passed).
+
+### 2. Class audit: every structured-output schema the Claude route sends
+
+Counter: `scripts/claude_schema_complexity.py` on the projected schema (the bytes the provider compiles). Limits (N069): 24 optional parameters, 16 union-typed parameters. "Optional" is counted per place (proven in section 1). The first six rows come from the schema recorder over the Claude suites (s4, 886 recorded schemas, pre-change; none of them is a v9 schema, so the v9 rows were measured separately after the edit with `merged_measure.py`).
+
+| Role / schema | Schemas | Optional (max) | Union-valued (max) | Verdict |
+|---|---|---|---|---|
+| audit, model_memory_confirm, reference_verify_primary | 3 | 0 | 0 | within |
+| count | 5 | 0 | 3 | within |
+| sam_concept | 1 | 0 | 1 | within |
+| verification | 2 | 4 | 7 | within (7 of 16) |
+| planner, prompt_enhancement (wire v7, `off`) | 3+3 | 3 | 1 | within |
+| merged_vlm without a plan / with a v7 plan | 1+1 | 0 / 3 | 0 / 1 | within |
+| planner wire v8 flat (LMF-1 run 1, accepted by the provider) | - | 22 | 1 | within (22 of 24) |
+| planner wire v9 as built in part 5 (24 branches) | - | 50 | 1 | **refused by the provider (HTTP 400)** |
+| v9 8-branch fallback of part 5 | - | 58 | 1 | would be refused (never valid) |
+| planner wire v9 after this change (D1, 24 branches) | - | 20 | 1 | within (20 of 24), provider acceptance unproven |
+| merged_vlm with a v9 plan (D1) | - | 20 | 1 | within, provider acceptance unproven |
+
+Union limit: no schema above 7 union-valued properties, so the 16 limit is not reached by any role; it stays unproven in either direction. The only class member over the limit was the part 5 wire. `test_the_projected_wire_stays_within_the_providers_optional_parameter_limit` pins 20 for the D1 wire and the counter is a tracked script, so a new optional field cannot slip over 24 silently.
+
+### 3. Fix D1 (built): where an optional is needed and where it is not
+
+Goal: `""` and `0` cannot be written, no coercion, the local validator unchanged. Count 20 = `depends_on` on the 12 dependent branches (absent = infer and `[]` = an asserted empty list, so it cannot become required) + `plain_noun_phrase` on the 6 independent branches without an image reference + root `clarification` + root `language`.
+- `requested_edit` is required on the 12 dependent branches. Local meaning is unchanged (`StrictBool`, default false, dumped only when true), so `false` is exactly what an absent flag meant; nothing is coerced.
+- `plain_noun_phrase` exists only on entity/global branches without a reference (the prompt asks for it "on an entity"); beside an image reference the property is absent (the local check already refuses it there: `image_index_beside_plain_noun_phrase`), so the old `const: false` copies are gone. `None` and `false` are equivalent locally (only a truthy value is read, `language_fields.py:346`).
+- The pre-registered 8-branch fallback is removed from the code, tests and docs (it was never valid).
+- `""` or `0` stays possible only where the projection drops the bound and no discriminant removes it: the content of a required quote (refused locally as `string_too_short` at its exact path and repaired once, the part 5 repair), `count_value` bounds, the language-tag shape and `count_on_wrong_kind`. All stay with the unchanged local validator.
+- Still open: the local-grammar converter (pinned llama b10883) refuses the root `language` tag pattern (`(?:` group), a defect of `LANGUAGE_TAG_PATTERN` since v8 that blocks any local grammar compile of a `required` schema; reported, not changed here.
+
+### 4. 2B fit and the options (STOP before the compile probe)
+
+Measured with the proven GGUF counter (`fit.py`, same code path as the tracked fit tests): D1 worst prompt 11 399 tokens (system 1 120), slot 14 336 - output 8 192 -> margin **-5 255** (part 5: 11 574 / -5 430). So D1 fixes the provider limit but not the 2B fit.
+
+| Option | What | Fit (2B) | Provider | Cost / risk |
+|---|---|---|---|---|
+| A | D1 inline, as built | no, -5 255 | proven-by-count only; one compile probe (1 call) | smallest change; the hosted route is the run-2 target and does not need the 2B fit |
+| B | D1 + `$defs`/`$ref` sharing of repeated subtrees (prototype `fit_defs.py`) | yes, +50 tokens | unproven: `$ref` is in the projection allow-list, but the compiler's optional count under refs is unknown | a rewriter in `src`, a second wire digest, local converter needs `resolve_refs`; +50 is a thin margin, and the local grammar is blocked by the tag pattern anyway |
+
+Recommendation: A for the hosted run-2 target (probe it once), B only if the user wants the 2B `required` path; B would be a separate task with its own probe. Paid calls left for this task: 2 (used 1). The tracked fit pins (`test_planner_required_fit`) are updated to A; B would re-pin them.
+
+### 5. Step 4 results
+
+- **F1 (done).** `MergedConceptEvidence` took `MERGED_VLM_TEMPLATE_ID/SHA256` (v01) even when the request was rendered from v02. Fixed: `merged_vlm_contract.py` adds `MERGED_VLM_TEMPLATE_SHA256_V2` (sha256 of the v02 id, both system texts, the wire-v9 revision and `_PLANNER_FIELDS_TEXT`), `merged_template_sha256(language_fields)` and `template_identity(prompt_revision)` (unknown revision -> `ValueError`); `build_merged_evidence` binds the id and digest of `result.rendered.prompt_revision`. Tests: `test_the_evidence_names_the_template_the_request_was_rendered_from` (both modes), distinct ids and digests, unknown revision refused. Siblings checked: the only other readers of the v01 constants were the evidence builder (fixed) and the renderer (already `merged_template_id`).
+- **S1 (reproduced, fixed).** `requirement_segments` drops a requirement without offsets or across two segments, so `reader_verdict` never saw it. Probe (`s1_probe.py`, BASE_LEDGER with the last requirement unlocated and answered `negated`, the rest `affirmed`): decision scope `non_removal` (wrong authority: a negated requirement was invisible). Fix, fail closed in `ledger_segment_decisions`: while any ledger requirement has no segment, no segment has a reader (`ABSENT`), so none earns non-removal authority; `REMOVAL_ONLY` is unaffected. Tests: `test_an_unplaced_negated_requirement_denies_the_segment_non_removal_authority` (denies, and grants again once every requirement is placed) and the Hypothesis invariant now uses the ledger's real ids with a random unplaced set (it was vacuous for the ids it passed). This changes authority only downward.
+- **S3 (confirmed).** `image_index` grants no authority: it is stored in the item verdict and nowhere read by `_segment_shapes`, `segment_authority`, or any module outside `language_fields.py` (`rg "\.image_index\b" src` returns no other reader). A digit-free `image_index_quote` passes `_image_problem` only as a structure check. Recorded; no list added.
+
+### 6. Digest list (this change)
+
+Moves: wire-v9 schema digest (sample `[0,1]`, `ADD two red cats / green hat` pattern: `f4fc75e1c0a12ff22fc0bfd163be7a0c65f9d1b7676ccf070f35f82193b75482`); `MERGED_VLM_TEMPLATE_SHA256_V2` `7e27b9b32ba54f9507f6c9d124806b17a89e6a90e6b627653f924631c15c3cb3` (the v9 schema is part of it); the v9 fit numbers (11 399 tokens / -5 255, byte slack -27 722). Evidence of a v02 merged call now carries the v02 digest instead of the v01 one.
+Must not move, and did not: `requirement-planner-wire-v7` `154655c72819322b780a0469d15bf9abc9e66b33e0b3332f04275dbf27bd838c` (`off`, pinned by `test_mode_off_is_the_v7_schema_byte_for_byte`), `MERGED_VLM_TEMPLATE_SHA256` (v01) `5fd2701f3a330a63e44ea01b83db6d22243e04974fdc532834771b3d554d0466`, the committed profiles (no config file edited, so the config digest pins cannot move; the suites `test_object_fit_config`, `test_call_limit_null`, `test_auto_reference_off_golden`, `test_vlm_provider_neutral` are in the s8 run whose failures I could not attribute, see section 8), `claude_schema.py`, `_PLANNER_FIELDS_TEXT`, ledger and payload models.
+
+### 7. Configuration audit (part 5c)
+
+| Item | Class | Where / test |
+|---|---|---|
+| Language-fields mode, wire revision, `max_output_tokens`, planner provider/model, Claude route | configurable (unchanged) | profile; existing override/refusal tests untouched |
+| `DOCUMENTED_OPTIONAL_LIMIT` 24, `DOCUMENTED_UNION_LIMIT` 16 | protocol-bound (provider documentation, N069) | `scripts/claude_schema_complexity.py`; compared in the pin test |
+| `MAX_FIELD_IMAGE_INDEX`, `MAX_FIELD_COUNT_VALUE` | protocol-bound (existing) | `requirement_ledger.py`; wire enum/limits unchanged |
+| 20 optional / 24 branches | test-only pin | `test_planner_wire_v9.py` |
+| S1 placement rule | safety-bound (fail closed) | `language_fields.py`; test above |
+| Template id and digest | artifact-bound | `merged_vlm_contract.py`; F1 tests |
+| New user/deployment choices | none | no new key, no hidden default |
+No literal retained as `defect`.
+
+### 8. Tests, mutants, not run
+
+Foreground test slots used: 8 of 8 (s1-s4 before the change, s5 and s6 after, s7 and s8 lost: both exceeded the 240 s window because `test_planner_required_fit` re-tokenizes the 84 frozen prompts, and I stopped their processes by PID). Results: s5 failures were the v9 test pins I then updated; **s6 464 passed, 1 skipped** (v9 wire, wire schema, language fields x4, merged references x3, evidence hardening, merged contract, `test_claude_schema`) on the final source. s8 printed 17 `F` without names or a summary (the run hung and I stopped it): a block of 15 and a pair, which I attribute to the old fit pins (11 574 / -5 430 / 8-branch fallback, one set per profile plus the two token reproductions) but could not confirm by name. I re-pinned `test_planner_required_fit` from `fit.py` (same code path: system 1 120 tokens, worst 11 399, margin -5 255, byte slack (5 035, -27 722)) and removed the fallback test; **no run was possible after that (cap)**. So on the final bytes the fit tests, `test_lmf1_experiment`, `test_evidence_hash_scopes`, `test_config_key_effect`, `test_json_depth`, the digest-pin suites, the remaining merged importers and `test_requirement_planner` are `not_run` (`test_json_depth`, `test_evidence_hash_scopes`, `test_config_key_effect` passed in s1-s3 before the change and do not import a changed module). The 17 failures are an open item for the PM's first CI run. ruff format/check and mypy (5 source files) pass.
+Mutants (3-6 required): **not_run**, the cap was spent. Intended set: (1) drop `all_placed` in `ledger_segment_decisions` (killed by the S1 test and the Hypothesis invariant), (2) `requested_edit` back to optional (killed by the branch-table test and the 20-count pin), (3) `plain_noun_phrase` on reference branches again (killed by `test_the_image_index_is_an_enum...`), (4) `template_identity` returning the v01 pair (killed by the F1 test, `v02` parameter), (5) 8-branch count in `_count_branches` (killed by the 24-branch tests). These are claimed killed by reading, not by running.
+Not run: the paid compile probe (stopped at the options), the configs sweep (CI).
+
+## Attempt 1, part 5d (finish verification, mutants, compile probe; progress kept current)
+
+PM decision: Option A (D1 as built); the 2B slot miss of 5 255 tokens is a recorded shortfall, committed profiles stay `off`, `$defs` not built. Scratch `.tmp/lmf-p5c/` rebuilt (deleted at handoff).
+- **The 17 s8 failures, named by reconstruction** (s8 printed `F` without names, then hung): `test_planner_required_fit.py` has 15 profile-parametrized byte-bound tests whose pinned slack (-28 388) moved to -27 722 (the contiguous block of 15), and the two reproduction tests whose pinned worst-prompt tokens (11 574) and removed 8-branch fallback (5 296) no longer matched; the per-2B-profile token-fit asserts (-5 430) were in the unreported tail. After the re-pin `test_planner_required_fit.py` runs **48 passed** (slot a1). The hang was not reproduced in any later slot.
+- **Slots (8 of 8):** a1 fit pins 48 passed; a2 `test_lmf1_experiment` + `test_object_fit_config` + `test_call_limit_null` 732 passed; a3 `test_lmf1_experiment` + `test_auto_reference_off_golden` + `test_vlm_provider_neutral` 307 passed, 1 failed (`test_the_plan_fits_the_run_two_cap...`, caused by the H-stab fix below, re-pinned 162 -> 157); b1 merged service/plan authority/route A/removal/binding/clarification 262 passed; b2 `test_requirement_planner` + `test_planner_wf_fix` 172 passed; b3 the other merged importers, auto-reference and reference suites 875 passed (202 s); b4 cloud audit, correction, edit, gemini planner, adapters, region, vlm_gaps, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, `test_planner_wire_v9`, `test_language_fields_runtime` 732 passed; c1 `test_lmf1_experiment` + the mutant file 78 passed. s5/s6 (part 5c) covered the wire, language-fields (x4), merged contract/references/evidence suites and `test_claude_schema` (464 passed) on the D1 bytes. `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth` ran on the final bytes in b4 (the earlier s1-s3 were pre-change).
+- **PM additions, `scripts/lmf1_experiment.py`:** (1) `--rows` now narrows every arm (it was ignored for `h_stab` and `h_effort`); `h_stab`/`h_effort` units must be H-real units. Test per arm: `test_rows_narrows_every_arm_to_the_named_unit[arm]` (5 arms). (2) Real overlap on the frozen set (both profiles): 20 H-stab rows selected, **10 had no H-real pair** (report skipped them, so T8 would have scored 10 silently); only 15 tagged rows are H-real units. `select_h_stab` now takes only paired rows (15), the plan shows `requested_rows` (20) beside `calls` (15), a live default H-stab run is refused when fewer paired units than `h_stab_rows` exist (`require_full_stability`), and `build_report` raises on a stability unit with no H-real pair instead of skipping it. Consequence for the PM: the run-2 pre-registered base of 162 calls becomes 157 and `h_stab_rows: 20` in both example profiles must be set to 15 (or H-real widened) before an H-stab live run; I did not edit the profiles. Tests: pairing, shortfall refusal, outside-H-real refusal, report refusal.
+- **Mutants (6, all killed):** M1 `ledger_segment_decisions` ignoring unplaced requirements; M2 `requested_edit` optional again; M3 `plain_noun_phrase` on all no-reference branches; M4 `template_identity` returning the v01 digest; M5 `select_h_stab` ignoring the pairing; M6 `--rows` ignored for `h_stab`/`h_effort`. Applied in memory to the changed lines by a scratch pytest file (one session, slot c1: 78 passed with the lmf1 file) with the focused tracked test run first on the unmutated source and again after the restore; also run once as a plain script (all KILLED).
+- **Compile probe (paid call 2 of 3 for the whole part 5c/5d task; 1 left): REFUSED, STOP.** Same diagnostic route as part 5c (`diagnose.py`, plain SDK client for the one call, planner request built by the project, status/type/message only), final D1 wire, schema 24 638 bytes, `max_output_tokens` 16 384 (the profile value), adaptive thinking, effort medium, `claude-haiku-5-5`: `HTTP 400 invalid_request_error: "The compiled grammar is too large, which would cause performance issues. Simplify your tool schemas or reduce the number of strict tools."` request id `req_011Cgmj8hMV5eZwzMEmDe659`. The optional-parameter limit (24) is no longer the refusal: 20 passed that check, so the part 5c cause is fixed and a second, different limit (compiled grammar size) is now reached. The provider states no number for it. What is known: v8 flat (22 optionals, accepted in run 1) is far smaller than this 24-branch union; the size is not a function of the optional count. Not proven (no further call spent): which part of the 24 branches costs most (the 64-value `image_index` enum repeats in 12 branches, the `kind`/`change_kind`/`count_*` enums in all 24). Options for the PM, none built: shrink the grammar (fewer branches by dropping a state that can stay local, a smaller `image_index` enum, or `$defs` sharing if the compiler counts a ref once) and probe again (1 paid call left); or accept the part 5 repair path (locally refused `""`/`0`, repaired once) on the flat v8-style wire. Outcome of the planner run: `needs_review`, 1 attempt, no repair (the diagnostic caps the run at 1 call).
+- Paid calls this task: 2 (part 5c 1, part 5d 1). Pool (now 1000): about 361 spent after both calls (PM figure of about 359 before, +2; billing of a 400 unconfirmed, counted).
+- ruff format/check clean on all changed files; mypy clean on the 5 src files (part 5c); `scripts/lmf1_experiment.py` shows 2 mypy errors at lines 994-995 outside my hunks (pre-existing, not touched).
+
+## AUTO PROGRESS 2026-11-06T19:28:53+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model):
   - `## r3-lang-model`
-  - `M src/image_correction/claude_client.py`
-  - `M src/image_correction/planner_schema_diagnostics.py`
+  - `M src/image_correction/merged_vlm_contract.py`
+  - `M src/image_correction/merged_vlm_references.py`
   - `M src/image_correction/planner_wire_schema.py`
-  - `M src/image_correction/requirement_planner.py`
   - `M tasks/R3_LANG_MODEL_FIRST_TASK.md`
-  - `M tests/unit/test_claude_client.py`
-  - `M tests/unit/test_language_fields_protocol.py`
-  - `M tests/unit/test_planner_required_fit.py`
-  - `?? tests/unit/test_planner_wire_v9.py`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tests\unit\test_claude_client.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tests\unit\test_planner_wire_v9.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tasks\R3_LANG_MODEL_FIRST_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\requirement_planner.py`
-- last assistant text: Slot 3: 954 passed (digest-pin suites green). Now the run-2 harness. Mapping 'scripts/lmf1_experiment.py' first.
+  - `?? scripts/claude_schema_complexity.py`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\merged_vlm_contract.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\planner_wire_schema.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\grammar.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\share_only.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\fit_defs.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\fit.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tasks\R3_LANG_MODEL_FIRST_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\merged_vlm_references.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\diagnose.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf-p5c\count_planner.py`
+- last assistant text: Now the remaining 'discriminated_counts' plumbing.

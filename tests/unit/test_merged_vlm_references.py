@@ -226,6 +226,51 @@ def test_the_evidence_contract_version_is_the_wire_contract_version() -> None:
     assert record.max_reason_characters == LIMITS.max_reason_characters
 
 
+@pytest.mark.parametrize("language_fields", [False, True])
+def test_the_evidence_names_the_template_the_request_was_rendered_from(
+    language_fields: bool,
+) -> None:
+    """F1: the id and digest follow the rendered revision, not a fixed v01 constant."""
+
+    request = build_merged_request(
+        envelope("x"),
+        (RetrievedConcept("c1", "c 1"),),
+        mode="generate",
+        target_family="flux2",
+        max_prompt_tokens=512,
+        plan_required=True,
+        limits=LIMITS,
+        max_atomic_excerpt_units=4,
+        language_fields=language_fields,
+    )
+    rendered = render_merged_request(request)
+    assert rendered.prompt_revision == contract.merged_template_id(language_fields)
+    record = build_merged_evidence(
+        failed_result(request),
+        rule_net={},
+        binding=ConceptBinding({"c1": ("t-c1",)}),
+        ledger_sha256=SHA_A,
+    )
+    assert (record.template_id, record.template_sha256) == (
+        contract.merged_template_id(language_fields),
+        contract.merged_template_sha256(language_fields),
+    )
+    assert contract.template_identity(rendered.prompt_revision) == (
+        record.template_id,
+        record.template_sha256,
+    )
+
+
+def test_the_two_merged_templates_have_distinct_ids_and_digests() -> None:
+    assert contract.MERGED_VLM_TEMPLATE_ID != contract.MERGED_VLM_TEMPLATE_ID_V2
+    assert contract.MERGED_VLM_TEMPLATE_SHA256 != contract.MERGED_VLM_TEMPLATE_SHA256_V2
+
+
+def test_a_template_revision_that_names_no_digest_is_refused() -> None:
+    with pytest.raises(ValueError, match="template revision is unknown"):
+        contract.template_identity("merged_vlm_v99")
+
+
 # ---------------------------------------------------------------- the approved examples (407)
 
 # (id, mode, prompt, gold, rule-excluded ids, kept ids, drop code per dropped concept)

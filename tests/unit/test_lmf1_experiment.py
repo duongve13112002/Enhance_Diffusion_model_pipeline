@@ -661,7 +661,10 @@ def test_the_plan_fits_the_run_two_cap_with_the_probe_and_names_the_effort_setti
         + plan["h_stab"]["calls"]
         + plan["h_effort"]["calls"]
     )
-    assert base == 162 and base + 2 <= two.max_billed_calls  # two probe calls at most
+    # 162 in the pre-registration counted 20 T8 units; only 15 tagged rows are H-real units (the
+    # other 5 selected had no pair), so the paired plan is 157 and the profile still asks for 20.
+    assert plan["h_stab"]["calls"] == 15 and plan["h_stab"]["requested_rows"] == 20
+    assert base == 157 and base + 2 <= two.max_billed_calls  # two probe calls at most
     assert plan["h_stab"]["runs_only_on_a_later_go"] is False
     assert (plan["h_effort"]["thinking_mode"], plan["h_effort"]["effort"]) == ("disabled", "low")
 
@@ -713,6 +716,94 @@ def test_a_paid_effort_run_is_refused_without_the_arm_or_the_flags() -> None:
         harness.main(["run", "--profile", str(PROFILE_TWO.relative_to(ROOT)), "--arm", "h_effort"])
     with pytest.raises(harness.Lmf1Error, match="no effort-low arm"):
         harness.main(["run", "--arm", "h_effort", "--live", "--max-calls", "1"])
+
+
+@pytest.mark.parametrize("arm", harness.ARMS)
+def test_rows_narrows_every_arm_to_the_named_unit(
+    arm: str,
+    two: harness.Lmf1Profile,
+    inputs: harness.Inputs,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A single-unit smoke runs that unit on every arm (h_stab and h_effort ignored --rows)."""
+
+    from types import SimpleNamespace
+
+    named = {
+        "h_real": harness.select_h_real(inputs, two)[0],
+        "h_stab": harness.select_h_stab(inputs, two)[0],
+        "h_effort": harness.select_h_effort(inputs, two)[0],
+        "h_batch": "b01",
+        "h_merged": inputs.merged[0]["id"],
+    }[arm]
+    seen: list[list[str]] = []
+
+    async def fake(*args: Any, **kwargs: Any) -> Any:
+        seen.append(list(kwargs["units"]))
+        return SimpleNamespace(done=[], failures=[], stopped=None)
+
+    monkeypatch.setattr(harness, "run_h_real", fake)
+    monkeypatch.setattr(harness, "run_claude_arm", fake)
+    harness.main(
+        [
+            *("run", "--profile", str(PROFILE_TWO.relative_to(ROOT)), "--arm", arm),
+            *("--rows", named, "--live", "--max-calls", "1"),
+        ]
+    )
+    assert seen == [[named]]
+
+
+def test_h_stab_selects_only_rows_that_have_an_h_real_pair(
+    profile: harness.Lmf1Profile, two: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    for chosen in (profile, two):
+        paired = set(harness.select_h_real(inputs, chosen))
+        stab = harness.select_h_stab(inputs, chosen)
+        assert stab and set(stab) <= paired
+        # The unpaired tagged rows are real on the frozen set (10 of the first 20 sorted ids).
+        tagged = {row["id"] for row in inputs.rows if set(row["tags"]) & set(chosen.stability_tags)}
+        assert tagged - paired
+        assert harness.plan_report(chosen, inputs)["h_stab"]["requested_rows"] == (
+            chosen.h_stab_rows
+        )
+
+
+def test_a_default_h_stab_plan_that_would_shrink_t8_is_refused(
+    two: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    stab = harness.select_h_stab(inputs, two)
+    harness.require_full_stability(stab, two.model_copy(update={"h_stab_rows": len(stab)}))
+    with pytest.raises(harness.Lmf1Error, match="never shrinks silently"):
+        harness.require_full_stability(stab, two.model_copy(update={"h_stab_rows": len(stab) + 1}))
+    wide = two.model_copy(update={"h_stab_rows": len(stab) + 1})
+    assert len(harness.select_h_stab(inputs, wide)) == len(stab)
+    with pytest.raises(harness.Lmf1Error, match="never shrinks silently"):
+        harness.require_full_stability(harness.select_h_stab(inputs, wide), wide)
+
+
+def test_the_stab_and_effort_arms_refuse_a_unit_outside_h_real(
+    two: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    paired = set(harness.select_h_real(inputs, two))
+    outside = next(row["id"] for row in inputs.rows if row["id"] not in paired)
+    for arm in ("h_stab", "h_effort"):
+        with pytest.raises(harness.Lmf1Error, match="H-real units"):
+            harness.main(
+                [
+                    *("run", "--profile", str(PROFILE_TWO.relative_to(ROOT)), "--arm", arm),
+                    *("--rows", outside, "--live", "--max-calls", "1"),
+                ]
+            )
+
+
+def test_the_report_refuses_a_stability_unit_without_its_h_real_pair(
+    two: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    evidence = _full_run_two_evidence(two, inputs)
+    unit = harness.select_h_stab(inputs, two)[0]
+    del evidence["h_real"][unit]
+    with pytest.raises(harness.Lmf1Error, match="no H-real pair"):
+        harness.build_report(two, inputs, evidence, spent=140)
 
 
 def test_the_planner_arm_stage_composes_the_runtime_of_its_own_arm(

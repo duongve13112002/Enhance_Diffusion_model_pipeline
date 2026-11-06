@@ -46,7 +46,6 @@ from image_correction.planner_wire_schema import (
     UNQUOTED_POLARITIES,
     excerpt_character_pattern,
     planner_wire_schema_revision,
-    project_planner_requirement_item_schema,
     project_requirement_planner_wire_schema,
     requirement_planner_wire_schema_sha256,
 )
@@ -71,6 +70,7 @@ from image_correction.requirement_planner import (
     render_requirement_planner_prompt_for_envelopes,
     untyped_planner_segments,
 )
+from scripts.claude_schema_complexity import DOCUMENTED_OPTIONAL_LIMIT, measure
 from tests.config_factories import make_requirement_planner_service
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
@@ -165,26 +165,17 @@ def segment_texts() -> dict[int, str]:
     return {item.index: item.text for item in segments()}
 
 
-def raw_schema(*, discriminated_counts: bool = True) -> dict[str, Any]:
+def raw_schema() -> dict[str, Any]:
     texts = [item.text for item in segments()]
-    schema = project_requirement_planner_wire_schema(
+    return project_requirement_planner_wire_schema(
         [item.index for item in segments()], excerpt_character_pattern(texts), language_fields=True
     )
-    if not discriminated_counts:
-        item = project_planner_requirement_item_schema(
-            {"type": "integer", "enum": [0]},
-            {"type": "string", "pattern": excerpt_character_pattern(texts)},
-            language_fields=True,
-            discriminated_counts=False,
-        )
-        schema["properties"]["requirements"]["items"] = item
-    return schema
 
 
-def projected(**kwargs: Any) -> dict[str, Any]:
+def projected() -> dict[str, Any]:
     """What the hosted provider is shown: pattern, minimum and maximum are dropped."""
 
-    return project_claude_response_schema(raw_schema(**kwargs))
+    return project_claude_response_schema(raw_schema())
 
 
 def item_branches(schema: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -216,6 +207,7 @@ def base_reply() -> dict[str, Any]:
                 "kind": "attribute",
                 "change_kind": "attribute",
                 "polarity": "affirmative",
+                "requested_edit": False,
                 "depends_on": [1],
             },
         ],
@@ -291,9 +283,15 @@ def test_a_field_exists_only_in_the_branch_that_requires_it() -> None:
         for lead, needed in groups.items():
             if lead in properties:
                 assert set(needed) <= required, (lead, sorted(required))
-        # An optional field is allowed only where no companion is ever needed.
+        # An optional field is allowed only where no companion is ever needed, and the provider
+        # counts every one of them per branch (limit 24; part 5c).
         optional = set(properties) - required
-        assert optional <= {"plain_noun_phrase", "requested_edit", "depends_on"}, optional
+        assert optional <= {"plain_noun_phrase", "depends_on"}, optional
+        dependent = "depends_on" in properties
+        assert ("requested_edit" in required) == dependent
+        assert ("plain_noun_phrase" in properties) == (
+            not dependent and "image_index" not in properties
+        )
 
 
 def test_the_polarity_split_covers_the_vocabulary_exactly() -> None:
@@ -325,7 +323,8 @@ def test_the_image_index_is_an_enum_that_survives_the_projection() -> None:
         assert len(references) == 12
         for branch in references:
             assert branch["properties"]["image_index"]["enum"] == expected
-            assert branch["properties"]["plain_noun_phrase"] == {"type": "boolean", "const": False}
+            # A reference never sits beside ``plain_noun_phrase``: the property is not there.
+            assert "plain_noun_phrase" not in branch["properties"]
 
 
 def test_the_projection_keeps_the_discriminants_and_drops_only_bounds() -> None:
@@ -336,14 +335,23 @@ def test_the_projection_keeps_the_discriminants_and_drops_only_bounds() -> None:
     assert schema["properties"]["language"]["minItems"] == 1
     assert schema["properties"]["requirements"]["minItems"] == 1
     for branch in item_branches(schema):
-        assert branch["required"][:5] == ["segment", "excerpt", "kind", "change_kind", "polarity"]
+        assert branch["required"][:4] == ["segment", "excerpt", "kind", "change_kind"]
+        assert "polarity" in branch["required"]
 
 
-def test_the_fallback_keeps_the_count_group_flat_in_eight_branches() -> None:
-    branches = item_branches(raw_schema(discriminated_counts=False))
-    assert len(branches) == 8
-    assert all(not {"count_basis", "count_quote"} & set(b["required"]) for b in branches)
-    assert all("count_value_high" in b["properties"] for b in branches)
+def test_the_projected_wire_stays_within_the_providers_optional_parameter_limit() -> None:
+    """Part 5c: the hosted compiler refused wire v9 with 50 optional parameters (limit 24).
+
+    The count is per place (every ``anyOf`` branch copy counts). 20 is 12 ``depends_on`` (the
+    dependent branches), 6 ``plain_noun_phrase`` (the independent branches without a reference),
+    the root ``clarification`` and the root ``language``. ``requested_edit`` is required; a new
+    optional property must fit under the limit or be argued against it here.
+    """
+
+    complexity = measure(projected())
+    assert complexity.optional_per_occurrence == 20
+    assert complexity.optional_per_occurrence <= DOCUMENTED_OPTIONAL_LIMIT
+    assert complexity.any_of_branches == 24
 
 
 def test_mode_off_is_the_v7_schema_byte_for_byte() -> None:
@@ -467,7 +475,6 @@ def test_a_captured_placeholder_reply_is_impossible_on_the_wire(name: str) -> No
             [
                 (1, "image_index", 2),
                 (1, "image_index_quote", ""),
-                (1, "plain_noun_phrase", False),
             ],
             "image_index_quote",
         ),
@@ -497,7 +504,7 @@ def test_an_empty_quote_inside_the_branch_that_requires_it_is_refused_precisely(
 def test_zero_and_an_empty_language_list_are_impossible_on_the_wire() -> None:
     for schema in (raw_schema(), projected()):
         for edits in (
-            [(1, "image_index", 0), (1, "image_index_quote", "x"), (1, "plain_noun_phrase", False)],
+            [(1, "image_index", 0), (1, "image_index_quote", "x")],
             [(1, "image_index", MAX_FIELD_IMAGE_INDEX + 1), (1, "image_index_quote", "x")],
         ):
             assert not wire_valid(with_edits(edits), schema)
@@ -546,7 +553,11 @@ def wire_items(draw: st.DrawFn) -> dict[str, Any]:
     branch = draw(st.sampled_from(_RAW_BRANCHES))
     item: dict[str, Any] = {}
     for name, schema in branch["properties"].items():
-        if name in {"depends_on", "requested_edit"}:
+        if name == "depends_on":
+            continue
+        if name == "requested_edit":
+            # Required on every dependent branch; false is what an omitted flag meant.
+            item[name] = False
             continue
         if name in branch["required"] or draw(st.booleans()):
             item[name] = draw(_value(schema))
@@ -590,6 +601,7 @@ def test_dropping_one_required_field_or_flipping_a_discriminant_leaves_the_wire(
         "excerpt",
         "kind",
         "change_kind",
+        "requested_edit",
         "polarity",
         "negation_quote",
         "count_basis",

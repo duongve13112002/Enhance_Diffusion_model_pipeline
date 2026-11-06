@@ -296,8 +296,30 @@ def select_h_real(inputs: Inputs, profile: Lmf1Profile) -> list[str]:
 
 
 def select_h_stab(inputs: Inputs, profile: Lmf1Profile) -> list[str]:
-    tagged = [row["id"] for row in inputs.rows if set(row["tags"]) & set(profile.stability_tags)]
+    """Stability units: tagged rows that are also H-real units, so each has the pair T8 compares.
+
+    A tagged row outside H-real has no first reading to compare with and the report could only
+    skip it; it is never selected. The result may hold fewer than ``h_stab_rows`` ids: the plan
+    shows the shortfall and a live run refuses it (``require_full_stability``).
+    """
+
+    paired = set(select_h_real(inputs, profile))
+    tagged = [
+        row["id"]
+        for row in inputs.rows
+        if row["id"] in paired and set(row["tags"]) & set(profile.stability_tags)
+    ]
     return sorted(tagged)[: profile.h_stab_rows]
+
+
+def require_full_stability(units: Sequence[str], profile: Lmf1Profile) -> None:
+    """Refuse a default H-stab plan that holds fewer paired units than the profile asks for."""
+
+    if len(units) < profile.h_stab_rows:
+        raise Lmf1Error(
+            f"h_stab holds {len(units)} paired units, the profile asks for {profile.h_stab_rows}: "
+            "lower h_stab_rows or widen H-real; T8 never shrinks silently"
+        )
 
 
 def select_h_effort(inputs: Inputs, profile: Lmf1Profile) -> list[str]:
@@ -1076,6 +1098,11 @@ def build_report(
         metrics["merged"] = scoring.score_merged(list(inputs.merged), plans, verdicts)
     stab = evidence.get("h_stab", {})
     if stab:
+        unpaired = sorted(unit for unit in stab if unit not in predictions)
+        if unpaired:
+            # A stability unit with no H-real reading cannot be compared; skipping it would shrink
+            # T8 without a trace.
+            raise Lmf1Error(f"{len(unpaired)} stability unit(s) have no H-real pair: {unpaired}")
         repeats = {
             unit: [
                 predictions[unit],
@@ -1087,7 +1114,6 @@ def build_report(
                 ),
             ]
             for unit, record in stab.items()
-            if unit in predictions
         }
         metrics["stability"] = scoring.score_stability([rows[u] for u in repeats], repeats)
     thresholds = scoring.evaluate_thresholds(metrics, profile.thresholds.model_dump())
@@ -1151,6 +1177,7 @@ def plan_report(profile: Lmf1Profile, inputs: Inputs) -> dict[str, Any]:
         "h_merged": {"calls": len(inputs.merged)},
         "h_stab": {
             "calls": len(select_h_stab(inputs, profile)),
+            "requested_rows": profile.h_stab_rows,
             "runs_only_on_a_later_go": "T8" not in profile.gated,
         },
         **(
@@ -1438,8 +1465,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise Lmf1Error("--live and --max-calls (1..the profile cap) are required for a paid run")
     if arguments.arm == "h_effort" and profile.effort_arm is None:
         raise Lmf1Error("this profile has no effort-low arm")
+    requested = [item for item in arguments.rows.split(",") if item]
     if arguments.arm == "h_stab":
         units = select_h_stab(inputs, profile)
+        if not requested:
+            require_full_stability(units, profile)
     elif arguments.arm == "h_effort":
         units = select_h_effort(inputs, profile)
     elif arguments.arm == "h_batch":
@@ -1447,11 +1477,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     elif arguments.arm == "h_merged":
         units = [row["id"] for row in inputs.merged]
     else:
-        units = [item for item in arguments.rows.split(",") if item] or (
-            select_h_real(inputs, profile) + [row["id"] for row in inputs.enhancer]
-        )
-    if arguments.rows and arguments.arm in {"h_batch", "h_merged"}:
-        units = [item for item in arguments.rows.split(",") if item]
+        units = select_h_real(inputs, profile) + [row["id"] for row in inputs.enhancer]
+    # --rows narrows every arm to the named units (a single-unit smoke runs that unit).
+    if requested:
+        units = requested
     known = (
         {row["id"] for row in inputs.rows} | {row["id"] for row in inputs.enhancer}
         if arguments.arm in PLANNER_ARMS
@@ -1459,6 +1488,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if not set(units) <= known:
         raise Lmf1Error("a requested unit is not in the pinned inputs")
+    if arguments.arm in {"h_stab", "h_effort"} and not set(units) <= set(
+        select_h_real(inputs, profile)
+    ):
+        raise Lmf1Error(f"{arguments.arm} units must be H-real units (each needs its pair)")
     if arguments.arm in {"h_batch", "h_merged"}:
         summary = asyncio.run(
             run_claude_arm(

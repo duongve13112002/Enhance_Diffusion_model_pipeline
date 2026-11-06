@@ -109,6 +109,10 @@ def plan(
     return result.ledger, provider
 
 
+BASE_LEDGER: RequirementLedger = plan(reply())[0]
+BARE_LEDGER: RequirementLedger = BASE_LEDGER.model_copy(update={"language_fields": None})
+
+
 # ---- ledger carry (max_quote_characters) -------------------------------------------------------
 
 
@@ -213,28 +217,64 @@ def carrying(ledger: RequirementLedger, shape: str, *, identities: list[tuple[st
 @given(
     shape=st.sampled_from(["affirmative", "removal_only", "unproven", "refused"]),
     answers=st.lists(
-        st.sampled_from(["affirmed", "negated", "unknown", None]), min_size=1, max_size=3
+        st.sampled_from(["affirmed", "negated", "unknown", None]),
+        min_size=len(BASE_LEDGER.requirements),
+        max_size=len(BASE_LEDGER.requirements),
     ),
+    unplaced=st.sets(st.integers(min_value=0, max_value=len(BASE_LEDGER.requirements) - 1)),
     produced=st.lists(st.sampled_from(["a", "b"]), min_size=1, max_size=3),
     listed=st.sets(st.sampled_from(["a", "b"])),
 )
 def test_non_removal_authority_implies_every_condition(
-    shape: str, answers: list[str | None], produced: list[str], listed: set[str]
+    shape: str,
+    answers: list[str | None],
+    unplaced: set[int],
+    produced: list[str],
+    listed: set[str],
 ) -> None:
     ledger = BASE_LEDGER
-    ids = [f"r{index}" for index in range(len(answers))]
+    ids = [item.id for item in ledger.requirements]
     marked = carrying(ledger, shape, identities=[("p", name) for name in produced])
     decision = ledger_segment_decisions(
         marked,
         mode="required",
         listed={("p", name) for name in listed},
-        requirement_segments=dict.fromkeys(ids, 0),
+        requirement_segments={name: 0 for index, name in enumerate(ids) if index not in unplaced},
         verdicts={name: answer for name, answer in zip(ids, answers, strict=True) if answer},
     )[0]
     if decision.scope is AuthorityScope.NON_REMOVAL:
         assert shape == "affirmative"
         assert len(set(produced)) == 1 and set(produced) <= listed
+        assert not unplaced
         assert all(answer == "affirmed" for answer in answers)
+
+
+def test_an_unplaced_negated_requirement_denies_the_segment_non_removal_authority() -> None:
+    """S1: a requirement without a segment must not be silently left out of the reader fold."""
+
+    reqs = list(BASE_LEDGER.requirements)
+    last = reqs[-1]
+    unlocated = last.model_copy(
+        update={"source": last.source.model_copy(update={"start": None, "end": None})}
+    )
+    marked = carrying(BARE_LEDGER, "affirmative", identities=[("p", "a")]).model_copy(
+        update={"requirements": (*reqs[:-1], unlocated)}
+    )
+    placed = requirement_segments(marked, [(0, 0, 10_000)])
+    assert unlocated.id not in placed and len(placed) == len(reqs) - 1
+    verdicts = {item.id: "affirmed" for item in reqs[:-1]} | {unlocated.id: "negated"}
+    arguments = {"mode": "required", "listed": {("p", "a")}, "requirement_segments": placed}
+    denied = ledger_segment_decisions(marked, verdicts=verdicts, **arguments)  # type: ignore[arg-type]
+    assert denied[0].scope is not AuthorityScope.NON_REMOVAL
+    # Placing every requirement restores the grant: the denial comes from the gap, nothing else.
+    everyone = dict.fromkeys((item.id for item in reqs), 0)
+    verdicts[unlocated.id] = "affirmed"
+    granted = ledger_segment_decisions(
+        marked,
+        verdicts=verdicts,
+        **{**arguments, "requirement_segments": everyone},  # type: ignore[arg-type]
+    )
+    assert granted[0].scope is AuthorityScope.NON_REMOVAL
 
 
 def test_a_ledger_without_a_record_earns_nothing_and_off_grants_nothing() -> None:
@@ -410,7 +450,3 @@ def test_the_fork_asks_nothing_when_the_profile_names_no_judge_reader(
 def test_the_fork_refuses_settings_that_are_not_the_planner_profile() -> None:
     with pytest.raises(OperatorReviewError, match="planner is unavailable"):
         fork_gate(object(), Judge())
-
-
-BASE_LEDGER: RequirementLedger = plan(reply())[0]
-BARE_LEDGER: RequirementLedger = BASE_LEDGER.model_copy(update={"language_fields": None})
