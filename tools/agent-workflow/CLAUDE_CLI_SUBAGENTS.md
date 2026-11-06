@@ -97,12 +97,16 @@ python -B tools/agent-workflow/usage_breakdown.py <PM-transcript.jsonl> --date Y
 
 ## 5. Gemini jobs through `agy`
 
-Normative rules: PM_POLICY "Gemini through Antigravity". One job at a time; Gemini counts as the fifth slot.
+Normative rules: PM_POLICY "Gemini through Antigravity" and `.agents/ORCHESTRATION.md` section 13: every Claude worker rule binds an agy job too (decision 581). One `AgyRunner` job at a time (it writes files and runs commands); read-only jobs overlap, each counts as a running agent.
 
 ```text
 powershell -File tools/agent-workflow/gemini-ws.ps1 -Worktree <wt> -Base <sha> -Head <sha> -TaskFile <repo path> -Workspace <name>
-powershell -File tools/agent-workflow/gemini-launch.ps1 -Workspace <name> -PromptPath <file under root> -JobId <id> [-TimeoutMinutes 45] [-Conversation <uuid>]
+powershell -File tools/agent-workflow/gemini-review.ps1 -Workspace <name> -PromptPath <file under root> -JobId <id> [-TimeoutMinutes 20] [-LintWaive <reason>]
+powershell -File tools/agent-workflow/gemini-launch.ps1 -Workspace <name> -PromptPath <file under root> -JobId <id> [-TimeoutMinutes 45] [-Conversation <uuid>] [-LintWaive <reason>]
 ```
+
+- `gemini-review.ps1` (reviews, pre-mortems, digests): user account, default permission policy (reads inside the workspace only, no writes, no shell), one background call per job, the result is the reply in `_results/<id>.json`; exits 2 `INCOMPLETE` on a bad status, an empty reply or a denial. Never add `--dangerously-skip-permissions`.
+- Both launchers run `brief_lint.py` on `notes/brief.md` unless `-LintWaive` names why not.
 
 - `gemini-ws.ps1` builds `.tmp/agy-work/<name>` from a committed head with `git archive` (allowlisted directories `src`, `tests`, `configs`, `scripts`, `tools`, `docs`, `tasks`, `contracts`, `prompts`: no ignored files, no `.secrets`) plus `notes/` (task file, `delta.diff`, `stat.txt`); it fails if the workspace exists. `-Sanitize` rewrites `notes/*.md` so the runner path lint passes.
 - `gemini-launch.ps1` validates the prompt before calling `scripts/agy-runner/invoke-job.ps1`: no double quotes, exactly one line, workspace present, and no earlier result for the JobId. **A JobId is not reusable** (results are `.tmp/agy-work/_results/<id>.{json,done,stderr.txt}`); use a new id per job. `-Conversation` continues an earlier conversation (cache reuse).
