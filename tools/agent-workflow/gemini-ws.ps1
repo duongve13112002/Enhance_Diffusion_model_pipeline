@@ -14,14 +14,16 @@ param(
     [string[]]$ExtraNotes = @(),
     [switch]$Sanitize,
     [string]$Python = '',
-    [string]$TaskName = 'AgyRunner'
+    [string]$TaskName = 'AgyRunner',
+    # For a gemini-review.ps1 job: it overlaps a runner job, so a busy AgyRunner is no reason to refuse.
+    [switch]$ReadOnlyJob
 )
 $ErrorActionPreference = 'Stop'
 # Project root = two levels above this script (tools/agent-workflow/).
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path -replace '\\', '/'
 . (Join-Path $root 'scripts/agy-runner/agy-lib.ps1')
-Assert-AgyIdle -ProjectRoot $root -TaskName $TaskName
-$ws = "$root/.tmp/agy-work/$Workspace"
+if (-not $ReadOnlyJob) { Assert-AgyIdle -ProjectRoot $root -TaskName $TaskName }
+$ws ="$root/.tmp/agy-work/$Workspace"
 if (Test-Path -LiteralPath $ws) { throw "Workspace exists: $ws" }
 # Validate every extra note before anything is created; names must be unique and not clash with built-in notes.
 $extra = @()
