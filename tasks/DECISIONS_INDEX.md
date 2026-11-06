@@ -143,7 +143,7 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 563 | 2026-11-05 | User "tui cho bạn hẳn 50 call ... budget là 1000 ... cứ lấy trong đó": Haiku pool 1000 calls, no per-run ask inside; V21/V22 A/B <= 50. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-FOLD-RISKS |
 | 562 | 2026-11-05 | "A nha": one carrier rule for both folds; fix the 2 fold risks. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-LEDGER-FOLD |
 | 561 | 2026-11-05 | User "Option A nha": V22 edit-verb flag; fold only flagged, on Images Edit jobs. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-LEDGER-FOLD |
-| 559 | 2026-11-04 | User "1A 2A nha": dependent of an edited target pending re-check; requested-edit negative re-spanned to its entity. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-LEDGER-FOLD |
+| 559 | 2026-11-04 | "1A 2A": dependent of edited target re-checked; edit negative re-spanned. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-LEDGER-FOLD |
 | 560 | 2026-11-04 | User "1 A nha / 2 ok nha": VL-2B 1024 text default; image channel after parity + FLUX residency. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VL-EMBED |
 | 558 | 2026-11-04 | User "A nha": Qwen3-VL-Embedding-2B text + image channel, on a pre-registered set mixing all languages. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VL-EMBED |
 | 557 | 2026-11-04 | "A nha": Haiku 200 calls/job (439 keeps 500); one job at a time. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | demo 2, 504, e2e-027 |
