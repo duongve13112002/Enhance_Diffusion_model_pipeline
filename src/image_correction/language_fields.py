@@ -606,11 +606,13 @@ def count_status(reading: CountReading | None, *, reader_agrees: bool) -> CountS
 
     Only ``total`` with ``single`` unit attests: alone when digits bind the value, with a second
     reader's agreement when the numeral is a word. Anything else (pair, dozen, range, at-most,
-    added, removed, ordinal) never attests equality; the word-numeral case without a reader is the
-    existing ``unquantified`` status, not a new one.
+    added, removed, ordinal, zero) never attests equality; the word-numeral case without a reader
+    is the existing ``unquantified`` status, not a new one.
     """
 
     if reading is None or reading.basis != "total" or reading.unit != "single":
+        return "never"
+    if reading.value is None or reading.value < 1:
         return "never"
     if reading.digit_bound:
         return "attests"

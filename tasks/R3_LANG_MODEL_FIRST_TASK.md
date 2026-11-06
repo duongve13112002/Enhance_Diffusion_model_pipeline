@@ -790,6 +790,12 @@ PM decision: Option A (D1 as built); the 2B slot miss of 5 255 tokens is a recor
 - Paid calls this task: 2 (part 5c 1, part 5d 1). Pool (now 1000): about 361 spent after both calls (PM figure of about 359 before, +2; billing of a 400 unconfirmed, counted).
 - ruff format/check clean on all changed files; mypy clean on the 5 src files (part 5c); `scripts/lmf1_experiment.py` shows 2 mypy errors at lines 994-995 outside my hunks (pre-existing, not touched).
 
+## Attempt 1, part 5e (PM record; worker login expired at ~20:34, PM finished)
+
+PM ladder: rung 1 (8 branches) was invalid before any call (48 optional parameters), so rung 2 was built: flat wire v10, 2 item branches, 20 optional parameters, 24-branch code removed, one wire shape in source. Compile probe HTTP 200 (`req_011CgmjTCes7Xv6bFvEJxB6N`, schema 3254 bytes, `max_output_tokens` 16384). Paid calls this round 1, pool about 362 of 1000. 2B fit: worst prompt 2783 tokens, margin +3361 on every 2B profile. `h_stab_rows: 15`, base 157 calls.
+Gemini agent review (`lmf-rev3-a`, PM-checked): P2 `count_status` attested a zero count against the F10 spec: fixed, test added. The comment claiming a zero count is refused: corrected. `_BOUND_LABELS` entries: rejected, the ratchet scanner counts 16 and refuses 14. `--rows` membership for `h_merged`/`h_batch`: P3 residual, harness only.
+Not run: mutants on v10 (no worker), configs sweep (CI). The second reviewer (Sonnet) is owed once the CLI login returns.
+
 ## AUTO PROGRESS 2026-11-06T20:14:22+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model):

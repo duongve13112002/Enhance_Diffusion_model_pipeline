@@ -219,6 +219,10 @@ def test_counts_attest_only_for_total_single_and_a_word_needs_the_reader() -> No
     reading = check([word], "draw three birds").items[0].count
     assert count_status(reading, reader_agrees=False) == "unquantified"
     assert count_status(reading, reader_agrees=True) == "attests"
+    zero = entity("birds", polarity="affirmative", count_value=0, count_quote="0", **COUNT)
+    reading = check([zero], "draw 0 birds").items[0].count
+    assert reading is not None and reading.value == 0
+    assert count_status(reading, reader_agrees=True) == "never"
     for basis, unit in (
         ("added", "single"),
         ("total", "pair"),

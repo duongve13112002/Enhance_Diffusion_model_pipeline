@@ -44,9 +44,9 @@ PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v7"
 # 5c and 5d), so v9 never ran. v10 is the flat item again with the additions that cost the provider
 # nothing: ``polarity`` required, ``image_index`` an integer ``enum`` (0 cannot be written),
 # ``requested_edit`` required on the dependent branch, ``plain_noun_phrase`` only on the
-# independent one, and a root ``language`` with ``minItems: 1``. An empty quote or a count of 0
-# can still be written; the local validator refuses it at its exact path and the field repair
-# (part 5) asks again once.
+# independent one, and a root ``language`` with ``minItems: 1``. An empty quote can still be
+# written; the local validator refuses it at its exact path and the field repair (part 5) asks
+# again once. A count of 0 is a valid reading that never attests equality (``count_status``).
 PLANNER_WIRE_SCHEMA_REVISION_V10 = "requirement-planner-wire-v10"
 
 
