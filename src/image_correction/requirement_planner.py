@@ -38,8 +38,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.language_fields import (
     LANGUAGE_FIELDS_MODES,
     LanguageFieldsMode,
-    evaluate_fields,
-    ledger_record,
+    attach_language_record,
     refuse_ignored_fields,
 )
 from image_correction.planner_failure_capture import FailedReply, PlannerFailureCapture
@@ -54,7 +53,7 @@ from image_correction.planner_wire_schema import (
     project_requirement_planner_wire_schema,
     requirement_planner_wire_schema_sha256,
 )
-from image_correction.prompt_segments import excerpt_units, segment_prompt
+from image_correction.prompt_segments import excerpt_units
 from image_correction.prompts import PromptEnvelope, PromptRole
 from image_correction.qwen_client import (
     JsonStructureError,
@@ -1500,19 +1499,12 @@ class RequirementPlannerService:
         payload: RequirementPlannerPayload,
         original: PromptEnvelope,
     ) -> RequirementLedger:
-        """Carry the structure verdict of a ``required`` reply on the ledger it minted.
-
-        The check runs on the reply's own segments of the original prompt, so a quote is judged
-        against the text the model read, after any fold has already narrowed the ledger.
-        """
+        """Carry the structure verdict of a ``required`` reply on the ledger it minted."""
 
         assert self._language_fields_max_quote is not None
-        segments = {item.index: item.text for item in segment_prompt(original)}
-        evaluation = evaluate_fields(
-            payload, segments, max_quote_characters=self._language_fields_max_quote
+        return attach_language_record(
+            ledger, payload, original, max_quote_characters=self._language_fields_max_quote
         )
-        record = ledger_record(evaluation, max_quote_characters=self._language_fields_max_quote)
-        return ledger.model_copy(update={"language_fields": record})
 
 
 _QWEN_RETRY_OUTCOMES = frozenset(

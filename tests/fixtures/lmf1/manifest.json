@@ -75,10 +75,19 @@
       },
       "rows": 64,
       "sha256": "5746b9f25ba7c54976abb412cd46c5dfd29a305f3415acb371e3985be97722a1"
+    },
+    "label_comparison.json": {
+      "agreed_rows": 84,
+      "dropped_rows": 0,
+      "sha256": "2b69aebc567542dc523f94ff4bbe77a9917acb5810ebf270cef69299dbe673a2"
+    },
+    "second_labels_gemini.jsonl": {
+      "rows": 84,
+      "sha256": "ff3782d6855920d525a0ff4b1c1360a91cf830daa97876b15efd18f784b80ebd"
     }
   },
   "frozen_by": null,
-  "label_authors": "planner agent (Claude family), no native review; second labeller pending",
+  "label_authors": "first: planner agent (Claude family), no native review; second: Gemini via agy (decision 578), blind to the first labels",
   "list_negation_languages": [
     "de",
     "en",
@@ -91,6 +100,14 @@
     "vi",
     "zh"
   ],
+  "second_labels": {
+    "job": "lmf1-label-2",
+    "labeller": "Gemini via agy",
+    "model": "gemini-3.8-flash-high",
+    "received_note": "UTF-8 with byte-order mark; last line ended CRLF, the tracked copy ends LF",
+    "received_sha256": "43c2697d487b8ef10f32d72839f107b05cd046c5b01cd52e5a83998fcfe82137",
+    "saw": "id, langs, prompt and LABELLING_GUIDE.md only"
+  },
   "set": "LMF-1",
-  "status": "draft-unfrozen"
+  "status": "ready-to-freeze"
 }

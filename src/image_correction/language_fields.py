@@ -38,6 +38,8 @@ from image_correction.add_counts import CountUnreadableError, numeral_values
 from image_correction.audit_plan import RequirementKind
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
+from image_correction.prompt_segments import segment_prompt
+from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import (
     LanguageFieldsRecord,
     LanguageItemRecord,
@@ -692,6 +694,28 @@ def ledger_record(
             for segment, shape in sorted(evaluation.shapes.items())
         ),
     )
+
+
+def attach_language_record(
+    ledger: RequirementLedger,
+    payload: RequirementPlannerPayload,
+    original: PromptEnvelope,
+    *,
+    max_quote_characters: int,
+) -> RequirementLedger:
+    """Carry the structure verdict of a ``required`` reply on the ledger it minted.
+
+    The one path of every ledger that comes from a ``required`` reply (the planner, the merged
+    plan, the enhancer and merged-edit candidate checks). The check runs on the reply's own
+    segments of ``original``, so a quote is judged against the text the model read, after any fold
+    has already narrowed the ledger. The evaluation is structure only: no word list, no language
+    rule.
+    """
+
+    segments = {item.index: item.text for item in segment_prompt(original)}
+    evaluation = evaluate_fields(payload, segments, max_quote_characters=max_quote_characters)
+    record = ledger_record(evaluation, max_quote_characters=max_quote_characters)
+    return ledger.model_copy(update={"language_fields": record})
 
 
 def reader_verdict(

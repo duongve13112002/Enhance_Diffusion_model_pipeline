@@ -18,8 +18,20 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+from compare_labels import OUTPUT_FILE, SECOND_FILE, compare  # noqa: E402
 from hand_rows import DEV, HELDOUT  # noqa: E402
 from kits import KITS, MIXED_PAIRS, TRAPS  # noqa: E402
+
+# Provenance of the second label set (decision 578). The received file ended with CRLF; the tracked
+# copy ends with LF and is otherwise byte-identical.
+SECOND_LABELS_PROVENANCE = {
+    "labeller": "Gemini via agy",
+    "model": "gemini-3.8-flash-high",
+    "job": "lmf1-label-2",
+    "saw": "id, langs, prompt and LABELLING_GUIDE.md only",
+    "received_sha256": "43c2697d487b8ef10f32d72839f107b05cd046c5b01cd52e5a83998fcfe82137",
+    "received_note": "UTF-8 with byte-order mark; last line ended CRLF, the tracked copy ends LF",
+}
 
 # Languages the lexicons at c0a6e701 name for negation (the list-covered set, S-LANG-AUDIT A1/A3).
 LIST_NEGATION_LANGUAGES = frozenset({"en", "vi", "zh", "de", "es", "fr", "it", "id", "nl", "pt"})
@@ -342,10 +354,47 @@ def build() -> dict[str, bytes]:
     return files
 
 
+def with_second_labels(manifest: dict, directory: Path) -> dict:
+    """Add the second labeller's pins to ``manifest`` (the files are read from ``directory``).
+
+    ``label_comparison.json`` must already be rebuilt from the current ``dev.jsonl`` and
+    ``heldout.jsonl``. The status stays ``ready-to-freeze``: the PM's freeze step sets ``frozen``.
+    """
+
+    second = (directory / SECOND_FILE).read_bytes()
+    report = (directory / OUTPUT_FILE).read_bytes()
+    document = json.loads(report)
+    manifest["status"] = "ready-to-freeze"
+    manifest["label_authors"] = (
+        "first: planner agent (Claude family), no native review; "
+        "second: Gemini via agy (decision 578), blind to the first labels"
+    )
+    manifest["files"][SECOND_FILE] = {
+        "sha256": hashlib.sha256(second).hexdigest(),
+        "rows": len(second.decode("utf-8-sig").splitlines()),
+    }
+    manifest["files"][OUTPUT_FILE] = {
+        "sha256": hashlib.sha256(report).hexdigest(),
+        "agreed_rows": document["agreed_rows"],
+        "dropped_rows": document["dropped_rows"],
+    }
+    manifest["second_labels"] = SECOND_LABELS_PROVENANCE
+    return manifest
+
+
 def main() -> None:
-    for name, data in build().items():
-        (HERE / name).write_bytes(data)
-        print(name, len(data))
+    files = build()
+    for name, data in files.items():
+        if name != "manifest.json":
+            (HERE / name).write_bytes(data)
+            print(name, len(data))
+    report = compare()
+    (HERE / OUTPUT_FILE).write_bytes(report)
+    print(OUTPUT_FILE, len(report))
+    manifest = with_second_labels(json.loads(files["manifest.json"]), HERE)
+    data = (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+    (HERE / "manifest.json").write_bytes(data)
+    print("manifest.json", len(data))
 
 
 if __name__ == "__main__":

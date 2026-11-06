@@ -34,6 +34,7 @@ from image_correction.fold_order_check import (
     run_order_check,
     unsupported_order_check,
 )
+from image_correction.language_fields import attach_language_record
 from image_correction.merged_concept_evidence import (
     CLOUD_MERGED_ROUTES,
     EscalationTrigger,
@@ -437,10 +438,18 @@ class MergedPlanningLimits:
     # ``requirement_planner.language_fields.mode == "required"`` (prompt V23, wire-v8, merged
     # template v02); ``from_settings`` is the one production source.
     language_fields: bool = False
+    # ``requirement_planner.language_fields.max_quote_characters`` under ``required``; the bound the
+    # carried ledger record was checked with. Set exactly when ``language_fields`` is true.
+    language_fields_max_quote_characters: int | None = None
 
     def __post_init__(self) -> None:
         if type(self.language_fields) is not bool:
             raise ValueError("merged planning language_fields must be a boolean")
+        bound = self.language_fields_max_quote_characters
+        if self.language_fields != (bound is not None):
+            raise ValueError("merged planning quote bound belongs to language_fields required only")
+        if bound is not None and (type(bound) is not int or bound < 1):
+            raise ValueError("merged planning quote bound must be a positive integer")
         for value in (
             self.max_concurrent_requests,
             self.max_response_bytes,
@@ -475,6 +484,11 @@ class MergedPlanningLimits:
             min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,
             max_uncovered_unit_fraction=planner.max_uncovered_unit_fraction,
             language_fields=planner.language_fields.mode == "required",
+            language_fields_max_quote_characters=(
+                planner.language_fields.max_quote_characters
+                if planner.language_fields.mode == "required"
+                else None
+            ),
         )
 
 
@@ -1458,6 +1472,15 @@ class MergedVlmService:
                 if hold
                 else binding.ledger
             )
+            if planning.language_fields_max_quote_characters is not None:
+                # The merged plan is a ``required`` reply: it carries the same record the
+                # planner's own ledger does, from the reply that was accepted.
+                state.ledger = attach_language_record(
+                    state.ledger,
+                    reply.plan,
+                    step.original,
+                    max_quote_characters=planning.language_fields_max_quote_characters,
+                )
         else:
             _record_attempt(
                 state.attempts,

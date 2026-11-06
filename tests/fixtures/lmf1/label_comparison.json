@@ -1,0 +1,206 @@
+{
+  "agreed_rows": 84,
+  "dropped": [],
+  "dropped_rows": 0,
+  "inputs": {
+    "dev.jsonl": "78cc2e00c53f1a4e527aa0974eca008d54400215d6ff099287a8c09e47d11040",
+    "heldout.jsonl": "5746b9f25ba7c54976abb412cd46c5dfd29a305f3415acb371e3985be97722a1",
+    "second_labels_gemini.jsonl": "ff3782d6855920d525a0ff4b1c1360a91cf830daa97876b15efd18f784b80ebd"
+  },
+  "per_language": {
+    "ar": {
+      "agreed": 9,
+      "agreement": 1.0,
+      "rows": 9
+    },
+    "cs": {
+      "agreed": 9,
+      "agreement": 1.0,
+      "rows": 9
+    },
+    "de": {
+      "agreed": 2,
+      "agreement": 1.0,
+      "rows": 2
+    },
+    "en": {
+      "agreed": 17,
+      "agreement": 1.0,
+      "rows": 17
+    },
+    "es": {
+      "agreed": 2,
+      "agreement": 1.0,
+      "rows": 2
+    },
+    "fr": {
+      "agreed": 2,
+      "agreement": 1.0,
+      "rows": 2
+    },
+    "hi": {
+      "agreed": 10,
+      "agreement": 1.0,
+      "rows": 10
+    },
+    "id": {
+      "agreed": 1,
+      "agreement": 1.0,
+      "rows": 1
+    },
+    "it": {
+      "agreed": 2,
+      "agreement": 1.0,
+      "rows": 2
+    },
+    "ja": {
+      "agreed": 2,
+      "agreement": 1.0,
+      "rows": 2
+    },
+    "ko": {
+      "agreed": 2,
+      "agreement": 1.0,
+      "rows": 2
+    },
+    "nl": {
+      "agreed": 1,
+      "agreement": 1.0,
+      "rows": 1
+    },
+    "pl": {
+      "agreed": 9,
+      "agreement": 1.0,
+      "rows": 9
+    },
+    "pt": {
+      "agreed": 2,
+      "agreement": 1.0,
+      "rows": 2
+    },
+    "ru": {
+      "agreed": 2,
+      "agreement": 1.0,
+      "rows": 2
+    },
+    "sv": {
+      "agreed": 9,
+      "agreement": 1.0,
+      "rows": 9
+    },
+    "th": {
+      "agreed": 2,
+      "agreement": 1.0,
+      "rows": 2
+    },
+    "tr": {
+      "agreed": 9,
+      "agreement": 1.0,
+      "rows": 9
+    },
+    "vi": {
+      "agreed": 4,
+      "agreement": 1.0,
+      "rows": 4
+    },
+    "zh": {
+      "agreed": 2,
+      "agreement": 1.0,
+      "rows": 2
+    }
+  },
+  "rows_compared": 84,
+  "rows_without_second_reading": [],
+  "scored_ids": [
+    "dev-en-01",
+    "dev-vi-01",
+    "dev-zh-01",
+    "dev-de-01",
+    "dev-es-01",
+    "dev-tr-01",
+    "dev-pl-01",
+    "dev-ru-01",
+    "dev-ar-01",
+    "dev-hi-01",
+    "dev-ja-01",
+    "dev-ko-01",
+    "dev-th-01",
+    "dev-sv-01",
+    "dev-cs-01",
+    "dev-fr-01",
+    "dev-it-01",
+    "dev-vi-en-01",
+    "dev-hi-en-01",
+    "dev-pt-01",
+    "ho-tr-01",
+    "ho-tr-02",
+    "ho-tr-03",
+    "ho-tr-04",
+    "ho-tr-05",
+    "ho-tr-06",
+    "ho-tr-07",
+    "ho-tr-08",
+    "ho-pl-01",
+    "ho-pl-02",
+    "ho-pl-03",
+    "ho-pl-04",
+    "ho-pl-05",
+    "ho-pl-06",
+    "ho-pl-07",
+    "ho-pl-08",
+    "ho-sv-01",
+    "ho-sv-02",
+    "ho-sv-03",
+    "ho-sv-04",
+    "ho-sv-05",
+    "ho-sv-06",
+    "ho-sv-07",
+    "ho-sv-08",
+    "ho-cs-01",
+    "ho-cs-02",
+    "ho-cs-03",
+    "ho-cs-04",
+    "ho-cs-05",
+    "ho-cs-06",
+    "ho-cs-07",
+    "ho-cs-08",
+    "ho-ar-01",
+    "ho-ar-02",
+    "ho-ar-03",
+    "ho-ar-04",
+    "ho-ar-05",
+    "ho-ar-06",
+    "ho-ar-07",
+    "ho-ar-08",
+    "ho-hi-01",
+    "ho-hi-02",
+    "ho-hi-03",
+    "ho-hi-04",
+    "ho-hi-05",
+    "ho-hi-06",
+    "ho-hi-07",
+    "ho-hi-08",
+    "ho-en-01",
+    "ho-vi-01",
+    "ho-zh-01",
+    "ho-de-01",
+    "ho-es-01",
+    "ho-fr-01",
+    "ho-it-01",
+    "ho-id-01",
+    "ho-nl-01",
+    "ho-pt-01",
+    "ho-ru-01",
+    "ho-ja-01",
+    "ho-ko-01",
+    "ho-th-01",
+    "ho-en-02",
+    "ho-vi-02"
+  ],
+  "second_labeller": "gemini via agy, job lmf1-label-2 (decision 578)",
+  "second_reading_ids_not_in_set": [],
+  "set": "LMF-1",
+  "skipped": [],
+  "soft_notes": [],
+  "wording_remarks": []
+}

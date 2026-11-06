@@ -55,7 +55,7 @@ from .gemini_vlm_settings import (
     GEMINI_VLM_RUNTIME_REVISION,
     GEMINI_VLM_STAGE_MODES,
 )
-from .language_fields import payload_has_fields
+from .language_fields import attach_language_record, refuse_ignored_fields
 from .prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from .qwen_service import SHARED_STARTUP_BUDGET, STARTUP_TIMING
 from .reference_prompt_compiler import prompt_image_indexes
@@ -346,6 +346,15 @@ class LedgerExtractionLimits:
     min_blocking_uncovered_run_units: int
     max_uncovered_unit_fraction: float
     max_response_bytes: int
+    # ``requirement_planner.language_fields.max_quote_characters`` under ``required``, else None.
+    # When set, the candidate extraction asks for the language fields (prompt V23) and the
+    # candidate ledger carries the same record the planner's ledger does.
+    language_fields_max_quote_characters: int | None = None
+
+    def __post_init__(self) -> None:
+        bound = self.language_fields_max_quote_characters
+        if bound is not None and (type(bound) is not int or bound < 1):
+            raise ValueError("language_fields_max_quote_characters must be a positive integer")
 
 
 def original_ledger_refusal(original: str, ledger: RequirementLedger) -> str | None:
@@ -673,13 +682,17 @@ def candidate_ledger_from_reply(
     model_id: str,
     runtime_revision: str | None,
     method: ExtractionMethod,
+    language_fields_max_quote_characters: int | None = None,
 ) -> tuple[RequirementLedger | None, str]:
     """The candidate ledger a model's planner-payload reply describes, or the closed refusal.
 
     The one reply-to-ledger path of the candidate check: the enhancer (generation) and the merged
     edit rewrite check both call it, each with its own coverage tolerances. The returned ledger is
     not yet trusted; the caller compares it and ``ledger_mismatch`` or the edit rules refuse an
-    untrusted one.
+    untrusted one. ``language_fields_max_quote_characters`` is set exactly when the profile says
+    ``language_fields.mode: required``: the extraction asked for the fields, a reply without them
+    keeps an ``absent`` record, and the ledger carries the record (the planner's own path).
+    Under ``off`` any field in the reply is refused.
     """
 
     from .qwen_client import parse_single_json_object
@@ -694,8 +707,10 @@ def candidate_ledger_from_reply(
         if getattr(error, "code", None) in {"invalid_json_structure", "invalid_json"}:
             return None, "candidate_verification_invalid_json"
         raise
-    if payload_has_fields(payload):
-        # The candidate extraction asks for the v7 protocol; a language field is never kept.
+    if refuse_ignored_fields(
+        payload, "required" if language_fields_max_quote_characters is not None else "off"
+    ):
+        # Under ``off`` the candidate extraction asks for the v7 protocol: no field is kept.
         return None, "candidate_verification_invalid_json"
     analysis = analyse_planner_reply(
         envelope, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
@@ -729,6 +744,13 @@ def candidate_ledger_from_reply(
         )
     except (ValueError, ValidationError):
         return None, "candidate_ledger_invalid"
+    if language_fields_max_quote_characters is not None:
+        extracted = attach_language_record(
+            extracted,
+            payload,
+            envelope,
+            max_quote_characters=language_fields_max_quote_characters,
+        )
     return extracted, ""
 
 
@@ -999,6 +1021,11 @@ class PromptEnhancer:
                 min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,
                 max_uncovered_unit_fraction=planner.max_uncovered_unit_fraction,
                 max_response_bytes=planner.max_response_bytes,
+                language_fields_max_quote_characters=(
+                    planner.language_fields.max_quote_characters
+                    if planner.language_fields.mode == "required"
+                    else None
+                ),
             )
         )
         # The pool belongs to the planner profile, so its cleanup budget bounds ours.
@@ -1952,7 +1979,7 @@ class PromptEnhancer:
             attempt=PlannerAttemptKind.NORMAL,
             previous_content=None,
             max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
-            language_fields=False,
+            language_fields=limits.language_fields_max_quote_characters is not None,
         )
         lineage["verification_calls"] = ENHANCER_LEDGER_CALLS
         lineage["verification_prompt"] = {
@@ -1997,6 +2024,7 @@ class PromptEnhancer:
             model_id=model_id,
             runtime_revision=runtime_revision,
             method=method,
+            language_fields_max_quote_characters=limits.language_fields_max_quote_characters,
         )
 
     @staticmethod

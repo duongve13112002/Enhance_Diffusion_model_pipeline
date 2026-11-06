@@ -534,9 +534,10 @@ class MergedEditPlanner:
             attempt=PlannerAttemptKind.NORMAL,
             previous_content=None,
             max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
-            # The candidate extraction is the v7 protocol; its reply is checked by
-            # ``candidate_ledger_from_reply``, which refuses any language field.
-            language_fields=False,
+            # Under ``off`` the candidate extraction is the v7 protocol and
+            # ``candidate_ledger_from_reply`` refuses any language field; under ``required`` it
+            # asks for the fields and the candidate ledger carries the record.
+            language_fields=limits.language_fields,
         )
         try:
             calls[0] += 1
@@ -558,6 +559,7 @@ class MergedEditPlanner:
                 model_id=descriptor.model_id,
                 runtime_revision=descriptor.runtime_revision,
                 method=service.extraction_method,
+                language_fields_max_quote_characters=limits.language_fields_max_quote_characters,
             )
             if candidate is None:
                 return reason
