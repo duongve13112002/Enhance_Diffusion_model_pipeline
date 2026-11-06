@@ -54,6 +54,8 @@ if (-not $reason) {
     elseif ($reply.status -ne 'SUCCESS') { $reason = "status $($reply.status)" }
     elseif (-not "$($reply.response)".Trim()) { $reason = 'empty reply' }
     elseif (@($reply.denied_actions).Where({ $_ }).Count -gt 0) { $reason = 'a tool call was denied' }
+    # A cut reply can still report SUCCESS (caption-side finding, 2026-11-06).
+    elseif ((Test-Path -LiteralPath $errPath) -and (Select-String -LiteralPath $errPath -Pattern 'partial output' -Quiet)) { $reason = 'partial output reported' }
 }
 if ($reason) {
     $quota = Get-AgyQuotaNotice -StderrPath $errPath

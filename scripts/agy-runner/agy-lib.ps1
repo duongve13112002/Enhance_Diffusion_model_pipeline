@@ -219,6 +219,7 @@ function Get-AgyIncompleteReason {
     if ($denied.Count -gt 0) { $reasons += ('denied_actions: ' + (ConvertTo-Json -InputObject $denied -Compress)) }
     if ([string]::IsNullOrWhiteSpace([string]$Reply.response)) { $reasons += 'response is empty' }
     if ($StderrText -match '(?i)auto-denied|background task') { $reasons += 'stderr reports an auto-denied action or a background task' }
+    if ($StderrText -match '(?i)partial output') { $reasons += 'stderr reports partial output' }
     if ($ExpectFile) {
         Assert-AgyExpectFile -ExpectFile $ExpectFile
         $expected = Join-Path $WorkspacePath $ExpectFile
