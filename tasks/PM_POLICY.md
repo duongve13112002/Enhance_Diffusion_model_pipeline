@@ -9,6 +9,8 @@ Release 0.26, 2026-10-16. Companion of `CLAUDE.md` section 13; the PM reads it a
 | Claude | Haiku 5.5 (`claude-haiku-5-5`, agent `haiku-implementer-medium`; decision 171), Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.1 (`claude-fable-5-1`) |
 | Gemini (Antigravity `agy`) | Gemini 3.8 Flash high (`gemini-3.8-flash-high`) |
 
+API vs agent: Haiku/Gemini API = pipeline calls, own budget; agent = CLI/`agy` coding, not API.
+
 | Tier | Starting difficulty | Attempts |
 |---|---|---|
 | 1 | Easy or medium | Not used; start at tier 2 |
