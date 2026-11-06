@@ -736,7 +736,14 @@ def test_fold_invariants_hold_for_any_planner_reply(items: tuple[shapes.Row, ...
     }
     flagged_events = {(row[1], row[2]) for row in items if row[0] == "event" and row[4]}
     assert len(removed) <= len(on.folded_fragments)
+    connective_spans = {
+        (fragment.start, fragment.end)
+        for fragment in on.folded_fragments
+        if fragment.reason == "edit_connective"
+    }
     for item in removed:
+        if (item.source.start, item.source.end) in connective_spans:
+            continue  # the connective class has its own property (test_ledger_fold_connective)
         # Only a flagged event of an object-level kind goes, or a negative that was narrowed.
         assert item.kind in {RequirementKind.EVENT, RequirementKind.NEGATIVE}
         if item.kind is RequirementKind.EVENT:
@@ -750,6 +757,8 @@ def test_fold_invariants_hold_for_any_planner_reply(items: tuple[shapes.Row, ...
     # Decision 562: a dropped event leaves its order in a retained carrier of its segment,
     # and a narrowed negative left out only letters a flagged command event covers.
     for item in removed:
+        if (item.source.start, item.source.end) in connective_spans:
+            continue
         if item.kind is RequirementKind.EVENT:
             if item.change_kind is ChangeKind.OBJECT_ADD:
                 assert any(
@@ -779,6 +788,7 @@ def test_fold_invariants_hold_for_any_planner_reply(items: tuple[shapes.Row, ...
     if off.status is LedgerStatus.COMPLETE and off.coverage_verdict is CoverageVerdict.TRUSTED:
         assert on.status is LedgerStatus.COMPLETE and on.coverage_verdict is CoverageVerdict.TRUSTED
     for fragment in on.folded_fragments:
-        assert fragment.change_kind in _EDIT_VERB_CHANGE_KINDS or fragment.reason == (
-            "requested_edit_negative_respan"
-        )
+        assert fragment.change_kind in _EDIT_VERB_CHANGE_KINDS or fragment.reason in {
+            "requested_edit_negative_respan",
+            "edit_connective",
+        }
