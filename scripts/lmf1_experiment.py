@@ -32,17 +32,30 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final, Literal, get_args
+from typing import Any, Final, Literal, Self, get_args
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
 
 PROFILE_SCHEMA: Final = "lmf1-experiment-profile/1"
+# Run 2 (decisions 579, 580): adds the effort-low arm and the verdict rule; run 1 keeps /1.
+PROFILE_SCHEMA_V2: Final = "lmf1-experiment-profile/2"
 REPORT_SCHEMA: Final = "lmf1-report/1"
 # Protocol-bound: the kind label the authority validator reads (language_fields.LMF_REPORT_KIND).
 REPORT_KIND: Final = "lmf1-report"
 _SHA256 = r"[0-9a-f]{64}"
-ARMS: Final = ("h_real", "h_batch", "h_merged", "h_stab")
+ARMS: Final = ("h_real", "h_batch", "h_merged", "h_stab", "h_effort")
+# Arms that run the production planner path (a strict repair is one more call).
+PLANNER_ARMS: Final = frozenset({"h_real", "h_stab", "h_effort"})
 # Protocol-bound ledger states that hold a call against the cap (a call that may have been billed).
 _SPEND_STATES: Final = frozenset({"succeeded", "ambiguous", "reserved", "dispatch_started"})
 
@@ -80,10 +93,32 @@ class MergedArm(BaseModel):
     max_response_bytes: StrictInt = Field(ge=1)
 
 
+class EffortArm(BaseModel):
+    """The effort-low arm (decision 580): the planner role's inference row for that arm only."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    rows: StrictInt = Field(ge=1)
+    seed: StrictInt
+    overlay: StrictStr
+    thinking_mode: Literal["default", "adaptive", "disabled", "enabled"]
+    effort: Literal["low", "medium", "high", "xhigh", "max"]
+
+
+class VerdictRule(BaseModel):
+    """Decision 579: a narrow miss has zero false authority and every missed gated threshold
+    within ``narrow_miss_points`` percentage points of its registered rate."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    narrow_miss_points: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
+    narrow_miss_max_false_authority: StrictInt = Field(ge=0)
+
+
 class Lmf1Profile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal["lmf1-experiment-profile/1"]
+    schema_version: Literal["lmf1-experiment-profile/1", "lmf1-experiment-profile/2"]
     base_profile: StrictStr
     overlays: list[StrictStr]
     runtime_profile_path: StrictStr
@@ -118,6 +153,18 @@ class Lmf1Profile(BaseModel):
     pool_563_used_before: StrictInt = Field(ge=0)
     pool_563_total: StrictInt = Field(ge=1)
     output_directory: StrictStr
+    effort_arm: EffortArm | None = None
+    verdict: VerdictRule | None = None
+
+    @model_validator(mode="after")
+    def run_two_fields_follow_the_schema_version(self) -> Self:
+        # A /2 profile states both blocks (no hidden default); a /1 profile has neither.
+        run_two = self.schema_version == PROFILE_SCHEMA_V2
+        if run_two != (self.effort_arm is not None and self.verdict is not None) or (
+            not run_two and (self.effort_arm is not None or self.verdict is not None)
+        ):
+            raise ValueError("effort_arm and verdict belong to exactly the /2 profile")
+        return self
 
 
 def inside(root: Path, value: str | Path) -> Path:
@@ -253,6 +300,28 @@ def select_h_stab(inputs: Inputs, profile: Lmf1Profile) -> list[str]:
     return sorted(tagged)[: profile.h_stab_rows]
 
 
+def select_h_effort(inputs: Inputs, profile: Lmf1Profile) -> list[str]:
+    """Effort-low units: round-robin by language group over the H-real rows, so each one is also
+    an H-real unit (paired prompts). Empty for a run-1 profile."""
+
+    arm = profile.effort_arm
+    if arm is None:
+        return []
+    by_id = {row["id"]: row for row in inputs.rows}
+    groups: dict[tuple[str, ...], list[str]] = defaultdict(list)
+    for unit in sorted(select_h_real(inputs, profile)):
+        groups[tuple(by_id[unit]["langs"])].append(unit)
+    rng = random.Random(arm.seed)
+    for key in sorted(groups):
+        rng.shuffle(groups[key])
+    chosen: list[str] = []
+    while len(chosen) < arm.rows and any(groups.values()):
+        for key in sorted(groups):
+            if groups[key] and len(chosen) < arm.rows:
+                chosen.append(groups[key].pop())
+    return chosen
+
+
 def batch_plan(inputs: Inputs, profile: Lmf1Profile) -> list[list[str]]:
     ids = [row["id"] for row in inputs.rows]
     random.Random(profile.h_batch_seed).shuffle(ids)
@@ -265,21 +334,28 @@ def batch_plan(inputs: Inputs, profile: Lmf1Profile) -> list[list[str]]:
 # ---------------------------------------------------------------------------------------------
 
 
-def merged_runtime(root: Path, profile: Lmf1Profile) -> dict[str, Any]:
+def merged_runtime(root: Path, profile: Lmf1Profile, *, arm: str = "h_real") -> dict[str, Any]:
+    """Base + overlays; the effort-low overlay is merged for the ``h_effort`` arm only."""
+
     from image_correction.config import load_profile_yaml
     from scripts.planner_effort_ab import deep_merge
 
     merged: dict[str, Any] = load_profile_yaml(
         inside(root, profile.base_profile).read_text(encoding="utf-8")
     )
-    for overlay in profile.overlays:
+    overlays = list(profile.overlays)
+    if arm == "h_effort":
+        if profile.effort_arm is None:
+            raise Lmf1Error("this profile has no effort-low arm")
+        overlays.append(profile.effort_arm.overlay)
+    for overlay in overlays:
         merged = deep_merge(
             merged, load_profile_yaml(inside(root, overlay).read_text(encoding="utf-8"))
         )
     return merged
 
 
-def check_runtime(settings: Any, profile: Lmf1Profile) -> None:
+def check_runtime(settings: Any, profile: Lmf1Profile, *, arm: str = "h_real") -> None:
     """Refuse a runtime that would not make exactly the pre-registered calls."""
 
     claude = settings.claude
@@ -306,6 +382,19 @@ def check_runtime(settings: Any, profile: Lmf1Profile) -> None:
         or tuple(fields.authority) != ()
     ):
         raise Lmf1Error("the runtime profile does not match the pre-registered experiment")
+    check_planner_row(claude.role_inference.planner, profile, arm)
+
+
+def check_planner_row(row: Any, profile: Lmf1Profile, arm: str) -> None:
+    """The effort-low arm runs on its named planner row and no other arm may run on it, so a
+    mislabelled arm cannot reach a paid call (decisions 540, 580)."""
+
+    low = profile.effort_arm
+    if low is None:
+        return
+    is_low = (row.thinking_mode, row.effort) == (low.thinking_mode, low.effort)
+    if is_low != (arm == "h_effort"):
+        raise Lmf1Error("the planner inference row does not match the arm being run")
 
 
 def ledger_spent(resolved: Any) -> int:
@@ -697,22 +786,17 @@ def _accepted_content(unit: Mapping[str, Any]) -> str | None:
     return None
 
 
-def build_report(
-    profile: Lmf1Profile,
-    inputs: Inputs,
-    evidence: Mapping[str, Mapping[str, Mapping[str, Any]]],
-    *,
-    spent: int,
-) -> dict[str, Any]:
-    """Score recorded evidence into an ``lmf1-report`` the authority validator can read."""
+def planner_arm_metrics(
+    profile: Lmf1Profile, inputs: Inputs, real: Mapping[str, Mapping[str, Any]]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Polarity, counts, language, image and enhancer metrics of one planner arm's units (H-real
+    or effort-low) and the predictions they come from; empty for an arm that did not run."""
 
     from scripts import lmf1_scoring as scoring
 
     rows = {row["id"]: row for row in inputs.rows}
     quote = profile.max_quote_characters
     metrics: dict[str, Any] = {}
-    arms_run: dict[str, int] = {arm: len(units) for arm, units in evidence.items()}
-    real = evidence.get("h_real", {})
     predictions = {
         unit: scoring.make_prediction(
             unit, rows[unit]["prompt"], _accepted_content(record), max_quote_characters=quote
@@ -753,18 +837,226 @@ def build_report(
             enhancer_predictions,
             predictions,
         )
-    # Offline arms: need no call, so they are always scored.
-    metrics["corruptions"] = scoring.score_corruptions(
-        list(inputs.rows), profile.thresholds.t6_cases, max_quote_characters=quote
-    )
+    return metrics, predictions
+
+
+def offline_metrics(profile: Lmf1Profile, inputs: Inputs) -> dict[str, Any]:
+    """Arms that need no call (T6 and the injected digit mismatches): always scored."""
+
+    from scripts import lmf1_scoring as scoring
+
+    quote = profile.max_quote_characters
     digit_rows = [
         row
         for row in inputs.rows
         if any((i.get("count") or {}).get("numeral") == "digit" for i in row["items"])
     ]
-    metrics["injected_digit_mismatch"] = scoring.score_digit_mismatches(
-        digit_rows, profile.thresholds.t4_injected_cases, max_quote_characters=quote
+    return {
+        "corruptions": scoring.score_corruptions(
+            list(inputs.rows), profile.thresholds.t6_cases, max_quote_characters=quote
+        ),
+        "injected_digit_mismatch": scoring.score_digit_mismatches(
+            digit_rows, profile.thresholds.t4_injected_cases, max_quote_characters=quote
+        ),
+    }
+
+
+def _percent(value: float | None) -> float | None:
+    return None if value is None else value * 100.0
+
+
+def _shortfall(registered: float, measured: float | None) -> float | None:
+    """Points the measured rate lies below the registered one (0 when it is met)."""
+
+    return None if measured is None else max(0.0, (registered - measured) * 100.0)
+
+
+def _share(part: float | None, whole: float | None) -> float | None:
+    return None if not whole or part is None else 100.0 * part / whole
+
+
+def _worst(parts: Sequence[float | None]) -> float | None:
+    """The largest gap, or ``None`` when any part has no defined gap."""
+
+    return None if any(part is None for part in parts) else max(p for p in parts if p is not None)
+
+
+def threshold_gaps(
+    result: Mapping[str, Mapping[str, Any]], profile: Lmf1Profile
+) -> dict[str, float | None]:
+    """Percentage points by which each missed threshold lies below its registered rate, ``None``
+    where the miss has no rate (the verdict rule of decision 579, task file run 2)."""
+
+    limits = profile.thresholds
+    gaps: dict[str, float | None] = {}
+    for name, item in result.items():
+        if item.get("met") is not False:
+            continue
+        if name == "T1":
+            gaps[name] = _share(item.get("unusable_rows"), item.get("negative_items"))
+        elif name == "T2":
+            behind = item.get("list_right_rows", 0) - item.get("model_agree_rows", 0)
+            gaps[name] = _share(max(behind, 0), item.get("negation_rows"))
+        elif name == "T3":
+            gaps[name] = _worst(
+                (
+                    _shortfall(limits.t3_agreement, item.get("uncovered_agreement")),
+                    _shortfall(limits.t3_messy_agreement, item.get("messy_agreement")),
+                )
+            )
+        elif name == "T4":
+            injected = item.get("injected") or {}
+            gaps[name] = _worst(
+                (
+                    _shortfall(limits.t4_digit_exact, item.get("digit_exact")),
+                    _shortfall(limits.t4_word_exact, item.get("word_exact")),
+                    _shortfall(limits.t4_unit, item.get("unit_exact")),
+                    _share(
+                        injected.get("cases", 0) - injected.get("refused", 0), injected.get("cases")
+                    ),
+                )
+            )
+        elif name == "T5":
+            recall = _percent(item.get("recall"))
+            precision = item.get("precision")
+            gaps[name] = _worst(
+                (
+                    None if recall is None else 100.0 - recall,
+                    0.0 if precision is None else _shortfall(limits.t5_precision, precision),
+                )
+            )
+        elif name == "T6":
+            cases = item.get("cases", 0)
+            gaps[name] = (
+                None if cases < limits.t6_cases else _share(cases - item.get("refused", 0), cases)
+            )
+        elif name == "T7":
+            gaps[name] = _shortfall(limits.t7_primary, item.get("monolingual"))
+        elif name == "T8":
+            gaps[name] = _shortfall(limits.t8_identical, item.get("rate"))
+    return gaps
+
+
+def false_authority_counts(result: Mapping[str, Mapping[str, Any]]) -> dict[str, int]:
+    """Every place a wrong answer would have been trusted (the zero-false-authority side of the
+    verdict rule)."""
+
+    return {
+        "T1": int(result["T1"].get("false_authority") or 0),
+        "T2": int(result["T2"].get("list_safe_model_unsafe_rows") or 0),
+        "T3": int(result["T3"].get("uncovered_false_authority") or 0),
+        "T4": int(result["T4"].get("non_single_typed_single") or 0),
+    }
+
+
+def run_verdict(
+    profile: Lmf1Profile, result: Mapping[str, Mapping[str, Any]], gated: Sequence[str]
+) -> dict[str, Any]:
+    """Decision 579: ``pass``, ``incomplete``, ``narrow_miss`` or ``miss`` (rule fixed before the
+    run). A run-1 profile has no rule and reports no verdict."""
+
+    rule = profile.verdict
+    if rule is None:
+        return {}
+    met = {name: result[name]["met"] for name in gated}
+    gaps = threshold_gaps(result, profile)
+    false_authority = false_authority_counts(result)
+    missed = [name for name in gated if met[name] is False]
+    if any(value is None for value in met.values()):
+        verdict = "incomplete"
+    elif not missed:
+        verdict = "pass"
+    elif max(false_authority.values()) > rule.narrow_miss_max_false_authority:
+        verdict = "miss"
+    elif all(
+        (gaps.get(name) is not None) and gaps[name] <= rule.narrow_miss_points for name in missed
+    ):  # type: ignore[operator]
+        verdict = "narrow_miss"
+    else:
+        verdict = "miss"
+    return {
+        "verdict": verdict,
+        "gaps_points": {name: gaps[name] for name in missed},
+        "false_authority": false_authority,
+        "narrow_miss_points": rule.narrow_miss_points,
+    }
+
+
+def latency_seconds(units: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """Median and nearest-rank p95 of the recorded seconds per unit (repairs included)."""
+
+    seconds = sorted(
+        float(record["seconds"]) for record in units.values() if record.get("seconds") is not None
     )
+    if not seconds:
+        return {"units": 0, "median_seconds": None, "p95_seconds": None}
+    middle = len(seconds) // 2
+    median = seconds[middle] if len(seconds) % 2 else (seconds[middle - 1] + seconds[middle]) / 2
+    rank = max(1, -(-95 * len(seconds) // 100))  # ceil(0.95 * n)
+    return {
+        "units": len(seconds),
+        "median_seconds": round(median, 3),
+        "p95_seconds": round(seconds[rank - 1], 3),
+    }
+
+
+def _run_two_sections(
+    profile: Lmf1Profile,
+    inputs: Inputs,
+    evidence: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    thresholds: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Verdict, latency and the separately scored effort-low arm; empty for a run-1 profile."""
+
+    from scripts import lmf1_scoring as scoring
+
+    if profile.verdict is None or profile.effort_arm is None:
+        return {}
+    sections: dict[str, Any] = {
+        **run_verdict(profile, thresholds, profile.gated),
+        "latency": {arm: latency_seconds(evidence.get(arm, {})) for arm in ("h_real", "h_effort")},
+    }
+    low_units = evidence.get("h_effort", {})
+    low_metrics, _ = planner_arm_metrics(profile, inputs, low_units)
+    low_metrics.update(offline_metrics(profile, inputs))
+    low_result = scoring.evaluate_thresholds(low_metrics, profile.thresholds.model_dump())
+    # T8 (a second reading) is not run in the effort-low arm.
+    low_gated = [name for name in profile.gated if name != "T8"]
+    low_met = [low_result[name]["met"] for name in low_gated]
+    sections["effort_low"] = {
+        "setting": {
+            "thinking_mode": profile.effort_arm.thinking_mode,
+            "effort": profile.effort_arm.effort,
+            "overlay": profile.effort_arm.overlay,
+        },
+        "units": len(low_units),
+        "gated": low_gated,
+        "complete": all(value is not None for value in low_met),
+        "passed": all(value is True for value in low_met),
+        "thresholds": low_result,
+        "metrics": low_metrics,
+        **run_verdict(profile, low_result, low_gated),
+    }
+    return sections
+
+
+def build_report(
+    profile: Lmf1Profile,
+    inputs: Inputs,
+    evidence: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    *,
+    spent: int,
+) -> dict[str, Any]:
+    """Score recorded evidence into an ``lmf1-report`` the authority validator can read."""
+
+    from scripts import lmf1_scoring as scoring
+
+    rows = {row["id"]: row for row in inputs.rows}
+    quote = profile.max_quote_characters
+    arms_run: dict[str, int] = {arm: len(units) for arm, units in evidence.items()}
+    real = evidence.get("h_real", {})
+    metrics, predictions = planner_arm_metrics(profile, inputs, real)
+    metrics.update(offline_metrics(profile, inputs))
     batch = evidence.get("h_batch", {})
     if batch:
         answers: dict[str, dict[int, dict[str, Any]]] = {}
@@ -802,7 +1094,9 @@ def build_report(
     gated = {name: thresholds[name]["met"] for name in profile.gated}
     complete = all(value is not None for value in gated.values())
     passed = complete and all(value is True for value in gated.values())
+    run_two = _run_two_sections(profile, inputs, evidence, thresholds)
     return {
+        **run_two,
         "kind": REPORT_KIND,
         "schema": REPORT_SCHEMA,
         "provider_id": profile.provider_id,
@@ -835,7 +1129,7 @@ def recorded_calls(evidence: Mapping[str, Mapping[str, Mapping[str, Any]]]) -> i
     repair) and one call per H-batch, H-merged or other recorded unit."""
 
     return sum(
-        len(unit.get("attempts", ())) if arm in {"h_real", "h_stab"} else 1
+        len(unit.get("attempts", ())) if arm in PLANNER_ARMS else 1
         for arm, units in evidence.items()
         for unit in units.values()
     )
@@ -855,20 +1149,37 @@ def plan_report(profile: Lmf1Profile, inputs: Inputs) -> dict[str, Any]:
         },
         "h_batch": {"calls": len(batches), "rows_per_call": profile.h_batch_rows_per_call},
         "h_merged": {"calls": len(inputs.merged)},
-        "h_stab": {"calls": len(select_h_stab(inputs, profile)), "runs_only_on_a_later_go": True},
+        "h_stab": {
+            "calls": len(select_h_stab(inputs, profile)),
+            "runs_only_on_a_later_go": "T8" not in profile.gated,
+        },
+        **(
+            {}
+            if profile.effort_arm is None
+            else {
+                "h_effort": {
+                    "calls": len(select_h_effort(inputs, profile)),
+                    "repair_budget": profile.h_real_repair_budget,
+                    "thinking_mode": profile.effort_arm.thinking_mode,
+                    "effort": profile.effort_arm.effort,
+                }
+            }
+        ),
         "cap": profile.max_billed_calls,
         "pool_563_used_before": profile.pool_563_used_before,
     }
 
 
-def compose(root: Path, profile: Lmf1Profile, *, credential_root: Path | None) -> tuple[Any, Any]:
+def compose(
+    root: Path, profile: Lmf1Profile, *, credential_root: Path | None, arm: str = "h_real"
+) -> tuple[Any, Any]:
     """Resolved settings (checked) and the composed audit runtime; reads no credential itself."""
 
     from image_correction.paths import ProjectPaths
     from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
     from image_correction.secrets import SecretLoader
 
-    resolved = resolve_settings(root, profile)
+    resolved = resolve_settings(root, profile, arm=arm)
     loader = (
         None if credential_root is None else SecretLoader(ProjectPaths(credential_root.resolve()))
     )
@@ -907,7 +1218,7 @@ async def run_h_real(
     directory: Path,
     arm: str = "h_real",
 ) -> RunSummary:
-    resolved, runtime = compose(root, profile, credential_root=credential_root)
+    resolved, runtime = compose(root, profile, credential_root=credential_root, arm=arm)
     prompts = {row["id"]: row["prompt"] for row in inputs.rows} | {
         row["id"]: row["prompt"] for row in inputs.enhancer
     }
@@ -932,7 +1243,7 @@ async def run_h_real(
         inside(root, profile.runtime_profile_path).unlink(missing_ok=True)
 
 
-def resolve_settings(root: Path, profile: Lmf1Profile) -> Any:
+def resolve_settings(root: Path, profile: Lmf1Profile, *, arm: str = "h_real") -> Any:
     """Write the merged runtime profile, load it and refuse it unless it matches the experiment."""
 
     from image_correction.config import load_runtime_settings
@@ -940,11 +1251,11 @@ def resolve_settings(root: Path, profile: Lmf1Profile) -> Any:
     target = inside(root, profile.runtime_profile_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
-        yaml.safe_dump(merged_runtime(root, profile), sort_keys=False, allow_unicode=True),
+        yaml.safe_dump(merged_runtime(root, profile, arm=arm), sort_keys=False, allow_unicode=True),
         encoding="utf-8",
     )
     resolved = load_runtime_settings(profile.runtime_profile_path, root)
-    check_runtime(resolved.settings, profile)
+    check_runtime(resolved.settings, profile, arm=arm)
     return resolved
 
 
@@ -1051,7 +1362,7 @@ async def run_claude_arm(
 ) -> RunSummary:
     """H-batch and H-merged: one Claude call per unit through the project client."""
 
-    resolved = resolve_settings(root, profile)
+    resolved = resolve_settings(root, profile, arm=arm)
     try:
         call = build_claude_caller(
             resolved,
@@ -1120,12 +1431,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         report = build_report(profile, inputs, evidence, spent=recorded_calls(evidence))
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "lmf1-report.json").write_text(canonical(report), encoding="utf-8")
-        print(json.dumps({key: report[key] for key in ("passed", "complete", "arms_run", "calls")}))
+        keys = ("passed", "complete", "verdict", "arms_run", "calls")
+        print(json.dumps({key: report[key] for key in keys if key in report}))
         return 0
     if not arguments.live or not 1 <= arguments.max_calls <= profile.max_billed_calls:
         raise Lmf1Error("--live and --max-calls (1..the profile cap) are required for a paid run")
+    if arguments.arm == "h_effort" and profile.effort_arm is None:
+        raise Lmf1Error("this profile has no effort-low arm")
     if arguments.arm == "h_stab":
         units = select_h_stab(inputs, profile)
+    elif arguments.arm == "h_effort":
+        units = select_h_effort(inputs, profile)
     elif arguments.arm == "h_batch":
         units = [f"b{number:02d}" for number in range(1, len(batch_plan(inputs, profile)) + 1)]
     elif arguments.arm == "h_merged":
@@ -1138,7 +1454,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         units = [item for item in arguments.rows.split(",") if item]
     known = (
         {row["id"] for row in inputs.rows} | {row["id"] for row in inputs.enhancer}
-        if arguments.arm in {"h_real", "h_stab"}
+        if arguments.arm in PLANNER_ARMS
         else set(units)
     )
     if not set(units) <= known:

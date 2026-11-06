@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 import yaml
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from image_correction.config import RuntimeSettings
 from image_correction.language_fields import (
@@ -561,3 +563,408 @@ def test_recorded_calls_count_repairs_and_every_arm() -> None:
     }
     assert harness.recorded_calls(evidence) == 6
     assert harness.recorded_calls({}) == 0
+
+
+# ---------------------------------------------------------------------------------------------
+# Run 2 (decisions 579, 580): own window, T8, the effort-low arm and the verdict rule.
+# ---------------------------------------------------------------------------------------------
+
+PROFILE_TWO = ROOT / "configs/evaluation/lmf2-experiment.example.yaml"
+OVERLAY_ONE = ROOT / "configs/overlays/haiku-planner-lmf1.example.yaml"
+OVERLAY_TWO = ROOT / "configs/overlays/haiku-planner-lmf2.example.yaml"
+
+
+@pytest.fixture(scope="module")
+def two() -> harness.Lmf1Profile:
+    return harness.load_profile(PROFILE_TWO)
+
+
+def test_run_two_has_its_own_window_and_leaves_run_one_alone(
+    profile: harness.Lmf1Profile, two: harness.Lmf1Profile
+) -> None:
+    assert profile.schema_version == "lmf1-experiment-profile/1"
+    assert profile.effort_arm is None and profile.verdict is None
+    assert profile.output_directory == "runs/lmf1" and profile.max_billed_calls == 150
+    assert two.schema_version == "lmf1-experiment-profile/2"
+    assert two.output_directory == "runs/lmf2" and two.max_billed_calls == 180
+    assert two.runtime_profile_path != profile.runtime_profile_path
+    one = yaml.safe_load(OVERLAY_ONE.read_text(encoding="utf-8"))["claude"]["ledger"]
+    new = yaml.safe_load(OVERLAY_TWO.read_text(encoding="utf-8"))["claude"]["ledger"]
+    assert one["path"] != new["path"] and new["max_successful_calls"] == 180
+    assert new["role_limits"]["planner"] == 180
+    # Same frozen set and the same thresholds (hash-pinned), T8 now gated.
+    for name in ("manifest_sha256", "baseline_sha256", "enhancer_sha256", "merged_sha256"):
+        assert getattr(two, name) == getattr(profile, name)
+    assert two.thresholds == profile.thresholds
+    assert "T8" in two.gated and "T8" not in profile.gated
+    assert two.pool_563_used_before + 1 <= two.pool_563_total
+
+
+def test_run_two_never_writes_into_run_ones_directories(two: harness.Lmf1Profile) -> None:
+    raw = harness.merged_runtime(ROOT, two)
+    capture = raw["requirement_planner"]["schema_failure_capture"]["directory"]
+    assert capture.startswith("./runs/lmf2/")
+    claude = raw["claude"]
+    assert claude["ledger"]["path"].endswith("call-ledger-lmf2.sqlite3")
+    assert claude["evidence_directory"].endswith("evidence-lmf2")
+    assert "lmf1" not in json.dumps(raw["claude"]["ledger"]) + capture
+
+
+def test_the_run_two_profile_refuses_a_missing_or_foreign_block() -> None:
+    raw = yaml.safe_load(PROFILE_TWO.read_text(encoding="utf-8"))
+    one = yaml.safe_load(PROFILE.read_text(encoding="utf-8"))
+    broken: list[dict[str, Any]] = []
+    for key in ("effort_arm", "verdict"):
+        copy_ = json.loads(json.dumps(raw))
+        copy_.pop(key)
+        broken.append(copy_)
+    foreign = json.loads(json.dumps(one))
+    foreign["effort_arm"] = raw["effort_arm"]
+    broken.append(foreign)
+    bad_points = json.loads(json.dumps(raw))
+    bad_points["verdict"]["narrow_miss_points"] = -1.0
+    broken.append(bad_points)
+    for document in broken:
+        with pytest.raises(ValueError):
+            harness.Lmf1Profile.model_validate(document)
+
+
+def test_the_effort_selection_is_deterministic_paired_and_stratified(
+    two: harness.Lmf1Profile, inputs: harness.Inputs, profile: harness.Lmf1Profile
+) -> None:
+    arm = two.effort_arm
+    assert arm is not None
+    chosen = harness.select_h_effort(inputs, two)
+    assert chosen == harness.select_h_effort(inputs, two)
+    assert len(chosen) == len(set(chosen)) == arm.rows == 40
+    paired = set(harness.select_h_real(inputs, two))
+    assert set(chosen) <= paired
+    by_id = {row["id"]: row for row in inputs.rows}
+    pool_groups = {tuple(by_id[unit]["langs"]) for unit in paired}
+    chosen_groups = {tuple(by_id[unit]["langs"]) for unit in chosen}
+    assert chosen_groups == pool_groups  # every language group is represented
+    assert harness.select_h_effort(inputs, profile) == []  # run 1 has no effort arm
+    other = two.model_copy(update={"effort_arm": arm.model_copy(update={"seed": 1})})
+    assert set(harness.select_h_effort(inputs, other)) != set(chosen)
+    small = two.model_copy(update={"effort_arm": arm.model_copy(update={"rows": 5})})
+    assert len(harness.select_h_effort(inputs, small)) == 5
+
+
+def test_the_plan_fits_the_run_two_cap_with_the_probe_and_names_the_effort_setting(
+    two: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    plan = harness.plan_report(two, inputs)
+    base = (
+        plan["h_real"]["rows"]
+        + plan["h_batch"]["calls"]
+        + plan["h_merged"]["calls"]
+        + plan["h_stab"]["calls"]
+        + plan["h_effort"]["calls"]
+    )
+    assert base == 162 and base + 2 <= two.max_billed_calls  # two probe calls at most
+    assert plan["h_stab"]["runs_only_on_a_later_go"] is False
+    assert (plan["h_effort"]["thinking_mode"], plan["h_effort"]["effort"]) == ("disabled", "low")
+
+
+def test_the_effort_setting_is_the_lowest_the_capability_snapshot_allows(
+    two: harness.Lmf1Profile,
+) -> None:
+    from image_correction.claude_capabilities import load_capabilities
+
+    settings = RuntimeSettings.model_validate(harness.merged_runtime(ROOT, two, arm="h_effort"))
+    model = load_capabilities(ProjectPaths(ROOT), settings.claude)  # type: ignore[arg-type]
+    arm = two.effort_arm
+    assert arm is not None
+    assert arm.effort == "low" and "low" in model.effort_levels
+    order = ["low", "medium", "high", "xhigh", "max"]
+    assert min(model.effort_levels, key=order.index) == arm.effort
+    assert arm.thinking_mode == "disabled" and "disabled" in model.thinking_types
+
+
+def test_each_arm_runs_only_on_its_own_planner_row(two: harness.Lmf1Profile) -> None:
+    for arm, row in (("h_real", "medium"), ("h_effort", "low")):
+        settings = RuntimeSettings.model_validate(harness.merged_runtime(ROOT, two, arm=arm))
+        harness.check_runtime(settings, two, arm=arm)
+        assert settings.claude.role_inference.planner.effort == row  # type: ignore[union-attr]
+    main = RuntimeSettings.model_validate(harness.merged_runtime(ROOT, two))
+    low = RuntimeSettings.model_validate(harness.merged_runtime(ROOT, two, arm="h_effort"))
+    for settings, arm in ((main, "h_effort"), (low, "h_real"), (low, "h_batch"), (low, "h_stab")):
+        with pytest.raises(harness.Lmf1Error, match="inference row"):
+            harness.check_runtime(settings, two, arm=arm)
+
+
+def test_the_effort_overlay_is_merged_for_its_arm_only(
+    two: harness.Lmf1Profile, profile: harness.Lmf1Profile
+) -> None:
+    assert harness.merged_runtime(ROOT, two)["claude"]["role_inference"]["planner"] == {
+        "thinking_mode": "adaptive",
+        "thinking_budget_tokens": None,
+        "thinking_display": "omitted",
+        "effort": "medium",
+    }
+    low = harness.merged_runtime(ROOT, two, arm="h_effort")["claude"]["role_inference"]["planner"]
+    assert (low["thinking_mode"], low["effort"]) == ("disabled", "low")
+    with pytest.raises(harness.Lmf1Error, match="no effort-low arm"):
+        harness.merged_runtime(ROOT, profile, arm="h_effort")
+
+
+def test_a_paid_effort_run_is_refused_without_the_arm_or_the_flags() -> None:
+    with pytest.raises(harness.Lmf1Error, match="--live"):
+        harness.main(["run", "--profile", str(PROFILE_TWO.relative_to(ROOT)), "--arm", "h_effort"])
+    with pytest.raises(harness.Lmf1Error, match="no effort-low arm"):
+        harness.main(["run", "--arm", "h_effort", "--live", "--max-calls", "1"])
+
+
+def test_the_planner_arm_stage_composes_the_runtime_of_its_own_arm(
+    two: harness.Lmf1Profile,
+    inputs: harness.Inputs,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Labelled doubles: no runtime, no credential, no call."""
+
+    from types import SimpleNamespace
+
+    seen: dict[str, Any] = {"arms": [], "requests": []}
+
+    class Runtime:
+        planner = SimpleNamespace(_primary=SimpleNamespace(complete=lambda: None))
+
+        async def aclose(self) -> None:
+            seen["closed"] = True
+
+    def compose(root: Path, p: Any, *, credential_root: Path | None, arm: str = "h_real") -> Any:
+        seen["arms"].append(arm)
+        return SimpleNamespace(), Runtime()
+
+    async def execute(planner: Any, recorder: Any, unit: str, prompt: str, *, arm: str) -> Any:
+        seen["requests"].append((arm, unit))
+        return harness.UnitOutcome(unit, True, {"arm": arm, "unit": unit, "seconds": 1.0})
+
+    calls = {"n": 0}
+
+    def spent() -> int:
+        calls["n"] += 1
+        return 0
+
+    monkeypatch.setattr(harness, "compose", compose)
+    monkeypatch.setattr(harness, "execute_planner_unit", execute)
+    monkeypatch.setattr(harness, "ledger_spent", lambda resolved: spent())
+    units = harness.select_h_effort(inputs, two)[:3]
+    summary = asyncio.run(
+        harness.run_h_real(
+            ROOT,
+            two,
+            inputs,
+            units=units,
+            limit=3,
+            credential_root=None,
+            directory=tmp_path,
+            arm="h_effort",
+        )
+    )
+    assert seen["arms"] == ["h_effort"] and seen["closed"] is True
+    assert seen["requests"] == [("h_effort", unit) for unit in units]
+    assert summary.done == units and summary.stopped is None
+    recorded = harness.read_evidence(tmp_path)
+    assert set(recorded) == {"h_effort"} and set(recorded["h_effort"]) == set(units)
+    assert harness.recorded_calls({"h_effort": {"a": {"attempts": [{}, {}]}}}) == 2
+
+
+def _timed(
+    evidence: dict[str, dict[str, dict[str, Any]]], seconds: float
+) -> dict[str, dict[str, dict[str, Any]]]:
+    return {
+        arm: {unit: {**record, "seconds": seconds} for unit, record in units.items()}
+        for arm, units in evidence.items()
+    }
+
+
+def _full_run_two_evidence(
+    two: harness.Lmf1Profile, inputs: harness.Inputs
+) -> dict[str, dict[str, dict[str, Any]]]:
+    evidence = _oracle_evidence(two, inputs, list(inputs.rows))
+    stab = set(harness.select_h_stab(inputs, two))
+    effort = set(harness.select_h_effort(inputs, two))
+    return {
+        "h_real": evidence["h_real"],
+        "h_stab": {unit: record for unit, record in evidence["h_real"].items() if unit in stab},
+        "h_effort": {unit: record for unit, record in evidence["h_real"].items() if unit in effort},
+    }
+
+
+def test_a_perfect_run_two_passes_with_a_separate_effort_section(
+    two: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    evidence = _timed(_full_run_two_evidence(two, inputs), 2.0)
+    report = harness.build_report(two, inputs, evidence, spent=140)
+    gated = {name: report["thresholds"][name] for name in two.gated}
+    assert report["complete"] is True and report["passed"] is True, gated
+    assert report["verdict"] == "pass" and report["gaps_points"] == {}
+    assert report["thresholds"]["T8"]["met"] is True
+    low = report["effort_low"]
+    assert low["setting"]["thinking_mode"] == "disabled" and low["setting"]["effort"] == "low"
+    assert low["units"] == 40 and low["gated"] == [n for n in two.gated if n != "T8"]
+    assert low["complete"] is True and low["passed"] is True and low["verdict"] == "pass"
+    assert report["latency"]["h_effort"] == {
+        "units": 40,
+        "median_seconds": 2.0,
+        "p95_seconds": 2.0,
+    }
+    assert report["latency"]["h_real"]["units"] == len(inputs.rows)
+
+
+def test_the_effort_arm_is_scored_on_its_own_units_not_pooled(
+    two: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    evidence = _full_run_two_evidence(two, inputs)
+    garbage = {
+        unit: {
+            "attempts": [{"attempt": "normal", "outcome": "succeeded", "response_sha256": "ab"}],
+            "completions": [{"attempt": "normal", "sha256": "ab", "content": "not json"}],
+            "accepted_sha256": "ab",
+        }
+        for unit in evidence["h_effort"]
+    }
+    report = harness.build_report(two, inputs, {**evidence, "h_effort": garbage}, spent=140)
+    assert report["passed"] is True and report["verdict"] == "pass"  # H-real is unaffected
+    assert report["effort_low"]["passed"] is False
+    assert report["effort_low"]["metrics"]["polarity"]["buckets"]["all"]["unusable_rows"] == 40
+
+
+def test_a_report_without_the_effort_arm_is_incomplete_there_and_never_passes(
+    two: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    evidence = _full_run_two_evidence(two, inputs)
+    del evidence["h_effort"]
+    report = harness.build_report(two, inputs, evidence, spent=100)
+    assert report["effort_low"]["units"] == 0
+    assert report["effort_low"]["complete"] is False and report["effort_low"]["passed"] is False
+    assert report["effort_low"]["verdict"] == "incomplete"
+    assert report["latency"]["h_effort"]["median_seconds"] is None
+
+
+def test_a_run_one_report_has_no_run_two_sections(
+    profile: harness.Lmf1Profile, inputs: harness.Inputs
+) -> None:
+    report = harness.build_report(profile, inputs, {}, spent=0)
+    assert not {"verdict", "effort_low", "latency", "gaps_points"} & set(report)
+
+
+def _results(**overrides: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    base: dict[str, dict[str, Any]] = {
+        "T1": {"met": True, "false_authority": 0, "negative_items": 50, "unusable_rows": 0},
+        "T2": {
+            "met": True,
+            "negation_rows": 20,
+            "model_agree_rows": 20,
+            "list_right_rows": 20,
+            "list_safe_model_unsafe_rows": 0,
+        },
+        "T3": {
+            "met": True,
+            "uncovered_agreement": 1.0,
+            "messy_agreement": 1.0,
+            "uncovered_false_authority": 0,
+        },
+        "T4": {
+            "met": True,
+            "digit_exact": 1.0,
+            "word_exact": 1.0,
+            "unit_exact": 1.0,
+            "non_single_typed_single": 0,
+            "injected": {"cases": 10, "refused": 10},
+        },
+        "T5": {"met": True, "recall": 1.0, "precision": 1.0},
+        "T6": {"met": True, "cases": 40, "refused": 40},
+        "T7": {"met": True, "monolingual": 1.0},
+        "T8": {"met": True, "rate": 1.0},
+    }
+    return {**base, **{name: {**base[name], **value} for name, value in overrides.items()}}
+
+
+def test_the_verdict_rule_of_decision_579(two: harness.Lmf1Profile) -> None:
+    gated = two.gated
+    verdict = harness.run_verdict
+    assert verdict(two, _results(), gated)["verdict"] == "pass"
+    # 2 points under the registered 0.95: a narrow miss.
+    near = _results(T3={"met": False, "uncovered_agreement": 0.93})
+    assert verdict(two, near, gated)["verdict"] == "narrow_miss"
+    assert verdict(two, near, gated)["gaps_points"]["T3"] == pytest.approx(2.0)
+    # 7 points under: a miss.
+    far = _results(T3={"met": False, "uncovered_agreement": 0.88})
+    assert verdict(two, far, gated)["verdict"] == "miss"
+    # Exactly 5 points is still narrow, a hair more is not.
+    edge = _results(T8={"met": False, "rate": 0.90})
+    assert verdict(two, edge, gated)["verdict"] == "narrow_miss"
+    over = _results(T8={"met": False, "rate": 0.899})
+    assert verdict(two, over, gated)["verdict"] == "miss"
+    # One false authority anywhere is a miss, however close the rates are.
+    for name, key in (
+        ("T1", "false_authority"),
+        ("T3", "uncovered_false_authority"),
+        ("T4", "non_single_typed_single"),
+        ("T2", "list_safe_model_unsafe_rows"),
+    ):
+        wrong = _results(**{name: {"met": False, key: 1}}, T8={"met": False, "rate": 0.94})
+        assert verdict(two, wrong, gated)["verdict"] == "miss", name
+    # A missed threshold without a rate (fewer corrupted cases than registered) is a miss.
+    short = _results(T6={"met": False, "cases": 39, "refused": 39})
+    assert verdict(two, short, gated)["verdict"] == "miss"
+    # No data on a gated threshold: never a pass, never a narrow miss.
+    unknown = _results(T5={"met": None})
+    assert verdict(two, unknown, gated)["verdict"] == "incomplete"
+
+
+def test_the_narrow_miss_width_is_a_profile_value(two: harness.Lmf1Profile) -> None:
+    rule = two.verdict
+    assert rule is not None
+    near = _results(T3={"met": False, "uncovered_agreement": 0.93})
+    assert harness.run_verdict(two, near, two.gated)["verdict"] == "narrow_miss"
+    tight = two.model_copy(update={"verdict": rule.model_copy(update={"narrow_miss_points": 1.0})})
+    assert harness.run_verdict(tight, near, two.gated)["verdict"] == "miss"
+    # The allowed false authority is a profile value too (default 0, decision 579).
+    lenient = two.model_copy(
+        update={"verdict": rule.model_copy(update={"narrow_miss_max_false_authority": 1})}
+    )
+    one_wrong = _results(T1={"met": False, "false_authority": 1})
+    assert harness.run_verdict(two, one_wrong, two.gated)["verdict"] == "miss"
+    assert harness.run_verdict(lenient, one_wrong, two.gated)["verdict"] == "narrow_miss"
+    two_wrong = _results(T1={"met": False, "false_authority": 2})
+    assert harness.run_verdict(lenient, two_wrong, two.gated)["verdict"] == "miss"
+
+
+@settings(max_examples=60, deadline=None)
+@given(measured=st.floats(min_value=0.0, max_value=1.0, allow_nan=False))
+def test_a_t8_miss_is_narrow_exactly_when_it_is_within_the_registered_width(
+    two: harness.Lmf1Profile, measured: float
+) -> None:
+    registered = two.thresholds.t8_identical
+    met = measured >= registered
+    result = _results(T8={"met": met, "rate": measured})
+    out = harness.run_verdict(two, result, two.gated)
+    gap = max(0.0, (registered - measured) * 100.0)
+    expected = "pass" if met else ("narrow_miss" if gap <= 5.0 else "miss")
+    assert out["verdict"] == expected
+
+
+@pytest.mark.parametrize(
+    "seconds,median,p95",
+    [
+        ([4.0], 4.0, 4.0),
+        ([1.0, 3.0], 2.0, 3.0),
+        ([float(n) for n in range(1, 21)], 10.5, 19.0),
+        ([float(n) for n in range(1, 41)], 20.5, 38.0),
+        ([float(n) for n in range(100, 0, -1)], 50.5, 95.0),
+    ],
+)
+def test_latency_is_a_median_and_a_nearest_rank_p95(
+    seconds: list[float], median: float, p95: float
+) -> None:
+    units = {f"u{n}": {"seconds": value} for n, value in enumerate(seconds)}
+    assert harness.latency_seconds(units) == {
+        "units": len(seconds),
+        "median_seconds": median,
+        "p95_seconds": p95,
+    }
+    assert harness.latency_seconds({})["median_seconds"] is None

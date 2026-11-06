@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -14,6 +15,8 @@ from image_correction.qwen_client import (
 )
 from image_correction.requirement_ledger import (
     PlannerCaptureLabel,
+    PlannerNonVisualItem,
+    PlannerRequirementItem,
     PlannerSchemaCode,
     RequirementPlannerPayload,
 )
@@ -29,8 +32,10 @@ _KNOWN_FIELD_ERROR_TYPES = frozenset(
         "string_pattern_mismatch",
         "string_too_long",
         "string_too_short",
+        "less_than_equal",
         "string_type",
         "too_long",
+        "too_short",
         "tuple_type",
     }
 )
@@ -58,6 +63,14 @@ _SAFE_FIELDS = frozenset(
         "change_kind",
         "requested_edit",
     }
+)
+# The names the payload models themselves declare may appear in a location (so a refused optional
+# field is named); derived from the models, not copied, and any other key stays masked.
+_LOCATION_FIELDS = (
+    _SAFE_FIELDS
+    | frozenset(PlannerRequirementItem.model_fields)
+    | frozenset(PlannerNonVisualItem.model_fields)
+    | frozenset(RequirementPlannerPayload.model_fields)
 )
 _ROOT_CODES: dict[str, PlannerSchemaCode] = {
     "planner_binding_version": "binding_version",
@@ -173,7 +186,7 @@ def planner_error_details(error: ValidationError, *, limit: int) -> tuple[Planne
             str(part)
             if isinstance(part, int)
             else part
-            if isinstance(part, str) and part in _SAFE_FIELDS
+            if isinstance(part, str) and part in _LOCATION_FIELDS
             else "unknown"
             for part in item["loc"]
         ]
@@ -222,7 +235,7 @@ def classify_planner_validation_error(error: ValidationError) -> PlannerSchemaCl
         for part in item["loc"]:
             if isinstance(part, int):
                 parts.append("item")
-            elif isinstance(part, str) and part in _SAFE_FIELDS:
+            elif isinstance(part, str) and part in _LOCATION_FIELDS:
                 parts.append(part)
             else:
                 parts.append("unknown")
@@ -235,3 +248,84 @@ def classify_planner_validation_error(error: ValidationError) -> PlannerSchemaCl
         if len(locations) == 8:
             break
     return PlannerSchemaClassification("payload_validation", tuple(locations), tuple(codes))
+
+
+# Decision 579/580 (part 5): a reply the payload model refused for one field's presence or bound is
+# the one refusal a cloud primary may repair once. Every other refusal (a binding, a wrong shape,
+# an extra key) stays a response failure.
+REPAIRABLE_FIELD_CODES: frozenset[PlannerSchemaCode] = frozenset({"field_missing", "field_invalid"})
+# Fixed wording per pydantic error type: the bound that was broken, never its limit and never the
+# value the model wrote (a repair message must not teach a value).
+_BOUND_LABELS: dict[str, str] = {
+    "missing": "required field is absent",
+    "string_too_short": "is shorter than the minimum length",
+    "string_too_long": "is longer than the maximum length",
+    "string_pattern_mismatch": "has a form the field does not allow",
+    "greater_than_equal": "is below the minimum value",
+    "less_than_equal": "is above the maximum value",
+    "too_short": "has fewer entries than the minimum",
+    "too_long": "has more entries than the maximum",
+    "enum": "is not an allowed value",
+    "literal_error": "is not an allowed value",
+    "bool_type": "has the wrong type",
+    "int_type": "has the wrong type",
+    "string_type": "has the wrong type",
+    "tuple_type": "has the wrong type",
+}
+MAX_REFUSAL_PROBLEMS = 8
+
+
+def planner_refusal_repairable(category: str | None, codes: Sequence[str]) -> bool:
+    """Whether every fixed label of a refused payload is a field presence or bound."""
+
+    return (
+        category == "payload_validation"
+        and bool(codes)
+        and all(code in REPAIRABLE_FIELD_CODES for code in codes)
+    )
+
+
+def planner_field_problems(
+    error: ValidationError, *, limit: int = MAX_REFUSAL_PROBLEMS
+) -> tuple[str, ...]:
+    """``requirements[3].image_index_quote: is shorter than the minimum length`` per refusal.
+
+    The path keeps list positions and names only fields the payload models declare (any other key
+    is masked); the label is a fixed phrase of the broken bound. No value, no limit, no input.
+    """
+
+    problems: list[str] = []
+    seen: set[str] = set()
+    for item in error.errors(include_url=False, include_context=False, include_input=False):
+        label = _BOUND_LABELS.get(str(item.get("type")))
+        if label is None:
+            continue
+        path = ""
+        for part in item["loc"]:
+            if isinstance(part, int):
+                path += f"[{part}]"
+            else:
+                name = part if isinstance(part, str) and part in _LOCATION_FIELDS else "unknown"
+                path += f".{name}" if path else name
+        text = f"{path or 'root'}: {label}"
+        if text not in seen:
+            seen.add(text)
+            problems.append(text)
+        if len(problems) == limit:
+            break
+    return tuple(problems)
+
+
+def planner_field_problems_of_text(content: str, max_response_bytes: int) -> tuple[str, ...]:
+    """The field problems of a stored refused reply; empty when it parses and validates, or is not
+    JSON (the caller then repairs without a problem list)."""
+
+    try:
+        parsed = parse_single_json_object(content, max_response_bytes)
+    except (JsonStructureError, QwenClientError):
+        return ()
+    try:
+        RequirementPlannerPayload.model_validate(parsed)
+    except ValidationError as error:
+        return planner_field_problems(error)
+    return ()

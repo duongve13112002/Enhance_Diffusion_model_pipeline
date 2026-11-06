@@ -1,0 +1,69 @@
+# T-LANG-MODEL-FIRST run 2 overlay (decisions 563, 576, 579, 580): Claude Haiku 5.5 as the PRIMARY
+# requirement planner with requirement_planner.language_fields.mode "required" (planner prompt V23,
+# wire-v9), for the second LMF-1 run (scripts/lmf1_experiment.py, configs/evaluation/
+# lmf2-experiment.example.yaml). Run 1 keeps its own overlay, ledger and output directory untouched.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. The harness
+# merges it over configs/evaluation/r3-gen-8gb.example.yaml into a project-local file under
+# configs/evaluation/ and refuses the result unless it matches the experiment profile. Labelled
+# arm: it is never Qwen 2B evidence, and a 2B or 27B planner is NOT covered by anything this
+# overlay measures (decision 344).
+#
+# The window: its own ledger file, capped at 180 successful calls in total and for the planner role
+# (the run-2 hard stop inside the decision 563 pool; a strict repair is one call, SDK retries are 0
+# so billed equals counted; the compile-only schema probe is counted in this same ledger). The
+# authority list stays empty here: an identity is listed only by a later profile that points at a
+# passing lmf1-report. A paid run needs the user's per-run go (decision 365).
+policy:
+  allow_cloud: true
+requirement_planner:
+  chain:
+    - member: claude
+  # Decision 551: keep a reply the schema refused under runs/, so a failed unit has its reply and
+  # reason on record. Evidence only; it changes no call.
+  schema_failure_capture:
+    enabled: true
+    directory: ./runs/lmf2/schema-failures
+  language_fields:
+    mode: "required"  # off | required; quote it (YAML reads bare off as false)
+    max_quote_characters: 64
+    authority: []
+    reviewed_second_reader:
+      mode: "off"
+      timeout_seconds: 30.0
+claude:
+  enabled: true
+  model_id: claude-haiku-5-5
+  approved_model_ids: [claude-haiku-5-5]
+  sdk_max_retries: 0
+  # Thinking counts toward it; 8192 cut Haiku planner replies (decision 540).
+  max_output_tokens: 16384
+  role_inference:
+    planner:
+      thinking_mode: adaptive
+      thinking_budget_tokens: null
+      thinking_display: omitted
+      effort: medium
+  thinking_evidence:
+    enabled: false
+    max_bytes_per_call: 32768
+  ledger:
+    path: ./runs/claude-provider/call-ledger-lmf2.sqlite3
+    max_successful_calls: 180
+    role_limits:
+      planner: 180
+      audit: 180
+      verification: 180
+  roles:
+    planner_primary:
+      enabled: true
+      repair_attempts: 1
+    planner_fallback:
+      enabled: false
+    audit:
+      enabled: false
+    verification:
+      enabled: false
+  evidence_directory: ./runs/claude-provider/evidence-lmf2
+  escalation:
+    enabled: false

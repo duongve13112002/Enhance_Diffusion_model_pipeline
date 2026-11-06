@@ -7,7 +7,7 @@ import hashlib
 import json
 import math
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Literal, NamedTuple, Protocol, Self, cast, get_args
@@ -43,8 +43,11 @@ from image_correction.language_fields import (
 )
 from image_correction.planner_failure_capture import FailedReply, PlannerFailureCapture
 from image_correction.planner_schema_diagnostics import (
+    MAX_REFUSAL_PROBLEMS,
     PlannerSchemaClassification,
     classify_failed_planner_text,
+    planner_field_problems_of_text,
+    planner_refusal_repairable,
     schema_evidence_fields,
 )
 from image_correction.planner_wire_schema import (
@@ -341,12 +344,18 @@ class PlannerProviderError(RuntimeError):
         escalation_failure_code: PlannerEscalationFailureCode | None = None,
         schema_classification: PlannerSchemaClassification | None = None,
         schema_capture: PlannerCaptureLabel | None = None,
+        refused_content: str | None = None,
     ) -> None:
         if outcome is PlannerAttemptOutcome.SUCCEEDED:
             raise ValueError("provider failures cannot use a succeeded outcome")
         super().__init__("Requirement planner provider failed.")
         self.outcome = outcome
         self.response_sha256 = response_sha256
+        # The text of a reply the payload model refused, so one repair can show it back (decision
+        # 580). Held in memory for that repair only: never logged, never part of the message.
+        if refused_content is not None and schema_classification is None:
+            raise ValueError("a refused reply needs its schema classification")
+        self.refused_content = refused_content
         if schema_capture is not None and schema_classification is None:
             raise ValueError("a saved failing reply needs its schema classification")
         # What the opt-in saved-reply write did (decision 551); a label, never the reply.
@@ -764,8 +773,9 @@ class RequirementPlannerService:
 
         Only a reply the application could read is repaired: a repairable failure,
         or a complete ledger whose coverage is not trusted. The repair is bounded by
-        ``primary_repair_attempts``; provider refusals and response failures are not
-        repaired.
+        ``primary_repair_attempts``; provider refusals and response failures are not repaired,
+        except a payload the model refused for one field's presence or bound (decision 580),
+        whose text the provider kept for this one repair.
         """
 
         return (
@@ -780,6 +790,7 @@ class RequirementPlannerService:
                     and ledger.status is LedgerStatus.COMPLETE
                     and not _trusted(ledger)
                 )
+                or _field_refusal_repairable(outcome, ledger, attempts)
             )
         )
 
@@ -1259,6 +1270,16 @@ class RequirementPlannerService:
                 )
             )
             return outcome, None, previous_content, ()
+        # Decision 580: the repair of a reply the payload model refused names each refused field and
+        # the bound it broke (fixed wording, no value, no limit); every other repair prompt is
+        # unchanged.
+        refused_fields = (
+            planner_field_problems_of_text(previous_content, self._max_response_bytes)
+            if attempt is PlannerAttemptKind.REPAIR
+            and previous_content is not None
+            and _refused_field_attempt(attempts)
+            else ()
+        )
         prompt = render_requirement_planner_prompt(
             invocation,
             attempt=attempt,
@@ -1269,6 +1290,7 @@ class RequirementPlannerService:
                 if attempt is PlannerAttemptKind.REPAIR and attempts
                 else ()
             ),
+            schema_field_problems=refused_fields,
             include_source_image=self._include_source_image,
             max_atomic_excerpt_units=self._max_atomic_excerpt_units,
             language_fields=self._language_fields_mode == "required",
@@ -1298,7 +1320,12 @@ class RequirementPlannerService:
                 **schema_evidence_fields(error.schema_classification, error.schema_capture),
             )
             _record_attempt(attempts, evidence)
-            return error.outcome, None, previous_content, ()
+            return (
+                error.outcome,
+                None,
+                previous_content if error.refused_content is None else error.refused_content,
+                (),
+            )
         if (
             completion.provider_id != provider.descriptor.provider_id
             or completion.model_id != provider.descriptor.model_id
@@ -1505,6 +1532,37 @@ class RequirementPlannerService:
         return attach_language_record(
             ledger, payload, original, max_quote_characters=self._language_fields_max_quote
         )
+
+
+def _refused_field_attempt(attempts: Sequence[PlannerAttemptEvidence]) -> bool:
+    """Whether the standing attempt is a received reply refused for a field's presence or bound."""
+
+    if not attempts:
+        return False
+    standing = attempts[-1]
+    return (
+        standing.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
+        and standing.attempt is not PlannerAttemptKind.REPAIR
+        and planner_refusal_repairable(standing.schema_error_category, standing.schema_error_codes)
+    )
+
+
+def _field_refusal_repairable(
+    outcome: PlannerAttemptOutcome,
+    ledger: RequirementLedger | None,
+    attempts: Sequence[PlannerAttemptEvidence],
+) -> bool:
+    """The first reply was refused by the payload model for a field's presence or bound.
+
+    Only a first attempt qualifies, so a refused repair is final (the unit ends as before). The
+    repair itself is validated in full by ``_attempt`` like any reply.
+    """
+
+    return (
+        outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
+        and ledger is None
+        and _refused_field_attempt(attempts)
+    )
 
 
 _QWEN_RETRY_OUTCOMES = frozenset(
@@ -2004,6 +2062,11 @@ _PLANNER_REPAIR_TEXT = (
     " schema_validation_codes are fixed application labels for the previous reply's "
     "validation failures; correct each named failure while preserving exact source text."
 )
+_PLANNER_FIELD_REPAIR_TEXT = (
+    " schema_validation_problems name each field of the previous reply that the application "
+    "refused, as a path with list positions, and the bound it broke. Correct each one: write the "
+    "field's real value copied from the prompt, or omit the field when it does not apply."
+)
 
 
 def _previous_excerpts(previous_content: str | None) -> dict[int, str]:
@@ -2112,6 +2175,7 @@ def render_requirement_planner_prompt(
     previous_content: str | None,
     feedback: tuple[PlannerIssue, ...] = (),
     schema_error_codes: tuple[PlannerSchemaCode, ...] = (),
+    schema_field_problems: tuple[str, ...] = (),
     include_source_image: bool,
     max_atomic_excerpt_units: int,
     language_fields: bool = False,
@@ -2132,6 +2196,7 @@ def render_requirement_planner_prompt(
         previous_content=previous_content,
         feedback=feedback,
         schema_error_codes=schema_error_codes,
+        schema_field_problems=schema_field_problems,
         max_atomic_excerpt_units=max_atomic_excerpt_units,
         language_fields=language_fields,
     )
@@ -2146,6 +2211,7 @@ def render_requirement_planner_prompt_for_envelopes(
     previous_content: str | None,
     feedback: tuple[PlannerIssue, ...] = (),
     schema_error_codes: tuple[PlannerSchemaCode, ...] = (),
+    schema_field_problems: tuple[str, ...] = (),
     max_atomic_excerpt_units: int,
     language_fields: bool = False,
 ) -> RenderedPlannerPrompt:
@@ -2156,8 +2222,12 @@ def render_requirement_planner_prompt_for_envelopes(
         raise ValueError("normal planning must not receive previous output")
     if attempt is PlannerAttemptKind.REPAIR and previous_content is None:
         raise ValueError("schema repair requires the previous output")
-    if (feedback or schema_error_codes) and attempt is not PlannerAttemptKind.REPAIR:
+    if (feedback or schema_error_codes or schema_field_problems) and (
+        attempt is not PlannerAttemptKind.REPAIR
+    ):
         raise ValueError("planner feedback is only valid for a repair attempt")
+    if len(schema_field_problems) > MAX_REFUSAL_PROBLEMS:
+        raise ValueError("planner field problems are bounded")
     if len(schema_error_codes) > 8 or any(
         code not in get_args(PlannerSchemaCode) for code in schema_error_codes
     ):
@@ -2181,6 +2251,8 @@ def render_requirement_planner_prompt_for_envelopes(
         system_text += _PLANNER_IMAGE_TEXT
     if attempt is PlannerAttemptKind.REPAIR:
         system_text += _PLANNER_REPAIR_TEXT
+        if schema_field_problems:
+            system_text += _PLANNER_FIELD_REPAIR_TEXT
     schema_revision = planner_wire_schema_revision(language_fields)
     prompt_revision = planner_prompt_revision(language_fields)
     payload: dict[str, Any] = {
@@ -2221,6 +2293,8 @@ def render_requirement_planner_prompt_for_envelopes(
         payload["problems"] = [
             _feedback_text(item, max_atomic_excerpt_units, excerpts) for item in feedback
         ]
+    if schema_field_problems:
+        payload["schema_validation_problems"] = list(schema_field_problems)
     if schema_error_codes:
         payload["schema_validation_codes"] = [
             f"planner_{code}" if code.startswith("binding_") else code

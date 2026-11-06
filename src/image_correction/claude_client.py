@@ -72,7 +72,10 @@ from image_correction.planner_failure_capture import (
     FailedReply,
     PlannerFailureCapture,
 )
-from image_correction.planner_schema_diagnostics import classify_planner_validation_error
+from image_correction.planner_schema_diagnostics import (
+    classify_planner_validation_error,
+    planner_refusal_repairable,
+)
 from image_correction.qwen_client import QwenClientError, parse_single_json_object
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
@@ -968,6 +971,14 @@ class ClaudeStageClient:
                     response_sha256=digest,
                     schema_classification=classified,
                     schema_capture=saved,
+                    # A reply refused for a field's presence or bound may be shown back to one
+                    # repair (decision 580); any other refusal keeps no text.
+                    refused_content=(
+                        content
+                        if classified is not None
+                        and planner_refusal_repairable(classified.category, classified.codes)
+                        else None
+                    ),
                 ) from None
             except (TypeError, ValueError, QwenClientError):
                 raise PlannerProviderError(

@@ -640,24 +640,72 @@ None of the user-chosen values moves: the polarity/count/image branches are prot
 - **Left:** (a) repair half in code: `PlannerProviderError.refused_content` (set by `claude_client.py:940-971` on a planner `ValidationError`, needs `schema_classification`), `_attempt` error branch returns it as `previous_content`, `_primary_repair_due` accepts `RESPONSE_FAILURE` with content, repair prompt `schema_validation_problems` (path with item index via `planner_error_details`, bound label map, only when the standing attempt was a response failure, plus a short system sentence only then), `_SAFE_FIELDS` + the v9 field names in `planner_schema_diagnostics.py`; (b) tests: new `tests/unit/test_planner_wire_v9.py` (branch table, mini validator, 10 captured signatures as synthetic replies, Hypothesis property, `off` golden, merged plan, `0`/`[]` wire-invalid, enhancer `""` traced and pinned), repair-path tests (cap, second refusal ends, full validation, no value/limit in the message, other repair prompts byte-identical); fix `test_planner_wire_schema.py`/`test_planner_required_fit.py` etc. if the sweep shows breakage; (c) `.tmp/lmf-p5/size.py` (branch count and projected bytes; written, not run); (d) 3-8 mutants on a scratch copy; (e) the probe (read `scripts/lmf1_experiment.py` first; at most 2 calls, then STOP); (f) digest list, Configuration audit rows, `ruff format --check`/`ruff check`/mypy, delete `.tmp/lmf-p5/` at handoff.
 - **Tests run in part 5 so far:** only the earlier scratch sweep (349 passed, before any code edit). Files touched are the ones listed above.
 
-## AUTO PROGRESS 2026-11-06T16:12:46+07:00 (PreCompact, trigger=auto)
+## Attempt 1, part 5, run 2 pre-registration (written BEFORE any run-2 call; decisions 579, 580)
+
+Run 1 (`runs/lmf1/`, ledger `call-ledger-lmf1.sqlite3`, cap 150) stays untouched. Run 2 writes only under `runs/lmf2/`, `runs/claude-provider/call-ledger-lmf2.sqlite3` (cap 180) and `runs/claude-provider/evidence-lmf2`. Profile `configs/evaluation/lmf2-experiment.example.yaml` (schema `lmf1-experiment-profile/2`), overlays `haiku-planner-lmf2.example.yaml` and, for the effort arm only, `haiku-planner-lmf2-effort-low.example.yaml`. No semantic prompt edit is driven by held-out rows; the frozen set, thresholds and arms are those of run 1 (hash-pinned in the profile).
+
+**Arms.** H-real (68 rows + 12 enhancer rewrites), H-batch (14 calls), H-merged (8), T8 = `h_stab` (20 adversarial rows, second reading, gated this time) and the new effort-low arm `h_effort`.
+
+**Effort-low arm.** 40 units chosen round-robin by language group (seed 580) from the H-real row selection, so each is also an H-real unit (paired prompts). The setting is the planner role's existing `role_inference` row (decision 540). The capability snapshot `configs/providers/claude-capabilities-20261008.json` allows for `claude-haiku-5-5`: thinking types `adaptive`, `disabled`; effort levels `low`, `medium`, `high`; default `medium`. The lowest setting it allows is `thinking_mode: disabled` with `effort: low` (disabled thinking is incompatible only with `xhigh`/`max`). The main arms keep run 1's `adaptive` / `medium`; the harness refuses any arm whose planner row is not the one it names. The arm is scored on the same thresholds (T1-T6 gated, T7 report-only; T8 is not run in it) and reported separately from H-real, with median and p95 seconds per unit (nearest-rank p95; a unit's seconds include its repair).
+
+**Verdict rule (decision 579), fixed now.** For a report, and separately for the effort arm:
+- `pass` = every gated threshold is met (`passed`).
+- `incomplete` = a gated threshold has no data (`met` is `None`); never a pass.
+- `narrow_miss` = not a pass, and (a) false authority is 0 everywhere it is counted (T1 `false_authority`, T3 `uncovered_false_authority`, T2 `list_safe_model_unsafe_rows`, T4 `non_single_typed_single`), and (b) every missed gated threshold has a defined gap in percentage points that is `<= 5.0` (profile `verdict.narrow_miss_points`). Gap = registered rate minus measured rate, in points: T3 (worse of the two rates), T4 (worst of digit, word, unit rate; injected cases not refused as a share), T5 (worse of `100 - recall` and the precision shortfall), T8 (rate), T1 (unusable rows / negative items), T2 (rows where the list was right and the model did not agree / negation rows), T6 (share of corrupted cases not refused; fewer cases than registered has no gap).
+- `miss` = anything else (any false authority, a gap above 5.0 points, or a missed threshold with no defined gap).
+
+The report prints the verdict, every gap and the setting; it never rounds a miss into a pass.
+
+**Call budget** (cap 180; pool 563 at 357 before the probe): H-real 80 + H-batch 14 + H-merged 8 + T8 20 + effort-low 40 = 162, plus the compile-only probe (1-2 calls, counted in the same ledger) leaves 16-17 calls for repairs. Run 1 needed 12 repairs for 80 units; with the repair half each refused unit costs one extra call, so the cap can bind on the last stage. Stage order and per-stage `--max-calls` are the PM's; the ledger cap is a hard stop either way.
+
+### Part 5 build progress 3 (run-2 harness, tests and mutants done; probe and docs left)
+
+- **Harness (`scripts/lmf1_experiment.py`):** profile schema `/2` adds `effort_arm` and `verdict` (both required for `/2`, forbidden for `/1`, so run 1 still loads unchanged); `ARMS` gains `h_effort`; `select_h_effort`; `merged_runtime/check_runtime/resolve_settings/compose(arm=)` merge the effort overlay for `h_effort` only and `check_planner_row` refuses a mislabelled arm; `planner_arm_metrics/offline_metrics` split out of `build_report`; `threshold_gaps/false_authority_counts/run_verdict/latency_seconds`; the report of a `/2` profile adds `verdict`, `gaps_points`, `false_authority`, `latency` and a separately scored `effort_low` section. New files: `configs/evaluation/lmf2-experiment.example.yaml`, `configs/overlays/haiku-planner-lmf2.example.yaml` (ledger `call-ledger-lmf2.sqlite3`, cap 180, `runs/lmf2`), `configs/overlays/haiku-planner-lmf2-effort-low.example.yaml` (disabled thinking, effort low). The verdict rule is written above, before any run-2 call.
+- **Tests:** foreground slots used 8 of 8. Slot 4 `test_lmf1_experiment` + `test_claude_client`: 185 passed (before the last v9 additions). Final slot: scratch baseline `test_planner_wire_v9` 48 passed; the real-tree run of `test_json_depth`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_planner_attempt_cap/detail` timed out inside the slot (not run; `test_planner_attempt_*` passed in slot 2 on the same `src`). After the final slot only `ruff format --check` (10 files clean), `ruff check` (clean), mypy (480 src files clean, run before the last test-only edits) and `direct.py` runs of the two new tests happened.
+- **Mutants (scratch copy `.tmp/lmf-p5/mut`):** M1 image branch drops `image_index` from `required` KILLED; M2 image enum admits 0 KILLED; M3 every response failure with content is repaired (drop `_refused_field_attempt`) first SURVIVED, test added, KILLED; M4 `less_than_equal` removed from the known field-error types first SURVIVED (no test of an over-range count), test added, KILLED; M5 effort-row check inverted KILLED; M6 verdict ignores false authority first SURVIVED (the gap rule masked it), rule simplified, KILLED; M7 p95 rank off by one KILLED; M8 effort selection ignores its seed KILLED; M9 drop `ledger is None` (first thought equivalent: every `RESPONSE_FAILURE` returns no ledger) KILLED by a direct test of `_field_refusal_repairable`.
+- **Probe finding:** the project transport replaces every non-200 body with a fixed message (`claude_client.py:259-281`) and `_status_outcome` maps a 400 to `PROVIDER_FAILURE`, so the API's own error text is not available by design; the probe script records the HTTP status and the `request-id` through an observer of `_status_outcome`.
+
+### Part 5 handoff: probe result, digest list, Configuration audit (STOP for the PM)
+
+**Probe (2 paid calls of 2 allowed; run 2 NOT started).** Both through the project client, role `planner`, real rendered planner prompt (`language_fields` on), `max_output_tokens` cut to 256, ledger `call-ledger-lmf2.sqlite3` of this worktree.
+1. 24-branch v9 (29 416 bytes projected, sha `18c30f01...c31ea`), call id `lmf2-probe-schema-1`: **HTTP 400**, request id `req_011CgmeWCALdbD1SVYXEMnw6`, outcome `provider_failure`.
+2. 8-branch fallback (11 496 bytes, sha `bad7dd08...82d78`), applied in-process (`__kwdefaults__`, same effect as flipping the default), call id `lmf2-probe-schema-2`: **HTTP 400**, request id `req_011CgmeYhZyaL3AiUnCk4g7H`, outcome `provider_failure`.
+The project transport drops provider error bodies by design, so the API's message text is not available; only status and request id. **Conclusion: the 400 is not shown to come from the 24-branch size.** The 8-branch variant is refused the same way, so the cause is common to both and unknown: candidates are `max_output_tokens: 256` with adaptive thinking (the probe's own change), or a v9 construct both variants share (64-value integer `enum`, `const: false`, branch `anyOf` at item level). I did not flip the default and did not probe a third time (cap). Neither refused call is held in the ledger spend states (`ledger_spent` 0 after both). Pool 563: 357 used before, conservatively 359 after the two refused attempts (billing of a 400 is unconfirmed in the capability snapshot). The ledger files are in this worktree's `runs/claude-provider/`; the canonical run-2 ledger will not contain them, so run-2's pool count must start from the PM's figure. Suggested next probe (PM go needed): the same 24-branch schema with the profile's `max_output_tokens` 16384, then the v8 schema under 256 tokens to separate the two causes.
+
+**Other finding.** The 24-branch `required` prompt does not fit the 2B slot (worst 11 574 prompt tokens, margin -5430); the 8-branch fallback does (5 296 tokens, +848). Committed profiles keep `off`. Hosted Haiku is the run-2 target.
+
+**Digest list.** Moves: wire-v9 schema and every sha built from it (planner and merged templates under `required`); LMF-1 frozen identity pins and fit numbers (`test_planner_required_fit.py`: -28388 byte slack, 11574/5296 tokens); label text wire-v8 to wire-v9 at the sites listed above. Must not move (checked by the `off` golden digests `0d036ae3...`, `1d940617...` and the digest-pin suites that passed in slot 3): `off` v7 schema, committed profiles, `claude_schema.py`, `_PLANNER_FIELDS_TEXT`, ledger and payload models, `language_fields.py`, the held-out set, run 1's profile, overlay and `runs/lmf1`.
+
+**Configuration impact.** Run-2 profile values (all in `lmf2-experiment.example.yaml`, none in source): cap 180, effort rows/seed/overlay/thinking_mode/effort, verdict width and allowed false authority, repair budget per stage, output directory, ledger path. Source keeps only protocol-bound items.
+
+| Item | Class | Config key / place | Override test | Refusal test |
+|---|---|---|---|---|
+| run-2 ledger cap / role limit | configurable | overlay `claude.ledger`, profile `max_billed_calls` | `test_run_two_has_its_own_window...` | existing `test_a_runtime_that_departs...` (cap 120) |
+| output / capture / evidence dirs | configurable | profile `output_directory`, overlay dirs | `test_run_two_never_writes_into_run_ones_directories` | `inside()` path test |
+| effort arm rows, seed | configurable | `effort_arm.rows/seed` | `test_the_effort_selection_is_deterministic...` | profile missing-block test |
+| effort setting (mode, effort) | configurable | `effort_arm.thinking_mode/effort` + overlay | `test_the_effort_overlay_is_merged_for_its_arm_only` | `test_each_arm_runs_only_on_its_own_planner_row` |
+| narrow-miss width, allowed false authority | configurable | `verdict.*` | `test_the_narrow_miss_width_is_a_profile_value` | negative width refused (`test_the_run_two_profile_refuses...`) |
+| per-stage repair budget | configurable | `h_real_repair_budget` | plan test | field required (existing) |
+| p95 definition (nearest rank, 95) | protocol-bound | `latency_seconds` | parametrized latency test | n/a |
+| gap formulas, T8 excluded from effort arm | protocol-bound | pre-registration text | verdict tests | n/a |
+| branch generators, `REPAIRABLE_FIELD_CODES`, `_BOUND_LABELS`, `MAX_REFUSAL_PROBLEMS` | protocol-bound | source | branch table / problems tests | `ValueError` bound tests |
+| image index enum 1..64 | protocol-bound (`MAX_FIELD_IMAGE_INDEX` parser limit) | `requirement_ledger` | enum tests | 0 and 65 wire-invalid test |
+| repair count | configurable (existing) | `claude.roles.planner_primary.repair_attempts` | cap tests | `repairs=0` case |
+
+**Not run / limits.** `test_json_depth`, `test_config_key_effect`, `test_evidence_hash_scopes`: `not_run` (final slot timed out; foreground slot cap 8 reached). The tracked-config sweeps (new untracked files) and the broader importers: left to CI, `not_run`. mypy ran on `src/image_correction` before the last test-only edits. The 48 v9 tests passed in the scratch copy (final slot); `test_lmf1_experiment` 185 passed together with `test_claude_client` (slot 4) before the two added v9 tests and the verdict simplification were re-run only through the scratch mutants (`test_lmf1_experiment` mutant runs M5-M8 passed on the final harness).
+
+## AUTO PROGRESS 2026-11-06T18:44:51+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model):
   - `## r3-lang-model`
-  - `M configs/README.md`
-  - `M docs/note/README.md`
-  - `M prompts/vlm/requirement-planner.md`
+  - `M src/image_correction/claude_client.py`
+  - `M src/image_correction/planner_schema_diagnostics.py`
+  - `M src/image_correction/planner_wire_schema.py`
   - `M src/image_correction/requirement_planner.py`
   - `M tasks/R3_LANG_MODEL_FIRST_TASK.md`
+  - `M tests/unit/test_claude_client.py`
+  - `M tests/unit/test_language_fields_protocol.py`
   - `M tests/unit/test_planner_required_fit.py`
-  - `?? configs/evaluation/lmf1-experiment.example.yaml`
-  - `?? configs/overlays/haiku-planner-lmf1.example.yaml`
-  - `?? docs/note/R3-lmf1-harness-and-token-fit.md`
-  - `?? scripts/gguf_token_counter.py`
-  - `?? scripts/lmf1_experiment.py`
-  - `?? scripts/lmf1_scoring.py`
-  - `?? tests/fixtures/lmf1/enhancer_arm.jsonl`
-  - `?? tests/fixtures/lmf1/h_batch_prompt.md`
-  - `... 2 more lines`
-- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\docs\note\R3-lmf1-harness-and-token-fit.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\configs\evaluation\lmf1-experiment.example.yaml`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tests\unit\test_planner_required_fit.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf4\probe11.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf4\patch14.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf4\probe10.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tasks\R3_LANG_MODEL_FIRST_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf4\probe9.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\scripts\gguf_token_counter.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\.tmp\lmf4\probe8.py`
-- last assistant text: Now a short note for the tokenizer proof and harness, plus the index entry and the configs README line.
+  - `?? tests/unit/test_planner_wire_v9.py`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tests\unit\test_claude_client.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tests\unit\test_planner_wire_v9.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\tasks\R3_LANG_MODEL_FIRST_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model\src\image_correction\requirement_planner.py`
+- last assistant text: Slot 3: 954 passed (digest-pin suites green). Now the run-2 harness. Mapping 'scripts/lmf1_experiment.py' first.

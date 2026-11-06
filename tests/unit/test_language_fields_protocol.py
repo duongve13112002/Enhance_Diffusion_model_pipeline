@@ -132,7 +132,9 @@ def test_wire_v9_adds_only_scalars_so_provider_projections_need_no_new_construct
     schema = project_requirement_planner_wire_schema([0], "^[a-z ]+$", language_fields=True)
     old = project_requirement_planner_wire_schema([0], "^[a-z ]+$")
     added = set()
-    old_names = set().union(*(set(b["properties"]) for b in old["properties"]["requirements"]["items"]["anyOf"]))
+    old_names = set().union(
+        *(set(b["properties"]) for b in old["properties"]["requirements"]["items"]["anyOf"])
+    )
     for new_branch in schema["properties"]["requirements"]["items"]["anyOf"]:
         for name in set(new_branch["properties"]) - old_names:
             added.add(name)

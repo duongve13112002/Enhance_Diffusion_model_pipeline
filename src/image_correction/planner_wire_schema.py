@@ -90,9 +90,9 @@ def excerpt_character_pattern(texts: Sequence[str]) -> str:
     return f"^[{escaped}]+$"
 
 
-# Protocol-bound partition of ``PolarityName`` (a test pins that the two sides cover it exactly): the
-# polarities that never carry a ``negation_quote`` and the ones that must (``language_fields``
-# refuses ``negation_quote_missing`` and ``quote_beside_affirmative``).
+# Protocol-bound partition of ``PolarityName`` (a test pins that the two sides cover it exactly):
+# the polarities that never carry a ``negation_quote`` and the ones that must
+# (``language_fields`` refuses ``negation_quote_missing`` and ``quote_beside_affirmative``).
 UNQUOTED_POLARITIES: Final = ("affirmative", "unknown")
 QUOTED_POLARITIES: Final = ("negative", "mixed")
 # The one basis that carries ``count_value_high`` (``count_range_shape``).
@@ -348,8 +348,8 @@ def project_requirement_planner_wire_schema(
         },
     }
     if language_fields:
-        # ``minItems: 1`` survives the provider projection (0 or 1 only), so ``[]`` cannot be written;
-        # the tag shape and the count stay enforced locally.
+        # ``minItems: 1`` survives the provider projection (0 or 1 only), so ``[]`` cannot be
+        # written; the tag shape and the count stay enforced locally.
         schema["properties"]["language"] = {
             "type": "array",
             "minItems": 1,

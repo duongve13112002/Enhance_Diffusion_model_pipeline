@@ -1,0 +1,14 @@
+# T-LANG-MODEL-FIRST run 2, effort-low arm (decisions 540, 579, 580): the planner role's
+# inference row at the lowest setting the capability snapshot allows for claude-haiku-5-5
+# (configs/providers/claude-capabilities-20261008.json: thinking types adaptive and disabled, effort
+# levels low, medium and high). Merged ONLY for the `h_effort` arm, after haiku-planner-lmf2.example.yaml;
+# every other arm keeps the adaptive / medium row of that overlay and the harness refuses a runtime
+# whose planner row is not the one the arm names. Not a runtime profile; labelled arm, report-only
+# beside H-real.
+claude:
+  role_inference:
+    planner:
+      thinking_mode: disabled
+      thinking_budget_tokens: null
+      thinking_display: null
+      effort: low
