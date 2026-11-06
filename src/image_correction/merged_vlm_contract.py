@@ -24,13 +24,14 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast, get_args
 
 from pydantic import ValidationError
 
+from image_correction.language_fields import payload_has_fields
 from image_correction.planner_schema_diagnostics import (
     PlannerSchemaClassification,
     classify_planner_validation_error,
 )
 from image_correction.planner_wire_schema import (
-    PLANNER_WIRE_SCHEMA_REVISION,
     excerpt_character_pattern,
+    planner_wire_schema_revision,
     project_requirement_planner_wire_schema,
 )
 from image_correction.prompt_segments import PromptSegment
@@ -58,6 +59,14 @@ if TYPE_CHECKING:
 MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v1"
 # Artifact-bound: the template id and its digest are recorded in evidence.
 MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v01"
+# T-LANG-MODEL-FIRST: the template of a profile with ``language_fields.mode: required`` (planner
+# prompt V23, wire-v8). ``off`` renders ``merged_vlm_v01`` byte for byte.
+MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v02"
+
+
+def merged_template_id(language_fields: bool) -> str:
+    return MERGED_VLM_TEMPLATE_ID_V2 if language_fields else MERGED_VLM_TEMPLATE_ID
+
 
 MergedMode = Literal["edit", "generate"]
 ConceptVerdict = Literal["wanted", "excluded", "unclear"]
@@ -167,6 +176,14 @@ _SYSTEM_WITHOUT_PLAN: Final = (
     + "Answer with the JSON object only."
 )
 _PLANNER_RULES_HEAD = "\n\nPlanner rules for the plan field (requirement-planner-wire-v7):\n"
+
+
+def _planner_rules_head(language_fields: bool) -> str:
+    return _PLANNER_RULES_HEAD.replace(
+        "requirement-planner-wire-v7", planner_wire_schema_revision(language_fields)
+    )
+
+
 MERGED_VLM_TEMPLATE_SHA256: Final = hashlib.sha256(
     f"{MERGED_VLM_TEMPLATE_ID}\0{_SYSTEM_WITH_PLAN}\0{_SYSTEM_WITHOUT_PLAN}".encode()
 ).hexdigest()
@@ -317,6 +334,9 @@ class MergedRequest:
     plan_segments: tuple[PromptSegment, ...]
     plan_required: bool
     source_image: PlannerImage | None = field(default=None, repr=False)
+    # ``requirement_planner.language_fields.mode == "required"``: planner prompt V23, wire-v8 and
+    # template ``merged_vlm_v02``; the production caller passes the profile's mode explicitly.
+    language_fields: bool = False
 
     @property
     def concept_ids(self) -> tuple[str, ...]:
@@ -378,6 +398,7 @@ def build_merged_request(
     limits: MergedVlmLimits,
     max_atomic_excerpt_units: int,
     source_image: PlannerImage | None = None,
+    language_fields: bool = False,
 ) -> MergedRequest:
     """Validate the inputs of one merged call; refuse instead of truncating or guessing."""
 
@@ -425,6 +446,7 @@ def build_merged_request(
         plan_segments=segments,
         plan_required=plan_required,
         source_image=source_image,
+        language_fields=plan_required and language_fields,
     )
 
 
@@ -460,6 +482,7 @@ def _plan_schema(request: MergedRequest) -> dict[str, Any]:
     wire = project_requirement_planner_wire_schema(
         [item.index for item in request.plan_segments],
         excerpt_character_pattern([item.text for item in request.plan_segments]),
+        language_fields=request.language_fields,
     )
     for key in _PLAN_WIRE_ONLY_KEYS:
         del wire["properties"][key]
@@ -518,7 +541,7 @@ def render_merged_request(request: MergedRequest) -> RenderedMergedRequest:
 def _render(request: MergedRequest) -> RenderedMergedRequest:
     schema = project_merged_reply_schema(request)
     revision = MERGED_VLM_CONTRACT_VERSION + (
-        f"+{PLANNER_WIRE_SCHEMA_REVISION}" if request.plan_required else ""
+        f"+{planner_wire_schema_revision(request.language_fields)}" if request.plan_required else ""
     )
     schema_sha256 = hashlib.sha256(f"{revision}\n{_canonical(schema)}".encode()).hexdigest()
     system_text = _SYSTEM_WITHOUT_PLAN
@@ -547,9 +570,12 @@ def _render(request: MergedRequest) -> RenderedMergedRequest:
             attempt=PlannerAttemptKind.NORMAL,
             previous_content=None,
             max_atomic_excerpt_units=request.max_atomic_excerpt_units,
+            language_fields=request.language_fields,
         )
         system_text = (
-            _SYSTEM_WITH_PLAN + _PLANNER_RULES_HEAD + _merged_planner_rules(planner.system_text)
+            _SYSTEM_WITH_PLAN
+            + _planner_rules_head(request.language_fields)
+            + _merged_planner_rules(planner.system_text)
         )
         payload["segments"] = [
             {
@@ -568,16 +594,15 @@ def _render(request: MergedRequest) -> RenderedMergedRequest:
             "height": request.source_image.height,
         }
     user_text = _canonical(payload)
-    digest = hashlib.sha256(
-        f"{MERGED_VLM_TEMPLATE_ID}\n{system_text}\n{user_text}".encode()
-    ).hexdigest()
+    template_id = merged_template_id(request.language_fields)
+    digest = hashlib.sha256(f"{template_id}\n{system_text}\n{user_text}".encode()).hexdigest()
     return RenderedMergedRequest(
         request=request,
         system_text=system_text,
         user_text=user_text,
         response_schema=schema,
         response_schema_sha256=schema_sha256,
-        prompt_revision=MERGED_VLM_TEMPLATE_ID,
+        prompt_revision=template_id,
         sha256=digest,
         include_source_image=request.source_image is not None,
     )
@@ -620,7 +645,11 @@ def validate_merged_payload(
         raise MergedReplyError("plan_unexpected")
     if payload["contract_version"] != MERGED_VLM_CONTRACT_VERSION:
         raise MergedReplyError("contract_version")
-    plan = _validate_plan(payload["plan"]) if request.plan_required else None
+    plan = (
+        _validate_plan(payload["plan"], language_fields=request.language_fields)
+        if request.plan_required
+        else None
+    )
     judgements = _validate_concepts(payload["concepts"], request)
     prompt = payload["prompt"]
     if (
@@ -632,9 +661,11 @@ def validate_merged_payload(
     return MergedReply(plan=plan, judgements=judgements, prompt=prompt, sha256=reply_sha256)
 
 
-def _validate_plan(plan: object) -> RequirementPlannerPayload:
-    # The wire-v7 ``clarification`` is the one optional key; every other key set is refused.
-    if not isinstance(plan, dict) or set(plan) - {"clarification"} != {
+def _validate_plan(plan: object, *, language_fields: bool = False) -> RequirementPlannerPayload:
+    # The wire-v7 ``clarification`` is the one optional key (wire-v8 adds ``language``); every
+    # other key set is refused.
+    optional = {"clarification", "language"} if language_fields else {"clarification"}
+    if not isinstance(plan, dict) or set(plan) - optional != {
         "requirements",
         "non_visual",
     }:
@@ -653,6 +684,9 @@ def _validate_plan(plan: object) -> RequirementPlannerPayload:
         raise MergedReplyError("plan_invalid", classify_planner_validation_error(invalid)) from None
     if not parsed.requirements:
         # The wire schema requires at least one requirement (minItems 1).
+        raise MergedReplyError("plan_invalid")
+    if not language_fields and payload_has_fields(parsed):
+        # An item field under ``mode: off`` is never silently kept (decision 315).
         raise MergedReplyError("plan_invalid")
     return parsed
 
@@ -747,6 +781,7 @@ __all__ = [
     "CONCEPT_VERDICTS",
     "MERGED_VLM_CONTRACT_VERSION",
     "MERGED_VLM_TEMPLATE_ID",
+    "MERGED_VLM_TEMPLATE_ID_V2",
     "MERGED_VLM_TEMPLATE_SHA256",
     "ConceptDecision",
     "ConceptJudgement",
@@ -760,6 +795,7 @@ __all__ = [
     "apply_merged_verdicts",
     "build_merged_request",
     "kept_concept_ids",
+    "merged_template_id",
     "parse_merged_reply",
     "project_merged_reply_schema",
     "render_merged_request",

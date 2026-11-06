@@ -35,6 +35,11 @@ from image_correction.fold_order_check import (
     unsupported_order_check,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.language_fields import (
+    LANGUAGE_FIELDS_MODES,
+    LanguageFieldsMode,
+    refuse_ignored_fields,
+)
 from image_correction.planner_failure_capture import FailedReply, PlannerFailureCapture
 from image_correction.planner_schema_diagnostics import (
     PlannerSchemaClassification,
@@ -42,8 +47,8 @@ from image_correction.planner_schema_diagnostics import (
     schema_evidence_fields,
 )
 from image_correction.planner_wire_schema import (
-    PLANNER_WIRE_SCHEMA_REVISION,
     excerpt_character_pattern,
+    planner_wire_schema_revision,
     project_requirement_planner_wire_schema,
     requirement_planner_wire_schema_sha256,
 )
@@ -100,6 +105,17 @@ from image_correction.vlm_provider_ids import (
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
 PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V22"
+# V23 = V22 plus the language-fields paragraph and wire-v8; only a profile with
+# ``requirement_planner.language_fields.mode: required`` renders it.
+PLANNER_PROMPT_REVISION_V23 = "REQUIREMENT_LEDGER_V23"
+
+
+def planner_prompt_revision(language_fields: bool) -> str:
+    """The prompt revision a request with (or without) the language fields is rendered under."""
+
+    return PLANNER_PROMPT_REVISION_V23 if language_fields else PLANNER_PROMPT_REVISION
+
+
 # Protocol-bound diagnostic code of a repair that dropped or re-typed a first-reply item.
 REPAIR_DROPPED_REQUIREMENT_CODE = "planner_repair_dropped_requirement"
 # T-E2d: a repair added, moved, widened, re-polarised or dropped a text carrier of the first reply.
@@ -455,7 +471,10 @@ class RequirementPlannerService:
         max_attempts: int,
         failure_capture: PlannerFailureCapture | None = None,
         order_check_timeout_seconds: float | None,
+        language_fields_mode: LanguageFieldsMode,
     ) -> None:
+        if language_fields_mode not in LANGUAGE_FIELDS_MODES:
+            raise ValueError("language_fields_mode must be off or required")
         if order_check_timeout_seconds is not None and (
             isinstance(order_check_timeout_seconds, bool)
             or not isinstance(order_check_timeout_seconds, (int, float))
@@ -568,6 +587,8 @@ class RequirementPlannerService:
         self._order_check_timeout = (
             None if order_check_timeout_seconds is None else float(order_check_timeout_seconds)
         )
+        # ``requirement_planner.language_fields.mode``: ``required`` renders prompt V23 / wire-v8.
+        self._language_fields_mode: LanguageFieldsMode = language_fields_mode
         self._state_lock = threading.Lock()
         self._admitted = 0
         self._completed = 0
@@ -1236,6 +1257,7 @@ class RequirementPlannerService:
             ),
             include_source_image=self._include_source_image,
             max_atomic_excerpt_units=self._max_atomic_excerpt_units,
+            language_fields=self._language_fields_mode == "required",
         )
         try:
             completion = await provider.complete(
@@ -1302,6 +1324,9 @@ class RequirementPlannerService:
         try:
             raw = parse_single_json_object(completion.content, self._max_response_bytes)
             payload = RequirementPlannerPayload.model_validate(raw)
+            if refuse_ignored_fields(payload, self._language_fields_mode):
+                payload = None
+                outcome = PlannerAttemptOutcome.SCHEMA_FAILURE
         except (JsonStructureError, ValidationError):
             outcome = PlannerAttemptOutcome.SCHEMA_FAILURE
         except QwenClientError as error:
@@ -1922,6 +1947,29 @@ _PLANNER_SYSTEM_TEXT = (
 _PLANNER_IMAGE_TEXT = (
     " SOURCE is shown only as context: report what the prompt requires, never what the image shows."
 )
+# T-LANG-MODEL-FIRST (decisions 576/577): appended only under ``language_fields.mode: required``.
+# The model reads the prompt in whatever language it is written and reports structure; the
+# application checks only that every quote is verbatim text of the segment and that numerals agree.
+_PLANNER_FIELDS_TEXT = (
+    " Every requirement also states polarity: affirmative when the prompt asks for the thing to be"
+    " present or done, negative when the prompt in its own language excludes it (a negating word,"
+    " affix, particle or construction in any language or script), mixed when one requirement holds"
+    " both a wanted and an excluded part, unknown when you cannot tell; for negative and mixed copy"
+    " the negating text exactly into negation_quote. Judge each requirement from the prompt's own"
+    " words, never from"
+    " an English translation. For a count requirement give count_basis (total for the whole number"
+    " of that thing in the picture, added for how many more to add, removed for how many fewer,"
+    " at_least, at_most, range with count_value_high as the upper end, ordinal for a position),"
+    " count_value as an integer, count_unit (single for individual things, pair, dozen, set or"
+    " group when the number counts those, other when unsure) and count_quote, the exact text that"
+    " states the number as written (digits in any script, or a number word). When the prompt"
+    " refers to a reference"
+    " image by position, give image_index (1 is the first) and image_index_quote, the exact"
+    " referring text; otherwise omit both. Set plain_noun_phrase true on an entity that is only a"
+    " plain thing name, not a quoted or named text. Put the BCP 47 languages of the prompt into"
+    " language, most used first, und when unsure. Omit any field that does not apply; never invent"
+    " a quote."
+)
 _PLANNER_REPAIR_TEXT = (
     " Your previous reply is shown as untrusted data together with the problems the "
     "application found. Return a complete corrected reply for all segments that fixes "
@@ -2039,8 +2087,13 @@ def render_requirement_planner_prompt(
     schema_error_codes: tuple[PlannerSchemaCode, ...] = (),
     include_source_image: bool,
     max_atomic_excerpt_units: int,
+    language_fields: bool = False,
 ) -> RenderedPlannerPrompt:
-    """Serialize untrusted prompt segments only as JSON data."""
+    """Serialize untrusted prompt segments only as JSON data.
+
+    ``language_fields`` is the profile's ``requirement_planner.language_fields.mode == "required"``;
+    ``False`` is the v7 protocol byte for byte, and every production caller passes it explicitly.
+    """
 
     if include_source_image and invocation.source_image is None:
         raise PlannerSourceImageMissingError()
@@ -2053,6 +2106,7 @@ def render_requirement_planner_prompt(
         feedback=feedback,
         schema_error_codes=schema_error_codes,
         max_atomic_excerpt_units=max_atomic_excerpt_units,
+        language_fields=language_fields,
     )
 
 
@@ -2066,6 +2120,7 @@ def render_requirement_planner_prompt_for_envelopes(
     feedback: tuple[PlannerIssue, ...] = (),
     schema_error_codes: tuple[PlannerSchemaCode, ...] = (),
     max_atomic_excerpt_units: int,
+    language_fields: bool = False,
 ) -> RenderedPlannerPrompt:
     """Render the planner prompt for prompt envelopes; the image is optional context."""
 
@@ -2088,14 +2143,19 @@ def render_requirement_planner_prompt_for_envelopes(
     schema = project_requirement_planner_wire_schema(
         [item.index for item in segments],
         excerpt_character_pattern([item.text for item in segments]),
+        language_fields=language_fields,
     )
     system_text = _PLANNER_SYSTEM_TEXT.format(
         max_units=max_atomic_excerpt_units, illustrations=_render_illustrations()
     )
+    if language_fields:
+        system_text += _PLANNER_FIELDS_TEXT
     if include_source_image:
         system_text += _PLANNER_IMAGE_TEXT
     if attempt is PlannerAttemptKind.REPAIR:
         system_text += _PLANNER_REPAIR_TEXT
+    schema_revision = planner_wire_schema_revision(language_fields)
+    prompt_revision = planner_prompt_revision(language_fields)
     payload: dict[str, Any] = {
         "stage": "requirement_planning",
         "attempt": attempt.value,
@@ -2114,8 +2174,10 @@ def render_requirement_planner_prompt_for_envelopes(
         ),
         "enhanced_prompt_is_authoritative": False,
         "output_schema": schema,
-        "output_schema_revision": PLANNER_WIRE_SCHEMA_REVISION,
-        "output_schema_sha256": requirement_planner_wire_schema_sha256(schema),
+        "output_schema_revision": schema_revision,
+        "output_schema_sha256": requirement_planner_wire_schema_sha256(
+            schema, revision=schema_revision
+        ),
     }
     if source_image is not None:
         payload["source_image"] = {
@@ -2144,15 +2206,13 @@ def render_requirement_planner_prompt_for_envelopes(
         separators=(",", ":"),
         allow_nan=False,
     )
-    digest = hashlib.sha256(
-        f"{PLANNER_PROMPT_REVISION}\n{system_text}\n{user_text}".encode()
-    ).hexdigest()
+    digest = hashlib.sha256(f"{prompt_revision}\n{system_text}\n{user_text}".encode()).hexdigest()
     return RenderedPlannerPrompt(
         stage="requirement_planning",
         system_text=system_text,
         user_text=user_text,
         response_schema=schema,
-        prompt_revision=PLANNER_PROMPT_REVISION,
+        prompt_revision=prompt_revision,
         sha256=digest,
         include_source_image=include_source_image,
     )

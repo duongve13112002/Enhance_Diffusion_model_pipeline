@@ -534,6 +534,9 @@ class MergedEditPlanner:
             attempt=PlannerAttemptKind.NORMAL,
             previous_content=None,
             max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
+            # The candidate extraction is the v7 protocol; its reply is checked by
+            # ``candidate_ledger_from_reply``, which refuses any language field.
+            language_fields=False,
         )
         try:
             calls[0] += 1

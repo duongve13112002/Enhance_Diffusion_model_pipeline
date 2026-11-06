@@ -411,6 +411,8 @@ def make_requirement_planner_service[PlannerT: RequirementPlannerService](
                 "max_response_bytes": 1_048_576,
                 # The fold's second key is off unless a test turns it on.
                 "order_check_timeout_seconds": None,
+                # T-LANG-MODEL-FIRST: the v7 protocol unless a test turns the fields on.
+                "language_fields_mode": "off",
             },
         )
     )

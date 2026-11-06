@@ -12,14 +12,21 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, get_args
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ChangeKind
 from image_correction.requirement_ledger import (
     _DEPENDENT_KINDS,
+    LANGUAGE_TAG_PATTERN,
+    MAX_FIELD_COUNT_VALUE,
+    MAX_FIELD_IMAGE_INDEX,
     MAX_LEDGER_REQUIREMENTS,
+    MAX_PAYLOAD_LANGUAGES,
     PLANNER_PAYLOAD_CONTRACT_VERSION,
+    CountBasisName,
+    CountUnitName,
+    PolarityName,
 )
 
 # v5 (R-259) adds the required closed ``change_kind`` enum to every requirement item.
@@ -28,6 +35,16 @@ from image_correction.requirement_ledger import (
 # means false), and (R-260) the optional root ``clarification`` object (absent = the prompt is
 # clear).
 PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v7"
+# T-LANG-MODEL-FIRST: v8 adds the optional language fields (``polarity``, quotes, count, image
+# index, ``plain_noun_phrase``) and the root ``language``. It is the revision of a profile with
+# ``requirement_planner.language_fields.mode: required``; ``off`` keeps v7 byte for byte.
+PLANNER_WIRE_SCHEMA_REVISION_V8 = "requirement-planner-wire-v8"
+
+
+def planner_wire_schema_revision(language_fields: bool) -> str:
+    """The wire revision a request with (or without) the language fields is projected under."""
+
+    return PLANNER_WIRE_SCHEMA_REVISION_V8 if language_fields else PLANNER_WIRE_SCHEMA_REVISION
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -70,10 +87,36 @@ def excerpt_character_pattern(texts: Sequence[str]) -> str:
     return f"^[{escaped}]+$"
 
 
+def _language_field_properties(excerpt: dict[str, Any]) -> dict[str, Any]:
+    """The flat optional scalar properties of wire-v8 (F12: no nested union, no new construct).
+
+    Quotes reuse the excerpt character pattern (a quote is verbatim segment text); the local
+    ``language_fields`` check stays the authority on every relation a grammar cannot express.
+    """
+
+    return {
+        "polarity": {"type": "string", "enum": list(get_args(PolarityName))},
+        "negation_quote": dict(excerpt),
+        "count_basis": {"type": "string", "enum": list(get_args(CountBasisName))},
+        "count_value": {"type": "integer", "minimum": 0, "maximum": MAX_FIELD_COUNT_VALUE},
+        "count_value_high": {"type": "integer", "minimum": 0, "maximum": MAX_FIELD_COUNT_VALUE},
+        "count_unit": {"type": "string", "enum": list(get_args(CountUnitName))},
+        "count_quote": dict(excerpt),
+        "image_index": {"type": "integer", "minimum": 1, "maximum": MAX_FIELD_IMAGE_INDEX},
+        "image_index_quote": dict(excerpt),
+        "plain_noun_phrase": {"type": "boolean"},
+    }
+
+
 def project_planner_requirement_item_schema(
-    segment: dict[str, Any], excerpt: dict[str, Any]
+    segment: dict[str, Any], excerpt: dict[str, Any], *, language_fields: bool = False
 ) -> dict[str, Any]:
-    """Project the existing binding-kind invariant into disjoint grammar branches."""
+    """Project the existing binding-kind invariant into disjoint grammar branches.
+
+    ``language_fields`` adds the wire-v8 properties and makes ``polarity`` required; ``False`` is
+    the v7 item exactly (the default is the protocol-compatible "no fields" value, every
+    production caller passes the profile mode).
+    """
 
     branches = []
     for dependent in (False, True):
@@ -107,11 +150,16 @@ def project_planner_requirement_item_schema(
                     "maximum": MAX_LEDGER_REQUIREMENTS - 1,
                 },
             }
+        required = ["segment", "excerpt", "kind", "change_kind"]
+        if language_fields:
+            properties.update(_language_field_properties(excerpt))
+            # The polarity is the one field every item owes; the rest follow the item's kind.
+            required.append("polarity")
         branches.append(
             {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["segment", "excerpt", "kind", "change_kind"],
+                "required": required,
                 "properties": properties,
             }
         )
@@ -123,8 +171,14 @@ def project_planner_requirement_item_schema(
 def project_requirement_planner_wire_schema(
     segment_indices: Sequence[int],
     excerpt_pattern: str,
+    *,
+    language_fields: bool = False,
 ) -> dict[str, Any]:
-    """Return the reply schema that admits only the given untyped segment indices."""
+    """Return the reply schema that admits only the given untyped segment indices.
+
+    ``language_fields`` projects wire-v8 (see ``planner_wire_schema_revision``); the default is the
+    v7 schema, and every production caller passes the profile's mode explicitly.
+    """
 
     if not isinstance(excerpt_pattern, str) or not excerpt_pattern:
         raise ValueError("planner wire schema requires an excerpt character pattern")
@@ -150,7 +204,9 @@ def project_requirement_planner_wire_schema(
                 "type": "array",
                 "minItems": 1,
                 "maxItems": MAX_LEDGER_REQUIREMENTS,
-                "items": project_planner_requirement_item_schema(segment, excerpt),
+                "items": project_planner_requirement_item_schema(
+                    segment, excerpt, language_fields=language_fields
+                ),
             },
             "non_visual": {
                 "type": "array",
@@ -174,12 +230,18 @@ def project_requirement_planner_wire_schema(
             },
         },
     }
+    if language_fields:
+        schema["properties"]["language"] = {
+            "type": "array",
+            "maxItems": MAX_PAYLOAD_LANGUAGES,
+            "items": {"type": "string", "pattern": LANGUAGE_TAG_PATTERN},
+        }
     return schema
 
 
-def requirement_planner_wire_schema_sha256(schema: dict[str, Any]) -> str:
+def requirement_planner_wire_schema_sha256(
+    schema: dict[str, Any], *, revision: str = PLANNER_WIRE_SCHEMA_REVISION
+) -> str:
     """Bind the protocol revision and exact canonical schema, without request data."""
 
-    return hashlib.sha256(
-        PLANNER_WIRE_SCHEMA_REVISION.encode("ascii") + b"\n" + _canonical_bytes(schema)
-    ).hexdigest()
+    return hashlib.sha256(revision.encode("ascii") + b"\n" + _canonical_bytes(schema)).hexdigest()

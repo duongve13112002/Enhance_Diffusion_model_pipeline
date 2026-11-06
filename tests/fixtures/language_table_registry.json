@@ -1,0 +1,1326 @@
+{
+ "description": "T-LANG-MODEL-FIRST language-table registry. tests/unit/test_language_table_ratchet.py scans src/image_correction for module-level containers with >= 8 alphabetic entries and requires every one to be listed here; a class other than residual-* is a justified, non-user-language table; residual-* and data-file rows count toward the ceiling the test refuses to see raised.",
+ "tables": [
+  {
+   "file": "src/image_correction/audit_reply_failure.py",
+   "name": "_WIRE_KEYS",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/auto_reference_evidence.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 16,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/auto_reference_negation.py",
+   "name": "ACCENTED_NEGATORS",
+   "class": "residual-negation",
+   "entries": 9,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/auto_reference_negation.py",
+   "name": "_FUNCTION_BY_LANGUAGE",
+   "class": "residual-negation",
+   "entries": 8,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/auto_reference_negation.py",
+   "name": "_VIETNAMESE_SYLLABLE",
+   "class": "residual-negation",
+   "entries": 12,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/auto_reference_safety.py",
+   "name": "EDITOR_DENIAL_WORDS",
+   "class": "residual-negation",
+   "entries": 10,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/auto_reference_safety.py",
+   "name": "_VIETNAMESE_NUMBERS",
+   "class": "residual-count",
+   "entries": 16,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/auto_reference_safety.py",
+   "name": "_RAW_IMAGE_NOUNS",
+   "class": "residual-image-index",
+   "entries": 14,
+   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
+  },
+  {
+   "file": "src/image_correction/auto_reference_safety.py",
+   "name": "_RAW_DEIXIS",
+   "class": "residual-image-index",
+   "entries": 10,
+   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
+  },
+  {
+   "file": "src/image_correction/automatic_review.py",
+   "name": "AUTOMATIC_GATES",
+   "class": "protocol-bound",
+   "entries": 28,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/candidate_coordinator.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 12,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/claude_schema.py",
+   "name": "_LOCAL_ONLY",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/claude_schema.py",
+   "name": "_ALLOWED",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/cold_start_harness.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/concept_cards.py",
+   "name": "_RECORD_KEYS",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/concept_decision.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/concept_mentions.py",
+   "name": "_UNSPACED_NAME_PREFIXES",
+   "class": "safety-bound",
+   "entries": 11,
+   "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
+  },
+  {
+   "file": "src/image_correction/concept_mentions.py",
+   "name": "_VIETNAMESE_MARKED_CUES",
+   "class": "residual-negation",
+   "entries": 12,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/concept_mentions.py",
+   "name": "_NOT_CUE_PAIRS",
+   "class": "residual-negation",
+   "entries": 35,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/concept_mentions.py",
+   "name": "_CONTRAST_WORDS",
+   "class": "residual-negation",
+   "entries": 21,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/concept_mentions.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/concept_pool_stack.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 10,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/concept_retrieval_stack.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/concept_selection_schema.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/concept_window_stage.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "STANDALONE_SECTIONS",
+   "class": "protocol-bound",
+   "entries": 20,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/correction_jobs.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 17,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/correction_jobs_api.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/count_claims.py",
+   "name": "GRAMMARS",
+   "class": "residual-count",
+   "entries": 269,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_claims.py",
+   "name": "_JA_REMOVE",
+   "class": "residual-count",
+   "entries": 11,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_claims.py",
+   "name": "_KO_REMOVE",
+   "class": "residual-count",
+   "entries": 18,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_claims.py",
+   "name": "_KO_ADD",
+   "class": "residual-count",
+   "entries": 8,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_claims.py",
+   "name": "CHANGE_FORMS",
+   "class": "residual-count",
+   "entries": 48,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_claims.py",
+   "name": "_ONES",
+   "class": "residual-count",
+   "entries": 30,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_claims.py",
+   "name": "_PARTITIVES",
+   "class": "residual-count",
+   "entries": 17,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_VI_UNITS",
+   "class": "residual-count",
+   "entries": 9,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_ID_UNITS",
+   "class": "residual-count",
+   "entries": 9,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_RU_UNITS",
+   "class": "residual-count",
+   "entries": 12,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_RU_TEENS",
+   "class": "residual-count",
+   "entries": 10,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_RU_TENS",
+   "class": "residual-count",
+   "entries": 8,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_RU_HUNDREDS",
+   "class": "residual-count",
+   "entries": 9,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_RU_OBLIQUE",
+   "class": "residual-count",
+   "entries": 36,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_DE_UNITS",
+   "class": "residual-count",
+   "entries": 9,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_DE_TEENS",
+   "class": "residual-count",
+   "entries": 10,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_DE_TENS",
+   "class": "residual-count",
+   "entries": 8,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_ES_UNITS",
+   "class": "residual-count",
+   "entries": 9,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_ES_VEINTI",
+   "class": "residual-count",
+   "entries": 9,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_ES_HUNDREDS",
+   "class": "residual-count",
+   "entries": 8,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_PT_UNITS",
+   "class": "residual-count",
+   "entries": 11,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_PT_TO_NINETEEN",
+   "class": "residual-count",
+   "entries": 14,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_PT_TENS",
+   "class": "residual-count",
+   "entries": 8,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_PT_HUNDREDS",
+   "class": "residual-count",
+   "entries": 8,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_IT_UNITS",
+   "class": "residual-count",
+   "entries": 9,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_IT_TEENS",
+   "class": "residual-count",
+   "entries": 10,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_IT_TENS",
+   "class": "residual-count",
+   "entries": 8,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_FR_UNITS",
+   "class": "residual-count",
+   "entries": 9,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_FR_TEENS",
+   "class": "residual-count",
+   "entries": 10,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_FR_TENS",
+   "class": "residual-count",
+   "entries": 8,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "THAI_CLASSIFIERS",
+   "class": "residual-count",
+   "entries": 10,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_VI_SCALES",
+   "class": "residual-count",
+   "entries": 10,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_ID_SCALES",
+   "class": "residual-count",
+   "entries": 10,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_RU_SCALES",
+   "class": "residual-count",
+   "entries": 28,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_DE_SCALES",
+   "class": "residual-count",
+   "entries": 15,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_ES_SCALES",
+   "class": "residual-count",
+   "entries": 15,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_PT_SCALES",
+   "class": "residual-count",
+   "entries": 17,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_IT_SCALES",
+   "class": "residual-count",
+   "entries": 14,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_FR_SCALES",
+   "class": "residual-count",
+   "entries": 21,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_LEXICONS",
+   "class": "residual-count",
+   "entries": 32,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "_JA_NATIVE",
+   "class": "residual-count",
+   "entries": 11,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_numerals.py",
+   "name": "SUPPORTED_LANGUAGES",
+   "class": "residual-count",
+   "entries": 14,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 25,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/count_route_reading.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/count_source_counter.py",
+   "name": "SOURCE_COUNT_SCHEMA",
+   "class": "protocol-bound",
+   "entries": 14,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/deterministic_composite.py",
+   "name": "_ROLE_CODES",
+   "class": "protocol-bound",
+   "entries": 21,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/deterministic_composite.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 16,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/edit_e2e_service.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/gemini_flash_lite_planner.py",
+   "name": "_SCHEMA_FIELD_PATH",
+   "class": "protocol-bound",
+   "entries": 16,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/gemini_flash_lite_planner.py",
+   "name": "_CURRENT_PROVIDER_JSON_SCHEMA_KEYWORDS",
+   "class": "protocol-bound",
+   "entries": 13,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_ledger.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_provider.py",
+   "name": "FAILURE_CLASSES",
+   "class": "protocol-bound",
+   "entries": 15,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_settings.py",
+   "name": "GEMINI_VLM_STAGE_MODE_SETS",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_settings.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/generation_acceptance.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 13,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/generation_concept_selection.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/generation_http_client.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/generation_jobs.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/generation_keyword_gate.py",
+   "name": "KeywordScript",
+   "class": "protocol-bound",
+   "entries": 22,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/generation_keyword_gate.py",
+   "name": "_ACCENTED_NEVER_LIFTED",
+   "class": "residual-negation",
+   "entries": 13,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/generation_keyword_gate.py",
+   "name": "_COMPOUND_ENTRIES",
+   "class": "residual-negation",
+   "entries": 14,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/generation_keyword_gate.py",
+   "name": "_CUE_BIGRAMS",
+   "class": "residual-negation",
+   "entries": 14,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/generation_keyword_gate.py",
+   "name": "_VIETNAMESE_ACCENTED",
+   "class": "residual-negation",
+   "entries": 12,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/generation_keyword_gate.py",
+   "name": "_RUSSIAN_IMAGE",
+   "class": "residual-image-index",
+   "entries": 39,
+   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
+  },
+  {
+   "file": "src/image_correction/generation_keyword_gate.py",
+   "name": "_VIETNAMESE_DEIXIS",
+   "class": "residual-image-index",
+   "entries": 11,
+   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
+  },
+  {
+   "file": "src/image_correction/generation_keyword_gate.py",
+   "name": "_KINSHIP_FOLLOWERS",
+   "class": "residual-negation",
+   "entries": 14,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/generation_keyword_gate.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/generation_output_size.py",
+   "name": "_DOCUMENT_KEYS",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/generation_pipeline.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 17,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 23,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/gpu_lease.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/images_edit_served_evidence.py",
+   "name": "SERVED_RUNTIME_DISTRIBUTIONS",
+   "class": "artifact-bound",
+   "entries": 18,
+   "reason": "Identity of an approved artifact, distribution or API; not user language."
+  },
+  {
+   "file": "src/image_correction/judging_report_html.py",
+   "name": "STATE_LABELS",
+   "class": "non-language",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/judging_report_html.py",
+   "name": "T_TITLES",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/knowledge_api.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 12,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/knowledge_auto_bundles.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 21,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/knowledge_contracts.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 22,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/knowledge_curator_review.py",
+   "name": "_AGENT_TOKENS",
+   "class": "safety-bound",
+   "entries": 22,
+   "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
+  },
+  {
+   "file": "src/image_correction/knowledge_curator_review.py",
+   "name": "_AGENT_SUBSTRINGS",
+   "class": "safety-bound",
+   "entries": 11,
+   "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
+  },
+  {
+   "file": "src/image_correction/knowledge_index.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/knowledge_store.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 10,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/knowledge_unicode.py",
+   "name": "LETTER_SCRIPT_RUNS",
+   "class": "safety-bound",
+   "entries": 225,
+   "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
+  },
+  {
+   "file": "src/image_correction/likeness_block.py",
+   "name": "_UNSPACED_NAME_PREFIXES",
+   "class": "safety-bound",
+   "entries": 9,
+   "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
+  },
+  {
+   "file": "src/image_correction/merged_concept_evidence.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 12,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/merged_vlm_contract.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/merged_vlm_edit.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/merged_vlm_equivalence.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/merged_vlm_service.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 16,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/method_comparison.py",
+   "name": "STATUS_CLASSES",
+   "class": "protocol-bound",
+   "entries": 18,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/method_comparison.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/model_memory_pass.py",
+   "name": "RESPONSE_SCHEMA",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/model_memory_pass.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/negation_checks.py",
+   "name": "CueKind",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/negation_checks.py",
+   "name": "_UNMARKED_SLANG",
+   "class": "residual-negation",
+   "entries": 11,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/negation_checks.py",
+   "name": "NEVER_CLEARED",
+   "class": "residual-negation",
+   "entries": 23,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/negation_checks.py",
+   "name": "POSITIVE_READINGS",
+   "class": "residual-negation",
+   "entries": 46,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/negation_checks.py",
+   "name": "_REPLACEMENT_RUNS",
+   "class": "residual-negation",
+   "entries": 32,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/negation_checks.py",
+   "name": "_REPLACEMENT_GAPPED",
+   "class": "residual-negation",
+   "entries": 20,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/negation_checks.py",
+   "name": "_REMOVAL_RUNS",
+   "class": "residual-negation",
+   "entries": 8,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/negation_checks.py",
+   "name": "_MARKED_REMOVAL",
+   "class": "residual-negation",
+   "entries": 13,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/number_words.py",
+   "name": "VIETNAMESE_CARDINALS",
+   "class": "residual-count",
+   "entries": 15,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_UNIT_WORDS",
+   "class": "residual-english-vlm-reply",
+   "entries": 9,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_TEEN_WORDS",
+   "class": "residual-english-vlm-reply",
+   "entries": 10,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_TENS_WORDS",
+   "class": "residual-english-vlm-reply",
+   "entries": 8,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_ORDINAL_STEMS",
+   "class": "residual-english-vlm-reply",
+   "entries": 24,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_FUNCTION_WORDS",
+   "class": "residual-english-vlm-reply",
+   "entries": 20,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_ANCHOR_DETERMINERS",
+   "class": "residual-english-vlm-reply",
+   "entries": 8,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_ANCHOR_STOP_WORDS",
+   "class": "residual-english-vlm-reply",
+   "entries": 11,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_QUANTITY_WORDS",
+   "class": "residual-english-vlm-reply",
+   "entries": 35,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_COUNT_LEADS",
+   "class": "residual-english-vlm-reply",
+   "entries": 20,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_COUNT_MULTIPLIERS",
+   "class": "residual-english-vlm-reply",
+   "entries": 15,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_NOMINAL_FUNCTION_WORDS",
+   "class": "residual-english-vlm-reply",
+   "entries": 355,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_RELATION_PHRASES",
+   "class": "residual-english-vlm-reply",
+   "entries": 60,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_IRREGULAR_PLURALS",
+   "class": "residual-english-vlm-reply",
+   "entries": 22,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_MEASURE_UNITS",
+   "class": "residual-english-vlm-reply",
+   "entries": 22,
+   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 14,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/ocr_identity.py",
+   "name": "_IDENTITIES",
+   "class": "artifact-bound",
+   "entries": 8,
+   "reason": "Identity of an approved artifact, distribution or API; not user language."
+  },
+  {
+   "file": "src/image_correction/ocr_worker_wire.py",
+   "name": "FIELDS",
+   "class": "protocol-bound",
+   "entries": 15,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/planner_schema_diagnostics.py",
+   "name": "_SAFE_FIELDS",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/prompt_enhancement.py",
+   "name": "_EN_CARDINALS",
+   "class": "residual-count",
+   "entries": 12,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/prompt_enhancement.py",
+   "name": "_EN_ORDINALS",
+   "class": "residual-image-index",
+   "entries": 12,
+   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
+  },
+  {
+   "file": "src/image_correction/prompt_enhancement.py",
+   "name": "_VI_CARDINALS",
+   "class": "residual-count",
+   "entries": 10,
+   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
+  },
+  {
+   "file": "src/image_correction/prompt_segments.py",
+   "name": "DECLARED_KIND_KEYS",
+   "class": "protocol-bound",
+   "entries": 16,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/qwen_client.py",
+   "name": "_KNOWN_SCHEMA_LOCATION_PARTS",
+   "class": "protocol-bound",
+   "entries": 22,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/qwen_client.py",
+   "name": "_SCHEMA_REPAIR_ENVELOPE_SCHEMA",
+   "class": "protocol-bound",
+   "entries": 22,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/reference_prompt_compiler.py",
+   "name": "_UNIT_ORDINALS",
+   "class": "residual-image-index",
+   "entries": 9,
+   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
+  },
+  {
+   "file": "src/image_correction/reference_prompt_compiler.py",
+   "name": "_TEEN_ORDINALS",
+   "class": "residual-image-index",
+   "entries": 10,
+   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
+  },
+  {
+   "file": "src/image_correction/references.py",
+   "name": "STANDARD_PROHIBITED_TRANSFERS",
+   "class": "non-language",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/requirement_planner.py",
+   "name": "PLANNER_ILLUSTRATIONS",
+   "class": "non-language",
+   "entries": 28,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/reviewed_ledger.py",
+   "name": "_NEGATION_MARKERS",
+   "class": "residual-negation",
+   "entries": 30,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/reviewed_ledger.py",
+   "name": "_UNSUPPORTED_DENIAL",
+   "class": "residual-negation",
+   "entries": 21,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/reviewed_ledger.py",
+   "name": "_ABSENCE_TAINT",
+   "class": "residual-negation",
+   "entries": 10,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/reviewed_ledger.py",
+   "name": "_DENIED_COORDINATION",
+   "class": "residual-negation",
+   "entries": 11,
+   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
+  },
+  {
+   "file": "src/image_correction/reviewed_ledger.py",
+   "name": "_STRUCTURE_NAMES",
+   "class": "residual-ledger-lexicon",
+   "entries": 45,
+   "reason": "Structure-name lexicon of the reviewed ledger; registered residual, counted by the ratchet."
+  },
+  {
+   "file": "src/image_correction/route_a_credential_shape.py",
+   "name": "_GAP_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 8,
+   "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
+  },
+  {
+   "file": "src/image_correction/route_a_provider.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/sam_count_route.py",
+   "name": "CONCEPT_SCHEMA",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/sam_count_sweep.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/service_signal_front.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/test_ui/app.py",
+   "name": "_JSON_KEYS",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "_VARIANT_KEYS",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/vast_remote.py",
+   "name": "_ALLOWED_OPTION_VALUES",
+   "class": "protocol-bound",
+   "entries": 20,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/verification_contracts.py",
+   "name": "_PROVIDER_LINEAGES",
+   "class": "artifact-bound",
+   "entries": 22,
+   "reason": "Identity of an approved artifact, distribution or API; not user language."
+  },
+  {
+   "file": "src/image_correction/vlm_backend.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 15,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/vlm_diagnostic.py",
+   "name": "_FORWARDED_SCHEMA_KEYWORDS",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/vlm_diagnostic.py",
+   "name": "_LOCAL_ONLY_SCHEMA_KEYWORDS",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/vlm_providers.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/windows_acl_adapter.py",
+   "name": "_SIGNATURES",
+   "class": "artifact-bound",
+   "entries": 34,
+   "reason": "Identity of an approved artifact, distribution or API; not user language."
+  },
+  {
+   "file": "src/image_correction/wp8_contracts.py",
+   "name": "_REASON_OUTCOMES",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/wp8_contracts.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 45,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_evaluation.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 12,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_grounding.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 10,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "_OPERATOR_KEYS",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 13,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_live_process.py",
+   "name": "_CACHE_DIRECTORIES",
+   "class": "artifact-bound",
+   "entries": 16,
+   "reason": "Identity of an approved artifact, distribution or API; not user language."
+  },
+  {
+   "file": "src/image_correction/wp8_live_runtime.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 18,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_report.py",
+   "name": "_OUTCOME_CLASS",
+   "class": "non-language",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_report.py",
+   "name": "_VERDICT_CLASS",
+   "class": "non-language",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_report.py",
+   "name": "_STAT_LABELS",
+   "class": "non-language",
+   "entries": 13,
+   "reason": "Export list or display label; no user-language matching."
+  }
+ ],
+ "data_files": [
+  {
+   "path": "configs/languages/keyword_gate.json",
+   "class": "data-file",
+   "reason": "Natural-language keyword-gate data moved out of source; counted so a list cannot hide in JSON."
+  },
+  {
+   "path": "configs/languages/numerals.json",
+   "class": "data-file",
+   "reason": "Natural-language numeral data moved out of source; counted so a list cannot hide in JSON."
+  }
+ ]
+}

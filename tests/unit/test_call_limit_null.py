@@ -1516,6 +1516,8 @@ _CAPTURE_LEAF = {
         "audit_provider_id",
         "audit_failure_capture",
         "edit_fold_check",
+        # T-LANG-MODEL-FIRST: ``language_fields`` (``mode: off``) is pinned per stack below.
+        "language_fields",
     },
     "vlm": {"enhancement": {"provider_id", "gemini_max_calls_per_job"}},
     "correction": {"references": {"judge_max_calls_per_job"}},
@@ -1559,6 +1561,18 @@ def test_the_fold_check_of_every_shipped_stack_is_off(name: str) -> None:
     planner = STACKS[name]().requirement_planner
     assert planner is not None
     assert (planner.edit_fold_check.mode, planner.edit_fold_check.timeout_seconds) == ("off", 60.0)
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_language_fields_of_every_shipped_stack_are_off(name: str) -> None:
+    planner = STACKS[name]().requirement_planner
+    assert planner is not None
+    fields = planner.language_fields
+    assert (fields.mode, fields.max_quote_characters, fields.authority) == ("off", 64, ())
+    assert (fields.reviewed_second_reader.mode, fields.reviewed_second_reader.timeout_seconds) == (
+        "off",
+        30.0,
+    )
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))

@@ -1580,6 +1580,7 @@ def planner_stage(
         previous_content=None,
         include_source_image=include_source_image,
         max_atomic_excerpt_units=max_atomic_excerpt_units,
+        language_fields=False,
     )
     source = require_prompt_source_image(invocation, prompt)
     images = (

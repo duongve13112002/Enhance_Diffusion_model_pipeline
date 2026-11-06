@@ -55,6 +55,7 @@ from .gemini_vlm_settings import (
     GEMINI_VLM_RUNTIME_REVISION,
     GEMINI_VLM_STAGE_MODES,
 )
+from .language_fields import payload_has_fields
 from .prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from .qwen_service import SHARED_STARTUP_BUDGET, STARTUP_TIMING
 from .reference_prompt_compiler import prompt_image_indexes
@@ -693,6 +694,9 @@ def candidate_ledger_from_reply(
         if getattr(error, "code", None) in {"invalid_json_structure", "invalid_json"}:
             return None, "candidate_verification_invalid_json"
         raise
+    if payload_has_fields(payload):
+        # The candidate extraction asks for the v7 protocol; a language field is never kept.
+        return None, "candidate_verification_invalid_json"
     analysis = analyse_planner_reply(
         envelope, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
     )
@@ -1948,6 +1952,7 @@ class PromptEnhancer:
             attempt=PlannerAttemptKind.NORMAL,
             previous_content=None,
             max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
+            language_fields=False,
         )
         lineage["verification_calls"] = ENHANCER_LEDGER_CALLS
         lineage["verification_prompt"] = {

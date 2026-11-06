@@ -434,8 +434,13 @@ class MergedPlanningLimits:
     max_atomic_excerpt_units: int
     min_blocking_uncovered_run_units: int
     max_uncovered_unit_fraction: float
+    # ``requirement_planner.language_fields.mode == "required"`` (prompt V23, wire-v8, merged
+    # template v02); ``from_settings`` is the one production source.
+    language_fields: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.language_fields) is not bool:
+            raise ValueError("merged planning language_fields must be a boolean")
         for value in (
             self.max_concurrent_requests,
             self.max_response_bytes,
@@ -469,6 +474,7 @@ class MergedPlanningLimits:
             max_atomic_excerpt_units=planner.max_atomic_excerpt_units,
             min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,
             max_uncovered_unit_fraction=planner.max_uncovered_unit_fraction,
+            language_fields=planner.language_fields.mode == "required",
         )
 
 
@@ -810,6 +816,7 @@ class MergedVlmService:
             limits=self._limits,
             max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
             source_image=step.source_image if step.mode == "edit" else None,
+            language_fields=planning.language_fields,
         )
         rendered = render_merged_request(request)
         # Decision 236: escalation only under the request's own cloud permission. A service with

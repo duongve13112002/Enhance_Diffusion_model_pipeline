@@ -1458,6 +1458,15 @@ requirement_planner:
   edit_fold_check:
     mode: "off"
     timeout_seconds: 60.0
+  # T-LANG-MODEL-FIRST (decisions 576/577): model-structured language fields of the planner
+  # reply; off = wire-v7 / prompt V22. required needs a listed, reported identity for authority.
+  language_fields:
+    mode: "off"  # off | required; quote off (YAML reads bare off as false)
+    max_quote_characters: 64
+    authority: []
+    reviewed_second_reader:
+      mode: "off"  # off | judge
+      timeout_seconds: 30.0
   sqlite_driver: pysqlite3
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null

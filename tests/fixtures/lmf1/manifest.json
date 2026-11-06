@@ -1,0 +1,96 @@
+{
+  "files": {
+    "construction.jsonl": {
+      "by_language": {
+        "ar": 23,
+        "cs": 23,
+        "de": 24,
+        "en": 70,
+        "es": 25,
+        "fr": 23,
+        "hi": 23,
+        "id": 21,
+        "it": 21,
+        "ja": 23,
+        "ko": 23,
+        "nl": 21,
+        "pl": 24,
+        "pt": 21,
+        "ru": 23,
+        "sv": 24,
+        "th": 23,
+        "tr": 24,
+        "vi": 25,
+        "zh": 26
+      },
+      "rows": 480,
+      "sha256": "257845b822f1db7e53f4d398c476f6d74ee07683673fd806acb18c3d26e806d8"
+    },
+    "dev.jsonl": {
+      "by_language": {
+        "ar": 1,
+        "cs": 1,
+        "de": 1,
+        "en": 3,
+        "es": 1,
+        "fr": 1,
+        "hi": 2,
+        "it": 1,
+        "ja": 1,
+        "ko": 1,
+        "pl": 1,
+        "pt": 1,
+        "ru": 1,
+        "sv": 1,
+        "th": 1,
+        "tr": 1,
+        "vi": 2,
+        "zh": 1
+      },
+      "rows": 20,
+      "sha256": "78cc2e00c53f1a4e527aa0974eca008d54400215d6ff099287a8c09e47d11040"
+    },
+    "heldout.jsonl": {
+      "by_language": {
+        "ar": 8,
+        "cs": 8,
+        "de": 1,
+        "en": 14,
+        "es": 1,
+        "fr": 1,
+        "hi": 8,
+        "id": 1,
+        "it": 1,
+        "ja": 1,
+        "ko": 1,
+        "nl": 1,
+        "pl": 8,
+        "pt": 1,
+        "ru": 1,
+        "sv": 8,
+        "th": 1,
+        "tr": 8,
+        "vi": 2,
+        "zh": 1
+      },
+      "rows": 64,
+      "sha256": "5746b9f25ba7c54976abb412cd46c5dfd29a305f3415acb371e3985be97722a1"
+    }
+  },
+  "frozen_by": null,
+  "label_authors": "planner agent (Claude family), no native review; second labeller pending",
+  "list_negation_languages": [
+    "de",
+    "en",
+    "es",
+    "fr",
+    "id",
+    "it",
+    "nl",
+    "pt",
+    "vi",
+    "zh"
+  ],
+  "set": "LMF-1",
+  "status": "draft-unfrozen"
+}

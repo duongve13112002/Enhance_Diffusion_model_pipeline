@@ -67,6 +67,7 @@ from image_correction.gemini_flash_lite_planner import (
     GeminiPlannerPosition,
 )
 from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
+from image_correction.language_fields import verify_authority_entries
 from image_correction.merged_concept_source import KnowledgeConceptSource
 from image_correction.merged_vlm_contract import MergedVlmLimits
 from image_correction.merged_vlm_edit import MergedEditPlanner
@@ -394,6 +395,16 @@ def requirement_audit_runtime_from_settings(
             )
     # T-FOLD-RISKS (decision 562): ``off`` composes no second key at all (flag-only fold).
     fold_check = planner_settings.edit_fold_check
+    language_fields = planner_settings.language_fields
+    # T-LANG-MODEL-FIRST: a listed identity is proven by its pinned report before anything starts;
+    # a stale or substituted report refuses the profile (no consumer of the list exists before S4).
+    verify_authority_entries(
+        [
+            (item.provider_id, item.model, item.report_path, item.report_sha256)
+            for item in language_fields.authority
+        ],
+        resolved.project_paths,
+    )
     order_check_timeout = fold_check.timeout_seconds if fold_check.mode == "cross_check" else None
     planner = RequirementPlannerService(
         primary=primary,
@@ -417,6 +428,7 @@ def requirement_audit_runtime_from_settings(
             resolved.project_paths, planner_settings, resolved.settings.capture_neighbours()
         ),
         order_check_timeout_seconds=order_check_timeout,
+        language_fields_mode=language_fields.mode,
     )
     merged_step: MergedEditPlanner | None = None
     merged_service: MergedVlmService | None = None

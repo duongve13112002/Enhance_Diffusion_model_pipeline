@@ -5126,6 +5126,103 @@ class EditFoldCheckSettings(FrozenConfigModel):
         return value
 
 
+class LanguageFieldAuthorityIdentity(FrozenConfigModel):
+    """One producing identity that may hold non-removal authority (T-LANG-MODEL-FIRST).
+
+    Listed only after a passing LMF-1 report for exactly this provider and model; the report's
+    bytes are hashed at composition (``language_fields.verify_authority_entries``), so a stale,
+    edited or substituted report refuses the profile. Nothing is listed until a report exists.
+    """
+
+    provider_id: str
+    model: str = Field(min_length=1, max_length=256)
+    report_path: str = Field(min_length=1, max_length=512)
+    report_sha256: Sha256Digest
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("language field authority entries must declare every field")
+        return value
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_current_provider_id(cls, value: object) -> str:
+        return profile_provider_id(
+            value, field="requirement_planner.language_fields.authority.provider_id"
+        )
+
+    @field_validator("report_path")
+    @classmethod
+    def validate_report_path(cls, value: str) -> str:
+        parts = PurePosixPath(value.replace("\\", "/")).parts
+        if (
+            PurePosixPath(value.replace("\\", "/")).is_absolute()
+            or ":" in value
+            or not parts
+            or any(part in {"", ".."} for part in parts)
+            or not value.endswith(".json")
+        ):
+            raise ValueError("language field authority report_path must be a relative .json path")
+        return value
+
+
+class ReviewedSecondReaderSettings(FrozenConfigModel):
+    """The independent reader of a reviewed-path segment (T-LANG-MODEL-FIRST, decision 577).
+
+    ``judge`` asks the existing negation judge about a segment whose planner fields claim
+    non-removal authority; ``off`` grants no authority on the reviewed path. The call stays
+    inside the existing operator-path budget; ``timeout_seconds`` caps that one call.
+    """
+
+    mode: Literal["off", "judge"]
+    timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("reviewed_second_reader must declare every setting explicitly")
+        return value
+
+
+class LanguageFieldsSettings(FrozenConfigModel):
+    """Model-structured language fields of the planner reply (T-LANG-MODEL-FIRST, 576/577).
+
+    ``off`` is the wire-v7 protocol and prompt V22 byte for byte, with no authority list and no
+    second reader. ``required`` asks the planner for wire-v8 (prompt V23): the model reads
+    polarity, counts and image positions in the prompt's own language, the code only checks
+    structure, and no field grants non-removal authority without a listed identity and a second
+    reader. ``max_quote_characters`` bounds one quoted span. Required, no source default.
+    """
+
+    mode: Literal["off", "required"]
+    max_quote_characters: StrictInt = Field(ge=1)
+    authority: tuple[LanguageFieldAuthorityIdentity, ...]
+    reviewed_second_reader: ReviewedSecondReaderSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("language_fields must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_mode_consistency(self) -> LanguageFieldsSettings:
+        if self.mode == "off" and (self.authority or self.reviewed_second_reader.mode != "off"):
+            # An ignored value is never kept (decision 315): ``off`` has no authority to list.
+            raise ValueError(
+                "requirement_planner.language_fields.mode off takes no authority list and "
+                "reviewed_second_reader.mode off"
+            )
+        identities = [(item.provider_id, item.model) for item in self.authority]
+        if len(set(identities)) != len(identities):
+            raise ValueError("language_fields.authority repeats an identity")
+        return self
+
+
 class PlannerSchemaFailureCaptureSettings(FrozenConfigModel):
     """Opt-in saved copy of a planner or merged-VLM reply that failed the schema (decision 551).
 
@@ -5228,6 +5325,9 @@ class RequirementPlannerSettings(SqliteSettings):
     # T-FOLD-RISKS (decision 562): the fold's second key; required, ``off`` in every committed
     # profile until the PM and the user adopt ``cross_check`` on measured numbers.
     edit_fold_check: EditFoldCheckSettings
+    # T-LANG-MODEL-FIRST (decisions 576/577): required, ``off`` in every committed profile until
+    # the LMF-1 report of the planner model passes.
+    language_fields: LanguageFieldsSettings
 
     @field_validator("audit_provider_id", mode="before")
     @classmethod
@@ -5264,6 +5364,11 @@ class RequirementPlannerSettings(SqliteSettings):
             raise ValueError("Gemini planner repair needs the gemini chain member")
         if self.gemini_fallback.repair_attempts and kinds[0] != "gemini":
             raise ValueError("Gemini planner repair is implemented for a Gemini primary only")
+        if self.language_fields.mode == "required" and "gemini" in kinds:
+            raise ValueError(
+                "requirement_planner.language_fields.mode required has no Gemini acceptance "
+                "evidence: remove the gemini chain member or set mode off"
+            )
         if self.edit_fold_check.mode == "cross_check":
             if kinds[0] == "gemini":
                 raise ValueError(
@@ -14621,6 +14726,12 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
         # A disabled object-fit block is inert (nulls only): omit it so OFF digests stay put.
         if not settings.correction.object_fit.enabled:
             payload["correction"].pop("object_fit", None)
+    # T-LANG-MODEL-FIRST: ``language_fields.mode: off`` is the wire-v7 protocol and prompt V22 byte
+    # for byte, so its inert block is omitted and every pre-existing identity digest stays put;
+    # ``required`` is part of the identity (a different prompt, schema and authority list).
+    planner = settings.requirement_planner
+    if planner is not None and planner.language_fields.mode == "off":
+        payload["requirement_planner"].pop("language_fields", None)
     return payload
 
 

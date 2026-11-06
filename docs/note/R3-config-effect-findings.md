@@ -426,6 +426,17 @@ E2c added the optional `text_verification` block (decisions 346-348). Its seven 
 | `config.TextVerificationSettings.max_expected_text_characters` | `config.py:8798` | the same call |
 | `config.TextReaderSettings.reader_id` | `config.py:8774` | `OcrReaderClient` (reply `reader` must equal it) and the verdict's reader id |
 
+## T-LANG-MODEL-FIRST (language_fields, added by S2)
+
+S2 added `requirement_planner.language_fields` (decisions 576, 577). `mode` and `authority` are read at composition (`requirement_runtime.py`); the other four keys are validated, but their readers (the ledger carry that calls the structure check with the quote bound, and the reviewed-path second reader) land in S3/S4, so each is a `known-defect:T-LANG-MODEL-FIRST` row that goes stale, and fails, when its reader lands.
+
+| Key | Location | Reader after S3/S4 |
+|---|---|---|
+| `config.LanguageFieldsSettings.max_quote_characters` | `config.py:5201` | the ledger carry passes it to `language_fields.evaluate_fields` |
+| `config.LanguageFieldsSettings.reviewed_second_reader` | `config.py:5203` | the reviewed-path second reader (negation judge call) |
+| `config.ReviewedSecondReaderSettings.mode` | `config.py:5179` | the same reader (`judge` asks the existing negation judge) |
+| `config.ReviewedSecondReaderSettings.timeout_seconds` | `config.py:5180` | the same reader (deadline of that one call) |
+
 ## Scanner limits
 
 * A read whose receiver the tracker cannot type is `unresolved` and never counted (1431 such attribute reads, mostly generic names such as `name`, `size`, `path`, `status`). A key whose only reads are unresolved shows up as ignored and needs a reviewed consumer row; the 43 rows exist for such chains.

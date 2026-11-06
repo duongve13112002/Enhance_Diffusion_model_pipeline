@@ -1,0 +1,662 @@
+"""Structural check of the wire-v8 language fields and the two-reader authority rule.
+
+T-LANG-MODEL-FIRST (decisions 576, 577). The planner reply may carry, per item, the model's
+reading of the item (``polarity``, ``negation_quote``, count fields, ``image_index``,
+``plain_noun_phrase``) and, per payload, ``language``. This module holds NO word list and no
+per-language rule: the meaning comes from the model, and the code checks only structure, in the
+pattern of ``add_counts`` ("parses no language"):
+
+* a quote is verbatim text of the item's segment and occurs there exactly once (NFKC and case
+  folded, with an exact map back to raw offsets);
+* a negative quote touches the NEGATIVE item (or its bound entity) it claims to belong to;
+* ``affirmative`` is refused beside an overlapping NEGATIVE item; two items on one span must agree;
+* digits in a count or image quote equal the stated number (any decimal script, Han numerals);
+* character classes (controls, format, private use, unassigned, surrogates, mixed-script words).
+
+Authority (``segment_authority``) needs ALL of: mode ``required``; one producing identity, listed
+in the profile with a passing report; a segment whose every item is checked ``affirmative``; and a
+DIFFERENT reader that affirms the segment. One reader, no reader, a disagreement, ``unknown`` or an
+absent field gives removal-only scope or no authority, never non-removal authority. Same-reply
+fields are correlated with the model's own NEGATIVE typing, so the second reader is not optional.
+
+Nothing here reads configuration or a clock; the caller passes the mode, the listed identities and
+the reader's verdict. The ledger carry of these fields and the consumers' cutover are later steps.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import unicodedata
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Final, Literal
+
+from image_correction.add_counts import CountUnreadableError, numeral_values
+from image_correction.audit_plan import RequirementKind
+from image_correction.paths import ProjectPaths
+from image_correction.requirement_ledger import (
+    PlannerRequirementItem,
+    RequirementPlannerPayload,
+)
+
+LanguageFieldsMode = Literal["off", "required"]
+LANGUAGE_FIELDS_MODES: Final[tuple[str, ...]] = ("off", "required")
+
+# Safety-bound: categories no quote or segment view may contain (controls other than a space,
+# format and bidi characters, private use, unassigned, surrogates). Same class as the reviewed
+# ledger's view allowlist, stated as categories, not scripts, so every script passes.
+_REFUSED_CATEGORIES: Final = frozenset({"Cc", "Cf", "Co", "Cn", "Cs"})
+# Safety-bound: scripts whose letters are confusable with each other inside ONE word.
+_CONFUSABLE_SCRIPTS: Final = frozenset({"LATIN", "CYRILLIC", "GREEK"})
+
+
+class FieldStatus(StrEnum):
+    """What the structural check says about one item's fields."""
+
+    OK = "ok"
+    ABSENT = "absent"  # the item carries no polarity (a v7 reply, or a model that left it out)
+    UNKNOWN = "unknown"  # the model said it could not tell
+    MIXED = "mixed"  # the model said the item mixes wanted and denied content
+    REFUSED = "refused"  # a structural check failed; ``reasons`` names it
+
+
+class SegmentShape(StrEnum):
+    AFFIRMATIVE = "affirmative"  # every item checked and affirmative
+    REMOVAL_ONLY = "removal_only"  # one negation group, every item checked
+    UNPROVEN = "unproven"  # an item has no (or an unknown) polarity
+    REFUSED = "refused"  # mixed, contradictory, two negation groups or a failed check
+
+
+class ReaderVerdict(StrEnum):
+    """A second, differently-prompted reader's verdict on the SEGMENT (never on the fields)."""
+
+    AFFIRMED = "affirmed"
+    NEGATED = "negated"
+    ABSENT = "absent"
+
+
+class AuthorityScope(StrEnum):
+    NON_REMOVAL = "non_removal"
+    REMOVAL_ONLY = "removal_only"
+    NONE = "none"
+
+
+@dataclass(frozen=True, slots=True)
+class CountReading:
+    basis: str
+    value: int
+    value_high: int | None
+    unit: str
+    # The quote's digits (any decimal script, Han numerals) equal the stated value.
+    digit_bound: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ItemVerdict:
+    index: int
+    segment: int
+    status: FieldStatus
+    reasons: tuple[str, ...]
+    polarity: str | None
+    span: tuple[int, int] | None
+    quote_span: tuple[int, int] | None
+    count: CountReading | None
+    image_index: int | None
+    plain_noun_phrase: bool | None
+
+
+@dataclass(frozen=True, slots=True)
+class FieldsEvaluation:
+    items: tuple[ItemVerdict, ...]
+    shapes: Mapping[int, SegmentShape]
+    language: tuple[str, ...] | None
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorityDecision:
+    scope: AuthorityScope
+    reason: str
+
+
+# ---------------------------------------------------------------------------------------------
+# Folded view of a segment with an exact map back to raw offsets.
+# ---------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class _View:
+    text: str
+    ranges: tuple[tuple[int, int], ...]
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
+
+
+def _clean(text: str) -> bool:
+    """No character of a refused category (a plain space and the layout whitespace pass)."""
+
+    return all(
+        character in " \t\n\r" or unicodedata.category(character) not in _REFUSED_CATEGORIES
+        for character in text
+    )
+
+
+def _view(raw: str) -> _View | None:
+    """The folded text of ``raw`` with a per-character raw span, or ``None`` when not exact."""
+
+    if not _clean(raw):
+        return None
+    chunks: list[tuple[str, int, int]] = []
+    for index, character in enumerate(raw):
+        if chunks and unicodedata.combining(character):
+            base, start, _ = chunks[-1]
+            chunks[-1] = (base + character, start, index + 1)
+        else:
+            chunks.append((character, index, index + 1))
+    pieces: list[str] = []
+    ranges: list[tuple[int, int]] = []
+    for chunk, start, end in chunks:
+        piece = _fold(chunk)
+        pieces.append(piece)
+        ranges.extend([(start, end)] * len(piece))
+    text = "".join(pieces)
+    # A chunking that does not reproduce whole-text folding is not an exact map.
+    if text != _fold(raw):
+        return None
+    return _View(text, tuple(ranges))
+
+
+def _occurrences(view: _View, needle: str) -> list[tuple[int, int]]:
+    """Raw spans of every (overlapping) occurrence of the folded ``needle`` in ``view``."""
+
+    found: list[tuple[int, int]] = []
+    start = view.text.find(needle)
+    while needle and start != -1:
+        found.append((view.ranges[start][0], view.ranges[start + len(needle) - 1][1]))
+        start = view.text.find(needle, start + 1)
+    return found
+
+
+def _unique_span(raw: str, needle: str) -> tuple[int, int] | Literal["ambiguous"] | None:
+    """The raw span of the one occurrence of ``needle`` in ``raw`` (folded), else why not."""
+
+    view = _view(raw)
+    folded = _fold(needle)
+    if view is None or not folded.strip():
+        return None
+    hits = _occurrences(view, folded)
+    if not hits:
+        return None
+    if len(set(hits)) != 1:
+        return "ambiguous"
+    return hits[0]
+
+
+def _quote_shape_problem(quote: str, max_characters: int) -> str | None:
+    if not quote.strip() or quote != quote.strip():
+        return "quote_blank_or_padded"
+    if len(quote) > max_characters:
+        return "quote_too_long"
+    if not _clean(quote):
+        return "quote_forbidden_character"
+    for token in quote.split():
+        scripts = set()
+        for character in token:
+            if unicodedata.category(character).startswith("L"):
+                scripts.add(unicodedata.name(character, "UNKNOWN").split(" ", 1)[0])
+        if len(scripts & _CONFUSABLE_SCRIPTS) > 1:
+            return "quote_mixed_script_word"
+    return None
+
+
+def _overlap(first: tuple[int, int], second: tuple[int, int]) -> bool:
+    return first[0] < second[1] and second[0] < first[1]
+
+
+def _touching(raw: str, first: tuple[int, int], second: tuple[int, int]) -> bool:
+    """Overlapping, or separated only by whitespace, punctuation and symbols (no word between)."""
+
+    if _overlap(first, second):
+        return True
+    low, high = (first, second) if first[1] <= second[0] else (second, first)
+    return not any(character.isalnum() for character in raw[low[1] : high[0]])
+
+
+# ---------------------------------------------------------------------------------------------
+# Field evaluation.
+# ---------------------------------------------------------------------------------------------
+
+_FIELD_NAMES: Final = (
+    "polarity",
+    "negation_quote",
+    "count_basis",
+    "count_value",
+    "count_value_high",
+    "count_unit",
+    "count_quote",
+    "image_index",
+    "image_index_quote",
+    "plain_noun_phrase",
+)
+
+
+def item_has_fields(item: PlannerRequirementItem) -> bool:
+    return any(getattr(item, name) is not None for name in _FIELD_NAMES)
+
+
+def payload_has_fields(payload: RequirementPlannerPayload) -> bool:
+    """Whether the reply carries any wire-v8 field (an item field or the root ``language``)."""
+
+    return payload.language is not None or any(
+        item_has_fields(item) for item in payload.requirements
+    )
+
+
+def refuse_ignored_fields(payload: RequirementPlannerPayload, mode: str) -> bool:
+    """True when the reply must be refused: fields present under a profile that said ``off``.
+
+    An ignored value is never silently kept (decision 315): a reply that carries fields the profile
+    did not ask for is a schema failure of that attempt, not an item with authority.
+    """
+
+    if mode not in LANGUAGE_FIELDS_MODES:
+        raise ValueError("language fields mode must be off or required")
+    return mode == "off" and payload_has_fields(payload)
+
+
+def _digits_problem(quote: str, expected: Sequence[int]) -> tuple[str | None, bool]:
+    """(problem, digit_bound): digits in ``quote`` must read as exactly ``expected`` values."""
+
+    try:
+        values = numeral_values(quote)
+    except CountUnreadableError:
+        return "digits_unreadable", False
+    if not values:
+        return None, False  # a word numeral or a unit word: stated by the model, not bound
+    if tuple(values) != tuple(expected):
+        return "digits_mismatch", False
+    return None, True
+
+
+def _count_problem(
+    item: PlannerRequirementItem, raw: str, span: tuple[int, int] | None, max_quote: int
+) -> tuple[str | None, CountReading | None]:
+    group = (item.count_basis, item.count_value, item.count_unit, item.count_quote)
+    if all(part is None for part in group) and item.count_value_high is None:
+        return None, None
+    if any(part is None for part in group):
+        return "count_incomplete", None
+    assert item.count_basis is not None and item.count_value is not None
+    assert item.count_unit is not None and item.count_quote is not None
+    if (item.count_value_high is not None) != (item.count_basis == "range"):
+        return "count_range_shape", None
+    if item.count_value_high is not None and item.count_value_high < item.count_value:
+        return "count_range_order", None
+    if item.kind not in {RequirementKind.COUNT, RequirementKind.ENTITY, RequirementKind.ATTRIBUTE}:
+        return "count_on_wrong_kind", None
+    problem = _quote_shape_problem(item.count_quote, max_quote)
+    if problem is not None:
+        return problem, None
+    located = _unique_span(raw, item.count_quote)
+    if located is None:
+        return "count_quote_not_in_segment", None
+    if located == "ambiguous":
+        return "count_quote_ambiguous", None
+    if span is not None and not _touching(raw, located, span):
+        return "count_quote_off_item", None
+    expected = [item.count_value] + ([item.count_value_high] if item.count_value_high else [])
+    if item.count_basis == "range" and item.count_value_high is not None:
+        # One bound may be a word ("two or 3"): digits present must be a sub-sequence of the range.
+        try:
+            values = numeral_values(item.count_quote)
+        except CountUnreadableError:
+            return "digits_unreadable", None
+        bound = bool(values) and set(values) <= set(expected)
+        if values and not bound:
+            return "digits_mismatch", None
+        return None, CountReading(
+            item.count_basis, item.count_value, item.count_value_high, item.count_unit, bound
+        )
+    problem, bound = _digits_problem(item.count_quote, [item.count_value])
+    if problem is not None:
+        return problem, None
+    return None, CountReading(
+        item.count_basis, item.count_value, item.count_value_high, item.count_unit, bound
+    )
+
+
+def _image_problem(
+    item: PlannerRequirementItem, raw: str, span: tuple[int, int] | None, max_quote: int
+) -> str | None:
+    if item.image_index is None and item.image_index_quote is None:
+        return None
+    if item.image_index is None or item.image_index_quote is None:
+        return "image_incomplete"
+    if item.plain_noun_phrase:
+        return "image_index_beside_plain_noun_phrase"
+    problem = _quote_shape_problem(item.image_index_quote, max_quote)
+    if problem is not None:
+        return problem
+    located = _unique_span(raw, item.image_index_quote)
+    if located is None:
+        return "image_quote_not_in_segment"
+    if located == "ambiguous":
+        return "image_quote_ambiguous"
+    if span is not None and not _touching(raw, located, span):
+        return "image_quote_off_item"
+    digits_problem, _ = _digits_problem(item.image_index_quote, [item.image_index])
+    return digits_problem
+
+
+def _missing_index_problem(
+    item: PlannerRequirementItem, index_heads: Collection[str]
+) -> str | None:
+    """A digit next to a known index head in the excerpt while ``image_index`` is absent.
+
+    ``index_heads`` are folded surface forms from the multilingual data table (B8), supplied by the
+    caller; an empty collection makes the check inert. It can only ADD a refusal.
+    """
+
+    if item.image_index is not None or not index_heads:
+        return None
+    heads = "|".join(re.escape(_fold(head)) for head in sorted(index_heads, key=len, reverse=True))
+    pattern = rf"(?<![^\W\d_])(?:{heads})\W{{0,2}}\d|\d\W{{0,2}}(?:{heads})(?![^\W\d_])"
+    return "image_index_missing" if re.search(pattern, _fold(item.excerpt)) else None
+
+
+def evaluate_fields(
+    payload: RequirementPlannerPayload,
+    segment_texts: Mapping[int, str],
+    *,
+    max_quote_characters: int,
+    index_heads: Collection[str] = (),
+) -> FieldsEvaluation:
+    """Check every item's fields against the segment texts; the result is data, never a raise.
+
+    Segment texts are the planner segments the reply was projected over. An item whose segment is
+    unknown, or whose excerpt cannot be located exactly once, is ``REFUSED`` (it has no span, so it
+    can prove nothing). The check can only withhold authority.
+    """
+
+    if type(max_quote_characters) is not int or max_quote_characters < 1:
+        raise ValueError("max_quote_characters must be a positive integer")
+    items = payload.requirements
+    spans: list[tuple[int, int] | None] = []
+    for item in items:
+        raw = segment_texts.get(item.segment)
+        located = None if raw is None else _unique_span(raw, item.excerpt)
+        spans.append(located if isinstance(located, tuple) else None)
+    negative_spans: dict[int, list[tuple[int, int]]] = {}
+    for index, item in enumerate(items):
+        if item.kind is RequirementKind.NEGATIVE:
+            # Only the negative item's own excerpt anchors a negation: the entities it depends on
+            # (the vase in "no water inside the vase") stay affirmative.
+            own = spans[index]
+            if own is not None:
+                negative_spans.setdefault(item.segment, []).append(own)
+    verdicts: list[ItemVerdict] = []
+    for index, item in enumerate(items):
+        raw = segment_texts.get(item.segment)
+        span = spans[index]
+        reasons: list[str] = []
+        quote_span: tuple[int, int] | None = None
+        count: CountReading | None = None
+        status = FieldStatus.OK
+        if item.polarity is None:
+            status = FieldStatus.ABSENT
+            if item_has_fields(item):
+                reasons.append("polarity_missing")
+        elif item.polarity == "unknown":
+            status = FieldStatus.UNKNOWN
+        elif item.polarity == "mixed":
+            status = FieldStatus.MIXED
+        if raw is None or span is None:
+            reasons.append("item_not_located")
+        if raw is not None and status in {FieldStatus.OK, FieldStatus.MIXED} and item.polarity:
+            negative = item.polarity in {"negative", "mixed"}
+            edit_command = item.kind is RequirementKind.EVENT and item.requested_edit
+            if item.requested_edit and item.polarity == "affirmative":
+                reasons.append("requested_edit_beside_affirmative")
+            if item.kind is RequirementKind.NEGATIVE and item.polarity == "affirmative":
+                reasons.append("negative_kind_affirmative")
+            if negative and item.negation_quote is None:
+                reasons.append("negation_quote_missing")
+            if not negative and item.negation_quote is not None:
+                reasons.append("quote_beside_affirmative")
+            if item.negation_quote is not None:
+                problem = _quote_shape_problem(item.negation_quote, max_quote_characters)
+                located = None if problem else _unique_span(raw, item.negation_quote)
+                if problem:
+                    reasons.append(problem)
+                elif located is None:
+                    reasons.append("quote_not_in_segment")
+                elif located == "ambiguous":
+                    reasons.append("quote_ambiguous")
+                else:
+                    quote_span = located
+                    anchors = negative_spans.get(item.segment, [])
+                    if edit_command:
+                        if span is not None and not _touching(raw, located, span):
+                            reasons.append("quote_off_edit_command")
+                    elif negative and not any(
+                        _touching(raw, located, anchor) for anchor in anchors
+                    ):
+                        reasons.append("negative_without_negative_item")
+            if (
+                item.polarity == "affirmative"
+                and span is not None
+                and not reasons
+                and any(_overlap(span, anchor) for anchor in negative_spans.get(item.segment, []))
+            ):
+                reasons.append("affirmative_overlaps_negative_item")
+        if raw is not None:
+            problem, count = _count_problem(item, raw, span, max_quote_characters)
+            if problem:
+                reasons.append(problem)
+            problem = _image_problem(item, raw, span, max_quote_characters)
+            if problem:
+                reasons.append(problem)
+        missing = _missing_index_problem(item, index_heads)
+        if missing:
+            reasons.append(missing)
+        if reasons and status is not FieldStatus.ABSENT:
+            status = FieldStatus.REFUSED
+        elif reasons:
+            status = FieldStatus.REFUSED if item_has_fields(item) else FieldStatus.ABSENT
+        verdicts.append(
+            ItemVerdict(
+                index,
+                item.segment,
+                status,
+                tuple(dict.fromkeys(reasons)),
+                item.polarity,
+                span,
+                quote_span,
+                count,
+                item.image_index,
+                item.plain_noun_phrase,
+            )
+        )
+    _refuse_duplicate_conflicts(items, verdicts)
+    shapes = _segment_shapes(items, verdicts)
+    return FieldsEvaluation(
+        tuple(verdicts), shapes, None if payload.language is None else tuple(payload.language)
+    )
+
+
+def _signature(item: PlannerRequirementItem) -> tuple[object, ...]:
+    return (
+        *(getattr(item, name) for name in _FIELD_NAMES if name != "plain_noun_phrase"),
+        item.requested_edit,
+    )
+
+
+def _refuse_duplicate_conflicts(
+    items: Sequence[PlannerRequirementItem], verdicts: list[ItemVerdict]
+) -> None:
+    """Two items on one segment span and kind must read alike; binding keeps the first, so a
+    silent disagreement would let the affirmative one win (F8)."""
+
+    groups: dict[tuple[int, tuple[int, int], str], list[int]] = {}
+    for index, verdict in enumerate(verdicts):
+        if verdict.span is not None:
+            groups.setdefault((verdict.segment, verdict.span, items[index].kind.value), []).append(
+                index
+            )
+    for members in groups.values():
+        if len(members) > 1 and len({_signature(items[i]) for i in members}) > 1:
+            for i in members:
+                old = verdicts[i]
+                verdicts[i] = ItemVerdict(
+                    old.index,
+                    old.segment,
+                    FieldStatus.REFUSED,
+                    (*old.reasons, "duplicate_span_conflict"),
+                    old.polarity,
+                    old.span,
+                    old.quote_span,
+                    old.count,
+                    old.image_index,
+                    old.plain_noun_phrase,
+                )
+
+
+def _segment_shapes(
+    items: Sequence[PlannerRequirementItem], verdicts: Sequence[ItemVerdict]
+) -> dict[int, SegmentShape]:
+    by_segment: dict[int, list[ItemVerdict]] = {}
+    for verdict in verdicts:
+        by_segment.setdefault(verdict.segment, []).append(verdict)
+    shapes: dict[int, SegmentShape] = {}
+    for segment, members in by_segment.items():
+        statuses = {v.status for v in members}
+        if statuses & {FieldStatus.REFUSED, FieldStatus.MIXED}:
+            shapes[segment] = SegmentShape.REFUSED
+        elif statuses & {FieldStatus.ABSENT, FieldStatus.UNKNOWN}:
+            shapes[segment] = SegmentShape.UNPROVEN
+        else:
+            negatives = [v for v in members if v.polarity == "negative"]
+            quotes = {v.quote_span for v in negatives}
+            if not negatives:
+                shapes[segment] = SegmentShape.AFFIRMATIVE
+            elif len(quotes) == 1 and None not in quotes:
+                shapes[segment] = SegmentShape.REMOVAL_ONLY
+            else:
+                shapes[segment] = SegmentShape.REFUSED
+    return shapes
+
+
+# ---------------------------------------------------------------------------------------------
+# Authority.
+# ---------------------------------------------------------------------------------------------
+
+
+def segment_authority(
+    *,
+    mode: str,
+    shape: SegmentShape,
+    produced_by: Sequence[tuple[str, str]],
+    listed: Collection[tuple[str, str]],
+    reader: ReaderVerdict,
+) -> AuthorityDecision:
+    """The scope a segment's fields can grant. ``NON_REMOVAL`` needs every condition at once.
+
+    ``produced_by`` is the (provider id, model) of every attempt that produced the job's reply (the
+    ledger's attempt list); ``listed`` the profile's attested identities. Several producers, none,
+    or one that is not listed give no authority: fields from an unmeasured model are report-only.
+    """
+
+    if mode not in LANGUAGE_FIELDS_MODES:
+        raise ValueError("language fields mode must be off or required")
+    if mode == "off":
+        return AuthorityDecision(AuthorityScope.NONE, "mode_off")
+    if shape in {SegmentShape.REFUSED, SegmentShape.UNPROVEN}:
+        return AuthorityDecision(AuthorityScope.NONE, f"segment_{shape.value}")
+    identities = set(produced_by)
+    if len(identities) != 1:
+        return AuthorityDecision(AuthorityScope.NONE, "identity_missing_or_mixed")
+    if next(iter(identities)) not in set(listed):
+        return AuthorityDecision(AuthorityScope.NONE, "identity_unlisted")
+    if shape is SegmentShape.AFFIRMATIVE:
+        if reader is ReaderVerdict.AFFIRMED:
+            return AuthorityDecision(AuthorityScope.NON_REMOVAL, "two_readers_agree")
+        return AuthorityDecision(AuthorityScope.NONE, f"second_reader_{reader.value}")
+    # REMOVAL_ONLY: a second reader that affirms the segment contradicts the planner.
+    if reader is ReaderVerdict.AFFIRMED:
+        return AuthorityDecision(AuthorityScope.NONE, "second_reader_affirmed_a_negation")
+    return AuthorityDecision(AuthorityScope.REMOVAL_ONLY, "negation_group_checked")
+
+
+CountStatus = Literal["attests", "unquantified", "never"]
+
+
+def count_status(reading: CountReading | None, *, reader_agrees: bool) -> CountStatus:
+    """Whether a checked count can attest an equality with an observed count.
+
+    Only ``total`` with ``single`` unit attests: alone when digits bind the value, with a second
+    reader's agreement when the numeral is a word. Anything else (pair, dozen, range, at-most,
+    added, removed, ordinal) never attests equality; the word-numeral case without a reader is the
+    existing ``unquantified`` status, not a new one.
+    """
+
+    if reading is None or reading.basis != "total" or reading.unit != "single":
+        return "never"
+    if reading.digit_bound:
+        return "attests"
+    return "attests" if reader_agrees else "unquantified"
+
+
+# Protocol-bound: the kind label of the LMF-1 acceptance report an authority entry points to, and
+# the largest report the profile validator will hash (a report is a small JSON summary).
+LMF_REPORT_KIND: Final = "lmf1-report"
+MAX_AUTHORITY_REPORT_BYTES: Final = 1_048_576
+
+
+class LanguageFieldsAuthorityError(ValueError):
+    """An authority entry whose report is missing, altered, failing or for another identity."""
+
+
+def verify_authority_entries(
+    entries: Sequence[tuple[str, str, str, str]], paths: ProjectPaths
+) -> tuple[tuple[str, str], ...]:
+    """The ``(provider_id, model)`` identities a profile may list, each proven by its report.
+
+    ``entries`` are ``(provider_id, model, report_path, report_sha256)``. The report is hashed as
+    stored bytes and must name the same identity, be a passing, non-``report_only`` LMF-1 report.
+    Anything else refuses the profile; there is no partial list and no silent drop.
+    """
+
+    listed: list[tuple[str, str]] = []
+    for provider_id, model, report_path, expected in entries:
+        try:
+            location = paths.resolve(report_path, require_exists=True)
+            data = (
+                location.read_bytes()
+                if location.stat().st_size <= MAX_AUTHORITY_REPORT_BYTES
+                else b""
+            )
+        except (OSError, ValueError) as error:
+            raise LanguageFieldsAuthorityError("authority report is not readable") from error
+        if not data or hashlib.sha256(data).hexdigest() != expected:
+            raise LanguageFieldsAuthorityError("authority report differs from its pinned sha256")
+        try:
+            report = json.loads(data)
+        except ValueError as error:
+            raise LanguageFieldsAuthorityError("authority report is not JSON") from error
+        if (
+            not isinstance(report, dict)
+            or report.get("kind") != LMF_REPORT_KIND
+            or report.get("report_only") is not False
+            or report.get("passed") is not True
+            or report.get("provider_id") != provider_id
+            or report.get("model") != model
+        ):
+            raise LanguageFieldsAuthorityError(
+                "authority report is not a passing LMF-1 report of this identity"
+            )
+        listed.append((provider_id, model))
+    return tuple(listed)

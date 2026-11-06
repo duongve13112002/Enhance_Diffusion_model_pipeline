@@ -985,6 +985,39 @@ class RequirementLedger(LedgerModel):
 
 PLANNER_PAYLOAD_CONTRACT_VERSION: Literal["3"] = "3"
 
+# Protocol-bound closed vocabularies of the wire-v8 language fields (T-LANG-MODEL-FIRST). They are
+# the enums the grammar offers the model; the profile chooses whether the fields are asked for
+# (``requirement_planner.language_fields.mode``), never which values exist.
+PolarityName = Literal["affirmative", "negative", "mixed", "unknown"]
+CountBasisName = Literal["total", "added", "removed", "at_least", "at_most", "range", "ordinal"]
+CountUnitName = Literal["single", "pair", "dozen", "set", "group", "other"]
+# Parser limits, not deployment choices: a JSON-safe integer bound for a count and the number of
+# input images one request can carry.
+MAX_FIELD_COUNT_VALUE: Final = 1_000_000
+MAX_FIELD_IMAGE_INDEX: Final = 64
+MAX_PAYLOAD_LANGUAGES: Final = 8
+# Protocol-bound shape of a language tag (BCP 47 subset: ``und`` or 2-3 letters plus subtags). The
+# tag is data about the prompt, never a list of languages the code knows.
+LANGUAGE_TAG_PATTERN: Final = r"^(?:und|[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,3})$"
+_OptionalQuote = Annotated[
+    str | None,
+    Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_LEDGER_TEXT,
+        repr=False,
+        exclude_if=lambda value: value is None,
+    ),
+]
+_OptionalCountValue = Annotated[
+    StrictInt | None,
+    Field(default=None, ge=0, le=MAX_FIELD_COUNT_VALUE, exclude_if=lambda value: value is None),
+]
+_OptionalImageIndex = Annotated[
+    StrictInt | None,
+    Field(default=None, ge=1, le=MAX_FIELD_IMAGE_INDEX, exclude_if=lambda value: value is None),
+]
+
 
 # Protocol-bound: the two kinds the wire flag ``requested_edit`` may sit on (decision 561).
 _FLAGGABLE_KINDS: Final = frozenset({RequirementKind.NEGATIVE, RequirementKind.EVENT})
@@ -1009,6 +1042,22 @@ class PlannerRequirementItem(LedgerModel):
     # (the command, not an action the image must show); on an event only the edit-fragment fold
     # reads it (``BoundRequirement.edit_command``), and only on an edit job.
     requested_edit: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    # T-LANG-MODEL-FIRST (wire-v8, prompt V23): the model's reading of this item, all optional so
+    # a v7 reply parses as untagged and authorises nothing from these fields. Omitted from dumps
+    # while absent. Shape only here; ``language_fields.evaluate_fields`` is the structural check
+    # (quote in the segment, digits equal the value, polarity agrees with the NEGATIVE items).
+    polarity: PolarityName | None = Field(default=None, exclude_if=lambda value: value is None)
+    negation_quote: _OptionalQuote = None
+    count_basis: CountBasisName | None = Field(default=None, exclude_if=lambda value: value is None)
+    count_value: _OptionalCountValue = None
+    count_value_high: _OptionalCountValue = None
+    count_unit: CountUnitName | None = Field(default=None, exclude_if=lambda value: value is None)
+    count_quote: _OptionalQuote = None
+    image_index: _OptionalImageIndex = None
+    image_index_quote: _OptionalQuote = None
+    plain_noun_phrase: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("excerpt")
     @classmethod
@@ -1053,6 +1102,15 @@ class RequirementPlannerPayload(LedgerModel):
     clarification: PlannerClarification | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Wire-v8: the language tags of the prompt as the model reads them (``und`` allowed), shape
+    # only. Data about the prompt for the restorer trigger, never a decision about the request.
+    language: (
+        Annotated[
+            tuple[Annotated[str, Field(pattern=LANGUAGE_TAG_PATTERN)], ...],
+            Field(min_length=1, max_length=MAX_PAYLOAD_LANGUAGES),
+        ]
+        | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_bindings(self) -> Self:
