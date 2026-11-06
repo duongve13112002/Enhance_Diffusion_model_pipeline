@@ -60,7 +60,7 @@ MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v1"
 # Artifact-bound: the template id and its digest are recorded in evidence.
 MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v01"
 # T-LANG-MODEL-FIRST: the template of a profile with ``language_fields.mode: required`` (planner
-# prompt V23, wire-v8). ``off`` renders ``merged_vlm_v01`` byte for byte.
+# prompt V23, wire-v9). ``off`` renders ``merged_vlm_v01`` byte for byte.
 MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v02"
 
 
@@ -334,7 +334,7 @@ class MergedRequest:
     plan_segments: tuple[PromptSegment, ...]
     plan_required: bool
     source_image: PlannerImage | None = field(default=None, repr=False)
-    # ``requirement_planner.language_fields.mode == "required"``: planner prompt V23, wire-v8 and
+    # ``requirement_planner.language_fields.mode == "required"``: planner prompt V23, wire-v9 and
     # template ``merged_vlm_v02``; the production caller passes the profile's mode explicitly.
     language_fields: bool = False
 
@@ -662,7 +662,7 @@ def validate_merged_payload(
 
 
 def _validate_plan(plan: object, *, language_fields: bool = False) -> RequirementPlannerPayload:
-    # The wire-v7 ``clarification`` is the one optional key (wire-v8 adds ``language``); every
+    # The wire-v7 ``clarification`` is the one optional key (wire-v8 and later add ``language``); every
     # other key set is refused.
     optional = {"clarification", "language"} if language_fields else {"clarification"}
     if not isinstance(plan, dict) or set(plan) - optional != {

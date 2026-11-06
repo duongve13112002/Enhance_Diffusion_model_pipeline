@@ -44,7 +44,7 @@ from image_correction.merged_vlm_contract import (
 from image_correction.paths import ProjectPaths
 from image_correction.planner_wire_schema import (
     PLANNER_WIRE_SCHEMA_REVISION,
-    PLANNER_WIRE_SCHEMA_REVISION_V8,
+    PLANNER_WIRE_SCHEMA_REVISION_V9,
     project_requirement_planner_wire_schema,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
@@ -114,33 +114,33 @@ def test_mode_off_renders_the_shipped_v22_protocol_byte_for_byte() -> None:
     assert "negation_quote" not in off.system_text
 
 
-def test_mode_required_renders_v23_and_wire_v8() -> None:
+def test_mode_required_renders_v23_and_wire_v9() -> None:
     rendered = render(language_fields=True)
     assert rendered.prompt_revision == PLANNER_PROMPT_REVISION_V23 == "REQUIREMENT_LEDGER_V23"
     payload = json.loads(rendered.user_text)
-    assert payload["output_schema_revision"] == PLANNER_WIRE_SCHEMA_REVISION_V8
+    assert payload["output_schema_revision"] == PLANNER_WIRE_SCHEMA_REVISION_V9
     assert payload["output_schema_sha256"] != json.loads(render().user_text)["output_schema_sha256"]
     assert "negation_quote" in rendered.system_text
     schema = rendered.response_schema
     assert "language" in schema["properties"]
     for branch in schema["properties"]["requirements"]["items"]["anyOf"]:
-        assert "polarity" in branch["required"] and "count_value" in branch["properties"]
+        assert "polarity" in branch["required"]
     assert rendered.sha256 != render().sha256
 
 
-def test_wire_v8_adds_only_flat_scalars_so_provider_projections_need_no_new_construct() -> None:
+def test_wire_v9_adds_only_scalars_so_provider_projections_need_no_new_construct() -> None:
     schema = project_requirement_planner_wire_schema([0], "^[a-z ]+$", language_fields=True)
     old = project_requirement_planner_wire_schema([0], "^[a-z ]+$")
     added = set()
-    for new_branch, old_branch in zip(
-        schema["properties"]["requirements"]["items"]["anyOf"],
-        old["properties"]["requirements"]["items"]["anyOf"],
-        strict=True,
-    ):
-        for name in set(new_branch["properties"]) - set(old_branch["properties"]):
+    old_names = set().union(*(set(b["properties"]) for b in old["properties"]["requirements"]["items"]["anyOf"]))
+    for new_branch in schema["properties"]["requirements"]["items"]["anyOf"]:
+        for name in set(new_branch["properties"]) - old_names:
             added.add(name)
             prop = new_branch["properties"][name]
-            assert set(prop) <= {"type", "enum", "pattern", "minimum", "maximum"}, (name, prop)
+            assert set(prop) <= {"type", "enum", "const", "pattern", "minimum", "maximum"}, (
+                name,
+                prop,
+            )
             assert prop["type"] in {"string", "integer", "boolean"}
     assert added == {
         "polarity",
@@ -179,7 +179,7 @@ def test_merged_template_is_v01_under_off_and_v02_under_required() -> None:
     assert off.prompt_revision == MERGED_VLM_TEMPLATE_ID == "merged_vlm_v01"
     assert on.prompt_revision == MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v02"
     assert "requirement-planner-wire-v7" in off.system_text
-    assert "requirement-planner-wire-v8" in on.system_text
+    assert "requirement-planner-wire-v9" in on.system_text
     assert "negation_quote" in on.system_text and "negation_quote" not in off.system_text
     assert off == render_merged_request(merged(language_fields=False))
     assert off.sha256 != on.sha256

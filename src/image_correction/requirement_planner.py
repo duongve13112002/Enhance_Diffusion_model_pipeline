@@ -106,7 +106,7 @@ from image_correction.vlm_provider_ids import (
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
 PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V22"
-# V23 = V22 plus the language-fields paragraph and wire-v8; only a profile with
+# V23 = V22 plus the language-fields paragraph and wire-v9; only a profile with
 # ``requirement_planner.language_fields.mode: required`` renders it.
 PLANNER_PROMPT_REVISION_V23 = "REQUIREMENT_LEDGER_V23"
 
@@ -600,7 +600,7 @@ class RequirementPlannerService:
         self._order_check_timeout = (
             None if order_check_timeout_seconds is None else float(order_check_timeout_seconds)
         )
-        # ``requirement_planner.language_fields.mode``: ``required`` renders prompt V23 / wire-v8.
+        # ``requirement_planner.language_fields.mode``: ``required`` renders prompt V23 / wire-v9.
         self._language_fields_mode: LanguageFieldsMode = language_fields_mode
         self._language_fields_max_quote = language_fields_max_quote_characters
         self._state_lock = threading.Lock()

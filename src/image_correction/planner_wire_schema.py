@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
-from typing import Any, get_args
+from typing import Any, Final, get_args
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ChangeKind
@@ -26,7 +26,6 @@ from image_correction.requirement_ledger import (
     PLANNER_PAYLOAD_CONTRACT_VERSION,
     CountBasisName,
     CountUnitName,
-    PolarityName,
 )
 
 # v5 (R-259) adds the required closed ``change_kind`` enum to every requirement item.
@@ -35,16 +34,20 @@ from image_correction.requirement_ledger import (
 # means false), and (R-260) the optional root ``clarification`` object (absent = the prompt is
 # clear).
 PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v7"
-# T-LANG-MODEL-FIRST: v8 adds the optional language fields (``polarity``, quotes, count, image
-# index, ``plain_noun_phrase``) and the root ``language``. It is the revision of a profile with
-# ``requirement_planner.language_fields.mode: required``; ``off`` keeps v7 byte for byte.
-PLANNER_WIRE_SCHEMA_REVISION_V8 = "requirement-planner-wire-v8"
+# T-LANG-MODEL-FIRST: v8 added the optional language fields (``polarity``, quotes, count, image
+# index, ``plain_noun_phrase``) and the root ``language`` as flat optionals; LMF-1 run 1 showed that
+# a hosted structured-output projection (which drops ``minLength``/``minimum``) lets the model fill
+# an optional field with ``""`` or ``0`` instead of omitting it. v9 (part 5) makes that state
+# unrepresentable: each field group exists only in the item branch where it applies and is required
+# there. It is the revision of a profile with ``requirement_planner.language_fields.mode:
+# required``; ``off`` keeps v7 byte for byte.
+PLANNER_WIRE_SCHEMA_REVISION_V9 = "requirement-planner-wire-v9"
 
 
 def planner_wire_schema_revision(language_fields: bool) -> str:
     """The wire revision a request with (or without) the language fields is projected under."""
 
-    return PLANNER_WIRE_SCHEMA_REVISION_V8 if language_fields else PLANNER_WIRE_SCHEMA_REVISION
+    return PLANNER_WIRE_SCHEMA_REVISION_V9 if language_fields else PLANNER_WIRE_SCHEMA_REVISION
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -87,35 +90,140 @@ def excerpt_character_pattern(texts: Sequence[str]) -> str:
     return f"^[{escaped}]+$"
 
 
-def _language_field_properties(excerpt: dict[str, Any]) -> dict[str, Any]:
-    """The flat optional scalar properties of wire-v8 (F12: no nested union, no new construct).
+# Protocol-bound partition of ``PolarityName`` (a test pins that the two sides cover it exactly): the
+# polarities that never carry a ``negation_quote`` and the ones that must (``language_fields``
+# refuses ``negation_quote_missing`` and ``quote_beside_affirmative``).
+UNQUOTED_POLARITIES: Final = ("affirmative", "unknown")
+QUOTED_POLARITIES: Final = ("negative", "mixed")
+# The one basis that carries ``count_value_high`` (``count_range_shape``).
+RANGE_COUNT_BASIS: Final = "range"
 
-    Quotes reuse the excerpt character pattern (a quote is verbatim segment text); the local
-    ``language_fields`` check stays the authority on every relation a grammar cannot express.
+
+def _count_value() -> dict[str, Any]:
+    return {"type": "integer", "minimum": 0, "maximum": MAX_FIELD_COUNT_VALUE}
+
+
+def _polarity_branches(excerpt: dict[str, Any]) -> list[tuple[dict[str, Any], list[str]]]:
+    """(properties, required) of the two polarity states; a quote exists only where it applies."""
+
+    def polarity(values: tuple[str, ...]) -> dict[str, Any]:
+        return {"polarity": {"type": "string", "enum": list(values)}}
+
+    return [
+        (polarity(UNQUOTED_POLARITIES), ["polarity"]),
+        (
+            {**polarity(QUOTED_POLARITIES), "negation_quote": dict(excerpt)},
+            ["polarity", "negation_quote"],
+        ),
+    ]
+
+
+def _count_branches(
+    excerpt: dict[str, Any], *, discriminated: bool
+) -> list[tuple[dict[str, Any], list[str]]]:
+    """No count; a single-valued count; a range. Every count field of a state is required there.
+
+    ``discriminated=False`` is the pre-registered fallback: the v8 flat optional count fields (a
+    complexity fallback if the provider refuses the full product; the local check then refuses a
+    partial group with ``count_incomplete``).
     """
 
-    return {
-        "polarity": {"type": "string", "enum": list(get_args(PolarityName))},
-        "negation_quote": dict(excerpt),
-        "count_basis": {"type": "string", "enum": list(get_args(CountBasisName))},
-        "count_value": {"type": "integer", "minimum": 0, "maximum": MAX_FIELD_COUNT_VALUE},
-        "count_value_high": {"type": "integer", "minimum": 0, "maximum": MAX_FIELD_COUNT_VALUE},
-        "count_unit": {"type": "string", "enum": list(get_args(CountUnitName))},
-        "count_quote": dict(excerpt),
-        "image_index": {"type": "integer", "minimum": 1, "maximum": MAX_FIELD_IMAGE_INDEX},
-        "image_index_quote": dict(excerpt),
-        "plain_noun_phrase": {"type": "boolean"},
+    unit = {"type": "string", "enum": list(get_args(CountUnitName))}
+    quote = dict(excerpt)
+    if not discriminated:
+        return [
+            (
+                {
+                    "count_basis": {"type": "string", "enum": list(get_args(CountBasisName))},
+                    "count_value": _count_value(),
+                    "count_value_high": _count_value(),
+                    "count_unit": unit,
+                    "count_quote": quote,
+                },
+                [],
+            )
+        ]
+    single_bases = [item for item in get_args(CountBasisName) if item != RANGE_COUNT_BASIS]
+    single = {
+        "count_basis": {"type": "string", "enum": single_bases},
+        "count_value": _count_value(),
+        "count_unit": unit,
+        "count_quote": quote,
     }
+    ranged = {
+        "count_basis": {"type": "string", "const": RANGE_COUNT_BASIS},
+        "count_value": _count_value(),
+        "count_value_high": _count_value(),
+        "count_unit": unit,
+        "count_quote": quote,
+    }
+    return [({}, []), (single, list(single)), (ranged, list(ranged))]
+
+
+def _image_branches(excerpt: dict[str, Any]) -> list[tuple[dict[str, Any], list[str]]]:
+    """No image reference; or an index and its quote together.
+
+    The index is an integer ``enum`` 1..N, not a ``minimum``: an enum survives the provider
+    projection, so 0 cannot be written. ``plain_noun_phrase`` may not be true beside a reference
+    (``image_index_beside_plain_noun_phrase``), so the reference branch pins it to false.
+    """
+
+    return [
+        ({"plain_noun_phrase": {"type": "boolean"}}, []),
+        (
+            {
+                "image_index": {
+                    "type": "integer",
+                    "enum": list(range(1, MAX_FIELD_IMAGE_INDEX + 1)),
+                },
+                "image_index_quote": dict(excerpt),
+                "plain_noun_phrase": {"type": "boolean", "const": False},
+            },
+            ["image_index", "image_index_quote"],
+        ),
+    ]
+
+
+def _language_branches(
+    excerpt: dict[str, Any], *, discriminated_counts: bool
+) -> list[tuple[dict[str, Any], list[str]]]:
+    """The product of the independent field-group states (polarity x count x image).
+
+    Quotes reuse the excerpt character pattern (a quote is verbatim segment text); the local
+    ``language_fields`` check stays the authority on every relation a grammar cannot express (a
+    quote's place in its segment, digits equal to the value, overlap with the NEGATIVE items).
+    """
+
+    branches: list[tuple[dict[str, Any], list[str]]] = []
+    for pol_properties, pol_required in _polarity_branches(excerpt):
+        for count_properties, count_required in _count_branches(
+            excerpt, discriminated=discriminated_counts
+        ):
+            for image_properties, image_required in _image_branches(excerpt):
+                branches.append(
+                    (
+                        {**pol_properties, **count_properties, **image_properties},
+                        [*pol_required, *count_required, *image_required],
+                    )
+                )
+    return branches
 
 
 def project_planner_requirement_item_schema(
-    segment: dict[str, Any], excerpt: dict[str, Any], *, language_fields: bool = False
+    segment: dict[str, Any],
+    excerpt: dict[str, Any],
+    *,
+    language_fields: bool = False,
+    discriminated_counts: bool = True,
 ) -> dict[str, Any]:
     """Project the existing binding-kind invariant into disjoint grammar branches.
 
-    ``language_fields`` adds the wire-v8 properties and makes ``polarity`` required; ``False`` is
-    the v7 item exactly (the default is the protocol-compatible "no fields" value, every
-    production caller passes the profile mode).
+    ``language_fields`` projects wire-v9: the binding branches are multiplied by the polarity,
+    count and image states, so a field exists only in the branch where it applies and is required
+    there (no optional field for a model to fill with ``""`` or ``0``). ``False`` is the v7 item
+    exactly (the default is the protocol-compatible "no fields" value, every production caller
+    passes the profile mode). ``discriminated_counts=False`` is the pre-registered fallback that
+    keeps the count group flat.
     """
 
     branches = []
@@ -151,18 +259,27 @@ def project_planner_requirement_item_schema(
                 },
             }
         required = ["segment", "excerpt", "kind", "change_kind"]
-        if language_fields:
-            properties.update(_language_field_properties(excerpt))
-            # The polarity is the one field every item owes; the rest follow the item's kind.
-            required.append("polarity")
-        branches.append(
-            {
-                "type": "object",
-                "additionalProperties": False,
-                "required": required,
-                "properties": properties,
-            }
-        )
+        if not language_fields:
+            branches.append(
+                {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": required,
+                    "properties": properties,
+                }
+            )
+            continue
+        for extra_properties, extra_required in _language_branches(
+            excerpt, discriminated_counts=discriminated_counts
+        ):
+            branches.append(
+                {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": [*required, *extra_required],
+                    "properties": {**properties, **extra_properties},
+                }
+            )
     # b10883's Python and C++ converters implement anyOf as a grammar union.
     # The kind enums are disjoint; no branch can admit entity/global bindings.
     return {"anyOf": branches}
@@ -176,7 +293,7 @@ def project_requirement_planner_wire_schema(
 ) -> dict[str, Any]:
     """Return the reply schema that admits only the given untyped segment indices.
 
-    ``language_fields`` projects wire-v8 (see ``planner_wire_schema_revision``); the default is the
+    ``language_fields`` projects wire-v9 (see ``planner_wire_schema_revision``); the default is the
     v7 schema, and every production caller passes the profile's mode explicitly.
     """
 
@@ -231,8 +348,11 @@ def project_requirement_planner_wire_schema(
         },
     }
     if language_fields:
+        # ``minItems: 1`` survives the provider projection (0 or 1 only), so ``[]`` cannot be written;
+        # the tag shape and the count stay enforced locally.
         schema["properties"]["language"] = {
             "type": "array",
+            "minItems": 1,
             "maxItems": MAX_PAYLOAD_LANGUAGES,
             "items": {"type": "string", "pattern": LANGUAGE_TAG_PATTERN},
         }
