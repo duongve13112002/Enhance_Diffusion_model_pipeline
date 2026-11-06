@@ -2,6 +2,13 @@
  "description": "T-LANG-MODEL-FIRST language-table registry. tests/unit/test_language_table_ratchet.py scans src/image_correction for module-level containers with >= 8 alphabetic entries and requires every one to be listed here; a class other than residual-* is a justified, non-user-language table; residual-* and data-file rows count toward the ceiling the test refuses to see raised.",
  "tables": [
   {
+   "file": "src/image_correction/planner_schema_diagnostics.py",
+   "name": "_BOUND_LABELS",
+   "class": "protocol-bound",
+   "entries": 16,
+   "reason": "Keys are pydantic error types; values are fixed English repair wording. No user language is read."
+  },
+  {
    "file": "src/image_correction/audit_reply_failure.py",
    "name": "_WIRE_KEYS",
    "class": "protocol-bound",
