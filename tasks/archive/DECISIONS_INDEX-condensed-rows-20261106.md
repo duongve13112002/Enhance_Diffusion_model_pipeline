@@ -1,0 +1,4 @@
+# Decisions index rows condensed on 2026-11-06 (verbatim originals)
+
+| 571 | 2026-11-06 | Option A (refines 570 after V03 passed): Haiku `cross_check` through the opt-in overlay; L40S stays `off` until the local 27B checker passes the same pre-registered probe 4 as the first L40S step, then on; a failed gate keeps `off`. User: "Option A nha"; built in r3-fold-risks `91ee0459` (overlay, `--fold-check`, round plan 10a), lands at integration. | applied: pending | T-FOLD-RISKS |
+| 572 | 2026-11-06 | Option B: demo 2 edit11 early: once the offline replay passes every stage (incl. post-edit verification of a simulated faithful edit), FLUX requal on the current batch and run edit11 (<= 2 Haiku pool calls); a second requal after the test-ui/fold-risks integration is accepted. User: "chọn option B ... để biết xem có work ko ... nếu đợi gộp thì hơi risk". | applied: pending | S-DEMO2-REPLAY |
