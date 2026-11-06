@@ -613,7 +613,7 @@ class MergedVlmService:
         clock: Callable[[], float] = time.monotonic,
         escalation: MergedEscalationRoute | None = None,
         failure_capture: PlannerFailureCapture | None = None,
-        order_check: MergedOrderCheck | None = None,
+        order_check: MergedOrderCheck | None,
     ) -> None:
         if settings.mode != "on":
             raise ValueError("the merged VLM service is composed only for merged_vlm.mode on")

@@ -697,6 +697,7 @@ def _stale_construct(
         max_atomic_excerpt_units=settings.max_atomic_excerpt_units,
         min_blocking_uncovered_run_units=settings.min_blocking_uncovered_run_units,
         max_uncovered_unit_fraction=settings.max_uncovered_unit_fraction,
+        order_verdicts=None,
     )
     digest = hashlib.sha256(
         json.dumps(

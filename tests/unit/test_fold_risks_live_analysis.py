@@ -61,7 +61,10 @@ def row(stratum: str = "T") -> dict[str, Any]:
 
 
 def analyse(check_reply: str | None, planner_reply: str | None = HAT_REPLY) -> dict[str, Any]:
-    return LIVE.analyse_case(row(), shapes.envelope(HAT), planner_reply, check_reply, **LIMITS)  # type: ignore[no-any-return]
+    result: dict[str, Any] = LIVE.analyse_case(
+        row(), shapes.envelope(HAT), planner_reply, check_reply, **LIMITS
+    )
+    return result
 
 
 def test_the_set_loader_accepts_the_pinned_file_and_refuses_any_other_hash() -> None:
@@ -124,8 +127,7 @@ def test_the_summary_counts_gates_per_stratum() -> None:
 
 BASE_ARGS = [
     "--profile", "p.yaml", "--project-root", ".", "--set-file", "s.json", "--set-sha256", "0",
-    "--arm", "Q", "--concurrency", "1", "--claude-ledger", "l.sqlite3",
-    "--gpu-sample-seconds", "1", "--out", "o",
+    "--arm", "Q", "--concurrency", "1", "--gpu-sample-seconds", "1", "--out", "o",
 ]  # fmt: skip
 
 
@@ -156,7 +158,7 @@ def test_the_set_file_is_the_one_the_harness_pins() -> None:
 
 
 def path_args(root: Path, **override: str) -> argparse.Namespace:
-    values = {"profile": "p.yaml", "set_file": "s.json", "claude_ledger": "l.sqlite3", "out": "o"}
+    values = {"profile": "p.yaml", "set_file": "s.json", "out": "o"}
     values.update(override)
     return argparse.Namespace(
         project_root=root, **{key: Path(value) for key, value in values.items()}
@@ -181,11 +183,11 @@ def test_every_path_argument_is_read_against_the_project_root_not_the_working_di
     assert paths.root == resolved
     assert paths.profile == resolved / "p.yaml"
     assert paths.set_file == resolved / "s.json"
-    assert paths.claude_ledger == resolved / "l.sqlite3"
     assert paths.out == resolved / "o"
+    assert "claude_ledger" not in paths._fields  # the profile names the ledger, not an argument
 
 
-@pytest.mark.parametrize("field", ["profile", "set_file", "claude_ledger", "out"])
+@pytest.mark.parametrize("field", ["profile", "set_file", "out"])
 @pytest.mark.parametrize("bad", ["../escape.yaml", "ABSOLUTE_OUTSIDE"])
 def test_a_path_argument_outside_the_project_root_is_refused(
     two_trees: tuple[Path, Path], field: str, bad: str
@@ -211,7 +213,7 @@ def run_args(root: Path, *extra: str) -> list[str]:
     return [
         "--profile", "configs/p.yaml", "--project-root", str(root), "--set-file", "s.json",
         "--set-sha256", SET_SHA256, "--arm", "Q", "--route", "local", "--concurrency", "1",
-        "--claude-ledger", "l.sqlite3", "--gpu-sample-seconds", "1", "--out", "o", *extra,
+        "--gpu-sample-seconds", "1", "--out", "o", *extra,
     ]  # fmt: skip
 
 
@@ -636,3 +638,172 @@ def test_the_deriver_refuses_a_path_outside_the_project_root(
         load_profiles().main(command)
     assert not (elsewhere / "x").exists()
     assert not (root / "configs" / "d.yaml").exists()
+
+
+# --- the paid-call loop (review B-F1/F2, class R3): labelled doubles, the real loop and ledger path
+
+
+@pytest.fixture
+def live_root(tmp_path: Path) -> Path:
+    from tests.support.tracked_configs import copy_tracked_tree
+
+    root = tmp_path / "root"
+    for name in ("configs", "prompts", "contracts"):
+        copy_tracked_tree(SCRIPT.parents[2], root, name)
+    (root / "s.json").write_bytes(SET_PATH.read_bytes())
+    return root
+
+
+def write_profile(root: Path, arm: str, max_calls: int) -> None:
+    profile = load_profiles().build_profile(SCRIPT.parents[2], arm, max_calls)
+    (root / "configs/p.yaml").write_text(yaml.safe_dump(profile, sort_keys=False), encoding="utf-8")
+
+
+class StubSampler:
+    """Labelled double: the loop under test starts no ``nvidia-smi`` thread."""
+
+    def __init__(self, interval: float) -> None:
+        self.interval = interval
+
+    def sample_once(self) -> dict[str, Any]:
+        return {}
+
+    def summary(self) -> dict[str, Any]:
+        return {}
+
+    def __enter__(self) -> StubSampler:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+def drive_live(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: list[str],
+    *,
+    per_case: int,
+    book: bool = True,
+) -> tuple[dict[str, Any], list[str]]:
+    """Run ``LIVE.main`` with a planner double that books ``per_case`` calls per case."""
+
+    from image_correction import requirement_runtime
+
+    state = {"calls": 0}
+    planned: list[str] = []
+    ledger = root / "runs/claude-provider/call-ledger-fold-risks.sqlite3"
+
+    class Planner:
+        _primary = SimpleNamespace()
+
+        async def plan(self, invocation: Any) -> Any:
+            # The fixture is on record before the first paid call (R4).
+            assert (root / "o" / "preregistration.json").exists()
+            planned.append(invocation.request_id)
+            state["calls"] += per_case
+            if book:
+                ledger.parent.mkdir(parents=True, exist_ok=True)
+                ledger.write_bytes(b"x")
+            return SimpleNamespace(ledger=SimpleNamespace(folded_fragments=[], planner_attempts=[]))
+
+    async def aclose() -> None:
+        return None
+
+    runtime = SimpleNamespace(planner=Planner(), aclose=aclose)
+    monkeypatch.setattr(
+        requirement_runtime, "requirement_audit_runtime_from_settings", lambda resolved: runtime
+    )
+    monkeypatch.setattr(LIVE, "GpuSampler", StubSampler)
+    monkeypatch.setattr(
+        LIVE, "ledger_counts", lambda path, settings: {"planner/ok": state["calls"]}
+    )
+    assert LIVE.main(arguments) == 0
+    report = json.loads((root / "o" / "results.json").read_text(encoding="utf-8"))
+    return report, planned
+
+
+def claude_arguments(root: Path, *extra: str) -> list[str]:
+    return [
+        *("--profile", "configs/p.yaml", "--project-root", str(root), "--set-file", "s.json"),
+        *("--set-sha256", SET_SHA256, "--arm", "Q", "--route", "claude", "--concurrency", "1"),
+        *("--gpu-sample-seconds", "1", "--out", "o", *extra),
+    ]
+
+
+def test_the_claude_loop_stops_when_one_more_case_could_pass_the_cap(
+    live_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Cap 4: case one books three calls (planner, a repair, checker). Three used plus the two a
+    # further case needs is five, over the cap, so case two must not start.
+    write_profile(live_root, "haiku", 5)
+    arguments = claude_arguments(live_root, "--cases", "en-T1", "en-T2", "--max-calls", "4")
+    report, planned = drive_live(live_root, monkeypatch, arguments, per_case=3)
+    assert len(planned) == 1
+    statuses = {case["id"]: case["status"] for case in report["cases"]}
+    assert statuses == {"en-T1": "planned", "en-T2": "not_run"}
+    assert report["stopped"].startswith("claude call cap reached")
+    assert report["claude_calls_total"] == 3
+    assert report["preregistration"]["sha256"] == SET_SHA256
+    assert report["claude_ledger"].endswith("call-ledger-fold-risks.sqlite3")
+
+
+def test_the_claude_loop_runs_every_case_while_each_one_fits_the_cap(
+    live_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_profile(live_root, "haiku", 5)
+    arguments = claude_arguments(live_root, "--cases", "en-T1", "en-T2", "--max-calls", "4")
+    report, planned = drive_live(live_root, monkeypatch, arguments, per_case=2)
+    assert len(planned) == 2 and report["stopped"] is None
+    assert report["claude_calls_total"] == 4
+    assert [case["claude_calls"] for case in report["cases"]] == [2, 2]
+
+
+def test_the_claude_loop_stops_when_the_profile_ledger_file_is_absent_after_a_case(
+    live_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_profile(live_root, "haiku", 5)
+    arguments = claude_arguments(live_root, "--cases", "en-T1", "en-T2", "--max-calls", "4")
+    report, planned = drive_live(live_root, monkeypatch, arguments, per_case=1, book=False)
+    assert len(planned) == 1
+    assert report["stopped"] == "the profile's call ledger file is absent after a case"
+    assert report["cases"][1]["status"] == "not_run"
+
+
+def test_a_cap_above_the_profile_window_is_refused_before_any_call(
+    live_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction import requirement_runtime
+
+    def never(resolved: Any) -> Any:
+        raise AssertionError("the runtime must not start")
+
+    monkeypatch.setattr(requirement_runtime, "requirement_audit_runtime_from_settings", never)
+    write_profile(live_root, "haiku", 5)
+    arguments = claude_arguments(live_root, "--cases", "en-T1", "--max-calls", "6")
+    with pytest.raises(SystemExit, match="exceeds the profile's planner window of 5"):
+        LIVE.main(arguments)
+    assert not (live_root / "o").exists()
+
+
+def test_the_local_loop_stops_on_a_cloud_call_and_sends_none(
+    live_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_profile(live_root, "qwen", 0)
+    arguments = [*run_args(live_root), "--cases", "en-T1", "en-T2"]
+    report, planned = drive_live(live_root, monkeypatch, arguments, per_case=1)
+    assert len(planned) == 1
+    assert report["stopped"] == "a cloud call was recorded on the local route"
+    assert report["allow_cloud"] is False and report["route"] == "local"
+    assert not list(live_root.rglob("*.preregistration.jsonl"))  # a local run writes no sidecar
+
+
+def test_an_unlisted_set_is_refused_before_the_profile_is_read(live_root: Path) -> None:
+    edited = SET_PATH.read_bytes() + b" "
+    (live_root / "s.json").write_bytes(edited)
+    arguments = run_args(live_root)
+    arguments[arguments.index(SET_SHA256)] = hashlib.sha256(edited).hexdigest()
+    # The file hash matches its argument, yet the sha256 has no committed pre-registration entry.
+    with pytest.raises(SystemExit, match="not in the committed pre-registration list"):
+        LIVE.main(arguments)
+    assert not (live_root / "o").exists()

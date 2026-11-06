@@ -124,6 +124,7 @@ def build(prompt: str, specs: tuple[Spec, ...], *, fold: bool = True) -> Require
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         edit_instruction=fold,
+        order_verdicts=None,
     )
 
 
@@ -185,6 +186,7 @@ def test_the_saved_edit8_reply_flagging_only_the_event_keeps_the_event() -> None
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         edit_instruction=True,
+        order_verdicts=None,
     )
     assert ("event", "Đổi") in texts(ledger)
     assert ledger.folded_fragments == ()

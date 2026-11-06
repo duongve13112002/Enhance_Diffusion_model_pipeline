@@ -234,6 +234,7 @@ async def _parent(
             max_atomic_excerpt_units=planner.max_atomic_excerpt_units,
             min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,
             max_uncovered_unit_fraction=planner.max_uncovered_unit_fraction,
+            order_verdicts=None,
         )
         assert incomplete.status is LedgerStatus.COMPLETE
         assert incomplete.coverage_verdict is CoverageVerdict.NEEDS_REVIEW

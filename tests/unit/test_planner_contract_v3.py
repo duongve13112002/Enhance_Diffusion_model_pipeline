@@ -125,6 +125,7 @@ def build(
         body["non_visual"] = [{"segment": 0, "excerpt": item} for item in non_visual]
     return ledger_from_planner_payload(
         edit_instruction=False,
+        order_verdicts=None,
         original=env(text),
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(body),

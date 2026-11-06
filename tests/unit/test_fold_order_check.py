@@ -110,7 +110,7 @@ def led(
         payload=payload_for(prompt, specs),
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
-        attempts=(),
+        attempts=shapes.attempts_for(verdicts),
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
@@ -834,7 +834,10 @@ def test_merged_order_check_refuses_a_bad_timeout_or_a_provider_without_the_meth
     with pytest.raises(ValueError):
         MergedOrderCheck(provider=Checker([]), timeout_seconds=0)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
-        MergedOrderCheck(provider=Checker([]), timeout_seconds=float("inf"))  # type: ignore[arg-type]
+        MergedOrderCheck(
+            provider=Checker([]),  # type: ignore[arg-type]
+            timeout_seconds=float("inf"),
+        )
     with pytest.raises(ValueError):
         MergedOrderCheck(provider=Checker([]), timeout_seconds=True)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
@@ -956,7 +959,9 @@ async def test_a_failed_checker_keeps_the_event_and_records_why(
 ) -> None:
     result = await service(CheckingPlanner([HAT_REPLY], Checker(outputs))).plan(edit_job())
     assert has_event(result) and result.ledger.folded_fragments == ()
-    assert result.ledger.planner_attempts[0].order_check.outcome == outcome  # type: ignore[union-attr]
+    order_check = result.ledger.planner_attempts[0].order_check
+    assert order_check is not None
+    assert order_check.outcome == outcome
 
 
 @pytest.mark.asyncio

@@ -1272,6 +1272,7 @@ def _heldout_ledger(case: dict[str, Any]) -> Any:
         provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=4,
+        order_verdicts=None,
     )
 
 

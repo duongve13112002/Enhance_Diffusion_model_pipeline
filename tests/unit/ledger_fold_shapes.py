@@ -11,9 +11,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from image_correction.fold_order_types import OrderCheckVerdicts
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
     ExtractionMethod,
+    OrderCheckEvidence,
+    PlannerAttemptEvidence,
+    PlannerAttemptKind,
+    PlannerAttemptOutcome,
     RequirementLedger,
     RequirementPlannerPayload,
     ledger_from_planner_payload,
@@ -118,6 +123,35 @@ def payload(prompt: str, rows: tuple[Row, ...]) -> RequirementPlannerPayload:
     )
 
 
+def attempts_for(order_verdicts: OrderCheckVerdicts | None) -> tuple[PlannerAttemptEvidence, ...]:
+    """The planner attempt a checked fold is bound to (a labelled stand-in, no provider call).
+
+    A ledger refuses a fold that names a checker reply no attempt completed, so a test that builds
+    a checked fold by hand carries the evidence the service would have recorded: one completed
+    check holding the verdicts' reply digest. ``()`` when there is no reply to name.
+    """
+
+    if order_verdicts is None or order_verdicts.response_sha256 is None:
+        return ()
+    confirmed = sum(item.role == "order" for item in order_verdicts.verdicts.values())
+    return (
+        PlannerAttemptEvidence(
+            provider_id="qwen-requirement-planner",
+            model_id="test-double",
+            attempt=PlannerAttemptKind.NORMAL,
+            outcome=PlannerAttemptOutcome.SUCCEEDED,
+            response_sha256="a" * 64,
+            order_check=OrderCheckEvidence(
+                outcome="completed",
+                candidates=max(1, len(order_verdicts.verdicts)),
+                confirmed=confirmed,
+                response_sha256=order_verdicts.response_sha256,
+                elapsed_ms=0,
+            ),
+        ),
+    )
+
+
 def ledger(
     prompt: str, rows: tuple[Row, ...], *, edit_instruction: bool, **overrides: Any
 ) -> RequirementLedger:
@@ -128,10 +162,11 @@ def ledger(
         "payload": payload(prompt, rows),
         "extraction_method": ExtractionMethod.LOCAL,
         "provider_id": "qwen-requirement-planner",
-        "attempts": (),
         "max_atomic_excerpt_units": 4,
         "min_blocking_uncovered_run_units": 1,
         "max_uncovered_unit_fraction": 0.34,
+        "order_verdicts": None,
     }
     arguments.update(overrides)
+    arguments.setdefault("attempts", attempts_for(arguments["order_verdicts"]))
     return ledger_from_planner_payload(**arguments)

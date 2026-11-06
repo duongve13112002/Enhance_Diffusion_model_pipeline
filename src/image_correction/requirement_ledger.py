@@ -945,6 +945,19 @@ class RequirementLedger(LedgerModel):
         attempt_pairs = [(item.provider_id, item.attempt) for item in self.planner_attempts]
         if len(attempt_pairs) != len(set(attempt_pairs)):
             raise ValueError("planner attempts must be unique per provider and attempt kind")
+        # T-FOLD-RISKS (fix round 1): a fold names the checker reply it relied on, and the attempt
+        # evidence must hold that reply, so a digest cannot be typed in or left out.
+        completed_checks = {
+            item.order_check.response_sha256
+            for item in self.planner_attempts
+            if item.order_check is not None and item.order_check.outcome == "completed"
+        }
+        for fragment in self.folded_fragments:
+            if fragment.order_check_sha256 is not None:
+                if fragment.order_check_sha256 not in completed_checks:
+                    raise ValueError("a folded fragment names an order check no attempt completed")
+            elif completed_checks and fragment.reason == "edit_verb_event":
+                raise ValueError("an event dropped after a completed order check must name it")
         return self
 
     @property
@@ -2126,7 +2139,7 @@ def ledger_from_planner_payload(
     min_blocking_uncovered_run_units: int,
     max_uncovered_unit_fraction: float,
     edit_instruction: bool,
-    order_verdicts: OrderCheckVerdicts | None = None,
+    order_verdicts: OrderCheckVerdicts | None,
 ) -> RequirementLedger:
     """Bind a provider reply to exact source spans and mint stable application IDs.
 
@@ -2343,7 +2356,7 @@ def fold_edit_fragments(
     credited: tuple[CreditedSpan, ...],
     *,
     max_atomic_excerpt_units: int,
-    order_verdicts: OrderCheckVerdicts | None = None,
+    order_verdicts: OrderCheckVerdicts | None,
 ) -> tuple[tuple[BoundRequirement, ...], tuple[CreditedSpan, ...], tuple[FoldedFragment, ...]]:
     """Keep edit-instruction fragments that name no visible thing out of the audited ledger.
 

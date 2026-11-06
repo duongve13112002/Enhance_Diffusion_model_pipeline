@@ -370,7 +370,8 @@ def _edit_instruction_arguments() -> list[tuple[str, str, ast.expr]]:
             if isinstance(node, ast.Call) and getattr(node.func, "id", "") in CALLEES:
                 keywords = {k.arg: k.value for k in node.keywords}
                 assert "edit_instruction" in keywords, (path.name, node.lineno)
-                found.append((path.name, node.func.id, keywords["edit_instruction"]))  # type: ignore[attr-defined]
+                func_id = node.func.id  # type: ignore[attr-defined]
+                found.append((path.name, func_id, keywords["edit_instruction"]))
     return found
 
 
@@ -421,6 +422,7 @@ def test_numpy_style_and_integer_flags_are_refused() -> None:
         "max_atomic_excerpt_units": 4,
         "min_blocking_uncovered_run_units": 1,
         "max_uncovered_unit_fraction": 0.34,
+        "order_verdicts": None,
     }
     wrongs: tuple[Any, ...] = (Truthy(), 1, 0, "", b"")
     for wrong in wrongs:

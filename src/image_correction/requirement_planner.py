@@ -2186,7 +2186,7 @@ def bind_merged_plan(
     min_blocking_uncovered_run_units: int,
     max_uncovered_unit_fraction: float,
     edit_instruction: bool,
-    order_check: OrderCheckRun | None = None,
+    order_check: OrderCheckRun | None,
     escalation_trigger: Literal["per_request", "failure_rate_window", "primary_vlm_route"]
     | None = None,
 ) -> MergedPlanBinding:

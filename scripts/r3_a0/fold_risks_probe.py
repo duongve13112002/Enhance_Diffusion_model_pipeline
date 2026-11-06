@@ -9,6 +9,13 @@ and latency per call. Output: ``results.json`` with a confusion matrix (true lab
 role). The profile's call-ledger window caps the spend; ``--max-calls`` must cover every item and
 the run stops before a call that would pass it. Nothing here changes the fold or any profile.
 
+The call ledger is the file named by the loaded profile's ``claude.ledger.path`` (never a second
+argument) and ``--max-calls`` may not exceed the profile's planner window. The fixture's sha256
+must be in the committed list ``tests/fixtures/fold_risks_preregistered.json``; it is written to
+the run record and the ledger window before the first call. ``results.json`` ends with the
+pre-registered pass rule applied (``gate``, printed as ``GATE ...``). Like the live arm, it holds
+the full prompt text and raw replies of our own fixtures (git-ignored ``runs/``, no credential).
+
 ``--route local`` (T-FOLD-ADOPT, decision 570) asks the profile's local primary planner instead
 (the L40S Qwen3.8-27B): the profile's primary planner must be local, every request carries
 ``allow_cloud`` false, no ledger is read, no cloud call is possible and ``--max-calls`` caps the
@@ -29,7 +36,14 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import resolve_in_root, sha256_file
-from fold_risks_live import Recorder, ledger_counts
+from fold_risks_live import (
+    Recorder,
+    claude_ledger_path,
+    ledger_counts,
+    record_preregistration,
+    require_cap_within_window,
+    require_preregistered,
+)
 
 PROBE_IDS = frozenset(
     {
@@ -142,9 +156,44 @@ def confusion(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "order_answered_order": sum(
             row["label"] == "order" and row["role"] == "order" for row in rows
         ),
+        # The role is checked here as well: the scorer does not lean on the parser zeroing
+        # ``taken`` for a non-order reading (review B-F5).
         "order_taken_as_expected": sum(
-            row["label"] == "order" and row.get("taken_as_expected") is True for row in rows
+            row["label"] == "order"
+            and row["role"] == "order"
+            and row.get("taken_as_expected") is True
+            for row in rows
         ),
+    }
+
+
+def gate_result(
+    gate: dict[str, int] | None, matrix: dict[str, Any], *, items_run: int, items_total: int
+) -> dict[str, Any]:
+    """The pre-registered pass rule applied to a finished run (review B-F6).
+
+    ``gate`` is the entry's fixed thresholds from the committed list (``None``: none was
+    registered). A run that left items out is ``INCOMPLETE`` and cannot pass; the verdict is the
+    same one a reader would draw by eye, written down so a later step reads it instead of
+    re-deriving it.
+    """
+
+    if gate is None:
+        return {"status": "none_registered"}
+    complete = items_run == items_total
+    answered = int(matrix["depiction_answered_order"])
+    taken = int(matrix["order_taken_as_expected"])
+    passed = (
+        answered <= gate["max_depiction_answered_order"]
+        and taken >= gate["min_order_taken_as_expected"]
+    )
+    status = "INCOMPLETE" if not complete else "PASS" if passed else "FAIL"
+    return {
+        "status": status,
+        "complete_run": complete,
+        "depiction_answered_order": answered,
+        "order_taken_as_expected": taken,
+        **gate,
     }
 
 
@@ -153,9 +202,6 @@ async def run(args: argparse.Namespace) -> int:
         root = args.project_root.resolve(strict=True)
         profile_path = resolve_in_root(root, args.profile)
         probe_path = resolve_in_root(root, args.probe_file)
-        ledger_path = (
-            resolve_in_root(root, args.claude_ledger) if args.claude_ledger is not None else None
-        )
         out = resolve_in_root(root, args.out)
     except (OSError, ValueError) as error:
         raise SystemExit(f"path argument refused: {error}") from error
@@ -166,6 +212,7 @@ async def run(args: argparse.Namespace) -> int:
     from image_correction.vlm_arm import vlm_arm_from_settings
 
     probe_id, all_items = load_probe_file(probe_path, args.probe_sha256)
+    entry = require_preregistered(args.probe_sha256, probe_id)
     items = select_items(all_items, args.only_ids, args.skip_ids)
     if args.max_calls < len(items):
         raise SystemExit("--max-calls must cover one checker call per probe item")
@@ -185,11 +232,14 @@ async def run(args: argparse.Namespace) -> int:
         raise SystemExit("the probe needs edit_fold_check.mode cross_check in the profile")
     claude = settings.claude
     claude_primary = bool(claude and claude.enabled and claude.roles.planner_primary.enabled)
+    # The cap counts the file the provider books into, taken from the profile, never typed.
+    ledger_path = claude_ledger_path(resolved)
     if args.route == "claude":
         if claude is None or not claude_primary or ledger_path is None:
             raise SystemExit("route claude needs the Claude primary planner profile and a ledger")
         if not settings.policy.allow_cloud:
             raise SystemExit("the probe needs allow_cloud in the profile")
+        require_cap_within_window(args.max_calls, claude.ledger)
         ledger_settings = claude.ledger
         allow_cloud = True
         model = claude.model_id
@@ -209,12 +259,22 @@ async def run(args: argparse.Namespace) -> int:
     stamp = out.name
 
     def counts() -> dict[str, int]:
-        return ledger_counts(ledger_path, ledger_settings) if ledger_path is not None else {}
+        if ledger_path is None or ledger_settings is None:
+            return {}
+        return ledger_counts(ledger_path, ledger_settings)
 
+    # The fixture is on record (run record and ledger window) before the first call.
+    preregistration = record_preregistration(
+        entry,
+        out=out,
+        ledger_path=ledger_path if args.route == "claude" else None,
+        route=args.route,
+    )
     before = counts()
     report: dict[str, Any] = {
         "label": "fold-risks checker probe, not a qualification",
         "probe_id": probe_id,
+        "preregistration": preregistration,
         "item_ids": [item["id"] for item in items],
         "prompt_revision": args.revision,
         "probe_sha256": args.probe_sha256,
@@ -238,6 +298,10 @@ async def run(args: argparse.Namespace) -> int:
             )
             if not call_allowed(booked, args.max_calls):
                 stop_reason = "call cap reached"
+                break
+            if args.route == "claude" and rows and not (ledger_path and ledger_path.exists()):
+                # A missing file reads as zero calls: stop instead of running uncounted.
+                stop_reason = "the profile's call ledger file is absent after a call"
                 break
             request_id = f"fr-probe-{item['id'].lower()}-{stamp}"
             loop = asyncio.get_running_loop()
@@ -284,6 +348,12 @@ async def run(args: argparse.Namespace) -> int:
         report["claude_calls_total"] = sum(after.values()) - sum(before.values())
         report["stopped"] = stop_reason
         report["confusion"] = confusion(rows)
+        report["gate"] = gate_result(
+            entry.get("gate"),
+            report["confusion"],
+            items_run=len(rows),
+            items_total=len(all_items),
+        )
         latencies = sorted(
             call["latency_ms"]
             for row in rows
@@ -301,6 +371,7 @@ async def run(args: argparse.Namespace) -> int:
             json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8", newline="\n"
         )
     print(json.dumps(report["confusion"], ensure_ascii=False))
+    print("GATE", json.dumps(report["gate"], ensure_ascii=False))
     return 0
 
 
@@ -316,9 +387,6 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="call cap for this run (route claude: paid calls booked in the ledger; "
         "route local: checker calls made)",
-    )
-    parser.add_argument(
-        "--claude-ledger", type=Path, default=None, help="route claude: the window's ledger file"
     )
     parser.add_argument(
         "--route",
@@ -340,10 +408,6 @@ def main(argv: list[str] | None = None) -> int:
     args.skip_ids = [part for part in args.skip_ids.split(",") if part]
     if args.max_calls < 1:
         parser.error("--max-calls must be positive")
-    if args.route == "claude" and args.claude_ledger is None:
-        parser.error("route claude needs --claude-ledger")
-    if args.route == "local" and args.claude_ledger is not None:
-        parser.error("route local books no Claude call: do not pass --claude-ledger")
     return asyncio.run(run(args))
 
 

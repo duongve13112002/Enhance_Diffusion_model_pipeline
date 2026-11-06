@@ -108,6 +108,7 @@ def _v2(text: str, items: Sequence[tuple[str, str]]) -> tuple[PromptEnvelope, Re
         max_atomic_excerpt_units=FIXTURE_ATOMIC_LIMIT,
         min_blocking_uncovered_run_units=PLANNER.min_blocking_uncovered_run_units,
         max_uncovered_unit_fraction=PLANNER.max_uncovered_unit_fraction,
+        order_verdicts=None,
     )
     assert ledger.status is LedgerStatus.COMPLETE
     assert ledger.planner_payload_version is None

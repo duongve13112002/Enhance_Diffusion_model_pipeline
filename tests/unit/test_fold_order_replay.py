@@ -48,7 +48,7 @@ def edit8(check: OrderCheckVerdicts | None) -> tuple[RequirementLedger, int]:
         payload=payload,
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="claude-primary-merged",
-        attempts=(),
+        attempts=shapes.attempts_for(check),
         max_atomic_excerpt_units=4,
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,

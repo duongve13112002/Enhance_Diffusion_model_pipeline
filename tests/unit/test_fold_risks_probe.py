@@ -37,6 +37,22 @@ def load_script() -> Any:
 PROBE = load_script()
 
 
+def load_live_script() -> Any:
+    path = ROOT / "scripts" / "r3_a0" / "fold_risks_live.py"
+    sys.path.insert(0, str(path.parent))
+    try:
+        spec = importlib.util.spec_from_file_location("fold_risks_live_for_probe", path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(path.parent))
+    return module
+
+
+LIVE_SCRIPT = load_live_script()
+
+
 def items() -> list[dict[str, Any]]:
     return list(json.loads(PATH.read_text(encoding="utf-8"))["items"])
 
@@ -293,7 +309,7 @@ def test_the_probe_refuses_a_cap_below_the_item_count_and_a_path_outside_the_roo
         return [
             "--profile", "p.yaml", "--project-root", str(root), "--probe-file", "probe.json",
             "--probe-sha256", PROBE_SHA256, "--max-calls", str(max_calls),
-            "--claude-ledger", "l.sqlite3", "--out", out, "--revision", revision,
+            "--out", out, "--revision", revision,
         ]  # fmt: skip
 
     with pytest.raises(SystemExit, match="must cover one checker call"):
@@ -324,17 +340,15 @@ def route_arguments(root: Path, *extra: str) -> list[str]:
     ]  # fmt: skip
 
 
-def test_the_route_defaults_to_claude_and_each_route_refuses_the_wrong_ledger_flag() -> None:
+def test_the_ledger_is_never_an_argument_and_an_unknown_route_is_refused() -> None:
     common = [
         *("--profile", "p", "--project-root", ".", "--probe-file", "f", "--max-calls", "1"),
         *("--probe-sha256", "x", "--out", "o", "--revision", "r"),
     ]
-    with pytest.raises(SystemExit) as no_ledger:  # claude (the default) needs its ledger
-        PROBE.main(common)
-    assert no_ledger.value.code == 2
-    with pytest.raises(SystemExit) as booked:  # local books no Claude call
-        PROBE.main([*common, "--route", "local", "--claude-ledger", "l.sqlite3"])
-    assert booked.value.code == 2
+    for ledger_flag in ("--claude-ledger", "--ledger"):  # the profile names the file (R1)
+        with pytest.raises(SystemExit) as named:
+            PROBE.main([*common, ledger_flag, "l.sqlite3"])
+        assert named.value.code == 2
     with pytest.raises(SystemExit) as unknown:
         PROBE.main([*common, "--route", "gemini"])
     assert unknown.value.code == 2
@@ -376,7 +390,7 @@ def test_route_claude_refuses_a_local_profile_and_route_local_a_claude_profile(
     import yaml
 
     with pytest.raises(SystemExit, match="route claude needs the Claude primary planner"):
-        PROBE.main(route_arguments(local_root, "--claude-ledger", "l.sqlite3"))
+        PROBE.main(route_arguments(local_root))
     claude_profile = load_profiles_script().build_profile(ROOT, "haiku", 5)
     (local_root / "configs/p.yaml").write_text(
         yaml.safe_dump(claude_profile, sort_keys=False), encoding="utf-8"
@@ -427,3 +441,224 @@ def test_route_local_asks_the_local_primary_and_makes_no_ledger_call(
     assert report["claude_calls_total"] == 0 and report["ledger_counts_before"] == {}
     assert all(call["allow_cloud"] is False for call in primary.calls)
     assert closed == [True]
+    # Probe 1 has no registered gate; the run record names the fixture and writes no ledger sidecar.
+    assert report["gate"] == {"status": "none_registered"}
+    assert report["preregistration"]["sha256"] == PROBE_SHA256
+    record = json.loads((local_root / "out" / "preregistration.json").read_text(encoding="utf-8"))
+    assert record == report["preregistration"] and record["route"] == "local"
+    assert not list(local_root.rglob("*.preregistration.jsonl"))
+
+
+# --- the paid-call loop (review B-F1/F2, class R3): a labelled double, the real loop and ledger
+
+
+def claude_runtime(root: Path, state: dict[str, Any], *, per_check: int, book: bool = True) -> Any:
+    """A runtime double whose checker books ``per_check`` calls (a repair counts) into ``state``."""
+
+    from types import SimpleNamespace
+
+    from image_correction.requirement_planner import PlannerProviderCompletion
+
+    ledger = root / "runs/claude-provider/call-ledger-fold-risks.sqlite3"
+
+    class Primary:
+        async def check_order(self, **kwargs: Any) -> PlannerProviderCompletion:
+            # The fixture is on record before this first call (R4).
+            assert (root / "out" / "preregistration.json").exists()
+            assert Path(str(ledger) + ".preregistration.jsonl").exists()
+            assert kwargs["allow_cloud"] is True
+            state["calls"] += per_check
+            state["made"] += 1
+            if book:
+                ledger.parent.mkdir(parents=True, exist_ok=True)
+                ledger.write_bytes(b"x")
+            body = json.dumps({"verdicts": [{"candidate": 0, "role": "depiction", "taken": []}]})
+            return PlannerProviderCompletion(
+                provider_id="double",
+                model_id="double",
+                content=body,
+                sha256=hashlib.sha256(body.encode()).hexdigest(),
+            )
+
+    async def aclose() -> None:
+        state["closed"] = True
+
+    return SimpleNamespace(planner=SimpleNamespace(_primary=Primary()), aclose=aclose)
+
+
+@pytest.fixture
+def claude_root(local_root: Path) -> Path:
+    import yaml
+
+    claude_profile = load_profiles_script().build_profile(ROOT, "haiku", 5)
+    (local_root / "configs/p.yaml").write_text(
+        yaml.safe_dump(claude_profile, sort_keys=False), encoding="utf-8"
+    )
+    return local_root
+
+
+def drive_claude(
+    root: Path, monkeypatch: pytest.MonkeyPatch, *extra: str, per_check: int, book: bool = True
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    from image_correction import requirement_runtime
+
+    state: dict[str, Any] = {"calls": 0, "made": 0, "closed": False}
+    runtime = claude_runtime(root, state, per_check=per_check, book=book)
+    monkeypatch.setattr(
+        requirement_runtime, "requirement_audit_runtime_from_settings", lambda resolved: runtime
+    )
+    monkeypatch.setattr(
+        PROBE, "ledger_counts", lambda ledger, settings: {"planner/succeeded": state["calls"]}
+    )
+    assert PROBE.main(route_arguments(root, *extra)) == 0
+    report = json.loads((root / "out" / "results.json").read_text(encoding="utf-8"))
+    return report, state
+
+
+def test_the_claude_loop_stops_before_a_call_the_cap_no_longer_allows(
+    claude_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Cap 3, two booked calls per check (a repair counts): the second check starts at 2 of 3
+    # booked, the third is refused. Without the admission check all three items would run.
+    report, state = drive_claude(claude_root, monkeypatch, per_check=2)
+    assert state["made"] == 2 and len(report["cases"]) == 2
+    assert report["stopped"] == "call cap reached"
+    assert report["claude_calls_total"] == 4 and state["closed"] is True
+    assert report["route"] == "claude"
+    sidecar = Path(str(claude_root / "runs/claude-provider/call-ledger-fold-risks.sqlite3"))
+    lines = Path(str(sidecar) + ".preregistration.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["sha256"] for line in lines] == [PROBE_SHA256]
+
+
+def test_the_claude_loop_counts_one_booked_call_per_check_and_runs_every_item(
+    claude_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report, state = drive_claude(claude_root, monkeypatch, per_check=1)
+    assert state["made"] == 3 == len(report["cases"]) and report["stopped"] is None
+    assert report["claude_calls_total"] == 3
+
+
+def test_the_claude_loop_stops_when_the_profile_ledger_file_is_absent_after_a_call(
+    claude_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An absent file reads as zero booked calls: the loop may not go on uncounted.
+    report, state = drive_claude(claude_root, monkeypatch, per_check=1, book=False)
+    assert state["made"] == 1 and len(report["cases"]) == 1
+    assert report["stopped"] == "the profile's call ledger file is absent after a call"
+
+
+def test_a_cap_above_the_profile_window_is_refused_before_any_call(
+    claude_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction import requirement_runtime
+
+    def never(resolved: Any) -> Any:
+        raise AssertionError("the runtime must not start")
+
+    monkeypatch.setattr(requirement_runtime, "requirement_audit_runtime_from_settings", never)
+    arguments = route_arguments(claude_root)
+    arguments[arguments.index("--max-calls") + 1] = "6"  # the profile's window holds 5
+    with pytest.raises(SystemExit, match="exceeds the profile's planner window of 5"):
+        PROBE.main(arguments)
+    assert not (claude_root / "out" / "preregistration.json").exists()
+
+
+# --- the pre-registration list (class R4) and the gate (review B-F5/F6) ---
+
+
+def test_a_fixture_outside_the_committed_list_is_refused_before_any_profile_is_read(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    edited = PATH.read_bytes() + b" "
+    (root / "probe.json").write_bytes(edited)
+    sha = hashlib.sha256(edited).hexdigest()
+    arguments = [
+        *("--profile", "p.yaml", "--project-root", str(root), "--probe-file", "probe.json"),
+        *("--probe-sha256", sha, "--max-calls", "20", "--out", "o"),
+        *("--revision", "FOLD_ORDER_CHECK_V02"),
+    ]
+    with pytest.raises(SystemExit, match="not in the committed pre-registration list"):
+        PROBE.main(arguments)
+    assert not (root / "o").exists()
+
+
+def test_every_listed_fixture_matches_its_file_and_names_its_set_id() -> None:
+    entries = LIVE_SCRIPT.load_preregistration()
+    assert len({entry["sha256"] for entry in entries}) == len(entries) == 5
+    for entry in entries:
+        path = ROOT / entry["file"]
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == entry["sha256"]
+        assert json.loads(path.read_text(encoding="utf-8"))["set_id"] == entry["set_id"]
+    probe_ids = {entry["set_id"] for entry in entries if "PROBE" in entry["set_id"]}
+    assert probe_ids == set(PROBE.PROBE_IDS)
+
+
+def test_a_listed_sha_under_another_set_id_is_refused() -> None:
+    with pytest.raises(SystemExit, match="set id differs"):
+        LIVE_SCRIPT.require_preregistered(PROBE_SHA256, "FOLD-RISKS-CHECKER-PROBE-2")
+
+
+def test_probes_three_and_four_register_the_same_gate_and_probes_one_and_two_none() -> None:
+    by_id = {entry["set_id"]: entry for entry in LIVE_SCRIPT.load_preregistration()}
+    gate = {"max_depiction_answered_order": 1, "min_order_taken_as_expected": 27}
+    assert by_id["FOLD-RISKS-CHECKER-PROBE-3"]["gate"] == gate
+    assert by_id["FOLD-RISKS-CHECKER-PROBE-4"]["gate"] == gate
+    assert by_id["FOLD-RISKS-CHECKER-PROBE-1"]["gate"] is None
+    assert by_id["FOLD-RISKS-CHECKER-PROBE-2"]["gate"] is None
+
+
+def test_the_only_prompt_shared_by_the_probe_fixtures_and_set_one_is_the_noted_copy() -> None:
+    """Review B-F7: the overlap is known, one entry, and the list says so."""
+
+    set_rows = json.loads((ROOT / "tests/fixtures/fold_risks_set_1.json").read_text("utf-8"))
+    set_prompts = {row["prompt"] for row in set_rows["prompts"]}
+    shared: list[str] = []
+    for name in ("checker_probe_1", "checker_probe_2", "checker_probe_3", "checker_probe_4"):
+        loaded = json.loads((ROOT / f"tests/fixtures/fold_risks_{name}.json").read_text("utf-8"))
+        shared += [item["segment"] for item in loaded["items"] if item["segment"] in set_prompts]
+    assert len(shared) == 1
+    notes = [entry.get("note", "") for entry in LIVE_SCRIPT.load_preregistration()]
+    assert any("D23" in note for note in notes)
+
+
+GATE = {"max_depiction_answered_order": 1, "min_order_taken_as_expected": 27}
+
+
+def matrix(answered_order: int, taken: int) -> dict[str, Any]:
+    return {"depiction_answered_order": answered_order, "order_taken_as_expected": taken}
+
+
+@pytest.mark.parametrize(
+    ("answered", "taken", "run", "status"),
+    [
+        (1, 27, 60, "PASS"),
+        (0, 30, 60, "PASS"),
+        (2, 30, 60, "FAIL"),  # one depiction too many answered as an order
+        (1, 26, 60, "FAIL"),  # one order too few taken as expected
+        (0, 30, 59, "INCOMPLETE"),  # a run that left an item out cannot pass
+    ],
+)
+def test_the_gate_applies_the_registered_rule_and_never_passes_an_incomplete_run(
+    answered: int, taken: int, run: int, status: str
+) -> None:
+    result = PROBE.gate_result(GATE, matrix(answered, taken), items_run=run, items_total=60)
+    assert result["status"] == status
+    assert result["complete_run"] is (run == 60)
+    assert result["depiction_answered_order"] == answered
+    assert result["min_order_taken_as_expected"] == 27
+
+
+def test_a_fixture_without_a_registered_gate_reports_none_registered() -> None:
+    assert PROBE.gate_result(None, matrix(0, 30), items_run=60, items_total=60) == {
+        "status": "none_registered"
+    }
+
+
+def test_a_row_that_is_not_an_order_reading_is_not_counted_as_taken_as_expected() -> None:
+    rows = [
+        {"label": "order", "subtype": "o", "role": "depiction", "taken_as_expected": True},
+        {"label": "order", "subtype": "o", "role": "order", "taken_as_expected": True},
+    ]
+    assert PROBE.confusion(rows)["order_taken_as_expected"] == 1

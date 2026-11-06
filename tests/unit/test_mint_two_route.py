@@ -171,6 +171,7 @@ async def counted_harness(
             provider_id="qwen-requirement-planner",
             attempts=(),
             max_atomic_excerpt_units=max_atomic_excerpt_units,
+            order_verdicts=None,
         )
 
     monkeypatch.setattr(fork_module, "request", prompted)

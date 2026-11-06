@@ -510,7 +510,7 @@ class QwenAuditService:
                         prompt=prompt,
                         images=invocation.images,
                         owner_run_id=request_id,
-                        validator=lambda payload: AuditPlan.validate_payload(
+                        validator=lambda payload: AuditPlan.validate_model_reply(
                             payload,
                             context=context,
                         ),

@@ -1924,6 +1924,93 @@ def test_the_fold_check_flag_is_off_by_default_on_the_command_line() -> None:
     assert arm.fold_check is False
 
 
+PASSING_RECORD = {
+    "probe_id": vfp.FOLD_GATE_PROBE_ID,
+    "probe_sha256": vfp.FOLD_GATE_PROBE_SHA256,
+    "route": "local",
+    "stopped": None,
+    "gate": {"status": "PASS", "complete_run": True},
+}
+RECORD_PATH = "runs/vast/test/fold-check-probe-4-27b/results.json"
+
+
+def _write_record(project: Path, record: object, relative: str = RECORD_PATH) -> None:
+    target = project / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(record), encoding="utf-8", newline="\n")
+
+
+def test_the_probe_four_identity_the_render_gate_pins_is_the_registered_fixture() -> None:
+    listed = json.loads((ROOT / "tests/fixtures/fold_risks_preregistered.json").read_text("utf-8"))
+    entry = next(item for item in listed["fixtures"] if item["set_id"] == vfp.FOLD_GATE_PROBE_ID)
+    assert entry["sha256"] == vfp.FOLD_GATE_PROBE_SHA256
+    path = ROOT / entry["file"]
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == vfp.FOLD_GATE_PROBE_SHA256
+
+
+def test_a_complete_passing_probe_four_record_lets_the_fold_check_render(project: Path) -> None:
+    _write_record(project, PASSING_RECORD)
+    assert vfp.require_passing_fold_gate(project, RECORD_PATH)["gate"]["status"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"probe_id": "FOLD-RISKS-CHECKER-PROBE-3"},  # another probe
+        {"probe_sha256": "0" * 64},  # the pinned file is not the one that ran
+        {"route": "claude"},  # not the local checker the rental serves
+        {"stopped": "call cap reached"},
+        {"gate": {"status": "FAIL", "complete_run": True}},
+        {"gate": {"status": "INCOMPLETE", "complete_run": False}},
+        {"gate": {"status": "PASS", "complete_run": False}},
+        {"gate": {"status": "none_registered"}},
+        {"gate": None},
+    ],
+)
+def test_a_record_that_is_not_a_complete_passing_probe_four_run_refuses_the_render(
+    project: Path, change: dict[str, Any]
+) -> None:
+    _write_record(project, {**PASSING_RECORD, **change})
+    with pytest.raises(FlowProfileError, match="not a complete, passing"):
+        vfp.require_passing_fold_gate(project, RECORD_PATH)
+
+
+def test_a_missing_unreadable_or_misplaced_record_refuses_the_render(project: Path) -> None:
+    with pytest.raises(FlowProfileError, match="needs --fold-check-record"):
+        vfp.require_passing_fold_gate(project, None)
+    with pytest.raises(FlowProfileError, match="unreadable"):
+        vfp.require_passing_fold_gate(project, RECORD_PATH)
+    (project / RECORD_PATH).parent.mkdir(parents=True, exist_ok=True)
+    (project / RECORD_PATH).write_text("not json", encoding="utf-8")
+    with pytest.raises(FlowProfileError, match="unreadable"):
+        vfp.require_passing_fold_gate(project, RECORD_PATH)
+    _write_record(project, [PASSING_RECORD])  # a JSON list is no record
+    with pytest.raises(FlowProfileError, match="not a complete, passing"):
+        vfp.require_passing_fold_gate(project, RECORD_PATH)
+    _write_record(project, PASSING_RECORD, "docs/results.json")
+    with pytest.raises(FlowProfileError):  # only a file under runs/ counts
+        vfp.require_passing_fold_gate(project, "docs/results.json")
+
+
+def test_the_command_line_renders_with_the_fold_check_only_on_a_passing_record(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _with_fold_overlay(project)
+    _reports(project, _spec())
+    base = ["--project-root", str(project), "render", "--run-dir", RUN_DIR, "--flow", "edit"]
+    base += ["--base-config", BASE_CONFIG]
+    assert vfp.main([*base, "--fold-check"]) == 2  # the flag alone no longer switches the check
+    assert "--fold-check-record" in capsys.readouterr().err
+    assert vfp.main([*base, "--fold-check-record", RECORD_PATH]) == 2  # a record alone is refused
+    assert "only goes with --fold-check" in capsys.readouterr().err
+    _write_record(project, {**PASSING_RECORD, "gate": {"status": "FAIL", "complete_run": True}})
+    assert vfp.main([*base, "--fold-check", "--fold-check-record", RECORD_PATH]) == 2
+    _write_record(project, PASSING_RECORD)
+    capsys.readouterr()
+    assert vfp.main([*base, "--fold-check", "--fold-check-record", RECORD_PATH]) == 0
+    assert '"fold_check": "cross_check"' in capsys.readouterr().out
+
+
 def test_no_document_or_arm_of_the_committed_spec_lists_the_fold_check_overlay() -> None:
     spec = _spec()
     listed = {overlay for doc in spec.documents.values() for overlay in doc.overlays}

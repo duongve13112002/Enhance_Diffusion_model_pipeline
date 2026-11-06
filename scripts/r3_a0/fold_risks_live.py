@@ -13,8 +13,15 @@ working directory, and must stay inside it.
 Routes: ``local`` (``allow_cloud`` False, no paid call possible) and ``claude`` (primary planner
 profile, ``allow_cloud`` True): the call ledger is read before every case and the run stops
 before a case that could exceed ``--max-calls`` (a validated command-line value, no source
-ceiling). Output: ``results.json`` (a local diagnostic file of our own pre-registered prompts)
-and the gate numbers G1, G3, G4 of the task file. Nothing here decides adoption.
+ceiling, and never above the profile's own planner window). The ledger is the file named by the
+loaded profile's ``claude.ledger.path``, never a second argument. The fixture's sha256 must be in
+the committed list ``tests/fixtures/fold_risks_preregistered.json`` and is written to the run
+record and the ledger window before the first call. Output: ``results.json`` and
+``preregistration.json``. ``results.json`` holds the full system and user text and the raw reply
+of every call, an exception to the spans-only rule of the planner observation records: the prompts
+are our own pre-registered fixtures, the file lives under the git-ignored ``runs/`` and carries
+no credential. It also holds the gate numbers G1, G3, G4 of the task file. Nothing here decides
+adoption.
 """
 
 from __future__ import annotations
@@ -28,6 +35,7 @@ import statistics
 import sys
 import time
 from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -48,12 +56,15 @@ class ScriptPaths(NamedTuple):
     root: Path
     profile: Path
     set_file: Path
-    claude_ledger: Path
     out: Path
 
 
 def resolve_paths(args: argparse.Namespace) -> ScriptPaths:
-    """Resolve each path argument against the project root, never the working directory."""
+    """Resolve each path argument against the project root, never the working directory.
+
+    The call ledger is not an argument: it is the file the loaded profile's provider books into
+    (``claude_ledger_path``), so the cap and the booking cannot name two different files.
+    """
 
     try:
         root = args.project_root.resolve(strict=True)
@@ -61,11 +72,62 @@ def resolve_paths(args: argparse.Namespace) -> ScriptPaths:
             root,
             resolve_in_root(root, args.profile),
             resolve_in_root(root, args.set_file),
-            resolve_in_root(root, args.claude_ledger),
             resolve_in_root(root, args.out),
         )
     except (OSError, ValueError) as error:
         raise SystemExit(f"path argument refused: {error}") from error
+
+
+PREREGISTRATION_LIST = (
+    Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "fold_risks_preregistered.json"
+)
+
+
+def load_preregistration() -> list[dict[str, Any]]:
+    """The committed list of pre-registered fixtures (set id, sha256, kind and optional gate)."""
+
+    return list(json.loads(PREREGISTRATION_LIST.read_text(encoding="utf-8"))["fixtures"])
+
+
+def require_preregistered(sha256: str, set_id: str) -> dict[str, Any]:
+    """The list entry of a fixture, refused unless this exact sha256 is committed for ``set_id``.
+
+    Runs before any call: a fixture edited or invented after the fact has no committed entry.
+    """
+
+    for entry in load_preregistration():
+        if entry["sha256"] == sha256:
+            if entry["set_id"] != set_id:
+                raise SystemExit("the fixture's set id differs from its pre-registered entry")
+            return entry
+    raise SystemExit("the fixture is not in the committed pre-registration list")
+
+
+def record_preregistration(
+    entry: dict[str, Any], *, out: Path, ledger_path: Path | None, route: str
+) -> dict[str, Any]:
+    """Write the fixture sha256 into the run record and the ledger window, before the first call.
+
+    ``out/preregistration.json`` is the run record's first file; ``<ledger>.preregistration.jsonl``
+    is appended once per run, so a window lists every fixture that spent its calls (route local
+    has no ledger and writes the run record only). Both carry a wall-clock stamp.
+    """
+
+    record = {
+        "set_id": entry["set_id"],
+        "sha256": entry["sha256"],
+        "route": route,
+        "recorded_utc": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(record, sort_keys=True, ensure_ascii=False)
+    (out / "preregistration.json").write_text(line + "\n", encoding="utf-8", newline="\n")
+    if ledger_path is not None:
+        sidecar = ledger_path.with_name(ledger_path.name + ".preregistration.jsonl")
+        sidecar.parent.mkdir(parents=True, exist_ok=True)  # a fresh window has no directory yet
+        with sidecar.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(line + "\n")
+    return record
 
 
 def load_set(path: Path, expected_sha256: str) -> list[dict[str, Any]]:
@@ -76,7 +138,40 @@ def load_set(path: Path, expected_sha256: str) -> list[dict[str, Any]]:
     loaded = json.loads(path.read_text(encoding="utf-8"))
     if loaded.get("set_id") != SET_ID:
         raise SystemExit(f"not the {SET_ID} file")
+    require_preregistered(expected_sha256, SET_ID)
     return list(loaded["prompts"])
+
+
+def claude_ledger_path(resolved: Any) -> Path | None:
+    """The ledger file the profile's Claude provider books into (``claude.ledger.path``)."""
+
+    from image_correction.claude_capabilities import resolve_claude_storage
+
+    claude = resolved.settings.claude
+    if claude is None:
+        return None
+    return resolve_claude_storage(resolved.project_paths, claude)["claude_call_ledger"]
+
+
+def planner_call_ceiling(ledger: Any) -> int | None:
+    """The lowest planner-role call limit of the profile's ledger window (``None``: no limit)."""
+
+    limits = [
+        value
+        for value in (ledger.max_successful_calls, ledger.role_limits.planner)
+        if value is not None
+    ]
+    return min(limits) if limits else None
+
+
+def require_cap_within_window(max_calls: int, ledger: Any) -> None:
+    """``--max-calls`` repeats a number the profile's window already holds: it may not exceed it."""
+
+    ceiling = planner_call_ceiling(ledger)
+    if ceiling is not None and max_calls > ceiling:
+        raise SystemExit(
+            f"--max-calls {max_calls} exceeds the profile's planner window of {ceiling} calls"
+        )
 
 
 def verb_span(row: dict[str, Any]) -> Span | None:
@@ -253,6 +348,42 @@ def checker_ms_per_job(row: dict[str, Any]) -> int | None:
     return None if not times or None in times else sum(times)
 
 
+def offline_check_attempts(verdicts: Any) -> tuple[Any, ...]:
+    """The attempt evidence a ledger needs to name the checker reply an offline fold relied on.
+
+    The offline fold re-runs the production binding on a recorded reply; a ledger refuses a fold
+    whose checker digest no attempt completed, so the recorded reply is entered as one completed
+    check of a labelled offline attempt (no provider is called, nothing is invented: the digest is
+    the recorded reply's own).
+    """
+
+    from image_correction.requirement_ledger import (
+        OrderCheckEvidence,
+        PlannerAttemptEvidence,
+        PlannerAttemptKind,
+        PlannerAttemptOutcome,
+    )
+
+    if verdicts is None or verdicts.response_sha256 is None:
+        return ()
+    return (
+        PlannerAttemptEvidence(
+            provider_id="fold-risks-offline",
+            model_id="recorded-reply",
+            attempt=PlannerAttemptKind.NORMAL,
+            outcome=PlannerAttemptOutcome.SUCCEEDED,
+            response_sha256=verdicts.response_sha256,
+            order_check=OrderCheckEvidence(
+                outcome="completed",
+                candidates=max(1, len(verdicts.verdicts)),
+                confirmed=sum(item.role == "order" for item in verdicts.verdicts.values()),
+                response_sha256=verdicts.response_sha256,
+                elapsed_ms=0,
+            ),
+        ),
+    )
+
+
 def analyse_case(
     row: dict[str, Any],
     envelope: PromptEnvelope,
@@ -306,14 +437,15 @@ def analyse_case(
         "payload": payload,
         "extraction_method": ExtractionMethod.LOCAL,
         "provider_id": "fold-risks-offline",
-        "attempts": (),
         "max_atomic_excerpt_units": max_atomic_excerpt_units,
         "min_blocking_uncovered_run_units": min_blocking_uncovered_run_units,
         "max_uncovered_unit_fraction": max_uncovered_unit_fraction,
         "edit_instruction": True,
     }
-    flag_only = ledger_from_planner_payload(**arguments, order_verdicts=None)
-    checked = ledger_from_planner_payload(**arguments, order_verdicts=verdicts)
+    flag_only = ledger_from_planner_payload(**arguments, attempts=(), order_verdicts=None)
+    checked = ledger_from_planner_payload(
+        **arguments, attempts=offline_check_attempts(verdicts), order_verdicts=verdicts
+    )
     verb = verb_span(row)
 
     def dropped(ledger: Any) -> list[Span]:
@@ -415,10 +547,10 @@ def count_flagged(rows: list[dict[str, Any]]) -> int:
     return sum(any(c["on_labelled_verb"] for c in r["analysis"]["candidates"]) for r in rows)
 
 
-def ledger_counts(ledger: Path, settings: Any) -> dict[str, int]:
+def ledger_counts(ledger: Path | None, settings: Any) -> dict[str, int]:
     from image_correction.claude_call_ledger import read_ledger_state_counts
 
-    if settings is None:
+    if settings is None or ledger is None:
         return {}
     counts = read_ledger_state_counts(ledger, settings)
     return {f"{role}/{state}": total for (role, state), total in counts.items()}
@@ -426,7 +558,7 @@ def ledger_counts(ledger: Path, settings: Any) -> dict[str, int]:
 
 async def run(args: argparse.Namespace) -> int:
     paths = resolve_paths(args)
-    root, out, ledger_path = paths.root, paths.out, paths.claude_ledger
+    root, out = paths.root, paths.out
 
     import image_correction
     from image_correction.config import load_runtime_settings
@@ -454,6 +586,8 @@ async def run(args: argparse.Namespace) -> int:
         raise SystemExit("the set has no images: the profile must not attach the source image")
     claude = settings.claude
     ledger_settings = None if claude is None else claude.ledger
+    # The cap counts the file the provider books into, taken from the profile, never typed.
+    ledger_path = claude_ledger_path(resolved)
     claude_primary = bool(claude and claude.enabled and claude.roles.planner_primary.enabled)
     if args.route == "local":
         if claude_primary:
@@ -464,18 +598,28 @@ async def run(args: argparse.Namespace) -> int:
             raise SystemExit("route claude needs claude.roles.planner_primary and allow_cloud")
         if claude.roles.planner_primary.repair_attempts != 0:
             raise SystemExit("route claude must make one planner call per case (repair_attempts 0)")
+        require_cap_within_window(args.max_calls, claude.ledger)
         allow_cloud = True
     if args.concurrency > planner_settings.max_concurrent_requests:
         raise SystemExit("--concurrency exceeds requirement_planner.max_concurrent_requests")
 
     runtime = requirement_audit_runtime_from_settings(resolved)
     stamp = out.name
+    # The fixture is on record (run record and ledger window) before the first call.
+    preregistration = record_preregistration(
+        require_preregistered(args.set_sha256, SET_ID),
+        out=out,
+        ledger_path=ledger_path if args.route == "claude" else None,
+        route=args.route,
+    )
     report: dict[str, Any] = {
         "label": "fold-risks live arm, not a qualification",
         "arm": args.arm,
         "route": args.route,
         "set_id": SET_ID,
         "set_sha256": args.set_sha256,
+        "preregistration": preregistration,
+        "claude_ledger": None if ledger_path is None else str(ledger_path),
         "image_correction": str(Path(image_correction.__file__).resolve()),
         "profile": str(paths.profile),
         "profile_sha256": sha256_file(paths.profile),
@@ -556,6 +700,9 @@ async def run(args: argparse.Namespace) -> int:
             after = ledger_counts(ledger_path, ledger_settings)
             row["claude_calls"] = sum(after.values()) - sum(before.values())
             calls_used += row["claude_calls"]
+            if args.route == "claude" and not (ledger_path is not None and ledger_path.exists()):
+                # A missing file reads as zero calls: stop instead of running uncounted.
+                stop_reason = "the profile's call ledger file is absent after a case"
             if args.route == "local" and row["claude_calls"]:
                 stop_reason = "a cloud call was recorded on the local route"
             print(
@@ -607,7 +754,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cases", nargs="+", help="case ids (required for route claude)")
     parser.add_argument("--max-calls", type=int, default=0, help="route claude: paid-call cap")
     parser.add_argument("--concurrency", type=int, required=True)
-    parser.add_argument("--claude-ledger", type=Path, required=True)
     parser.add_argument("--gpu-sample-seconds", type=float, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)

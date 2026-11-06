@@ -17,6 +17,7 @@ from pydantic import (
     PlainSerializer,
     StrictBool,
     StrictFloat,
+    ValidationError,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -110,6 +111,9 @@ EDITOR_PLACED_SCHEMA_VERSION: Literal["0.6"] = "0.6"
 
 # Protocol-bound: the wire version that admits a ``count`` selection (F2, decision 295).
 COUNT_SELECTION_SCHEMA_VERSION: Literal["0.7"] = "0.7"
+# Plan fields only the application sets (hidden from the model-facing schema); a VLM reply that
+# names one is refused by ``AuditPlan.validate_model_reply`` (protocol-bound: the wire contract).
+APPLICATION_OWNED_PLAN_FIELDS: Final = frozenset({"edit_job"})
 # Protocol-bound refusal name (decision 303b): two counted removals of one target.
 COUNT_REMOVAL_SAME_ENTITY: Final = "count_removal_same_entity"
 
@@ -1006,6 +1010,27 @@ def _validate_count_regions(plan: _PlanData) -> None:
 
 class AuditPlan(_PlanData):
     """An executable plan whose contextual placement permission was checked."""
+
+    @classmethod
+    def validate_model_reply(cls, payload: object, *, context: AuditPlanValidationContext) -> Self:
+        """Validate a plan a VLM replied with: the application-owned fields are refused.
+
+        ``edit_job`` is set by the application only (it gates the replaced-entity exemption), so a
+        reply naming it fails like any field outside the model-facing schema (``extra_forbidden``,
+        repairable). Application-assembled and stored plans use ``validate_payload``.
+        """
+
+        if isinstance(payload, Mapping):
+            owned = sorted(APPLICATION_OWNED_PLAN_FIELDS & payload.keys())
+            if owned:
+                raise ValidationError.from_exception_data(
+                    cls.__name__,
+                    [
+                        {"type": "extra_forbidden", "loc": (name,), "input": payload[name]}
+                        for name in owned
+                    ],
+                )
+        return cls.validate_payload(payload, context=context)
 
     @classmethod
     def model_json_schema(cls, *args: Any, **kwargs: Any) -> dict[str, Any]:

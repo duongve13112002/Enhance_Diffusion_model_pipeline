@@ -699,10 +699,116 @@ No 2B/laptop path reaches `cross_check` by default: `dev.yaml` and every `*8gb*`
 
 Nothing of mine remains under `.tmp/` (scratch removed); the leftovers of the V03 turn listed above are unchanged. Pool 563: 246 of 1000 used, this task made no model call. The two new overlays and the new test file are untracked: the PM adds them with the commit; before that the tracked-tree sweeps cannot see them (checked by injection, above).
 
-## AUTO PROGRESS 2026-11-06T05:36:42+07:00 (PreCompact, trigger=auto)
+## Fix round 1 (2026-11-06; T-FOLD-RISKS fix round, decision 568; R-261, R-236; decisions 562, 563, 569, 570; no model call)
+
+Step 0 (decision 336): the PM's brief is the plan (findings of reviews A and B grouped into classes R1-R4, a class sweep, the test sets); nothing here needs a product-semantics answer, so it was executed directly as the V03 and Adoption briefs were. Finish line: every finding of A (F1-F4) and B (F1-F9) has a row below; both surviving mutants die.
+
+### Plain statement on the evidence (review B-F4)
+
+**G1, G3 and G4 did not discriminate in the V03 draw** (flag-only also dropped 0 of 5 `D` verbs, the checked fold is a subset of the flag-only fold, the checker changed no fold, and the pre-registered G4 comparison V21 vs V22 at 0.4 was replaced by "checked vs flag-only" and is `not_run`). **The adoption rests on probe 4 alone** (0 of 30 depictions answered `order`; 29 of 30 orders taken; rule-of-three upper bound about 10%). `docs/note/R3-vast-round-plan.md` section 10a now says the same.
+
+### Fix round 1: findings (worker 1 wrote the code, the finish worker verified and completed this record; the worktree is uncommitted, the PM commits)
+
+| Finding | Class | Fix | Test (all in the worktree) |
+|---|---|---|---|
+| A-F1 (P3) `edit_job` changes ledger and plan bytes with the check `off` | R2 | **Decision: keep the marker, omit it when unset.** The marker is the third binding of decision 562's two-key design (fold check mode, fold digest) and gates the replaced-entity exemption on every edit job whatever the check mode, so it cannot depend on `edit_fold_check`. Generation ledgers and plans omit it (`edit_job` is `None`, key absent), so their bytes and every digest pin and golden stay as they were (the digest-pin suites passed unchanged). Only edit-job ledgers differ from base, by exactly the one key. Stored plans without the marker lose the exemption (fail closed, more review, as review A noted) | `test_fold_risks_fix1.py`: `test_an_edit_job_ledger_carries_the_marker_whatever_the_check_mode` (check off and cross_check), `test_a_generation_ledger_omits_the_marker_so_its_bytes_are_unchanged`, `test_the_marker_is_part_of_the_ledger_digest` |
+| A-F2 (P3) a model-emitted plan may carry `edit_job` | R2 | `AuditPlan.validate_model_reply` refuses every field of `APPLICATION_OWNED_PLAN_FIELDS` (`edit_job`) as `extra_forbidden` (repairable), used by `audit_service` STAGE_FULL_AUDIT; application-assembled and stored plans keep `validate_payload` | `test_a_model_reply_naming_the_edit_job_marker_is_refused_as_an_extra_field`, `..._without_the_marker_validates_and_carries_none`, `test_an_application_assembled_plan_may_carry_the_marker`, `test_a_non_mapping_reply_fails_like_before`, `test_the_owned_fields_are_exactly_the_fields_the_model_facing_schema_hides`, `test_the_full_audit_stage_validates_a_reply_through_the_model_reply_boundary` |
+| A-F3 (P3) `None` means off and forgot | R2 | `order_verdicts` / `order_check` are required keywords in `ledger_from_planner_payload`, `fold_edit_fragments`, `bind_merged_plan` and `MergedVlmService`; about 47 test call sites say `None` explicitly | `test_the_order_check_argument_has_no_default` (4 targets), `test_omitting_the_verdicts_is_a_type_error_not_a_silent_flag_only_fold` |
+| A-F4 (P3) fold digest never checked against the evidence | R2 | `RequirementLedger` validator: a fragment's `order_check_sha256` must equal the `response_sha256` of a completed `order_check` in the attempts; with a completed check every `edit_verb_event` fragment must name it. Offline `analyse_case` enters the recorded reply as one labelled completed check (`offline_check_attempts`; no provider call) | `test_a_checked_fold_with_its_attempt_evidence_revalidates`, `test_a_fragment_naming_a_digest_no_attempt_completed_is_refused`, `..._with_no_attempt_at_all_is_refused`, `test_a_check_that_did_not_complete_cannot_back_a_fragment`, `test_an_event_dropped_after_a_completed_check_must_name_it`, `test_the_flag_only_fold_names_no_digest_and_needs_no_attempt` |
+| B-F1 (P2) cap counts an operator-named ledger | R1 | `--claude-ledger` removed from probe and live; `claude_ledger_path(resolved)` derives the file from the loaded profile (`claude.ledger.path` via `resolve_claude_storage`); `--max-calls` may not exceed the profile's planner window (`require_cap_within_window`); a ledger file absent after a call/case stops the run (a missing file read as zero calls before) | `test_the_ledger_is_never_an_argument_and_an_unknown_route_is_refused` (live), `test_a_cap_above_the_profile_window_is_refused_before_any_call` (both scripts), `test_the_claude_loop_stops_when_the_profile_ledger_file_is_absent_after_a_case` / `..._after_a_call`, probe test for `--claude-ledger` / `--ledger` refusal |
+| B-F2 (P2) no test drives the paid-call loops | R3 | Loop-driving tests with a labelled double provider and a patched `ledger_counts`: stop at the cap, run every item while each fits, +2 reservation per live case, one booked call per check, absent ledger, local route sends no call | live: `test_the_claude_loop_stops_when_one_more_case_could_pass_the_cap`, `..._runs_every_case_while_each_one_fits_the_cap`, `test_the_local_loop_stops_on_a_cloud_call_and_sends_none`; probe: `test_the_claude_loop_stops_before_a_call_the_cap_no_longer_allows`, `..._counts_one_booked_call_per_check_and_runs_every_item` |
+| B-F3 (P3) pre-registration only by mtimes | R4 | `tests/fixtures/fold_risks_preregistered.json` lists the four probe fixtures and set 1 (set id, sha256, gate); both scripts refuse an unlisted sha256 (or a listed one under another set id) before the profile is read, and write sha256, set id, route and UTC stamp to `<out>/preregistration.json` and (claude route) `<ledger>.preregistration.jsonl` before the first call. **Process rule:** a new fixture is committed to this list before its first paid call | `test_an_unlisted_set_is_refused_before_the_profile_is_read`, `test_a_fixture_outside_the_committed_list_is_refused_before_any_profile_is_read`, `test_every_listed_fixture_matches_its_file_and_names_its_set_id`, `test_a_listed_sha_under_another_set_id_is_refused` |
+| B-F4 (P3) G1/G3/G4 do not discriminate | docs | Plain statement above; section 10a of the round plan | docs only |
+| B-F5 (P3) scorer ignores `role == "order"` | R2 | `confusion` requires `role == "order"` for `order_taken_as_expected` | `test_a_row_that_is_not_an_order_reading_is_not_counted_as_taken_as_expected` |
+| B-F6 (P3) L40S gate by hand | R1 | The probe writes `gate` (`PASS`/`FAIL`/`INCOMPLETE`, from the listed thresholds) into `results.json` and prints `GATE`; `vast_flow_profile render|render-arm --fold-check` needs `--fold-check-record` (a `runs/...` results.json) and refuses unless it is probe 4 by pinned sha256, route `local`, not stopped, gate `PASS`, complete run | `test_the_gate_applies_the_registered_rule_and_never_passes_an_incomplete_run`, `test_a_fixture_without_a_registered_gate_reports_none_registered`, `test_probes_three_and_four_register_the_same_gate_and_probes_one_and_two_none`; `test_vast_flow_profile.py`: `test_the_probe_four_identity_the_render_gate_pins_is_the_registered_fixture`, `test_a_complete_passing_probe_four_record_lets_the_fold_check_render`, `test_a_record_that_is_not_a_complete_passing_probe_four_run_refuses_the_render`, `test_a_missing_unreadable_or_misplaced_record_refuses_the_render`, `test_the_command_line_renders_with_the_fold_check_only_on_a_passing_record` |
+| B-F7 (P3) probe 2 D23 copies set-1 `ar-D3` | note | Recorded as a `note` on the probe-2 entry of the pre-registration list; a test pins that it is the only shared prompt | `test_the_only_prompt_shared_by_the_probe_fixtures_and_set_one_is_the_noted_copy` |
+| B-F8 (P3) pool arithmetic overcounts | note | Pool 563 stated as **246 of 1000 used, a conservative overcount**: it includes the 43 calls of the first window, which Step-0 Q4 attributed to the 50-call A/B allowance, not to the pool; the true pool use is at most 203. No call was made in this round | record only |
+| B-F9 (P3) records hold full prompt text and raw replies | note | The exception to the spans-only rule of the planner observation records is stated in the module docstrings of `fold_risks_live.py` and `fold_risks_probe.py` (our own pre-registered fixtures, git-ignored `runs/`, no credential) | docstring |
+| Cleanup list | hygiene | Added the worktree's `.tmp/r3-fold-risks/` (below) | n/a |
+| Found by this verification (not a review finding) | test | `test_merged_vlm_escalation_config.py::test_every_committed_profile_with_a_claude_block_declares_the_role_off` failed with `KeyError: 'roles'` on the overlay `haiku-planner-fold-check.example.yaml` committed with T-FOLD-ADOPT (91ee0459); it switches the whole escalation off like the planner-effort fragment. The test now treats it as that shape (`FOLD_CHECK_OVERLAY`) | the same test, passes in call 2 |
+
+### Class sweep (sibling sites checked; the PM's four classes)
+
+| Class | Sites checked | Result |
+|---|---|---|
+| R1 duplicated value, CLI vs profile | `fold_risks_probe.py` and `fold_risks_live.py` arguments: `--profile` (the source), `--route` (checked against the profile: claude needs `planner_primary` and `allow_cloud`, local refuses a Claude primary), `--max-calls` (capped by the profile window), ledger path (removed, derived), evidence directory (not an argument; the profile's), `--revision` (probe: validated by `render_order_check`, no profile counterpart), `--concurrency` (checked against `max_concurrent_requests`), `--arm`, `--out`, `--gpu-sample-seconds`, `--set-sha256` / `--probe-sha256` (now also bound to the committed list). `fold_risks_profiles.py` `--max-calls` / `--window` / `--base-profile` *generate* the profile, so they are the source, not a duplicate. `common.py` has no argument parser. Model id: both scripts read it from the loaded profile | done |
+| R1 sibling outside the brief's files | `planner_only.py:352` (`--claude-ledger`, required) and the other `r3_a0` harnesses that review B named share the shape | **not changed** (outside `fold_risks_*` and `common.py`); a separate task if the PM wants it |
+| R2 caller-supplied data sets a code-owned binding | `AuditPlan.edit_job` (fixed), `RequirementLedger.edit_job` (stored ledgers; a stored ledger is application data, not a model reply), `CorrectionRequest.edit_job` (set by the Images Edit entry only, `correction_jobs_api.py:434`), fold digest vs attempt evidence (fixed), `None`-as-off parameters in four signatures (fixed; `RequirementPlannerService.order_check_timeout_seconds` already required) | done; `APPLICATION_OWNED_PLAN_FIELDS` is the single list the next owned field joins |
+| R3 untested paid-call loops | probe claude loop, probe local loop, live claude loop (`+2` per case), live local loop; both `call_allowed`-style admission checks | tested with doubles; both survivors killed (below) |
+| R4 pre-registration | all four probe fixtures plus set 1 listed; gate thresholds for probes 3 and 4 | done; file mtimes are no longer the only evidence |
+
+### Verification (finish worker; FOREGROUND through `test_slot.py`, `.venv`, `-n 2`, private basetemp under `.tmp/r3-fold-risks/fix1b/`; no model call, no network, `ANTHROPIC_BASE_URL` unset)
+
+**Triage of the previous worker's failures (each alone):**
+
+| Test | Result | Verdict |
+|---|---|---|
+| `test_count_attestation.py::test_a_count_of_another_noun_than_the_bound_entity_keeps_g17` | passed alone twice in the worktree and once in the root checkout | not from the diff: it failed at the tail of shard o_01, which crashed with `OSError: [Errno 22]`; a load artifact of that crashed run |
+| `test_vlm_diagnostic.py::test_provenance_cancellation_waits_without_double_settlement[True]` | **failed alone twice in the worktree and once in the root checkout** (`assert await asyncio.to_thread(entered.wait, 2)` is false) | **pre-existing and environmental** (Windows; reproduces without the fold-risks change), not fixed here |
+| `test_correction_review_operator.py::test_operator_review_registers_only_current_exact_evidence` (failed in o_01 and in call 4) | passed alone twice in the worktree and once in the root, whole file serial 8 of 8 in both | flaky under parallel load, not from the diff |
+
+**Targeted calls (6, plus the triage runs):**
+
+| Call | Set | Result |
+|---|---|---|
+| 1 | `test_fold_*`, `test_ledger_fold*`, `test_requirement_ledger`, `test_requirement_planner`, `test_observation_audit`, `test_audit_plan*`, `test_vast_flow_profile`, `test_haiku_planner_fold_check_overlay`, `test_generation_retrieval_config`, `test_claude_arm_report`, `test_merged_vlm_*`, `test_planner_*` (62 files) | 2632 passed, 2 skipped, 1 failed (`test_merged_vlm_escalation_config`, fixed above) |
+| 2 | `test_merged_vlm_escalation_config`, `test_config_key_effect`, `test_json_depth`, `test_object_fit_config`, `test_call_limit_null`, `test_auto_reference_off_golden`, `test_vlm_provider_neutral` | 1072 passed |
+| 3 | `test_evidence_hash_scopes` | 96 passed |
+| 4 | the other 34 files naming `audit_service`, `validate_model_reply` or `STAGE_FULL_AUDIT` (the only consumer of the file edited last, `audit_plan.py`) | 5133 passed, 1 skipped, 1 failed (the flaky operator-review test above) |
+| 5 | mutants, scratch copy, `test_fold_risks_probe.py` + `test_fold_risks_live_analysis.py` | no verdict: the scratch copy is no git checkout, so the tracked-tree helper listed nothing (72 passed, 12 setup errors) |
+| 6 | the same mutants, scratch copy whose helper walks the copied tree (scratch-only change) | 82 passed, 2 failed (the two kills) |
+
+Earlier evidence kept (before the last edits of `audit_plan.py` and `fold_risks_live.py`, not rerun): shards `o_00w` 614, `o_03` 1207, `o_04` 2118, `o_05` 4369, `o_06` 839 passed.
+
+**Mutants (scratch copy, both survivors of review B-F2):** M1 removes the admission check of the probe's claude loop (`if not call_allowed(...)` to `if False`): **killed** by `test_fold_risks_probe.py::test_the_claude_loop_stops_before_a_call_the_cap_no_longer_allows`. M2 changes the live loop's reservation `calls_used + 2` to `+ 1`: **killed** by `test_fold_risks_live_analysis.py::test_the_claude_loop_stops_when_one_more_case_could_pass_the_cap`. Hypothesis: no property test was added or changed (`not_run`).
+
+**Lint:** `ruff check` on the 50 changed Python files: `All checks passed!`; `ruff format --check`: `50 files already formatted`. `flake8` on changed `src` and `tests`: 4 x E501 (`test_fold_order_check.py:837`, `:959`, `test_fold_risks_live_analysis.py:64`, `test_ledger_fold_classes.py:373`), all on `# type: ignore` lines that `git blame` shows as committed before this round (not changed by this diff); the CI runs `flake8 src tests`, so the PM should know. `mypy` (strict) on the six changed `src` files: no error in them; 6 errors in 3 `scripts/r3_a0` files (`common.py:310`, `fold_risks_live.py:599,601,630`, `fold_risks_probe.py:253`), union-attr patterns whose expressions exist unchanged at `HEAD` (read, mypy was not run on `HEAD`); `scripts/` is outside the project mypy scope (`files = ["src/image_correction"]`).
+
+**`not_run` (reasons):** the other importer shards (`d_01`, `d_02`, `d_07`-`d_10`, about 110 files) and the `configs/` sweep (375 files): the brief caps this turn at six targeted calls and forbids a shard sweep; no profile or config file changed (only `configs/README.md`), and the digest-pin suites, `test_config_key_effect` and the overlay test passed. The Ubuntu CI after integration is the canonical full run. Mutants beyond the two survivors: not run (call cap).
+
+### Configuration audit (fix round 1)
+
+Configuration impact: none. No key was added, removed or retyped in a profile; `--claude-ledger` left the harness command line (the value now comes from the profile), and `--fold-check-record` is a new CLI argument of the render tool, an input path (not a deployment choice).
+
+| Item | Class | Source of the value | Override test | Refusal test |
+|---|---|---|---|---|
+| Call ledger path | `configurable` (profile `claude.ledger.path`) | loaded settings | loop tests book into the profile's ledger | `--claude-ledger` / `--ledger` refused; absent file stops the run |
+| `--max-calls` | `configurable` | CLI, capped by the profile window | loop tests with caps 1-5 | cap above the planner window refused |
+| Preregistered fixture list and gate thresholds | `artifact-bound` (committed list) | `fold_risks_preregistered.json` | listed probes run | unlisted sha256, wrong set id refused |
+| `FOLD_GATE_PROBE_ID` / `FOLD_GATE_PROBE_SHA256` | `artifact-bound` | the probe-4 fixture identity | passing record renders | other probe, incomplete, failing, missing record refused |
+| `APPLICATION_OWNED_PLAN_FIELDS` | `protocol-bound` | wire contract of the model-facing plan | application plan carries the field | model reply naming it refused |
+| `edit_job: "edit-v1"` | `protocol-bound` | existing wire literal | edit-job ledger carries it | model reply and stored non-edit paths do not set it |
+| Retained literals in the changed path | none is a `defect`; the `+2` per live case is `protocol-bound` (one planner call and one checker call per case, as the loop's own stop message says) | | killed mutant M2 | |
+
+### Cleanup
+
+Removed before handoff: the mutant scratch copy, the pytest basetemps and the mypy cache under `.tmp/r3-fold-risks/`. **Left for the PM to remove (git-ignored):** the rest of the worktree's `.tmp/r3-fold-risks/` (size not measured: the previous worker's shard outputs `fix1/o_*.txt`, `d_*` lists and scripts, my `fix1b/` logs and scripts; earlier turns' logs, `g4.py`, `derive_to_root.py`), together with the earlier lists (root profiles `zz-fold-risks-haiku-probe-3`, `-probe-4`, `-e2e-v03`, the approvals `fold-risks-qwen/haiku/e2e-v03.json`, ledgers, evidence, run records, and the stray worktree `configs/evaluation/zz-fold-risks-qwen.local.yaml`). No process is left running.
+
+### Handoff
+
+- **Current status:** fix round 1 is complete in the worktree (uncommitted, 53 entries plus `test_merged_vlm_escalation_config.py`); every finding of reviews A and B has a row; both surviving mutants die; no model call.
+- **What was already done:** classes R1-R4 coded and tested, docs (10a, `configs/README.md`) updated, lint clean except four old E501 lines, targeted suites green except two failures that are not from this diff (one pre-existing environment failure, one flaky test).
+- **What the next agent must do:** the PM commits (add the untracked `tests/fixtures/fold_risks_preregistered.json` and `tests/unit/test_fold_risks_fix1.py` with the tree), then reviews the delta (single pass, decision 112); the Ubuntu CI is the full run. Decide on `planner_only.py`'s `--claude-ledger` sibling and on the four E501 lines.
+- **What must not be repeated:** no shard sweep or `-n 4`; do not rerun the probes or any model call; do not re-triage the three failures above.
+
+## AUTO PROGRESS 2026-11-06T05:54:12+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks):
   - `## r3-fold-risks`
-  - `?? tasks/R3_FOLD_RISKS_REVIEW_B.md`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/mut/scripts/r3_a0/fold_risks_probe.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/mut/scripts/r3_a0/fold_risks_live.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/mut/tests/support/tracked_configs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/tasks/R3_FOLD_RISKS_REVIEW_B.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/svc_cmp.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/fixture_checks.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/rescore_e2e.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/ledgers3.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/ledgers2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-fold-risks/.tmp/review-b/ledgers.py`
-- last assistant text: Patching the scratch copy's git-listing helper with a glob (scratch only), then re-running mutant 1.
+  - `M configs/README.md`
+  - `M docs/note/R3-vast-round-plan.md`
+  - `M scripts/r3_a0/fold_risks_live.py`
+  - `M scripts/r3_a0/fold_risks_probe.py`
+  - `M src/image_correction/audit_plan.py`
+  - `M src/image_correction/audit_service.py`
+  - `M src/image_correction/merged_vlm_service.py`
+  - `M src/image_correction/requirement_ledger.py`
+  - `M src/image_correction/requirement_planner.py`
+  - `M src/image_correction/vast_flow_profile.py`
+  - `M tasks/R3_FOLD_RISKS_TASK.md`
+  - `M tests/unit/generation_acceptance_doubles.py`
+  - `M tests/unit/ledger_fold_shapes.py`
+  - `M tests/unit/merged_vlm_service_doubles.py`
+  - `... 36 more lines`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\configs\README.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_fold_risks_live_analysis.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\docs\note\R3-vast-round-plan.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\src\image_correction\vast_flow_profile.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\scripts\r3_a0\fold_risks_probe.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\fixtures\fold_risks_preregistered.json`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\scripts\r3_a0\fold_risks_live.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tasks\R3_FOLD_RISKS_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_fold_order_replay.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-fold-risks\tests\unit\test_fold_order_check.py`
+- last assistant text: Editing the 10a section of the round plan to reflect the recorded gate and the discrimination caveat.

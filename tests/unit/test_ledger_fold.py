@@ -147,6 +147,7 @@ def test_the_job_kind_keyword_is_required_and_must_be_a_bool() -> None:
         "max_atomic_excerpt_units": 4,
         "min_blocking_uncovered_run_units": 1,
         "max_uncovered_unit_fraction": 0.34,
+        "order_verdicts": None,
     }
     with pytest.raises(TypeError, match="edit_instruction"):
         ledger_from_planner_payload(**arguments)
@@ -552,14 +553,18 @@ def test_an_event_another_item_depends_on_stays() -> None:
         max_atomic_excerpt_units=4,
     )
     event = next(item for item in bound if item.kind is RequirementKind.EVENT)
-    control, _, folded = fold_edit_fragments(original, bound, credited, max_atomic_excerpt_units=4)
+    control, _, folded = fold_edit_fragments(
+        original, bound, credited, max_atomic_excerpt_units=4, order_verdicts=None
+    )
     assert event not in control and len(folded) == 1
     dependent = replace(
         next(item for item in bound if item.kind is RequirementKind.ENTITY),
         explicit_dependencies=((event.start, event.end, RequirementKind.EVENT),),
     )
     guarded = tuple(dependent if item.kind is RequirementKind.ENTITY else item for item in bound)
-    kept, _, none = fold_edit_fragments(original, guarded, credited, max_atomic_excerpt_units=4)
+    kept, _, none = fold_edit_fragments(
+        original, guarded, credited, max_atomic_excerpt_units=4, order_verdicts=None
+    )
     assert event in kept and none == ()
 
 
