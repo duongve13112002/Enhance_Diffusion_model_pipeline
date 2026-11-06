@@ -247,6 +247,56 @@ class DriverBackend:
         except ConfigurationError:
             raise UiBackendError("runtime_profile_invalid") from None
 
+    def profile_status(self, profile: Any) -> Any:
+        """Whether every runtime and client profile a catalog entry names exists and loads, with
+        what its flows need, and which paid providers the loaded profiles can spend through.
+
+        Nothing is started and no service is contacted: this reads the profile files only. A
+        profile that is missing or invalid gives a fixed reason code, never a path."""
+
+        from image_correction.config import ConfigurationError
+        from image_correction.correction_http_client import load_correction_http_client_settings
+        from image_correction.generation_http_client import load_generation_http_client_settings
+        from image_correction.test_ui.paid_surfaces import (
+            PaidSurfaceUnreadableError,
+            runtime_paid_providers,
+        )
+        from image_correction.test_ui.runs import ProfileStatus
+
+        providers: set[str] = set()
+        try:
+            if "generation" in profile.flows or "generate_edit" in profile.flows:
+                resolved, _config = self._resolved(profile, profile.generation_runtime_profile)
+                pipeline = resolved.settings.generation_pipeline
+                if pipeline is None or not pipeline.enabled:
+                    return ProfileStatus("generation_pipeline_disabled", frozenset())
+                load_generation_http_client_settings(self._paths, profile.generation_client_config)
+                providers |= runtime_paid_providers(
+                    resolved.settings, cloud_requested=profile.allow_cloud
+                )
+            if "edit" in profile.flows or "generate_edit" in profile.flows:
+                resolved, _config = self._resolved(profile, profile.edit_runtime_profile)
+                correction = resolved.settings.correction
+                pipeline = resolved.settings.generation_pipeline
+                if correction is None or not correction.service.enabled:
+                    return ProfileStatus("correction_service_disabled", frozenset())
+                if pipeline is not None and pipeline.enabled:
+                    return ProfileStatus("edit_plan_needs_correction_profile", frozenset())
+                if correction.review.mode != "automatic":
+                    return ProfileStatus("edit_review_mode_not_automatic", frozenset())
+                load_correction_http_client_settings(self._paths, profile.edit_client_config)
+                providers |= runtime_paid_providers(
+                    resolved.settings,
+                    cloud_requested=profile.edit_policy.get("allow_cloud") is True,
+                )
+        except UiBackendError as error:
+            return ProfileStatus(error.code, frozenset())
+        except PaidSurfaceUnreadableError as error:
+            return ProfileStatus(error.code, frozenset())
+        except (ConfigurationError, OSError, ValueError):
+            return ProfileStatus("client_config_invalid", frozenset())
+        return ProfileStatus(None, frozenset(providers))
+
     def _outcome(self, run_id: str, case_id: str, exit_code: int) -> Any:
         from image_correction.test_ui.runs import StageOutcome
 
@@ -342,8 +392,9 @@ class DriverBackend:
                 generator_prompt=view.generator_prompt,
                 enhanced_prompt=view.enhanced_prompt,
             )
-        except OSError:
-            return  # a convenience copy: a full disk never fails the run
+        except (OSError, ValueError):
+            # A convenience copy: a full disk or an unstorable text never fails the run.
+            return
 
     async def edit(
         self, profile: Any, *, run_id: str, case_id: str, prompt: str, source: Any
@@ -394,8 +445,11 @@ class DriverBackend:
                     "client_config": client_file.relative_to(self._paths.root).as_posix(),
                     "client_config_sha256": hashlib.sha256(client_file.read_bytes()).hexdigest(),
                     "service_id": client_settings.expected_service_id,
-                    # The edit route reports no profile digest: identity is the service id only.
-                    "profile_digest_match": None,
+                    # ``start()`` refused any service whose reported profile digest differs from
+                    # this runtime profile's, so reaching here means they are equal.
+                    "server_runtime_config_sha256": service.served_config_sha256,
+                    "local_runtime_config_sha256": runtime_sha,
+                    "profile_digest_match": service.served_config_sha256 == runtime_sha,
                 },
             )
             claude = (
@@ -427,9 +481,11 @@ class DriverBackend:
         if not case_dir.is_dir() or not tracked.details:
             return
         (job_id,) = list(tracked.details)[:1]
-        data = json.dumps(tracked.details[job_id], ensure_ascii=False, allow_nan=False, indent=2)
-        with (case_dir / "details.json").open("x", encoding="utf-8") as handle:
-            handle.write(data)
+        from image_correction.test_ui.documents import encode_document
+
+        # ASCII JSON: a lone surrogate in a service text is kept as its escape, not a crash.
+        with (case_dir / "details.json").open("xb") as handle:
+            handle.write(encode_document(tracked.details[job_id]))
 
     async def cancel_all(self) -> None:
         for tracked in list(self._active.values()):
@@ -523,6 +579,18 @@ async def _serve(args: argparse.Namespace) -> int:
     root.joinpath("runs").mkdir(exist_ok=True)
     backend = DriverBackend(ui, paths, driver, root=root)
     manager = manager_class(ui, backend, gate, project_root=paths.root, root=root)
+    for entry in manager.profiles():
+        # Which catalog entries can run now; a fixed code per entry that cannot (no path, no text).
+        print(
+            json.dumps(
+                {
+                    "profile_id": entry["profile_id"],
+                    "ready": entry["ready"],
+                    "reason": entry["unready_reason"],
+                }
+            ),
+            flush=True,
+        )
     app = create_app(ui, manager, gate, labels)
     config = uvicorn.Config(
         app,

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from image_correction.judging_report import USER_VERDICTS_SCHEMA, ReportError, report_digest
+from image_correction.test_ui.documents import encode_document, has_lone_surrogate
 from image_correction.test_ui.ids import (
     IdRefusedError,
     check_case_id,
@@ -84,6 +85,7 @@ class LabelStore:
             or len(note) > self._max_note
             or "\x00" in note
             or any(ord(ch) < 32 and ch not in "\n\t" for ch in note)
+            or has_lone_surrogate(note)
         ):
             raise LabelRefusedError("label_note_invalid")
         terminal = self._terminal_bytes(run_id, case_id)
@@ -100,7 +102,7 @@ class LabelStore:
             "terminal_sha256": hashlib.sha256(terminal).hexdigest(),
             "created_at": datetime.now(UTC).isoformat(),
         }
-        data = json.dumps(document, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
+        data = encode_document(document)
         for _ in range(64):
             ordinal = max(self._ordinals(case_dir), default=0) + 1
             try:
@@ -197,7 +199,7 @@ class LabelStore:
             "report_digest": digest,
             "verdicts": verdicts,
         }
-        data = json.dumps(document, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
+        data = encode_document(document)
         destination_dir.mkdir(parents=True, exist_ok=True)
         base = contained_child(destination_dir, f"{run_id}.user-verdicts")
         for ordinal in range(1, 10_000):

@@ -930,8 +930,9 @@ class PromptTexts:
     terminal state. ``enhanced_prompt`` is None when the enhancer did not run.
     """
 
-    generator_prompt: str
-    enhanced_prompt: str | None
+    # ``repr=False``: a later log of the object (or of a run holding it) can never show the text.
+    generator_prompt: str = field(repr=False)
+    enhanced_prompt: str | None = field(repr=False)
 
     @property
     def byte_size(self) -> int:
@@ -945,7 +946,7 @@ class PromptTexts:
 
 @dataclass(slots=True)
 class _HeldTexts:
-    texts: PromptTexts
+    texts: PromptTexts = field(repr=False)
     expires_at: float
 
 
@@ -1940,7 +1941,7 @@ class _Run:
     # The geometry decided from the first sent reference (None: the admitted one stays).
     output_geometry: OutputGeometry | None = None
     # Decision 567: the rewritten prompt text, memory only; never copied into ``record``.
-    prompt_texts: PromptTexts | None = None
+    prompt_texts: PromptTexts | None = field(default=None, repr=False)
 
     def context(self) -> StageContext:
         return StageContext(
@@ -2211,6 +2212,12 @@ class GenerationPipelineService:
         await asyncio.gather(
             *(event.wait() for event in list(self._concluding.values())), return_exceptions=True
         )
+        # Decision 567: no text stays reachable after close, also for a run that returned without
+        # a terminal write (policy ``resume`` on shutdown keeps its ``_Run`` in ``_runs``).
+        for run in self._runs.values():
+            run.prompt_texts = None
+        for pending in self._pending.values():
+            pending.run.prompt_texts = None
         self._pending.clear()
         self._restored.clear()
         self._held_texts.clear()

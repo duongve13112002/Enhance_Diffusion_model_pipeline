@@ -1,0 +1,86 @@
+"""Which paid providers a loaded runtime profile can spend through (R-267, S05 "paid run = go").
+
+The paid gate must not depend on a hand-declared catalog block: this module derives the providers
+from the loaded runtime profile, and the run manager refuses a run whose profile can spend through
+a provider the catalog entry's ``paid`` block does not name. Anything this module cannot read is an
+error (unclassifiable counts as paid), never an empty set.
+
+Two kinds of surface. Always-on: an enabled Claude role, a declared primary VLM arm, the primary
+merged-VLM escalation role, an enabled ``gemini_vlm`` block, an enabled Gemini generator, a
+Gemini planner fallback, a cloud planner chain member, the VLM diagnostic. Request-gated: the
+Claude escalation roles and the Gemini editor block, which spend only when the run's plan asks for
+cloud (``allow_cloud``). The provider ids are the project's own (``vlm_provider_ids``).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from image_correction.config import CLOUD_PLANNER_MEMBERS
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
+
+
+class PaidSurfaceUnreadableError(Exception):
+    """The profile's paid surfaces could not be classified (fixed code, no profile text)."""
+
+    code = "paid_surface_unclassifiable"
+
+
+def _on(block: Any) -> bool:
+    return block is not None and getattr(block, "enabled", False) is True
+
+
+def runtime_paid_providers(settings: Any, *, cloud_requested: bool) -> frozenset[str]:
+    """The paid providers ``settings`` (a loaded ``RuntimeSettings``) can reach for one run."""
+
+    try:
+        return _providers(settings, cloud_requested)
+    except (AttributeError, TypeError, KeyError, ValueError) as error:
+        raise PaidSurfaceUnreadableError from error
+
+
+def _providers(settings: Any, cloud_requested: bool) -> frozenset[str]:
+    found: set[str] = set()
+    claude = settings.claude
+    if _on(claude):
+        roles = claude.roles
+        escalation = claude.escalation
+        switches = (roles.planner_primary, roles.planner_fallback, roles.audit, roles.verification)
+        if any(item.enabled is True for item in switches):
+            found.add(PROVIDER_CLAUDE)
+        if escalation.primary_vlm_arm.declared is True:
+            found.add(PROVIDER_CLAUDE)
+        if escalation.enabled is True:
+            if escalation.roles.merged_vlm_primary.enabled is True:
+                found.add(PROVIDER_CLAUDE)
+            gated = (
+                escalation.roles.planner,
+                escalation.roles.prompt_enhancement,
+                escalation.roles.verification,
+                escalation.roles.count,
+                escalation.roles.concept_card,
+                escalation.roles.merged_vlm,
+                escalation.roles.audit,
+            )
+            if cloud_requested and any(item.enabled is True for item in gated):
+                found.add(PROVIDER_CLAUDE)
+    if _on(getattr(settings, "gemini_vlm", None)):
+        found.add(PROVIDER_GEMINI)
+    if _on(getattr(settings, "vlm_diagnostic", None)):
+        found.add(PROVIDER_GEMINI)
+    if settings.enabled_gemini_generators():
+        found.add(PROVIDER_GEMINI)
+    planner = getattr(settings, "requirement_planner", None)
+    if planner is not None:
+        if _on(planner.gemini_fallback):
+            found.add(PROVIDER_GEMINI)
+        for entry in planner.chain:
+            if entry.member == "claude_escalation":
+                # The escalation member answers only a run that asked for cloud.
+                if cloud_requested:
+                    found.add(PROVIDER_CLAUDE)
+            elif entry.member in CLOUD_PLANNER_MEMBERS:
+                found.add(PROVIDER_GEMINI if entry.member == "gemini" else PROVIDER_CLAUDE)
+    if cloud_requested and _on(getattr(settings.editor, "gemini", None)):
+        found.add(PROVIDER_GEMINI)
+    return frozenset(found)

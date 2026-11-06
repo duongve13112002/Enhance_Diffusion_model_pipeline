@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+from image_correction.test_ui.documents import encode_document
 from image_correction.test_ui.ids import check_case_id, check_run_id, contained_child
 
 PROMPT_TEXT_SCHEMA: Final = "r3-test-ui-prompt-text/1"
@@ -52,7 +53,9 @@ class PromptTextStore:
             "enhanced_prompt": enhanced_prompt,
             "captured_at": datetime.now(UTC).isoformat(),
         }
-        data = json.dumps(document, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
+        # ASCII-escaped JSON round-trips every str, including a lone surrogate the service text
+        # may hold, which UTF-8 text cannot encode (the file would be lost or the write fail).
+        data = encode_document(document)
         if len(data) > _MAX_FILE_BYTES:
             return False
         (self._root / _DIRECTORY).mkdir(parents=True, exist_ok=True)

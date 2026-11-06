@@ -430,3 +430,30 @@ def test_a_scope_without_a_method_or_path_is_not_a_stop_request() -> None:
     from image_correction.correction_jobs_api import _stops_work
 
     assert _stops_work({"type": "http"}) is False  # type: ignore[typeddict-item]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("digest", ["c" * 64, None])
+async def test_service_info_reports_the_served_profile_digest_or_null(
+    project_tmp: Path, digest: str | None
+) -> None:
+    """R-267: a client binds a run to the profile that serves it; a service given no digest says
+    ``null`` and the binding client refuses it."""
+
+    runtime = composed_runtime(project_tmp)
+    app = create_correction_jobs_app(
+        runtime=runtime,
+        limits=api_limits(concurrent=2, queued=1),
+        planning_factory=lambda submission, source_bytes: gate_invocation(
+            project_tmp, submission.planning_request, source_bytes
+        ),
+        review_resolver=lambda _authorization_id, _actor_id: None,
+        review_importer=lambda *_args: ("authorization-1", True),
+        authorize_request=authorize,
+        signals=_context(),
+        config_sha256=digest,
+    )
+    async with app.router.lifespan_context(app), _client(app) as client:
+        info = (await client.get("/v1/service-info")).json()
+    assert info["service"] == "correction"
+    assert info["config_sha256"] == digest

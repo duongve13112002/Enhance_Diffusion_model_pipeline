@@ -396,6 +396,83 @@ async def test_the_edit_flow_holds_no_text(tmp_path: Path) -> None:
     await service.aclose()
 
 
+async def _live_job(service: Any, stages: ScriptedStages, text: str) -> tuple[Any, asyncio.Event]:
+    """A job blocked inside its generator call, holding ``text`` live; release the event to end."""
+
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def block(_context: Any, _call: Any) -> None:
+        entered.set()
+        await release.wait()
+
+    stages.on_generate = block
+    stages.prompt_override = outcome(text, None)
+    job, _ = await service.submit(
+        actor_id=ACTOR, idempotency_key="k1", submission=GenerationSubmission(PROMPT_TAGS, n=1)
+    )
+    await asyncio.wait_for(entered.wait(), 10)
+    return job, release
+
+
+@pytest.mark.parametrize("ended", ["superseded", "already_terminal"])
+@pytest.mark.asyncio
+async def test_a_writer_that_did_not_end_the_job_holds_no_text(tmp_path: Path, ended: str) -> None:
+    """Only a ``written`` (or ``failed``) terminal holds the text: a superseded writer, or one
+    whose job a successor already ended, announces nothing and keeps nothing (mutation-pinned)."""
+
+    service, stages, _ = make_service(tmp_path)
+    job, release = await _live_job(service, stages, "text of a writer that lost")
+
+    async def lost(_job_id: str, _attempts: Any, _epoch: int) -> str:
+        return ended
+
+    service._write_terminal = lost
+    release.set()
+    await service.wait_idle()
+    assert job.job_id not in service._runs  # the run is popped whatever the outcome
+    assert service._held_texts == {}
+    assert await held(service, job) is None
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_aclose_leaves_no_text_on_a_run_that_returned_without_a_terminal(
+    tmp_path: Path,
+) -> None:
+    """Policy ``resume`` on shutdown returns without ``_finalize`` and keeps the run in memory:
+    ``aclose`` must still drop its text."""
+
+    service, stages, _ = make_service(tmp_path)
+    job, release = await _live_job(service, stages, "text of a resumable run")
+    run = service._runs[job.job_id]
+    assert run.prompt_texts == PromptTexts("text of a resumable run", None)
+
+    async def no_terminal(*_args: Any, **_kwargs: Any) -> bool:
+        return True
+
+    service._finalize = no_terminal
+    release.set()
+    await service.wait_idle()
+    assert service._runs.get(job.job_id) is run  # the run stayed, as after a resume shutdown
+    await service.aclose()
+    assert run.prompt_texts is None and service._held_texts == {}
+
+
+@pytest.mark.asyncio
+async def test_no_default_repr_shows_the_held_text(tmp_path: Path) -> None:
+    from image_correction.generation_pipeline import _HeldTexts
+
+    secret = "words that must never reach a log"
+    texts = PromptTexts(secret, secret + " enhanced")
+    assert secret not in repr(texts) and secret not in repr(_HeldTexts(texts, 1.0))
+    service, stages, _ = make_service(tmp_path)
+    job, release = await _live_job(service, stages, secret)
+    assert secret not in repr(service._runs[job.job_id])
+    release.set()
+    await service.wait_idle()
+    await service.aclose()
+
+
 UNICODE_TEXTS = [
     pytest.param(unicodedata.normalize("NFC", "caf\u00e9 \u1e9b\u0323"), id="nfc"),
     pytest.param(unicodedata.normalize("NFD", "caf\u00e9 \u1e9b\u0323"), id="nfd"),

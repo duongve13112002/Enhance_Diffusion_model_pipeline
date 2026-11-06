@@ -252,9 +252,15 @@ class HttpEditService:
         monotonic: Monotonic = time.monotonic,
         max_source_bytes: int,
         max_source_pixels: int,
+        expected_config_sha256: str,
     ) -> None:
         if not isinstance(settings, CorrectionHttpClientSettings):
             raise TypeError("correction service client settings are invalid")
+        if (
+            not isinstance(expected_config_sha256, str)
+            or _ETAG.fullmatch(expected_config_sha256) is None
+        ):
+            raise ValueError("expected_config_sha256 must be a lowercase SHA-256 hex digest")
         if (authorization is None) != (settings.api_key_file is None):
             raise GenerationHttpClientError("service_key_mismatch")
         if authorization is not None and not authorization.startswith("Bearer "):
@@ -273,6 +279,8 @@ class HttpEditService:
         self._monotonic = monotonic
         self._max_source_bytes = max_source_bytes
         self._max_source_pixels = max_source_pixels
+        self._expected_config_sha256 = expected_config_sha256
+        self._served_config_sha256: str | None = None
         self._client: httpx.AsyncClient | None = None
         self._etags: dict[str, str] = {}
 
@@ -302,6 +310,8 @@ class HttpEditService:
             settings.tls_ca_bundle_file,
             forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
         )
+        from image_correction.reviewed_authorizations import runtime_config_sha256
+
         return cls(
             settings,
             authorization=authorization,
@@ -309,10 +319,17 @@ class HttpEditService:
             transport=transport,
             max_source_bytes=correction.service.max_image_bytes,
             max_source_pixels=correction.service.max_image_pixels,
+            expected_config_sha256=runtime_config_sha256(resolved),
         )
 
     def __repr__(self) -> str:
         return "HttpEditService(url=<configured>, authorization=<redacted>)"
+
+    @property
+    def served_config_sha256(self) -> str | None:
+        """The runtime profile digest the endpoint reported at ``start`` (None before it)."""
+
+        return self._served_config_sha256
 
     async def start(self) -> str:
         """Open the client and refuse an endpoint that is not the configured service."""
@@ -343,6 +360,13 @@ class HttpEditService:
                 raise GenerationHttpClientError("service_identity_mismatch") from None
             if document.get("service") != settings.expected_service_id:
                 raise GenerationHttpClientError("service_identity_mismatch")
+            served = document.get("config_sha256")
+            if served != self._expected_config_sha256:
+                # Another runtime profile (editor, provider, model) serves this URL, or the
+                # service reports none: the run would be attributed to a profile that did not
+                # serve it (the generation path refuses the same way, ``server_profile_mismatch``).
+                raise GenerationHttpClientError("server_profile_mismatch")
+            self._served_config_sha256 = served
         except EditServiceError as error:
             await self.aclose()
             raise GenerationHttpClientError("service_unreachable") from error

@@ -115,6 +115,10 @@ class ProfileSettings(FrozenConfigModel):
             raise ValueError("a profile sets at most one of aspect_ratio and size")
         if self.run_deadline_seconds < self.job_deadline_seconds:
             raise ValueError("run_deadline_seconds cannot be below job_deadline_seconds")
+        if (self.allow_cloud or self.edit_policy.get("allow_cloud") is True) and self.paid is None:
+            # A plan that asks for cloud may spend: it needs the paid block (and so the gate).
+            # What the runtime profile can spend through is derived at run time (paid_surfaces).
+            raise ValueError("a profile that requests cloud calls must declare its paid block")
         return self
 
 

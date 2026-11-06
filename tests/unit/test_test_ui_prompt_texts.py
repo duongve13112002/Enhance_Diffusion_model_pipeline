@@ -47,6 +47,17 @@ def test_a_written_text_reads_back_exactly_with_its_enhanced_twin(tmp_path: Path
     assert store.read(RUN, CASE)["generator_prompt"] == "caf\u00e9 \U0001f600 \u202e"
 
 
+@pytest.mark.parametrize("text", ["a \ud800 b", "\udfff", "pair 😀 split \ud83d"])
+def test_a_text_with_a_lone_surrogate_is_stored_and_read_back_unchanged(
+    tmp_path: Path, text: str
+) -> None:
+    store = PromptTextStore(tmp_path)
+    assert put(store, text, text) is True  # a UTF-8 encoder would raise here
+    assert store.read(RUN, CASE) == {"generator_prompt": text, "enhanced_prompt": text}
+    path = tmp_path / _DIRECTORY / RUN / f"{CASE}.json"
+    assert path.read_bytes().isascii()
+
+
 def test_an_enhanced_text_of_none_is_kept_as_none(tmp_path: Path) -> None:
     store = PromptTextStore(tmp_path)
     assert put(store, "plain", None)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -49,7 +50,13 @@ def test_the_generation_plan_document_is_a_plan_the_driver_accepts() -> None:
     driver = serve.load_driver()
     document = serve.generation_plan_document(
         driver,
-        profile(images=3, seed=5, success_budget=2, allow_cloud=True),
+        profile(
+            images=3,
+            seed=5,
+            success_budget=2,
+            allow_cloud=True,
+            paid={"provider": "gemini", "window_decision": None, "calls_per_run": 2},
+        ),
         case_id="case-1",
         prompt="a red cup",
         output_root="runs/test-ui/runs",
@@ -345,6 +352,151 @@ def _project(tmp_path: Path) -> Path:
     (tmp_path / "configs" / "evaluation").mkdir(parents=True)
     shutil.copy(ROOT / EXAMPLE, tmp_path / EXAMPLE)
     return tmp_path
+
+
+def _root_backend() -> Any:
+    """A backend over the real project root; ``profile_status`` reads files and writes nothing."""
+
+    return serve.DriverBackend(
+        SimpleNamespace(), ProjectPaths(ROOT), serve.load_driver(), root=ROOT / "runs" / "test-ui"
+    )
+
+
+LOCAL_COPY = re.compile(r"^configs/evaluation/[a-z0-9-]+\.local\.yaml$")
+
+
+def test_every_catalog_entry_names_tracked_profiles_that_exist_or_a_documented_local_copy() -> None:
+    entries = load_ui_settings(ProjectPaths(ROOT), EXAMPLE).profiles
+    for entry in entries:
+        for field in (
+            "generation_runtime_profile",
+            "edit_runtime_profile",
+            "generation_client_config",
+            "edit_client_config",
+        ):
+            path = getattr(entry, field)
+            if LOCAL_COPY.fullmatch(path):
+                # Only a runtime profile may be an ignored local copy, and it is then reported.
+                assert field.endswith("runtime_profile"), (entry.profile_id, field)
+            else:
+                assert (ROOT / path).is_file(), (entry.profile_id, field, path)
+    backend = _root_backend()
+    statuses = {entry.profile_id: backend.profile_status(entry) for entry in entries}
+    # The entry that needs no local copy is ready; the others are ready or name the missing copy.
+    assert statuses["local-8gb-edit"].reason is None
+    assert statuses["local-8gb-edit"].paid_providers == frozenset()
+    for key in ("local-8gb", "haiku-primary-arm"):
+        assert statuses[key].reason in {None, "local_profile_missing"}, key
+
+
+def test_the_tracked_profile_is_refused_as_a_generation_leg_with_the_pipeline_off() -> None:
+    tracked = load_ui_settings(ProjectPaths(ROOT), EXAMPLE).profiles[2]
+    entry = tracked.model_copy(update={"flows": ("generation",)})
+    assert _root_backend().profile_status(entry).reason == "generation_pipeline_disabled"
+
+
+def test_a_missing_client_configuration_and_an_invalid_runtime_profile_are_fixed_reasons(
+    tmp_path: Path,
+) -> None:
+    entry = load_ui_settings(ProjectPaths(ROOT), EXAMPLE).profiles[2]
+    absent = entry.model_copy(update={"edit_client_config": "configs/evaluation/absent.yaml"})
+    assert _root_backend().profile_status(absent).reason == "client_config_invalid"
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "bad.yaml").write_text("schema_version: nope\n", encoding="utf-8")
+    bad = entry.model_copy(update={"edit_runtime_profile": "configs/bad.yaml"})
+    assert _backend(tmp_path).profile_status(bad).reason == "runtime_profile_invalid"
+
+
+def _fake_resolved(*, pipeline: bool, service: bool = True, review: str = "automatic") -> Any:
+    correction = SimpleNamespace(
+        service=SimpleNamespace(enabled=service), review=SimpleNamespace(mode=review)
+    )
+    settings = SimpleNamespace(
+        correction=correction, generation_pipeline=SimpleNamespace(enabled=pipeline)
+    )
+    return SimpleNamespace(settings=settings), Path("fake.yaml")
+
+
+@pytest.mark.parametrize(
+    ("resolved", "reason"),
+    [
+        (_fake_resolved(pipeline=True), "edit_plan_needs_correction_profile"),
+        (_fake_resolved(pipeline=False, service=False), "correction_service_disabled"),
+        (_fake_resolved(pipeline=False, review="required"), "edit_review_mode_not_automatic"),
+        (_fake_resolved(pipeline=False), None),
+    ],
+)
+def test_an_edit_leg_needs_the_correction_service_automatic_review_and_no_pipeline(
+    monkeypatch: pytest.MonkeyPatch, resolved: Any, reason: str | None
+) -> None:
+    backend = _root_backend()
+    monkeypatch.setattr(backend, "_resolved", lambda *_args: resolved)
+    monkeypatch.setattr(
+        "image_correction.test_ui.paid_surfaces.runtime_paid_providers",
+        lambda *_args, **_kwargs: frozenset(),
+    )
+    entry = load_ui_settings(ProjectPaths(ROOT), EXAMPLE).profiles[2]
+    assert backend.profile_status(entry).reason == reason
+
+
+def test_the_derived_providers_follow_the_cloud_request_of_each_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[tuple[str, bool]] = []
+
+    def derive(settings: Any, *, cloud_requested: bool) -> frozenset[str]:
+        leg = "generation" if settings.generation_pipeline.enabled else "edit"
+        asked.append((leg, cloud_requested))
+        return frozenset({"claude"}) if cloud_requested else frozenset()
+
+    backend = _root_backend()
+    resolved = {
+        True: _fake_resolved(pipeline=True),
+        False: _fake_resolved(pipeline=False),
+    }
+    monkeypatch.setattr(backend, "_resolved", lambda _profile, name: resolved["generation" in name])
+    monkeypatch.setattr("image_correction.test_ui.paid_surfaces.runtime_paid_providers", derive)
+    base = load_ui_settings(ProjectPaths(ROOT), EXAMPLE).profiles[2]
+    paid = base.paid  # None: this entry is free
+    assert paid is None
+    both = base.model_copy(
+        update={
+            "flows": ("generation", "generate_edit"),
+            "generation_runtime_profile": "configs/evaluation/generation-leg.yaml",
+            "edit_runtime_profile": "configs/evaluation/edit-leg.yaml",
+            "generation_client_config": base.generation_client_config,
+            "allow_cloud": False,
+            "edit_policy": {**base.edit_policy, "allow_cloud": True},
+        }
+    )
+    status = backend.profile_status(both)
+    assert status.reason is None and status.paid_providers == {"claude"}
+    assert asked == [("generation", False), ("edit", True)]
+
+
+def test_a_service_text_with_a_lone_surrogate_is_stored_losslessly(tmp_path: Path) -> None:
+    backend = _backend(tmp_path)
+    _row(tmp_path, "ui-s", {"status": "completed"})
+    tracked = serve.TrackedEdit(object())
+    tracked.details["job-1"] = {"verdict": {"note": "bad \ud800 text"}}
+    backend._write_details("ui-s", "case-1", tracked)
+    path = tmp_path / "runs" / "test-ui" / "runs" / "ui-s" / "case-1" / "details.json"
+    assert path.read_bytes().isascii()
+    assert json.loads(path.read_bytes())["verdict"]["note"] == "bad \ud800 text"
+
+
+def test_a_prompt_text_that_cannot_be_stored_never_fails_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction.test_ui.prompt_texts import PromptTextStore
+
+    def refused(*_args: Any, **_kwargs: Any) -> bool:
+        raise ValueError("id refused")
+
+    monkeypatch.setattr(PromptTextStore, "write", refused)
+    held = serve.TrackedGeneration(_WithDetails({"job-1": "done"}, [_Held("x")]))
+    held.job_ids.add("job-1")
+    asyncio.run(_backend(tmp_path)._store_prompt_text("ui-run-1", "case-1", held))  # no exception
 
 
 def test_serve_needs_the_live_confirmation_and_names_no_text(

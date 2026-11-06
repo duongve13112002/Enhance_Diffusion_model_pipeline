@@ -598,6 +598,7 @@ def correction_production_from_settings(
         review_importer=import_review,
         trusted_gateway_authorizer=trusted_gateway_authorizer,
         support_preview=preview_support,
+        config_sha256=runtime_settings.config_sha256,
     )
     apply_production_app_extensions(
         ProductionAppContext(

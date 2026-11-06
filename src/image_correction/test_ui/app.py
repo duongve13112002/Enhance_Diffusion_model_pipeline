@@ -46,14 +46,28 @@ _SAME_SITE: Final = frozenset({"same-origin", "none"})
 # Safety-bound: the CSRF token carries this many bytes of entropy and lives for the process.
 _CSRF_BYTES: Final = 32
 _JSON_KEYS: Final = {
-    "run": frozenset({"flow", "profile_id", "prompt", "image_base64", "confirm_token"}),
+    "run": frozenset(
+        {"flow", "profile_id", "prompt", "edit_prompt", "image_base64", "confirm_token"}
+    ),
     "gate": frozenset({"profile_id"}),
     "label": frozenset({"run_id", "case_id", "verdict", "criteria", "note"}),
 }
 
 
+class AsciiJSONResponse(JSONResponse):
+    """JSON with every non-ASCII character escaped: a stored service text may hold a lone
+    surrogate, which a UTF-8 encoder (Starlette's default) would refuse with a 500."""
+
+    def render(self, content: Any) -> bytes:
+        return json.dumps(
+            content, ensure_ascii=True, allow_nan=False, separators=(",", ":")
+        ).encode("ascii")
+
+
 def _error(code: str, status: int) -> JSONResponse:
-    return JSONResponse({"error": code}, status_code=status, headers={"Cache-Control": "no-store"})
+    return AsciiJSONResponse(
+        {"error": code}, status_code=status, headers={"Cache-Control": "no-store"}
+    )
 
 
 class GuardMiddleware:
@@ -192,6 +206,7 @@ def create_app(
             flow=body.get("flow"),
             profile_id=body.get("profile_id"),
             prompt=body.get("prompt"),
+            edit_prompt=body.get("edit_prompt"),
             upload=upload,
             token=body.get("confirm_token"),
         )
@@ -271,7 +286,7 @@ def create_app(
 
 
 def _json(document: Any, status: int = 200) -> JSONResponse:
-    return JSONResponse(document, status_code=status, headers={"Cache-Control": "no-store"})
+    return AsciiJSONResponse(document, status_code=status, headers={"Cache-Control": "no-store"})
 
 
 def _limits(settings: UiSettings) -> dict[str, int]:

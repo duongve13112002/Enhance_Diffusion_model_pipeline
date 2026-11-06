@@ -1034,11 +1034,14 @@ def create_correction_jobs_app(
     support_preview: Callable[[bytes, str, str], dict[str, object]] | None = None,
     auto_reference_retention_interval_seconds: float | None = None,
     signals: SignalContext | None = None,
+    config_sha256: str | None = None,
 ) -> FastAPI:
     """Create the bounded API without starting models or reading credentials.
 
     ``signals`` (from the loaded profile) adds the ``service-signals/1`` routes and the public
-    ``/health``; the production composition always passes it.
+    ``/health``; the production composition always passes it. ``config_sha256`` is the served
+    runtime profile's digest, reported in ``/v1/service-info`` so a client can bind a run to the
+    profile it expects (R-267); ``None`` reports ``null``, which a binding client refuses.
     """
 
     if not isinstance(runtime, DurableCorrectionRuntime):
@@ -1179,7 +1182,11 @@ def create_correction_jobs_app(
 
         @app.get("/v1/service-info")
         async def service_info() -> dict[str, Any]:
-            return {"service": "correction", "signals": served.info_block()}
+            return {
+                "service": "correction",
+                "config_sha256": config_sha256,
+                "signals": served.info_block(),
+            }
 
     @app.post("/v1/correction/jobs")
     async def submit(request: Request) -> Response:
@@ -1728,10 +1735,12 @@ def correction_jobs_app_from_runtime(
     review_importer: ReviewedManifestImporter,
     trusted_gateway_authorizer: RequestAuthorizer | None = None,
     support_preview: Callable[[bytes, str, str], dict[str, object]] | None = None,
+    config_sha256: str | None = None,
 ) -> FastAPI:
     """Create the configured app and fail closed when gateway auth is absent.
 
-    The ``service-signals/1`` routes always come from the loaded profile's ``signals`` block.
+    The ``service-signals/1`` routes always come from the loaded profile's ``signals`` block;
+    ``config_sha256`` is the runtime profile digest that ``/v1/service-info`` reports.
     """
 
     limits = correction_api_limits_from_runtime(resolved)
@@ -1750,6 +1759,7 @@ def correction_jobs_app_from_runtime(
         authorize_request=authorizer,
         support_preview=support_preview,
         signals=SignalContext.from_runtime(resolved.settings),
+        config_sha256=config_sha256,
         auto_reference_retention_interval_seconds=(
             correction.service.auto_reference_retention_interval_seconds
             if correction is not None

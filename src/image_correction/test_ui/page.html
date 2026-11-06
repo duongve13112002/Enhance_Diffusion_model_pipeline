@@ -9,6 +9,7 @@ body{font:14px system-ui,sans-serif;margin:1rem auto;max-width:70rem;padding:0 1
 fieldset{margin:0 0 1rem;border:1px solid #bbb}
 textarea{width:100%;min-height:5rem}
 img{max-width:22rem;max-height:22rem;border:1px solid #999;margin:.25rem}
+figure{display:inline-block;margin:.25rem;vertical-align:top}figcaption{max-width:22rem}
 table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.2rem .5rem;text-align:left}
 .err{color:#a00}.note{color:#555}
 </style>
@@ -19,13 +20,15 @@ table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.2rem .5rem;t
 <fieldset><legend>New run</legend>
 <p><label>Profile <select id="profile"></select></label>
 <label>Flow <select id="flow"></select></label></p>
-<p><label>Prompt<textarea id="prompt"></textarea></label></p>
+<p><label><span id="promptLabel">Prompt</span><textarea id="prompt"></textarea></label></p>
+<p id="editPromptRow"><label>Edit instruction (applied to the generated image)<textarea id="editPrompt"></textarea></label></p>
+<p id="profileMsg" class="err"></p>
 <p id="uploadRow"><label>Source image (edit flow) <input type="file" id="upload" accept="image/png,image/jpeg,image/webp"></label></p>
 <p id="paidRow"><span id="paidText"></span> <button id="confirm" type="button">Confirm paid run</button></p>
 <p><button id="start" type="button">Start run</button> <span id="startMsg" class="err"></span></p>
 </fieldset>
 <fieldset><legend>Runs</legend><table id="runs"></table></fieldset>
-<fieldset><legend>Run</legend><div id="detail">Select a run.</div></fieldset>
+<fieldset><legend>Run</legend><p id="runMsg" class="err"></p><div id="detail">Select a run.</div></fieldset>
 <script nonce="{{NONCE}}">
 "use strict";
 const TOKEN = "{{TOKEN}}";
@@ -46,17 +49,27 @@ async function api(path, method, body) {
     init.body = JSON.stringify(body || {});
   }
   const response = await fetch(path, init);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "request_failed");
+  let data = null;
+  try { data = await response.json(); } catch (e) { data = null; }
+  if (!response.ok) throw new Error((data && data.error) || "request_failed_" + response.status);
+  if (data === null) throw new Error("response_not_json");
   return data;
 }
 function currentProfile() { return profiles.find((p) => p.profile_id === $("profile").value); }
+function refreshFlowRows() {
+  const flow = $("flow").value;
+  $("uploadRow").hidden = flow !== "edit";
+  $("editPromptRow").hidden = flow !== "generate_edit";
+  $("promptLabel").textContent = flow === "generate_edit" ? "Generation prompt" : "Prompt";
+}
 function refreshForm() {
   const profile = currentProfile();
   const flow = $("flow");
   flow.replaceChildren(...(profile ? profile.flows : []).map((f) => el("option", f)));
-  $("uploadRow").hidden = flow.value !== "edit";
+  refreshFlowRows();
   confirmToken = null;
+  $("profileMsg").textContent = profile && !profile.ready
+    ? "This entry cannot run yet: " + profile.unready_reason + " (see scripts/r3_e2e/README.md)." : "";
   const paid = profile && profile.paid;
   $("paidRow").hidden = !paid;
   if (paid) $("paidText").textContent = paid.window_granted
@@ -70,7 +83,7 @@ async function load() {
   refreshForm(); await refreshRuns();
 }
 $("profile").addEventListener("change", refreshForm);
-$("flow").addEventListener("change", () => { $("uploadRow").hidden = $("flow").value !== "edit"; });
+$("flow").addEventListener("change", refreshFlowRows);
 $("confirm").addEventListener("click", async () => {
   try {
     const r = await api("/api/paid-gate", "POST", {profile_id: $("profile").value});
@@ -90,14 +103,17 @@ $("start").addEventListener("click", async () => {
   $("startMsg").textContent = "";
   try {
     const body = {flow: $("flow").value, profile_id: $("profile").value, prompt: $("prompt").value};
+    if (body.flow === "generate_edit") body.edit_prompt = $("editPrompt").value;
     if (body.flow === "edit") {
       const file = $("upload").files[0];
       if (!file) throw new Error("upload_missing");
       if (file.size > limits.max_upload_bytes) throw new Error("upload_too_large");
       body.image_base64 = await readBase64(file);
     }
-    if (confirmToken) { body.confirm_token = confirmToken; confirmToken = null; }
+    if (confirmToken) body.confirm_token = confirmToken;
     const run = await api("/api/runs", "POST", body);
+    // The token is single use and spent only by an accepted start; a refused start keeps it.
+    confirmToken = null;
     selected = run.run_id; await refreshRuns(); await showRun(selected);
   } catch (e) { $("startMsg").textContent = e.message; }
 });
@@ -109,7 +125,7 @@ async function refreshRuns() {
   table.append(head);
   for (const run of data.runs) {
     const row = el("tr");
-    const link = el("a", run.run_id); link.href = "#"; link.addEventListener("click", (ev) => { ev.preventDefault(); selected = run.run_id; showRun(run.run_id); });
+    const link = el("a", run.run_id); link.href = "#"; link.addEventListener("click", (ev) => { ev.preventDefault(); selected = run.run_id; showRun(run.run_id).catch(showError); });
     const cell = el("td"); cell.append(link); row.append(cell);
     [run.flow, run.profile_id, run.state].forEach((v) => row.append(el("td", v)));
     table.append(row);
@@ -139,10 +155,22 @@ function stageBlock(run, stage) {
     if (d) {
       box.append(kv("verdict", d.verdict), kv("requirements", d.requirements),
                  kv("preservation checks", d.preservation), kv("stage timings", d.stage_timings));
-    } else if (stage.kind === "edit") box.append(el("p", "Details are not available for this stage.", "note"));
-    (stage.images || []).forEach((name, index) => {
-      const img = el("img"); img.alt = name; img.src = "/api/stages/" + encodeURIComponent(stage.run_id) + "/images/" + index;
-      box.append(img);
+      if (d.source === "job_record") {
+        box.append(kv("requirement texts", d.requirements && d.requirements.list),
+                   kv("references", d.references), kv("status", d.status));
+      }
+    } else box.append(el("p", "Details are not available for this stage.", "note"));
+    const delivered = (stage.images || []).filter((i) => i.role === "delivered").length;
+    if (!delivered) box.append(el("p", "No delivered image: this stage reports no result image. Any image below is a stored candidate, not the result.", "note"));
+    (stage.images || []).forEach((image, index) => {
+      const figure = el("figure");
+      const img = el("img"); img.alt = image.role + ": " + image.name;
+      img.src = "/api/stages/" + encodeURIComponent(stage.run_id) + "/images/" + index;
+      const caption = el("figcaption", image.role === "delivered" ? "DELIVERED image (the result of this stage): " + image.name
+        : image.role === "candidate" ? "candidate (not the delivered image): " + image.name : image.name,
+        image.role === "delivered" ? "" : "note");
+      figure.append(img, caption);
+      box.append(figure);
     });
     box.append(labelForm(stage.run_id));
   }
@@ -170,18 +198,35 @@ function labelForm(stageRunId) {
   form.append(note, save, out);
   return form;
 }
+// A poll that fails (network, a restarted server) is shown and retried; it never ends as an
+// unhandled rejection that leaves a stale "running" view without a message.
+function poll(runId) {
+  clearTimeout(timer);
+  timer = setTimeout(async () => {
+    if (selected !== runId) return;
+    try { await refreshRuns(); await showRun(runId); } catch (e) { showError(e); poll(runId); }
+  }, 3000);
+}
+function showError(e) { $("runMsg").textContent = "Cannot refresh: " + e.message; }
+async function cancelRun(runId) {
+  try {
+    await api("/api/runs/" + encodeURIComponent(runId) + "/cancel", "POST");
+    await showRun(runId);
+  } catch (e) { showError(e); }
+}
 async function showRun(runId) {
   const run = await api("/api/runs/" + encodeURIComponent(runId));
   const box = $("detail"); box.replaceChildren();
+  $("runMsg").textContent = "";
   box.append(kv("run", run.run_id), kv("flow", run.flow), kv("state", run.state), kv("error", run.error_code));
   if (run.state === "running") {
     const cancel = el("button", "Cancel"); cancel.type = "button";
-    cancel.addEventListener("click", async () => { await api("/api/runs/" + encodeURIComponent(runId) + "/cancel", "POST"); showRun(runId); });
+    cancel.addEventListener("click", () => cancelRun(runId));
     box.append(cancel);
   }
   run.stages.forEach((s) => box.append(stageBlock(run, s)));
   clearTimeout(timer);
-  if (run.state === "running") timer = setTimeout(() => { if (selected === runId) { refreshRuns(); showRun(runId); } }, 3000);
+  if (run.state === "running") poll(runId);
 }
 load().catch((e) => { $("startMsg").textContent = e.message; });
 </script>

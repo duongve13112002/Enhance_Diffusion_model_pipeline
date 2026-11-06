@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Final, Protocol
 
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.test_ui.documents import encode_document, has_lone_surrogate
 from image_correction.test_ui.ids import (
     IdRefusedError,
     check_profile_id,
@@ -36,6 +37,7 @@ from image_correction.test_ui.ids import (
 from image_correction.test_ui.paid_gate import PaidGate, PaidGateRefusedError
 from image_correction.test_ui.prompt_texts import PromptTextStore
 from image_correction.test_ui.settings import FLOWS, ProfileSettings, UiSettings
+from image_correction.test_ui.views import generation_details
 
 FLOW_SCHEMA: Final = "r3-test-ui-flow/1"
 CASE_ID: Final = "case-1"
@@ -77,8 +79,23 @@ class StageOutcome:
     final_sha256: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class ProfileStatus:
+    """What the backend found out about one catalog entry from its runtime profiles.
+
+    ``reason`` is None when the entry can run (every runtime profile it needs exists, loads and
+    has what its flows need), else one fixed code. ``paid_providers`` are the providers the
+    loaded runtime profile can spend through for this entry's plan, derived from the profile and
+    never from the catalog's own ``paid`` block (R-267, S05)."""
+
+    reason: str | None
+    paid_providers: frozenset[str]
+
+
 class FlowBackend(Protocol):
     """The services behind the page. It never starts a model; it drives running services."""
+
+    def profile_status(self, profile: ProfileSettings) -> ProfileStatus: ...
 
     async def generate(
         self, profile: ProfileSettings, *, run_id: str, case_id: str, prompt: str
@@ -107,6 +124,10 @@ class RunRecord:
     prompt_sha256: str
     prompt_characters: int
     created_at: str
+    # The edit instruction of a generate-then-edit run (its own input, not the generation
+    # prompt); None for the other flows, where ``prompt`` is the only instruction.
+    edit_prompt_sha256: str | None = None
+    edit_prompt_characters: int | None = None
     state: str = "running"
     error_code: str | None = None
     stages: list[dict[str, Any]] = field(default_factory=list)
@@ -120,6 +141,8 @@ class RunRecord:
             "profile_id": self.profile_id,
             "prompt_sha256": self.prompt_sha256,
             "prompt_characters": self.prompt_characters,
+            "edit_prompt_sha256": self.edit_prompt_sha256,
+            "edit_prompt_characters": self.edit_prompt_characters,
             "created_at": self.created_at,
             "state": self.state,
             "error_code": self.error_code,
@@ -129,7 +152,7 @@ class RunRecord:
 
 
 def _write_atomic(path: Path, document: Mapping[str, Any]) -> None:
-    data = json.dumps(document, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
+    data = encode_document(document)
     descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".flow-", suffix=".tmp")
     try:
         with os.fdopen(descriptor, "wb") as handle:
@@ -177,6 +200,36 @@ class RunManager:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._records: dict[str, RunRecord] = {}
         self._closed = False
+        self._mark_interrupted_runs()
+
+    def _mark_interrupted_runs(self) -> None:
+        """A record still ``running`` on disk belongs to a UI process that is gone (a crash or a
+        kill): this manager has no task for it, so it is marked ``interrupted`` once, here."""
+
+        flows = self._root / "flows"
+        try:
+            names = [item.name for item in flows.iterdir()]
+        except OSError:
+            return
+        for name in names:
+            path = flows / name
+            document = _read_json(path) if name.endswith(".json") else None
+            if (
+                not isinstance(document, dict)
+                or document.get("schema") != FLOW_SCHEMA
+                or document.get("state") != "running"
+            ):
+                continue
+            document["state"] = "interrupted"
+            document["error_code"] = "ui_interrupted"
+            document["stages"] = [
+                {**stage, "state": "interrupted"}
+                if isinstance(stage, dict) and stage.get("state") == "running"
+                else stage
+                for stage in document.get("stages", [])
+            ]
+            with contextlib.suppress(OSError):
+                _write_atomic(path, document)
 
     @property
     def root(self) -> Path:
@@ -193,11 +246,16 @@ class RunManager:
     # --- admission ---------------------------------------------------------------------
 
     def profiles(self) -> list[dict[str, Any]]:
+        statuses = {item.profile_id: self._status(item) for item in self._settings.profiles}
         return [
             {
                 "profile_id": item.profile_id,
                 "label": item.label,
                 "flows": list(item.flows),
+                # Whether the runtime profiles this entry names exist and load (a fixed code if
+                # not); the page shows it and ``start`` refuses the same entry with the same code.
+                "ready": statuses[item.profile_id].reason is None,
+                "unready_reason": statuses[item.profile_id].reason,
                 "paid": None
                 if item.paid is None
                 else {
@@ -219,6 +277,26 @@ class RunManager:
             raise RunRefusedError("profile_unknown", 404)
         return profile
 
+    def _status(self, profile: ProfileSettings) -> ProfileStatus:
+        try:
+            return self._backend.profile_status(profile)
+        except Exception as error:
+            code = getattr(error, "code", None)
+            valid = isinstance(code, str) and _ERROR_CODE.fullmatch(code) is not None
+            return ProfileStatus(code if valid else "profile_unreadable", frozenset())
+
+    def _check_prompt(self, value: object, code: str) -> str:
+        if (
+            not isinstance(value, str)
+            or not value.strip()
+            or len(value) > self._settings.max_prompt_characters
+            or "\x00" in value
+            # A lone surrogate cannot be stored or sent as UTF-8 text without loss.
+            or has_lone_surrogate(value)
+        ):
+            raise RunRefusedError(code, 422)
+        return value
+
     def _check_upload(self, data: object) -> tuple[bytes, str]:
         settings = self._settings
         if not isinstance(data, bytes) or not data:
@@ -239,19 +317,20 @@ class RunManager:
         prompt: object,
         upload: bytes | None,
         token: object,
+        edit_prompt: object = None,
     ) -> dict[str, Any]:
         if self._closed:
             raise RunRefusedError("ui_shutting_down", 503)
         profile = self.profile(profile_id)
         if flow not in FLOWS or flow not in profile.flows:
             raise RunRefusedError("flow_not_offered", 422)
-        if (
-            not isinstance(prompt, str)
-            or not prompt.strip()
-            or len(prompt) > self._settings.max_prompt_characters
-            or "\x00" in prompt
-        ):
-            raise RunRefusedError("prompt_invalid", 422)
+        prompt = self._check_prompt(prompt, "prompt_invalid")
+        if flow == "generate_edit":
+            # The edit stage has its own instruction; it is never the generation prompt reused.
+            edit_prompt = self._check_prompt(edit_prompt, "edit_prompt_invalid")
+        elif edit_prompt is not None:
+            raise RunRefusedError("edit_prompt_not_accepted", 422)
+        self._check_ready(profile)
         source: tuple[bytes, str] | None = None
         if flow == "edit":
             source = self._check_upload(upload)
@@ -273,6 +352,10 @@ class RunManager:
             profile_id=profile.profile_id,
             prompt_sha256=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
             prompt_characters=len(prompt),
+            edit_prompt_sha256=None
+            if edit_prompt is None
+            else hashlib.sha256(edit_prompt.encode("utf-8")).hexdigest(),
+            edit_prompt_characters=None if edit_prompt is None else len(edit_prompt),
             created_at=datetime.now(UTC).isoformat(),
             paid_calls_reserved=reserved,
         )
@@ -281,7 +364,8 @@ class RunManager:
             self._records[run_id] = record
             self._save(record)
             task = asyncio.create_task(
-                self._run(record, profile, prompt, source_ref), name=f"test-ui-{run_id}"
+                self._run(record, profile, prompt, source_ref, edit_prompt),
+                name=f"test-ui-{run_id}",
             )
         except BaseException:
             self._records.pop(run_id, None)
@@ -289,6 +373,20 @@ class RunManager:
             raise
         self._tasks[run_id] = task
         return record.document()
+
+    def _check_ready(self, profile: ProfileSettings) -> None:
+        """Refuse an entry whose runtime profiles do not load, and a paid surface nobody declared.
+
+        The providers the loaded runtime profile can spend through are derived from it (not from
+        the catalog's ``paid`` block); the block must name every one of them, else the run would
+        spend without the paid gate having been asked (S05)."""
+
+        status = self._status(profile)
+        if status.reason is not None:
+            raise RunRefusedError(status.reason, 409)
+        declared = frozenset() if profile.paid is None else frozenset({profile.paid.provider})
+        if status.paid_providers - declared:
+            raise RunRefusedError("paid_surface_undeclared", 403)
 
     def _store_upload(self, run_id: str, source: tuple[bytes, str]) -> SourceRef:
         data, media_type = source
@@ -309,7 +407,12 @@ class RunManager:
     # --- the flows ---------------------------------------------------------------------
 
     async def _run(
-        self, record: RunRecord, profile: ProfileSettings, prompt: str, source: SourceRef | None
+        self,
+        record: RunRecord,
+        profile: ProfileSettings,
+        prompt: str,
+        source: SourceRef | None,
+        edit_prompt: str | None,
     ) -> None:
         try:
             if record.flow == "generation":
@@ -324,7 +427,9 @@ class RunManager:
                     source_sha256=source.sha256,
                 )
             else:
-                await self._generate_then_edit(record, profile, prompt)
+                if edit_prompt is None:
+                    raise RunRefusedError("edit_prompt_invalid", 422)
+                await self._generate_then_edit(record, profile, prompt, edit_prompt)
             if record.state == "running":
                 record.state = "completed"
         except asyncio.CancelledError:
@@ -386,7 +491,7 @@ class RunManager:
         )
 
     async def _generate_then_edit(
-        self, record: RunRecord, profile: ProfileSettings, prompt: str
+        self, record: RunRecord, profile: ProfileSettings, prompt: str, edit_prompt: str
     ) -> None:
         generated = await self._stage(record, "generation", self._generate(profile, record, prompt))
         if not generated.passed or generated.final_path is None or generated.final_sha256 is None:
@@ -397,7 +502,7 @@ class RunManager:
         await self._stage(
             record,
             "edit",
-            self._edit(profile, record, prompt, source),
+            self._edit(profile, record, edit_prompt, source),
             parent_run_id=generated.run_id,
             source_sha256=source.sha256,
         )
@@ -495,24 +600,45 @@ class RunManager:
             stage_view = dict(stage)
             stage_run = stage.get("run_id")
             if isinstance(stage_run, str):
-                stage_view.update(self._case_view(stage_run))
+                stage_view.update(self._case_view(stage_run, str(stage.get("kind"))))
             stages.append(stage_view)
         return {**document, "stages": stages}
 
-    def _case_view(self, stage_run_id: str) -> dict[str, Any]:
+    def _case_view(self, stage_run_id: str, kind: str) -> dict[str, Any]:
         try:
             case_dir = contained_child(self.runs_dir, check_run_id(stage_run_id), CASE_ID)
         except IdRefusedError:
             return {"terminal": None, "details": None, "prompt_text": None, "images": []}
         terminal = _read_json(case_dir / "terminal.json")
+        terminal = terminal if isinstance(terminal, dict) else None
         details = _read_json(case_dir / "details.json")
+        if kind == "generation":
+            # The generation service has no details route of its own; the same slots are
+            # projected from the job record the driver stored (what is absent stays null).
+            details = generation_details(
+                _read_json(case_dir / "job.json"), _read_json(case_dir / "timing.json"), terminal
+            )
+        delivered = None if terminal is None else terminal.get("deliverable_file")
         return {
-            "terminal": terminal if isinstance(terminal, dict) else None,
+            "terminal": terminal,
             "details": details if isinstance(details, dict) else None,
             # Decision 567: the rewritten prompt text the UI copied while the service held it.
             "prompt_text": PromptTextStore(self._root).read(stage_run_id, CASE_ID),
-            "images": [item.name for item in self.images(stage_run_id)],
+            "images": [
+                {"name": item.name, "role": self._image_role(case_dir, item, delivered)}
+                for item in self.images(stage_run_id)
+            ],
         }
+
+    @staticmethod
+    def _image_role(case_dir: Path, image: Path, delivered: object) -> str:
+        """``delivered`` is the one image the run reports as its result; every other stored
+        image is a candidate the service made (it is not what the run delivered)."""
+
+        relative = image.relative_to(case_dir).as_posix()
+        if isinstance(delivered, str) and relative == delivered:
+            return "delivered"
+        return "candidate" if relative.startswith("candidates/") else "other"
 
     def images(self, stage_run_id: str) -> Sequence[Path]:
         """Image files of one stage's case, in a stable order (the page addresses them by index)."""

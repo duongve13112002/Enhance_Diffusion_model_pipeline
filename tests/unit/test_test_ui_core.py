@@ -12,6 +12,7 @@ import hashlib
 import json
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,15 +20,18 @@ import yaml
 from hypothesis import given
 from hypothesis import strategies as st
 
-from image_correction.config import ConfigurationError
+from image_correction.config import ConfigurationError, load_runtime_settings
 from image_correction.judging_report import report_digest
 from image_correction.paths import ProjectPaths
+from image_correction.test_ui.documents import encode_document, has_lone_surrogate
 from image_correction.test_ui.ids import (
+    MAX_PATH_CHARACTERS,
     IdRefusedError,
     check_case_id,
     check_profile_id,
     check_run_id,
     contained_child,
+    is_reserved_name,
 )
 from image_correction.test_ui.labels import LabelRefusedError, LabelStore
 from image_correction.test_ui.paid_gate import (
@@ -36,12 +40,17 @@ from image_correction.test_ui.paid_gate import (
     WindowReading,
     WindowUnreadableError,
 )
+from image_correction.test_ui.paid_surfaces import (
+    PaidSurfaceUnreadableError,
+    runtime_paid_providers,
+)
 from image_correction.test_ui.settings import (
     RUN_ID,
     ProfileSettings,
     UiSettings,
     load_ui_settings,
 )
+from image_correction.test_ui.views import generation_details
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = "configs/evaluation/r3-test-ui.example.yaml"
@@ -64,10 +73,15 @@ def profile_with(index: int = 0, **updates: Any) -> dict[str, Any]:
 
 def test_the_committed_example_loads_with_the_8gb_profile_and_an_ungranted_haiku_entry() -> None:
     loaded = load_ui_settings(ProjectPaths(ROOT), EXAMPLE)
-    assert [item.profile_id for item in loaded.profiles] == ["local-8gb", "haiku-primary-arm"]
-    free, paid = loaded.profiles
+    assert [item.profile_id for item in loaded.profiles] == [
+        "local-8gb",
+        "haiku-primary-arm",
+        "local-8gb-edit",
+    ]
+    free, paid, edit_only = loaded.profiles
     assert free.paid is None and set(free.flows) == {"generation", "edit", "generate_edit"}
     assert paid.paid is not None and paid.paid.window_decision is None
+    assert edit_only.paid is None and edit_only.flows == ("edit",)
     assert loaded.profile("nope") is None
 
 
@@ -256,6 +270,284 @@ def test_contained_child_refuses_a_link_out_of_the_root(tmp_path: Path) -> None:
         pytest.skip("symlinks are not available here")
     with pytest.raises(IdRefusedError):
         contained_child(root, "link", "x")
+
+
+RESERVED_NAMES = [
+    "nul",
+    "NUL",
+    "con",
+    "prn",
+    "aux",
+    "com1",
+    "com9",
+    "lpt1",
+    "lpt9",
+    "nul.txt",
+    "con.json",
+    "aux.png.bak",
+    "conin$",
+    "conout$",
+    "x.",
+    "x ",
+    "x. ",
+]
+
+
+@pytest.mark.parametrize("name", RESERVED_NAMES)
+def test_platform_reserved_names_are_refused_by_every_id_check_and_by_containment(
+    tmp_path: Path, name: str
+) -> None:
+    assert is_reserved_name(name)
+    for check in (check_run_id, check_case_id, check_profile_id):
+        with pytest.raises(IdRefusedError):
+            check(name)
+    with pytest.raises(IdRefusedError) as caught:
+        contained_child(tmp_path, name)
+    assert caught.value.code == "path_refused"
+
+
+@pytest.mark.parametrize("name", ["ui-run-1", "case-1", "nuls", "console", "com10", "lpt0", "a-b"])
+def test_ordinary_names_are_not_reserved(name: str) -> None:
+    assert not is_reserved_name(name)
+
+
+def test_a_path_over_the_length_bound_is_refused_and_one_under_it_is_not(tmp_path: Path) -> None:
+    room = MAX_PATH_CHARACTERS - len(str(tmp_path.resolve())) - 1
+    assert room > 8
+    contained_child(tmp_path, "a" * room)
+    with pytest.raises(IdRefusedError) as caught:
+        contained_child(tmp_path, "a" * (room + 1))
+    assert caught.value.code == "path_refused"
+
+
+def test_a_missing_root_and_an_os_error_while_probing_are_refusals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(IdRefusedError):
+        contained_child(tmp_path / "absent", "x")
+
+    def broken(self: Path) -> bool:
+        raise OSError("device name")
+
+    monkeypatch.setattr(Path, "is_symlink", broken)
+    with pytest.raises(IdRefusedError):
+        contained_child(tmp_path, "x")
+
+
+@given(st.text(alphabet="abcnulcomptx0123456789-. $", max_size=14))
+def test_a_reserved_component_is_never_a_contained_child(shared_root: Path, name: str) -> None:
+    try:
+        child = contained_child(shared_root, name)
+    except IdRefusedError:
+        return
+    assert not is_reserved_name(name) and child.name == name
+
+
+# --- lossless documents (C3) -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["plain", "café \U0001f600", "lone \ud800 surrogate", "\udfff"])
+def test_a_document_round_trips_every_text_including_a_lone_surrogate(text: str) -> None:
+    data = encode_document({"text": text, "n": 1})
+    assert data.isascii() and json.loads(data) == {"text": text, "n": 1}
+
+
+def test_a_document_refuses_a_non_finite_number() -> None:
+    with pytest.raises(ValueError):
+        encode_document({"x": float("nan")})
+
+
+@given(st.text(max_size=40))
+def test_has_lone_surrogate_matches_the_utf8_encoder(text: str) -> None:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        assert has_lone_surrogate(text)
+    else:
+        assert not has_lone_surrogate(text)
+        assert json.loads(encode_document({"t": text}))["t"] == text
+
+
+# --- removed ceilings and the cloud cross-rule (C2) --------------------------------------
+
+
+def test_the_paid_calls_per_run_has_no_source_ceiling() -> None:
+    huge = granted_profile(calls_per_run=10**9)
+    assert huge.paid is not None and huge.paid.calls_per_run == 10**9
+    one = ProfileSettings.model_validate(
+        profile_with(1, paid={"provider": "claude", "window_decision": None, "calls_per_run": 1})
+    )
+    assert one.paid is not None and one.paid.calls_per_run == 1
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"allow_cloud": True},
+        {"edit_policy": {**profile_with()["edit_policy"], "allow_cloud": True}},
+    ],
+)
+def test_a_profile_that_requests_cloud_calls_must_declare_its_paid_block(
+    updates: dict[str, Any],
+) -> None:
+    with pytest.raises(ValueError, match="paid block"):
+        ProfileSettings.model_validate(profile_with() | updates)
+    declared = {"provider": "gemini", "window_decision": None, "calls_per_run": 2}
+    assert ProfileSettings.model_validate(profile_with() | updates | {"paid": declared}).paid
+
+
+# --- paid surface derived from the loaded runtime profile (C2) ---------------------------
+
+
+def _switch(enabled: bool) -> SimpleNamespace:
+    return SimpleNamespace(enabled=enabled)
+
+
+def fake_runtime(**changes: Any) -> SimpleNamespace:
+    """A runtime profile with every paid surface off; ``changes`` turns surfaces on."""
+
+    roles = SimpleNamespace(
+        planner_primary=_switch(False),
+        planner_fallback=_switch(False),
+        audit=_switch(False),
+        verification=_switch(False),
+    )
+    escalation_roles = SimpleNamespace(
+        **{
+            name: _switch(False)
+            for name in (
+                "merged_vlm_primary",
+                "planner",
+                "prompt_enhancement",
+                "verification",
+                "count",
+                "concept_card",
+                "merged_vlm",
+                "audit",
+            )
+        }
+    )
+    escalation = SimpleNamespace(
+        enabled=False, primary_vlm_arm=SimpleNamespace(declared=False), roles=escalation_roles
+    )
+    base: dict[str, Any] = {
+        "claude": SimpleNamespace(enabled=True, roles=roles, escalation=escalation),
+        "gemini_vlm": None,
+        "vlm_diagnostic": None,
+        "requirement_planner": SimpleNamespace(gemini_fallback=None, chain=[]),
+        "editor": SimpleNamespace(gemini=None),
+        "enabled_gemini_generators": lambda: (),
+    }
+    return SimpleNamespace(**(base | changes))
+
+
+def test_the_shipped_local_profile_can_spend_nothing_unless_cloud_is_requested() -> None:
+    resolved = load_runtime_settings(
+        ROOT / "configs/evaluation/r3-gen-8gb-correction.example.yaml", ROOT
+    )
+    assert runtime_paid_providers(resolved.settings, cloud_requested=False) == frozenset()
+    assert runtime_paid_providers(resolved.settings, cloud_requested=True) == {"claude", "gemini"}
+
+
+def test_a_profile_with_every_surface_off_derives_nothing() -> None:
+    assert runtime_paid_providers(fake_runtime(), cloud_requested=True) == frozenset()
+
+
+def test_each_always_on_surface_is_derived_without_a_cloud_request() -> None:
+    settings = fake_runtime()
+    settings.claude.roles.audit.enabled = True
+    assert runtime_paid_providers(settings, cloud_requested=False) == {"claude"}
+    arm = fake_runtime()
+    arm.claude.escalation.primary_vlm_arm.declared = True
+    assert runtime_paid_providers(arm, cloud_requested=False) == {"claude"}
+    merged = fake_runtime()
+    merged.claude.escalation.enabled = True
+    merged.claude.escalation.roles.merged_vlm_primary.enabled = True
+    assert runtime_paid_providers(merged, cloud_requested=False) == {"claude"}
+    for field in ("gemini_vlm", "vlm_diagnostic"):
+        assert runtime_paid_providers(
+            fake_runtime(**{field: _switch(True)}), cloud_requested=False
+        ) == {"gemini"}
+    assert runtime_paid_providers(
+        fake_runtime(enabled_gemini_generators=lambda: ("g",)), cloud_requested=False
+    ) == {"gemini"}
+    fallback = SimpleNamespace(gemini_fallback=_switch(True), chain=[])
+    assert runtime_paid_providers(
+        fake_runtime(requirement_planner=fallback), cloud_requested=False
+    ) == {"gemini"}
+    chain = SimpleNamespace(
+        gemini_fallback=None,
+        chain=[SimpleNamespace(member="claude"), SimpleNamespace(member="gemini")],
+    )
+    assert runtime_paid_providers(
+        fake_runtime(requirement_planner=chain), cloud_requested=False
+    ) == {"claude", "gemini"}
+
+
+def test_the_request_gated_surfaces_are_derived_only_when_cloud_is_requested() -> None:
+    escalated = fake_runtime()
+    escalated.claude.escalation.enabled = True
+    escalated.claude.escalation.roles.count.enabled = True
+    assert runtime_paid_providers(escalated, cloud_requested=False) == frozenset()
+    assert runtime_paid_providers(escalated, cloud_requested=True) == {"claude"}
+    editor = fake_runtime(editor=SimpleNamespace(gemini=_switch(True)))
+    assert runtime_paid_providers(editor, cloud_requested=False) == frozenset()
+    assert runtime_paid_providers(editor, cloud_requested=True) == {"gemini"}
+    chain = [SimpleNamespace(member="claude_escalation")]
+    member = SimpleNamespace(gemini_fallback=None, chain=chain)
+    gated = fake_runtime(requirement_planner=member)
+    assert runtime_paid_providers(gated, cloud_requested=False) == frozenset()
+    assert runtime_paid_providers(gated, cloud_requested=True) == {"claude"}
+
+
+def test_a_profile_whose_surfaces_cannot_be_read_is_an_error_never_an_empty_set() -> None:
+    with pytest.raises(PaidSurfaceUnreadableError) as caught:
+        runtime_paid_providers(SimpleNamespace(), cloud_requested=False)
+    assert caught.value.code == "paid_surface_unclassifiable"
+
+
+# --- the generation details projection ---------------------------------------------------
+
+
+def job_document(**record: Any) -> dict[str, Any]:
+    return {"state": "completed", "reason_code": None, "record": record}
+
+
+def test_nothing_is_projected_without_a_job_record() -> None:
+    for job in (None, [], {}, {"record": None}, {"record": "x"}):
+        assert generation_details(job, None, None) is None
+
+
+def test_the_verdict_is_unverified_when_the_selected_candidate_is_unverifiable() -> None:
+    job = job_document(
+        ranking=[
+            {"candidate_index": 0, "unverifiable": False},
+            {"candidate_index": 1, "unverifiable": True, "mandatory_total": 2},
+        ],
+        result={"selected_candidate": 1, "passed": True, "status": "completed"},
+    )
+    details = generation_details(job, None, None)
+    assert details is not None and details["verdict"]["outcome"] == "unverified"
+    assert details["requirements"]["mandatory_total"] == 2
+    assert details["preservation"] is None and details["stage_timings"] is None
+
+
+@pytest.mark.parametrize(("passed", "outcome"), [(True, "pass"), (False, "fail"), (None, None)])
+def test_the_verdict_outcome_follows_the_stored_result(passed: object, outcome: object) -> None:
+    result = {"selected_candidate": 0, "passed": passed}
+    job = job_document(ranking=[{"candidate_index": 0}], result=result)
+    details = generation_details(job, {"driver_wall_seconds": 3.0}, {"status": "completed"})
+    assert details is not None and details["verdict"]["outcome"] == outcome
+    assert details["stage_timings"]["driver_wall_seconds"] == 3.0
+    assert details["status"]["status"] == "completed"
+
+
+def test_a_job_without_a_result_has_no_verdict_and_an_oversized_slot_is_replaced() -> None:
+    huge = job_document(planner={"x": "y" * 70_000}, ledger_sha256="b" * 64)
+    details = generation_details(huge, None, None)
+    assert details is not None and details["verdict"] is None
+    requirements = details["requirements"]
+    assert requirements["truncated"] is True and requirements["bytes"] > 65_536
 
 
 # --- paid gate ---------------------------------------------------------------------------

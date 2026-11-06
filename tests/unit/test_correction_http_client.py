@@ -41,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = "configs/evaluation/r3-edit-8gb-correction-client.example.yaml"
 JOB = "run-1-edit-a"
 ETAG = "a" * 64
+PROFILE_SHA = "b" * 64
 
 
 def client_settings(**updates: Any) -> CorrectionHttpClientSettings:
@@ -105,6 +106,7 @@ async def started(
         sleep=_no_sleep,
         max_source_bytes=1_000_000,
         max_source_pixels=1_000_000,
+        expected_config_sha256=PROFILE_SHA,
     )
     await service.start()
     try:
@@ -116,7 +118,9 @@ async def started(
 def info_or(handler: Callable[[httpx.Request], httpx.Response]):
     def route(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/service-info":
-            return json_reply({"service": "correction", "signals": {}})
+            return json_reply(
+                {"service": "correction", "config_sha256": PROFILE_SHA, "signals": {}}
+            )
         return handler(request)
 
     return route
@@ -165,6 +169,17 @@ def test_non_default_values_are_accepted_for_a_remote_https_endpoint() -> None:
         5,
         2_048,
     )
+
+
+def test_max_attempts_has_no_source_ceiling_only_the_deadline_consistency_rule() -> None:
+    huge = client_settings(
+        max_attempts=10**6, retry_backoff_seconds=0.001, request_deadline_seconds=10_000.0
+    )
+    assert huge.max_attempts == 10**6
+    with pytest.raises(ValueError, match="deadline"):
+        client_settings(
+            max_attempts=10**6, retry_backoff_seconds=1.0, request_deadline_seconds=120.0
+        )
 
 
 @pytest.mark.parametrize(
@@ -218,7 +233,11 @@ def test_authorization_must_match_the_key_setting_and_is_never_shown() -> None:
         allow_remote_endpoint=True,
         api_key_file=".secrets/k.key",
     )
-    bounds = {"max_source_bytes": 10, "max_source_pixels": 10}
+    bounds = {
+        "max_source_bytes": 10,
+        "max_source_pixels": 10,
+        "expected_config_sha256": PROFILE_SHA,
+    }
     with pytest.raises(GenerationHttpClientError):
         HttpEditService(keyed, authorization=None, ca_bundle=None, **bounds)
     with pytest.raises(GenerationHttpClientError):
@@ -242,6 +261,59 @@ def test_an_endpoint_that_is_not_the_configured_service_is_refused_and_closed() 
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "reported",
+    [{"service": "correction", "signals": {}}, {"service": "correction", "config_sha256": None}]
+    + [{"service": "correction", "config_sha256": value} for value in ("c" * 64, "B" * 64, 7, "")],
+)
+def test_an_endpoint_serving_another_or_no_profile_is_refused_and_closed(
+    reported: dict[str, Any],
+) -> None:
+    """R-267 F2: identity is the served profile digest, not the string ``correction`` alone."""
+
+    async def run() -> None:
+        with pytest.raises(GenerationHttpClientError) as caught:
+            async with started(lambda _r: json_reply(reported)):
+                raise AssertionError("must not start")
+        assert str(caught.value) == "server_profile_mismatch"
+
+    asyncio.run(run())
+
+
+def test_the_served_digest_is_recorded_after_start_and_the_expected_one_is_validated() -> None:
+    async def run() -> None:
+        async with started(info_or(lambda _r: json_reply({}))) as live:
+            assert live.served_config_sha256 == PROFILE_SHA
+
+    asyncio.run(run())
+    for bad in ("", "g" * 64, "A" * 64, "b" * 63, None):
+        with pytest.raises(ValueError, match="SHA-256"):
+            HttpEditService(
+                client_settings(),
+                authorization=None,
+                ca_bundle=None,
+                max_source_bytes=10,
+                max_source_pixels=10,
+                expected_config_sha256=bad,  # type: ignore[arg-type]
+            )
+
+
+def test_from_resolved_binds_the_digest_the_production_service_reports() -> None:
+    """The client's expected digest and the service's reported one come from the same profile."""
+
+    from image_correction.config import load_runtime_settings
+    from image_correction.correction_runtime import correction_settings_from_runtime
+    from image_correction.reviewed_authorizations import runtime_config_sha256
+
+    resolved = load_runtime_settings(
+        ROOT / "configs/evaluation/r3-gen-8gb-correction.example.yaml", ROOT
+    )
+    service = HttpEditService.from_resolved(client_settings(), resolved)
+    assert service._expected_config_sha256 == runtime_config_sha256(resolved)
+    served = correction_settings_from_runtime(resolved).config_sha256
+    assert runtime_config_sha256(resolved) == served
+
+
 def test_a_second_start_and_a_call_before_start_are_refused() -> None:
     async def run() -> None:
         service = HttpEditService(
@@ -250,6 +322,7 @@ def test_a_second_start_and_a_call_before_start_are_refused() -> None:
             ca_bundle=None,
             max_source_bytes=10,
             max_source_pixels=10,
+            expected_config_sha256=PROFILE_SHA,
         )
         with pytest.raises(GenerationHttpClientError):
             await service.get("", JOB)
@@ -587,7 +660,9 @@ class _ActorTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/service-info":
-            return json_reply({"service": "correction", "signals": {}})
+            return json_reply(
+                {"service": "correction", "config_sha256": PROFILE_SHA, "signals": {}}
+            )
         request.headers["x-actor"] = "actor-1"
         return await self._inner.handle_async_request(request)
 
