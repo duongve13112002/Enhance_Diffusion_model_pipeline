@@ -349,6 +349,32 @@ def test_runtime_overlay_matches_the_experiment(profile: harness.Lmf1Profile) ->
     assert fields.mode == "required" and tuple(fields.authority) == ()
 
 
+def test_the_overlay_keeps_refused_replies_under_runs_and_the_attempt_dump_feeds_the_reader(
+    profile: harness.Lmf1Profile,
+) -> None:
+    from image_correction.requirement_ledger import (
+        PlannerAttemptEvidence,
+        PlannerAttemptKind,
+        PlannerAttemptOutcome,
+    )
+
+    settings = RuntimeSettings.model_validate(_settings(profile))
+    capture = settings.requirement_planner.schema_failure_capture  # type: ignore[union-attr]
+    assert capture.enabled is True and capture.directory == "./runs/lmf1/schema-failures"
+    sha = hashlib.sha256(b"reply").hexdigest()
+    attempt = PlannerAttemptEvidence(
+        provider_id="claude",
+        model_id="claude-haiku-5-5",
+        attempt=PlannerAttemptKind.NORMAL,
+        outcome=PlannerAttemptOutcome.SUCCEEDED,
+        response_sha256=sha,
+    ).model_dump(mode="json")
+    chosen = harness.accepted_completion(
+        [attempt], [{"attempt": "normal", "sha256": sha, "content": "reply"}]
+    )
+    assert chosen is not None and chosen["content"] == "reply"
+
+
 @pytest.mark.parametrize(
     "path,value",
     [
@@ -525,3 +551,13 @@ def test_wilson_bound_and_the_corruption_generator_are_deterministic() -> None:
     assert 0.0 < (scoring.wilson_upper(0, 56) or 0) < 0.07
     assert (scoring.wilson_upper(5, 5) or 0) == pytest.approx(1.0)
     assert set(scoring.CORRUPTIONS) >= {"polarity_absent", "negative_typed_affirmative"}
+
+
+def test_recorded_calls_count_repairs_and_every_arm() -> None:
+    evidence: dict[str, dict[str, dict[str, Any]]] = {
+        "h_real": {"a": {"attempts": [{}, {}]}, "b": {"attempts": [{}]}},
+        "h_batch": {"b01": {}, "b02": {}},
+        "h_merged": {"m-01": {}},
+    }
+    assert harness.recorded_calls(evidence) == 6
+    assert harness.recorded_calls({}) == 0

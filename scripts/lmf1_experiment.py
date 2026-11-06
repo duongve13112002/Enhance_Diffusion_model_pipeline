@@ -443,14 +443,9 @@ async def execute_planner_unit(
         evidence["completions"] = list(recorder.completions)
         evidence["seconds"] = round(time.perf_counter() - started, 3)
         return UnitOutcome(unit, False, evidence, fatal=True)
-    attempts = [
-        {
-            "attempt": item.attempt.value,
-            "outcome": item.outcome.value,
-            "response_sha256": item.response_sha256,
-        }
-        for item in ledger.planner_attempts
-    ]
+    # The whole redacted attempt record (schema codes, locations, detail): the only trace of a
+    # refused reply besides the optional failure capture. It holds no prompt or reply text.
+    attempts = [item.model_dump(mode="json") for item in ledger.planner_attempts]
     accepted = accepted_completion(attempts, recorder.completions)
     evidence.update(
         {
@@ -835,6 +830,17 @@ def build_report(
 # ---------------------------------------------------------------------------------------------
 
 
+def recorded_calls(evidence: Mapping[str, Mapping[str, Mapping[str, Any]]]) -> int:
+    """Provider calls the recorded evidence accounts for: every H-real attempt (the planner may
+    repair) and one call per H-batch, H-merged or other recorded unit."""
+
+    return sum(
+        len(unit.get("attempts", ())) if arm in {"h_real", "h_stab"} else 1
+        for arm, units in evidence.items()
+        for unit in units.values()
+    )
+
+
 def plan_report(profile: Lmf1Profile, inputs: Inputs) -> dict[str, Any]:
     h_real = select_h_real(inputs, profile)
     batches = batch_plan(inputs, profile)
@@ -1111,10 +1117,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if arguments.command == "report":
         evidence = read_evidence(directory)
-        recorded = sum(
-            len(unit.get("attempts", ())) for units in evidence.values() for unit in units.values()
-        )
-        report = build_report(profile, inputs, evidence, spent=recorded)
+        report = build_report(profile, inputs, evidence, spent=recorded_calls(evidence))
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "lmf1-report.json").write_text(canonical(report), encoding="utf-8")
         print(json.dumps({key: report[key] for key in ("passed", "complete", "arms_run", "calls")}))

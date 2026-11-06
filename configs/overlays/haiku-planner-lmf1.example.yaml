@@ -19,6 +19,11 @@ policy:
 requirement_planner:
   chain:
     - member: claude
+  # Decision 551: keep a reply the schema refused (model text about the LMF-1 prompt) under runs/,
+  # so a failed unit has its reply and reason on record. Evidence only; it changes no call.
+  schema_failure_capture:
+    enabled: true
+    directory: ./runs/lmf1/schema-failures
   language_fields:
     mode: "required"  # off | required; quote it (YAML reads bare off as false)
     max_quote_characters: 64
