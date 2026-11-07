@@ -23,6 +23,9 @@ from typing import NoReturn
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = Path(".tmp") / "codex-python"
 MANIFEST = "manifest.json"
+# Ownership proof for `--force`: a generic manifest.json could belong to anything, this file only to this tool.
+OWNER_MARKER = ".setup-codex-python-owner"
+OWNER_TOKEN = "setup_codex_python.py"
 # Never copied: the venv's own packages (reached through PYTHONPATH) and bytecode caches.
 SKIP = ("site-packages", "__pycache__")
 
@@ -45,6 +48,17 @@ def base_of(venv: Path) -> Path:
     refuse(f"no `home` entry in {cfg}")
 
 
+def owned(out: Path) -> bool:
+    """True only for a real directory (not a link) carrying this tool's marker with its token."""
+    marker = out / OWNER_MARKER
+    if out.is_symlink() or not out.is_dir() or marker.is_symlink() or not marker.is_file():
+        return False
+    try:
+        return marker.read_text(encoding="utf-8") == OWNER_TOKEN
+    except OSError:
+        return False
+
+
 def build(base: Path, out: Path, root: Path, force: bool = False) -> dict[str, object]:
     """Copy the interpreter runtime of `base` into `out` (inside `root`); returns the manifest."""
     out = out.resolve()
@@ -57,12 +71,15 @@ def build(base: Path, out: Path, root: Path, force: bool = False) -> dict[str, o
     if not exe.is_file() or not (lib / "os.py").is_file():
         refuse(f"{base} is not a Windows CPython folder (python.exe and Lib/os.py expected)")
     if out.exists():
-        if not (out / MANIFEST).is_file():
-            refuse(f"{out} exists and is not a previous copy (no {MANIFEST}); nothing replaced")
+        if not owned(out):
+            refuse(
+                f"{out} exists and was not created by this tool (no {OWNER_MARKER}); nothing replaced"
+            )
         if not force:
             refuse(f"{out} exists; pass --force to rebuild it")
         shutil.rmtree(out)
     out.mkdir(parents=True)
+    (out / OWNER_MARKER).write_text(OWNER_TOKEN, encoding="utf-8")
     copied = [exe, *sorted(p for p in base.glob("*.dll") if p.is_file())]
     for path in copied:
         shutil.copy2(path, out / path.name)
@@ -81,13 +98,13 @@ def build(base: Path, out: Path, root: Path, force: bool = False) -> dict[str, o
     return manifest
 
 
-def verify(out: Path) -> str:
+def verify(out: Path, timeout_seconds: int) -> str:
     """Start the copy outside the sandbox: it must run, import the standard library and report itself as its prefix."""
     done = subprocess.run(
         [str(out / "python.exe"), "-I", "-c", "import encodings, os, sys; print(sys.prefix)"],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=timeout_seconds,
         check=False,
     )
     if done.returncode != 0 or Path(done.stdout.strip()).resolve() != out.resolve():
@@ -123,14 +140,26 @@ def main() -> int:
         action="store_true",
         help="rebuild a previous copy (only a folder with its manifest)",
     )
+    ap.add_argument(
+        "--verify-timeout-seconds",
+        type=int,
+        help="limit for the self-check run (default: runtime.check_timeout_seconds of codex_profiles.json)",
+    )
     args = ap.parse_args()
     if sys.platform != "win32":
         refuse(
             "Windows only: on POSIX set runtime.python_dir to null, the venv interpreter works in the sandbox"
         )
+    timeout = args.verify_timeout_seconds
+    if timeout is None:
+        import codex_backend
+
+        timeout = codex_backend.load_check_timeout()
+    if timeout <= 0:
+        refuse("--verify-timeout-seconds must be a positive integer")
     base = args.base or base_of(args.venv)
     manifest = build(base, args.out, ROOT, args.force)
-    prefix = verify(args.out)
+    prefix = verify(args.out, timeout)
     print(f"copied {manifest['lib_files']} Lib files from {base} to {prefix}")
     return 0
 

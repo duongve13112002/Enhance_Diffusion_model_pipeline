@@ -4,7 +4,9 @@
 
 Prints one JSON object: `collected_at`, `claude`, `codex`, `antigravity`. A source that is absent, unreadable, failing or
 (Claude file) older than `usage.stale_minutes` reports `{"status": "unknown", "reason": ...}`, never 0. Codex windows come
-from the newest `token_count` session row and are named by their `window_minutes`, never by position. A Codex row moves
+from the newest `token_count` row by its own timestamp across the recent session files (file mtime only orders the
+scan) and are named by their `window_minutes`, never by position. Antigravity comes from the optional
+`usage.antigravity_command` (`-p /usage --output-format json`, no shell), `unknown` when it is not configured. A Codex row moves
 only on a Codex call, so an idle provider is not stale by row age: a window is valid until its `resets_at` and counts as
 0% (`state: reset`) after it; only a window without `resets_at` needs a row within `usage.stale_minutes`. The ledger
 helpers write one JSONL row per worker turn (cli_worker.py calls them).
@@ -18,6 +20,7 @@ import heapq
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import time
 from collections.abc import Mapping
@@ -126,7 +129,8 @@ def last_token_row(path: Path) -> dict[str, Any] | None:
     return None
 
 
-def newest_sessions(sessions: Path, count: int = NEWEST_FILES) -> list[Path]:
+def newest_sessions(sessions: Path, count: int = NEWEST_FILES) -> list[tuple[float, Path]]:
+    """The `count` most recently modified session files as (mtime, path), newest first."""
     candidates: list[tuple[float, Path]] = []
     for folder, dirs, files in os.walk(sessions, followlinks=False):
         dirs[:] = [d for d in dirs if not os.path.isjunction(Path(folder, d))]
@@ -137,40 +141,87 @@ def newest_sessions(sessions: Path, count: int = NEWEST_FILES) -> list[Path]:
                     candidates.append((path.stat().st_mtime, path))
                 except OSError:
                     continue
-    return [p for _, p in heapq.nlargest(count, candidates)]
+    return heapq.nlargest(count, candidates)
 
 
 def codex_snapshot(home: Path, now: float, stale_minutes: int) -> dict[str, Any]:
+    """The newest `token_count` row by its own timestamp across the candidate session files.
+
+    File mtime only orders the scan: a later non-token append to an old session moves its mtime but not its last
+    token row, so the first file with a row is not necessarily the newest observation. A row's time never exceeds its
+    file's mtime, hence the scan stops once the next file is older than the best row found. A row without a
+    timestamp is dated by its file's mtime."""
     sessions = home / "sessions"
     if not sessions.is_dir():
         return unknown("no sessions directory", source=str(sessions))
-    for path in newest_sessions(sessions):
+    best: tuple[float, str, dict[str, Any]] | None = None
+    for modified, path in newest_sessions(sessions):
+        if best is not None and modified < best[0]:
+            break
         row = last_token_row(path)
         if row is None:
             continue
-        seen = row["time"]
-        basis = "row timestamp"
+        seen, basis = row["time"], "row timestamp"
         if seen is None:
-            seen, basis = path.stat().st_mtime, "file mtime (the row has no timestamp)"
-        age = max(0.0, now - seen) / 60
-        observed = dt.datetime.fromtimestamp(seen, dt.UTC).isoformat()
-        payload = row["payload"]
-        limits = payload.get("rate_limits")
-        info = payload.get("info")
-        usage = info.get("total_token_usage") if isinstance(info, dict) else None
-        return {
-            "status": "ok",
-            "source": "newest session token_count row",
-            "observed_at": observed,
-            "observed_from": basis,
-            "age_minutes": round(age, 1),
-            "plan_type": limits.get("plan_type") if isinstance(limits, dict) else None,
-            "windows": windows_of(limits, now, age <= stale_minutes)
-            if isinstance(limits, dict)
-            else [],
-            "total_token_usage": usage if isinstance(usage, dict) else None,
-        }
-    return unknown("no token_count row in the newest sessions", source=str(sessions))
+            seen, basis = modified, "file mtime (the row has no timestamp)"
+        if best is None or seen > best[0]:
+            best = (seen, basis, row)
+    if best is None:
+        return unknown("no token_count row in the newest sessions", source=str(sessions))
+    seen, basis, row = best
+    age = max(0.0, now - seen) / 60
+    payload = row["payload"]
+    limits = payload.get("rate_limits")
+    info = payload.get("info")
+    usage = info.get("total_token_usage") if isinstance(info, dict) else None
+    return {
+        "status": "ok",
+        "source": "newest session token_count row",
+        "observed_at": dt.datetime.fromtimestamp(seen, dt.UTC).isoformat(),
+        "observed_from": basis,
+        "age_minutes": round(age, 1),
+        "plan_type": limits.get("plan_type") if isinstance(limits, dict) else None,
+        "windows": windows_of(limits, now, age <= stale_minutes)
+        if isinstance(limits, dict)
+        else [],
+        "total_token_usage": usage if isinstance(usage, dict) else None,
+    }
+
+
+# Fixed arguments of the Antigravity usage query: protocol-bound (the CLI's own slash command and output format).
+ANTIGRAVITY_ARGS = ("-p", "/usage", "--output-format", "json")
+
+
+def antigravity_snapshot(
+    command: str | None, timeout_seconds: int | None, runner: Any = subprocess.run
+) -> dict[str, Any]:
+    """`<antigravity_command> -p /usage --output-format json`, run from an argument list (no shell). The JSON object it
+    prints is passed through untouched; a missing command, a spawn failure, a timeout, a non-zero exit or output that is
+    not a JSON object is `unknown`, never 0. The live shape of the output is checked by the PM, not assumed here."""
+    if command is None or timeout_seconds is None:
+        return unknown("no usage.antigravity_command configured")
+    try:
+        done = runner(
+            [command, *ANTIGRAVITY_ARGS],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_seconds,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return unknown(f"cannot run the usage command: {type(exc).__name__}")
+    if done.returncode != 0:
+        return unknown("the usage command exited non-zero", returncode=done.returncode)
+    try:
+        data = json.loads(done.stdout)
+    except (ValueError, RecursionError):
+        return unknown("the usage command did not print JSON")
+    if not isinstance(data, dict):
+        return unknown("the usage command did not print a JSON object")
+    return {"status": "ok", "source": "usage command", "data": data}
 
 
 def claude_snapshot(path: Path | None, now: float, stale_minutes: int) -> dict[str, Any]:
@@ -202,15 +253,22 @@ def guarded(source: Any, *args: Any) -> dict[str, Any]:
 
 
 def collect(
-    home: Path, claude_file: Path | None, stale_minutes: int, now: float | None = None
+    home: Path,
+    claude_file: Path | None,
+    stale_minutes: int,
+    now: float | None = None,
+    antigravity_command: str | None = None,
+    command_timeout_seconds: int | None = None,
+    runner: Any = subprocess.run,
 ) -> dict[str, Any]:
     stamp = time.time() if now is None else now
     return {
         "collected_at": dt.datetime.fromtimestamp(stamp, dt.UTC).isoformat(),
         "claude": guarded(claude_snapshot, claude_file, stamp, stale_minutes),
         "codex": guarded(codex_snapshot, home, stamp, stale_minutes),
-        # No verified source yet (an `agy -p /usage` dry check is pending): unknown, not 0.
-        "antigravity": unknown("no verified usage source"),
+        "antigravity": guarded(
+            antigravity_snapshot, antigravity_command, command_timeout_seconds, runner
+        ),
     }
 
 
@@ -260,11 +318,18 @@ def main() -> int:
     ap.add_argument("--claude-file", type=Path, help="PM-written JSON with the Claude usage")
     args = ap.parse_args()
     backend = sibling("codex_backend")
-    stale = backend.load_usage_settings(args.config)["stale_minutes"]
+    settings = backend.load_usage_settings(args.config)
     home = args.codex_home or backend.effective_home(
         backend.load_home_setting(args.config), ROOT, os.environ
     )
-    print(json.dumps(collect(home, args.claude_file, stale), indent=1))
+    result = collect(
+        home,
+        args.claude_file,
+        settings["stale_minutes"],
+        antigravity_command=settings["antigravity_command"],
+        command_timeout_seconds=settings["command_timeout_seconds"],
+    )
+    print(json.dumps(result, indent=1))
     return 0
 
 

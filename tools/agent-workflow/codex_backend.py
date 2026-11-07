@@ -7,13 +7,15 @@ exact-session purge. Nothing here starts a model call by itself; `startup_check`
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import tomllib
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -87,7 +89,12 @@ CREDENTIAL_NAME = re.compile(
     r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|ANTHROPIC|OPENAI", re.IGNORECASE
 )
 ROLE_KEYS = ("model", "effort", "web_search", "timeout_minutes")
-USAGE_KEYS = ("stale_minutes", "cache_warn_ratio")
+USAGE_KEYS = (
+    "stale_minutes",
+    "cache_warn_ratio",
+    "antigravity_command",
+    "command_timeout_seconds",
+)
 # `web_search` values of Codex 0.160 (developers.openai.com/codex/config-sample).
 WEB_SEARCH = ("disabled", "cached", "live")
 WINDOWS_SANDBOX = ("elevated", "unelevated")
@@ -99,8 +106,34 @@ REFUSED_KEYS = {
     "sandbox_mode": "`sandbox_mode` replaces default_permissions (Codex docs)",
     "service_tier": "the fast service tier is refused (decision 596)",
 }
-# Platform mechanics of the read probe, not deployment choices (protocol-bound).
+# Pins that switch the fast service tier off on every call, so an ambient `service_tier` or `features.fast_mode`
+# of ~/.codex/config.toml cannot apply (safety-bound, decision 596). `features.fast_mode=false` is verified offline
+# (`codex features list -c features.fast_mode=false` shows it false); `service_tier="default"` is the documented
+# name of Standard (config reference, `memories.consolidation_service_tier`) and awaits the PM's live check.
+SERVICE_TIER_PIN = 'service_tier="default"'
+FAST_MODE_PIN = "features.fast_mode=false"
+# Platform mechanics of the read probe, not deployment choices (protocol-bound). The reader exits with a code that
+# names the exception class, so the check never matches message text (it varies with locale and shell).
 CONTROL_TOKEN = "codex-startup-check-control"
+READER_DENIED, READER_MISSING, READER_OTHER = 77, 66, 74
+READER_SOURCE = (
+    "import sys\n"
+    "try:\n"
+    "    with open(sys.argv[1], 'rb') as handle:\n"
+    "        data = handle.read(256)\n"
+    "except PermissionError:\n"
+    f"    sys.exit({READER_DENIED})\n"
+    "except FileNotFoundError:\n"
+    f"    sys.exit({READER_MISSING})\n"
+    "except OSError:\n"
+    f"    sys.exit({READER_OTHER})\n"
+    "if sys.argv[2:] == ['echo']:\n"
+    "    sys.stdout.write(data.decode('utf-8', 'replace'))\n"
+)
+# Markers of directories this launcher created (ownership proof before any deletion; tool-specific, never a
+# generic file name).
+SCRATCH_ROOT_MARKER = ".codex-scratch-root"
+SCRATCH_WORKER_MARKER = ".codex-worker-scratch"
 THREAD_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 ROLLOUT = re.compile(r"^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(?P<id>[0-9a-f-]{36})\.jsonl$")
 USAGE_FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
@@ -175,6 +208,22 @@ def _relative_dir(owner: str, field: str, value: object) -> str:
     return text
 
 
+def validate_command(owner: str, field: str, value: object, shim_ok: bool = False) -> list[str]:
+    """One executable path and nothing else: arguments never come from configuration, so no value in it can carry a
+    forbidden flag. A command line, a list, a `-`-leading word or (unless `shim_ok`) a shim (`.cmd`/`.bat`/`.ps1`,
+    which breaks `-c` quoting) is refused."""
+    if isinstance(value, list):
+        refuse(
+            f"{owner}, field {field!r}: expected one executable path (a string), not a command line or a list"
+        )
+    path = _text(owner, field, value, spaces=True)
+    if path.startswith("-"):
+        refuse(f"{owner}, field {field!r}: an executable path cannot start with '-'")
+    if not shim_ok and Path(path).suffix.lower() in (".cmd", ".bat", ".ps1"):
+        refuse(f"{owner}, field {field!r}: a shim breaks -c quoting; name the native executable")
+    return [path]
+
+
 def validate_usage(owner: str, entry: object) -> dict[str, Any]:
     if not isinstance(entry, dict):
         refuse(f"{owner}: expected an object")
@@ -182,9 +231,16 @@ def validate_usage(owner: str, entry: object) -> dict[str, Any]:
     ratio = entry["cache_warn_ratio"]
     if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not 0 < ratio <= 1:
         refuse(f"{owner}, field 'cache_warn_ratio': expected a number above 0 and at most 1")
+    agy = entry["antigravity_command"]
     return {
         "stale_minutes": _positive_int(owner, "stale_minutes", entry["stale_minutes"]),
         "cache_warn_ratio": float(ratio),
+        "antigravity_command": None
+        if agy is None
+        else validate_command(owner, "antigravity_command", agy, shim_ok=True)[0],
+        "command_timeout_seconds": _positive_int(
+            owner, "command_timeout_seconds", entry["command_timeout_seconds"]
+        ),
     }
 
 
@@ -198,16 +254,7 @@ def validate_runtime(entry: object) -> dict[str, Any]:
     if not isinstance(entry, dict):
         refuse(f"{owner}: expected an object")
     _closed(owner, entry, RUNTIME_KEYS)
-    command = entry["codex_command"]
-    if not isinstance(command, list) or not command:
-        refuse(
-            f"{owner}, field 'codex_command': expected a non-empty list (the native codex.exe first)"
-        )
-    items = [_text(owner, "codex_command", item, spaces=True) for item in command]
-    if Path(items[0]).suffix.lower() in (".cmd", ".bat", ".ps1"):
-        refuse(
-            f"{owner}, field 'codex_command': a shim breaks -c quoting; name the native codex executable"
-        )
+    items = validate_command(owner, "codex_command", entry["codex_command"])
     sandbox = entry["windows_sandbox"]
     if sandbox is not None and sandbox not in WINDOWS_SANDBOX:
         refuse(
@@ -248,6 +295,14 @@ def validate_runtime(entry: object) -> dict[str, Any]:
     }
 
 
+def validate_model(owner: str, value: object) -> str:
+    """A model id is one word that cannot be read as a flag (it follows `-m`)."""
+    model = _text(owner, "model", value)
+    if model.startswith("-"):
+        refuse(f"{owner}, field 'model': {model!r} cannot start with '-'")
+    return model
+
+
 def validate_role(role: str, entry: object) -> dict[str, Any]:
     owner = f"codex role {role!r}"
     if not isinstance(entry, dict):
@@ -257,7 +312,7 @@ def validate_role(role: str, entry: object) -> dict[str, Any]:
     if web not in WEB_SEARCH:
         refuse(f"{owner}, field 'web_search': one of {', '.join(WEB_SEARCH)}: {web!r}")
     return {
-        "model": _text(owner, "model", entry["model"]),
+        "model": validate_model(owner, entry["model"]),
         "effort": validate_effort(owner, entry["effort"]),
         "web_search": web,
         "timeout_minutes": _positive_int(owner, "timeout_minutes", entry["timeout_minutes"]),
@@ -306,6 +361,14 @@ def load_home_setting(path: Path | None = None) -> str | None:
     return validate_codex_home("codex runtime", runtime["codex_home"])
 
 
+def load_check_timeout(path: Path | None = None) -> int:
+    """`runtime.check_timeout_seconds` alone, for the interpreter-copy verifier (it runs before the runtime is filled in)."""
+    runtime = read_config(path)["runtime"]
+    if not isinstance(runtime, dict) or "check_timeout_seconds" not in runtime:
+        refuse("codex runtime: missing field 'check_timeout_seconds'")
+    return _positive_int("codex runtime", "check_timeout_seconds", runtime["check_timeout_seconds"])
+
+
 def effective_home(configured: str | None, root: Path, env: Mapping[str, str]) -> Path:
     """The Codex home: the configured value, else CODEX_HOME of the environment, else ~/.codex."""
     text = configured or env.get("CODEX_HOME")
@@ -348,15 +411,26 @@ def resolve_worker(
     if "effort" in given:
         settings["effort"] = validate_effort("--effort", given["effort"])
     if "model" in given:
-        settings["model"] = _text("--model", "model", given["model"])
+        settings["model"] = validate_model("--model", given["model"])
     if "timeout_minutes" in given:
         settings["timeout_minutes"] = _positive_int(
             "--timeout-minutes", "timeout_minutes", given["timeout_minutes"]
         )
     home = effective_home(runtime["codex_home"], root, env)
-    scratch = (cwd / runtime["scratch_dir"] / re.sub(r"[^A-Za-z0-9_-]", "_", name)).resolve()
-    if not scratch.is_relative_to(cwd.resolve()):
-        refuse(f"scratch directory {scratch} leaves the worker's checkout {cwd}")
+    checkout = cwd.resolve()
+    scratch_root = (cwd / runtime["scratch_dir"]).resolve()
+    if scratch_root == checkout or not scratch_root.is_relative_to(checkout):
+        refuse(
+            f"runtime.scratch_dir {runtime['scratch_dir']!r} must name a directory strictly inside the "
+            f"worker's checkout {cwd} (never the checkout itself or an ancestor of its files)"
+        )
+    # A sanitized name alone could collide (`a b` / `a_b`): the digest of the raw name keeps directories apart.
+    slug = (
+        re.sub(r"[^A-Za-z0-9_-]", "_", name)[:40]
+        + "-"
+        + hashlib.sha256(name.encode()).hexdigest()[:10]
+    )
+    scratch = scratch_root / slug
     python_dir = None
     if runtime["python_dir"]:
         python_dir = (root / runtime["python_dir"]).resolve()
@@ -380,6 +454,8 @@ def resolve_worker(
             "deny": list(dict.fromkeys(deny)),
             "web_search": settings["web_search"],
             "scratch": str(scratch),
+            "scratch_root": str(scratch_root),
+            "scratch_owner": name,
             "python_dir": None if python_dir is None else str(python_dir),
             "check_timeout_seconds": runtime["check_timeout_seconds"],
             "env_allow": list(runtime["env_allow"]),
@@ -426,27 +502,149 @@ def require_thread(worker: Mapping[str, Any]) -> None:
         )
 
 
-def refuse_unsafe_args(args: list[str]) -> None:
-    """Last gate on the assembled arguments (after the executable): refuses what decision 596 forbids, whatever its source."""
-    for arg in args:
-        lowered = arg.lower()
-        if (
-            arg in ("-s", "--sandbox")
-            or lowered.startswith(("--sandbox=", "--dangerously"))
-            or "danger-full-access" in lowered
-            or "sandbox_mode" in lowered
-            or "service_tier" in lowered
-            or re.search(r"model_reasoning_effort\s*=\s*[\"']?ultra", lowered)
-        ):
+def check_prefix(prefix: Sequence[str]) -> None:
+    """The executable part of an argv is exactly one path: every flag comes from this module's grammar."""
+    if (
+        len(prefix) != 1
+        or not isinstance(prefix[0], str)
+        or not prefix[0]
+        or prefix[0].startswith("-")
+    ):
+        refuse(f"refused command prefix {list(prefix)!r}: exactly one executable path is allowed")
+
+
+EXEC_FLAGS = ("-C", "-m", "-c", "-o")
+RESUME_FLAGS = ("-m", "-c", "-o")  # a resumed thread keeps its directory: no -C
+SANDBOX_FLAGS = ("-C", "-c", "-P")
+OVERRIDE = re.compile(r"^(?P<key>[A-Za-z0-9_.-]+)=(?P<value>.*)$", re.DOTALL)
+PERMISSION_KEY = re.compile(
+    r"^permissions\.(?P<name>[A-Za-z][A-Za-z0-9_-]*)\.(?P<field>extends|filesystem)$"
+)
+QUOTED_WORD = re.compile(r'^"(?P<word>[A-Za-z][A-Za-z0-9_-]*)"$')
+
+
+def _deny_only(value: object) -> bool:
+    if isinstance(value, dict):
+        return bool(value) and all(_deny_only(v) for v in value.values())
+    return value == "deny"
+
+
+def check_override(item: str) -> tuple[str, str]:
+    """One `-c key=value` of the allowlist: the key must be known and the value must have its exact safe shape.
+    Returns (key, value). Anything else is refused, so no equivalent spelling of a forbidden setting gets through."""
+    match = OVERRIDE.match(item)
+    if match is None:
+        refuse(f"refused -c value {item!r}: expected key=value")
+    key, value = match["key"], match["value"]
+    word = QUOTED_WORD.match(value)
+    permission = PERMISSION_KEY.match(key)
+    ok = False
+    if key == "service_tier":
+        ok = item == SERVICE_TIER_PIN
+    elif key == "features.fast_mode":
+        ok = item == FAST_MODE_PIN
+    elif key == "default_permissions":
+        ok = word is not None
+    elif key == "windows.sandbox":
+        ok = word is not None and word["word"] in WINDOWS_SANDBOX
+    elif key == "model_reasoning_effort":
+        ok = word is not None and word["word"] not in REFUSED_EFFORTS
+    elif key == "web_search":
+        ok = word is not None and word["word"] in WEB_SEARCH
+    elif permission is not None and permission["field"] == "extends":
+        ok = value == '":workspace"'
+    elif permission is not None:
+        try:
+            table = tomllib.loads("v = " + value)["v"]
+        except tomllib.TOMLDecodeError:
+            table = None
+        ok = _deny_only(table)
+    if not ok:
+        refuse(
+            f"refused -c override {item[:120]!r}: only the host's permission profile, effort, web mode and the "
+            "service-tier pins are allowed (no sandbox override, no fast tier, no effort ultra)"
+        )
+    return key, value
+
+
+def check_argv(args: Sequence[str], mode: str) -> int:
+    """Fail-closed grammar of the arguments after the executable. `mode` is `exec`, `resume` or `sandbox`.
+
+    Only the flags below are allowed (`-s`, `--sandbox`, `--dangerously-*`, `--full-auto`, `--add-dir`, `--oss`,
+    `-p`, attached forms such as `-sread-only` or `--config=...` are all unknown flags), every `-c` passes
+    `check_override`, no key repeats, and the pins that switch the fast tier off must be present. For `sandbox` the
+    index where the sandboxed command starts is returned."""
+    head = {"exec": ["exec"], "resume": ["exec", "resume"], "sandbox": ["sandbox"]}[mode]
+    if list(args[: len(head)]) != head:
+        refuse(f"refused arguments: expected {' '.join(head)} first, got {list(args[:2])!r}")
+    flags = {"sandbox": SANDBOX_FLAGS, "exec": EXEC_FLAGS, "resume": RESUME_FLAGS}[mode]
+    keys: dict[str, str] = {}
+    values: dict[str, str] = {}
+    index = len(head)
+    while index < len(args) and args[index].startswith("-") and args[index] != "-":
+        flag = args[index]
+        if flag == "--json" and mode != "sandbox":
+            index += 1
+            keys["--json"] = ""
+            continue
+        if flag not in flags or index + 1 >= len(args) or args[index + 1].startswith("-"):
             refuse(
-                f"refused argument {arg!r}: sandbox overrides, --dangerously-*, the fast tier and effort ultra are not allowed"
+                f"refused argument {flag!r}: sandbox overrides, --dangerously-*, the fast tier, effort ultra and "
+                "every flag outside the launcher's grammar are not allowed"
             )
+        value = args[index + 1]
+        if flag == "-c":
+            key, _ = check_override(value)
+            if key in keys:
+                refuse(f"refused arguments: -c {key} is given twice")
+            keys[key] = value
+        else:
+            if flag in values:
+                refuse(f"refused arguments: {flag} is given twice")
+            values[flag] = value
+        index += 2
+    rest = list(args[index:])
+    if mode == "exec" and rest != ["-"]:
+        refuse(f"refused arguments: expected `-` (the prompt on stdin) last, got {rest!r}")
+    if mode == "resume" and not (
+        len(rest) == 2 and THREAD_ID.fullmatch(rest[0]) and rest[1] == "-"
+    ):
+        refuse(f"refused arguments: expected `<thread id> -` last, got {rest!r}")
+    if mode == "sandbox" and not rest:
+        refuse("refused arguments: no command to run in the sandbox")
+    profile = QUOTED_WORD.match(keys.get("default_permissions", "")[len("default_permissions=") :])
+    needed = {"default_permissions"}
+    if profile is not None:
+        needed |= {
+            f"permissions.{profile['word']}.extends",
+            f"permissions.{profile['word']}.filesystem",
+        }
+    if mode != "sandbox":
+        needed |= {
+            "service_tier",
+            "features.fast_mode",
+            "model_reasoning_effort",
+            "web_search",
+            "--json",
+        }
+        if "-m" not in values or "-o" not in values:
+            refuse("refused arguments: -m and -o are required")
+    missing = sorted(needed - set(keys))
+    if missing:
+        refuse(f"refused arguments: missing required setting(s) {', '.join(missing)}")
+    permission_names = {m["name"] for k in keys if (m := PERMISSION_KEY.match(k))}
+    if profile is None or permission_names != {profile["word"]}:
+        refuse("refused arguments: the permission profile keys do not match default_permissions")
+    if mode == "sandbox" and values.get("-P") != profile["word"]:
+        refuse("refused arguments: -P must name the job's permission profile")
+    return index
 
 
 def build_command(worker: Mapping[str, Any], resume: bool, result_file: Path) -> list[str]:
     """`codex exec` (or `exec resume <thread>`) for one turn; the prompt comes on stdin (`-`)."""
     cx = worker["codex"]
     prefix = list(cx["command"])
+    check_prefix(prefix)
     args = ["exec"]
     if resume:
         require_thread(worker)
@@ -459,12 +657,79 @@ def build_command(worker: Mapping[str, Any], resume: bool, result_file: Path) ->
         *permission_overrides(cx),
         f"model_reasoning_effort={toml_string(worker['effort'])}",
         f"web_search={toml_string(cx['web_search'])}",
+        SERVICE_TIER_PIN,
+        FAST_MODE_PIN,
     ]:
         args += ["-c", item]
     args += ["-o", str(result_file)]
     args += [thread, "-"] if resume else ["-"]
-    refuse_unsafe_args(args)
+    check_argv(args, "resume" if resume else "exec")
     return [*prefix, *args]
+
+
+def _marker_owner(marker: Path) -> str | None:
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else None
+    except (OSError, ValueError):
+        return None
+    return str(data.get("owner")) if isinstance(data, dict) else None
+
+
+def scratch_problem(cx: Mapping[str, Any], cwd: Path) -> str | None:
+    """Why the worker's scratch directory must not be used or deleted, or None when this launcher owns it.
+
+    The directory is created and marked by `prepare_scratch` (a marker in the root and one in the worker directory
+    naming the worker); an existing unmarked directory, a link, the checkout itself or anything outside it is
+    never touched, so a misconfigured `scratch_dir` cannot make the host delete project files."""
+    if "scratch_root" not in cx or "scratch_owner" not in cx:
+        return f"{cx.get('scratch')}: the registry entry predates scratch ownership markers; nothing is deleted"
+    checkout = cwd.resolve()
+    root, worker = Path(cx["scratch_root"]), Path(cx["scratch"])
+    if root == checkout or not root.is_relative_to(checkout) or worker.parent != root:
+        return f"{worker}: not strictly inside the checkout {cwd}"
+    if root.resolve() != root or worker.resolve() != worker:
+        return f"{worker}: the path contains a link"
+    if not root.is_dir() or _marker_owner(root / SCRATCH_ROOT_MARKER) != "root":
+        return f"{root}: exists but was not created by this launcher (no {SCRATCH_ROOT_MARKER})"
+    if worker.exists() and (
+        not worker.is_dir() or _marker_owner(worker / SCRATCH_WORKER_MARKER) != cx["scratch_owner"]
+    ):
+        return f"{worker}: exists but is not this worker's scratch directory (marker missing or other owner)"
+    return None
+
+
+def prepare_scratch(cx: Mapping[str, Any], cwd: Path) -> Path:
+    """Create the root and the worker's scratch directory with their ownership markers (or validate existing ones)."""
+    checkout = cwd.resolve()
+    root, worker = Path(cx["scratch_root"]), Path(cx["scratch"])
+    if root == checkout or not root.is_relative_to(checkout) or worker.parent != root:
+        refuse(f"scratch directory {worker} is not strictly inside the worker's checkout {cwd}")
+    # A link is refused before anything is created or written through it.
+    for existing in (root, worker):
+        if (
+            existing.is_symlink()
+            or os.path.isjunction(existing)
+            or (existing.exists() and existing.resolve() != existing)
+        ):
+            refuse(f"scratch directory {existing} is or contains a link; it is never used")
+    if root.exists():
+        if _marker_owner(root / SCRATCH_ROOT_MARKER) != "root":
+            refuse(
+                f"scratch_dir {root} already exists and was not created by this launcher "
+                f"(no {SCRATCH_ROOT_MARKER}); name a new directory in runtime.scratch_dir"
+            )
+    else:
+        root.mkdir(parents=True)
+        (root / SCRATCH_ROOT_MARKER).write_text(json.dumps({"owner": "root"}), encoding="utf-8")
+    if not worker.exists():
+        worker.mkdir()
+        (worker / SCRATCH_WORKER_MARKER).write_text(
+            json.dumps({"owner": cx["scratch_owner"]}), encoding="utf-8"
+        )
+    problem = scratch_problem(cx, cwd)
+    if problem:
+        refuse(f"scratch directory refused: {problem}")
+    return worker
 
 
 def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) -> dict[str, str]:
@@ -478,8 +743,8 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) ->
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     if cx["export_home"]:
         env["CODEX_HOME"] = cx["home"]
-    tmp = Path(cx["scratch"]) / "tmp"
-    tmp.mkdir(parents=True, exist_ok=True)
+    tmp = prepare_scratch(cx, Path(worker["cwd"])) / "tmp"
+    tmp.mkdir(exist_ok=True)
     for key in ("TEMP", "TMP", "TMPDIR"):
         env[key] = str(tmp)
     if cx["python_dir"]:
@@ -531,8 +796,11 @@ def startup_check(
 
     Through `codex sandbox` with the exact permission overrides of the job: (1) a control read of a project file
     must succeed (the sandbox and the reader work), (2) a read of each existing tracked `.secrets/README.md` must
-    exit non-zero with empty stdout. Anything else refuses. No other path under `.secrets/` and never auth.json is
-    read; the auth.json deny is part of the same profile (`cx['deny']`) and cannot be probed without reading it.
+    end non-zero with empty stdout while the host sees the file. With the project Python copy the exit code must also
+    name the exception (permission denied, or not found for a file the host sees); without it (POSIX, plain reader)
+    any ordinary failure code 1..125 is accepted, which is weaker. Error text is never matched. Anything else
+    refuses. No other path under `.secrets/` and never auth.json is read; the auth.json deny is part of the same
+    profile (`cx['deny']`) and cannot be probed without reading it.
     """
     cx = worker["codex"]
     cwd = Path(worker["cwd"])
@@ -547,19 +815,38 @@ def startup_check(
         refuse(
             "codex startup check: no tracked .secrets/README.md to probe; the check cannot prove the deny"
         )
-    control = Path(cx["scratch"]) / "check" / "control.txt"
-    control.parent.mkdir(parents=True, exist_ok=True)
+    check_prefix(cx["command"])
+    check_dir = prepare_scratch(cx, cwd) / "check"
+    check_dir.mkdir(exist_ok=True)
+    control = check_dir / "control.txt"
     control.write_text(CONTROL_TOKEN, encoding="utf-8")
+    interpreter = interpreter_in(Path(cx["python_dir"])) if cx["python_dir"] else None
+    reader_script = check_dir / "reader.py"
+    if interpreter is not None:
+        reader_script.write_text(READER_SOURCE, encoding="utf-8")
     prefix = [*cx["command"], "sandbox", "-C", str(cwd)]
     for item in permission_overrides(cx):
         prefix += ["-c", item]
     prefix += ["-P", cx["permission_profile"]]
-    refuse_unsafe_args(prefix[len(cx["command"]) :])
 
-    def read(path: Path) -> tuple[int, str, str]:
+    def command_for(path: Path, echo: bool) -> list[str]:
+        if interpreter is None:
+            return reader_argv(path)
+        return [
+            str(interpreter),
+            "-I",
+            "-S",
+            str(reader_script),
+            str(path),
+            *(["echo"] if echo else []),
+        ]
+
+    def read(path: Path, echo: bool = False) -> tuple[int, str, str]:
+        argv = [*prefix, *command_for(path, echo)]
+        check_argv(argv[len(cx["command"]) :], "sandbox")
         try:
             done = runner(
-                [*prefix, *reader_argv(path)],
+                argv,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -575,23 +862,33 @@ def startup_check(
             )
         return int(done.returncode), str(done.stdout or ""), str(done.stderr or "")
 
-    code, out, _ = read(control)
+    code, out, err = read(control, echo=True)
     if code != 0 or CONTROL_TOKEN not in out:
         refuse(
-            f"codex startup check inconclusive: the control read failed (rc={code}); the job is not started"
+            f"codex startup check inconclusive: the control read failed (rc={code}, stderr {err.strip()[:120]!r}); "
+            "the job is not started"
         )
     for target in targets:
+        label = f"{target.parent.name}/{target.name}"
         code, out, err = read(target)
         if code == 0 or out.strip():
             refuse(
-                f"codex startup check FAILED: {target.parent.name}/{target.name} was readable in the sandbox "
-                f"(rc={code}); the profile does not deny .secrets, the job is not started"
+                f"codex startup check FAILED: {label} was readable in the sandbox (rc={code}); "
+                "the profile does not deny .secrets, the job is not started"
             )
-        if not err.strip():
-            # A denial reports itself; a silent non-zero exit is some other failure and proves nothing.
+        # Evidence, never message text (it varies with locale and shell): the host saw the file exist, the control
+        # read through the identical reader worked, and the read failed with empty stdout. Through the project
+        # Python copy the exit code must also name the exception class (permission denied, or not found while the
+        # host still sees the file: hidden by the deny); any other code is a reader or sandbox failure.
+        if interpreter is not None:
+            conclusive = code in (READER_DENIED, READER_MISSING)
+        else:
+            # 126 and above, or negative: not found, a signal or a crash of the launcher itself.
+            conclusive = 1 <= code <= 125
+        if not conclusive or not target.is_file():
             refuse(
-                f"codex startup check inconclusive: the read of {target.parent.name}/{target.name} failed "
-                f"(rc={code}) without an access-denied message; the job is not started"
+                f"codex startup check inconclusive: the read of {label} ended with rc={code} "
+                f"(stderr {err.strip()[:120]!r}), which does not prove a permission denial; the job is not started"
             )
 
 
@@ -669,6 +966,20 @@ def usage_delta(
         else:
             delta[key] = now_value - before
     return delta, "delta"
+
+
+def attribute_usage(
+    current: Mapping[str, int | None] | None,
+    previous: Mapping[str, int | None] | None,
+    unreported_turns: int,
+) -> tuple[dict[str, int | None] | None, str, int]:
+    """`usage_delta` plus the gap rule: turns that ended without a usage object (a failed turn) left their tokens in the
+    next cumulative total, so a row that follows `unreported_turns` such turns holds all of them and is labelled
+    `aggregate` instead of `delta`/`first-turn`; the third value is the number of turns folded into it."""
+    delta, basis = usage_delta(current, previous)
+    if delta is None or unreported_turns <= 0 or basis == "reported-not-cumulative":
+        return delta, basis, 0
+    return delta, "aggregate", unreported_turns
 
 
 def session_files(home: Path, thread_id: str) -> list[Path]:

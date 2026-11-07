@@ -1,7 +1,7 @@
 {
   "_comment": "Codex worker settings (decision 596), validated by codex_backend.load_codex_config; README.md 'Codex workers'. Values in <angle brackets> are placeholders that load_codex_config refuses: set them in a local copy and pass `cli_worker.py start --codex-config <copy>` (nothing machine-specific is committed).",
   "runtime": {
-    "codex_command": ["<absolute path of the native codex.exe, not the .cmd shim>"],
+    "codex_command": "<absolute path of the native codex.exe, not the .cmd shim>",
     "codex_home": null,
     "windows_sandbox": "elevated",
     "permission_profile": "project-worker",
@@ -18,5 +18,5 @@
     "codex-docs": {"model": "<codex model id>", "effort": "high", "web_search": "cached", "timeout_minutes": 120},
     "codex-scout": {"model": "<codex model id>", "effort": "medium", "web_search": "cached", "timeout_minutes": 60}
   },
-  "usage": {"stale_minutes": 60, "cache_warn_ratio": 0.5}
+  "usage": {"stale_minutes": 60, "cache_warn_ratio": 0.5, "antigravity_command": null, "command_timeout_seconds": 60}
 }

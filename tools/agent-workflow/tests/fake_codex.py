@@ -1,9 +1,11 @@
 """TEST DOUBLE of the `codex` executable (never real Codex, never evidence of Codex behaviour).
 
-Used only by test_cli_worker_codex.py through `runtime.codex_command = [python, -B, this file]`. The plan file named by
+Used only by test_cli_worker_codex.py: the tests substitute `[python, -B, this file]` for the single executable path that
+production requires (the test seam in World). The plan file named by
 the FAKE_CODEX_PLAN environment variable (passed through `runtime.env_allow`) is JSON:
   record: directory that receives one `<n>.json` per call (argv, stdin, cwd, selected environment)
-  sandbox: {"secrets": "denied" | "readable" | "readable-rc1" | "silent-fail" | "timeout" | "crash", "control": "ok" | "fail"}
+  sandbox: {"secrets": "denied" | "denied-missing" | "other-oserror" | "bad-code" | "readable" | "readable-rc1" |
+            "silent-fail" | "timeout" | "crash", "control": "ok" | "fail"}; the exit code follows the reader in use
   turns: list of per-call exec behaviours, the last repeats; each: thread_id, usage (cumulative), message, mode
     mode: ok | fail (turn.failed, rc 1) | failed_rc0 | no_completed | retry_error | error_after | leave_scratch | hang
 """
@@ -38,6 +40,45 @@ def emit(event: dict[str, object]) -> None:
     sys.stdout.flush()
 
 
+def sandbox_read(sandbox: dict[str, str], args: list[str]) -> int:
+    """Emulate `codex sandbox ... -P <profile> <reader command>`: either the project-Python reader script (exit codes
+    77 permission denied, 66 not found, 74 other OSError) or the plain reader (`cmd /c type` / `cat`, rc 1 on failure)."""
+    command = args[args.index("-P") + 2 :]
+    python_reader = len(command) >= 5 and command[1:3] == ["-I", "-S"]
+    target = Path(command[4] if python_reader else command[-1])
+    if target.name == "control.txt":
+        if sandbox.get("control", "ok") == "fail":
+            return 2
+        if not python_reader or command[-1] == "echo":
+            sys.stdout.write(target.read_text(encoding="utf-8"))
+        return 0
+    mode = sandbox.get("secrets", "denied")
+    if mode == "readable":
+        sys.stdout.write("secret content\n")
+        return 0
+    if mode == "readable-rc1":
+        sys.stdout.write("secret content\n")  # content AND a message AND a failing exit code
+        sys.stderr.write("warning: partial read\n")
+        return 1
+    if mode == "timeout":
+        time.sleep(60)
+        return 0
+    if mode == "crash":
+        os._exit(139)  # killed: no stdout, no stderr
+    if mode == "silent-fail":
+        return 1
+    if mode == "bad-code":
+        return 3 if python_reader else 127  # a reader or launcher failure, not a recognised denial
+    if mode == "denied-missing":
+        sys.stderr.write("(the deny hides the file)\n")
+        return 66 if python_reader else 1
+    if mode == "other-oserror":
+        sys.stderr.write("some other OSError\n")
+        return 74 if python_reader else 1
+    sys.stderr.write("Access is denied.\n")
+    return 77 if python_reader else 1
+
+
 def main() -> int:
     plan = json.loads(Path(os.environ["FAKE_CODEX_PLAN"]).read_text(encoding="utf-8"))
     record = Path(plan["record"])
@@ -58,30 +99,7 @@ def main() -> int:
         encoding="utf-8",
     )
     if args[0] == "sandbox":
-        sandbox = plan.get("sandbox", {})
-        target = Path(args[-1])
-        if target.name == "control.txt":
-            if sandbox.get("control", "ok") == "fail":
-                return 2
-            sys.stdout.write(target.read_text(encoding="utf-8"))
-            return 0
-        mode = sandbox.get("secrets", "denied")
-        if mode == "readable":
-            sys.stdout.write("secret content\n")
-            return 0
-        if mode == "readable-rc1":
-            sys.stdout.write("secret content\n")  # content AND a message AND a failing exit code
-            sys.stderr.write("warning: partial read\n")
-            return 1
-        if mode == "timeout":
-            time.sleep(60)
-            return 0
-        if mode == "crash":
-            os._exit(139)  # killed: no stdout, no stderr
-        if mode == "silent-fail":
-            return 1
-        sys.stderr.write("Access is denied.\n")
-        return 1
+        return sandbox_read(plan.get("sandbox", {}), args)
     counter = record / "exec.count"
     executed = int(counter.read_text(encoding="utf-8")) + 1 if counter.is_file() else 1
     counter.write_text(str(executed), encoding="utf-8")

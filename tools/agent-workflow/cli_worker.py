@@ -1322,19 +1322,25 @@ def record_ledger(
     usage_before: dict[str, Any] | None,
     usage_after: dict[str, Any] | None,
     basis: str,
+    unreported_turns: int = 0,
 ) -> None:
-    """Append the turn's ledger row and warn on a low cache share from the worker's second turn. A ledger failure
-    never hides the turn: it is printed."""
+    """Append the turn's ledger row and warn on a low cache share from the worker's second turn (not for an
+    `aggregate` row: it mixes several turns, so its share says nothing about this one). A ledger failure never hides
+    the turn: it is printed."""
     settings = worker.get("_usage")
     if not settings:
         return
     snap = sibling("usage_snapshot")
     counts = tokens or {}
-    warning = snap.cache_warning(
-        turn,
-        counts.get("input_tokens"),
-        counts.get("cached_input_tokens"),
-        settings["cache_warn_ratio"],
+    warning = (
+        None
+        if basis == "aggregate"
+        else snap.cache_warning(
+            turn,
+            counts.get("input_tokens"),
+            counts.get("cached_input_tokens"),
+            settings["cache_warn_ratio"],
+        )
     )
     row = {
         "time": now(),
@@ -1355,6 +1361,7 @@ def record_ledger(
             )
         },
         "usage_basis": basis,
+        "unreported_turns_included": unreported_turns,
         "result": result,
         "usage_before": usage_before,
         "usage_after": usage_after,
@@ -1368,17 +1375,31 @@ def record_ledger(
         print(f"WARNING: ledger row not written ({exc})", file=sys.stderr)
 
 
-def clean_scratch(cx: dict[str, Any], cwd: str) -> list[str]:
-    """Remove the worker's own scratch directory after a turn (Codex cannot delete what it created there). Only a
-    directory strictly inside the worker's checkout, never a link; returns the entries that could not be removed."""
+def clean_scratch(cx: dict[str, Any], cwd: str, drop_directory: bool = False) -> list[str]:
+    """Remove the contents of the worker's own scratch directory after a turn (Codex cannot delete what it created
+    there). Only a directory this launcher created and marked (`codex_backend.scratch_problem`): an unmarked, linked
+    or foreign one is never deleted. The marker stays so the next turn reuses the directory, unless `drop_directory`
+    (retire) removes the directory too; returns the entries not removed."""
     scratch = Path(cx["scratch"])
-    checkout = Path(cwd).resolve()
     failed: list[str] = []
-    if not scratch.is_dir() or is_link(scratch):
+    if not scratch.exists() and not is_link(scratch):
         return failed
-    if scratch.resolve() == checkout or not scratch.resolve().is_relative_to(checkout):
-        return [f"{scratch}: outside the checkout, not removed"]
-    remove_tree_no_follow(scratch, [], failed)
+    problem = sibling("codex_backend").scratch_problem(cx, Path(cwd))
+    if problem:
+        return [f"{problem}; not removed"]
+    marker = sibling("codex_backend").SCRATCH_WORKER_MARKER
+    for entry in sorted(scratch.iterdir()):
+        if entry.name == marker:
+            continue
+        if is_link(entry):  # dropped as an entry, its target is never entered
+            remove_entry(entry, entry.unlink if entry.is_symlink() else entry.rmdir, [], failed)
+        elif entry.is_dir():
+            remove_tree_no_follow(entry, [], failed)
+        else:
+            remove_entry(entry, entry.unlink, [], failed)
+    if drop_directory and not failed:
+        remove_entry(scratch / marker, (scratch / marker).unlink, [], failed)
+        remove_entry(scratch, scratch.rmdir, [], failed)
     return failed
 
 
@@ -1430,7 +1451,9 @@ def run_codex_turn(
         problems.append("no thread id in the event stream (not resumable)")
     ok = not problems
     given = backend.usage_fields(parsed["usage"]) if parsed["usage"] else None
-    delta, basis = backend.usage_delta(given, worker.get("codex_usage_total"))
+    gap = worker.get("codex_usage_gap", 0)
+    gap = gap if isinstance(gap, int) and not isinstance(gap, bool) and gap >= 0 else 0
+    delta, basis, folded = backend.attribute_usage(given, worker.get("codex_usage_total"), gap)
     text = ""
     try:
         text = (
@@ -1467,6 +1490,10 @@ def run_codex_turn(
         )
         if given is not None:
             w["codex_usage_total"] = given
+            w.pop("codex_usage_gap", None)
+        else:
+            # This turn's tokens will arrive inside a later cumulative total.
+            w["codex_usage_gap"] = gap + 1
         save(data)
     record_ledger(
         {**worker, "thread_id": thread_id},
@@ -1478,6 +1505,7 @@ def run_codex_turn(
         before,
         after,
         basis,
+        folded,
     )
     print(
         f"worker {name} turn {turn} rc={rc} {'ok' if ok else 'ERROR ' + '; '.join(problems)} thread={thread_id}"
@@ -1805,7 +1833,7 @@ def main() -> int:
             failed: list[str] = []
             if entry.get("backend") == "codex":
                 # Host-side cleanup of the worker's own scratch directory (Codex cannot delete what it created there).
-                failed += clean_scratch(entry["codex"], str(entry["cwd"]))
+                failed += clean_scratch(entry["codex"], str(entry["cwd"]), drop_directory=True)
             if a.purge_transcript:
                 if entry.get("backend") == "codex":
                     thread = entry.get("thread_id")
