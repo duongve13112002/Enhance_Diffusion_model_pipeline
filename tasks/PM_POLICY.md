@@ -16,7 +16,7 @@ API vs agent: Haiku/Gemini API = pipeline calls, own budget; agent = CLI/`agy` c
 | 1 | Easy or medium | Not used; start at tier 2 |
 | 2 | Medium or moderately hard, or tier 1 failed | Sonnet 5.5, at most 3 |
 | 3 | Hard, or tier 2 failed | Opus 5.5, at most 4 |
-| 4 | Only after tier 3 failed (costly) | Fable 5.1, at most 2 |
+| 4 | Only when Opus 5.5 cannot do it (593) | Fable 5.1, at most 2 |
 
 - Codex ended (209); implementers by difficulty per 233 (easy or medium: Haiku 5.5 or Gemini). Escalate only after the attempt budget is used or a blocker is recorded; difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user. Spent attempts count.
 - **Plan gate and fix-round cap (336):** [PM_WORKFLOW_RULES](PM_WORKFLOW_RULES.md); it bounds this ladder.
@@ -35,7 +35,7 @@ API vs agent: Haiku/Gemini API = pipeline calls, own budget; agent = CLI/`agy` c
   - An implementer session never reviews its own change; reviewer sessions stay separate.
   - Retire a session when the next task is unrelated or after 60 idle minutes, never mid-task to save context. Compaction and nudge sizes come from the worker profile (379; 251, 252).
 - **Slots:** at most 8 running agents on all platforms (500, replaces 233's 4 CLI + 1 Gemini); reuse warm agents first per `.agents/ORCHESTRATION.md` (dev TTL 1h, QA 5m); a limit, not a target (user rule, said twice): start a parallel task only if planned, briefed and sharing no hotspot file or `config.py` block with running work. Economy and quality outrank throughput.
-- **Implementer by difficulty (233, supersedes the Sonnet-first rule of 213 for new tasks):** easy or medium Haiku 5.5; moderately hard Sonnet 5.5; hard or high-risk Opus 5.5; Opus failing repeatedly (attempt budget or recurring bug class) Fable 5.1. Fable also advises the PM (see Advisory consultation). Reviewer routing (377): Gemini first, Sonnet when Gemini is out of quota, Haiku reviews only Haiku work, Opus only when truly needed (high-risk disagreement, P0/P1).
+- **Implementer by difficulty (233, supersedes the Sonnet-first rule of 213 for new tasks):** easy or medium Haiku 5.5; moderately hard Sonnet 5.5; hard or high-risk Opus 5.5; Fable 5.1 if and only if Opus 5.5 cannot do it (593). Fable also advises the PM (see Advisory consultation). Reviewer routing (377): Gemini first, Sonnet when Gemini is out of quota, Haiku reviews only Haiku work, Opus only when truly needed (high-risk disagreement, P0/P1).
 - **Edge-case scout before every implementation:** the hazard pipeline below (Haiku at `low` effort, or Gemini); high-risk work also gets the Gemini pre-mortem. One Haiku session is scout and checker within the cache hour (353).
 - **Keep reusable caches:** keep CLI sessions, agy conversations and workspaces until the task chain is accepted and no follow-up is expected (`cli_worker.py send`, `gemini-launch.ps1 -Conversation <id>`). Continue an agy conversation only within about 20 minutes and under 400K per-turn context; otherwise save a short handoff summary and start anew. Arm the supervisor with `-MaxMinutes 50` or less so the PM's cache never lapses.
 - **Tools:** the normal subagent set plus read-only Context7, Hugging Face and Claude Docs connectors; orchestration, scheduling, publishing, worktree tools and connector writes are withheld ([README](../tools/agent-workflow/README.md)).
@@ -54,7 +54,7 @@ The PM front-loads hazards so cheaper models are reliable.
 
 ## Review routing, quota and PM economy
 
-Fresh agents that did not write a change review it, routed per 377 (CLI-worker section). High-risk means security, evidence binding, authorization, GPU or process lifecycle, architecture. Two reviewers only for high-risk work (first review, P0-P2 fixes, final integration candidate); other work gets one, cross-family where possible (120). Fable reviews only when truly necessary.
+Fresh agents that did not write a change review it, routed per 377 (CLI-worker section). High-risk means security, evidence binding, authorization, GPU or process lifecycle, architecture. Two reviewers only for high-risk work (first review, P0-P2 fixes, final integration candidate); other work gets one, cross-family where possible (120). Fable reviews only if Opus cannot (593).
 
 - **Quota:** before large batches check Gemini (job stderr; on a limit substitute per 136) and on every wake the Claude plan (`get_usage`); pace workers and effort to it.
 - **Reviewer out of quota (243):** one fresh Sonnet reviewer (Haiku for Haiku work) suffices; never hold a task for a reset. When quota returns, run the Gemini review as a supplementary check; a proven finding becomes a follow-up fix.
@@ -81,7 +81,7 @@ Codex ended (209), so its Sol/Codex-rung routing is gone (text: [archive](archiv
 
 ## Advisory consultation
 
-The PM may consult, once per hard-to-reverse high-impact decision (architecture, security, evidence, contract break) and only when its own analysis leaves doubt, Fable (reasoning only; Astra ended, 209). The answer is advisory, never a user decision.
+The PM may consult, once per hard-to-reverse high-impact decision (architecture, security, evidence, contract break) and only when Opus cannot settle it (593), Fable (reasoning only; Astra ended, 209). The answer is advisory, never a user decision.
 
 ## Self-checks against recurring violations (decision 183)
 
