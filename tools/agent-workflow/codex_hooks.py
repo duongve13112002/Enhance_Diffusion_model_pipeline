@@ -184,7 +184,11 @@ def command_line(argv: list[str], windows: bool) -> str:
     if any(not arg or any(c in arg for c in '%!&|<>^"\r\n\0') for arg in argv):
         raise ValueError("unsafe metacharacter in trusted hook command path")
     if windows:
-        return " ".join('"' + arg + '"' for arg in argv)
+        # Measured on 0.167.0: a hook command with double quotes never runs and
+        # Codex reports nothing, so the guard fails open. Unquoted paths only.
+        if any(any(c.isspace() for c in arg) for arg in argv):
+            raise ValueError("Windows hook command path contains whitespace")
+        return " ".join(argv)
     return shlex.join(argv)
 
 
@@ -357,7 +361,8 @@ def read_receipts(
     received: set[str] = set()
     receipt = directory / (body["launch_id"] + ".jsonl")
     if not receipt.exists():
-        return context, moved
+        # PostModelRequest runs on every turn, so no file means no hook ran at all.
+        raise ValueError("no hook receipt: the host hooks did not run in this turn")
     no_links(receipt)
     with receipt.open(encoding="utf-8-sig") as stream:
         for line in stream:
