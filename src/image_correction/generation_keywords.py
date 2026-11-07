@@ -13,16 +13,16 @@ a second, deterministic surface gate. A keyword is requested only when ALL of th
    zero COUNT (``negated``, ``count_zero``). A count the code cannot read excludes nothing
    (decision 538): the verifier still checks it, and a zero spelled in words meets rules 3
    and 4.
-3. Clause screening: every denial cue (the gate's closed multilingual lists) of every
-   segment that holds its span or one of its attribute spans is accounted for by the
-   ledger: inside a NEGATIVE span with a dependency that reaches the segment end, or a
-   liftable cue inside an affirmative ENTITY/ATTRIBUTE span of a planner-made prose ledger
-   with no negative-scope overlap ("drop earrings"); otherwise ``negation_scope_unproven``
-   (a capped verification gap).
-4. Surface gate: the query and its raw spans carry no denial cue except the liftable cues
-   rule 3 accounted for at the same offsets (``_cue_waiver``; else
-   ``negation_scope_unproven``) and pass every structural and reference rule of the gate
-   (else ``query_unsupported``).
+3. Polarity (decision 576, no word list): the checked language record of the ledger says
+   the ENTITY's prompt segment is affirmative (``language_fields.segment_authority`` with
+   ``language_fields.mode: required`` and a listed planner identity); without the record
+   (mode ``off``, a reply without fields) or with a segment that is not affirmative the
+   ENTITY is ``negation_scope_unproven`` (a capped verification gap, reported). The planner's
+   polarity alone never admits: the generation pipeline asks the profile's second reader
+   once per job (``generation_untrusted_keywords.judge_segments``) and keeps only the
+   keywords it affirms (``language_fields.reviewed_second_reader``).
+4. Surface gate: the query and its raw spans pass every structural and reference rule of the
+   gate (else ``query_unsupported``); the gate reads no negation word.
 5. Bounds: the knowledge-contract normalization and bound, then the configured length.
 
 Number sense (R-239, decision 242b): the sense of a number-like word comes from this
@@ -85,13 +85,9 @@ from image_correction.auto_reference_keywords import (
 )
 from image_correction.config import RequirementPlannerSettings
 from image_correction.generation_keyword_gate import (
-    DENIAL_REFUSALS,
-    CueWaiver,
     KeywordGate,
     NameDigitWaiver,
     NumberWaiver,
-    denial_cues,
-    denial_refusal,
     digit_in_name_position,
     digit_runs,
     keyword_refusal,
@@ -101,6 +97,12 @@ from image_correction.generation_keyword_gate import (
 from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.generation_references import LEDGER_UNTRUSTED
 from image_correction.knowledge_name_match import compact_name_text, name_key
+from image_correction.language_fields import (
+    AuthorityDecision,
+    AuthorityScope,
+    ledger_segment_decisions,
+    requirement_segments,
+)
 from image_correction.prompt_segments import PromptSegment, PromptSegmentationError, segment_prompt
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat
 from image_correction.requirement_ledger import (
@@ -115,9 +117,6 @@ from image_correction.reviewed_ledger import ReviewedLedgerError, structural_neg
 NameNumerals = Literal["record_match", "refuse"]
 # Protocol-bound exclusion and cap reason of an unproven negative scope.
 NEGATION_SCOPE_UNPROVEN: Final[ExclusionReason] = "negation_scope_unproven"
-# Safety-bound: characters ignored at the end of a segment when deciding whether a
-# NEGATIVE span reaches it (the reviewed ledger strips the same set).
-_SEGMENT_TAIL = " \t\r\n.!?"
 # Safety-bound (R-239 rule c): the only requirement kinds that may overlap a waived number
 # word; COUNT and ATTRIBUTE bind quantities, and NEGATIVE, IDENTITY and GLOBAL are refused
 # (P3 name digits alone admit an IDENTITY naming exactly that ENTITY: ``_SenseScope.contains``).
@@ -126,9 +125,6 @@ _SENSE_CONTAINERS: Final = frozenset(
 )
 # Protocol-bound: the planner payload version that carries reply-local bindings.
 _SENSE_PAYLOAD_VERSION: Final = "3"
-# Safety-bound (I-NEG-1, decision 282g): the affirmative kinds whose span may account for
-# a liftable cue ("drop earrings", "gluten-free"); every other kind lifts nothing.
-_LIFT_CONTAINERS: Final = frozenset({RequirementKind.ENTITY, RequirementKind.ATTRIBUTE})
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,15 +132,13 @@ class GenerationKeywordExtraction(KeywordExtraction):
     """``KeywordExtraction`` plus the words each requested keyword's ledger waived.
 
     ``waived_numbers`` maps a requested candidate's requirement id to the number skeletons
-    the roster subject gate may lift for that same ENTITY text (R-239); ``waived_cues`` to
-    the liftable cue skeletons the ledger accounted for in it (282g); ``waived_digits`` to
+    the roster subject gate may lift for that same ENTITY text (R-239); ``waived_digits`` to
     the name digit runs and ``name_keys`` to the ``name-key-v1`` key of its ENTITY (P3).
     """
 
     waived_numbers: Mapping[str, frozenset[str]] = field(
         default_factory=lambda: MappingProxyType({})
     )
-    waived_cues: Mapping[str, frozenset[str]] = field(default_factory=lambda: MappingProxyType({}))
     waived_digits: Mapping[str, frozenset[str]] = field(
         default_factory=lambda: MappingProxyType({})
     )
@@ -269,139 +263,74 @@ def ledger_negative_scope(ledger: RequirementLedger, *, original: PromptEnvelope
     return _closed_over_dependents(requirements, scope)
 
 
-@dataclass(frozen=True, slots=True)
-class _CueAccount:
-    """Where the ledger accounts for a denial cue (I-NEG-1).
+def _typed_by_structure(ledger: RequirementLedger, original: PromptEnvelope) -> bool:
+    """Every requirement was typed by the caller's own structure (tags, keys, JSON, XML)."""
 
-    ``negatives`` are the spans of NEGATIVE requirements with a dependency; any cue inside
-    one that reaches the end of its segment is bound. ``lifts`` are affirmative ENTITY or
-    ATTRIBUTE spans with no negative-scope overlap; only a liftable cue inside one is
-    accounted ("drop earrings", "gluten-free bread"). ``lifts`` is empty unless the prompt
-    is natural language and no requirement is user-typed (STRUCTURED): a typed tag or key
-    is no planner decision, so "entity:drop earrings" keeps its refusal.
+    return (
+        original.declared_format
+        not in {PromptFormat.NATURAL_LANGUAGE, PromptFormat.OPAQUE}
+        and bool(ledger.requirements)
+        and all(
+            item.source.extraction_method is ExtractionMethod.STRUCTURED
+            for item in ledger.requirements
+        )
+    )
+
+
+def polarity_decisions(
+    ledger: RequirementLedger,
+    original: PromptEnvelope,
+    planner_settings: RequirementPlannerSettings,
+) -> Mapping[str, AuthorityDecision]:
+    """What each requirement's segment earns if the second reader affirms it (no word read).
+
+    The rule is ``language_fields.segment_authority``: the profile's mode is ``required``, the
+    ledger carries the checked record, its segment shape is affirmative, one listed planner
+    identity produced it and every requirement is placed in a segment. The reader is assumed to
+    affirm here; the real verdict is the judge's, applied per keyword (``admitted``). A ledger
+    without the record, or a prompt that does not segment, yields no decision, so nothing is
+    admitted and the cause is the closed reason ``negation_scope_unproven``.
     """
 
-    negatives: tuple[tuple[int, int], ...]
-    lifts: tuple[tuple[int, int], ...]
-
-
-def _cue_account(
-    ledger: RequirementLedger, original: PromptEnvelope, scope: frozenset[str]
-) -> _CueAccount:
-    spans: dict[str, tuple[int, int]] = {}
-    for item in ledger.requirements:
-        start, end = item.source.start, item.source.end
-        if start is None or end is None:
-            raise NegationScopeUnprovenError("ledger_source_offsets_missing")
-        spans[item.id] = (start, end)
-    requirements = ledger.requirements
-    negatives = tuple(
-        spans[item.id]
-        for item in requirements
-        if item.kind is RequirementKind.NEGATIVE and item.depends_on
+    fields = planner_settings.language_fields
+    if ledger.language_fields is None and _typed_by_structure(ledger, original):
+        # A caller-typed tag/key/JSON ledger: the caller's typing is the first reading (the same
+        # carrier as a person's reviewed ledger); the text inside a typed value still needs the
+        # second reader, so this alone admits nothing.
+        return {
+            item.id: AuthorityDecision(AuthorityScope.NON_REMOVAL, "typed_by_structure")
+            for item in ledger.requirements
+        }
+    try:
+        spans = [(item.index, item.start, item.end) for item in segment_prompt(original)]
+    except PromptSegmentationError:
+        return {}
+    placed = requirement_segments(ledger, spans)
+    by_segment = ledger_segment_decisions(
+        ledger,
+        mode=fields.mode,
+        listed=[(item.provider_id, item.model) for item in fields.authority],
+        requirement_segments=placed,
+        verdicts={item.id: "affirmed" for item in ledger.requirements},
     )
-    planner_made = original.declared_format is PromptFormat.NATURAL_LANGUAGE and all(
-        item.source.extraction_method is not ExtractionMethod.STRUCTURED for item in requirements
-    )
-    if not planner_made:
-        return _CueAccount(negatives=negatives, lifts=())
-    scoped = [spans[identifier] for identifier in scope if identifier in spans]
-    lifts = tuple(
-        (start, end)
-        for item in requirements
-        if item.kind in _LIFT_CONTAINERS and item.id not in scope
-        for start, end in (spans[item.id],)
-        if not any(start < high and low < end for low, high in scoped)
-    )
-    return _CueAccount(negatives=negatives, lifts=lifts)
-
-
-def _lifted(cue: tuple[int, int, str | None], lifts: tuple[tuple[int, int], ...]) -> bool:
-    start, end, key = cue
-    return key is not None and any(low <= start and end <= high for low, high in lifts)
-
-
-def _accounted(cue: tuple[int, int, str | None], account: _CueAccount, tail: int) -> bool:
-    start, end, _ = cue
-    if any(low <= start and end <= high and high >= tail for low, high in account.negatives):
-        return True
-    return _lifted(cue, account.lifts)
-
-
-def _segment_cues(raw: str, low: int, high: int) -> tuple[tuple[int, int, str | None], ...]:
-    return tuple(
-        (low + start, low + end, key)
-        for start, end, key in denial_cues(raw[low:high], raw[high : high + 1])
-    )
-
-
-def _clauses_screened(
-    raw: str,
-    spans: tuple[tuple[int, int], ...],
-    segments: tuple[tuple[int, int], ...],
-    account: _CueAccount,
-) -> bool:
-    """Every denial cue of every segment holding one of ``spans`` is accounted for by the
-    ledger (I-NEG-1); an unbound cue, or no span, is no proof."""
-
-    if not spans:
-        return False
-    for start, end in spans:
-        holding = [bounds for bounds in segments if bounds[0] <= start and end <= bounds[1]]
-        if not holding:
-            return False
-        for low, high in holding:
-            tail = _segment_end(raw, low, high)
-            if not all(_accounted(cue, account, tail) for cue in _segment_cues(raw, low, high)):
-                return False
-    return True
-
-
-def _cue_waiver(
-    raw: str,
-    *,
-    spans: tuple[tuple[int, int], ...],
-    segments: tuple[tuple[int, int], ...],
-    account: _CueAccount,
-) -> CueWaiver | None:
-    """The liftable cues of a query the ledger accounted for, like ``number_waiver`` rule f.
-
-    A cue is lifted only at the exact offsets and skeleton the gate finds in the whole
-    segment, inside a lift span; a skeleton is lifted by word (normalized query, roster
-    subject) only when every occurrence in the separate and merged spans was lifted.
-    """
-
-    if not account.lifts or not spans:
-        return None
-    lifted = {
-        cue
-        for low, high in segments
-        for cue in _segment_cues(raw, low, high)
-        if _lifted(cue, account.lifts)
+    return {
+        identifier: by_segment[segment]
+        for identifier, segment in placed.items()
+        if segment in by_segment
     }
-    waived: list[frozenset[tuple[int, int]]] = []
-    words: set[str] = set()
-    refused: set[str] = set()
 
-    def sweep(low: int, high: int) -> frozenset[tuple[int, int]]:
-        kept: set[tuple[int, int]] = set()
-        for start, end, key in denial_cues(raw[low:high], raw[high : high + 1]):
-            if key is None:
-                continue
-            if (low + start, low + end, key) in lifted:
-                kept.add((start, end))
-                words.add(key)
-            else:
-                refused.add(key)
-        return frozenset(kept)
 
-    waived.extend(sweep(low, high) for low, high in spans)
-    for low, high in _merged(spans):
-        sweep(low, high)
-    words -= refused
-    if not words:
-        return None
-    return CueWaiver(spans=tuple(waived), words=frozenset(words))
+def polarity_ok(decision: AuthorityDecision | None) -> bool:
+    """The segment can earn non-removal authority (affirmative shape, listed identity)."""
+
+    return decision is not None and decision.scope is AuthorityScope.NON_REMOVAL
+
+
+def admitted(decision: AuthorityDecision | None, verdict: str | None) -> bool:
+    """A keyword is admitted only when planner polarity allows it (``polarity_ok``) and the
+    second reader affirmed it: one reader never admits."""
+
+    return polarity_ok(decision) and verdict == "affirmed"
 
 
 def _merged(spans: tuple[tuple[int, int], ...]) -> list[tuple[int, int]]:
@@ -665,17 +594,16 @@ def extract_generation_keywords(
         segments = planner_segments(
             original, max_atomic_excerpt_units=planner_settings.max_atomic_excerpt_units
         )
-        account = _cue_account(ledger, original, negative)
     except (NegationScopeUnprovenError, PromptSegmentationError):
         return GenerationKeywordExtraction(
             candidates=(), excluded=(), failure=NEGATION_SCOPE_UNPROVEN
         )
+    decisions = polarity_decisions(ledger, original, planner_settings)
     segment_bounds = tuple((item.start, item.end) for item in segments)
     raw = original.raw_content
     excluded: list[AutoExcludedRequirement] = []
     candidates: list[KeywordCandidate] = []
     waived_numbers: dict[str, frozenset[str]] = {}
-    waived_cues: dict[str, frozenset[str]] = {}
     waived_digits: dict[str, frozenset[str]] = {}
     name_keys: dict[str, str] = {}
     for entity in ledger.requirements:
@@ -687,14 +615,10 @@ def extract_generation_keywords(
         query = _query(entity, ledger.requirements, original, negative)
         raw_texts = tuple(raw[start:end] for start, end in query.spans) or (entity.text,)
         refusal: str | None = None
-        if (
-            reason is None
-            and query.spans
-            and not _clauses_screened(raw, query.spans, segment_bounds, account)
-        ):
+        if reason is None and not polarity_ok(decisions.get(entity.id)):
+            # No checked affirmative polarity for this ENTITY's segment: nothing is admitted.
             reason = NEGATION_SCOPE_UNPROVEN
         waiver: NumberWaiver | None = None
-        lift: CueWaiver | None = None
         named: tuple[NameDigitWaiver, str] | None = None
         entity_key: str | None = None
         if reason is None:
@@ -718,7 +642,6 @@ def extract_generation_keywords(
                     record_match=name_numerals == "record_match",
                     key=entity_key,
                 )
-                lift = _cue_waiver(raw, spans=query.spans, segments=segment_bounds, account=account)
                 if name_numerals == "record_match":
                     named = name_digit_waiver(
                         ledger,
@@ -736,11 +659,8 @@ def extract_generation_keywords(
                 query.text,
                 gate,
                 waiver=waiver,
-                cue_waiver=lift,
                 digit_waiver=None if named is None else named[0],
             )
-            if refusal in DENIAL_REFUSALS:
-                reason = NEGATION_SCOPE_UNPROVEN
         if reason is not None:
             excluded.append(AutoExcludedRequirement(requirement_id=entity.id, reason=reason))
             continue
@@ -753,8 +673,6 @@ def extract_generation_keywords(
             status = "keyword_limit_exceeded"
         if status == "request" and waiver is not None:
             waived_numbers[entity.id] = waiver.words
-        if status == "request" and lift is not None:
-            waived_cues[entity.id] = lift.words
         if status == "request" and named is not None:
             waived_digits[entity.id] = named[0].words
             name_keys[entity.id] = named[1]
@@ -774,14 +692,9 @@ def extract_generation_keywords(
         candidates=tuple(candidates),
         excluded=tuple(excluded),
         waived_numbers=MappingProxyType(waived_numbers),
-        waived_cues=MappingProxyType(waived_cues),
         waived_digits=MappingProxyType(waived_digits),
         name_keys=MappingProxyType(name_keys),
     )
-
-
-def _segment_end(raw: str, start: int, end: int) -> int:
-    return start + len(raw[start:end].rstrip(_SEGMENT_TAIL))
 
 
 def original_denied_texts(
@@ -793,26 +706,22 @@ def original_denied_texts(
     """Texts of the requirements the ORIGINAL prompt denies (caller keywords may not name them).
 
     Denied are: every NEGATIVE requirement and its dependency paths; every requirement
-    overlapping a NEGATIVE span; every requirement of the negative scope whose own text
-    carries a denial cue. A segment holding a denial cue denies all of its members unless
-    the ledger accounts for every cue in it (``_accounted``): the prompt is natural
-    language and each located cue lies inside a NEGATIVE span that has a dependency and
-    reaches the end of the segment, or is a liftable cue inside a lift span (so "kitchen"
-    in "a kitchen with no microwave" stays admissible, but a cue the planner left unbound,
-    a cue that cannot be located or a structured prompt keeps the whole segment denied). A
-    segment with no cue still denies its negative-scope members. ``None`` when the
-    negative scope cannot be proven (the caller admits no extra then).
+    overlapping a NEGATIVE span; every requirement of the negative scope; and every
+    requirement whose segment the checked language record does not show affirmative
+    (``polarity_decisions``: a removal-only, refused or unproven segment, an unplaced
+    requirement or an unlisted planner identity denies all of its members, no word read).
+    ``None`` when the polarity or the negative scope cannot be proven (no record under
+    ``language_fields.mode: off``, an unsegmentable prompt): the caller admits no extra then.
     """
 
     try:
         scope = generation_negative_scope(
             ledger, original=original, planner_settings=planner_settings
         )
-        segments = planner_segments(
-            original, max_atomic_excerpt_units=planner_settings.max_atomic_excerpt_units
-        )
-        account = _cue_account(ledger, original, scope)
     except (NegationScopeUnprovenError, PromptSegmentationError):
+        return None
+    decisions = polarity_decisions(ledger, original, planner_settings)
+    if not decisions:
         return None
     requirements = ledger.requirements
     spans: dict[str, tuple[int, int]] = {}
@@ -820,35 +729,16 @@ def original_denied_texts(
         if item.source.start is None or item.source.end is None:
             return None
         spans[item.id] = (item.source.start, item.source.end)
-    negatives = [item for item in requirements if item.kind is RequirementKind.NEGATIVE]
-    negative_spans = [spans[item.id] for item in negatives]
-    denied = set(_negative_paths(requirements))
+    negative_spans = [
+        spans[item.id] for item in requirements if item.kind is RequirementKind.NEGATIVE
+    ]
+    denied = set(_negative_paths(requirements)) | set(scope)
     denied.update(
         identifier
         for identifier, (start, end) in spans.items()
         if any(start < high and low < end for low, high in negative_spans)
     )
-    denied.update(
-        item.id for item in requirements if item.id in scope and denial_refusal(item.text)
-    )
-    raw = original.raw_content
-    prose = original.declared_format is PromptFormat.NATURAL_LANGUAGE
-    for segment in segments:
-        members = [
-            identifier
-            for identifier, (start, end) in spans.items()
-            if segment.start <= start and end <= segment.end
-        ]
-        in_scope = [identifier for identifier in members if identifier in scope]
-        tail = _segment_end(raw, segment.start, segment.end)
-        cues = _segment_cues(raw, segment.start, segment.end)
-        if cues and not (prose and all(_accounted(cue, account, tail) for cue in cues)):
-            # A cue the ledger does not account for leaves its reach unknown: the whole
-            # segment is denied, on both sides of the cue (the planner's typing decides
-            # only what it binds).
-            denied.update(members)
-        elif in_scope and not cues:
-            denied.update(in_scope)
+    denied.update(item.id for item in requirements if not polarity_ok(decisions.get(item.id)))
     return tuple(item.text for item in requirements if item.id in denied)
 
 
@@ -857,10 +747,13 @@ __all__ = [
     "GenerationKeywordExtraction",
     "NameNumerals",
     "NegationScopeUnprovenError",
+    "admitted",
     "extract_generation_keywords",
     "generation_negative_scope",
     "ledger_negative_scope",
     "name_digit_waiver",
     "number_waiver",
     "original_denied_texts",
+    "polarity_decisions",
+    "polarity_ok",
 ]

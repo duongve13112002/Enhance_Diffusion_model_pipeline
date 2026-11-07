@@ -70,6 +70,9 @@ from image_correction.requirement_ledger import RequirementLedger
 
 # Protocol-bound: the record value naming this retrieval mode (job.json ``retrieval.ledger_mode``).
 LEDGER_MODE: Final = "untrusted_prompt_segments"
+# Protocol-bound: the record value naming the second-reader call of a trusted job's keywords
+# (job.json ``retrieval.keyword_judge.ledger_mode``).
+TRUSTED_JUDGE_MODE: Final = "trusted_keyword_judge"
 # Protocol-bound reason codes of the excluded and refusal records.
 NEGATED_SCOPE_EXCLUDED_REASON: Final = "negated_scope_excluded"
 NEGATED_BY_JUDGE: Final = "negated_by_judge"
@@ -331,7 +334,7 @@ def judge_segments(
     exposed: frozenset[str],
     verifier: ReferenceVerifyCallable | None,
     owner_run_id: str,
-    timeout_seconds: int,
+    timeout_seconds: float,
     remaining_seconds: Callable[[], float],
     cancelled: Callable[[], bool],
 ) -> JudgeOutcome:
@@ -474,13 +477,14 @@ def judgement_record(
     outcome: JudgeOutcome,
     *,
     policy: UnknownPolicy,
+    ledger_mode: str = LEDGER_MODE,
 ) -> dict[str, Any]:
-    """Payload-free job-record evidence of the untrusted path: ids, counts, closed codes."""
+    """Payload-free job-record evidence of a judged path: ids, counts, closed codes."""
 
     asked = [item.keyword_id for item in before.requested]
     kept = {item.keyword_id for item in after.requested}
     return {
-        "ledger_mode": LEDGER_MODE,
+        "ledger_mode": ledger_mode,
         "segments": len(before.keywords),
         "asked": len(asked),
         "requested": len(kept),
@@ -505,8 +509,10 @@ def judgement_record(
 __all__ = [
     "JUDGE_TEMPLATE_ID",
     "JUDGE_TEMPLATE_SHA256",
+    "JUDGE_UNAVAILABLE",
     "LEDGER_MODE",
     "PROMPT_WINDOW_LIMIT",
+    "TRUSTED_JUDGE_MODE",
     "JudgeOutcome",
     "UntrustedRetrievalPlan",
     "apply_judgement",

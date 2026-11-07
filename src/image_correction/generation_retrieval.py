@@ -222,6 +222,9 @@ class GenerationRetrievalOutcome:
     # Decision 531: the payload-free evidence of an untrusted-ledger job (segments and the
     # negation judge); ``None`` for every trusted job, so its record keeps its keys.
     untrusted_record: Mapping[str, Any] | None = None
+    # T-LANG-MODEL-FIRST G5: the payload-free evidence of the second-reader call over a trusted
+    # job's keywords; ``None`` for an untrusted job (it has ``untrusted_record``).
+    keyword_judge_record: Mapping[str, Any] | None = None
 
 
 def original_prompt_envelope(request_id: str, prompt: str) -> PromptEnvelope:
@@ -318,7 +321,6 @@ def _candidate_keyword(
         stated_attributes=candidate.stated_attributes,
         facets=candidate.facets,
         waived_numbers=extraction.waived_numbers.get(candidate.requirement_id, frozenset()),
-        waived_cues=extraction.waived_cues.get(candidate.requirement_id, frozenset()),
         name_key=extraction.name_keys.get(candidate.requirement_id),
         waived_digits=extraction.waived_digits.get(candidate.requirement_id, frozenset()),
         source_span=_source_span(ledger, candidate.requirement_id),

@@ -4539,6 +4539,9 @@ class GenerationPipelineService:
         if outcome.untrusted_record is not None:
             # Decision 531: the segment count and the negation judge's closed evidence.
             run.record["retrieval"]["untrusted"] = dict(outcome.untrusted_record)
+        if outcome.keyword_judge_record is not None:
+            # T-LANG-MODEL-FIRST G5: the second reader's closed evidence for a trusted job.
+            run.record["retrieval"]["keyword_judge"] = dict(outcome.keyword_judge_record)
         if bundle.expires_at is not None and any(
             item.outcome == "dropped_bundle_ttl_insufficient" for item in bundle.allocations
         ):

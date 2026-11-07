@@ -208,8 +208,6 @@ class GenerationKeyword:
     facets: tuple[tuple[str, str], ...] = ()
     # R-239: number-word skeletons the trusted ledger sense waived inside ``subject``.
     waived_numbers: frozenset[str] = frozenset()
-    # Decision 282g: liftable cue skeletons the trusted ledger accounted for in ``subject``.
-    waived_cues: frozenset[str] = frozenset()
     # P3 and decision 380: the ENTITY's ``name-key-v1`` key and the digit runs (or, in
     # ``waived_numbers``, the number words) its name proof waived; the keyword counts as
     # matched only when the service echoes the same key.
@@ -1074,15 +1072,14 @@ def allocate_generation_references(
             return "dropped_binding_conflict", (), "", ""
         if not all(transfer_text_is_safe(text) for text in binding.allowed_transfers):
             return "dropped_unsafe_transfer_text", (), "", ""
-        # The open-vocabulary subject gate (R3-VOCAB-WIDEN): no denial cue, image noun,
-        # deixis, numeral or control character, one script, the editor subject bound; a
-        # number word lifts only where the keyword's ledger sense waived it (R-239), a
-        # liftable cue only where the keyword's ledger accounted for it (282g), and a
-        # name digit only for a name-matched keyword whose subject names no image index (P3).
+        # The open-vocabulary subject gate (R3-VOCAB-WIDEN): no image noun, deixis, numeral
+        # or control character, one script, the editor subject bound (polarity is the
+        # ledger's and the second reader's, never a word here); a number word lifts only
+        # where the keyword's ledger sense waived it (R-239), and a name digit only for a
+        # name-matched keyword whose subject names no image index (P3).
         if keyword.subject is None or not generation_subject_is_safe(
             keyword.subject,
             waived_numbers=keyword.waived_numbers,
-            waived_cues=keyword.waived_cues,
             waived_digits=(
                 frozenset() if prompt_image_indexes(keyword.subject) else keyword.waived_digits
             ),

@@ -146,6 +146,9 @@ from image_correction.generation_retrieval import (
     retrieve_generation_references,
 )
 from image_correction.generation_untrusted_keywords import (
+    JUDGE_UNAVAILABLE,
+    TRUSTED_JUDGE_MODE,
+    JudgeOutcome,
     UntrustedRetrievalPlan,
     apply_judgement,
     build_untrusted_plan,
@@ -657,8 +660,11 @@ class ProductionGenerationStages:
             raise StageFailureError("keyword_set_missing")
         keyword_set = plan.keyword_set
         untrusted_record: dict[str, Any] | None = None
+        judge_record: dict[str, Any] | None = None
         if plan.untrusted is not None:
             keyword_set, untrusted_record = self._judge_untrusted(context, plan.untrusted)
+        elif keyword_set.requested:
+            keyword_set, judge_record = self._judge_trusted(context, keyword_set)
         gemini = self._binding(context.submission.generator_id).gemini
         # A pick is a concept verdict only beside the merged call that the binding needs: without
         # it no pick travels (the keyword keeps the cosine path) and the record says so.
@@ -687,6 +693,8 @@ class ProductionGenerationStages:
         )
         if untrusted_record is not None:
             outcome = replace(outcome, untrusted_record=untrusted_record)
+        if judge_record is not None:
+            outcome = replace(outcome, keyword_judge_record=judge_record)
         if self._merged is not None and plan.merged is not None and plan.untrusted is None:
             # An untrusted job's segment keywords bind to no concept row: the verdicts are not
             # applied to its bundle (the reference verification below still is).
@@ -729,6 +737,48 @@ class ProductionGenerationStages:
             before, outcome, exposed=untrusted.exposed, unknown_policy=judge.unknown_policy
         )
         return after, judgement_record(before, after, outcome, policy=judge.unknown_policy)
+
+    def _judge_trusted(
+        self, context: StageContext, before: GenerationKeywordSet
+    ) -> tuple[GenerationKeywordSet, dict[str, Any]]:
+        """The second reader of a trusted job's requested keywords (T-LANG-MODEL-FIRST G5).
+
+        One call through the profile's reference-verifier VLM reads the whole request and answers
+        per keyword; a keyword stays requested only on ``affirmed`` (the planner's polarity was
+        already required by the extraction). Without ``language_fields.mode: required`` and
+        ``reviewed_second_reader.mode: judge`` nothing is asked and nothing is admitted: every
+        requested keyword is excluded ``negation_scope_unproven`` and the record says
+        ``judge_unavailable``. A caller-enhanced keyword text is not part of the original request,
+        so the call cannot read it and it is excluded the same way.
+        """
+
+        fields = self._planner_settings.language_fields
+        reader = fields.reviewed_second_reader
+        original_only = replace(
+            before,
+            keywords=tuple(
+                item
+                for item in before.keywords
+                if item.source == "original" or item.status != "request"
+            ),
+        )
+        if fields.mode != "required" or reader.mode != "judge":
+            outcome = JudgeOutcome(None, JUDGE_UNAVAILABLE)
+        else:
+            outcome = judge_segments(
+                original_only,
+                prompt=context.submission.prompt,
+                exposed=frozenset(),
+                verifier=self._reference_verifier,
+                owner_run_id=context.job_id,
+                timeout_seconds=reader.timeout_seconds,
+                remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
+                cancelled=context.cancelled,
+            )
+        after = apply_judgement(before, outcome, exposed=frozenset(), unknown_policy="exclude")
+        return after, judgement_record(
+            before, after, outcome, policy="exclude", ledger_mode=TRUSTED_JUDGE_MODE
+        )
 
     def canvas_cloud_withhold_reason(
         self, context: StageContext, record: GenerationReferenceRecord

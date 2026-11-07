@@ -1864,24 +1864,9 @@ def _refusal(
     max_characters: int,
     scripts: frozenset[str],
     waiver: NumberWaiver | None = None,
-    cue_waiver: CueWaiver | None = None,
     digit_waiver: NameDigitWaiver | None = None,
     raw_by_words: bool = False,
 ) -> str | None:
-    for index, candidate in enumerate((*raw_texts, text)):
-        lifted: CueLift | None = None
-        if cue_waiver is not None:
-            # Offsets exist only for a raw prompt span; the query and the roster subject
-            # are read by skeleton (proven for every occurrence by the ledger side).
-            by_words = raw_by_words or index == len(raw_texts)
-            lifted = (
-                _cue_word_lift(cue_waiver.words)
-                if by_words
-                else _cue_span_lift(cue_waiver.spans[index])
-            )
-        denial = _denial(candidate, lifted)
-        if denial is not None:
-            return denial
     if any(_control_refusal(candidate) for candidate in (*raw_texts, text)):
         return CONTROL_CHARACTER
     if not text.strip():
@@ -1920,26 +1905,23 @@ def keyword_refusal(
     gate: KeywordGate,
     *,
     waiver: NumberWaiver | None = None,
-    cue_waiver: CueWaiver | None = None,
     digit_waiver: NameDigitWaiver | None = None,
 ) -> str | None:
     """Why a normalized keyword ``query`` (from the prompt spans ``raw_texts``) is refused.
 
-    ``None`` admits it. A code in ``DENIAL_REFUSALS`` means the text itself carries a
-    denial; any other code means the query is unsupported. ``waiver`` (built only by
-    ``generation_keywords`` from a trusted ledger) lifts the numeral refusal of exactly
-    the cardinal and Roman tokens it names; ``cue_waiver`` (same origin) lifts exactly
-    the liftable denial cues it names; ``digit_waiver`` (same origin) lifts exactly the
-    name digit runs it names. None lifts any other rule.
+    ``None`` admits it; any code means the query is unsupported. The gate reads no negation
+    word: polarity is the ledger's and the second reader's (``generation_keywords``).
+    ``waiver`` (built only by ``generation_keywords`` from a trusted ledger) lifts the
+    numeral refusal of exactly the cardinal and Roman tokens it names; ``digit_waiver``
+    (same origin) lifts exactly the name digit runs it names. None lifts any other rule.
     """
 
     if not isinstance(query, str) or isinstance(raw_texts, str):
         raise TypeError("query must be a string and raw_texts a sequence of strings")
     if not all(isinstance(item, str) for item in raw_texts):
         raise TypeError("raw_texts must hold strings only")
-    given_kinds: tuple[tuple[NumberWaiver | CueWaiver | NameDigitWaiver | None, type], ...] = (
+    given_kinds: tuple[tuple[NumberWaiver | NameDigitWaiver | None, type], ...] = (
         (waiver, NumberWaiver),
-        (cue_waiver, CueWaiver),
         (digit_waiver, NameDigitWaiver),
     )
     for given, kind in given_kinds:
@@ -1955,25 +1937,21 @@ def keyword_refusal(
         max_characters=gate.max_characters,
         scripts=gate.scripts,
         waiver=waiver,
-        cue_waiver=cue_waiver,
         digit_waiver=digit_waiver,
     )
 
 
 def surface_refusal(text: str, gate: KeywordGate) -> str | None:
     """Why ``text`` fails the surface rules alone, or ``None``: the checks of ``keyword_refusal``
-    before its reference rules (denial cue, zero quantity, control character, empty,
-    compatibility form, length, one admitted script). It lifts nothing and checks no numeral,
-    image noun or deixis: the untrusted-ledger path (decision 531) has no ledger to prove those
-    from, and relies on its own subject cleaning and the negation judge instead."""
+    before its reference rules (control character, empty, compatibility form, length, one
+    admitted script). It lifts nothing and checks no numeral, image noun or deixis: the
+    untrusted-ledger path (decision 531) has no ledger to prove those from, and relies on its
+    own subject cleaning and the negation judge instead (no negation word is read)."""
 
     if not isinstance(text, str):
         raise TypeError("text must be a string")
     if not isinstance(gate, KeywordGate):
         raise TypeError("gate must be a KeywordGate")
-    denial = _denial(text, None)
-    if denial is not None:
-        return denial
     if _control_refusal(text):
         return CONTROL_CHARACTER
     if not text.strip():
@@ -2336,7 +2314,6 @@ def generation_subject_refusal(
     subject: object,
     *,
     waived_numbers: frozenset[str] = frozenset(),
-    waived_cues: frozenset[str] = frozenset(),
     waived_digits: frozenset[str] = frozenset(),
 ) -> str | None:
     """Why a roster subject (the ENTITY text the ledger bound) cannot name a reference.
@@ -2346,16 +2323,12 @@ def generation_subject_refusal(
     since the configured script set already bounded the keyword query that holds it.
     ``waived_numbers`` are the skeletons the keyword's ledger sense waived inside this
     same ENTITY text (``GenerationKeyword.waived_numbers``); only their numeral refusal
-    is lifted. ``waived_cues`` are the liftable cue skeletons the ledger accounted for in
-    it (``GenerationKeyword.waived_cues``); only their denial refusal is lifted.
-    ``waived_digits`` are the name digit runs of a name-matched keyword (P3); only then may
-    the subject hold ASCII digits, and only those runs' numeral refusal is lifted.
+    is lifted. ``waived_digits`` are the name digit runs of a name-matched keyword (P3); only
+    then may the subject hold ASCII digits, and only those runs' numeral refusal is lifted.
     """
 
-    if not all(
-        isinstance(item, frozenset) for item in (waived_numbers, waived_cues, waived_digits)
-    ):
-        raise TypeError("waived_numbers, waived_cues and waived_digits must be frozensets")
+    if not all(isinstance(item, frozenset) for item in (waived_numbers, waived_digits)):
+        raise TypeError("waived_numbers and waived_digits must be frozensets")
     if not isinstance(subject, str) or not subject.strip():
         return EMPTY_TEXT
     if len(subject) > MAX_REFERENCE_SUBJECT:
@@ -2370,7 +2343,6 @@ def generation_subject_refusal(
         return SUBJECT_CHARACTER
     normalized = unicodedata.normalize("NFC", subject)
     waiver = NumberWaiver(spans=(frozenset(),), words=waived_numbers)
-    cue_waiver = CueWaiver(spans=(frozenset(),), words=waived_cues)
     digit_waiver = NameDigitWaiver(spans=(frozenset(),), words=waived_digits)
     return _refusal(
         (subject,),
@@ -2378,7 +2350,6 @@ def generation_subject_refusal(
         max_characters=MAX_REFERENCE_SUBJECT,
         scripts=KEYWORD_SCRIPTS,
         waiver=waiver if waived_numbers else None,
-        cue_waiver=cue_waiver if waived_cues else None,
         digit_waiver=digit_waiver if waived_digits else None,
         raw_by_words=True,
     )
@@ -2388,15 +2359,11 @@ def generation_subject_is_safe(
     subject: object,
     *,
     waived_numbers: frozenset[str] = frozenset(),
-    waived_cues: frozenset[str] = frozenset(),
     waived_digits: frozenset[str] = frozenset(),
 ) -> bool:
     return (
         generation_subject_refusal(
-            subject,
-            waived_numbers=waived_numbers,
-            waived_cues=waived_cues,
-            waived_digits=waived_digits,
+            subject, waived_numbers=waived_numbers, waived_digits=waived_digits
         )
         is None
     )
