@@ -2898,6 +2898,13 @@ def _encode_authorization(
     if not _object_fit_enabled(authorization.support_request):
         # R3-OBJECT-FIT: an off profile leaves the stored bytes unchanged.
         support.pop("object_fit_settings", None)
+    encoded_support = _encode_bytes(support)
+    encoded_evidence = encoded_support.get("evidence")
+    if isinstance(encoded_evidence, dict) and relation:
+        # An approval no reader stamped keeps its pre-stamp bytes (the key is never null).
+        for approval in encoded_evidence.get("relation_envelopes", ()):
+            if approval.get("second_reader_ledger_sha256", 0) is None:
+                del approval["second_reader_ledger_sha256"]
     payload = {
         "schema_version": (
             "reviewed-execution-authorization-v3"
@@ -2916,7 +2923,7 @@ def _encode_authorization(
         "expires_at": (
             None if authorization.expires_at is None else authorization.expires_at.isoformat()
         ),
-        "support_request": _encode_bytes(support),
+        "support_request": encoded_support,
         "visual_context": authorization.visual_context.model_dump(mode="json"),
         "audit_context": authorization.audit_context.model_dump(mode="json"),
         "created_at": authorization.created_at.isoformat(),
@@ -2967,6 +2974,13 @@ def _decode_authorization(
         if wire.schema_version == "reviewed-execution-authorization-v3":
             if not has_relation_field or not relation_field:
                 raise ValueError("a v3 authorization requires relation envelope approvals")
+            for stored in relation_field:
+                if (
+                    isinstance(stored, dict)
+                    and stored.get("second_reader_ledger_sha256", 0) is None
+                ):
+                    # Written only when stamped; a null is a second byte form of "no stamp".
+                    raise ValueError("a null reader stamp is not canonical")
         elif has_relation_field:
             # Older versions never carried the field, not even empty or null.
             raise ValueError("relation envelope approvals require the v3 authorization")

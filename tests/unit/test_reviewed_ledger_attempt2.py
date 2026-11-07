@@ -21,6 +21,7 @@ from image_correction.audit_plan import (
 )
 from image_correction.contracts import CorrectionPolicy
 from image_correction.correction_jobs import CorrectionArtifactKind
+from image_correction.correction_review_operator import OperatorReviewError
 from image_correction.prompts import PromptFormat
 from image_correction.qwen_requirement_provider import _map_qwen_failure
 from image_correction.requirement_ledger import (
@@ -41,9 +42,12 @@ from image_correction.requirement_planner import (
     PlannerProviderKind,
 )
 from image_correction.reviewed_ledger import (
+    ReviewedAuthority,
     ReviewedLedgerError,
+    construct_reviewed_ledger,
     require_qwen_failure_proof,
     require_reviewed_negative_operations,
+    reviewed_negative_scope,
 )
 from image_correction.reviewed_plan_lineage import decode_lineage
 from tests.config_factories import make_requirement_planner_service
@@ -57,18 +61,38 @@ from tests.unit.test_reviewed_fork import (
     _refuse_fork,
     _register,
 )
+from tests.unit.test_reviewed_ledger_authority import LISTED as FIELDS_LISTED
+from tests.unit.test_reviewed_ledger_authority import _default_settings as fields_settings
 from tests.unit.test_reviewed_ledger_simulation import (
     _attempts,
     _build,
     _envelope,
     _parent,
-    _settings,
+    _proposal,
     _v2,
     fork_reviewed_child,
 )
 
-# Test-only forms cover every PM cue and both reviewers' own siblings.
-DENIALS = (
+# T-LANG-MODEL-FIRST: the cue-word cases pinned the deleted denial lexicon (named in
+# tasks/R3_LANG_MODEL_FIRST_TASK.md, ### S4d). Their intents now run on the model's checked fields
+# in several languages and one mixed sentence: the typing (polarity, quote) is written by hand,
+# the judge is the labelled ``affirmed`` flag of ``ReviewedAuthority``, nothing is live evidence.
+# (subject, denial marker, negation quote, denied content)
+SPLIT_CASES = [
+    ("The cat", "has no", "no", "hat"),
+    ("Con mèo", "không có", "không", "mũ"),
+    ("Кот", "без", "без", "шляпы"),
+    ("猫", "không đội", "không", "mũ"),
+]
+# (prompt text, subject, marker, denied content, quote) inside one structural segment
+WRAPPED_CASES = [
+    ("cup not blue", "cup", "not", "blue", "not"),
+    ("cup không màu xanh", "cup", "không", "màu xanh", "không"),
+    ("cup 不是 blue", "cup", "不是", "blue", "不是"),
+]
+# The cue forms the deleted lexicon used to recognize, kept as plain test data: to the source they
+# are ordinary text (see test_no_cue_form_is_special_to_the_source).
+LEGACY_CUE_FORMS = (
     "not blue",
     "isn't blue",
     "that isn't blue",
@@ -109,167 +133,310 @@ def test_attempt2_import_origin() -> None:
     assert Path(module.__file__).resolve() == source / "image_correction" / "reviewed_ledger.py"
 
 
-def _denial_items(denial: str, *, split: bool) -> list[dict[str, Any]]:
-    # Split at the last word/codepoint: leave the marker covered, but launder its
-    # denied content as an affirmative attribute. Full form tests overlap scope.
-    tail = (
-        denial.rsplit(" ", 1)[-1]
-        if " " in denial
-        else denial.rsplit("_", 1)[-1]
-        if "_" in denial
-        else denial[-1]
+def _fields_build(
+    text: str, items: list[dict[str, Any]], fmt: PromptFormat = PromptFormat.NATURAL_LANGUAGE
+) -> tuple[Any, Any]:
+    original = _envelope(text, fmt)
+    ledger = construct_reviewed_ledger(
+        _proposal(original, items),
+        original=original,
+        enhanced=None,
+        settings=fields_settings(),
+        policy=CorrectionPolicy(),
+        provider_id="codex-replay",
     )
-    negative = denial[: -len(tail)].rstrip() if split else denial
+    return original, ledger
+
+
+def _scope(original: Any, ledger: Any, *, affirmed: bool = True) -> frozenset[str]:
+    return reviewed_negative_scope(
+        ledger,
+        original=original,
+        settings=fields_settings(),
+        authority=ReviewedAuthority(
+            produced_by=FIELDS_LISTED, human_reviewed=True, second_reader_affirmed=affirmed
+        ),
+    )
+
+
+def _split_items(
+    subject: str, marker: str, quote: str, tail: str, kind: str = "attribute"
+) -> list[dict[str, Any]]:
+    # The marker is typed negative; its denied content is laundered as an affirmative item.
     return [
-        {"segment": 0, "kind": "entity", "excerpt": "cup"},
-        {"segment": 0, "kind": "negative", "excerpt": negative, "depends_on": [0]},
-        {"segment": 0, "kind": "attribute", "excerpt": tail, "depends_on": [0]},
+        {"segment": 0, "kind": "entity", "excerpt": "A red cup", "polarity": "affirmative"},
+        {"segment": 1, "kind": "entity", "excerpt": subject, "polarity": "affirmative"},
+        {
+            "segment": 1,
+            "kind": "negative",
+            "excerpt": marker,
+            "polarity": "negative",
+            "negation_quote": quote,
+            "depends_on": [1],
+        },
+        {
+            "segment": 1,
+            "kind": kind,
+            "excerpt": tail,
+            "polarity": "affirmative",
+            **({} if kind == "entity" else {"depends_on": [1]}),
+        },
     ]
 
 
-@pytest.mark.parametrize("denial", DENIALS)
-def test_every_supported_cue_refuses_split_denied_content(denial: str) -> None:
-    with pytest.raises(ReviewedLedgerError, match="ledger_negation_unbound"):
-        _build(_envelope(f"cup {denial}"), _denial_items(denial, split=True))
+@pytest.mark.parametrize("kind", ["attribute", "entity", "relation"])
+@pytest.mark.parametrize("case", SPLIT_CASES)
+def test_split_denied_content_stays_removal_only(
+    case: tuple[str, str, str, str], kind: str
+) -> None:
+    # Migrated from test_every_supported_cue_refuses_split_denied_content and
+    # test_property_marker_coverage_never_certifies_affirmative_tail: the segment holds a
+    # NEGATIVE, so the laundered tail is removal-only whatever kind it was typed as, even with
+    # two readers; the affirmative first sentence stays free.
+    subject, marker, quote, tail = case
+    original, ledger = _fields_build(
+        f"A red cup. {subject} {marker} {tail}", _split_items(subject, marker, quote, tail, kind)
+    )
+    scope = _scope(original, ledger)
+    names = {item.id: item.text for item in ledger.requirements}
+    assert {names[i] for i in scope} == {subject, marker, tail}
+    assert {names[i] for i in names if i not in scope} == {"A red cup"}
 
 
-@pytest.mark.parametrize("denial", DENIALS)
-def test_supported_full_negative_obligations_admit_without_expanding_scope(denial: str) -> None:
-    ledger = _build(_envelope(f"cup {denial}"), _denial_items(denial, split=False))
+@pytest.mark.parametrize("case", WRAPPED_CASES)
+def test_full_negative_obligations_admit_trusted_and_stay_removal_only(
+    case: tuple[str, str, str, str, str],
+) -> None:
+    # Migrated from test_supported_full_negative_obligations_admit_without_expanding_scope.
+    text, subject, marker, tail, quote = case
+    items = [
+        {"segment": 0, "kind": "entity", "excerpt": subject, "polarity": "affirmative"},
+        {
+            "segment": 0,
+            "kind": "negative",
+            "excerpt": f"{marker} {tail}",
+            "polarity": "negative",
+            "negation_quote": quote,
+            "depends_on": [0],
+        },
+    ]
+    original, ledger = _fields_build(text, items)
     assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    assert _scope(original, ledger) == {item.id for item in ledger.requirements}
 
 
-@pytest.mark.parametrize(
-    "clause",
-    [
-        "no logo or text",
-        "no logo and text",
-        "not without blue",
-        "not not blue",
-        "no logo, text",
-        "không có logo hoặc chữ",
-        "不是没有蓝色",
-        "无标志和文字",
-        "not_only_blue",
-        "lacks logos",
-        "absent logo",
-        "avoid logos",
-        "excluding logos",
-        "cannot be blue",
-    ],
-)
-def test_ambiguous_or_unsupported_denial_forms_refuse(clause: str) -> None:
+@pytest.mark.parametrize("case", SPLIT_CASES)
+def test_a_denial_typed_affirmative_is_only_as_free_as_the_second_reader_says(
+    case: tuple[str, str, str, str],
+) -> None:
+    # Migrated from test_ambiguous_or_unsupported_denial_forms_refuse: the source reads no word,
+    # so a proposal that types the denial as affirmative builds; the second reader decides. A
+    # reader that does not affirm leaves every segment removal-only. A NEGATIVE item typed
+    # affirmative is a contradictory shape and refuses the ledger.
+    subject, marker, _, tail = case
+    text = f"A red cup. {subject} {marker} {tail}"
+    base = [
+        {"segment": 0, "kind": "entity", "excerpt": "A red cup", "polarity": "affirmative"},
+        {"segment": 1, "kind": "entity", "excerpt": subject, "polarity": "affirmative"},
+    ]
+    laundered = [
+        *base,
+        {
+            "segment": 1,
+            "kind": "attribute",
+            "excerpt": f"{marker} {tail}",
+            "polarity": "affirmative",
+            "depends_on": [1],
+        },
+    ]
+    original, ledger = _fields_build(text, laundered)
+    assert _scope(original, ledger, affirmed=False) == {item.id for item in ledger.requirements}
+    contradictory = [
+        *base,
+        {
+            "segment": 1,
+            "kind": "negative",
+            "excerpt": f"{marker} {tail}",
+            "polarity": "affirmative",
+            "depends_on": [1],
+        },
+    ]
+    original, ledger = _fields_build(text, contradictory)
     with pytest.raises(ReviewedLedgerError, match="ledger_negation_unsupported"):
-        _build(
-            _envelope(f"cup {clause}"),
-            [
-                {"segment": 0, "kind": "entity", "excerpt": "cup"},
-                {"segment": 0, "kind": "negative", "excerpt": clause, "depends_on": [0]},
-            ],
-            settings=_settings().model_copy(update={"max_atomic_excerpt_units": 16}),
-        )
+        _scope(original, ledger)
+
+
+@pytest.mark.parametrize("form", LEGACY_CUE_FORMS)
+def test_no_cue_form_is_special_to_the_source(form: str) -> None:
+    # The deleted lexicon recognized these forms. The source now treats them as ordinary text:
+    # typed affirmative they build and, without an affirming reader, stay removal-only.
+    text = f"cup {form}"
+    items = [
+        {"segment": 0, "kind": "entity", "excerpt": "cup", "polarity": "affirmative"},
+        {
+            "segment": 0,
+            "kind": "attribute",
+            "excerpt": form,
+            "polarity": "affirmative",
+            "depends_on": [0],
+        },
+    ]
+    try:
+        original, ledger = _fields_build(text, items)
+    except ReviewedLedgerError as error:
+        # Only a structural refusal (excerpt/atomicity of the form itself) may stop the build.
+        assert str(error).startswith("ledger_")
+        assert "negation" not in str(error)
+        return
+    assert _scope(original, ledger, affirmed=False) == {item.id for item in ledger.requirements}
 
 
 @pytest.mark.parametrize("fmt", [PromptFormat.XML, PromptFormat.JSON, PromptFormat.TAGS])
-@pytest.mark.parametrize("denial", ["isn't blue", "không màu xanh", "不是蓝色"])
-def test_structural_prompt_wrappers_do_not_hide_negation(fmt: PromptFormat, denial: str) -> None:
-    text = f"cup {denial}"
+@pytest.mark.parametrize("case", WRAPPED_CASES)
+def test_structural_prompt_wrappers_do_not_hide_negation(
+    fmt: PromptFormat, case: tuple[str, str, str, str, str]
+) -> None:
+    # Migrated: the wrapper formats keep the split denial removal-only (one structural segment).
+    text, subject, marker, tail, quote = case
     raw = {
         PromptFormat.XML: f"<request><description>{text}</description></request>",
         PromptFormat.JSON: json.dumps({"description": text}, ensure_ascii=False),
         PromptFormat.TAGS: text,
     }[fmt]
-    with pytest.raises(ReviewedLedgerError, match="ledger_negation_unbound"):
-        _build(_envelope(raw, fmt), _denial_items(denial, split=True))
-    assert (
-        _build(_envelope(raw, fmt), _denial_items(denial, split=False)).coverage_verdict
-        is CoverageVerdict.TRUSTED
-    )
+    items = [
+        {"segment": 0, "kind": "entity", "excerpt": subject, "polarity": "affirmative"},
+        {
+            "segment": 0,
+            "kind": "negative",
+            "excerpt": marker,
+            "polarity": "negative",
+            "negation_quote": quote,
+            "depends_on": [0],
+        },
+        {
+            "segment": 0,
+            "kind": "attribute",
+            "excerpt": tail,
+            "polarity": "affirmative",
+            "depends_on": [0],
+        },
+    ]
+    original, ledger = _fields_build(raw, items, fmt)
+    assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    assert _scope(original, ledger) == {item.id for item in ledger.requirements}
 
 
-@given(st.sampled_from(DENIALS), st.sampled_from(["attribute", "entity", "global", "relation"]))
-def test_property_marker_coverage_never_certifies_affirmative_tail(denial: str, kind: str) -> None:
-    items = _denial_items(denial, split=True)
-    items[-1]["kind"] = kind
-    if kind in {"entity", "global"}:
-        items[-1].pop("depends_on")
-    with pytest.raises(ReviewedLedgerError, match="ledger_negation_unbound"):
-        _build(_envelope(f"cup {denial}"), items)
-
-
-@given(st.sampled_from(DENIALS), st.sampled_from(list(EditOperationKind)))
-def test_property_overlapping_denied_obligation_only_admits_removal(
-    denial: str, operation: EditOperationKind
+@pytest.mark.parametrize("operation", list(EditOperationKind))
+@pytest.mark.parametrize("case", SPLIT_CASES)
+def test_overlapping_denied_obligation_only_admits_removal(
+    case: tuple[str, str, str, str], operation: EditOperationKind
 ) -> None:
-    original = _envelope(f"cup {denial}")
-    ledger = _build(original, _denial_items(denial, split=False))
-    denied = next(item for item in ledger.requirements if item.kind is RequirementKind.ATTRIBUTE)
-    # Labelled narrow double isolates the operation-scope guard. The full operator
-    # test above/below validates real AuditPlans and proves zero child creation.
+    # Migrated from the Hypothesis property over the cue list: the same invariant over the whole
+    # operation enum and four prompts (a finite domain, so the table is exhaustive).
+    subject, marker, quote, tail = case
+    original, ledger = _fields_build(
+        f"A red cup. {subject} {marker} {tail}", _split_items(subject, marker, quote, tail)
+    )
+    denied = next(item for item in ledger.requirements if item.text == tail)
+    # Labelled narrow double isolates the operation-scope guard; the fork test below validates
+    # real AuditPlans and proves zero child creation.
     plan = cast(
         AuditPlan,
         SimpleNamespace(
-            edits=(
-                SimpleNamespace(
-                    requirement_ids=(denied.id,),
-                    operation=operation,
-                ),
-            )
+            edits=(SimpleNamespace(requirement_ids=(denied.id,), operation=operation),)
         ),
     )
+    authority = ReviewedAuthority(
+        produced_by=FIELDS_LISTED, human_reviewed=True, second_reader_affirmed=True
+    )
+    settings = fields_settings()
     if operation is EditOperationKind.REMOVE:
-        require_reviewed_negative_operations(ledger, plan, original=original, settings=_settings())
+        require_reviewed_negative_operations(
+            ledger, plan, original=original, settings=settings, authority=authority
+        )
     else:
         with pytest.raises(ReviewedLedgerError, match="ledger_negative_operation_not_allowed"):
             require_reviewed_negative_operations(
-                ledger, plan, original=original, settings=_settings()
+                ledger, plan, original=original, settings=settings, authority=authority
             )
 
 
-@pytest.mark.parametrize("target", ["overlap", "dependent"])
-def test_negative_scope_covers_overlap_and_dependency_independently(target: str) -> None:
-    items = [
-        {"segment": 0, "kind": "entity", "excerpt": "cup"},
-        {"segment": 0, "kind": "negative", "excerpt": "not blue", "depends_on": [0]},
-        {"segment": 0, "kind": "attribute", "excerpt": "blue"},
-        {"segment": 0, "kind": "attribute", "excerpt": "white", "depends_on": [0]},
-    ]
-    original = _envelope("white cup not blue")
-    ledger = _build(original, items)
-    requirement = next(
-        item
-        for item in ledger.requirements
-        if item.text == ("blue" if target == "overlap" else "white")
-    )
-    assert bool(requirement.depends_on) == (target == "dependent")
-    plan = cast(
-        AuditPlan,
-        SimpleNamespace(
-            edits=(
-                SimpleNamespace(
-                    requirement_ids=(requirement.id,),
-                    operation=EditOperationKind.ATTRIBUTE,
-                ),
+def test_a_dependent_of_the_object_is_removal_only_and_an_overlap_refuses_the_ledger() -> None:
+    # Migrated from test_negative_scope_covers_overlap_and_dependency_independently. The
+    # dependent ("white", which depends on the denied cup's segment) is removal-only. A
+    # requirement that overlaps the denial's own span ("blue" inside "not blue") is a
+    # contradictory shape, so the ledger refuses instead of scoping it.
+    def items(*, overlap: bool) -> list[dict[str, Any]]:
+        values = [
+            {"segment": 0, "kind": "entity", "excerpt": "cup", "polarity": "affirmative"},
+            {
+                "segment": 0,
+                "kind": "negative",
+                "excerpt": "not blue",
+                "polarity": "negative",
+                "negation_quote": "not",
+                "depends_on": [0],
+            },
+            {
+                "segment": 0,
+                "kind": "attribute",
+                "excerpt": "white",
+                "polarity": "affirmative",
+                "depends_on": [0],
+            },
+        ]
+        if overlap:
+            values.append(
+                {"segment": 0, "kind": "attribute", "excerpt": "blue", "polarity": "affirmative"}
             )
-        ),
-    )
-    with pytest.raises(ReviewedLedgerError, match="ledger_negative_operation_not_allowed"):
-        require_reviewed_negative_operations(ledger, plan, original=original, settings=_settings())
+        return values
+
+    original, ledger = _fields_build("white cup not blue", items(overlap=False))
+    white = next(item for item in ledger.requirements if item.text == "white")
+    assert white.depends_on and white.id in _scope(original, ledger)
+    original, ledger = _fields_build("white cup not blue", items(overlap=True))
+    with pytest.raises(ReviewedLedgerError, match="ledger_negation_unsupported"):
+        _scope(original, ledger)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "denial", ["not blue", "isn't blue", "free of logos", "không màu xanh", "不是蓝色"]
+    "case",
+    WRAPPED_CASES[:2],
 )
 async def test_full_clause_overlap_cannot_authorize_forbidden_edit(
-    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, denial: str
+    project_tmp: Path,
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: tuple[str, str, str, str, str],
 ) -> None:
+    # Migrated to the required profile with a person as first reader and a judge double as the
+    # second: even with both readers the edit of denied content is refused (not removal).
+    text, subject, marker, tail, quote = case
     h, proposal = await _parent(
         project_tmp,
         project_root,
         monkeypatch,
-        text=f"cup {denial}",
-        requirements=_denial_items(denial, split=False),
+        text=text,
+        requirements=[
+            {"segment": 0, "kind": "entity", "excerpt": subject, "polarity": "affirmative"},
+            {
+                "segment": 0,
+                "kind": "negative",
+                "excerpt": marker,
+                "polarity": "negative",
+                "negation_quote": quote,
+                "depends_on": [0],
+            },
+            {
+                "segment": 0,
+                "kind": "attribute",
+                "excerpt": tail,
+                "polarity": "affirmative",
+                "depends_on": [0],
+            },
+        ],
+        language_fields=required_language_fields(),
     )
     try:
         plan = copy.deepcopy(h.plan_payload)
@@ -294,9 +461,12 @@ async def test_full_clause_overlap_cannot_authorize_forbidden_edit(
         plan["edits"][0].update(
             requirement_ids=[denied.id], change_instruction="Add the denied color or logo."
         )
-        _refuse_fork(
-            h, _v2(h, proposal, reviewed_plan=plan), "ledger_negative_operation_not_allowed"
-        )
+        packet = _v2(h, proposal, reviewed_plan=plan, **HUMAN_REVIEWED_PACKET)
+        with pytest.raises(OperatorReviewError, match="ledger_negative_operation_not_allowed"):
+            fork_reviewed_child(
+                h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+            )
+        assert h.runtime.store.get_job(packet.child_job_id) is None
         assert h.qwen_calls == []
     finally:
         await h.runtime.close()
