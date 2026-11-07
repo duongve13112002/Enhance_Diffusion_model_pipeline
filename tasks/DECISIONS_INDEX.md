@@ -1,12 +1,12 @@
 # Decisions Index
 
-Provenance of rules in `CLAUDE.md`, `AGENTS.md`, [PM_POLICY.md](PM_POLICY.md) and the task files. One row per numbered user decision; a rule in CLAUDE.md carries a short "(decision N)" tag and the story behind it lives here and in the archives. Rows 1-104 come from the numbered list of [archive/STATUS_THROUGH_R2.md](archive/STATUS_THROUGH_R2.md); rows 105-163 summarize the decision entries in that archive, [archive/STATUS_R3_EARLY.md](archive/STATUS_R3_EARLY.md) and the live [STATUS.md](STATUS.md). Decisions marked superseded keep their row; the superseding row names them. Rule cells are one-line summaries; where shortened, `[full]` links the verbatim row (decision 263; budget in characters in `tools/agent-workflow/doc_budgets.json`): rows 341-408 in [archive/DECISIONS_INDEX-pending-full-20261016.md](archive/DECISIONS_INDEX-pending-full-20261016.md), older rows in [archive/DECISIONS_INDEX-full-to-20261011.md](archive/DECISIONS_INDEX-full-to-20261011.md).
+Provenance of rules in `CLAUDE.md`, `AGENTS.md`, [PM_POLICY.md](PM_POLICY.md) and the task files. One row per user decision; a rule in CLAUDE.md carries a "(decision N)" tag; its story lives here and in the archives. Rows 1-104 come from the numbered list of [archive/STATUS_THROUGH_R2.md](archive/STATUS_THROUGH_R2.md); rows 105-163 summarize the decision entries in that archive, [archive/STATUS_R3_EARLY.md](archive/STATUS_R3_EARLY.md) and the live [STATUS.md](STATUS.md). Decisions marked superseded keep their row; the superseding row names them. Rule cells are one-line summaries; where shortened, `[full]` links the verbatim row (decision 263): rows 341-408 in [archive/DECISIONS_INDEX-pending-full-20261016.md](archive/DECISIONS_INDEX-pending-full-20261016.md), older rows in [archive/DECISIONS_INDEX-full-to-20261011.md](archive/DECISIONS_INDEX-full-to-20261011.md).
 
 Applied rows archived verbatim: 405, 410, 411 [1017](archive/DECISIONS_INDEX-applied-20261017.md); 414, 415, 422, 424, 426 [1022](archive/DECISIONS_INDEX-applied-20261022.md) (rule cells 341-402 shortened, full rows [here](archive/DECISIONS_INDEX-condensed-rows-20261022.md)); 432-434, 438, 440, 441 [1022b](archive/DECISIONS_INDEX-applied-20261022b.md); 435, 436, 439, 442, 447 [1022c](archive/DECISIONS_INDEX-applied-20261022c.md). Pointer lines before 2026-11-05: [archive](archive/DECISIONS_INDEX-applied-20261031b.md).
 
 Fifty applied or closed rows 354-479 archived verbatim with closing evidence 2026-10-23 (row list: [pointer archive](archive/DECISIONS_INDEX-applied-20261031b.md)): [archive/DECISIONS_INDEX-applied-20261023.md](archive/DECISIONS_INDEX-applied-20261023.md). A valid `applied:` marker names repository files (`decisions_applied.py check`); commits go in the cell text.
 
-Applied rows 482 and 491 archived verbatim; rows 500, 501, 505, 508, 509, 510 condensed here (full rows too) 2026-10-29: [archive/DECISIONS_INDEX-applied-20261029.md](archive/DECISIONS_INDEX-applied-20261029.md).
+Applied rows 482 and 491 archived verbatim; rows 500, 501, 505, 508, 509, 510 condensed here 2026-10-29: [archive/DECISIONS_INDEX-applied-20261029.md](archive/DECISIONS_INDEX-applied-20261029.md).
 
 Applied rows 501, 509, 510, 512, 513 archived verbatim 2026-10-29: [archive/DECISIONS_INDEX-applied-20261029b.md](archive/DECISIONS_INDEX-applied-20261029b.md).
 
@@ -130,6 +130,7 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 578 | 2026-11-06 | Second labeller: Gemini via agy, never GPT-OSS. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | LMF-1 labels |
 | 579 | 2026-11-06 | "Ok nha" (1A): LMF run 2 narrow miss, 0 false authority -> cut over, unsure -> review, shortfall reported. | applied: pending | LMF |
 | 580 | 2026-11-06 | (2A): run 2 adds a Haiku planner effort-low arm (~40 pool-563 calls); default moves only if quality holds. | applied: pending | LMF |
+| 595 | 2026-11-07 | "B": no usage saving this week; value per token, code quality. | applied: pending | ops |
 | 594 | 2026-11-07 | Docs updated often, none outdated. | applied: pending | ops |
 | 593 | 2026-11-07 | Fable 5.1 iff Opus 5.5 cannot. | applied: pending | ops |
 | 592 | 2026-11-07 | Opus when needed; less usage, best code. | applied: pending | ops |
