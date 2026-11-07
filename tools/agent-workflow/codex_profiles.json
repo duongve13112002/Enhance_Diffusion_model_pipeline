@@ -8,7 +8,7 @@
     "extra_deny_paths": [],
     "extra_write_paths": [],
     "scratch_dir": ".tmp/codex-run",
-    "python_dir": ".tmp/codex-python",
+    "venv_dir": ".venv",
     "check_timeout_seconds": 60,
     "env_allow": []
   },

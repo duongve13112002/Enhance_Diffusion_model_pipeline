@@ -1,5 +1,191 @@
 # T-CODEX-WORKER (decision 596)
 
+## Fix round 5
+
+- **Step 0:** PM-approved removal, no stop; unknowns are remaining copy consumers, venv containment/link aliases, stale registry migration and sandbox-limited host checks; no questions. Remove copy code/tests, require `venv_dir`, preserve F1 and venv write guards, document the user-owned grant, verify in at most four pytest calls plus scratch mutants.
+- **Goal / done / scope:** R-261; workflow backend, profile, README, tests, deletion of setup script and this task. Done means no live copy consumer, exact override/refusal/stale-row/startup regressions, configuration audit and recorded checks. No Git writes, live Codex, GPU, paid/network calls or credential reads; preserve the active `.tmp/codex-python` and prior scratch.
+- **Configuration impact:** replace nullable `runtime.python_dir` with required project-relative `runtime.venv_dir` (profile `.venv`); resolved stored `venv_dir` required, any old `python_dir` row refused. PATH uses configured platform scripts; reader uses its interpreter. Both configured and canonical venv stay outside grants/cwd after link resolution; root cwd refuses. No model/provider/inference/resource setting changes. Copy setup, manifest, owner and staleness lifecycle removed.
+- **Research required before code:** inspect all project-owned consumers and installed CPython venv layout; PM's supplied Codex 0.167.0/elevated measurements are attributed, not rerun. No network required for this removal.
+
+### Research evidence
+
+| Question | Source/version | Read | Finding | Class |
+|---|---|---|---|---|
+| Venv platform layout | Installed CPython 3.12 `Lib/venv/__init__.py`, `ensure_directories` | raw | Platform scripts directory and env executable are separate layout artifacts; keep Windows/POSIX names in one platform helper. | source-verified |
+| Copy consumers and F1 | Current workflow modules/profile/tests/README; round-4 section below | raw | Copy is confined to backend/setup and tests/docs; deny metadata remains independent of grants. | source-verified |
+| Sandbox grant / detached processes | PM's round-5 brief, Codex 0.167.0/elevated on this machine | supplied measurement | Canonical venv imports work; base/venv/root Git/tasks writes refuse; detached children fail 0xc0000142 with a popup. User owns read-only `(OI)(CI)RX` grants to sandbox accounts. | PM experiment, not agent live evidence |
+
+### Steps
+
+1. Read current handoff, task/configuration template, platform rules, lessons digest and startup indexes; canonical venv recall help/build/search now succeeds, with no newer applicable decision found.
+   Inspected the old copy consumers and filesystem/platform seams; the active copy and previous refused cleanup paths will remain untouched.
+2. Deleted the builder, copy tests and all runtime build/manifest/marker/staleness code; required `venv_dir` replaces the old nullable key, and old registry rows fail with retire/restart instructions.
+   Kept F1 intact; configured/canonical venv protection resolves cwd/grant aliases, PATH/reader share one platform adapter, and the README documents user-only read grants and foreground children.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Environment selection | `runtime.venv_dir` -> stored absolute `venv_dir` | Required non-placeholder project-relative path; reject null, traversal, absolute/ambiguous spelling and resolved escape | `codex_profiles.json`: `.venv` | `test_venv_override_reaches_reader_and_path` (Windows/POSIX); `test_required_venv_dir_refuses_missing_placeholder_or_outside_values`, `test_venv_link_cannot_escape_the_project` | configurable value; safety-bound containment |
+| Venv scripts/PATH and reader | Same `venv_dir`; platform adapter | Native scripts/executable; missing interpreter refuses; preserve src-only PYTHONPATH and bytecode/user-site controls | Same profile; README setup | Override above independently asserts Windows Scripts/python.exe and POSIX bin/python, PATH and src; missing-reader regression and existing child allowlist tests | artifact-bound CPython platform layout; safety-bound origin/environment controls |
+| Write areas and root cwd | `extra_write_paths`, worker cwd, configured venv and canonical `.venv` | Reject overlap in either direction after links; recheck stored worker and emitted grants; canonical stays protected with override | Existing separate-worktree/limiter-grant example | Grant/cwd/link/descendant-property tests; `test_venv_override_does_not_make_the_canonical_venv_writable`; existing allowed limiter grant override | configurable paths; safety-bound protection; artifact-bound canonical `.venv` identity (not a fallback) |
+| Deny admission (F1) | Existing `extra_deny_paths` and stored `deny` | Unchanged independent metadata validation even with empty grants | Existing profile, no deny change | Existing empty-grant root/cwd/auth/extra/parent link/metadata cases and lexical/property regressions | configurable deny values; safety-bound admission |
+| Registry migration | Stored row schema | Any `python_dir` key refuses, including rows also containing new key; missing/invalid venv refuses | README migration; PM-owned local profiles must replace the old key | `test_stored_python_dir_row_requires_retire_and_restart`, existing incomplete-row property | protocol-bound key migration; safety-bound fail-closed behavior |
+| Startup prerequisite/lifecycle | Existing `check_timeout_seconds`; configured venv | Foreground sandbox reader; control/spawn failures name user-owned base read grant; no copy lifecycle remains | README `(OI)(CI)RX`, both sandbox accounts, detached-child prohibition | `test_venv_startup_failure_names_the_user_owned_read_only_grant`; existing timeout/non-default/typed-denial tests | configurable timeout; safety-bound permission ownership; artifact-bound account names and documented OS failure code |
+
+Model/provider, inference, GPU, workers and batch settings are unchanged/not applicable: this is a launcher removal. No new operational default or ceiling. Field names, typed-reader exit codes and versioned argv grammar are protocol-bound; source canonical `.venv` and platform filenames are artifact-bound; path/type/permission/refusal checks are safety-bound; fixture values and test limits are test-only. The old copy's manifests/markers/literals are removed, with history retained below.
+
+### Checks and PM-owned host tests
+
+- Canonical `.venv/Scripts/python.exe` now runs recall and the limiter origin check successfully; `image_correction` is this worktree's src, interpreter/prefix is the canonical venv and pip is inside that prefix. No old-copy bootstrap, install, ACL edit or real Codex call.
+- N1: **1701 passed, 1 failed, 1 skipped**, 103.40 s. The failure was one stale assertion calling removed `load_check_timeout`; it now checks the already validated runtime timeout and is included in final N4. The file-symlink case skipped for host privilege; directory-junction tests ran. Seven prior host-sensitive checks below were explicitly deselected, not passed.
+- Static checks ran once on final runtime/test bytes: Ruff `All checks passed!`; exact `ruff format --check` output: **`2 files already formatted`**; mypy `Success: no issues found in 1 source file` (unused-section note only).
+- Config inventory: `rg -l "configs/" tests` returned 377 text-matching files; 360 executable pytest modules including the mandatory config-key/evidence/depth suites were split 180/180 across N2/N3. Support modules/fixtures are exercised by their test importers, not collected as standalone tests. All four digest-pin modules are already in this requested sweep; the workflow backend has no product/src import closure, so no additional digest-only run is needed.
+- Supervision extension: the broad sweep outgrew the harness's initially chosen 30-minute monitor window (not a brief limit). Before that timeout, `extend_supervision.py` checked each recorded limiter's parent PID/creation identity against its launch marker and terminated only its owned monitor helper. Original limiters, pytest workers and slot ownership stayed alive and unchanged; `monitor.py` took over foreground observation. No pytest restart, slot edit/bypass, detached-process flag or additional invocation. Identities/actions are in `.tmp/f5/extended-supervision.json`; installed psutil's parent/create-time/terminate/wait source was read before use. Final results will come from the original pytest logs and limiter exit codes.
+
+PM runs these host-sensitive checks; do not infer a pass from doubles:
+
+- `test_cli_worker_codex::test_timeout_stops_the_whole_process_tree` — prior sandbox process-tree termination failure.
+- `test_cli_worker_identity::test_the_same_pid_and_creation_time_is_ours_within_the_tolerance` — prior owned-child termination timeout.
+- `test_cli_worker_live::test_kill_tree_ends_only_the_given_process` — prior sandbox termination timeout.
+- `test_pm_invariants::test_real_busy_worker_without_supervisor_end_to_end` — real process-listing/supervisor discovery, sandbox-limited.
+- `test_pm_invariants::test_process_listing_finds_a_real_child_by_its_command_line` — real host process listing, sandbox-limited.
+- `test_pm_invariants::test_read_of_the_result_silences_it_until_it_changes` — prior host/timing-sensitive failure, no relevant runtime change.
+- `test_hook_robustness::test_note_saved_with_a_bom_still_injects_its_first_section` — host worktree name `r3-fold-relation` collides with the assertion against `old`; unrelated to interpreter removal.
+
+### Final evidence (round 5)
+
+Commands: canonical `.venv/Scripts/python.exe -B .tmp/f5/checks.py origin`, then `N1`, `N2`, `N3`, `N4`, exactly four pytest invocations. Each uses the absolute canonical `test_slot.py -- <canonical Python> -B -X faulthandler <f5/pytest_entry.py> -q -n 2 -o pythonpath=<tested tree>/src -o cache_dir=<tested tree>/.tmp/f5/pytestcache --basetemp=<tested tree>/.tmp/f5/<call> <selection>`. The entry script only asserts origin and records pytest/xdist PIDs via a plugin; it never changes prefix, platform or source selection. TEMP/TMP/TMPDIR/caches are task-local, user site and bytecode disabled, ANTHROPIC_BASE_URL removed. `selections.json` holds every path and intended host deselection. N4 uses the frozen scratch tree. No full-suite or fifth invocation; no F1 mutant replay because its code did not change this round.
+
+| Call | Selection | Actual result |
+|---|---|---|
+| N1 | Origin and all workflow changed-module importers, host exclusions listed above | **1701 passed, 1 failed, 1 skipped**, 103.40 s. Stale removed-helper assertion corrected and verified in N4. |
+| N2 | First 180 config-sweep/mandatory modules | **17193 passed, 74 skipped**, 2 warnings, 2375.92 s. |
+| N3 | Other 180 config-sweep/mandatory modules | **12672 passed, 1 failed, 20 skipped**, 3 warnings, 2685.50 s. Windows tasklist-dependent liveness assertion below. |
+| N4 | Final-byte full Codex module, origin, five baseline and five independent mutant bodies | **321 passed, 6 failed, 1 skipped**, 41.88 s: five intended mutant kills, one known host process-tree failure. All five baseline bodies and all final removal/venv regressions passed. |
+
+The config sweep totals **29865 passed, 1 failed, 94 skipped**. Skips are missing approved processor/tokenizer or ignored experiment artifacts, unsupported Linux/Windows/link semantics, profiles without an editor and an empty-profile parameter set; full names/reasons are in `results.json` and N2/N3 logs. They are not live qualification. The original N2/N4 limiter exit codes were unavailable after supervision transfer (`null`), so those results are quoted from pytest's completed summaries; N3 limiter exit was 1. `monitor.py` observed all original limiters finish without restarting commands or releasing their slots early.
+
+| Mutant on changed lines only | Tracked regression | Observed kill |
+|---|---|---|
+| M1 coerce null venv into text | required venv refusal, null case | DID NOT RAISE SystemExit |
+| M2 stop protecting canonical `.venv` on override | canonical-venv write refusal with alternate selection | DID NOT RAISE SystemExit |
+| M3 put venv root rather than scripts first on PATH | POSIX non-default reader/PATH override | PATH assertion failure |
+| M4 accept old row if new key is also present | stale row with both keys | DID NOT RAISE StaleWorkerError |
+| M5 omit base read-grant help after failed control | startup failure guidance | read-only-grant assertion failure |
+
+Five independent module copies, **5/5 killed**; baseline bodies passed first in the same scratch environment. `mutants.json` binds mutations to the unmutated source hash. No tracked source mutation. Source/runtime/test/profile/README hashes matched frozen scratch (`final-source-sha256.json`). Static results above apply to those exact runtime/test bytes; no runtime/test edit followed the clean checks.
+
+Residual host results, no unrelated production fix or retry:
+
+- N3 `tests/unit/test_count_set_generation.py:1488`, `test_managed_listener_starts_waits_for_health_and_stops`: health startup returned, then `_alive(22880)` asserted false. Its Windows helper at `:1452` runs `tasklist` and searches stdout without proving listing success. The sandbox cannot establish listener death versus unavailable listing from that assertion; PM reruns this on the host. Fixture PID 22880 is absent after teardown. Add this case to the PM host list above; it was run and failed, not skipped.
+- N4 `tools/agent-workflow/tests/test_cli_worker_codex.py:1610`, `test_timeout_stops_the_whole_process_tree`: intended host deselection did not apply in the scratch invocation; it reproduced the prior failure with dummy PID 16912 still alive at assertion. No process-termination code changed. That PID is absent at final verification; no rerun or name-based kill. The other five N4 failures are exactly the mutation assertions above.
+
+3. Finished all requested test inventories within four pytest invocations, the five independent mutants and clean static checks; corrected only the obsolete test assertion after N1.
+   Self-review covered behavior/failures, metadata-only F1, cwd/grant/link containment, legacy rows, platform layout, diagnostics, configuration audit, docs and process cleanup; no further runtime change required. Host failures remain explicit, with no all-green claim.
+4. Verified all recorded monitor/limiter/pytest/xdist PIDs plus failed-fixture PIDs 16912/22880 absent, and bound final bytes to the frozen scratch; the original limiters all finished normally as processes.
+   Cleanup removed 108089 files, **1,104,040,566 logical bytes** and 25 junctions, stopping at the first refusal without chmod/retry or link traversal. This is logical size, not measured physical space reclaimed.
+
+### Handoff
+
+- **Current status:** copy removal implemented and final venv regressions/baseline mutants pass; review-ready with two observed host-sensitive test failures, scoped skips and cleanup refusal. `venv_dir` validation is at `codex_backend.py:287`, write protection `:474`, obsolete-row refusal `:581`, platform adapter `:968`, reader `:986`; setup script deleted. F1 stays independent of grants. Branch `r3-codex-worker`, HEAD `f8420696`; no Git writes.
+- **What was already done:** required/profile venv migration, canonical/configured write guards, foreground interpreter/PATH, user-owned read-grant guidance and detached-child rule, obsolete builder/tests removal; six scoped files changed (including deletion), configuration audit, all four test selections, five mutants, static/origin checks and process/scratch cleanup. Active `.tmp/codex-python` and prior-round scratch were untouched.
+- **What the next agent must do:** PM reviews/integrates; replaces `runtime.python_dir` with `runtime.venv_dir` in owned local profiles and retires/restarts old rows; user alone owns any missing base-Python RX grant. PM runs the listed host checks plus the new tasklist-dependent listener case, handles the cleanup refusal below, and removes the active old copy only after the other Codex job ends. No real Codex/sandbox grant validation, POSIX host run, GPU, paid/provider call or R-261 quality/latency qualification was run here.
+- **What must not be repeated:** private/auth reads, live Codex/provider/GPU calls, ACL changes by agents, detached children, profile/venv write widening, stale-row auto-migration, old F1 mutants, fifth pytest call, denied cleanup retry, previous-round cleanup or Git staging/recording. **Cleanup refused:** `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/f5/n2/popen-gw0/test_make_bundle_refuses_a_dir0/mini/.git/objects/00/ddff3b79d95ab9cc65a7b1a326f4e867779950` — PermissionError/WinError 5. Remaining N2/N1 scratch and caches are retained; this is a test-owned fixture Git object, not project Git. Small cited scripts/logs/JSON remain in `.tmp/f5/`; `cleanup.json` records the refusal.
+
+## Fix round 4
+
+- **Step 0:** PM-approved, no stop: unknowns are empty-grant admission, copy/workspace overlap, partial completion and lost ownership; no questions; inspect both modules, fix F1-F4, add exact refusal/recovery regressions, run at most four bounded test calls plus 3-5 scratch mutants and static checks.
+- **Scope / finish:** R-261; two runtime modules, their tracked tests, workflow README and this handoff; no Git writes, network, live Codex, GPU or private/auth/run reads. Finish with per-finding evidence and configuration audit.
+- **Configuration impact:** existing `runtime.extra_deny_paths`, `extra_write_paths`, `python_dir` and worker cwd admission become fail-closed; stored profiles revalidate grants/denies and copy separation. No field, default, profile, model or resource choice changes. Manifest/owner protocol and rebuild lifecycle are safety/artifact contracts, not deployment choices. Root cwd with a configured copy must refuse because this backend always extends writable `:workspace`; no read-only profile is implemented or claimed.
+- **Research required before code:** verify project-owned path admission, manifest producer/consumer and marker ordering; inspect installed Python filesystem implementation. No external integration or network research is needed.
+
+### Research evidence
+
+| Question | Source (version) | Read | Finding | Class |
+|---|---|---|---|---|
+| Admission triggers | `codex_backend.py`, task base | raw | Deny metadata is nested inside grant iteration; emitted profiles call the same helper. | source-verified |
+| Completion and rebuild | `setup_codex_python.py`, task base | raw | Build writes manifest last; reader checks only interpreter presence; rebuild deletes marker before final rmdir. | source-verified |
+| Filesystem operations | Supplied project Python 3.12 `Lib/pathlib.py:1228,1336,1347` / `Lib/shutil.py` | raw | Resolve normalizes links; unlink removes a directory entry; rmdir requires an empty directory. Keep the owned output/marker instead of a marker-free rmdir/mkdir transition. | source-verified |
+
+### Steps
+
+1. Read the brief, template, startup docs, platform rules, lessons digest, previous handoff and changed-module callers/tests; recall build/search completed with no newer applicable decision.
+   Canonical venv launcher cannot create its base interpreter; use the supplied project copy with explicit project-dependency bootstrap for labelled CPU tests only. No install or environment repair.
+2. Added independent deny metadata admission, resolved copy/write separation at load and stored-row use, and the shared completion schema consumed by host check and the Windows reader; no process accepts an incomplete record.
+   Rebuild retains the output directory and marker throughout; regressions cover exact refusals, path spellings/aliases, descendant property, missing/malformed completion and failed final cleanup/replacement recovery.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Deny metadata independent of grant count | `runtime.extra_deny_paths`, stored `deny` | Every deny gets metadata admission at resolve and profile emission | Existing `codex_profiles.json`, unchanged | Existing grant override; `test_empty_grants_still_validate_every_deny_at_load_and_emission` (root/cwd/auth/extra/parent, link/metadata) | configurable values; safety-bound metadata requirement |
+| Copy outside explicit grants | `runtime.python_dir`, `extra_write_paths`, stored `write` | Canonical overlap in either direction refuses; emitted grants rechecked | Existing profile, unchanged | Existing limiter-folder override; `test_grants_to_the_hard_linked_copy_refuse_at_load_and_emission`; descendant property | configurable paths; safety-bound separation |
+| Copy outside writable workspace | Worker cwd and `runtime.python_dir` | Resolve links/dot segments; root/inside-copy/alias refuses; stored worker checked again | Existing worktree example | Existing independent worktree override; `test_writable_workspace_must_be_separate_from_the_python_copy` | configurable cwd; safety-bound separation |
+| Completion before startup | `runtime.python_dir`, builder manifest | Same schema for builder, host check and reader; malformed/missing/foreign-owner refuses before process | Existing setup instructions | Real fake-tree builder record accepted by reader; `test_partial_python_copy_refuses_before_any_startup_process` | artifact-bound filenames/layout; protocol-bound fields/SHA-256; safety-bound completion gate |
+| Recoverable owned rebuild | Existing `--out`, `--force`, owner marker | Invalidate completion first; preserve directory and marker across failure and replacement | Existing custom source/output examples | Existing custom-source override; `test_failed_rebuild_keeps_ownership_until_completion`, `test_rebuild_does_not_remove_or_rewrite_the_owner_marker` | configurable output/rebuild; safety-bound ownership |
+
+Other unchanged operational rows retain the prior audit. New schema strings/field names, 64 hex characters and nonnegative inventory counts are protocol-bound; Python filenames are artifact-bound; overlap/type/metadata/owner checks are safety-bound. Test dates/counts/dummy identities are test-only. No hidden deployment default or unclassified choice was added.
+
+### Validation log (round 4)
+
+- N1: 1714 passed, 9 failed, 1 skipped, 159.47 s. Two test-fixture defects corrected: create the auth-deny parent before simulating leaf metadata refusal (otherwise traversal correctly stops at a missing parent); give the alternate fake copy its labelled manifest/marker. Their final-byte verification is included in N4, not a fifth call.
+- Remaining N1 failures match the previous handoff: timeout descendant still alive at assertion (recorded PID 16028 absent at the later read-only PID check); identity child cleanup timeout; live kill-tree timeout; PM result-read timing; PM supervisor child empty stdout/JSONDecodeError; hook assertion matches `old` inside existing `r3-fold-relation`; host process listing unavailable. No production process code changed. The existing file-symlink case skipped because the host lacks creation privilege; directory-junction cases ran.
+- Static checks once on two runtime files plus the tracked test: Ruff found one RUF043 (`match="owned .* refused"`), corrected to a raw regex; no rerun per brief. Recurring mistake prevention: every regex-bearing `pytest.raises(match=...)` is raw at authoring; inspect changed regex literals before the sole lint call. Mypy: `Success: no issues found in 2 source files` (unused-section note only). Exact Ruff format-check output: `3 files already formatted`. That check preceded only the raw-regex prefix correction; no final-byte Ruff pass is claimed.
+- Environment/origin: test-slot origin command passed; `image_correction` is this worktree's `src`, executable/prefix is the supplied project `.tmp/codex-python`, and pip currently comes from that copy's own `Lib/site-packages`. No source-prefix bypass, install, host rebuild or new interpreter qualification. Bootstrap also exposes canonical dependencies for this labelled harness; `PYTHONPATH` and pytest pythonpath remain only the tested `src`, and ANTHROPIC_BASE_URL is removed before tests. Initial unscoped Git status emitted a protected-directory warning; it was not retried. All subsequent Git reads are scoped; no protected contents were read.
+
+### Class sweep / self-review
+
+| Decision site | Verdict and evidence |
+|---|---|
+| Empty-grant deny admission / stored profile | Fixed unconditionally; exact root/cwd/auth/extra/parent link and metadata-refusal regressions. Existing lexical/alias/private-leaf/property cases retained. |
+| Copy/write area admission | Fixed at resolve, stored worker use and profile emission; ancestors, descendants, alternate separators/dot spelling and resolved copy aliases covered. Existing grant-link refusal covers linked grants before overlap calculation. |
+| Existing Python/package folders | Existence is insufficient; shared builder/reader completion schema required before process launch. Host inventory check remains separate from startup completeness. |
+| Owned output rebuild | Preserve marker and directory; completion invalidated first; failed child removal/replacement and successful retry use synthetic owned fixtures only. No source chmod or writes through hard links. |
+| Scratch exists / marker rollback | Existing `scratch_problem`/`prepare_scratch` require canonical containment and matching root/worker tokens. `_marked_directory` rollback applies only to a just-created directory after initial marker-write failure, pins its identity and reports cleanup errors; it does not remove established ownership during replacement. Existing scratch-failure regressions retained. |
+| Other directory/list guards | Source inventories, optional DLL tree and exact-session enumeration are discovery, not success/admission evidence; regular-file/link/identity checks remain. POSIX venv reader intentionally has no Windows-copy completion requirement. |
+
+Root read-only checks: current permission emission always extends writable `:workspace`, regardless of role name. Keeping root cwd safe would require an explicitly supported read-only base and narrowly scoped task scratch grants that never overlap the copy. This round adds no such mode or grant; configured-copy root workers refuse clearly. No claim of a real read-only root profile.
+
+### Commands and final evidence
+
+`python -B .tmp/f4/checks.py origin|N1|N2|N3|N4` uses the supplied project-copy interpreter. Each test call expands to `<project Python> -B <absolute canonical test_slot.py> -- <project Python> -B -X faulthandler <f4/bootstrap.py> pytest -q -n 2 -o pythonpath=<tested tree>/src -o cache_dir=<tested tree>/.tmp/f4/pytestcache --basetemp=<tested tree>/.tmp/f4/<call> <selection>`. All paths are absolute, inside the worktree; scratch N4 uses its own copied root/src. This is a labelled dependency bootstrap, not a live Codex or real copy-build qualification. Logs/scripts are under `.tmp/f4/`.
+
+| Call | Selection | Result |
+|---|---|---|
+| N1 | Source-origin plus all workflow changed-module importers: cli_worker_codex, cli_worker, identity, live, guard_settings, tool_guard, ctx_nudge, clean_checkout, brief_lint, process_guard, pm_invariants, precompact_snapshot, pm_supervisor, hook_robustness | 1714 passed, 9 failed, 1 skipped; 159.47 s; disposition above |
+| N2 | `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth` | Launcher hit its 225 s bound; taskkill tree attempt failed to end it, then the recorded limiter PID 20712 was stopped with Stop-Process. Pytest descendants later completed: 271 passed, 1 warning, **260.69 s**. This breached the requested under-four-minute limit; no bounded-pass claim or retry. CIM child query was denied, not retried; launcher PID later absent. |
+| N3 | Digest pins: `test_object_fit_config`, `test_call_limit_null`, `test_auto_reference_off_golden`, `test_vlm_provider_neutral` | **867 passed**, 82.35 s |
+| N4 | Scratch source-origin; corrected empty-grant metadata cases and alternate-copy fixture; four baseline and four independent mutant regression bodies | **16 passed**, four intentional mutation failures; 18.97 s. All four baseline bodies passed; each mutated body failed at its intended assertion. |
+
+Exactly four pytest calls; no profiles under `configs/` changed, so the extra config-reader sweep is not applicable. No full suite, old-mutant replay or fifth call. N2 was not retried or hidden as a pass within the bound. For N3/N4 the harness additionally records pytest/xdist PIDs and stops those exact owned PIDs on timeout; it never changes platform globals or kills by name.
+
+| Mutant (independent scratch module) | Changed-line omission | Tracked regression and observed kill |
+|---|---|---|
+| M1 | Remove unconditional deny metadata iteration | Empty grants / extra deny metadata: DID NOT RAISE SystemExit |
+| M2 | Remove resolved copy/write load admission | Grant to python_dir: DID NOT RAISE SystemExit |
+| M3 | Remove Windows reader completion admission | Missing manifest before preflight: DID NOT RAISE SystemExit |
+| M4 | Delete owner marker during rebuild | Marker preservation: `owner must survive until replacement succeeds` assertion |
+
+All mutants touch only changed lines in copied modules; no tracked mutations. Baseline and mutation source selection is asserted in the harness; unmutated scratch source-origin passes. Static command: `python -B .tmp/f4/static_checks.py` invokes canonical `.venv/Scripts/ruff.exe check <two modules + test>`, `ruff.exe format --check <same files>`, and project Python/bootstrap `mypy <two modules>`, each once. Ruff Python-module lookup lacked its bundled executable, so the documented project executable was used; no install/global fallback.
+
+3. Completed four pytest calls and four independent changed-line mutants; both corrected fixtures passed on final bytes, all baseline mutation bodies passed and each mutant failed at its intended assertion.
+   N1 retains seven prior host/process failures; N2 exceeded its run bound despite later passing. Mypy passed; the sole Ruff issue was corrected after the once-only checks. No all-green or fully bounded acceptance claim.
+4. Self-reviewed correctness, failure/edge paths, metadata-only deny admission, source/copy/write binding, configuration rows, completion/lifecycle, platform seams, docs and task acceptance; no further runtime change required.
+   Final SHA-256 comparison matched both runtime files and tracked tests to the tested scratch bytes (`final-source-sha256.json`); cleanup and scoped Git integrity are recorded below.
+
+### Cleanup and handoff
+
+- Cleanup (`.tmp/f4/cleanup.json`) removed 4204 regular files, 99,715,659 logical bytes and five junctions without traversal. Copied sources, mutants, N2/N3/N4 basetemps, test caches and recall database were removed before the first refusal. No chmod, protected-tree traversal or cleanup retry.
+- **Cleanup refused:** `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/f4/n1/popen-gw0/guard-repo0/.git/objects/02/f7cce52eaf269d47164e98d027e58ec59ba9d3` — PermissionError / WinError 5. Remaining N1 scratch is retained for PM cleanup; this is a test-owned fixture repository, not project Git. Small scripts/logs/JSON evidence remain under `.tmp/f4/`.
+- All recorded N1-N4 limiter/runner PIDs, recorded N3/N4 pytest/xdist PIDs, N2 limiter PID 20712 and N1 timeout-fixture PID 16028 are absent. N2's unrecorded pytest descendants were observed completing normally in its inherited log; exhaustive process enumeration was denied and not retried. No server, live Codex, GPU or provider process was started.
+- **Current status:** F1 fixed at `codex_backend.py:443` (load and emitted table); F2 at `:479,549,633,647` (resolved copy/grant/cwd separation); F3 at `:993,1004,1036` and `setup_codex_python.py:244` (shared completion record); F4 at `setup_codex_python.py:197-207` (retained owned directory/marker). Ready for PM review with explicit test/run-limit/cleanup limitations, not unconditional acceptance.
+- **What was already done:** four fixes, exact refusal/recovery regressions and copy-descendant property; affected README, research/configuration tables and class sweep; all required test selections attempted, 4/4 mutants killed, final source binding and scoped self-review. No profile/default change. Five authorized tracked files changed; nothing staged, committed or pushed; HEAD `f8420696`.
+- **What the next agent must do:** review this delta and audit; dispose of the named N1 fixture cleanup refusal; own any further lint/test run or investigation of the seven prior host failures and N2 timing. Root-cwd read-only support needs a separately supported real read-only profile; do not infer it from the role name. PM owns all Git integration.
+- **What must not be repeated:** private/auth/run reads, denied process query or cleanup, earlier-round scratch cleanup, in-place mutants, platform-global mutation, old mutant replay, fifth pytest call in this round, source hard-link edits/chmod, root writable copy admission or Git writes. Live Codex/sandbox, real host copy build/staleness/prefix proof, POSIX execution, GPU/network/paid calls and R-261 quality/latency are **not_run** by scope; synthetic CPU evidence is not live qualification.
+
+---
+
 Goal: Codex is a first-class CLI worker with the same `cli_worker.py` interface as Claude workers, plus a usage snapshot and a per-turn ledger. Brief: PM brief `t-codex-worker`. Requirements: R-261 (delivery capacity); no product behaviour changes.
 Done check: fake-`codex` tests pass (command line, env, resume, session id, usage, ledger, refusals, purge, startup check); ruff clean; live Codex `not_run`.
 Scope: `tools/agent-workflow/` (`cli_worker.py`, new `codex_backend.py`, `usage_snapshot.py`, `setup_codex_python.py`, `codex_profiles.json`, `codex_home.example.toml`, README section, tests), this file. Run limit: no `codex exec`, no model call, no GPU, no network.

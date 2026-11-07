@@ -25,6 +25,10 @@ HERE = Path(__file__).resolve().parent
 CONFIG = HERE / "codex_profiles.json"
 # Only reader selection uses this seam; tests never mutate the shared sys module.
 READER_PLATFORM = sys.platform
+VENV_READ_GRANT_HELP = (
+    "The base interpreter needs a read-only grant for CodexSandboxOffline and CodexSandboxOnline; "
+    "the user must set this up, never an agent. See README.md, Codex workers."
+)
 
 TOP_KEYS = ("runtime", "roles", "usage")
 RUNTIME_KEYS = (
@@ -35,7 +39,7 @@ RUNTIME_KEYS = (
     "extra_deny_paths",
     "extra_write_paths",
     "scratch_dir",
-    "python_dir",
+    "venv_dir",
     "check_timeout_seconds",
     "env_allow",
 )
@@ -280,7 +284,12 @@ def validate_runtime(entry: object) -> dict[str, Any]:
     writes = entry["extra_write_paths"]
     if not isinstance(writes, list):
         refuse(f"{owner}, field 'extra_write_paths': expected a list")
-    python_dir = entry["python_dir"]
+    venv_dir = _relative_dir(owner, "venv_dir", entry["venv_dir"])
+    if any(
+        ":" in part or (part != "." and part.rstrip(" .") != part)
+        for part in re.split(r"[\\/]", venv_dir)
+    ):
+        refuse(f"{owner}, field 'venv_dir': expected an unambiguous project-relative path")
     allow = entry["env_allow"]
     if not isinstance(allow, list):
         refuse(f"{owner}, field 'env_allow': expected a list of variable names")
@@ -299,9 +308,7 @@ def validate_runtime(entry: object) -> dict[str, Any]:
         "extra_deny_paths": [_text(owner, "extra_deny_paths", p, spaces=True) for p in extras],
         "extra_write_paths": [_write_relative(owner, p) for p in writes],
         "scratch_dir": _relative_dir(owner, "scratch_dir", entry["scratch_dir"]),
-        "python_dir": None
-        if python_dir is None
-        else _relative_dir(owner, "python_dir", python_dir),
+        "venv_dir": venv_dir,
         "check_timeout_seconds": _positive_int(
             owner, "check_timeout_seconds", entry["check_timeout_seconds"]
         ),
@@ -374,14 +381,6 @@ def load_home_setting(path: Path | None = None) -> str | None:
     return validate_codex_home("codex runtime", runtime["codex_home"])
 
 
-def load_check_timeout(path: Path | None = None) -> int:
-    """`runtime.check_timeout_seconds` alone, for the interpreter-copy verifier (it runs before the runtime is filled in)."""
-    runtime = read_config(path)["runtime"]
-    if not isinstance(runtime, dict) or "check_timeout_seconds" not in runtime:
-        refuse("codex runtime: missing field 'check_timeout_seconds'")
-    return _positive_int("codex runtime", "check_timeout_seconds", runtime["check_timeout_seconds"])
-
-
 def effective_home(configured: str | None, root: Path, env: Mapping[str, str]) -> Path:
     """The Codex home: the configured value, else CODEX_HOME of the environment, else ~/.codex."""
     text = configured or env.get("CODEX_HOME")
@@ -437,6 +436,9 @@ def write_paths(
     """
     root = root.resolve()
     denies = [Path(os.path.abspath(path)) for path in denied]
+    # Denies are admission requirements even when there are no extra grants.
+    for path in denies:
+        refuse_link_components(path)
     grants: list[str] = []
     for entry in entries:
         requested = root / _write_relative("codex runtime", entry) if relative else Path(entry)
@@ -446,9 +448,6 @@ def write_paths(
         if any(lexical.is_relative_to(d) or d.is_relative_to(lexical) for d in denies):
             refuse(f"extra_write_paths overlaps a denied path: {entry!r}")
         refuse_link_components(lexical)
-        for path in denies:
-            if not any(path != other and path.is_relative_to(other) for other in denies):
-                refuse_link_components(path)
         try:
             resolved = requested.resolve()
         except (OSError, RuntimeError) as exc:
@@ -470,6 +469,26 @@ def write_paths(
             refuse(f"extra_write_paths overlaps a denied path after resolving links: {entry!r}")
         grants.append(str(resolved))
     return list(dict.fromkeys(grants))
+
+
+def refuse_venv_writes(venv_dir: str | Path, areas: Sequence[str | Path], root: Path) -> None:
+    """Protect both configured and canonical project environments from every writable area."""
+    try:
+        root = root.resolve()
+        environments = {Path(venv_dir).resolve(), (root / ".venv").resolve()}
+        if any(env == root or not env.is_relative_to(root) for env in environments):
+            refuse("venv_dir must be strictly inside the project root after resolving links")
+        for area in areas:
+            writable = Path(area).resolve()
+            if any(
+                writable.is_relative_to(env) or env.is_relative_to(writable) for env in environments
+            ):
+                refuse(
+                    f"writable workspace or extra_write_paths overlaps venv_dir: {area}; "
+                    "use a separate worktree to keep the project venv read-only"
+                )
+    except (OSError, RuntimeError) as exc:
+        refuse(f"cannot bind venv/write separation: {type(exc).__name__}")
 
 
 def resolve_worker(
@@ -513,17 +532,18 @@ def resolve_worker(
         + hashlib.sha256(name.encode()).hexdigest()[:10]
     )
     scratch = scratch_root / slug
-    python_dir = None
-    if runtime["python_dir"]:
-        python_dir = (root / runtime["python_dir"]).resolve()
-        if not python_dir.is_relative_to(root.resolve()):
-            refuse(f"python_dir {python_dir} leaves the project root {root}")
+    try:
+        venv_dir = (root / Path(*re.split(r"[\\/]", runtime["venv_dir"]))).resolve()
+    except (OSError, RuntimeError) as exc:
+        refuse(f"cannot resolve venv_dir: {type(exc).__name__}")
     deny = [str(home / "auth.json")]
     for checkout in protected_roots(root, cwd):
         deny.append(str(checkout / ".secrets"))
     for extra in runtime["extra_deny_paths"]:
         path = Path(os.path.expanduser(extra))
         deny.append(str(path if path.is_absolute() else root / path))
+    grants = write_paths(root, deny, runtime["extra_write_paths"], relative=True)
+    refuse_venv_writes(venv_dir, [cwd, *grants], root)
     return (
         {
             "role": role,
@@ -534,13 +554,13 @@ def resolve_worker(
             "permission_profile": runtime["permission_profile"],
             "windows_sandbox": runtime["windows_sandbox"],
             "deny": list(dict.fromkeys(deny)),
-            "write": write_paths(root, deny, runtime["extra_write_paths"], relative=True),
+            "write": grants,
             "project_root": str(root.resolve()),
             "web_search": settings["web_search"],
             "scratch": str(scratch),
             "scratch_root": str(scratch_root),
             "scratch_owner": name,
-            "python_dir": None if python_dir is None else str(python_dir),
+            "venv_dir": str(venv_dir),
             "check_timeout_seconds": runtime["check_timeout_seconds"],
             "env_allow": list(runtime["env_allow"]),
             "timeout_minutes": settings["timeout_minutes"],
@@ -562,6 +582,8 @@ def stored_codex_problem(cx: object) -> str | None:
     """Inspect the current resolved-row contract without filling or rewriting any stored value."""
     if not isinstance(cx, dict):
         return "codex must be an object"
+    if "python_dir" in cx:
+        return "codex.python_dir is obsolete"
     text_keys = (
         "role",
         "config_path",
@@ -572,11 +594,14 @@ def stored_codex_problem(cx: object) -> str | None:
         "scratch_root",
         "scratch_owner",
         "project_root",
+        "venv_dir",
     )
     for key in text_keys:
         if not isinstance(cx.get(key), str) or not cx[key].strip():
             return f"codex.{key} must be nonempty text"
-    for key in ("python_dir", "windows_sandbox"):
+    if not Path(cx["venv_dir"]).is_absolute():
+        return "codex.venv_dir must be absolute"
+    for key in ("windows_sandbox",):
         if key not in cx or (
             cx[key] is not None and (not isinstance(cx[key], str) or not cx[key].strip())
         ):
@@ -607,6 +632,8 @@ def require_stored_codex(cx: object) -> None:
 
 def require_worker(worker: Mapping[str, Any]) -> None:
     require_stored_codex(worker.get("codex"))
+    cx = worker["codex"]
+    refuse_venv_writes(cx["venv_dir"], [worker["cwd"]], Path(cx["project_root"]))
 
 
 def toml_string(text: str) -> str:
@@ -620,6 +647,7 @@ def filesystem_table(cx: Mapping[str, Any]) -> str:
     An inline table is required: a dotted key with ":workspace_roots" fails (PM message 2026-11-07)."""
     require_stored_codex(cx)
     grants = write_paths(Path(cx["project_root"]), cx["deny"], cx["write"], relative=False)
+    refuse_venv_writes(cx["venv_dir"], grants, Path(cx["project_root"]))
     if grants != cx["write"]:
         raise StaleWorkerError(
             "stored write paths changed after resolving links; retire and restart the worker"
@@ -918,7 +946,7 @@ def prepare_scratch(cx: Mapping[str, Any], cwd: Path) -> Path:
 def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) -> dict[str, str]:
     """Environment of a Codex turn: an allowlist of the ambient one (no credential variable survives), CODEX_HOME
     only when configured (an ambient one is kept so the derived home matches), TEMP/TMP in the checkout, the project
-    interpreter copy first on PATH and the worker's own src on PYTHONPATH."""
+    venv scripts first on PATH and the worker's own src on PYTHONPATH."""
     require_worker(worker)
     cx = worker["codex"]
     allowed = ENV_ALLOWLIST | {n.upper() for n in cx["env_allow"]}
@@ -931,14 +959,19 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) ->
     tmp.mkdir(exist_ok=True)
     for key in ("TEMP", "TMP", "TMPDIR"):
         env[key] = str(tmp)
-    if cx["python_dir"]:
-        env["PATH"] = cx["python_dir"] + os.pathsep + env.get("PATH", "")
+    scripts, _ = venv_layout(Path(cx["venv_dir"]))
+    env["PATH"] = str(scripts) + os.pathsep + env.get("PATH", "")
     env["PYTHONPATH"] = (Path(worker["cwd"]) / "src").as_posix()
     return env
 
 
-def interpreter_in(python_dir: Path) -> Path:
-    return python_dir / ("python.exe" if os.name == "nt" else "bin/python")
+def venv_layout(venv: Path) -> tuple[Path, Path]:
+    """Platform adapter for CPython venv artifact names; shared callers join no native suffixes."""
+    scripts_name, executable = (
+        ("Scripts", "python.exe") if READER_PLATFORM == "win32" else ("bin", "python")
+    )
+    scripts = venv / scripts_name
+    return scripts, scripts / executable
 
 
 def preflight(cx: Mapping[str, Any], root: Path) -> None:
@@ -948,29 +981,17 @@ def preflight(cx: Mapping[str, Any], root: Path) -> None:
     first = cx["command"][0]
     if not (Path(first).is_file() or shutil.which(first)):
         refuse(f"codex executable not found: {first!r} (runtime.codex_command)")
-    if READER_PLATFORM == "win32":
-        packages = Path(cx["python_dir"]) / "Lib" / "site-packages"
-        if not packages.is_dir():
-            refuse(
-                f"no site-packages under {cx['python_dir']}; rebuild with setup_codex_python.py --force"
-            )
 
 
 def reader_interpreter(cx: Mapping[str, Any], root: Path) -> Path:
-    """Windows needs the configured sandbox copy; POSIX uses the project's venv, never PATH Python."""
+    """Use the configured project venv on either platform, never an ambient PATH interpreter."""
     require_stored_codex(cx)
-    if READER_PLATFORM == "win32":
-        if not cx["python_dir"]:
-            raise ReaderUnavailableError(
-                "typed reader requires runtime.python_dir on Windows; run setup_codex_python.py"
-            )
-        interpreter = Path(cx["python_dir"]) / "python.exe"
-    else:
-        interpreter = root / ".venv" / "bin" / "python"
+    refuse_venv_writes(cx["venv_dir"], [], root)
+    _, interpreter = venv_layout(Path(cx["venv_dir"]))
     if not interpreter.is_file():
         raise ReaderUnavailableError(
-            f"typed reader interpreter missing: {interpreter}; Windows: run setup_codex_python.py; "
-            "POSIX: create the project .venv"
+            f"typed reader interpreter missing: {interpreter}; create the configured project venv. "
+            + VENV_READ_GRANT_HELP
         )
     return interpreter
 
@@ -990,7 +1011,7 @@ def startup_check(
     Through `codex sandbox` with the exact permission overrides of the job: (1) a control read of a project file
     must succeed (the sandbox and the reader work), (2) a read of each existing tracked `.secrets/README.md` must
     end with a typed denial code and empty stdout while the host sees the file. The reader uses the configured
-    Python copy on Windows and the project venv interpreter on POSIX. Its exit code must name the exception
+    project venv interpreter on either platform. Its exit code must name the exception
     (permission denied, or not found for a file the host sees). Error text is never matched. Anything else
     refuses. No other path under `.secrets/` and never auth.json is read; the auth.json deny is part of the same
     profile (`cx['deny']`) and cannot be probed without reading it.
@@ -1039,7 +1060,8 @@ def startup_check(
             )
         except (OSError, subprocess.SubprocessError) as exc:
             refuse(
-                f"codex startup check could not run `codex sandbox`: {type(exc).__name__}: {exc}"
+                f"codex startup check could not run `codex sandbox`: {type(exc).__name__}: {exc}. "
+                + VENV_READ_GRANT_HELP
             )
         return int(done.returncode), str(done.stdout or ""), str(done.stderr or "")
 
@@ -1047,7 +1069,7 @@ def startup_check(
     if code != 0 or CONTROL_TOKEN not in out:
         refuse(
             f"codex startup check inconclusive: the control read failed (rc={code}, stderr {err.strip()[:120]!r}); "
-            "the job is not started"
+            "the job is not started. " + VENV_READ_GRANT_HELP
         )
     for target in targets:
         label = f"{target.parent.name}/{target.name}"
