@@ -42,8 +42,14 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
     build_structured_requirement_ledger,
 )
+from image_correction.requirement_planner import (
+    RequirementPlannerService,
+    RequirementPlanningInvocation,
+    RequirementPlanningResult,
+)
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.vlm_prompts import ImageManifestEntry
+from tests.support.generation_polarity import required_planner, stated_ledger
 from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle, png
 from tests.unit.test_auto_reference_client import Service
 from tests.unit.test_auto_reference_client import _client as knowledge_client
@@ -58,7 +64,9 @@ from tests.unit.test_correction_gate import (
 from tests.unit.test_missing_object_placement import LIMITS
 from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
 
-PLANNER = planner_settings()
+# The correction path earns authority only from a checked planner item (decisions 576, 589), so
+# the fixtures use a ``required`` profile that lists the double's identity and a stated ledger.
+PLANNER = required_planner(planner_settings())
 SOURCE_PNG = png(5, 8, 8)
 
 
@@ -73,6 +81,7 @@ def _references(**updates: Any) -> CorrectionReferenceSettings:
         "max_identity_reference_images": 2,
         "judge_provider_id": "local",
         "judge_max_calls_per_job": None,
+        "negation_judgement": {"mode": "ledger", "timeout_seconds": None},
         "synthesize_mismatch_edits": False,
         "mismatch_edit_operation": "replace",
         "synthesize_absent_add": False,
@@ -110,14 +119,17 @@ def _request(**updates: Any) -> CorrectionRequest:
     return CorrectionRequest(**values)
 
 
-def _ledger(text: str = "entity:hat, entity:cat") -> tuple[Any, RequirementLedger]:
+def _ledger(
+    text: str = "entity:hat, entity:cat", *, stated: bool = True
+) -> tuple[Any, RequirementLedger]:
     original = build_prompt_envelope(
         prompt_id="original-prompt",
         role=PromptRole.ORIGINAL,
         raw_content=text,
         declared_format=PromptFormat.TAGS,
     )
-    return original, build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
+    ledger = build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
+    return original, stated_ledger(ledger) if stated else ledger
 
 
 def _source(root: Path, *, under_runs: bool = True) -> LocalImageAttachment:
@@ -281,10 +293,13 @@ def test_explicit_references_keep_their_path_d17(tmp_path: Path) -> None:
 
 
 def test_unproven_negation_scope_retrieves_nothing(tmp_path: Path) -> None:
-    original, ledger = _ledger("entity:hat, entity:lacking cat")
+    # A caller-typed ledger carries no checked planner item, so no text earns authority.
+    original, ledger = _ledger("entity:hat, entity:lacking cat", stated=False)
     harness = Harness(tmp_path, ledger)
     evidence = _run(harness, ledger, original, _source(tmp_path)).evidence
-    assert evidence.retrieval_failure == "negation_scope_unproven"
+    # Every keyword is excluded one by one (no whole-prompt cue scan any more): the job is capped
+    # and no client is built, so nothing is retrieved.
+    assert evidence.retrieval_failure is None
     assert evidence.cap_reasons == ("auto_reference_negation_scope_unproven",)
     assert harness.factory_calls == 0
 
@@ -368,8 +383,10 @@ def test_stage_requires_auto_mode_and_a_positive_source_bound(tmp_path: Path) ->
 
 def _gate_stage(tmp_path: Path, *, trigger: str = "on_vlm_mismatch", raw: float = 0.9) -> Harness:
     invocation = _gate_invocation(tmp_path)
-    ledger = build_structured_requirement_ledger(
-        invocation.planning.original_prompt, max_atomic_excerpt_units=4
+    ledger = stated_ledger(
+        build_structured_requirement_ledger(
+            invocation.planning.original_prompt, max_atomic_excerpt_units=4
+        )
     )
     harness = Harness.__new__(Harness)
     requirement = ledger.requirements[0].id
@@ -393,10 +410,23 @@ def _gate_stage(tmp_path: Path, *, trigger: str = "on_vlm_mismatch", raw: float 
     return harness
 
 
+class _ServedPlanner(RequirementPlannerService):
+    """Labelled double of what the served planner returns for a natural-language prompt: the
+    ledger carries a checked planner item per requirement (``stated_ledger``). The structured
+    tag ledger of the real service is caller-typed and earns no automatic reference authority."""
+
+    def __init__(self, inner: RequirementPlannerService) -> None:
+        self._inner = inner
+
+    async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
+        result = await self._inner.plan(invocation)
+        return result.model_copy(update={"ledger": stated_ledger(result.ledger)})
+
+
 def _gated(auditor: ScriptedAuditor, stage: AutoReferenceStage) -> RequirementAuditCoordinator:
     base = _coordinator(auditor)
     return RequirementAuditCoordinator(
-        planner=base._planner, auditor=auditor, auto_references=stage
+        planner=_ServedPlanner(base._planner), auditor=auditor, auto_references=stage
     )
 
 
@@ -630,8 +660,10 @@ async def test_runtime_persists_the_exact_bundle_and_blobs_before_the_evidence(
             invocation.audit, source_image=replace(invocation.audit.source_image, path=source_path)
         ),
     )
-    ledger = build_structured_requirement_ledger(
-        invocation.planning.original_prompt, max_atomic_excerpt_units=4
+    ledger = stated_ledger(
+        build_structured_requirement_ledger(
+            invocation.planning.original_prompt, max_atomic_excerpt_units=4
+        )
     )
     built = build_bundle(
         [(ledger.requirements[0].id, "cat", [Ref("cat-1"), Ref("cat-2", raw=0.8)])],
@@ -650,6 +682,8 @@ async def test_runtime_persists_the_exact_bundle_and_blobs_before_the_evidence(
     )
     # Test-only wiring: the composed runtime's coordinator gains the stage.
     runtime._requirements.coordinator._auto_references = stage
+    coordinator = runtime._requirements.coordinator
+    coordinator._planner = _ServedPlanner(coordinator._planner)
     try:
         submitted = runtime.submit(
             correction_request,

@@ -196,8 +196,10 @@ def test_typed_tags_cover_every_requirement_kind_with_stable_source_ids() -> Non
 
 
 def test_json_and_xml_extract_explicit_lossless_requirements() -> None:
+    # The wrapper key is a declared kind key (``scene``): an undeclared wrapper is the planner's
+    # (see ``test_a_declared_segment_under_an_undeclared_wrapper_key_goes_to_the_planner``).
     json_prompt = envelope(
-        '{"requirements":[{"kind":"count","text":"exactly two cats"},'
+        '{"scene":[{"kind":"count","text":"exactly two cats"},'
         '{"kind":"negative","text":"no hats"}]}',
         PromptFormat.JSON,
     )
@@ -208,14 +210,12 @@ def test_json_and_xml_extract_explicit_lossless_requirements() -> None:
         RequirementKind.NEGATIVE,
     ]
     assert [item.text for item in json_ledger.requirements] == ["exactly two cats", "no hats"]
-    assert all(
-        item.source.locator.startswith("/requirements/") for item in json_ledger.requirements
-    )
+    assert all(item.source.locator.startswith("/scene/") for item in json_ledger.requirements)
 
     xml_prompt = envelope(
-        "<request><subject>cats</subject><count>two cats</count>"
+        "<scene><subject>cats</subject><count>two cats</count>"
         "<action>playing together</action>"
-        "<negative>no hats</negative></request>",
+        "<negative>no hats</negative></scene>",
         PromptFormat.XML,
     )
     xml_ledger = structured(xml_prompt)
@@ -233,10 +233,10 @@ def test_json_and_xml_extract_explicit_lossless_requirements() -> None:
     [
         ("entity:A red fox beside a blue car.", PromptFormat.TAGS),
         (
-            '{"requirements":[{"kind":"entity","text":"A red fox beside a blue car."}]}',
+            '{"scene":[{"kind":"entity","text":"A red fox beside a blue car."}]}',
             PromptFormat.JSON,
         ),
-        ("<request><entity>A red fox beside a blue car.</entity></request>", PromptFormat.XML),
+        ("<scene><entity>A red fox beside a blue car.</entity></scene>", PromptFormat.XML),
     ],
 )
 def test_declared_catch_all_is_sent_to_the_planner_instead_of_being_trusted(
@@ -262,7 +262,7 @@ def test_declared_catch_all_is_sent_to_the_planner_instead_of_being_trusted(
             PromptFormat.TAGS,
         ),
         (
-            '{"requirements":[{"kind":"entity","text":"fox"},'
+            '{"scene":[{"kind":"entity","text":"fox"},'
             '{"kind":"attribute","text":"red"},'
             '{"kind":"entity","text":"car"},'
             '{"kind":"attribute","text":"blue"},'
@@ -270,9 +270,9 @@ def test_declared_catch_all_is_sent_to_the_planner_instead_of_being_trusted(
             PromptFormat.JSON,
         ),
         (
-            "<request><entity>fox</entity><attribute>red</attribute>"
+            "<scene><entity>fox</entity><attribute>red</attribute>"
             "<entity>car</entity><attribute>blue</attribute>"
-            "<relation>beside</relation></request>",
+            "<relation>beside</relation></scene>",
             PromptFormat.XML,
         ),
     ],
@@ -284,6 +284,32 @@ def test_atomized_structured_requirements_remain_complete(
 
     assert ledger.status is LedgerStatus.COMPLETE
     assert len(ledger.requirements) == 5
+
+
+@pytest.mark.parametrize(
+    ("raw", "prompt_format"),
+    [
+        ('{"requirements":[{"kind":"entity","text":"fox"}]}', PromptFormat.JSON),
+        ('{"sin":{"entity":"fox"}}', PromptFormat.JSON),
+        ("<request><entity>fox</entity></request>", PromptFormat.XML),
+        ("<sin><entity>fox</entity></sin>", PromptFormat.XML),
+    ],
+)
+def test_a_declared_segment_under_an_undeclared_wrapper_key_goes_to_the_planner(
+    raw: str, prompt_format: PromptFormat
+) -> None:
+    # A key above a declared segment may negate the whole branch in any language, and source
+    # holds no word list to tell a wrapper from a denial (G5k): only the planner reads it.
+    original = envelope(raw, prompt_format)
+    ledger = structured(original)
+
+    assert ledger.status is LedgerStatus.NEEDS_REVIEW
+    assert ledger.requirements == ()
+    assert {item.code for item in ledger.diagnostics} == {"structured_semantics_unresolved"}
+    segments = planner_segments(original, max_atomic_excerpt_units=ATOMIC_UNITS)
+    assert [item.declared_kind for item in segments] == [None]
+    # The same segment is trusted when no undeclared key sits above it.
+    assert structured(envelope("entity:fox", PromptFormat.TAGS)).status is LedgerStatus.COMPLETE
 
 
 def test_c06_typed_global_tag_is_not_misread_by_a_word_suffix() -> None:

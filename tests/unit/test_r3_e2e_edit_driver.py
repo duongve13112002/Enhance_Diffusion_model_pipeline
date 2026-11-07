@@ -39,9 +39,9 @@ from test_r3_e2e_generation_driver import FakeClock, FakeCounter, _completed_ser
 
 from image_correction.config import ConfigurationError, RuntimeSettings, load_runtime_settings
 from image_correction.correction_jobs import CorrectionJobState
-from image_correction.count_observation import CountBound, observe_count
+from image_correction.count_observation import CountBound
 from image_correction.count_removal import CountBinding
-from image_correction.count_source import SAM_CROSS_CHECK, UNVERIFIED, relative_attested
+from image_correction.count_source import SAM_CROSS_CHECK, UNVERIFIED
 from image_correction.edit_e2e_service import (
     EditImage,
     EditJob,
@@ -52,6 +52,7 @@ from image_correction.edit_e2e_service import (
 )
 from image_correction.method_comparison import SPEC_SCHEMA, build_report, method_labels
 from image_correction.paths import ProjectPaths
+from tests.support.field_readings import observe_count, relative_attested
 
 _REPOSITORY = Path(__file__).resolve().parents[2]
 _EDIT_PLAN_EXAMPLE = _REPOSITORY / "configs" / "evaluation" / "r3-e2e-edit-plan.example.json"

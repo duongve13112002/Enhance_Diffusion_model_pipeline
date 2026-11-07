@@ -6,6 +6,8 @@ existing reviewed-ledger test helper. Plans are structural doubles holding only 
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -13,26 +15,40 @@ from hypothesis import strategies as st
 import image_correction.auto_reference_keywords as keywords_module
 from image_correction.audit_plan import AuditPlan, EditOperationKind
 from image_correction.auto_reference_keywords import KeywordExtraction, extract_reference_keywords
+from image_correction.language_fields import CountReading
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
     CoverageVerdict,
+    RequirementKind,
     RequirementLedger,
     build_structured_requirement_ledger,
 )
+from tests.support.generation_polarity import required_planner, stated_ledger
 from tests.unit.auto_reference_doubles import plan_double
 from tests.unit.test_reviewed_ledger_simulation import _build, _envelope, _settings
 
-SETTINGS = _settings()
+SETTINGS = required_planner(_settings())
 
 
-def _tags(text: str) -> tuple[PromptEnvelope, RequirementLedger]:
+def _tags(text: str, denied: Collection[str] = ()) -> tuple[PromptEnvelope, RequirementLedger]:
     original = build_prompt_envelope(
         prompt_id="original-prompt",
         role=PromptRole.ORIGINAL,
         raw_content=text,
         declared_format=PromptFormat.TAGS,
     )
-    return original, build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
+    # Labelled double: a caller-typed tags ledger earns no reference keyword (decisions 576, 589),
+    # so it carries the checked item record a served planner would state. ``denied`` lists the
+    # entity texts the served planner would state NEGATIVE (a denial typed as an ENTITY): no code
+    # reads those words, the double's statement is the only polarity.
+    ledger = build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
+    return original, stated_ledger(ledger, negative_texts=denied)
+
+
+def _stated_build(original: PromptEnvelope, items: list[dict[str, object]]) -> RequirementLedger:
+    """A reviewed-style ledger carrying the checked item record a served planner would state."""
+
+    return stated_ledger(_build(original, items))
 
 
 def _extract(
@@ -66,7 +82,7 @@ def test_one_keyword_per_affirmative_entity_in_ledger_order() -> None:
 
 def test_query_is_the_entity_span_plus_its_attribute_spans() -> None:
     original = _envelope("Red hat.")
-    ledger = _build(
+    ledger = _stated_build(
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "hat"},
@@ -85,8 +101,8 @@ def test_enhanced_prompt_never_creates_a_keyword_d6() -> None:
         raw_content="entity:cat, entity:golden crown",
         declared_format=PromptFormat.TAGS,
     )
-    with_enhanced = build_structured_requirement_ledger(
-        original, enhanced, max_atomic_excerpt_units=4
+    with_enhanced = stated_ledger(
+        build_structured_requirement_ledger(original, enhanced, max_atomic_excerpt_units=4)
     )
     result = _extract(original, with_enhanced)
     assert [item.query for item in result.candidates] == ["cat"]
@@ -108,11 +124,11 @@ def test_enhanced_prompt_never_creates_a_keyword_d6() -> None:
     ],
 )
 def test_a_denied_entity_without_a_typed_negative_never_yields_a_keyword_neg_01(tag: str) -> None:
-    # Migrated by G1 (decision 576): the reviewed ledger no longer reads denial words, so a tag
-    # whose words deny the thing but that no model typed NEGATIVE is not "negated"; the clause
-    # check (T4, retained until G4a) leaves it unproven. It still never yields a keyword and
-    # the job is capped; the other keyword is kept.
-    original, ledger = _tags(f"entity:cat, {tag}")
+    # Migrated by G1 and G5m (decisions 576, 591): no code reads denial words, so a tag whose
+    # words deny the thing is excluded only because the checked planner item states it negative
+    # (the double below). Not "negated" (no NEGATIVE requirement), so it is unproven, never a
+    # keyword, and the job is capped; the other keyword is kept.
+    original, ledger = _tags(f"entity:cat, {tag}", denied=(tag.removeprefix("entity:"),))
     result = _extract(original, ledger)
     assert result.failure is None
     assert [item.query for item in result.candidates] == ["cat"]
@@ -129,7 +145,7 @@ def test_a_denied_entity_without_a_typed_negative_never_yields_a_keyword_neg_01(
 def test_a_denial_form_without_a_typed_negative_excludes_only_its_keyword_neg_06(
     tag: str,
 ) -> None:
-    original, ledger = _tags(f"entity:cat, {tag}")
+    original, ledger = _tags(f"entity:cat, {tag}", denied=(tag.removeprefix("entity:"),))
     result = _extract(original, ledger)
     assert [item.query for item in result.candidates] == ["cat"]
     assert [item.reason for item in result.excluded] == ["negation_scope_unproven"]
@@ -153,7 +169,7 @@ def test_a_model_typed_negative_excludes_its_target_in_any_language_neg_01(
     # the typed requirement and its target are never a keyword, whatever the language.
     original = _envelope(prompt)
     first = prompt.split(".")[0].split("。")[0]
-    ledger = _build(
+    ledger = _stated_build(
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": first},
@@ -172,7 +188,7 @@ def test_a_model_typed_negative_excludes_its_target_in_any_language_neg_01(
 
 def test_negative_requirement_taints_its_target_and_segment_neg_01() -> None:
     original = _envelope("Hat. No dog.")
-    ledger = _build(
+    ledger = _stated_build(
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "Hat"},
@@ -198,7 +214,7 @@ def test_a_trusted_count_of_at_least_one_keeps_the_keyword_neg_03() -> None:
     # One keyword per entity whatever its count: the reference count never encodes
     # the semantic count (the A1 compiler states multiplicity in text).
     original = _envelope("Two cats.")
-    ledger = _build(
+    ledger = _stated_build(
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "cats"},
@@ -210,14 +226,17 @@ def test_a_trusted_count_of_at_least_one_keeps_the_keyword_neg_03() -> None:
 
 @pytest.mark.parametrize(
     ("text", "reason"),
-    [("0 cats.", "count_zero"), ("Several cats.", "negation_scope_unproven")],
+    [("0 cats.", "count_zero"), ("Several cats.", None)],
 )
-def test_a_zero_or_unclausable_count_yields_no_keyword_and_says_why(text: str, reason: str) -> None:
-    # Decision 538: an unreadable count no longer excludes by itself; "Several cats." stops at
-    # the clause proof (a recorded, capped reason), a digit zero is a proven ``count_zero``.
+def test_a_zero_count_yields_no_keyword_and_an_unreadable_count_does_not(
+    text: str, reason: str | None
+) -> None:
+    # Decision 538: an unreadable count no longer excludes by itself, and no clause word list
+    # remains; with the checked affirmative record "Several cats." keeps its keyword, while a
+    # digit zero is a proven ``count_zero`` exclusion.
     original = _envelope(text)
     count = text[:-1]
-    ledger = _build(
+    ledger = _stated_build(
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "cats"},
@@ -225,34 +244,65 @@ def test_a_zero_or_unclausable_count_yields_no_keyword_and_says_why(text: str, r
         ],
     )
     result = _extract(original, ledger)
+    if reason is None:
+        assert [item.query for item in result.candidates] == ["cats"]
+        assert result.excluded == ()
+        return
     assert result.candidates == ()
     assert [item.reason for item in result.excluded] == [reason]
 
 
 def test_a_zero_count_yields_no_keyword(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A trusted zero cannot be spelled through the reviewed builder without a cue word
-    # ("zero", "no" taint the segment first); the exclusion is pinned on the counter.
+    # A carried zero cannot be spelled through the reviewed builder without a cue word
+    # ("zero", "no" taint the segment first); the exclusion is pinned on the carried reading.
     original = _envelope("Two cats.")
-    ledger = _build(
+    ledger = _stated_build(
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "cats"},
             {"segment": 0, "kind": "count", "excerpt": "Two cats", "depends_on": [0]},
         ],
     )
-    monkeypatch.setattr(keywords_module, "trusted_count", lambda *_args, **_kwargs: 0)
+    count_id = next(item.id for item in ledger.requirements if item.kind is RequirementKind.COUNT)
+    carried = {count_id: CountReading("total", 0, None, "item", True)}
+    monkeypatch.setattr(keywords_module, "ledger_count_readings", lambda _ledger: carried)
     result = _extract(original, ledger)
     assert result.candidates == ()
     assert [item.reason for item in result.excluded] == ["count_zero"]
 
 
+def test_a_nonzero_or_missing_carried_count_never_excludes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Allowlist: a carried non-zero total and a count without a reading both keep the keyword.
+    original = _envelope("Two cats.")
+    ledger = _stated_build(
+        original,
+        [
+            {"segment": 0, "kind": "entity", "excerpt": "cats"},
+            {"segment": 0, "kind": "count", "excerpt": "Two cats", "depends_on": [0]},
+        ],
+    )
+    count_id = next(item.id for item in ledger.requirements if item.kind is RequirementKind.COUNT)
+    two = {count_id: CountReading("total", 2, None, "item", True)}
+    monkeypatch.setattr(keywords_module, "ledger_count_readings", lambda _ledger: two)
+    assert _extract(original, ledger).excluded == ()
+    monkeypatch.setattr(keywords_module, "ledger_count_readings", lambda _ledger: {})
+    assert _extract(original, ledger).excluded == ()
+
+
 def test_mixed_script_query_is_recorded_unsupported(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A Latin-and-Cyrillic query is never requested: the clause check leaves it unproven and
-    # only that keyword is excluded (fail closed; migrated by G1, no script allowlist remains).
+    # A Latin-and-Cyrillic query is never requested: it is recorded ``query_unsupported`` and the
+    # other keyword is still requested (the word-era clause check is gone; the checked planner
+    # record states both affirmative, so no exclusion applies).
     original, ledger = _tags("entity:cat, entity:red шляпа")
     result = _extract(original, ledger)
-    assert [item.query for item in result.candidates] == ["cat"]
-    assert [item.reason for item in result.excluded] == ["negation_scope_unproven"]
+    assert [(item.query, item.status) for item in result.candidates] == [
+        ("cat", "request"),
+        ("red шляпа", "query_unsupported"),
+    ]
+    assert result.excluded == ()
+    assert [item.query for item in result.requested] == ["cat"]
     # Past that view, a query the knowledge contract would refuse is recorded, not sent.
     original, ledger = _tags("entity:cat, entity:hat")
     monkeypatch.setattr(
@@ -296,7 +346,7 @@ def test_untrusted_ledger_offsets_make_the_scope_unproven(monkeypatch: pytest.Mo
 
 def test_stated_attributes_and_facets_come_from_trusted_attribute_dependents_t2() -> None:
     original = _envelope("Red hat. Officer, rank: sergeant.")
-    ledger = _build(
+    ledger = _stated_build(
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "hat"},
@@ -317,7 +367,7 @@ def test_stated_attributes_and_facets_come_from_trusted_attribute_dependents_t2(
 
 def test_two_values_for_one_stated_facet_make_the_query_unsupported_t2() -> None:
     original = _envelope("Officer, rank: sergeant, rank: captain.")
-    ledger = _build(
+    ledger = _stated_build(
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "Officer"},
@@ -347,7 +397,7 @@ def test_an_unproven_clause_excludes_only_its_keyword_and_caps_t4(tag: str) -> N
         cap_reasons_for,
     )
 
-    original, ledger = _tags(f"entity:cat, {tag}")
+    original, ledger = _tags(f"entity:cat, {tag}", denied=(tag.removeprefix("entity:"),))
     result = _extract(original, ledger)
     assert result.failure is None
     assert [item.query for item in result.candidates] == ["cat"]
@@ -369,7 +419,8 @@ def test_a_french_denial_form_is_excluded_as_unproven_and_caps_the_job_t4() -> N
         cap_reasons_for,
     )
 
-    original, ledger = _tags("entity:cat, entity:chapeau sans plumes")
+    denied = ("chapeau sans plumes",)
+    original, ledger = _tags("entity:cat, entity:chapeau sans plumes", denied=denied)
     result = _extract(original, ledger)
     assert [item.query for item in result.candidates] == ["cat"]
     assert [item.reason for item in result.excluded] == ["negation_scope_unproven"]
@@ -421,14 +472,18 @@ def test_negation_never_yields_a_keyword_property(
     entries: list[tuple[str, str | None]], cue_after: bool
 ) -> None:
     tags = []
+    denied = []
     for noun, cue in entries:
         if cue is None:
             tags.append(f"entity:{noun}")
-        elif cue_after and cue.isascii() and " " not in cue:
-            tags.append(f"entity:{noun} {cue}")
-        else:
-            tags.append(f"entity:{cue} {noun}")
-    original, ledger = _tags(", ".join(tags))
+            continue
+        text = (
+            f"{noun} {cue}" if cue_after and cue.isascii() and " " not in cue else f"{cue} {noun}"
+        )
+        tags.append(f"entity:{text}")
+        # The served planner states the polarity of a denial typed as an ENTITY.
+        denied.append(text)
+    original, ledger = _tags(", ".join(tags), denied=denied)
     if not ledger.requirements:
         return
     result = _extract(original, ledger)

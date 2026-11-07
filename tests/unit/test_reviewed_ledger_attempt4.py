@@ -35,12 +35,10 @@ from hypothesis import strategies as st
 
 from image_correction.audit_plan import AuditPlan, EditOperationKind, RequirementKind
 from image_correction.correction_review_operator import OperatorReviewError
-from image_correction.prompt_segments import DECLARED_KIND_KEYS
 from image_correction.prompts import PromptEnvelope, PromptFormat
 from image_correction.reviewed_authorizations import ReviewedAuthorizationError
 from image_correction.reviewed_ledger import (
     _REFUSED_CATEGORIES,
-    _STRUCTURE_NAMES,
     ReviewedLedgerError,
     _build_view,
     _identity_characters,
@@ -171,7 +169,16 @@ def test_property_a_view_is_exact_or_refused(text: str) -> None:
 
 # F1: closed affirmative structure-name allowlist for JSON, XML and tags.
 
-PLAIN_NAMES = sorted(_STRUCTURE_NAMES - set(DECLARED_KIND_KEYS))
+PLAIN_NAMES = (
+    "text",
+    "description",
+    "item",
+    "items",
+    "root",
+    "style",
+    "caption",
+    "target",
+)
 DENIAL_NAMES = (
     "negative_prompt",
     "negatives",
@@ -229,16 +236,27 @@ def test_a_name_outside_the_allowlist_makes_its_subtree_removal_only(
 
 @pytest.mark.parametrize("fmt", [PromptFormat.JSON, PromptFormat.XML, PromptFormat.TAGS])
 @pytest.mark.parametrize("name", PLAIN_NAMES)
-def test_every_allowlisted_name_keeps_full_authority(name: str, fmt: PromptFormat) -> None:
-    # Non-vacuity: the same constructions with an allowlisted name are not tainted.
+def test_no_structure_name_keeps_authority_whatever_it_reads_like(
+    name: str, fmt: PromptFormat
+) -> None:
+    # G5i: no name list is kept, so an affirmative-looking name earns nothing either.
     raw, excerpt = _structured(name, fmt)
     original, ledger, text = _structure_ledger(raw, fmt, excerpt)
-    if name == "kind" and fmt is not PromptFormat.XML:
-        # Attempt 5: a JSON member or tags key named `kind` is a declaration; with a
-        # value that is not exactly a kind it binds nothing, so it gives no proof.
-        _no_free_edit(ledger, original, text)
-        return
-    _full_authority(ledger, original, text)
+    _no_free_edit(ledger, original, text)
+
+
+def test_a_json_string_with_no_name_on_its_path_keeps_full_authority() -> None:
+    # A bare JSON string has no key, tag or attribute on its path, so no name taints it.
+    original = _envelope('"red cup"', PromptFormat.JSON)
+    ledger = _fields_ledger(original, [{"segment": 0, "kind": "attribute", "excerpt": "red cup"}])
+    _full_authority(ledger, original, "red cup")
+
+
+def test_a_prose_prompt_keeps_full_authority_when_no_cue_is_in_it() -> None:
+    # Non-vacuity: the removal-only result above comes from the structure, not the text.
+    original = _envelope("red cup", PromptFormat.NATURAL_LANGUAGE)
+    ledger = _fields_ledger(original, [{"segment": 0, "kind": "attribute", "excerpt": "red cup"}])
+    _full_authority(ledger, original, "red cup")
 
 
 ANCESTOR_FORMS = (
@@ -277,7 +295,6 @@ AFFIRMATIVE_STRUCTURES = (
     ('{"items":["red cup"]}', PromptFormat.JSON),
     ('{"edits":[{"target":"red cup"}]}', PromptFormat.JSON),
     ('{"group":{"description":"red cup"}}', PromptFormat.JSON),
-    ('"red cup"', PromptFormat.JSON),
     ("<root><item>red cup</item></root>", PromptFormat.XML),
     ("<Root><Item>red cup</Item></Root>", PromptFormat.XML),
     ('<root><item description="red cup"/></root>', PromptFormat.XML),
@@ -286,10 +303,12 @@ AFFIRMATIVE_STRUCTURES = (
 
 
 @pytest.mark.parametrize("raw,fmt", AFFIRMATIVE_STRUCTURES)
-def test_allowlisted_structure_paths_keep_full_authority(raw: str, fmt: PromptFormat) -> None:
+def test_an_affirmative_looking_structure_path_gets_no_authority(
+    raw: str, fmt: PromptFormat
+) -> None:
     original = _envelope(raw, fmt)
     ledger = _fields_ledger(original, [{"segment": 0, "kind": "attribute", "excerpt": "red cup"}])
-    _full_authority(ledger, original, "red cup")
+    _no_free_edit(ledger, original, "red cup")
 
 
 LONG = "red logo text watermark border"
@@ -361,7 +380,7 @@ def test_a_value_the_prompt_declares_negative_is_always_tainted(
         assert _structure_tainted(item)
 
 
-def test_a_declared_non_negative_value_over_the_atomic_bound_is_unchanged() -> None:
+def test_a_declared_non_negative_value_over_the_atomic_bound_is_removal_only() -> None:
     raw = '{"subject":"mug","scene":"' + LONG + '"}'
     original = _envelope(raw, PromptFormat.JSON)
     # The default atomic bound (not the wide one) is what makes the value "over the bound".
@@ -383,15 +402,22 @@ def test_a_declared_non_negative_value_over_the_atomic_bound_is_unchanged() -> N
                 )
             ),
         )
-        require_reviewed_negative_operations(
-            ledger, plan, original=original, settings=settings, authority=AFFIRMED
-        )
+        if operation is EditOperationKind.REMOVE:
+            require_reviewed_negative_operations(
+                ledger, plan, original=original, settings=settings, authority=AFFIRMED
+            )
+            continue
+        # G5i: the `scene` key is a structure name, and no name earns non-removal authority.
+        with pytest.raises(ReviewedLedgerError, match=NOT_ALLOWED):
+            require_reviewed_negative_operations(
+                ledger, plan, original=original, settings=settings, authority=AFFIRMED
+            )
 
 
 # WP8 structured prompts keep authority; documented over-refusals stay removal-only.
 
 WP8_PROMPTS: dict[str, tuple[str, PromptFormat, bool]] = {
-    # case: (prompt, format, structure-tainted)
+    # case: (prompt, format, structure-tainted); any JSON key, XML tag or `key:` taints (G5i)
     "C01": (
         "A portrait of a uniformed person wearing a peaked cap with the approved gold "
         "circular eight-ray sun emblem centered on the cap front.",
@@ -406,12 +432,12 @@ WP8_PROMPTS: dict[str, tuple[str, PromptFormat, bool]] = {
     "C03": (
         '{"scene":"mountain lake","requirement":"mountains reflected clearly in the lake"}',
         PromptFormat.JSON,
-        False,
+        True,
     ),
     "C04": (
         "<request><subjects>children</subjects><action>playing together</action></request>",
         PromptFormat.XML,
-        False,
+        True,
     ),
     "C05": (
         "Exactly three children are playing together in the yard.",
@@ -421,13 +447,13 @@ WP8_PROMPTS: dict[str, tuple[str, PromptFormat, bool]] = {
     "C07": (
         '{"subject":"person","object":"umbrella","relation":"person holding the umbrella handle"}',
         PromptFormat.JSON,
-        False,
+        True,
     ),
     "C08": (
         "<request><subject>peaked cap</subject><detail>gold circular eight-ray sun emblem"
         "</detail></request>",
         PromptFormat.XML,
-        False,
+        True,
     ),
     # Was tainted by the denial lexicon ("no modern insignia"); the structure reads no word, so
     # the denial is now the second reader's job (see test_reviewed_ledger_attempt2).
@@ -441,7 +467,7 @@ WP8_PROMPTS: dict[str, tuple[str, PromptFormat, bool]] = {
         '"color":"navy"},{"target":"far-right light-gray shirt","color":"red"}],'
         '"preserve":"the six middle people and their clothing"}',
         PromptFormat.JSON,
-        False,
+        True,
     ),
     "C11": (
         "Change only the shirt of the rightmost person to red; preserve the other shirt.",
@@ -453,7 +479,6 @@ WP8_PROMPTS: dict[str, tuple[str, PromptFormat, bool]] = {
         PromptFormat.TAGS,
         False,
     ),
-    # Over-refusal by design: `cap-version` is not an allowlisted structure name.
     "C13": (
         "<request><cap-version>approved current gold circular eight-ray sun design"
         "</cap-version></request>",
@@ -469,13 +494,15 @@ WP8_PROMPTS: dict[str, tuple[str, PromptFormat, bool]] = {
     "json-lake": (
         '{"scene":"quiet lake","weather":"clear sky at dawn"}',
         PromptFormat.JSON,
-        False,
+        True,
     ),
 }
 
 
 @pytest.mark.parametrize("case", sorted(WP8_PROMPTS))
-def test_wp8_prompts_keep_authority_unless_they_hold_a_foreign_name(case: str) -> None:
+def test_wp8_prose_and_keyless_tags_keep_authority_and_named_structure_does_not(
+    case: str,
+) -> None:
     raw, fmt, expected = WP8_PROMPTS[case]
     original: PromptEnvelope = _envelope(raw, fmt)
     segments = _typed_segments(original, _settings())
@@ -504,6 +531,8 @@ STRUCTURE_E2E: dict[str, tuple[str, PromptFormat, list[dict[str, Any]], str]] = 
         [
             {"segment": 1, "kind": "entity", "excerpt": "logo"},
             {"segment": 1, "kind": "attribute", "excerpt": "red", "depends_on": [0]},
+            # `root` is an undeclared ancestor: the mug is the planner's to type, not the key's.
+            {"segment": 0, "kind": "entity", "excerpt": "mug"},
         ],
         "red",
     ),
@@ -522,6 +551,7 @@ STRUCTURE_E2E: dict[str, tuple[str, PromptFormat, list[dict[str, Any]], str]] = 
         [
             {"segment": 1, "kind": "entity", "excerpt": "logo"},
             {"segment": 1, "kind": "attribute", "excerpt": "red", "depends_on": [0]},
+            {"segment": 0, "kind": "entity", "excerpt": "mug"},
         ],
         "red",
     ),

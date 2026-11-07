@@ -145,7 +145,7 @@ def _removal(basis: str, value: int, requirement_id: str = "q1") -> dict[str, Co
 def test_a_removal_takes_its_k_from_the_reading_and_never_from_the_words() -> None:
     # A word grammar would read "one"; the checked reading says 2 and is the only source.
     text, readings = "Remove one of the cups", _removal("removed", 2)
-    assert _t2_removed(text, "cups", ("cups",), readings, "q1") == 2
+    assert _t2_removed(text, "cups", readings, "q1") == 2
 
 
 @pytest.mark.parametrize(
@@ -156,7 +156,7 @@ def test_a_removal_without_its_own_removed_reading_refuses(
     readings: dict[str, CountReading],
 ) -> None:
     with pytest.raises(CountRemovalError) as caught:
-        _t2_removed("Remove one of the cups", "cups", ("cups",), readings, "q1")
+        _t2_removed("Remove one of the cups", "cups", readings, "q1")
     assert caught.value.code == "count_removal_count_untyped"
 
 

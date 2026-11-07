@@ -34,7 +34,7 @@ from image_correction import count_qualification, count_source_counter
 from image_correction.count_qualification import (
     CLOUD_CALL_ROUTES,
     KIND_REVISIONS,
-    SET_SCHEMA,
+    SET_SCHEMA_LABELLED,
     CountQualificationError,
     CountVerifierSet,
     QualifiedCountRoute,
@@ -354,7 +354,7 @@ def registered_set(root: Path, cases: int) -> tuple[CountVerifierSet, dict[str, 
     documents = [cups_case(index) for index in range(cases)]
     truth = write_case_images(root, documents)
     count_set = CountVerifierSet.model_validate(
-        {"schema_version": SET_SCHEMA, "set_id": "gemini-set", "cases": documents}
+        {"schema_version": SET_SCHEMA_LABELLED, "set_id": "gemini-set", "cases": documents}
     )
     return count_set, truth
 

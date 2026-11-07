@@ -110,8 +110,11 @@ def test_tool_thresholds_are_profile_values() -> None:
             _set("thinking.max_regressions", 2)(raw),
             _set("dilation.baseline_mask_dilation_px", 3)(raw),
             _set("dilation.inner_feather_px", 1)(raw),
+            # Decision 315: 2.5 was above the former source ceiling of 2.0.
+            _set("thinking.max_time_ratio", 2.5)(raw),
         )
     )
+    assert settings.thinking.max_time_ratio == 2.5
     assert settings.thinking.max_regressions == 2
     assert settings.dilation.baseline_mask_dilation_px == 3
     assert settings.dilation.inner_feather_px == 1
@@ -128,7 +131,7 @@ def test_example_profile_binds_the_tracked_fixture_rubric_and_supplement() -> No
     assert settings.qwen_mode.value == "defer_stale"
     assert settings.authority.qwen_selection_decision == "125"
     assert settings.c2.disposition is C2Disposition.ACCEPTED
-    assert settings.c2.accepted_revision == "PLACEMENT_REFINE_V08"
+    assert settings.c2.accepted_revision == "PLACEMENT_REFINE_V09"
     assert settings.c2.initial_placement_policy == "review_required"
     assert settings.resources.local_http_timeout_seconds == 5.0
     assert settings.scoring.rubric_sha256 == hashlib.sha256(RUBRIC.read_bytes()).hexdigest()
@@ -266,7 +269,7 @@ def test_accepted_c2_reserves_continuation_generations(suite: EvaluationSuite) -
     def accept(raw: dict[str, Any]) -> None:
         raw["c2"] = {
             "disposition": "accepted",
-            "accepted_revision": "PLACEMENT_REFINE_V08",
+            "accepted_revision": "PLACEMENT_REFINE_V09",
             "initial_placement_policy": "review_required",
         }
 
@@ -515,7 +518,8 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("missing-seed", _drop("generation.case_seeds.C14")),
     ("missing-supplement-seed", _drop("generation.supplement_seeds.tags-mug")),
     ("defect-order-other", _set("dilation.defect_order", "case_variant_asc")),
-    ("thinking-ratio-2.5", _set("thinking.max_time_ratio", 2.5)),
+    ("thinking-ratio-below-1", _set("thinking.max_time_ratio", 0.5)),
+    ("thinking-ratio-inf", _set("thinking.max_time_ratio", float("inf"))),
     ("thinking-budget-not-below-output", _set("thinking.thinking_budget_tokens", 8192)),
     ("thinking-regressions-negative", _set("thinking.max_regressions", -1)),
     ("thinking-regressions-missing", _drop("thinking.max_regressions")),

@@ -1584,7 +1584,7 @@ def _placement_section(model: _Model, href: Href) -> str:
         + (
             " (C2 BLOCKED: never enabled)"
             if c2.disposition is C2Disposition.BLOCKED
-            else " (dev only, after a passed live V08 gate and a separate continuation freeze)"
+            else " (dev only, after a passed live gate and a separate continuation freeze)"
         ),
     ]
     if ground is None:
@@ -1605,7 +1605,7 @@ def _placement_section(model: _Model, href: Href) -> str:
         )
         table = (
             '<div class="scroll"><table><thead><tr><th>case</th><th>gate status</th>'
-            "<th>reason</th><th>job state</th><th>V08 proposal</th></tr></thead>"
+            "<th>reason</th><th>job state</th><th>placement proposal</th></tr></thead>"
             f"<tbody>{body}</tbody></table></div>"
         )
     return (

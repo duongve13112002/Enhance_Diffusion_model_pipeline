@@ -16,7 +16,7 @@ import pytest
 
 import image_correction.correction_review_operator as operator_module
 from image_correction.correction_pipeline import PipelineStatus, SupportStatus
-from image_correction.count_removal import CountSelectionOutcome, bind_selection, removal_task
+from image_correction.count_removal import CountSelectionOutcome, bind_selection
 from image_correction.edit_batching import coupling_groups, narrow_pass, partition_passes
 from image_correction.edit_rounds import round_scope, round_skip_reason
 from image_correction.evaluation_replay import canonical_plan_sha256
@@ -27,6 +27,10 @@ from image_correction.support_preview import (
     FrozenSupportPreview,
     PluralCandidateApproval,
     create_support_preview,
+)
+from tests.support.field_readings import (
+    plan_oracle_readings,  # noqa: F401  (a fixture)
+    removal_task,
 )
 from tests.unit.test_count_removal import COUNT_REGION, SIDE, column_masks, pair_plan
 from tests.unit.test_count_removal_support import (
@@ -42,6 +46,7 @@ from tests.unit.test_support_preview import settings as preview_settings
 from tests.unit.test_support_preview_operator import SamDouble
 
 ROOT = Path(__file__).resolve().parents[2]
+pytestmark = pytest.mark.usefixtures("plan_oracle_readings")
 PLATES_REGION = "region_count_2"
 
 

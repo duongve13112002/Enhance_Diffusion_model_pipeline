@@ -56,7 +56,9 @@ gemini_vlm:
   # `stage_limits.audit`, at least 2 calls for observation_first_v1 and room in max_calls_per_job
   # for the audit beside the other stages) and set requirement_planner.audit_provider_id: gemini
   # to run the audit stage on Gemini; the stage is listed exactly when that key says gemini.
-  stages: [edit_planner, edit_verifier]
+  # G2k: `sam_concept` is the English-concept call of method B's SAM source counter (see
+  # `count_verification.sam` below); text only, booked inside this window, no new budget.
+  stages: [edit_planner, edit_verifier, sam_concept]
   send_images: true
   images:
     image_transfer: {max_transfer_bytes: 4194304, max_edge_px: 1024, min_edge_px: 256, max_aspect_error: 0.01}
@@ -76,6 +78,7 @@ gemini_vlm:
   stage_limits:  # exactly the listed stages; at most the per-day cap
     edit_planner: 100
     edit_verifier: 100
+    sam_concept: 100  # at most the window's own ceiling: it adds no calls to the window
   max_api_errors: 5  # stop after this many API errors held in the day window
   day_window_seconds: 86400
   transport:
@@ -103,3 +106,13 @@ gemini_vlm:
     sqlite_accepted_risk: null
     path: .tmp/gemini-edit-vlm-call-ledger.sqlite3  # under runs/ or .tmp/
     busy_timeout_ms: 5000
+# G2k: SAM takes English only, so method B's SAM source counter converts a claim that is not read
+# as English with a model call (the `sam` block of the base profile names it). With the Gemini
+# verifier the local verification VLM is not the verifier, so the call goes to the same provider and
+# counts inside this window's own `sam_concept` stage (text only, no image). The per-job limit is
+# one call, which fits the window's per-job, stage and window limits above; load refuses a limit
+# the window cannot hold. A call refused or failed leaves the relative COUNT unverified.
+count_verification:
+  sam:
+    concept_provider_id: gemini
+    concept_max_calls_per_job: 1

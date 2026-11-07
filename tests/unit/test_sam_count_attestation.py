@@ -40,12 +40,12 @@ from test_claude_count_attestation import (
 )
 from test_correction_pipeline import image_payload
 from test_count_attestation import SERVICE, assert_g17, count_plan, counted_result
-from test_relative_count_method import APPLES, apples, relative_result, stored_evidence
+from test_relative_count_method import APPLES, BASIS, apples, relative_result, stored_evidence
 from test_sam_count_route import ScriptedConcepts, ScriptedSam, runtime, sam_document
 
 from image_correction.candidate_coordinator import CandidateCoordinator, CandidateExecutionContext
 from image_correction.correction_pipeline import CorrectionPipelineResult
-from image_correction.count_observation import CountBound, observe_count
+from image_correction.count_observation import CountBound
 from image_correction.count_qualification import (
     SAM_KIND_REVISIONS,
     QualifiedCountRoute,
@@ -65,7 +65,9 @@ from image_correction.count_route_reading import (
 )
 from image_correction.count_source import SAM_CROSS_CHECK
 from image_correction.editor_contracts import ImageRole
+from image_correction.language_fields import CountReading
 from image_correction.sam_count_route import SAM_COUNT_RULE
+from tests.support.field_readings import observe_count
 
 __all__ = ["stored_source"]  # the fixture, imported for this module's tests
 
@@ -86,7 +88,7 @@ def sam_route(**changes: Any) -> QualifiedCountRoute:
             QualifiedKind(kind, SAM_KIND_REVISIONS[kind], 32) for kind in SAM_KIND_REVISIONS
         ),
         language_sets=ENGLISH_SIGNATURES,
-        sam=QualifiedSam(IDENTITY, TRANSLATOR, 1),
+        sam=QualifiedSam(IDENTITY, TRANSLATOR, 1, frozenset({"en"})),
     )
     return replace(qualified, **changes)
 
@@ -130,6 +132,7 @@ def sam_reader(
         timeout_seconds=30.0,
         concept_timeout_seconds=30.0,
         copy_max_distance=copy_max_distance,
+        verbatim_languages=frozenset({"en"}),
     )
     return reader, double, concepts
 
@@ -176,6 +179,8 @@ async def run_route(
         count_qualification=qualification,
         count_route=count_route or qualification.route_kind,
         relative_count_method=method,
+        # A stored SAM source count serves only with its English-concept record (G2j).
+        source_concept_basis=BASIS,
     )
     coordinator = CandidateCoordinator(
         store=store,
@@ -215,7 +220,11 @@ async def test_a_clean_sam_count_of_the_concept_attests_the_total(
         (
             "other_identity",
             {},
-            {"sam": QualifiedSam(replace(IDENTITY, max_count=16), TRANSLATOR, 1)},
+            {
+                "sam": QualifiedSam(
+                    replace(IDENTITY, max_count=16), TRANSLATOR, 1, frozenset({"en"})
+                )
+            },
         ),
         ("no_sam_identity", {}, {"sam": None}),
         # The qualification measured German only; the stored reading's planner tag is English.
@@ -250,7 +259,8 @@ async def test_a_converted_concept_attests_only_under_the_qualified_translator(
         reader, _sam, concepts = sam_reader(phrase="fruit")
         languages = FRENCH["languages"]
         qualification = sam_route(
-            sam=QualifiedSam(IDENTITY, translator, 1), language_sets=FRENCH["language_sets"]
+            sam=QualifiedSam(IDENTITY, translator, 1, frozenset({"en"})),
+            language_sets=FRENCH["language_sets"],
         )
         store, final = await run_route(
             project_tmp, f"sam-conv-{attests}", reader, qualification, languages=languages
@@ -307,6 +317,7 @@ def test_the_production_reader_applies_the_copy_guard_before_sam(
         timeout_seconds=30.0,
         concept_timeout_seconds=30.0,
         copy_max_distance=1,
+        verbatim_languages=frozenset({"en"}),
     )
     row = _row(entity, text, (tag,))
     if refused is not None:
@@ -340,6 +351,8 @@ def _french_reading(phrase: str) -> tuple[Any, SamRouteReading]:
     from image_correction.sam_count_route import SamImageCount, english_concept
 
     text = "supprime 4 tasses"
+    # Test-only: the planner's checked reading of the French claim (remove four).
+    planner_reading = CountReading("removed", 4, None, "single", True)
     row = CountRouteRow(
         requirement_id="q1",
         kind="relative",
@@ -347,6 +360,7 @@ def _french_reading(phrase: str) -> tuple[Any, SamRouteReading]:
         entity="tasses",
         source_total=7,
         languages=("fr",),
+        reading=planner_reading,
     )
     concept = english_concept(
         job_id="job-1",
@@ -357,6 +371,7 @@ def _french_reading(phrase: str) -> tuple[Any, SamRouteReading]:
         owner_run_id="run-1",
         timeout_seconds=30.0,
         copy_max_distance=None,  # a reader that skipped the guard
+        verbatim_languages=frozenset({"en"}),
     )
 
     def counted(image: str, count: int) -> SamImageCount:
@@ -377,7 +392,7 @@ def _french_reading(phrase: str) -> tuple[Any, SamRouteReading]:
         texts={},
         bound={"q1": ("tasses",)},
         references={"q1": 7},
-        readings=None,
+        readings={"q1": planner_reading},
         languages=("fr",),
     )
     reading = SamRouteReading(row, IDENTITY, concept, counted("c" * 64, 3), counted("e" * 64, 7))
@@ -407,7 +422,7 @@ def test_f4_re_applies_the_copy_guard_to_a_sam_reading(
         plan,  # type: ignore[arg-type]
         "job-1",
         CountRouteReadings((reading,)),
-        sam_route(sam=QualifiedSam(IDENTITY, TRANSLATOR, guard)),
+        sam_route(sam=QualifiedSam(IDENTITY, TRANSLATOR, guard, frozenset({"en"}))),
     )
     assert (found is not None) is attests
     if found is not None:

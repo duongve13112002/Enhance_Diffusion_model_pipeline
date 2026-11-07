@@ -19,6 +19,7 @@ from image_correction.automatic_placement import (
     AUTOMATIC_ADD_REASONS,
     AUTOMATIC_PLACEMENT_MEDIA_TYPE,
     AUTOMATIC_PROPOSAL_PREFIX,
+    REASON_COUNT_UNESTABLISHED,
     REASON_PROPOSAL_INVALID,
     accept_automatic_placement,
     decode_record,
@@ -87,10 +88,6 @@ def resolved_settings(fx: PlacementFixture, **automatic: Any) -> ResolvedRuntime
     payload = load_runtime_settings("configs/dev.yaml", ROOT).settings.model_dump(mode="python")
     payload["placement_planning"] = fx.proposal.placement_settings.model_dump(mode="python")
     payload["placement_semantic_guard"] = TEST_GUARD.model_dump(mode="python")
-    # The stored fixture replies use the closed English count grammar; the any-language
-    # reading (decision 282d) is covered by ``test_fix282_count_reading``.
-    payload["correction"]["review"]["automatic_add"]["count_reading"] = "closed_grammar"
-    payload["correction"]["review"]["automatic_add"]["max_placement_context_bytes"] = None
     payload["correction"]["review"]["automatic_add"].update(automatic)
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), ROOT)
 
@@ -121,6 +118,8 @@ def automatic_job(
         tmp_path / "artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=1000,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=3,
             max_recovery_jobs=10,
             retention_seconds=0,
@@ -383,11 +382,22 @@ def test_prompt_text_cannot_change_the_count_of_the_stored_selection(tmp_path: P
     value = automatic_job(tmp_path, "C05")
     request = value.fx.proposal.parent_request
     injected = request.model_copy(
-        update={"original_prompt": request.original_prompt + " add 9 more children"}
+        update={"original_prompt": request.original_prompt + " add nine more children"}
     )
     value.accept(request=injected)
     _, payload = stored_record(value)
     assert len(decode_record(payload).boxes) == 3
+
+
+def test_a_prompt_numeral_the_stored_reading_does_not_cover_refuses(tmp_path: Path) -> None:
+    value = automatic_job(tmp_path, "C05")
+    request = value.fx.proposal.parent_request
+    injected = request.model_copy(
+        update={"original_prompt": request.original_prompt + " add 9 more children"}
+    )
+    with pytest.raises(AutomaticRefusal) as raised:
+        value.accept(request=injected)
+    assert raised.value.reason_code == REASON_COUNT_UNESTABLISHED
 
 
 def test_a_stored_record_that_still_carries_a_removed_limit_is_refused(tmp_path: Path) -> None:

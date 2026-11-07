@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -224,10 +225,16 @@ def test_live_smoke_records_cases_concurrency_and_cleanup(
         resolved,
         fixture_directory=fixtures.relative_to(resolved.project_paths.root),
         output_directory=output_directory,
+        resource_cadence_seconds=0.4,
         service_factory=lambda _resolved: service,
     )
 
     assert result.passed
+    # A cadence above the former 0.25 s source cap is a caller value and is recorded as given.
+    written = json.loads(
+        (resolved.project_paths.root / output_directory / "sam3-live-smoke.json").read_text("utf-8")
+    )
+    assert written["resource_monitor"]["cadence_seconds"] == 0.4
     assert result.case_count == 7
     assert result.concurrent_overlap_observed
     assert result.service_stopped
@@ -256,6 +263,7 @@ def test_live_smoke_writes_redacted_failure_and_closes_service(project_tmp: Path
             resolved,
             fixture_directory=fixtures.relative_to(resolved.project_paths.root),
             output_directory=output_directory,
+            resource_cadence_seconds=0.2,
             service_factory=lambda _resolved: service,
         )
 
@@ -280,6 +288,7 @@ def test_live_smoke_rejects_missing_project_local_fixture(project_tmp: Path) -> 
             resolved,
             fixture_directory="runs/missing-fixtures",
             output_directory=output_directory,
+            resource_cadence_seconds=0.2,
             service_factory=lambda _resolved: _FakeService(),
         )
 
@@ -307,6 +316,7 @@ def test_live_smoke_fails_when_workers_remain_after_close(project_tmp: Path) -> 
             resolved,
             fixture_directory=fixtures.relative_to(resolved.project_paths.root),
             output_directory=output_directory,
+            resource_cadence_seconds=0.2,
             service_factory=lambda _resolved: service,
         )
 
@@ -339,8 +349,13 @@ def test_resource_monitor_samples_during_work_and_joins_deterministically(
 
 
 def test_resource_monitor_rejects_invalid_cadence_and_duplicate_start() -> None:
-    with pytest.raises(ValueError, match="cadence"):
-        smoke_module._ResourceMonitor(123, (), cadence_seconds=0.01)
+    for invalid in (0, -0.1, math.nan, math.inf, True, "0.2"):
+        with pytest.raises(ValueError, match="cadence"):
+            smoke_module._ResourceMonitor(123, (), cadence_seconds=invalid)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        smoke_module._ResourceMonitor(123, ())  # type: ignore[call-arg]
+    # No source ceiling: one second, above the former 0.25 s cap, is a valid caller value.
+    assert smoke_module._ResourceMonitor(123, (), cadence_seconds=1.0).cadence_seconds == 1.0
 
     monitor = smoke_module._ResourceMonitor(123, (), cadence_seconds=0.1)
     monitor.start()

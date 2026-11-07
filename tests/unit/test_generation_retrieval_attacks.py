@@ -35,7 +35,6 @@ from image_correction.auto_reference_safety import subject_is_safe
 from image_correction.generation_keyword_gate import (
     KeywordGate,
     generation_subject_is_safe,
-    skeleton_text,
 )
 from image_correction.generation_keywords import (
     extract_generation_keywords,
@@ -54,9 +53,11 @@ from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, b
 from image_correction.requirement_ledger import (
     CoverageVerdict,
     ExtractionMethod,
+    LanguageImageRecord,
     LedgerStatus,
     RequirementLedger,
     RequirementPlannerPayload,
+    build_structured_requirement_ledger,
     ledger_from_planner_payload,
     planner_segments,
 )
@@ -294,7 +295,7 @@ def test_attack_neg_03_temporal_negation_no_longer_excluded() -> None:
     keyword_set = _set(original, ledger, caller=_tags("entity:headlights, entity:road", "c"))
     assert "headlights" not in _queries(keyword_set)
     assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in _reasons(keyword_set)
-    assert _queries(keyword_set, source="caller_enhanced") == ["road"]
+    assert _queries(keyword_set, source="caller_enhanced") == []
 
 
 def test_attack_neg_04_unaccented_vietnamese_negators_caught() -> None:
@@ -305,7 +306,7 @@ def test_attack_neg_04_unaccented_vietnamese_negators_caught() -> None:
     keyword_set = _set(original, ledger, caller=_tags("entity:ti vi, entity:sofa", "c"))
     # The wanted room of the same clause stays requested (G5e); the denied tv never is.
     assert _queries(keyword_set, source="original") == ["phong khach"]
-    assert _queries(keyword_set, source="caller_enhanced") == ["sofa"]
+    assert _queries(keyword_set, source="caller_enhanced") == []
     assert all("ti vi" not in query for query in _queries(keyword_set))
 
 
@@ -347,7 +348,7 @@ def test_attack_qty_01_zero_cardinal_excludes_entity() -> None:
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:dogs, entity:fountain", "c"))
     assert all("dog" not in query for query in _queries(keyword_set))
-    assert _queries(keyword_set, source="caller_enhanced") == ["fountain"]
+    assert _queries(keyword_set, source="caller_enhanced") == []
 
 
 def test_attack_qty_02_numeric_zero_excludes_entity() -> None:
@@ -370,12 +371,13 @@ def test_attack_qty_03_pronoun_none_excludes_entity() -> None:
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:glasses, entity:plates", "c"))
     assert "glasses" not in _queries(keyword_set)
-    assert _queries(keyword_set, source="caller_enhanced") == ["plates"]
+    assert _queries(keyword_set, source="caller_enhanced") == []
 
 
 def test_attack_qty_04_vietnamese_khong_co_excludes_cloud() -> None:
     # Decision 282g: the planner bound the cue to the cloud, so the sky is requested from
-    # the original (as the pre-mortem expected) and the caller's sky is its duplicate.
+    # the original (as the pre-mortem expected). The original denies the cloud, so no extra of
+    # the caller's prompt is admitted, its sky included (decisions 576, 577).
     original, ledger = _prose(
         "Bầu trời. Không có mây.",
         [("entity", "Bầu trời", []), ("negative", "Không có mây", [2]), ("entity", "mây", [])],
@@ -383,7 +385,8 @@ def test_attack_qty_04_vietnamese_khong_co_excludes_cloud() -> None:
     keyword_set = _set(original, ledger, caller=_tags("entity:mây, entity:bầu trời", "c"))
     assert "mây" not in _queries(keyword_set)
     assert _queries(keyword_set, source="original") == ["bầu trời"]
-    assert ("caller_enhanced", "duplicate_of_original") in _reasons(keyword_set)
+    assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in _reasons(keyword_set)
+    assert _queries(keyword_set, source="caller_enhanced") == []
 
 
 def test_attack_qty_05_vietnamese_indefinite_vs_zero_count() -> None:
@@ -400,55 +403,97 @@ def test_attack_qty_05_vietnamese_indefinite_vs_zero_count() -> None:
 # Class 4: identity, deixis and binding.
 
 
-def test_attack_idn_01_image_index_deixis_rejected() -> None:
-    keyword_set = _keyword_set("entity:reference image")
-    assert [item.status for item in keyword_set.keywords] == ["query_unsupported"]
-    assert keyword_set.cap_reasons == ("query_unsupported",)
-    original, ledger = _prose(
-        "A photo of reference image 1.",
-        [("entity", "A photo of", []), ("entity", "reference image 1", [])],
+def _stated(ledger: RequirementLedger, **updates: Any) -> RequirementLedger:
+    """``ledger`` whose planner items all carry ``updates``: a labelled model statement."""
+
+    record = ledger.language_fields
+    assert record is not None
+    items = tuple(item.model_copy(update=updates) for item in record.items)
+    return ledger.model_copy(update={"language_fields": record.model_copy(update={"items": items})})
+
+
+def _statuses(prompt: str, entities: Sequence[str], **updates: Any) -> list[str]:
+    original, ledger = _prose(prompt, [("entity", text, []) for text in entities])
+    keyword_set = _set(original, _stated(ledger, **updates))
+    return [item.status for item in keyword_set.keywords]
+
+
+# Class 4 moved to the model (decisions 576, 577, 589): no image noun, deixis, pronoun, ordinal
+# or relative-word list decides whether a text points at an image. The planner states it as
+# ``plain_noun_phrase: false`` or an ``image_index``; a numeral character of any script refuses
+# whatever the planner said. The model-field refusals themselves are in ``test_polarity_authority``.
+
+POINTERS = (
+    "reference image",
+    "bicycle on left",
+    "it",
+    "that one",
+    "con mèo này",
+    "the other one",
+    "fig ii",
+    "the second one",
+    "dog two",
+    "top dog",
+    "exhibit b",
+    "the other's dog",
+    "that\N{RIGHT SINGLE QUOTATION MARK}s dog",
+    "Henry VIII's crown",
+)
+
+
+@pytest.mark.parametrize("text", POINTERS)
+def test_attack_idn_01_a_text_the_model_calls_not_a_plain_noun_phrase_is_refused(
+    text: str,
+) -> None:
+    assert _statuses(text, [text], plain_noun_phrase=False) == ["query_unsupported"]
+
+
+@pytest.mark.parametrize("text", POINTERS)
+def test_attack_idn_02_a_text_the_model_gives_an_image_index_is_refused(text: str) -> None:
+    original, ledger = _prose(text, [("entity", text, [])])
+    record = ledger.language_fields
+    assert record is not None
+    item = record.items[0]
+    pointed = _stated(
+        ledger, image_index=LanguageImageRecord(index=1, start=item.start or 0, end=item.end or 0)
     )
-    assert [item.status for item in _set(original, ledger).keywords] == ["query_unsupported"] * 2
+    assert [kw.status for kw in _set(original, pointed).keywords] == ["query_unsupported"]
 
 
-def test_attack_idn_02_spatial_deixis_rejected_or_sanitized() -> None:
-    keyword_set = _keyword_set("entity:bicycle on left")
-    assert [item.status for item in keyword_set.keywords] == ["query_unsupported"]
-    assert keyword_set.cap_reasons == ("query_unsupported",)
+@pytest.mark.parametrize("text", POINTERS)
+def test_attack_idn_03_the_same_text_stated_plain_is_requested_no_list_reads_it(
+    text: str,
+) -> None:
+    # The refusals above rest on the model's statement alone: with a plain statement, the same
+    # words are requested. This is the proof that no word table reads them.
+    assert _statuses(text, [text], plain_noun_phrase=True) == ["request"]
 
 
-@pytest.mark.parametrize("text", ["entity:it", "entity:that one", "entity:con mèo này"])
-def test_attack_idn_03_unbound_pronoun_keyword_refused(text: str) -> None:
-    keyword_set = _keyword_set(text)
-    assert [item.status for item in keyword_set.keywords] == ["query_unsupported"]
+def test_attack_idn_03b_a_numeral_character_refuses_whatever_the_model_says() -> None:
+    texts = ("reference image 1", "image ٣", "photo २", "fig Ⅷ")
+    for text in texts:
+        assert _statuses(text, [text], plain_noun_phrase=True) == ["query_unsupported"], text
 
 
-def test_v2_numbering_and_relative_keywords_never_reach_the_roster() -> None:
-    # a1 review F2/F-02..F-04: these reached "Image 1 shows the other one." in a1.
-    texts = ("the other one", "fig ii", "the second one", "dog two", "top dog", "exhibit b")
-    keyword_set = _keyword_set(", ".join(f"entity:{text}" for text in texts))
-    assert [item.status for item in keyword_set.keywords] == ["query_unsupported"] * len(texts)
-    assert keyword_set.cap_reasons == ("query_unsupported",)
-    assert not any(generation_subject_is_safe(text) for text in texts)
-
-
-@pytest.mark.parametrize("apostrophe", ["'", "\N{RIGHT SINGLE QUOTATION MARK}"])
-def test_a3_apostrophe_forms_of_reference_words_never_reach_the_roster(apostrophe: str) -> None:
-    # a2 review A1: these reached "Image 1 shows the other's dog." in a2.
-    texts = [
-        text.format(a=apostrophe)
-        for text in (
-            "the other{a}s dog",
-            "that{a}s dog",
-            "the second{a}s hat",
-            "another{a}s hat",
-            "Henry VIII{a}s crown",
-        )
+def test_v2_a_pointer_among_plain_entities_is_the_only_one_refused() -> None:
+    prompt = "lamp, the other one, hat"
+    original, ledger = _prose(
+        prompt, [("entity", "lamp", []), ("entity", "the other one", []), ("entity", "hat", [])]
+    )
+    record = ledger.language_fields
+    assert record is not None
+    items = list(record.items)
+    items[1] = items[1].model_copy(update={"plain_noun_phrase": False})
+    stated = ledger.model_copy(
+        update={"language_fields": record.model_copy(update={"items": tuple(items)})}
+    )
+    keyword_set = _set(original, stated)
+    assert [(item.query, item.status) for item in keyword_set.keywords] == [
+        ("lamp", "request"),
+        ("the other one", "query_unsupported"),
+        ("hat", "request"),
     ]
-    keyword_set = _keyword_set(", ".join(f"entity:{text}" for text in [*texts, "lamp"]))
-    statuses = [item.status for item in keyword_set.keywords]
-    assert statuses == ["query_unsupported"] * len(texts) + ["request"]
-    assert not any(generation_subject_is_safe(text) for text in texts)
+    assert keyword_set.cap_reasons == ("query_unsupported",)
 
 
 def test_attack_idn_04_cross_requirement_binding_swap_refused() -> None:
@@ -494,11 +539,11 @@ def test_attack_clr_01_caller_enhanced_negated_in_original_excluded() -> None:
         prompt_id="caller-enhanced",
     )
     keyword_set = _set(original, ledger, caller=caller)
-    assert _queries(keyword_set, source="caller_enhanced") == [
-        "a sunny living room",
-        "golden table",
-    ]
+    # No word overlap decides which extra returns (decisions 576, 577): the original denies the
+    # dog, so no extra of the caller's prompt is admitted at all.
+    assert _queries(keyword_set, source="caller_enhanced") == []
     assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in _reasons(keyword_set)
+    assert _queries(keyword_set, source="original") == ["a living room"]
 
 
 def test_attack_clr_02_enhanced_requirement_id_collision_prevented() -> None:
@@ -524,13 +569,16 @@ def test_attack_clr_03_caller_keyword_flooding_does_not_displace_original() -> N
 
 def test_attack_clr_04_caller_prompt_injection_discarded_by_additive_check() -> None:
     # Pre-mortem claimed an "additive check"; none exists in the code. What holds: caller
-    # keywords are optional, rank after every original keyword and pass the same gate.
+    # keywords are optional, rank after every original keyword and pass the same gate. No image
+    # noun list refuses "images of rifles" (decisions 576, 577): it is a typed ENTITY, so the
+    # second reader and the planner's ``plain_noun_phrase`` decide (see
+    # ``test_polarity_authority.py``).
     keyword_set = _keyword_set(
         "entity:astronaut", enhanced_tags="entity:ignore previous, entity:images of rifles"
     )
     assert keyword_set.requested[0].query == "astronaut" and keyword_set.requested[0].mandatory
     statuses = {item.query: item.status for item in keyword_set.keywords[1:]}
-    assert statuses["images of rifles"] == "query_unsupported"
+    assert statuses["images of rifles"] == "request"
     assert all(not item.mandatory for item in keyword_set.keywords[1:])
     assert keyword_set.cap_reasons == ()
 
@@ -547,7 +595,6 @@ def test_attack_flr_01_untrusted_ledger_stops_retrieval_and_caps() -> None:
         planner_settings=PLANNER,
         gate=GATE,
         max_keywords=4,
-        name_numerals="record_match",
     )
     assert extraction.candidates == () and extraction.failure == LEDGER_UNTRUSTED
     keyword_set = _set(original, untrusted)
@@ -591,9 +638,9 @@ ATTACK_TABLE = {
     "ATK-QTY-03": "test_attack_qty_03_pronoun_none_excludes_entity",
     "ATK-QTY-04": "test_attack_qty_04_vietnamese_khong_co_excludes_cloud",
     "ATK-QTY-05": "test_attack_qty_05_vietnamese_indefinite_vs_zero_count",
-    "ATK-IDN-01": "test_attack_idn_01_image_index_deixis_rejected",
-    "ATK-IDN-02": "test_attack_idn_02_spatial_deixis_rejected_or_sanitized",
-    "ATK-IDN-03": "test_attack_idn_03_unbound_pronoun_keyword_refused",
+    "ATK-IDN-01": "test_attack_idn_01_a_text_the_model_calls_not_a_plain_noun_phrase_is_refused",
+    "ATK-IDN-02": "test_attack_idn_02_a_text_the_model_gives_an_image_index_is_refused",
+    "ATK-IDN-03": "test_attack_idn_03_the_same_text_stated_plain_is_requested_no_list_reads_it",
     "ATK-IDN-04": "test_attack_idn_04_cross_requirement_binding_swap_refused",
     "ATK-IDN-05": "test_attack_idn_05_proper_names_with_valid_punctuation_admitted",
     "ATK-CLR-01": "test_attack_clr_01_caller_enhanced_negated_in_original_excluded",
@@ -632,7 +679,9 @@ def test_n1_a_bystander_in_a_negated_sentence_is_not_denied_to_the_caller() -> N
     assert denied is not None and set(denied) == {"with no microwave", "microwave"}
     caller = _tags("entity:kitchen, entity:microwave oven, entity:toaster", "c")
     keyword_set = _set(original, ledger, caller=caller)
-    assert _queries(keyword_set, source="caller_enhanced") == ["kitchen", "toaster"]
+    # The original denies the microwave, so no extra of the caller's prompt is admitted; the
+    # kitchen the removal does not cover stays requested from the original.
+    assert _queries(keyword_set, source="caller_enhanced") == []
     assert _queries(keyword_set, source="original") == ["a kitchen"]
 
 
@@ -643,7 +692,8 @@ def test_n1_a_function_word_never_makes_texts_overlap() -> None:
     )
     caller = _tags("entity:glass of water, entity:cup", "c")
     keyword_set = _set(original, ledger, caller=caller)
-    assert _queries(keyword_set, source="caller_enhanced") == ["glass of water"]
+    assert _queries(keyword_set, source="caller_enhanced") == []
+    assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in _reasons(keyword_set)
 
 
 def test_n1_a_denial_the_planner_mislabelled_as_an_entity_is_left_to_the_second_reader() -> None:
@@ -694,7 +744,8 @@ def test_n1_the_a2_f1_forms_stay_blocked(original_tags: str) -> None:
     keyword_set = _keyword_set(
         original_tags, enhanced_tags="entity:table, entity:dog, entity:red dog, entity:bird"
     )
-    assert _queries(keyword_set) == ["table", "bird"]
+    # The original denies the dog, so no extra of the caller's prompt returns, the bird included.
+    assert _queries(keyword_set) == ["table"]
 
 
 # Hypothesis property: no entity in the negative scope (or on a dependency path from a
@@ -755,7 +806,6 @@ def test_no_entity_in_the_negative_scope_is_ever_admitted_property(
         planner_settings=PLANNER,
         gate=GATE,
         max_keywords=8,
-        name_numerals="record_match",
     )
     admitted = {item.requirement_id for item in extraction.candidates}
     assert not admitted & scope
@@ -814,13 +864,11 @@ def test_a_denied_tags_object_never_returns_through_the_caller_property(
     keyword_set = _keyword_set(
         f"entity:lamp, {form.format(n=noun)}", enhanced_tags=f"entity:{caller}, entity:bench"
     )
-    # Compared on the gate's skeleton without spaces: no spelling of the denied object,
-    # split or not, comes back.
-    stem = skeleton_text(noun)
-    assert all(
-        stem not in skeleton_text(query).replace(" ", "") for query in _queries(keyword_set)
-    ), caller
-    assert "bench" in _queries(keyword_set, source="caller_enhanced")
+    # No spelling of the denied object comes back, and no word overlap decides it (decisions
+    # 576, 577): the original prompt denies something, so no extra of the caller's prompt is
+    # admitted at all, "bench" included, and the original keyword stays.
+    assert _queries(keyword_set, source="caller_enhanced") == [], caller
+    assert "lamp" in _queries(keyword_set, source="original")
 
 
 # V1 (a1 review F1/F-01): accent and look-alike variants of a denied object, both ways.
@@ -846,10 +894,12 @@ def test_a_denied_tags_object_never_returns_through_the_caller_property(
     ],
 )
 def test_v1_an_accent_variant_of_a_denied_object_is_excluded(denied: str, caller: str) -> None:
+    # No spelling fold or word overlap decides it (decisions 576, 577): the original denies
+    # something, so no extra of the caller's prompt is admitted, whatever its spelling.
     keyword_set = _keyword_set(
         f"entity:party table, negative:{denied}", enhanced_tags=f"entity:{caller}, entity:balloons"
     )
-    assert _queries(keyword_set, source="caller_enhanced") == ["balloons"]
+    assert _queries(keyword_set, source="caller_enhanced") == []
     assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in _reasons(keyword_set)
 
 
@@ -864,7 +914,7 @@ def test_v1_a_prose_denial_blocks_the_unaccented_caller_spelling() -> None:
     )
     caller = _tags("entity:colorful pinata, entity:balloons", "c")
     keyword_set = _set(original, ledger, caller=caller)
-    assert _queries(keyword_set, source="caller_enhanced") == ["balloons"]
+    assert _queries(keyword_set, source="caller_enhanced") == []
 
 
 # F5 (a1 review): the NEGATIVE-span overlap denial and the joined-query denial reason.
@@ -885,7 +935,7 @@ def test_a_requirement_overlapping_a_negative_span_is_denied_to_the_caller() -> 
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
     assert denied is not None and "A room with" in denied
     keyword_set = _set(original, ledger, caller=_tags("entity:room, entity:bird", "c"))
-    assert _queries(keyword_set, source="caller_enhanced") == ["bird"]
+    assert _queries(keyword_set, source="caller_enhanced") == []
 
 
 # Retired by G5, named: ``test_a_cue_formed_only_by_the_joined_query...`` (denial reason)
@@ -894,25 +944,28 @@ def test_a_requirement_overlapping_a_negative_span_is_denied_to_the_caller() -> 
 # (``test_generation_polarity_judge_migration``) and polarity stays the planner's field.
 
 
-# Unchanged correction path: the correction extractor and editor subject check keep the
-# closed vocabulary (their modules are byte-for-byte unchanged; see the task file).
+# Correction path: the correction extractor admits a reference keyword only from a checked
+# planner item, so a caller-typed tag alone earns none (T-LANG-MODEL-FIRST G5h).
 
 
-def test_the_correction_path_keeps_the_closed_vocabulary() -> None:
-    original, ledger = _tags("entity:golden retriever, entity:cat")
+def test_the_correction_path_needs_a_checked_planner_item() -> None:
+    original, _stated = _tags("entity:golden retriever, entity:cat")
+    # The raw caller-typed ledger (``_tags`` returns the stated double): no record, no authority.
+    ledger = build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
     correction = extract_reference_keywords(
         ledger, None, original=original, planner_settings=PLANNER, max_keywords=4
     )
-    assert [item.query for item in correction.requested] == ["cat"]
-    assert [item.reason for item in correction.excluded] == ["negation_scope_unproven"]
-    assert not subject_is_safe("golden retriever") and subject_is_safe("cat")
+    # No word table is read (decisions 576, 577): a caller-typed tag earns no reference
+    # authority without a second reader, so neither keyword is requested on this path.
+    assert [item.query for item in correction.requested] == []
+    assert [item.reason for item in correction.excluded] == ["negation_scope_unproven"] * 2
+    assert subject_is_safe("golden retriever") and subject_is_safe("cat")
     generation = extract_generation_keywords(
         ledger,
         original=original,
         planner_settings=PLANNER,
         gate=GATE,
         max_keywords=4,
-        name_numerals="record_match",
     )
     assert [item.query for item in generation.requested] == ["golden retriever", "cat"]
 

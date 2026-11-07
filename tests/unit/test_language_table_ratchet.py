@@ -24,8 +24,19 @@ REGISTRY = ROOT / "tests" / "fixtures" / "language_table_registry.json"
 # B6 (the enhancer states its image references) deleted 3 lists / 34 entries:
 # 89 -> 86, 1988 -> 1954.
 # G5g (negation-blind concept route) deleted 10 lists / 221 entries: 86 -> 76, 1954 -> 1733.
-MAX_LANGUAGE_LISTS = 76
-MAX_LANGUAGE_ENTRIES = 1733
+# G5h (gate tables, auto reference, image nouns) deleted 14 source lists / 196 entries and the
+# keyword_gate.json data file (its removal needs the PM ``git rm``): the counts are now measured.
+# G5i (name key retired, structure-name list deleted) deleted 2 lists / 60 entries: 59 -> 57,
+# 1518 -> 1458 (measured from the registry).
+# G2k (count grammar and numeral tables deleted) deleted 42 lists / 839 entries: 57 -> 15,
+# 1458 -> 619 (measured from the registry).
+# G2m (the dead multiplier list of the removed English numeral reader) deleted 1 list / 15
+# entries: 15 -> 14, 619 -> 604 (measured from the registry; the PM ``git rm`` of
+# ``numerals.json`` and its ``data_files`` row lowers the lists to 13).
+# G7d (``closed_grammar`` and the placement and count grammar deleted, ``numerals.json`` row
+# removed) deleted the last 14 lists / 604 entries: 14 -> 0, 604 -> 0 (measured from the registry).
+MAX_LANGUAGE_LISTS = 0
+MAX_LANGUAGE_ENTRIES = 0
 JUSTIFIED = {"protocol-bound", "artifact-bound", "safety-bound", "non-language"}
 RESIDUAL_PREFIX = "residual-"
 

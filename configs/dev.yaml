@@ -663,6 +663,7 @@ editor:
     # none, so the pipeline keeps zero negative embeddings; off in every profile.
     negative_prompt: null
     max_queue_depth: 16
+    concurrency_mode: micro_batch
     max_batch_size: 2
     max_concurrent_requests: 2
     # R2 WP12-B1: served HTTP arrival gaps measured 0-46 ms (15.6 ms Windows clock tick); 10 ms batched 1 of 6 rounds.
@@ -856,6 +857,7 @@ editor:
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
+      concurrency_mode: micro_batch
       max_batch_size: 2
       max_concurrent_requests: 2
       # R2 WP12-B2: served HTTP arrival gaps measured 15-31 ms (3 of 3 rounds batched);
@@ -1008,6 +1010,7 @@ editor:
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
+      concurrency_mode: micro_batch
       max_batch_size: 2
       max_concurrent_requests: 2
       # R2 WP12-B2: served HTTP arrival gaps measured 0-32 ms (2 of 2 rounds batched);
@@ -1498,8 +1501,8 @@ requirement_planner:
     max_output_tokens: 8192
 # C2 (user decisions 123, 124b): Qwen proposes a footprint for an object a
 # requirement adds, and the application validates it before any edit. Development
-# values: the closed grammar places one object (safety invariant I1), at most 90 s
-# per call plus one repair. Automatic vlm_reading places every object kind of the
+# values: human F4 places one object kind (one reply, one attested total), at most 90 s
+# per call plus one repair. Automatic ADD places every object kind of the
 # plan (decisions 278, 282b), each further call admitted only while it fits the
 # 720 s planning stage, else refused as placement_deadline_exceeded (Q4).
 # policy.placement_approval stays review_required: proposal-only work may spend this
@@ -1508,6 +1511,9 @@ requirement_planner:
 placement_planning:
   enabled: true
   max_placements_per_audit: 1
+  # D6, provisional (decision 273 style, uncalibrated): about 16 short keep and
+  # must-not-appear items; it must stay inside the VLM context of one slot.
+  max_placement_context_bytes: 4096
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.2
@@ -2170,7 +2176,6 @@ generation_pipeline:
       [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
       malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
       armenian, gurmukhi]
-    name_numerals: record_match
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that
@@ -2292,6 +2297,11 @@ count_verification:
   sam:
     max_count: 127
     timeout_seconds: 300.0
+    verbatim_languages: [en]  # claims wholly in these tags are sent as written (SAM takes English)
+    concept_timeout_seconds: 30.0  # the English-concept call: SAM takes English only (G2j)
+    concept_copy_max_distance: 1  # entity_copy_v2 edit distance
+    concept_provider_id: local  # local | claude | gemini
+    concept_max_calls_per_job: null  # null = unlimited (decision 457)
 correction:
   # Decision 378: a job with no trusted plan may still try one best-effort editor call.
   # Declared in every profile; takes effect with R3-ALWAYS-IMAGE B3b-2.
@@ -2417,16 +2427,9 @@ correction:
       max_aspect: 4.0
       # R-195: "a second mug" adds one object when exactly one mug is visible.
       ordinal_requests: true
-      # Decision 282d: the placement call reads the count from the original prompt in
-      # any language, cross-checked over every numeral system; closed_grammar keeps
-      # the English count grammar.
-      count_reading: vlm_reading
       # Decision 282b: several object kinds are added in one editor call; sequential
       # runs one pass per kind and needs correction.references.multipass enabled.
       multi_kind_mode: one_pass
-      # D6, provisional (decision 273 style, uncalibrated): about 16 short keep and
-      # must-not-appear items; it must stay inside the VLM context of one slot.
-      max_placement_context_bytes: 4096
       review_page_enabled: true
       review_page_name: add-review.html
       # R-255: declared explicitly (formerly an omitted optional key, left out of digests).
@@ -2640,11 +2643,12 @@ correction:
       max_passes: 2
       object_overflow_policy: refuse
       pass_timeout_seconds: 60.0
-    # R3-ADD-OPTIONS option 4: word_list (default) proves keyword negation with the
-    # closed word list; vlm asks the audit-stage VLM once per job in any language
+    # R3-ADD-OPTIONS option 4: ledger (default) takes keyword polarity from the planner's
+    # checked item (needs requirement_planner.language_fields.mode: required, else every
+    # keyword is unproven); vlm asks the audit-stage VLM once per job in any language
     # (needs mode auto and timeout_seconds; an unknown or failed reply refuses).
     negation_judgement:
-      mode: word_list
+      mode: ledger
       timeout_seconds: null
     knowledge: null
 

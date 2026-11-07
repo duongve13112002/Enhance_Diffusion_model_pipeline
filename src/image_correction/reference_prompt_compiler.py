@@ -83,39 +83,18 @@ RECORDED_PROMPT_IDS: Final = ROUTE_PROMPT_IDS - {
 
 # Protocol-bound limit: the same UTF-8 allocation bound as the V06 compiler.
 _MAX_PROMPT_UTF8_BYTES: Final = 262_144
-# English ordinal words that discriminate references whose subject nouns collide
-# (protocol-bound). They cover every contract-legal reference count (MAX_REFERENCES).
-_UNIT_ORDINALS: Final = (
-    "first",
-    "second",
-    "third",
-    "fourth",
-    "fifth",
-    "sixth",
-    "seventh",
-    "eighth",
-    "ninth",
-)
-_TEEN_ORDINALS: Final = (
-    "tenth",
-    "eleventh",
-    "twelfth",
-    "thirteenth",
-    "fourteenth",
-    "fifteenth",
-    "sixteenth",
-    "seventeenth",
-    "eighteenth",
-    "nineteenth",
-)
-_TENS: Final = ("twenty", "thirty", "forty", "fifty", "sixty")
-_TENS_ORDINALS: Final = ("twentieth", "thirtieth", "fortieth", "fiftieth", "sixtieth")
 _ARTICLES: Final = frozenset({"a", "an", "the"})
 
 # Recognised image-index conventions: <imageN>, "image N", "img N", "picture N" and
 # "reference N" (case-insensitive, after NFKC and removal of format characters). The
 # digit run is bounded so that a hostile number cannot exceed int() conversion limits;
 # a longer run still matches its first digits and is still refused.
+# Classification (G7a, scan 15): ``<imageN>``, ``Picture N`` and ``image N`` are protocol-bound,
+# the compiler's own ``_tag`` styles, so a text that already holds one collides with the roster
+# the code will add. ``img``, ``reference`` and the plural forms are NOT tags the code emits:
+# they are an English-only superset kept as a guard for a caller prompt that has no model
+# statement (``image_references`` states indexes in any language); narrowing it would weaken
+# that refusal, so it stays a residual named in the G7a report for the PM to decide.
 _INDEX_TOKEN: Final = re.compile(
     r"<\s*image\s*(\d{1,9})\s*>"
     r"|(?<![a-z0-9])(?:images?|imgs?|pictures?|references?)\s*#?\s*(\d{1,9})",
@@ -147,6 +126,10 @@ _OUTCOMES: Final = "Required outcomes:"
 _CHANGES: Final = "Changes:"
 _USE_LINE: Final = "Use {ITEMS}."
 _USE_ITEM: Final = "the {NAME} from {TAG}"
+# Discriminator of references whose subject nouns collide: a digit in parentheses, never a
+# word, so no language table is needed. The parenthesis keeps a noun such as "picture" from
+# reading as an image-index token ("picture 1" / "picture #1" would).
+_DISCRIMINATOR: Final = "{NOUN} ({ORDER})"
 _OPTIONAL: Final = " (optional)"
 _INDEXED_KEEP: Final = "Keep these unchanged in {CANVAS}:"
 _PLAIN_KEEP: Final = "Keep these unchanged in the image:"
@@ -183,6 +166,7 @@ _SHARED_TEMPLATE: Final = (
     _CHANGES,
     _USE_LINE,
     _USE_ITEM,
+    _DISCRIMINATOR,
     _OPTIONAL,
     *_ROLE_PHRASES.values(),
 )
@@ -541,7 +525,7 @@ def _tag(style: str, index: int, *, start: bool = False) -> str:
 
 
 def _named_references(request: EditRequest) -> tuple[_NamedReference, ...]:
-    """Name each sent reference by its subject; collide-only ordinals discriminate."""
+    """Name each sent reference by its subject; collide-only digit markers discriminate."""
 
     nouns: list[str] = []
     for reference in request.references:
@@ -561,7 +545,7 @@ def _named_references(request: EditRequest) -> tuple[_NamedReference, ...]:
         name = noun
         if totals[key] > 1:
             seen[key] += 1
-            name = f"{_ordinal(seen[key])} {noun}"
+            name = _DISCRIMINATOR.format(NOUN=noun, ORDER=seen[key])
         role = getattr(reference, "role", None)
         role_phrase = _ROLE_PHRASES.get(role) if isinstance(role, ReferenceRole) else None
         if role_phrase is None:
@@ -577,7 +561,7 @@ def _named_references(request: EditRequest) -> tuple[_NamedReference, ...]:
                 allowed=tuple(reference.allowed_transfers),
             )
         )
-    # A discriminated name can equal another subject verbatim ("hat", "hat", "first hat");
+    # A discriminated name can equal another subject verbatim ("hat", "hat", "hat (1)");
     # two references with one name would make the text ambiguous, so that is refused.
     final = [item.name.casefold() for item in named]
     if len(set(final)) != len(final):
@@ -585,23 +569,6 @@ def _named_references(request: EditRequest) -> tuple[_NamedReference, ...]:
             "reference_discriminator_unavailable", "discriminated reference names collide"
         )
     return tuple(named)
-
-
-def _ordinal(number: int) -> str:
-    """Return the English ordinal word of ``number`` (1-69); larger is refused."""
-
-    tens, ones = divmod(number, 10)
-    if number >= 1 and tens == 0:
-        return _UNIT_ORDINALS[ones - 1]
-    if tens == 1:
-        return _TEEN_ORDINALS[ones]
-    if not 2 <= tens < 2 + len(_TENS):
-        raise ReferencePromptError(
-            "reference_discriminator_unavailable", "too many references share one subject noun"
-        )
-    if ones == 0:
-        return _TENS_ORDINALS[tens - 2]
-    return f"{_TENS[tens - 2]}-{_UNIT_ORDINALS[ones - 1]}"
 
 
 def _subject_noun(subject: str) -> str:

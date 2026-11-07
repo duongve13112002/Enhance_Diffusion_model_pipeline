@@ -25,6 +25,7 @@ from image_correction.config import (
     RuntimeSettings,
 )
 from image_correction.vlm_provider_ids import PINNED_LEGACY_WINDOWS
+from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT
@@ -59,6 +60,9 @@ def stack(names: tuple[str, ...] = OVERLAYS) -> dict[str, Any]:
             (ROOT / f"configs/overlays/{name}.example.yaml").read_text(encoding="utf-8")
         )
         raw = merged(raw, overlay)
+    if "claude-haiku-primary-verifier" in names:
+        # The byte-pinned 439 overlay cannot grant sam_concept: the stack runs method B off (G2k).
+        raw = relative_unverified(raw)
     # The loader enables the pipeline and picks a generator mode; the overlays leave both alone.
     raw["generation_pipeline"]["enabled"] = True
     raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (

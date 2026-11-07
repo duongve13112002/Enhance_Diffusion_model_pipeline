@@ -5,19 +5,22 @@ an ENTITY requirement that passes every positive test below. Anything else yield
 keyword, and the reason is recorded.
 
 1. The ledger's application-computed negative scope (``structural_negative_scope``: every
-   NEGATIVE requirement, its targets, overlapping spans, every segment whose structure is not
-   proven affirmative and every dependent; no word is read) does not contain it. If that
-   scope cannot be proven, no keyword is emitted at all.
+   NEGATIVE requirement, its targets, overlapping spans, every segment under a declared
+   NEGATIVE key and every dependent; no word is read and no undeclared key name is judged:
+   the planner reads the whole key path, step 4) does not contain it. If that scope cannot be
+   proven, no keyword is emitted at all.
 2. No reviewed REMOVE edit names it.
-3. No COUNT requirement that depends on it is a proven zero: a trusted exact count of zero,
-   or a count text with at least one Unicode ``Nd`` decimal number in which every such
-   number is zero (any script), is ``count_zero``. A count the closed grammar cannot read
-   (another language, "several") excludes nothing (decision 538): the count stays a
-   requirement the verifier checks, and zero or negation spelled in words is caught by steps
-   1 and 4, never by a numeral list.
-4. Every planner segment holding its span or one of its query attribute spans is proven
-   negation-free in a supported language (``auto_reference_negation``, T4); otherwise
-   ``negation_scope_unproven``, which caps the job. With a ``negation_judge`` (option 4,
+3. No COUNT requirement that depends on it is a proven zero: the planner's carried exact
+   count of zero (``language_fields.ledger_count_readings``), or a count text with at least
+   one Unicode ``Nd`` decimal number in which every such number is zero (any script), is
+   ``count_zero``. A count with no carried reading and no such digits excludes nothing
+   (decision 538): the count stays a requirement the verifier checks, which ends unverifiable
+   without its reading, and negation in words is caught by steps 1 and 4, never by a word list.
+4. The planner's checked item (``polarity_authority.polarity_decisions``, no word read:
+   decisions 576, 577) says the ENTITY is affirmative (the caller's tags or keys alone do not:
+   they type a value, not its text); a ledger without the checked record
+   (``language_fields.mode: off``) or a non-affirmative item is ``negation_scope_unproven``,
+   which caps the job. With a ``negation_judge`` (option 4,
    ``auto_reference_negation_judge``) the VLM's ``affirmed`` verdict is the proof instead:
    ``negated`` excludes the keyword, ``unknown`` is ``negation_scope_unproven``, and a
    judgement that returns no complete verdict set emits no keyword at all.
@@ -48,7 +51,6 @@ from image_correction.auto_reference_evidence import (
     MAX_STATED_TEXT_CHARACTERS,
     AutoExcludedRequirement,
 )
-from image_correction.auto_reference_negation import clause_negation_proven
 from image_correction.config import (
     KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS,
     RequirementPlannerSettings,
@@ -59,14 +61,11 @@ from image_correction.knowledge_auto_bundles import (
     letter_script_families,
     normalize_ingress_text,
 )
-from image_correction.observation_audit import trusted_count
+from image_correction.language_fields import CountReading, ledger_count_readings
+from image_correction.polarity_authority import checked_item_ok, polarity_decisions
 from image_correction.prompt_segments import PromptSegmentationError
 from image_correction.prompts import PromptEnvelope
-from image_correction.requirement_ledger import (
-    LedgerRequirement,
-    RequirementLedger,
-    planner_segments,
-)
+from image_correction.requirement_ledger import LedgerRequirement, RequirementLedger
 from image_correction.reviewed_ledger import ReviewedLedgerError, structural_negative_scope
 
 KeywordStatus = Literal["request", "query_unsupported", "keyword_limit_exceeded"]
@@ -145,7 +144,7 @@ def extract_reference_keywords(
 
     The plan contributes only its reviewed REMOVE edits; generation has no plan and
     passes ``None`` with the (normally empty) ``removed_requirement_ids``, which are
-    always added to the plan's removals. ``negation_judge`` replaces the word-list T4
+    always added to the plan's removals. ``negation_judge`` replaces the planner-item T4
     proof; it is called at most once, with every keyword that passed steps 1-3 and has
     trusted spans.
     """
@@ -158,39 +157,30 @@ def extract_reference_keywords(
     entities = [item for item in ledger.requirements if item.kind is RequirementKind.ENTITY]
     try:
         negative = structural_negative_scope(ledger, original=original, settings=planner_settings)
-        segments = planner_segments(
-            original, max_atomic_excerpt_units=planner_settings.max_atomic_excerpt_units
-        )
     except (ReviewedLedgerError, PromptSegmentationError):
         return KeywordExtraction(candidates=(), excluded=(), failure="negation_scope_unproven")
+    decisions = polarity_decisions(ledger, original, planner_settings)
+    readings = ledger_count_readings(ledger)
     removed = {
         requirement_id
         for edit in (() if plan is None else plan.edits)
         if edit.operation is EditOperationKind.REMOVE
         for requirement_id in edit.requirement_ids
     } | set(removed_requirement_ids)
-    affirmative_spans = tuple(
-        (item.source.start, item.source.end)
-        for item in ledger.requirements
-        if item.id not in negative
-        and item.source.start is not None
-        and item.source.end is not None
-        and item.source.prompt_sha256 == original.sha256
-    )
-    segment_bounds = tuple((item.start, item.end) for item in segments)
     rows: list[tuple[LedgerRequirement, Exclusion | None, _Query]] = []
     for entity in entities:
-        reason = _exclusion(entity, ledger.requirements, negative=negative, removed=removed)
+        reason = _exclusion(
+            entity, ledger.requirements, negative=negative, removed=removed, readings=readings
+        )
         query = _query(entity, ledger.requirements, original, negative)
-        # A keyword without trusted spans is never requested (query_unsupported below);
-        # one with spans is emitted only when every clause holding them is proven.
+        # A keyword without trusted spans is never requested (query_unsupported below); one
+        # with spans is emitted only when the planner's checked item says it is affirmative
+        # (no word is read: decisions 576, 577), unless the VLM judge decides instead.
         if (
             negation_judge is None
             and reason is None
             and query.spans
-            and not _clauses_proven(
-                original.raw_content, query.spans, segment_bounds, affirmative_spans
-            )
+            and not checked_item_ok(decisions.get(entity.id))
         ):
             reason = "negation_scope_unproven"
         rows.append((entity, reason, query))
@@ -266,6 +256,7 @@ def _exclusion(
     *,
     negative: frozenset[str],
     removed: set[str],
+    readings: Mapping[str, CountReading],
 ) -> Exclusion | None:
     if entity.id in negative:
         return "negated"
@@ -274,9 +265,10 @@ def _exclusion(
     for item in requirements:
         if item.kind is not RequirementKind.COUNT or entity.id not in item.depends_on:
             continue
-        # Allowlist: only a proven zero excludes; an unreadable count never does.
-        count = trusted_count(item.text, entity.text)
-        if (count is not None and count < 1) or _states_zero(item.text):
+        # Allowlist: only a proven zero excludes; a count without a carried reading never does.
+        reading = readings.get(item.id)
+        carried_zero = reading is not None and reading.basis == "total" and reading.value == 0
+        if carried_zero or _states_zero(item.text):
             return "count_zero"
     return None
 
@@ -298,31 +290,6 @@ def _states_zero(text: str) -> bool:
 
 def _decimal_value(character: str) -> int | None:
     return unicodedata.decimal(character, None)
-
-
-def _clauses_proven(
-    raw: str,
-    spans: tuple[tuple[int, int], ...],
-    segments: tuple[tuple[int, int], ...],
-    affirmative: tuple[tuple[int, int], ...],
-) -> bool:
-    """Prove every segment holding one of ``spans`` negation-free (T4); no span, no proof."""
-
-    if not spans:
-        return False
-    for start, end in spans:
-        holding = [bounds for bounds in segments if bounds[0] <= start and end <= bounds[1]]
-        if not holding:
-            return False
-        for low, high in holding:
-            local = tuple(
-                (max(span_start, low) - low, min(span_end, high) - low)
-                for span_start, span_end in affirmative
-                if span_start < high and low < span_end
-            )
-            if not clause_negation_proven(raw[low:high], local):
-                return False
-    return True
 
 
 def _query(

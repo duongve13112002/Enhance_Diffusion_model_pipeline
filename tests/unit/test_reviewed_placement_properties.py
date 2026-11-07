@@ -324,6 +324,8 @@ def test_t03_generated_state_machine_cannot_restore_rejected_or_consumed_accepta
                 self.store.artifact_root,
                 CorrectionStoreLimits(
                     busy_timeout_ms=1000,
+                    handoff_max_attempts=3,
+                    handoff_retry_backoff_seconds=0.05,
                     max_transaction_records=3,
                     max_recovery_jobs=10,
                     retention_seconds=0,
@@ -478,6 +480,8 @@ def test_t03_generated_full_w2_lifecycle_is_single_use_after_replay_cancel_and_r
                 old.artifact_root,
                 CorrectionStoreLimits(
                     busy_timeout_ms=1000,
+                    handoff_max_attempts=3,
+                    handoff_retry_backoff_seconds=0.05,
                     max_transaction_records=3,
                     max_recovery_jobs=10,
                     retention_seconds=0,

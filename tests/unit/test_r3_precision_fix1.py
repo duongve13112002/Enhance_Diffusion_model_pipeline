@@ -246,6 +246,9 @@ def test_native_bf16_admission_all_loader_routes_before_load(
             dtype="bfloat16",
             attention_backend="sdpa",
             allow_tf32=False,
+            instance_threshold=0.5,
+            mask_threshold=0.5,
+            max_response_bytes=128 * 1024 * 1024,
             vram_budget_bytes=3 << 30,
             vram_reserve_bytes=1 << 30,
             ram_budget_bytes=4 << 30,
@@ -952,6 +955,9 @@ def test_conflicting_environment_refuses_before_torch_or_model_loader(
         dtype="float32",
         attention_backend="sdpa",
         allow_tf32=False,
+        instance_threshold=0.5,
+        mask_threshold=0.5,
+        max_response_bytes=128 * 1024 * 1024,
         ram_budget_bytes=4 << 30,
     )
     loader = TransformersSam3RuntimeLoader(

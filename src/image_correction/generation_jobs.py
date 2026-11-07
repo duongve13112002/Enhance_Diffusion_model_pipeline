@@ -76,9 +76,6 @@ MAX_RECORD_BYTES: Final = 1_048_576 + MAX_CANDIDATES_PER_JOB * RECORD_BYTES_PER_
 # Protocol-bound: bound of one stored artifact (a candidate is bounded far below this by the
 # generator client's own ``max_candidate_bytes``).
 MAX_ARTIFACT_BYTES: Final = 268_435_456
-# Safety-bound: upper bound of ``max_resumes_per_job`` (the value is a setting). A crash loop spends
-# at most (1 + bound) x the per-job Claude cap before the job ends (PM ruling, decision 246 b).
-MAX_RESUMES_BOUND: Final = 10
 # Protocol-bound: the stored timestamp format (fixed width, so text order is time order).
 _TIME_FORMAT: Final = "%Y-%m-%dT%H:%M:%S.%fZ"
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -222,7 +219,7 @@ class GenerationStoreLimits:
             or not 0 < self.max_recovery_jobs <= SQLITE_COUNT_LIMIT_MAX
             or self.interruption_policy not in INTERRUPTION_POLICIES
             or type(self.max_resumes_per_job) is not int
-            or not 0 <= self.max_resumes_per_job <= MAX_RESUMES_BOUND
+            or self.max_resumes_per_job < 0
         ):
             raise ValueError("generation store limits are invalid")
 
@@ -272,11 +269,11 @@ class GenerationArtifact:
     purged_at: datetime | None
 
 
-def _resume_count(record: Mapping[str, Any]) -> int:
-    """The resumes a record already counts; a malformed value counts as exhausted."""
+def _resume_count(record: Mapping[str, Any]) -> int | None:
+    """The resumes a record already counts; ``None`` for a malformed value (exhausted)."""
 
     value = record.get("resumes", 0)
-    return value if type(value) is int and value >= 0 else MAX_RESUMES_BOUND + 1
+    return value if type(value) is int and value >= 0 else None
 
 
 def _candidate_entries(section: object) -> tuple[tuple[int, str], ...]:
@@ -888,7 +885,7 @@ class GenerationJobStore:
                         refusal = GenerationJobState.TIMED_OUT, "deadline_exceeded"
                     elif job.config_sha256 != config_sha256:
                         refusal = GenerationJobState.FAILED, "config_changed"
-                    elif resumes >= self._limits.max_resumes_per_job:
+                    elif resumes is None or resumes >= self._limits.max_resumes_per_job:
                         refusal = GenerationJobState.FAILED, "max_resumes_exceeded"
                     else:
                         refusal = None
@@ -910,6 +907,8 @@ class GenerationJobStore:
                         )
                         self._schedule_purge(connection, job_id, now, only_open=False)
                         return ResumeClaim(updated, refusal)
+                    if resumes is None:  # unreachable: a malformed count is refused above
+                        raise GenerationJobStoreError("stored_job_record_invalid")
                     claimed = self._update(
                         connection,
                         job,
@@ -1480,7 +1479,6 @@ __all__ = [
     "MAX_ARTIFACT_BYTES",
     "MAX_CANDIDATES_PER_JOB",
     "MAX_RECORD_BYTES",
-    "MAX_RESUMES_BOUND",
     "NON_TERMINAL_ORDER",
     "PURGED_KINDS",
     "RECORD_BYTES_PER_CANDIDATE",

@@ -962,8 +962,8 @@ class GitHubReleaseDownloader:
         if (
             not isinstance(self.timeout_seconds, (int, float))
             or isinstance(self.timeout_seconds, bool)
+            or not math.isfinite(self.timeout_seconds)
             or self.timeout_seconds <= 0
-            or self.timeout_seconds > 3_600
         ):
             raise ValueError("GitHub download timeout is invalid")
 

@@ -282,6 +282,7 @@ def test_sam_unload_attempts_every_dirty_owner_and_retains_failed_slot(
         batch_window_seconds=0.05,
         request_deadline_seconds=2.0,
         worker_startup_timeout_seconds=2.0,
+        max_image_pixels=16_777_216,
         worker_count=2,
         shutdown_timeout_seconds=17.25,
     )
@@ -404,6 +405,7 @@ def test_sam_close_lookup_interrupt_does_not_skip_remaining_adapters() -> None:
         batch_window_seconds=0.05,
         request_deadline_seconds=2.0,
         worker_startup_timeout_seconds=2.0,
+        max_image_pixels=16_777_216,
         worker_count=2,
         shutdown_timeout_seconds=17.25,
     )
@@ -454,6 +456,7 @@ def service_for(adapters: dict[int, Adapter]) -> Sam3ManagedService:
             batch_window_seconds=0.0,
             request_deadline_seconds=2.0,
             worker_startup_timeout_seconds=2.0,
+            max_image_pixels=16_777_216,
             worker_count=count,
             shutdown_timeout_seconds=17.25,
         ),

@@ -361,10 +361,12 @@ def test_identity_equal_to_its_entity_is_not_nested() -> None:
     assert "binding_entity_in_identity" not in issues(text, items)
 
 
-def test_atomic_limit_is_bounded_by_the_configuration_ceiling() -> None:
+def test_atomic_limit_has_a_floor_and_no_source_ceiling() -> None:
     payload = RequirementPlannerPayload.model_validate(wire([("red cup", "entity", None)]))
     original = env("red cup")
-    for bad in (0, 65, True, 4.0):
+    # Decision 315: 65 was the former source ceiling; the profile value alone bounds it now.
+    assert planner_segments(original, max_atomic_excerpt_units=65)
+    for bad in (0, -1, True, 4.0):
         with pytest.raises(ValueError, match="atomic excerpt unit limit"):
             resolve_planner_payload(
                 original,

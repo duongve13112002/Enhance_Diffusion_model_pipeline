@@ -389,7 +389,9 @@ def test_second_wait_timeout_preserves_owned_handle(project_tmp: Path) -> None:
         {"host": "0.0.0.0"},
         {"port": True},
         {"parallel_slots": 1},
-        {"parallel_slots": 17},
+        {"parallel_slots": True},
+        {"startup_timeout_seconds": 0},
+        {"probe_timeout_seconds": float("nan")},
         {"context_size": 512},
         {"mmproj_offload": 1},
     ],
@@ -404,8 +406,20 @@ def test_config_rejects_unsafe_or_coerced_settings(
         make_qwen_server_config(**values).validate(project_paths(base))  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("parallel_slots", (2, 16))
-def test_config_accepts_bounded_parallel_slots(project_tmp: Path, parallel_slots: int) -> None:
+def test_config_accepts_timeouts_above_the_former_source_ceiling(project_tmp: Path) -> None:
+    # Decision 315: a timeout is a profile value; the source no longer caps it at 600 s.
+    base = service_config(project_tmp)
+    values = {field: getattr(base, field) for field in base.__dataclass_fields__}
+    candidate = make_qwen_server_config(  # type: ignore[arg-type]
+        **(values | {"startup_timeout_seconds": 1800, "shutdown_timeout_seconds": 900})
+    )
+    assert candidate.validate(project_paths(base)).startup_timeout_seconds == 1800
+
+
+@pytest.mark.parametrize("parallel_slots", (2, 16, 32))
+def test_config_accepts_parallel_slots_from_the_floor_up(
+    project_tmp: Path, parallel_slots: int
+) -> None:
     base = service_config(project_tmp)
     values = {field: getattr(base, field) for field in base.__dataclass_fields__}
     candidate = make_qwen_server_config(  # type: ignore[arg-type]

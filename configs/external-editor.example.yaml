@@ -305,6 +305,7 @@ editor:
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     max_queue_depth: null
+    concurrency_mode: micro_batch
     max_batch_size: null
     max_concurrent_requests: 2
     batch_window_milliseconds: null

@@ -49,6 +49,7 @@ from image_correction.requirement_ledger import (
     LanguageFieldsRecord,
     LanguageImageRecord,
     LanguageItemRecord,
+    LanguageRelationRecord,
     LanguageShapeRecord,
     PlannerRequirementItem,
     RequirementLedger,
@@ -112,6 +113,18 @@ class CountReading:
 
 
 @dataclass(frozen=True, slots=True)
+class RelationReading:
+    """The model's checked relation of a RELATION item (G7b).
+
+    ``anchor`` is the reply position of the ENTITY item the model named as the anchor; it was
+    checked to sit in the item's ``depends_on`` and to be located in the prompt.
+    """
+
+    relation: str
+    anchor: int
+
+
+@dataclass(frozen=True, slots=True)
 class ItemVerdict:
     index: int
     segment: int
@@ -123,6 +136,7 @@ class ItemVerdict:
     count: CountReading | None
     image_index: int | None
     plain_noun_phrase: bool | None
+    relation: RelationReading | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,6 +317,8 @@ _FIELD_NAMES: Final = (
     "image_index",
     "image_index_quote",
     "plain_noun_phrase",
+    "relation_type",
+    "relation_anchor",
 )
 
 
@@ -444,6 +460,33 @@ def _image_problem(
     return digits_problem
 
 
+def _relation_problem(
+    item: PlannerRequirementItem,
+    items: Sequence[PlannerRequirementItem],
+    spans: Sequence[tuple[int, int] | None],
+    span: tuple[int, int] | None,
+) -> tuple[str | None, RelationReading | None]:
+    """Check the relation fields of one item by position; structure only, no word is read.
+
+    Both fields or neither; only a RELATION item states them; the anchor is an item of the same
+    reply that the item lists in ``depends_on`` (the payload validator already admits only ENTITY
+    items there) and is located in the prompt.
+    """
+
+    if item.relation_type is None and item.relation_anchor is None:
+        return None, None
+    if item.relation_type is None or item.relation_anchor is None:
+        return "relation_incomplete", None
+    if item.kind is not RequirementKind.RELATION:
+        return "relation_on_wrong_kind", None
+    anchor = item.relation_anchor
+    if anchor >= len(items) or item.depends_on is None or anchor not in item.depends_on:
+        return "relation_anchor_not_participant", None
+    if span is None or spans[anchor] is None:
+        return "relation_anchor_not_located", None
+    return None, RelationReading(item.relation_type, anchor)
+
+
 def _missing_index_problem(
     item: PlannerRequirementItem, index_heads: Collection[str]
 ) -> str | None:
@@ -514,6 +557,7 @@ def evaluate_fields(
         reasons: list[str] = []
         quote_span: tuple[int, int] | None = None
         count: CountReading | None = None
+        relation: RelationReading | None = None
         status = FieldStatus.OK
         if item.polarity is None:
             status = FieldStatus.ABSENT
@@ -570,6 +614,9 @@ def evaluate_fields(
             problem = _image_problem(item, raw, span, max_quote_characters, window)
             if problem:
                 reasons.append(problem)
+        problem, relation = _relation_problem(item, items, spans, span)
+        if problem:
+            reasons.append(problem)
         missing = _missing_index_problem(item, index_heads)
         if missing:
             reasons.append(missing)
@@ -589,6 +636,7 @@ def evaluate_fields(
                 count,
                 item.image_index,
                 item.plain_noun_phrase,
+                relation,
             )
         )
     _refuse_duplicate_conflicts(items, verdicts)
@@ -632,6 +680,7 @@ def _refuse_duplicate_conflicts(
                     old.count,
                     old.image_index,
                     old.plain_noun_phrase,
+                    old.relation,
                 )
 
 
@@ -820,7 +869,31 @@ def _image_record(
     )
 
 
-def _item_record(verdict: ItemVerdict, segment_starts: Mapping[int, int]) -> LanguageItemRecord:
+def _relation_record(
+    verdict: ItemVerdict, verdicts: Sequence[ItemVerdict], segment_starts: Mapping[int, int]
+) -> LanguageRelationRecord | None:
+    """The checked relation of an item that is fully ``ok`` and located, with its anchor's span in
+    the prompt, else none (fail closed)."""
+
+    reading = verdict.relation
+    if reading is None or verdict.status is not FieldStatus.OK or verdict.reasons:
+        return None
+    if verdict.span is None or not 0 <= reading.anchor < len(verdicts):
+        return None
+    anchor = verdicts[reading.anchor]
+    base = segment_starts.get(anchor.segment)
+    if anchor.span is None or base is None:
+        return None
+    return LanguageRelationRecord(
+        relation=reading.relation,  # type: ignore[arg-type]  # checked against the wire enum upstream
+        anchor_start=base + anchor.span[0],
+        anchor_end=base + anchor.span[1],
+    )
+
+
+def _item_record(
+    verdict: ItemVerdict, segment_starts: Mapping[int, int], verdicts: Sequence[ItemVerdict]
+) -> LanguageItemRecord:
     """One item's stored verdict. The span is kept for every located item (whatever its status),
     so a refused or negative item can still deny the keyword it covers."""
 
@@ -835,6 +908,7 @@ def _item_record(verdict: ItemVerdict, segment_starts: Mapping[int, int]) -> Lan
         count=_count_record(verdict, segment_starts),
         image_index=_image_record(verdict, segment_starts),
         plain_noun_phrase=verdict.plain_noun_phrase,
+        relation=_relation_record(verdict, verdicts, segment_starts),
         polarity=verdict.polarity,  # type: ignore[arg-type]  # checked against the wire enum upstream
         start=None if bounds is None else bounds[0],
         end=None if bounds is None else bounds[1],
@@ -858,7 +932,9 @@ def ledger_record(
     return LanguageFieldsRecord(
         max_quote_characters=max_quote_characters,
         language=evaluation.language,
-        items=tuple(_item_record(verdict, starts) for verdict in evaluation.items),
+        items=tuple(
+            _item_record(verdict, starts, evaluation.items) for verdict in evaluation.items
+        ),
         shapes=tuple(
             LanguageShapeRecord(segment=segment, shape=shape.value)
             for segment, shape in sorted(evaluation.shapes.items())
@@ -925,6 +1001,58 @@ def ledger_count_readings(ledger: RequirementLedger) -> Mapping[str, CountReadin
             found[requirement.id] = CountReading(
                 hit.basis, hit.value, hit.value_high, hit.unit, hit.digit_bound, hit.noun_quote
             )
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerRelation:
+    """A RELATION requirement's checked relation and the id of its anchor ENTITY requirement."""
+
+    relation: str
+    anchor_id: str
+
+
+def ledger_relation_readings(ledger: RequirementLedger) -> Mapping[str, LedgerRelation]:
+    """The model's checked relation of every RELATION requirement it can be bound to, by id.
+
+    Binding is by position, as for ``ledger_count_readings``: exactly one item with a checked
+    relation whose span overlaps the requirement's source span, and exactly one ENTITY requirement
+    whose source span overlaps the item's anchor span. No record, an unplaced requirement, no or
+    several items, or no or several anchor entities give no reading: the relation is then
+    unestablished and is never read from words.
+    """
+
+    record = ledger.language_fields
+    if record is None:
+        return {}
+    found: dict[str, LedgerRelation] = {}
+    for requirement in ledger.requirements:
+        start, end = requirement.source.start, requirement.source.end
+        if requirement.kind is not RequirementKind.RELATION or start is None or end is None:
+            continue
+        hits = [
+            item.relation
+            for item in record.items
+            if item.relation is not None
+            and item.start is not None
+            and item.end is not None
+            and item.start < end
+            and start < item.end
+        ]
+        if len(hits) != 1:
+            continue
+        relation = hits[0]
+        anchors = [
+            entity
+            for entity in ledger.requirements
+            if entity.kind is RequirementKind.ENTITY
+            and entity.source.start is not None
+            and entity.source.end is not None
+            and entity.source.start < relation.anchor_end
+            and relation.anchor_start < entity.source.end
+        ]
+        if len(anchors) == 1:
+            found[requirement.id] = LedgerRelation(relation.relation, anchors[0].id)
     return found
 
 

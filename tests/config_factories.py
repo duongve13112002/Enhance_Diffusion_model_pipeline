@@ -27,8 +27,10 @@ from image_correction.config import (
     GpuSharingSettings,
     ManagedServiceApiSettings,
     RuntimeSettings,
+    ScalingSettings,
     SegmentationSettings,
     ServiceTlsSettings,
+    SignalsSettings,
     VisionSettings,
 )
 from image_correction.correction_api import CorrectionApiLimits, create_correction_app
@@ -649,6 +651,12 @@ def make_runtime_settings(**kwargs: Any) -> RuntimeSettings:
     """Build a full single-host profile that declares ``execution`` like a committed one."""
 
     kwargs.setdefault("execution", make_execution_settings())
+    # Test-owned values: the type has no defaults (G9b); a committed profile declares both.
+    kwargs.setdefault("scaling", ScalingSettings(max_replicas=1))
+    kwargs.setdefault(
+        "signals",
+        SignalsSettings(retry_after_seconds=5, metrics_enabled=False, ready_public=False),
+    )
     return RuntimeSettings(**kwargs)
 
 

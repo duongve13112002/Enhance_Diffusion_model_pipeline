@@ -192,7 +192,8 @@ def test_a_missing_identity_key_is_refused(key: str) -> None:
         {"identity": {"num_beams": 0}},
         {"identity": {"num_beams": 1.0}},
         {"identity": {"allow_tf32": "false"}},
-        {"identity": {"family": "t5"}},
+        {"identity": {"family": "T5 !"}},
+        {"identity": {"family": ""}},
         {"identity": {"revision": "main"}},
         {"allow_download": True},
         {"manifest_sha256": "abc"},
@@ -333,6 +334,8 @@ def test_a_pickle_in_the_manifest_or_the_snapshot_is_refused(
         {"manifest_sha256": "a" * 64},
         {"identity": {"revision": "0" * 40}},
         {"identity": {"model": "nrl-ai/vn-diacritic-small"}},
+        # A well-formed family the pin does not name is a profile value the snapshot refuses.
+        {"identity": {"family": "t5"}},
     ],
 )
 def test_a_profile_off_the_pinned_identity_is_refused(project_tmp: Path, changes: Any) -> None:

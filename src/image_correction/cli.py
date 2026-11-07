@@ -84,7 +84,6 @@ from .knowledge_runtime import (
     assemble_embedding_service_settings,
 )
 from .knowledge_server import TrustedGatewayIntegrationRequiredError, serve_curator_service
-from .language_tables import configure_language_data_root_if_present
 from .llama_build import LlamaBuildConfig, LlamaBuildError, LlamaSourceBuilder
 from .local_editor import LocalEditorError
 from .managed_service_server import (
@@ -289,6 +288,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sam3_smoke.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
     sam3_smoke.add_argument("--fixture-dir", type=Path, required=True)
     sam3_smoke.add_argument("--output-dir", type=Path, required=True)
+    sam3_smoke.add_argument("--resource-cadence-seconds", type=float, required=True)
 
     sam3_serve = subparsers.add_parser(
         "sam3-serve",
@@ -1149,6 +1149,7 @@ def _sam3_live_smoke(args: argparse.Namespace) -> int:
             resolved,
             fixture_directory=args.fixture_dir,
             output_directory=args.output_dir,
+            resource_cadence_seconds=args.resource_cadence_seconds,
         )
     except (ConfigurationError, OSError, Sam3LiveSmokeError, ValueError):
         print(json.dumps({"status": "failed", "reason": "sam3_live_smoke"}))
@@ -2354,8 +2355,6 @@ def main(
     """Run one bounded command without starting a long-lived service."""
 
     args = _build_parser().parse_args(argv)
-    if getattr(args, "project_root", None) is not None:
-        configure_language_data_root_if_present(args.project_root)
     if args.command == "embedding-live-smoke" and args.confirm_live:
         from .resources import TorchPrecisionError, initialize_owned_torch_precision
 

@@ -26,7 +26,6 @@ def _refused(error: Exception, subject: str) -> int:
 
 def command_run(args: argparse.Namespace) -> int:
     from image_correction.count_qualification import CountQualificationError, load_set
-    from image_correction.language_tables import configure_language_data_root
     from image_correction.paths import ProjectPaths
     from image_correction.sam_count_dump import load_source_report
     from image_correction.sam_count_dump_records import DumpError, read_dump
@@ -48,7 +47,6 @@ def command_run(args: argparse.Namespace) -> int:
         paths = ProjectPaths(args.project_root)
         loaded = load_sweep_profile(paths, args.config)
         profile = loaded.profile
-        configure_language_data_root(args.project_root)
         step = f"count set {profile.inputs.count_set}"
         count_set = load_set(paths, profile.inputs.count_set)
         step = f"source report {profile.inputs.source_report}"

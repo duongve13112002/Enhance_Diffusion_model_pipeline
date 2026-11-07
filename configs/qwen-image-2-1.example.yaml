@@ -432,6 +432,7 @@ editor:
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     max_queue_depth: 16
+    concurrency_mode: micro_batch
     max_batch_size: 2
     max_concurrent_requests: 2
     batch_window_milliseconds: 10
@@ -829,7 +830,6 @@ generation_pipeline:
       [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
       malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
       armenian, gurmukhi]
-    name_numerals: record_match
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that

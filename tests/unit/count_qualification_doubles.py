@@ -22,8 +22,8 @@ from image_correction.config import RuntimeSettings
 from image_correction.count_observation import (
     CountBound,
     CountDirection,
-    application_change,
     attested_total,
+    change_of,
     observe_count,
 )
 from image_correction.count_qualification import (
@@ -175,17 +175,28 @@ class ScriptedVerifier:
         source, observed = self.truth[request.candidate.descriptor.sha256]
         observed = self.lies.get(key, self.lies.get(claim, observed))
         entities = tuple(row.count_entities)
+        # The request row carries the registered checked reading (no word of the claim is read).
+        checked = None if row.count_reading is None else row.count_reading.as_reading()
         if row.count_source:
-            change = application_change(claim, entities)
+            change = change_of(claim, entities, fields=True, reading=checked)
             assert change is not None
             reading = observe_count(
-                claim, CountBound.RELATIVE, abs(change), observed, entities, source=source
+                claim,
+                CountBound.RELATIVE,
+                abs(change),
+                observed,
+                entities,
+                source=source,
+                fields=True,
+                reading=checked,
             )
         else:
             (reference,) = request.count_source_references or (None,)
             assert reference is None
-            requested = _total(claim, entities)
-            reading = observe_count(claim, CountBound.EXACT, requested, observed, entities)
+            requested = _total(claim, entities, checked)
+            reading = observe_count(
+                claim, CountBound.EXACT, requested, observed, entities, fields=True, reading=checked
+            )
         matched = reading.typed and reading.direction is CountDirection.MATCH
         status = self.status(claim) or (
             RequirementStatus.SATISFIED if matched else RequirementStatus.VIOLATED
@@ -222,8 +233,8 @@ class ScriptedVerifier:
         return VerificationReport(payload=payload, provenance=provenance)
 
 
-def _total(claim: str, entities: tuple[str, ...]) -> int:
-    total = attested_total(claim, entities, entities)
+def _total(claim: str, entities: tuple[str, ...], checked: Any) -> int:
+    total = attested_total(claim, entities, fields=True, reading=checked)
     assert total is not None
     return total
 
@@ -243,13 +254,23 @@ def write_case_images(root: Path, cases: list[dict[str, Any]]) -> dict[str, tupl
     return truth
 
 
-def cups_case(index: int, *, source: int = 2, candidate: int = 3) -> dict[str, Any]:
-    """A test-only case: totals N-1, N, N+1 and the relative claims N and N+1."""
+def label(text: str, kind: str, expected: int) -> dict[str, Any]:
+    """One registered claim label of a ``/3`` set (test-only)."""
 
-    claims = [f"{candidate - 1} cups", f"{candidate} cups", f"{candidate + 1} cups"]
+    return {"text": text, "kind": kind, "expected_total": expected}
+
+
+def cups_case(index: int, *, source: int = 2, candidate: int = 3) -> dict[str, Any]:
+    """A test-only case: totals N-1, N, N+1 and the relative claims N and N+1.
+
+    The claims are registered ``/3`` labels (kind and expected total are user data, no grammar).
+    """
+
+    totals = (candidate - 1, candidate, candidate + 1)
+    claims = [label(f"{total} cups", "total", total) for total in totals]
     for total in (candidate, candidate + 1):
         if total - source > 0:
-            claims.append(f"add {total - source} more cups")
+            claims.append(label(f"add {total - source} more cups", "relative", total))
     return {
         "case_id": f"case-{index:03d}",
         "language": "en",
@@ -309,7 +330,7 @@ def bound_settings(
     documents = [cups_case(index) for index in range(cases)]
     truth = write_case_images(root, documents)
     count_set = CountVerifierSet.model_validate(
-        {"schema_version": "count-verifier-set/1", "set_id": "test-set", "cases": documents}
+        {"schema_version": "count-verifier-set/3", "set_id": "test-set", "cases": documents}
     )
     thresholds = {"min_cases": 1, "max_false_attestations": 0, "confidence": 0.95}
     pinned = with_block(

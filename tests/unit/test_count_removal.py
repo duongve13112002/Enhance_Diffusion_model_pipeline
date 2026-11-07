@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import example, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from PIL import Image
 from pydantic import ValidationError
@@ -27,12 +27,7 @@ from image_correction.audit_plan import (
     RequirementStatus,
 )
 from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation, QwenAuditService
-from image_correction.count_observation import (
-    CountBound,
-    CountDirection,
-    count_check_status,
-    observe_count,
-)
+from image_correction.count_observation import CountBound, CountDirection
 from image_correction.count_removal import (
     COUNT_REMOVAL_SELECT_REVISION,
     CountRemovalError,
@@ -40,13 +35,13 @@ from image_correction.count_removal import (
     CountRemovalTask,
     bind_selection,
     parse_selection,
-    removal_task,
     render_selection_prompt,
     selection_schema,
 )
 from image_correction.masking import combine_masks, validate_mask_png
 from image_correction.observation_audit import (
     COUNT_REMOVAL_EDIT_REVISION,
+    COUNT_REMOVAL_QUOTE_REVISION,
     OBSERVATION_AUDIT_REVISION,
     EditProposal,
     assemble_audit_plan,
@@ -59,6 +54,14 @@ from image_correction.sam3_contracts import PixelBox, SamCandidate
 from image_correction.vlm_prompts import ImageManifestEntry, VlmPromptRenderer
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
+from tests.support.field_readings import (
+    change_reading,
+    count_check_status,
+    fielded_ledger,
+    observe_count,
+    removal_task,
+    total_reading,
+)
 from tests.unit.test_edit_batching import examples
 from tests.unit.test_missing_object_placement import (
     SAT,
@@ -455,22 +458,6 @@ def test_trigger_reads_ledger_text_only() -> None:
         (T1_PROMPT, "two cups", 1, "cups", 1, "count_removal_not_surplus"),
         (T1_PROMPT, "two cups", 1, "cups", 0, "count_removal_not_surplus"),
         (T1_PROMPT, "two cups", 1, "mugs", 3, "count_removal_count_mismatch"),
-        (
-            "at least two cups, the red cup on the table",
-            "at least two cups",
-            1,
-            "cups",
-            3,
-            "count_removal_count_untyped",
-        ),
-        (
-            "two or three cups, the red cup on the table",
-            "two or three cups",
-            1,
-            "cups",
-            4,
-            "count_removal_count_untyped",
-        ),
     ],
 )
 def test_trigger_refuses_unquantified_negative_lenient(
@@ -505,60 +492,45 @@ def test_t2_edit_form_removes_the_named_number_of_a_larger_set() -> None:
         "ERASE 1 OF THE CUPS.",
     ],
 )
-def test_t2_accepts_only_the_closed_removal_form(text: str) -> None:
+def test_t2_takes_its_k_from_a_removed_reading_whatever_the_wording(text: str) -> None:
+    # Decisions 576, 577: no wording is matched; the planner's ``removed`` reading is the k.
     prompt = f"{text}, the red cup on the table"
-    assert task_for(count_plan(t2_ledger(prompt, text), prompt)).selection_count == 1
+    plan = count_plan(t2_ledger(prompt, text), prompt)
+    readings = {plan.requirements[0].id: change_reading(-1)}
+    task = removal_task(
+        plan,
+        COUNT_REGION,
+        sam_candidates(column_masks(3)),
+        width=SIDE,
+        height=SIDE,
+        readings=readings,
+    )
+    assert task.selection_count == 1
 
 
 @pytest.mark.parametrize(
-    "text,target",
+    "reading",
     [
-        # Disagreeing, missing and other-language numerals.
-        ("Remove two of the 5 cups", "cups"),
-        ("Remove some of the cups", "cups"),
-        ("Remove zwei of the cups", "cups"),
-        # A numeral that may state a total, not how many go (wrong-authorization class).
-        ("Keep 1 cup only", "cup"),
-        ("make it 1 cups", "cups"),
-        ("leave one of the cups", "cups"),
-        ("remove all but one of the cups", "cups"),
-        # Another target, a wider noun phrase or trailing words.
-        ("remove one of the mugs", "cups"),
-        ("remove one of the two cups", "cups"),
-        ("remove one of the cups on the left", "cups"),
-        ("remove of the 1 cups", "cups"),
-        # One numeral, but the phrase narrows the SAM target: never a subset of "cups".
-        ("remove one of the red cups", "cups"),
+        pytest.param(None, id="no_reading"),
+        pytest.param(total_reading(1), id="a_total_not_a_removal"),
+        pytest.param(change_reading(1), id="an_addition"),
+        pytest.param(change_reading(-2), id="another_amount_than_the_plan_k"),
     ],
 )
-def test_t2_refuses_every_other_wording(text: str, target: str) -> None:
-    prompt = f"{text}, the red cup on the table"
-    plan = count_plan(t2_ledger(prompt, text), prompt, target=target)
-    assert refusal(plan) == "count_removal_count_untyped"
-
-
-_WORDS = ("remove", "take", "away", "get", "rid", "of", "the", "one", "1", "cups", "keep", "all")
-
-
-@given(words=st.lists(st.sampled_from(_WORDS), min_size=1, max_size=7))
-# Pinned near-misses: a non-numeral in the numeral slot and words before the target.
-@example(words=["remove", "all", "of", "the", "cups"])
-@example(words=["remove", "the", "cups"])
-@example(words=["remove", "one", "the", "cups"])
-@example(words=["take", "away", "1", "all", "cups"])
-def test_t2_grammar_is_a_closed_allowlist_property(words: list[str]) -> None:
-    # Decision 130: the T2 grammar (the closed removal forms ``application_change`` reads
-    # with a negative change) accepts exactly the enumerated forms.
-    from image_correction.count_observation import application_change
-
-    forms = {
-        (*verb, numeral, *partitive, "cups")
-        for verb in (("remove",), ("take", "away"), ("get", "rid", "of"))
-        for numeral in ("one", "1")
-        for partitive in (("of", "the"), ("of",), ())
-    }
-    change = application_change(" ".join(words), ("cups",))
-    assert (change is not None and change < 0) is (tuple(words) in forms)
+def test_t2_refuses_a_reading_that_does_not_state_its_removal(reading: Any) -> None:
+    # Wrong-authorization class: only a removed reading of exactly the plan's k may authorize.
+    plan = count_plan(t2_ledger(), T2_PROMPT)
+    readings = {} if reading is None else {plan.requirements[0].id: reading}
+    with pytest.raises(CountRemovalError) as caught:
+        removal_task(
+            plan,
+            COUNT_REGION,
+            sam_candidates(column_masks(3)),
+            width=SIDE,
+            height=SIDE,
+            readings=readings,
+        )
+    assert caught.value.code in {"count_removal_count_untyped", "count_removal_count_mismatch"}
 
 
 def test_task_refuses_invalid_plan_state_and_inputs() -> None:
@@ -588,9 +560,11 @@ def test_task_refuses_invalid_plan_state_and_inputs() -> None:
 
 
 def test_remove_count_is_offered_only_for_a_readable_non_negative_number() -> None:
-    ledger = make_ledger(
-        "two cups, no spoons, some plates",
-        [("count", "two cups"), ("negative", "no spoons"), ("count", "some plates")],
+    ledger = fielded_ledger(
+        make_ledger(
+            "two cups, no spoons, some plates",
+            [("count", "two cups"), ("negative", "no spoons"), ("count", "some plates")],
+        )
     )
     assert remove_count_offered(ledger, 0, count_removal=True)
     assert not remove_count_offered(ledger, 0, count_removal=False)
@@ -862,7 +836,8 @@ def _invocation(root: Path, name: str, extra_calls: int = 1) -> AuditInvocation:
         request=request,
         source_image=source,
         change_kind_ceiling=UNGATED_CHANGE_KINDS,
-        trusted_requirement_ledger=t1_ledger(),
+        # Test-only: a ledger minted with the planner's checked count of "two cups".
+        trusted_requirement_ledger=fielded_ledger(t1_ledger()),
     )
 
 
@@ -888,6 +863,8 @@ def _audit_calls(remove_count: object = 1) -> list[str]:
             "target": "cups",
             "operation": "remove",
             "remove_count": remove_count,
+            # A fielded ledger asks the target's source words with the number (G2h).
+            "target_quote": "cups",
         }
     }
     return [json.dumps(observed), json.dumps(proposed)]
@@ -898,7 +875,8 @@ def test_service_audit_offers_remove_count_and_assembles_a_count_plan(project_tm
     execution = _service(project_tmp, transport, LIMITS).audit(_invocation(project_tmp, "f2-audit"))
     assert len(transport.calls) == 2  # no placement call rides with a counted removal
     edit_call = json.dumps(transport.calls[1]["messages"])
-    assert COUNT_REMOVAL_EDIT_REVISION in edit_call and "remove_count" in edit_call
+    # A fielded ledger asks the number with the target's quote: the quote revision.
+    assert COUNT_REMOVAL_QUOTE_REVISION in edit_call and "remove_count" in edit_call
     region = next(item for item in execution.plan.regions if item.id == COUNT_REGION)
     assert (region.selection.value, region.selection_count) == ("count", 1)
     assert execution.plan.schema_version == "0.7"
@@ -907,7 +885,7 @@ def test_service_audit_offers_remove_count_and_assembles_a_count_plan(project_tm
 def test_service_audit_without_f2_keeps_the_v01_edit_call(project_tmp: Path) -> None:
     calls = _audit_calls()
     proposed = json.loads(calls[1])
-    del proposed["r0"]["remove_count"]
+    del proposed["r0"]["remove_count"], proposed["r0"]["target_quote"]
     transport = ScriptedTransport([calls[0], json.dumps(proposed)])
     execution = _service(project_tmp, transport, None).audit(_invocation(project_tmp, "f2-off"))
     edit_call = json.dumps(transport.calls[1]["messages"])

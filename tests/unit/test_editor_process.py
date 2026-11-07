@@ -438,9 +438,15 @@ def test_process_ram_budget_is_explicit_and_bounded(project_root: Path) -> None:
     }
 
     assert EditorProcessConfig(**values, max_process_rss_bytes=8 << 30).max_process_rss_bytes
-    for invalid in (True, (1 << 30) - 1, (512 << 30) + 1):
+    # Decision 315: no source ceiling; a host with more RAM than the former 512 GiB cap is valid.
+    assert EditorProcessConfig(**values, max_process_rss_bytes=1024 << 30).max_process_rss_bytes
+    for invalid in (True, (1 << 30) - 1):
         with pytest.raises(ValueError, match="RAM budget"):
             EditorProcessConfig(**values, max_process_rss_bytes=invalid)  # type: ignore[arg-type]
+    for threads in (0, True):
+        with pytest.raises(ValueError, match="positive"):
+            EditorProcessConfig(**{**values, "cpu_threads": threads})  # type: ignore[arg-type]
+    assert EditorProcessConfig(**{**values, "cpu_threads": 512}).cpu_threads == 512
 
 
 def test_process_ram_watchdog_enforces_the_configured_tree_limit(
@@ -665,9 +671,11 @@ def test_editor_completed_batch_records_startup_and_inference_durations(
 
 def test_editor_process_config_rejects_invalid_startup_budget(project_root: Path) -> None:
     config = FixtureProcess(project_root).config
-    for invalid in (0.0, -1.0, float("inf"), float("nan"), 3_601.0, True):
+    for invalid in (0.0, -1.0, float("inf"), float("nan"), True):
         with pytest.raises(ValueError, match="time limits"):
             replace(config, startup_timeout_seconds=invalid)
+    # Decision 315: a deadline above the former one-hour source ceiling is the profile's choice.
+    assert replace(config, startup_timeout_seconds=7_200.0).startup_timeout_seconds == 7_200.0
 
 
 @pytest.fixture

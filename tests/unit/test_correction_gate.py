@@ -78,6 +78,9 @@ class UnusedQwenProvider:
         model_id="qwen35-2b",
         deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
         production_eligible=True,
+        structured_repair=False,
+        cloud_first=False,
+        local_runtime=True,
     )
 
     async def complete(self, **_kwargs: object) -> PlannerProviderCompletion:

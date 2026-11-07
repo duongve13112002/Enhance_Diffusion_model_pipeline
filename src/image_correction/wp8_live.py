@@ -2513,7 +2513,7 @@ def _case_grounding(run: FrozenRun, case_id: str) -> wp8_grounding.CaseGrounding
         job_state=record.state,
         reason_code=record.reason_code,
         placement_codes=codes,
-        # The review-required initial phase extracts no V08 proposal; the gate records
+        # The review-required initial phase extracts no placement proposal; the gate records
         # that as a reachability limit, never as a pass.
         proposal=None,
         annotation=annotation,

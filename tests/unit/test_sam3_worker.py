@@ -78,6 +78,8 @@ def launch_config(root: Path) -> dict[str, object]:
     adapter = asdict(
         Sam3AdapterConfig(
             allow_tf32=False,
+            instance_threshold=0.5,
+            mask_threshold=0.5,
             snapshot_path=root / "models/sam3",
             device="cpu",
             dtype="float32",

@@ -100,6 +100,9 @@ def descriptor(*, model_id: str = GEMINI_FLASH_LITE_PLANNER_MODEL) -> PlannerPro
         model_id=model_id,
         deployment_mode=PlannerDeploymentMode.CLOUD_HOSTED,
         production_eligible=True,
+        structured_repair=True,
+        cloud_first=True,
+        local_runtime=False,
         credential_ref="gemini-service-key",
     )
 

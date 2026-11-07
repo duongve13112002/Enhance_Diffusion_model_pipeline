@@ -393,9 +393,9 @@ class CorrectionStoreLimits(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     busy_timeout_ms: StrictInt = Field(gt=0)
-    # Configurable defaults for injected stores; deployment profiles declare both.
-    handoff_max_attempts: StrictInt = Field(default=3, ge=1)
-    handoff_retry_backoff_seconds: StrictFloat = Field(default=0.05, gt=0.0, allow_inf_nan=False)
+    # Required: the deployment profile declares both (no source default, decision 315).
+    handoff_max_attempts: StrictInt = Field(ge=1)
+    handoff_retry_backoff_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_transaction_records: StrictInt = Field(gt=0)
     max_recovery_jobs: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
     retention_seconds: StrictInt = Field(ge=0)

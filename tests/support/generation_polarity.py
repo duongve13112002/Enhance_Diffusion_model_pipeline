@@ -10,7 +10,7 @@ evidence: the reply and the judge are doubles that never speak for a model.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from image_correction.audit_plan import RequirementKind
@@ -19,6 +19,8 @@ from image_correction.generation_reference_verification import VerifierReply
 from image_correction.language_fields import attach_language_record
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import (
+    LanguageFieldsRecord,
+    LanguageItemRecord,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
@@ -96,6 +98,41 @@ def carry(
         ledger, payload, original, max_quote_characters=FIELDS_QUOTE_LIMIT
     )
     return carried.model_copy(update={"planner_attempts": (planner_attempt(),)})
+
+
+def stated_ledger(
+    ledger: RequirementLedger, *, negative_texts: Collection[str] = ()
+) -> RequirementLedger:
+    """``ledger`` plus a labelled planner record: every requirement has one checked item stating
+    its polarity and a plain noun phrase, produced by the double's one listed attempt.
+
+    A NEGATIVE requirement, or one whose text is in ``negative_texts``, is stated negative, as a
+    served planner would state the polarity of a denial typed as an ENTITY; every other item is
+    affirmative. The correction path earns authority only from such an item (decisions 576,
+    589); a ledger a caller typed by tags, keys or JSON does not. The statement is the double's,
+    never a model's.
+    """
+
+    items = tuple(
+        LanguageItemRecord(
+            item=index,
+            segment=0,
+            status="ok",
+            polarity=(
+                "negative"
+                if entry.kind is RequirementKind.NEGATIVE or entry.text in negative_texts
+                else "affirmative"
+            ),
+            start=entry.source.start,
+            end=entry.source.end,
+            plain_noun_phrase=True,
+        )
+        for index, entry in enumerate(ledger.requirements)
+    )
+    record = LanguageFieldsRecord(max_quote_characters=FIELDS_QUOTE_LIMIT, items=items, shapes=())
+    return ledger.model_copy(
+        update={"language_fields": record, "planner_attempts": (planner_attempt(),)}
+    )
 
 
 def planner_items(payload: RequirementPlannerPayload) -> Sequence[PlannerRequirementItem]:

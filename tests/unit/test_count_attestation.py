@@ -42,7 +42,8 @@ from image_correction.config import (
 )
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.correction_pipeline import CorrectionPipelineResult
-from image_correction.count_observation import CountBound, CountObservation, observe_count
+from image_correction.count_observation import CountBound, CountObservation
+from tests.support.field_readings import observe_count
 
 SERVICE = "route0"
 
@@ -428,9 +429,8 @@ async def test_an_english_word_numeral_attests_like_digits(project_tmp: Path) ->
 async def test_a_text_outside_the_exact_count_grammar_keeps_g17(
     project_tmp: Path, index: int, text: str
 ) -> None:
-    # Attempt 3: the allowlist grammar already leaves the honest reading untyped ...
-    assert not observe_count(text, CountBound.EXACT, 2, 2, ("apples",)).typed
-    # ... and a forged typed reading still meets the exact count grammar of the attestation.
+    # A forged typed reading still meets the attestation: the plan carries no planner reading of
+    # this text (the ledger has no count fields), so no total is attested from its words.
     forged = observe_count("2 apples", CountBound.EXACT, 2, 2, ("apples",))
     assert forged.typed and forged.form is CountBound.EXACT
     result = counted_result("j", count=forged)
@@ -458,9 +458,7 @@ async def test_a_text_outside_the_exact_count_grammar_keeps_g17(
 async def test_a_count_of_another_noun_than_the_bound_entity_keeps_g17(
     project_tmp: Path, index: int, text: str
 ) -> None:
-    # Attempt 3: the allowlist grammar already leaves the honest reading untyped ...
-    assert not observe_count(text, CountBound.EXACT, 2, 2, ("apples",)).typed
-    # ... and a forged typed reading still meets the bound-noun rule of the attestation.
+    # A forged typed reading still meets the attestation (no planner reading of this text).
     forged = observe_count("2 apples", CountBound.EXACT, 2, 2, ("apples",))
     assert forged.typed and forged.form is CountBound.EXACT
     result = counted_result("j", count=forged)

@@ -1,7 +1,9 @@
 """Decision 295 F1: count observation, the application comparison and the verifier wiring.
 
 CPU only. Verifier replies are hand-written dictionaries or the labelled
-``ScriptedTransport`` double; nothing here is live inference.
+``ScriptedTransport`` double; nothing here is live inference. The count is read from the planner's
+checked reading (T-LANG-MODEL-FIRST G2k, decisions 576, 577): no test here reads a requirement's
+words through a grammar, because ``src`` has none.
 """
 
 from __future__ import annotations
@@ -10,31 +12,30 @@ import json
 from typing import Any
 
 import pytest
-from hypothesis import assume, given
+from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementKind, RequirementStatus
-from image_correction.count_claims import ClaimKind, CountClaim, read_claim
 from image_correction.count_observation import (
-    COMPARABLE_BOUNDS,
+    ClaimKind,
     CountBound,
     CountDirection,
     CountObservation,
-    application_count,
     attested_match,
     attested_total,
-    claim_agrees,
+    change_of,
     compare_count,
-    contradicts_claim,
     count_check_status,
-    is_typed,
+    noun_without_numeral,
     observe_count,
-    read_numerals,
-    text_numerals,
+    reading_agrees,
+    reading_change,
+    reading_claim,
 )
 from image_correction.generation_acceptance import build_generation_verification_request
+from image_correction.language_fields import CountReading
 from image_correction.observation_verify import (
     COUNT_REVISIONS,
     COUNT_SYSTEM_TEXT,
@@ -51,6 +52,7 @@ from image_correction.observation_verify import (
     verification_schema,
 )
 from image_correction.verification_contracts import RequirementCheck
+from tests.support.field_readings import change_reading, total_reading
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
     ScriptedTransport,
@@ -77,24 +79,35 @@ bounds = st.sampled_from(list(CountBound))
 answers = st.sampled_from(
     [RequirementStatus.SATISFIED, RequirementStatus.VIOLATED, RequirementStatus.UNVERIFIABLE]
 )
-# Test-only recorded texts of the ledger entities a count is bound to (I3).
-_NOUNS = ("apples", "mugs", "cups", "kittens")
+# Test-only fixture texts of a count requirement; the reading is registered separately.
 texts = st.sampled_from(
     [
-        "5",
         "5 apples",
-        "three",
-        "twenty one",
-        "1,200",
-        "3-4",
-        "5 or 6",
-        "五",
-        "0",
-        "1000",
+        "three apples",
+        "twenty one apples",
+        "3-4 apples",
+        "5 or 6 apples",
+        "五 apples",
+        "0 apples",
         "apples",
-        "drie",
-        "two dozen",
+        "two dozen apples",
     ]
+)
+
+
+def _at_least(value: int) -> CountReading:
+    return CountReading("at_least", value, None, "single", True)
+
+
+def _at_most(value: int) -> CountReading:
+    return CountReading("at_most", value, None, "single", True)
+
+
+readings = st.one_of(
+    st.none(),
+    st.builds(total_reading, st.integers(0, 12)),
+    st.builds(_at_least, st.integers(0, 12)),
+    st.builds(_at_most, st.integers(0, 12)),
 )
 
 
@@ -155,81 +168,83 @@ def test_property_comparison_is_the_bound_and_never_matches_without_two_numbers(
         assert direction is (CountDirection.SURPLUS if delta > 0 else CountDirection.DEFICIT)
 
 
-# --- typing against the requirement's own numerals ---------------------------------------
+# --- the planner's checked reading ----------------------------------------------------------
 
 
-def _exact(number: int | None) -> CountClaim:
-    """An exact claim of ``number``; ``None`` cites no number, so every numeral contradicts."""
-
-    return CountClaim(ClaimKind.EXACT, number, number)
+def test_the_reading_states_the_claim_and_the_change() -> None:
+    assert reading_claim(total_reading(3)).kind is ClaimKind.EXACT  # type: ignore[union-attr]
+    assert reading_claim(_at_least(2)).kind is ClaimKind.AT_LEAST  # type: ignore[union-attr]
+    assert reading_claim(_at_most(2)).kind is ClaimKind.AT_MOST  # type: ignore[union-attr]
+    # A pair, a dozen, a change, a zero or no reading is no total.
+    assert reading_claim(CountReading("total", 2, None, "dozen", False)) is None
+    assert reading_claim(change_reading(2)) is None
+    assert reading_claim(total_reading(0)) is None
+    assert reading_claim(None) is None
+    assert reading_change(change_reading(2)) == 2
+    assert reading_change(change_reading(-3)) == -3
+    assert reading_change(total_reading(2)) is None
+    assert reading_change(None) is None
 
 
 @pytest.mark.parametrize(
-    ("text", "entity", "bound", "requested", "typed", "contradicted"),
+    ("text", "entity", "bound", "requested", "reading", "typed"),
     [
-        ("5", "apples", CountBound.EXACT, 5, True, False),
-        ("五", "猫", CountBound.EXACT, 5, True, False),
-        ("5", "apples", CountBound.EXACT, 4, False, True),
-        ("5", "apples", CountBound.UNQUANTIFIED, None, False, True),
-        ("5 or 6", "apples", CountBound.EXACT, 5, False, True),
-        ("1000", "apples", CountBound.EXACT, 999, False, True),
-        # Attempt 3 (I1): the reply's form must be the claim the text reads.
-        ("5 apples", "apples", CountBound.AT_MOST, 5, False, False),
-        ("twenty-one balloons", "balloons", CountBound.AT_LEAST, 21, False, False),
-        ("at least twenty-one balloons", "balloons", CountBound.AT_LEAST, 21, True, False),
-        # Finding A: English word numerals 1..999 are read by the decision-278 grammar.
-        ("three", "mugs", CountBound.EXACT, 3, True, False),
-        ("three", "mugs", CountBound.UNQUANTIFIED, None, False, True),
-        ("twenty one balloons", "balloons", CountBound.EXACT, 21, True, False),
-        ("a hundred and one dalmatians", "dalmatians", CountBound.EXACT, 101, True, False),
-        ("Nine hundred ninety nine", "mugs", CountBound.EXACT, 999, True, False),
-        ("five", "mugs", CountBound.EXACT, 7, False, True),
-        # Attempt 3: a second numeral or noun is outside the grammar, agreeing or not.
-        ("3 and three cats", "cats", CountBound.EXACT, 3, False, False),
-        ("3 and four cats", "cats", CountBound.EXACT, 3, False, True),
-        ("two cats and three dogs", "cats", CountBound.EXACT, 2, False, True),
-        # Unreadable: never typed; a numeral another reader reads still contradicts (I2).
-        ("two dozen eggs", "eggs", CountBound.EXACT, 24, False, True),
-        ("two dozen eggs", "eggs", CountBound.EXACT, 2, False, False),
-        ("2 dozen eggs", "eggs", CountBound.EXACT, 2, False, False),
-        ("three pairs of socks", "socks", CountBound.EXACT, 3, False, False),
-        ("a third mug", "mug", CountBound.EXACT, 3, False, False),
-        ("twenty-first mug", "mug", CountBound.EXACT, 21, False, False),
-        ("three-legged stools", "stools", CountBound.EXACT, 3, False, False),
-        ("a thousand birds", "birds", CountBound.EXACT, 999, False, False),
-        ("ｔｈｒｅｅ cups", "cups", CountBound.EXACT, 3, False, False),  # noqa: RUF001
-        ("twenty 1 cups", "cups", CountBound.EXACT, 21, False, True),
-        # Finding G2: the digit stays readable beside an unreadable English part.
-        ("3 mugs on the first shelf", "mugs", CountBound.EXACT, 7, False, True),
-        ("3 mugs on the first shelf", "mugs", CountBound.EXACT, 3, False, False),
-        ("3 mugs on a couple of plates", "mugs", CountBound.EXACT, 7, False, True),
-        ("2 cats with three-legged stool", "cats", CountBound.EXACT, 7, False, True),
-        ("5 cats, half of them black", "cats", CountBound.EXACT, 7, False, True),
-        ("five cats on the first shelf", "cats", CountBound.EXACT, 7, False, True),
-        ("1,200 grains and 3 cups", "cups", CountBound.EXACT, 7, False, True),
-        # A language without a reader (Dutch) stays untyped; a German or Vietnamese numeral
-        # types with the application-read claim of its bound entity.
-        ("drei Äpfel", "Äpfel", CountBound.EXACT, 3, True, False),
-        ("drie appels", "appels", CountBound.EXACT, 3, False, False),
-        ("ba quả táo", "táo", CountBound.EXACT, 3, True, False),
-        ("1,200", "apples", CountBound.EXACT, 200, False, False),
-        ("3-4", "apples", CountBound.EXACT, 3, False, False),
-        ("2", "apples", CountBound.RELATIVE, 2, False, False),
+        ("5 apples", "apples", CountBound.EXACT, 5, total_reading(5), True),
+        # A number written as a word types through the reading and the reply's agreement.
+        ("five apples", "apples", CountBound.EXACT, 5, total_reading(5, digit_bound=False), True),
+        ("5 apples", "apples", CountBound.EXACT, 4, total_reading(5), False),
+        ("5 apples", "apples", CountBound.UNQUANTIFIED, None, total_reading(5), False),
+        ("5 apples", "apples", CountBound.AT_MOST, 5, total_reading(5), False),
+        ("at least 5 apples", "apples", CountBound.AT_LEAST, 5, _at_least(5), True),
+        # The text's own digits must be the claim's numbers (the reply is the second reader).
+        ("5 apples", "apples", CountBound.EXACT, 6, total_reading(6), False),
+        ("1000 apples", "apples", CountBound.EXACT, 999, total_reading(999), False),
+        ("3-4 apples", "apples", CountBound.EXACT, 3, total_reading(3), False),
+        # A range is never typed; a dozen or a change is no total; no reading is no typing.
+        (
+            "3-4 apples",
+            "apples",
+            CountBound.AT_LEAST,
+            3,
+            CountReading("range", 3, 4, "single", True),
+            False,
+        ),
+        (
+            "2 dozen apples",
+            "apples",
+            CountBound.EXACT,
+            2,
+            CountReading("total", 2, None, "dozen", True),
+            False,
+        ),
+        ("5 apples", "apples", CountBound.EXACT, 5, change_reading(5), False),
+        ("5 apples", "apples", CountBound.EXACT, 5, None, False),
+        ("5 apples", "apples", CountBound.RELATIVE, 5, total_reading(5), False),
+        # I3: the counted noun must occur in the text.
+        ("5 pears", "apples", CountBound.EXACT, 5, total_reading(5), False),
     ],
 )
-def test_typing_needs_every_readable_numeral_to_be_the_number(
+def test_typing_needs_the_reading_and_the_replys_agreement(
     text: str,
     entity: str,
     bound: CountBound,
     requested: int | None,
+    reading: CountReading | None,
     typed: bool,
-    contradicted: bool,
 ) -> None:
-    assert is_typed(text, bound, requested, (entity,)) is typed
-    # I3: without a bound entity nothing types.
-    assert not is_typed(text, bound, requested)
-    # A reading of its own number as the observed count.
-    assert contradicts_claim(text, _exact(requested)) is contradicted
+    observed = requested
+    record = observe_count(
+        text, bound, requested, observed, (entity,), fields=True, reading=reading
+    )
+    assert record.typed is typed
+    # I3: without a bound entity (and no noun quote) nothing types.
+    assert not observe_count(
+        text, bound, requested, observed, (), fields=True, reading=reading
+    ).typed
+    # Without planner fields nothing is read from the words (the grammar is gone).
+    assert not observe_count(text, bound, requested, observed, (entity,), reading=reading).typed
+    if typed:
+        assert reading_agrees(reading, text, bound, requested) is not None
 
 
 @given(
@@ -239,6 +254,8 @@ def test_typing_needs_every_readable_numeral_to_be_the_number(
     bound=bounds,
     requested=maybe_counts,
     observed=maybe_counts,
+    reading=readings,
+    fields=st.booleans(),
 )
 def test_property_the_count_reading_only_ever_demotes_a_satisfied_answer(
     answer: RequirementStatus,
@@ -247,437 +264,80 @@ def test_property_the_count_reading_only_ever_demotes_a_satisfied_answer(
     bound: CountBound,
     requested: int | None,
     observed: int | None,
+    reading: CountReading | None,
+    fields: bool,
 ) -> None:
-    observation = observe_count(text, bound, requested, observed, entities)
-    status = count_check_status(answer, text, observation, entities)
+    observation = observe_count(
+        text, bound, requested, observed, entities, fields=fields, reading=reading
+    )
+    status = count_check_status(answer, text, observation, entities, fields=fields, reading=reading)
     assert status in {answer, RequirementStatus.UNVERIFIABLE}
     assert _STATUS_RANK[status] >= _STATUS_RANK[answer]
     if status is RequirementStatus.SATISFIED:
-        # A pass needs one bound subject, the application's claim of the whole text that the
-        # reply agrees with, no contradicting numeral and an observed count the claim admits.
-        claim = read_claim(text, entities)
-        assert len(entities) == 1 and claim is not None and observed is not None
-        assert claim_agrees(claim, bound, requested)
-        assert not contradicts_claim(text, claim)
+        # A pass needs planner fields, a reading whose claim the reply agrees with, no
+        # contradicting digit, a bound noun and an observed count the claim admits.
+        claim = reading_agrees(reading, text, bound, requested)
+        assert fields and claim is not None and observed is not None
         assert claim.admits(observed) and observation.direction is CountDirection.MATCH
-    if attested_match(text, observation, entities):
-        assert observation.typed and observation.direction is CountDirection.MATCH
-        assert bound is CountBound.EXACT and requested == observed == attested_total(text, entities)
-
-
-# An independent English speller (test-only) for the word-numeral property.
-_SMALL = (
-    "",
-    "one",
-    "two",
-    "three",
-    "four",
-    "five",
-    "six",
-    "seven",
-    "eight",
-    "nine",
-    "ten",
-    "eleven",
-    "twelve",
-    "thirteen",
-    "fourteen",
-    "fifteen",
-    "sixteen",
-    "seventeen",
-    "eighteen",
-    "nineteen",
-)
-_TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
-
-
-def spell(number: int, *, article: bool, conjunction: bool, hyphen: bool) -> str:
-    hundreds, rest = divmod(number, 100)
-    words: list[str] = []
-    if hundreds:
-        words.append("a hundred" if article and hundreds == 1 else f"{_SMALL[hundreds]} hundred")
-        if rest and conjunction:
-            words.append("and")
-    if 0 < rest < 20:
-        words.append(_SMALL[rest])
-    elif rest:
-        tens, unit = divmod(rest, 10)
-        joint = "-" if hyphen else " "
-        words.append(_TENS[tens] + (joint + _SMALL[unit] if unit else ""))
-    return " ".join(words)
-
-
-@given(
-    number=st.integers(min_value=1, max_value=COUNT_VALUE_MAX),
-    other=counts,
-    article=st.booleans(),
-    conjunction=st.booleans(),
-    hyphen=st.booleans(),
-    capital=st.booleans(),
-    noun=st.sampled_from(["", "mugs", "red apples on the table.", "cats, each wearing a hat"]),
-)
-def test_property_an_english_word_numeral_types_its_value_and_contradicts_any_other(
-    number: int,
-    other: int,
-    article: bool,
-    conjunction: bool,
-    hyphen: bool,
-    capital: bool,
-    noun: str,
-) -> None:
-    # Finding A: every English word numeral of the reader's range (1..999) types as itself,
-    # exact and alone or before its bound noun only (attempt 3: no location or clause tail).
-    text = f"{spell(number, article=article, conjunction=conjunction, hyphen=hyphen)} {noun}"
-    text = text.strip().capitalize() if capital else text.strip()
-    entity = ("mugs",)
-    assert text_numerals(text) == (number,)
-    assert application_count(text) == number
-    assert is_typed(text, CountBound.EXACT, number, entity) is (noun in {"", "mugs"})
-    for bound in (CountBound.AT_LEAST, CountBound.AT_MOST):
-        assert not is_typed(text, bound, number, entity)
-    assert not contradicts_claim(text, _exact(number))
-    if other != number:
-        # A reading of any other number is contradicted, so a satisfied answer demotes.
-        assert contradicts_claim(text, _exact(other))
-        reading = observe_count(text, CountBound.EXACT, other, other, entity)
-        status = count_check_status(RequirementStatus.SATISFIED, text, reading, entity)
-        assert status is RequirementStatus.UNVERIFIABLE
-        assert not attested_match(text, reading, ("mugs", "red apples", "cats"))
-
-
-_UNREADABLE_PARTS = (
-    "on the first shelf",
-    "on a couple of plates",
-    "beside a three-legged stool",
-    "half of them black",
-    "near 1,200 grains",
-    "next to ｔｈｒｅｅ cups",  # noqa: RUF001
-    "a thousand times",
-    "in 3-4 rows",
-    "under the twenty-first lamp",
-)
-
-
-@given(
-    number=st.integers(min_value=1, max_value=COUNT_VALUE_MAX),
-    words=st.booleans(),
-    part=st.sampled_from(_UNREADABLE_PARTS),
-    before=st.booleans(),
-    bound=bounds,
-    requested=maybe_counts,
-    observed=counts,
-)
-def test_property_i2_an_unreadable_part_never_hides_a_readable_numeral(
-    number: int,
-    words: bool,
-    part: str,
-    before: bool,
-    bound: CountBound,
-    requested: int | None,
-    observed: int,
-) -> None:
-    # I2 (finding G2): each reader and each numeral counts on its own; the unreadable part
-    # leaves the text untyped but never removes the readable numeral's contradiction.
-    numeral = spell(number, article=False, conjunction=True, hyphen=False) if words else number
-    text = f"{part}, {numeral} mugs" if before else f"{numeral} mugs {part}"
-    reading = read_numerals(text)
-    assert number in reading.values
-    assert not reading.complete
-    assert text_numerals(text) is None and application_count(text) is None
-    # Attempt 3: the part is outside the grammar, so even its bound noun never stands.
-    observation = observe_count(text, bound, requested, observed, ("mugs",))
-    status = count_check_status(RequirementStatus.SATISFIED, text, observation, ("mugs",))
-    assert status is RequirementStatus.UNVERIFIABLE
-    assert not observation.typed
-    assert not attested_match(text, observation, ("mugs",))
-
-
-@given(text=texts, bound=st.sampled_from(sorted(COMPARABLE_BOUNDS)), observed=maybe_counts)
-def test_property_a_comparable_form_without_a_number_never_stands(
-    text: str, bound: CountBound, observed: int | None
-) -> None:
-    # Finding F-01: whatever the text, the bound has no number to compare, so no pass.
-    reading = observe_count(text, bound, None, observed)
-    assert count_check_status(RequirementStatus.SATISFIED, text, reading) is (
-        RequirementStatus.UNVERIFIABLE
-    )
-    with pytest.raises(ValidationError, match="count"):
-        RequirementCheck(requirement_id="req_a", status="satisfied", evidence="e", count=reading)
-
-
-_S, _U = RequirementStatus.SATISFIED, RequirementStatus.UNVERIFIABLE
-
-
-@pytest.mark.parametrize(
-    ("text", "entity", "bound", "requested", "observed", "expected"),
-    [
-        ("5", "apples", CountBound.EXACT, 5, 5, _S),
-        ("5", "apples", CountBound.EXACT, 5, 7, _U),
-        ("5", "apples", CountBound.EXACT, 5, None, _U),
-        ("5", "apples", CountBound.EXACT, 4, 4, _U),
-        ("5", "apples", CountBound.UNQUANTIFIED, None, 5, _U),
-        ("three", "mugs", CountBound.EXACT, 3, 3, _S),
-        ("three", "mugs", CountBound.EXACT, 3, 4, _U),
-        ("three", "mugs", CountBound.UNQUANTIFIED, None, 3, _U),
-        # F-03: a comparable form without a number never stands.
-        ("three", "mugs", CountBound.EXACT, None, 3, _U),
-        # F-01: no readable numeral to contradict; the missing number alone demotes.
-        ("drie", "mugs", CountBound.EXACT, None, 3, _U),
-        ("apples", "apples", CountBound.AT_LEAST, None, 3, _U),
-        ("apples", "apples", CountBound.AT_MOST, None, 0, _U),
-        # Attempt 3: a text without a claim (no number, a relative form) is never compared.
-        ("drie", "mugs", CountBound.UNQUANTIFIED, None, 3, _U),
-        ("2", "mugs", CountBound.RELATIVE, 2, 6, _U),
-        ("2", "mugs", CountBound.RELATIVE, 2, 2, _U),
-        # Finding A: a misread English word numeral is contradicted.
-        ("five", "mugs", CountBound.EXACT, 7, 7, _U),
-        # Attempt 3 (I1): the application compares the observed count with its own claim.
-        ("at least 3 mugs", "mugs", CountBound.AT_LEAST, 3, 5, _S),
-        ("at least 3 mugs", "mugs", CountBound.AT_LEAST, 3, 3, _S),
-        ("at least 3 mugs", "mugs", CountBound.AT_LEAST, 3, 2, _U),
-        ("at least 3 mugs", "mugs", CountBound.EXACT, 3, 3, _U),
-        ("at most 3 mugs", "mugs", CountBound.AT_MOST, 3, 1, _S),
-        ("at most 3 mugs", "mugs", CountBound.AT_MOST, 3, 4, _U),
-        ("3 mugs", "mugs", CountBound.AT_LEAST, 3, 3, _U),
-        ("3 mugs", "mugs", CountBound.AT_LEAST, 7, 7, _U),
-        # Finding G2: "3" read and counted as 7 never stands beside an unreadable part.
-        ("3 mugs on the first shelf", "mugs", CountBound.EXACT, 7, 7, _U),
-        ("3 mugs on a couple of plates", "mugs", CountBound.EXACT, 7, 7, _U),
-        ("2 cats with three-legged stool", "cats", CountBound.EXACT, 7, 7, _U),
-        ("5 cats, half of them black", "cats", CountBound.EXACT, 7, 7, _U),
-        # Attempt 3: a location tail is outside the grammar even where the numbers agree.
-        ("3 mugs on the first shelf", "mugs", CountBound.EXACT, 3, 3, _U),
-        # Residual G3: the pronoun "one" is read as 1, so this reading never stands.
-        ("three cats, one of them black", "cats", CountBound.EXACT, 3, 3, _U),
-    ],
-)
-def test_a_satisfied_answer_stands_only_on_a_consistent_count(
-    text: str,
-    entity: str,
-    bound: CountBound,
-    requested: int | None,
-    observed: int | None,
-    expected: RequirementStatus,
-) -> None:
-    observation = observe_count(text, bound, requested, observed, (entity,))
-    assert count_check_status(_S, text, observation, (entity,)) is expected
-    # I3: without the bound entity nothing stands.
-    assert count_check_status(_S, text, observe_count(text, bound, requested, observed)) is _U
-
-
-def _attests(
-    text: str,
-    bound: CountBound,
-    requested: int | None,
-    observed: int | None,
-    entity: str,
-    entity_names: tuple[str, ...] = (),
-) -> bool:
-    reading = observe_count(text, bound, requested, observed, (entity,))
-    return attested_match(text, reading, (entity,), entity_names)
+    if attested_match(text, observation, entities, fields=fields, reading=reading):
+        assert fields and observation.typed and observation.direction is CountDirection.MATCH
+        total = attested_total(text, entities, fields=fields, reading=reading)
+        assert bound is CountBound.EXACT and requested == observed == total
 
 
 def test_attested_match_needs_a_typed_exact_match() -> None:
-    assert _attests("5 apples", CountBound.EXACT, 5, 5, "apples")
-    assert _attests("three mugs", CountBound.EXACT, 3, 3, "mugs")
-    assert _attests("there are exactly 4 cups.", CountBound.EXACT, 4, 4, "cups")
-    assert not _attests("drei Becher", CountBound.EXACT, 3, 3, "Becher")
-    # Finding B: a lenient bound the reply chose is a match, but never attested.
-    assert not _attests("3 mugs", CountBound.AT_LEAST, 3, 5, "mugs")
-    assert not _attests("3 mugs", CountBound.AT_MOST, 3, 1, "mugs")
-    assert not _attests("5 apples", CountBound.EXACT, 5, 6, "apples")
-    assert not _attests("5 apples", CountBound.EXACT, 5, None, "apples")
-    assert not attested_match("5 apples", None, ("apples",))
-    # Attempt 3: the decision-278 grammar still reads a location tail on a ledger entity,
-    # but the allowlist leaves the reading untyped, so it never attests.
-    text = "3 mugs on the table"
-    assert attested_total(text, ("mugs",), ("the table",)) == 3
-    assert not observe_count(text, CountBound.EXACT, 3, 3, ("mugs",)).typed
-    assert not _attests(text, CountBound.EXACT, 3, 3, "mugs", ("the table",))
+    entities = ("apples",)
+    reading = total_reading(2)
 
-
-# Finding G1: comparators, negations and other languages, each reply an exact match of 2.
-_UNATTESTED = (
-    "fewer than 2 apples",
-    "more than two apples",
-    "not two apples",
-    "höchstens 2 Äpfel",
-    "at least 3 mugs",
-    "no more than 2 apples",
-    "up to two apples",
-    "two apples or fewer",
-    "two or more apples",
-    "almost two apples",
-    "two apples at most",
-    "two more apples",
-    "2 or 3 apples",
-    "the cat has 2 kittens",
-)
-
-
-@pytest.mark.parametrize("text", _UNATTESTED)
-def test_a_text_the_grammar_rejects_never_attests(text: str) -> None:
-    assert attested_total(text, _NOUNS) is None
-    for number in {*read_numerals(text).values, 2}:
-        for noun in _NOUNS:
-            assert not _attests(text, CountBound.EXACT, number, number, noun)
-
-
-_COMPARATORS = (
-    "fewer than",
-    "less than",
-    "more than",
-    "greater than",
-    "at least",
-    "at most",
-    "no more than",
-    "no fewer than",
-    "not",
-    "never",
-    "up to",
-    "under",
-    "over",
-    "about",
-    "almost",
-    "nearly",
-    "höchstens",
-    "mindestens",
-    "không quá",
-)
-
-
-@given(
-    number=st.integers(min_value=1, max_value=COUNT_VALUE_MAX),
-    words=st.booleans(),
-    lead=st.sampled_from(_COMPARATORS),
-    noun=st.sampled_from(["apples", "red mugs", "Äpfel", "cats on the table"]),
-    bound=bounds,
-    requested=maybe_counts,
-    observed=maybe_counts,
-)
-def test_property_i1_the_reply_never_supplies_an_attested_bound(
-    number: int,
-    words: bool,
-    lead: str,
-    noun: str,
-    bound: CountBound,
-    requested: int | None,
-    observed: int | None,
-) -> None:
-    # I1: a text outside the exact count grammar never attests, whatever the reply reads;
-    # an attestation is always the application's own exact total.
-    numeral = spell(number, article=False, conjunction=True, hyphen=True) if words else number
-    text = f"{lead} {numeral} {noun}"
-    entity = (noun.removesuffix(" on the table"),)
-    reading = observe_count(text, bound, requested, observed, entity)
-    # Attempt 3: no lead of the list reads as an exact claim, so an exact reply never types.
-    assert not observe_count(text, CountBound.EXACT, number, number, entity).typed
-    assert attested_total(text, entity, ("the table",)) is None
-    assert not attested_match(text, reading, entity, ("the table",))
-    plain = f"{numeral} {noun}"
-    plain_reading = observe_count(plain, bound, requested, observed, entity)
-    if attested_match(plain, plain_reading, entity, ("the table",)):
-        assert bound is CountBound.EXACT
-        assert requested == observed == attested_total(plain, entity, ("the table",)) == number
-
-
-# Finding H1 (I3): a word of absence, shortfall or distribution after the bound entity's noun.
-_H1_TEXTS = (
-    ("2 apples removed", "apples"),
-    ("2 apples missing", "apples"),
-    ("2 apples gone", "apples"),
-    ("2 apples short", "apples"),
-    ("2 apples apiece", "apples"),
-    ("3 mugs deleted", "mugs"),
-    ("3 mugs hidden", "mugs"),
-    ("the 3 mugs removed", "mugs"),
-)
-
-
-@pytest.mark.parametrize(("text", "entity"), _H1_TEXTS)
-def test_a_count_of_another_noun_than_the_bound_entity_never_attests(
-    text: str, entity: str
-) -> None:
-    (number,) = read_numerals(text).values
-    reading = observe_count(text, CountBound.EXACT, number, number, (entity,))
-    # Attempt 3: the allowlist already leaves the reading untyped; a forged typed copy
-    # still meets the bound-noun rule of the attestation.
-    assert not reading.typed
-    forged = reading.model_copy(update={"typed": True})
-    assert attested_total(text, (entity,)) is None
-    assert not attested_match(text, forged, (entity,))
-
-
-def test_the_counted_noun_must_be_a_bound_entity() -> None:
-    for bound in [("apples",), ("an apple",)]:
-        assert attested_match(
-            "2 apples", observe_count("2 apples", CountBound.EXACT, 2, 2, bound), bound
+    def attests(observed: int, *, fields: bool = True, got: CountReading | None = reading) -> bool:
+        record = observe_count(
+            "2 apples", CountBound.EXACT, 2, observed, entities, fields=fields, reading=got
         )
-    # Attempt 3: two bound subjects read no claim (PM decision pending user review), so the
-    # reading is untyped though the decision-278 grammar resolves the noun.
-    both = ("pears", "apples")
-    assert attested_total("2 apples", both) == 2
-    assert not attested_match(
-        "2 apples", observe_count("2 apples", CountBound.EXACT, 2, 2, both), both
+        return attested_match("2 apples", record, entities, fields=fields, reading=got)
+
+    assert attests(2)
+    assert not attests(3)
+    assert not attests(2, fields=False)
+    assert not attests(2, got=None)
+    # A lenient reading states no exact total, so it never attests.
+    assert not attests(2, got=_at_least(2))
+    assert not attested_match("2 apples", None, entities, fields=True, reading=reading)
+
+
+def test_a_counted_noun_outside_the_bound_entity_never_attests() -> None:
+    reading = total_reading(2)
+    record = observe_count(
+        "2 pears", CountBound.EXACT, 2, 2, ("apples",), fields=True, reading=reading
     )
-    # Unbound, another noun, another modifier or an uncertified recorded text.
-    forged = observe_count("2 apples", CountBound.EXACT, 2, 2, ("apples",))
-    for bound in [(), ("pears",), ("red apples",), ("apples removed",), ("2 apples",)]:
-        assert attested_total("2 apples", bound) is None
-        assert not attested_match("2 apples", forged, bound)
-        # An entity text citing the claim's own number ("2 apples") still types (decision (g)).
-        assert observe_count("2 apples", CountBound.EXACT, 2, 2, bound).typed is (
-            bound == ("2 apples",)
-        )
+    assert not record.typed
+    assert not attested_match("2 pears", record, ("apples",), fields=True, reading=reading)
+    assert attested_total("2 pears", ("apples",), fields=True, reading=reading) is None
 
 
-_WORDS = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=8)
-_H1_WORDS = (
-    "removed",
-    "deleted",
-    "erased",
-    "missing",
-    "gone",
-    "hidden",
-    "absent",
-    "replaced",
-    "short",
-    "extra",
-    "apiece",
-    "each",
+def test_a_relative_change_comes_from_the_reading_only() -> None:
+    reading = change_reading(2)
+    assert change_of("add two more cups", ("cups",), fields=True, reading=reading) == 2
+    assert change_of("add two more cups", ("cups",), fields=False, reading=reading) is None
+    assert change_of("add two more cups", ("cups",), fields=True, reading=None) is None
+    assert change_of("add two more mugs", ("cups",), fields=True, reading=reading) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "plain", "expected"),
+    [
+        ("cups", True, True),
+        ("cups", None, False),
+        ("cups", False, False),
+        ("", True, False),
+        ("cups 15", True, False),
+        ("٣ cups", True, False),
+        ("三杯", True, True),
+    ],
 )
-
-
-@given(
-    number=st.integers(min_value=1, max_value=COUNT_VALUE_MAX),
-    words=st.booleans(),
-    entity=st.sampled_from(["apples", "an apple", "red mugs"]),
-    other=st.lists(st.sampled_from(_H1_WORDS) | _WORDS, min_size=1, max_size=3),
-    after_entity=st.booleans(),
-)
-def test_property_i3_only_the_bound_entity_is_ever_counted(
-    number: int, words: bool, entity: str, other: list[str], after_entity: bool
+def test_a_noun_phrase_needs_the_planners_statement_and_no_numeric_character(
+    text: str, plain: bool | None, expected: bool
 ) -> None:
-    # I3 (finding H1): the counted noun phrase is the bound entity's recorded text or the
-    # count never attests: the entity's noun with any word after it, or any other noun.
-    numeral = spell(number, article=False, conjunction=True, hyphen=False) if words else number
-    noun = entity.removeprefix("an ")
-    exact = f"{numeral} {noun}"
-    reading = observe_count(exact, CountBound.EXACT, number, number, (entity,))
-    assert reading.typed and attested_match(exact, reading, (entity,))
-    if after_entity:
-        # The grammar's affirmative tails keep the bound noun ("2 apples are present").
-        assume(tuple(other) not in {("are", "present"), ("are", "playing", "together")})
-        text = f"{numeral} {noun} {' '.join(other)}"
-    else:
-        assume(not any(word.startswith(("appl", "mug")) for word in other))
-        text = f"{numeral} {' '.join(other)}"
-    reading = observe_count(text, CountBound.EXACT, number, number, (entity,))
-    assert attested_total(text, (entity,)) is None
-    assert not attested_match(text, reading, (entity,))
-
-
-# --- the recorded observation ------------------------------------------------------------
+    assert noun_without_numeral(text, plain_noun_phrase=plain) is expected
 
 
 def _observation(**update: Any) -> dict[str, Any]:
@@ -715,7 +375,9 @@ def test_a_forged_or_malformed_observation_is_refused(update: dict[str, Any]) ->
 
 
 def test_the_observation_round_trips_through_json() -> None:
-    observation = observe_count("5", CountBound.EXACT, 5, 7, ("foxes",))
+    observation = observe_count(
+        "5 foxes", CountBound.EXACT, 5, 7, ("foxes",), fields=True, reading=total_reading(5)
+    )
     dumped = observation.model_dump(mode="json")
     assert dumped == _observation()
     assert CountObservation.model_validate(dumped) == observation
@@ -752,7 +414,7 @@ def test_a_check_cannot_pass_a_surplus_or_an_uncounted_reading() -> None:
 
 _COUNT_ROWS = (
     ("req_a", "a fox", True, True, RequirementKind.ENTITY),
-    ("req_b", "5", True, True, RequirementKind.COUNT),
+    ("req_b", "5 foxes", True, True, RequirementKind.COUNT),
 )
 
 
@@ -762,7 +424,7 @@ def _rows(rows: tuple[tuple[str, str, bool, bool, RequirementKind], ...]) -> Any
 
 def _reply(**count: Any) -> dict[str, Any]:
     item = {
-        "requirement": "5",
+        "requirement": "5 foxes",
         "evidence": "Seven foxes are visible.",
         "requested_form": "exactly",
         "requested_number": 5,
@@ -777,20 +439,26 @@ def _reply(**count: Any) -> dict[str, Any]:
     }
 
 
-# The COUNT row is bound to the ENTITY row's recorded text (I3).
-_COUNT_ENTITIES = {"req_b": ("a fox",)}
+# The COUNT row is bound to the counted noun, and the planner's reading of it is total 5 (I3).
+_COUNT_ENTITIES = {"req_b": ("foxes",)}
+_COUNT_READINGS = {"req_b": total_reading(5)}
 
 
 def _assemble(
-    reply: dict[str, Any], *, generation: bool = False, bound: bool = True
+    reply: dict[str, Any], *, generation: bool = False, bound: bool = True, read: bool = True
 ) -> dict[str, Any]:
     entities = _COUNT_ENTITIES if bound else None
+    fielded = _COUNT_READINGS if read else None
     if generation:
         return assemble_generation_verification_payload(
-            reply, requirements=_COUNT_ROWS, count_entities=entities
+            reply, requirements=_COUNT_ROWS, count_entities=entities, count_readings=fielded
         )
     return assemble_verification_payload(
-        reply, requirements=_COUNT_ROWS, preservation_goals=(), count_entities=entities
+        reply,
+        requirements=_COUNT_ROWS,
+        preservation_goals=(),
+        count_entities=entities,
+        count_readings=fielded,
     )
 
 
@@ -852,7 +520,7 @@ def test_only_a_call_that_asks_a_count_changes_revision() -> None:
             None,
         ),
         ({"answer": UNCLEAR}, "unverifiable", "match", 0),
-        # I1 (attempt 3): the text reads exactly 5, so a lenient reply form never agrees.
+        # I1: the reading states exactly 5, so a lenient reply form never agrees.
         ({"requested_form": "at least", "counted": 9}, "unverifiable", "match", 0),
         ({"requested_form": "at least", "counted": 5}, "unverifiable", "match", 0),
     ],
@@ -867,13 +535,14 @@ def test_the_application_compares_and_records_the_count(
 
 
 @pytest.mark.parametrize("generation", [False, True])
-def test_an_assembly_without_the_bound_entity_never_stands(generation: bool) -> None:
-    # I3 (attempt 3): the edit wire carries no bound entity yet (residual), so its COUNT
-    # checks are unverifiable; the generation wire passes them (generation_acceptance).
+def test_an_assembly_without_the_bound_entity_or_the_reading_never_stands(
+    generation: bool,
+) -> None:
     assert _assemble(_reply(), generation=generation)["checks"][1]["status"] == "satisfied"
-    unbound = _assemble(_reply(), generation=generation, bound=False)["checks"][1]
-    assert unbound["status"] == "unverifiable"
-    assert unbound["count"]["typed"] is False
+    for kwargs in ({"bound": False}, {"read": False}):
+        unbound = _assemble(_reply(), generation=generation, **kwargs)["checks"][1]
+        assert unbound["status"] == "unverifiable"
+        assert unbound["count"]["typed"] is False
 
 
 def test_a_surplus_answered_yes_never_accepts() -> None:
@@ -912,7 +581,7 @@ def test_a_count_item_without_its_count_fields_refuses_the_reply() -> None:
 
 def test_generation_refuses_the_relative_source_form() -> None:
     relative = _reply(requested_form="more or fewer than in SOURCE")
-    # Attempt 3: an edit's relative form is read but never compared (no SOURCE count).
+    # An edit's relative form is read but never compared (no SOURCE count).
     assert _assemble(relative)["checks"][1]["status"] == "unverifiable"
     with pytest.raises(ObservationVerifyError, match="form"):
         _assemble(relative, generation=True)
@@ -931,12 +600,17 @@ def test_count_texts_type_against_the_ledger_text_not_the_label() -> None:
     }
     reply = {"r0": item, "other": {"evidence": "Nothing.", "answer": "no other damage"}}
     bound = {"req_b": ("bottles",)}
+    fielded = {"req_b": total_reading(3, digit_bound=False)}
     by_label = assemble_generation_verification_payload(
-        reply, requirements=rows, count_entities=bound
+        reply, requirements=rows, count_entities=bound, count_readings=fielded
     )
     assert by_label["checks"][0]["status"] == "unverifiable"
     by_text = assemble_generation_verification_payload(
-        reply, requirements=rows, count_texts={"req_b": "three"}, count_entities=bound
+        reply,
+        requirements=rows,
+        count_texts={"req_b": "three bottles"},
+        count_entities=bound,
+        count_readings=fielded,
     )
     assert by_text["checks"][0]["status"] == "satisfied"
 
@@ -984,8 +658,8 @@ def test_count_free_generation_call_is_unchanged() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bound", [True, False])
 async def test_a_live_generation_surplus_is_recorded_and_never_passes(bound: bool) -> None:
-    # A planner ledger binds "Five horses" to "horses" by span; a tags count is never bound,
-    # so its surplus is recorded but untyped (PM decision pending user review (i)).
+    # A ledger without planner fields carries no checked reading, so the surplus is recorded but
+    # untyped, whether the count is bound to its entity or not.
     source = (
         count_ledger("Five horses.", (("entity", "horses"), ("count", "Five horses")))
         if bound
@@ -1011,7 +685,7 @@ async def test_a_live_generation_surplus_is_recorded_and_never_passes(bound: boo
     assert (check.count.direction, check.count.delta, check.count.typed) == (
         CountDirection.SURPLUS,
         2,
-        bound,
+        False,
     )
     assert report.payload.recommendation.value != "accept"
 

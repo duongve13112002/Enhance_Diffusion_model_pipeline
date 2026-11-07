@@ -97,6 +97,7 @@ from .region_scope import (
 )
 from .requirement_reconciliation import plan_replaced_entity_ids
 from .sam3_contracts import (
+    SAM_REQUEST_MAX_QUERIES,
     NormalizedBox,
     SamCandidate,
     SamProvenance,
@@ -1008,7 +1009,8 @@ def _preflight(
         request.expected_sam_provenance is None
     ):
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_provenance_unavailable")
-    if sum(item.kind is RegionKind.EXISTING for item in plan.regions) > 64:
+    # Wire-bound: the SAM request carries at most SAM_REQUEST_MAX_QUERIES queries.
+    if sum(item.kind is RegionKind.EXISTING for item in plan.regions) > SAM_REQUEST_MAX_QUERIES:
         return _SupportFailure(SupportStatus.UNSUPPORTED, "sam_query_limit_exceeded")
     for region in plan.regions:
         if region.kind is not RegionKind.EXISTING:
@@ -1041,7 +1043,7 @@ def _count_selection_problem(
     assert approval is not None
     try:
         # The carried readings were bound to the authorization at mint time (never from the plan);
-        # absent ones keep the word grammar until the cutover.
+        # absent ones leave the removal count untyped (nothing is read from the words).
         carried = request.evidence.count_readings
         task = removal_task(
             request.reviewed_plan.plan,

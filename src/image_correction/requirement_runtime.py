@@ -544,8 +544,7 @@ def requirement_audit_runtime_from_settings(
                 settings.placement_planning,
                 settings.placement_semantic_guard,
                 ordinal_requests=_ordinal_requests_enabled(resolved),
-                count_reading=_count_reading_enabled(resolved),
-                max_context_bytes=_placement_context_bytes(resolved),
+                automatic=_automatic_add_on(resolved),
                 planning_budget_seconds=_placement_budget_seconds(resolved),
             )
         ),
@@ -656,6 +655,9 @@ def requirement_audit_runtime_from_settings(
             ),
             merged=merged_step,
             clarification_max_characters=_clarification_limit(resolved),
+            image_reader=image_reader,
+            image_reader_settings=language_fields_block.image_reader,
+            image_reader_identity=image_reader_identity,
         ),
         planner=planner,
         auditor=auditor,
@@ -987,28 +989,18 @@ def _editor_placed_enabled(resolved: ResolvedRuntimeSettings) -> bool:
     return correction is not None and correction.editor_placed_mode
 
 
-def _count_reading_enabled(resolved: ResolvedRuntimeSettings) -> bool:
-    """Whether the enabled automatic ADD profile reads counts in any language (282d)."""
+def _automatic_add_on(resolved: ResolvedRuntimeSettings) -> bool:
+    """Whether the profile enables automatic ADD: several kinds and calls per plan."""
 
     correction = resolved.settings.correction
     automatic = None if correction is None else correction.review.automatic_add
-    return automatic is not None and automatic.enabled and automatic.count_reading == "vlm_reading"
-
-
-def _placement_context_bytes(resolved: ResolvedRuntimeSettings) -> int | None:
-    """The D6 context byte bound of the enabled count-reading automatic ADD profile."""
-
-    if not _count_reading_enabled(resolved):
-        return None
-    correction = resolved.settings.correction
-    assert correction is not None and correction.review.automatic_add is not None
-    return correction.review.automatic_add.max_placement_context_bytes
+    return automatic is not None and automatic.enabled
 
 
 def _placement_budget_seconds(resolved: ResolvedRuntimeSettings) -> float | None:
-    """Q4: the planning stage timeout that bounds the placement calls of a count reading."""
+    """Q4: the planning stage timeout that bounds the placement calls of an automatic plan."""
 
-    if not _count_reading_enabled(resolved):
+    if not _automatic_add_on(resolved):
         return None
     correction = resolved.settings.correction
     assert correction is not None
@@ -1020,8 +1012,7 @@ def placement_limits_from_settings(
     semantic_guard: PlacementSemanticGuardSettings | None = None,
     *,
     ordinal_requests: bool = False,
-    count_reading: bool = False,
-    max_context_bytes: int | None = None,
+    automatic: bool = False,
     planning_budget_seconds: float | None = None,
 ) -> PlacementLimits | None:
     """Map validated placement settings; absent or disabled keeps added objects in review.
@@ -1029,9 +1020,8 @@ def placement_limits_from_settings(
     The runtime composition always passes the configured ``placement_semantic_guard``;
     omitting it equals a profile without that section (no extra veto). ``ordinal_requests``
     is the automatic ADD planner's switch (``automatic_add.ordinal_requests``) only, and so
-    is ``count_reading`` (``automatic_add.count_reading: vlm_reading``) with its D6
-    ``max_context_bytes`` (``automatic_add.max_placement_context_bytes``) and its Q4
-    ``planning_budget_seconds`` (``correction.service.planning_timeout_seconds``).
+    is ``automatic`` with its Q4 ``planning_budget_seconds``
+    (``correction.service.planning_timeout_seconds``).
     """
 
     if settings is None or not settings.enabled:
@@ -1039,9 +1029,9 @@ def placement_limits_from_settings(
     return PlacementLimits(
         semantic_vetoes=semantic_vetoes_from_settings(semantic_guard),
         ordinal_requests=ordinal_requests,
-        count_reading=count_reading,
-        max_context_bytes=max_context_bytes,
+        automatic=automatic,
         planning_budget_seconds=planning_budget_seconds,
+        max_placement_context_bytes=settings.max_placement_context_bytes,
         max_placements_per_audit=settings.max_placements_per_audit,
         min_box_area_fraction=settings.min_box_area_fraction,
         max_box_area_fraction=settings.max_box_area_fraction,
@@ -1136,6 +1126,9 @@ def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescri
             runtime_revision=descriptor.runtime_revision,
             deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
             production_eligible=True,
+            structured_repair=False,
+            cloud_first=False,
+            local_runtime=True,
         )
     return PlannerProviderDescriptor(
         provider_id=LOCAL_PLANNER_PROVIDER_ID,
@@ -1144,6 +1137,9 @@ def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescri
         runtime_revision=descriptor.runtime_revision,
         deployment_mode=PlannerDeploymentMode.EXTERNAL,
         production_eligible=True,
+        structured_repair=False,
+        cloud_first=False,
+        local_runtime=True,
         # Planner evidence names the first endpoint; further replicas are identity-checked by
         # the client's dispatch (R3 S3) and agree with it on the served model.
         endpoint=vision.endpoints[0].url,
@@ -1158,6 +1154,9 @@ def _gemini_descriptor(model_id: str) -> PlannerProviderDescriptor:
         model_id=model_id,
         deployment_mode=PlannerDeploymentMode.CLOUD_HOSTED,
         production_eligible=True,
+        structured_repair=True,
+        cloud_first=True,
+        local_runtime=False,
         credential_ref="gemini-api-key",
     )
 

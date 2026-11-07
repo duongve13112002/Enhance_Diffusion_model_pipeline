@@ -1,4 +1,4 @@
-"""Decision 282b: one automatic ADD audit places several object kinds (``count_reading``).
+"""Decision 282b: one automatic ADD audit places several object kinds (``automatic`` limits).
 
 Every placement reply here is a labelled CPU double of the placement VLM; nothing here is
 live VLM, SAM or editor evidence.
@@ -61,7 +61,7 @@ from tests.unit.test_fix282_count_reading import AUTOMATIC, READING, reading_rep
 
 # A count-reading planner has no kind count (F5): ``max_placements_per_audit`` stays 1.
 MULTI = replace(READING, planning_budget_seconds=720.0)
-CLOSED_MULTI = replace(MULTI, count_reading=False, max_context_bytes=None)
+HUMAN_F4 = replace(MULTI, ordinal_requests=False, automatic=False)
 ITEMS = [("entity", "add 2 cups"), ("entity", "add a bowl")]
 TARGETS = {0: "cups", 1: "bowl"}
 # Each kind lists the other kind's requirement as a keep item; it is not visible yet. The
@@ -123,18 +123,17 @@ def decisions_for(
     return prompt, ledger, verdicts, plan, proposals, decisions
 
 
-# Pre-mortem class "negation/quantity": I1 still holds for the closed grammar; the reading
-# planner groups every kind and has no kind count (decision 278, F5).
-def test_reading_plans_one_group_per_kind_and_the_closed_grammar_keeps_i1() -> None:
+# Pre-mortem class "negation/quantity": I1 still holds for human F4; the automatic planner
+# groups every kind and has no kind count (decision 278, F5).
+def test_automatic_plans_one_group_per_kind_and_the_human_path_keeps_i1() -> None:
     _, _, _, plan, _ = plan_for()
     assert [group.target for group in plan.groups] == ["cups", "bowl"]
     assert [group.slot for group in plan.groups] == [0, 1] and not plan.failures
-    closed_items = [("entity", "two cups"), ("entity", "one bowl")]
-    _, _, _, closed, _ = plan_for(closed_items, limits=CLOSED_MULTI)
-    assert not closed.groups
-    assert set(closed.failures.values()) == {PlacementCode.LIMIT_EXCEEDED}
-    assert closed.details[0] == "one object kind per audit; 2 kinds requested"
-    # ``max_placements_per_audit`` is pinned to 1 and bounds no reading plan.
+    _, _, _, human, _ = plan_for(limits=HUMAN_F4)
+    assert not human.groups
+    assert set(human.failures.values()) == {PlacementCode.LIMIT_EXCEEDED}
+    assert human.details[0] == "2 object kinds requested; at most 1 per audit"
+    # ``max_placements_per_audit`` is pinned to 1 and bounds no automatic plan.
     assert MULTI.max_placements_per_audit == 1
     with pytest.raises(ValueError, match="protocol bound"):
         replace(MULTI, max_placements_per_audit=MAX_PLACEMENT_GROUPS + 1)
@@ -154,14 +153,14 @@ def test_a_reading_plan_has_no_kind_cap_below_the_evidence_bound() -> None:
     # F5: more kinds than the old wire ceiling all plan; only the stored-evidence bound
     # ``MAX_PLAN_KINDS`` is refused, by name.
     items, targets = _many(MAX_PLACEMENT_GROUPS + 4)
-    wide = replace(MULTI, max_context_bytes=1 << 20)
+    wide = replace(MULTI, max_placement_context_bytes=1 << 20)
     _, _, _, plan, _ = plan_for(items, targets, limits=wide)
     assert len(plan.groups) == MAX_PLACEMENT_GROUPS + 4 and not plan.failures
     items, targets = _many(MAX_PLAN_KINDS + 1)
     _, _, _, over, _ = plan_for(items, targets, limits=wide)
     assert not over.groups
     assert set(over.failures.values()) == {PlacementCode.LIMIT_EXCEEDED}
-    assert next(iter(over.details.values())).endswith(f"holds at most {MAX_PLAN_KINDS}")
+    assert next(iter(over.details.values())).endswith(f"at most {MAX_PLAN_KINDS} per audit")
 
 
 def test_one_unbound_kind_places_no_kind() -> None:
@@ -191,7 +190,7 @@ def _split_limits(ledger: Any, plan: Any) -> PlacementLimits:
     # Each kind's context fits alone, both together do not: one call per kind.
     sizes = [_context_size(ledger, g.keep_indices, g.forbidden_indices) for g in plan.groups]
     assert all(size > 0 for size in sizes)
-    return replace(MULTI, max_context_bytes=max(sizes))
+    return replace(MULTI, max_placement_context_bytes=max(sizes))
 
 
 class _RefusingClient:
@@ -266,9 +265,11 @@ def test_a_call_that_cannot_fit_the_planning_budget_is_refused_by_name() -> None
     assert "planning budget" in outcome.decisions[0].detail
     with pytest.raises(ValueError, match="requires a planning budget"):
         _service(replace(MULTI, planning_budget_seconds=None))
-    for invalid in (0.0, -1.0, float("nan"), True, 3_601.0):
+    for invalid in (0.0, -1.0, float("nan"), float("inf"), True):
         with pytest.raises(ValueError, match="planning budget is invalid"):
             replace(MULTI, planning_budget_seconds=invalid)
+    # Decision 315: a budget above the former one-hour source ceiling is the profile's choice.
+    assert replace(MULTI, planning_budget_seconds=7_200.0).planning_budget_seconds == 7_200.0
 
 
 def test_disjoint_kinds_with_their_own_count_phrases_are_accepted_together() -> None:
@@ -287,9 +288,9 @@ def test_disjoint_kinds_with_their_own_count_phrases_are_accepted_together() -> 
 def test_a_digit_free_reading_next_to_an_uncovered_numeral_refuses_every_kind() -> None:
     prompt, _, _, plan, _, decisions = decisions_for()
     unquantified = replace(decisions[0], reading=CountReading(CountForm.UNQUANTIFIED, 2, "cups"))
-    for forged, supplied in (((unquantified, decisions[1]), prompt), (decisions, None)):
-        outcome = finalize_placements(plan, forged, MULTI, original_prompt=supplied)
-        assert {item.code for item in outcome.decisions} == {PlacementCode.COUNT_UNESTABLISHED}
+    forged = (unquantified, decisions[1])
+    outcome = finalize_placements(plan, forged, MULTI, original_prompt=prompt)
+    assert {item.code for item in outcome.decisions} == {PlacementCode.COUNT_UNESTABLISHED}
 
 
 @pytest.mark.parametrize(
@@ -320,13 +321,13 @@ def test_cross_kind_refusal_refuses_every_kind(bowl: dict[str, Any], code: Place
     assert {item.code for item in outcome.decisions} == {code}
 
 
-def test_a_hand_built_duplicate_or_closed_multi_kind_plan_is_refused() -> None:
+def test_a_hand_built_duplicate_or_human_multi_kind_plan_is_refused() -> None:
     prompt, _, _, plan, _, decisions = decisions_for()
     duplicated = (decisions[0], decisions[0])
     outcome = finalize_placements(plan, duplicated, MULTI, original_prompt=prompt)
     assert {item.code for item in outcome.decisions} == {PlacementCode.TARGET_AMBIGUOUS}
-    # Closed limits keep I1 for hand-built decisions as well.
-    outcome = finalize_placements(plan, decisions, CLOSED_MULTI)
+    # Human limits keep I1 for hand-built decisions as well.
+    outcome = finalize_placements(plan, decisions, HUMAN_F4, original_prompt=prompt)
     assert {item.code for item in outcome.decisions} == {PlacementCode.TARGET_AMBIGUOUS}
 
 
@@ -386,15 +387,14 @@ def test_the_context_byte_bound_refuses_every_kind_by_name() -> None:
     items = [*ITEMS, ("entity", "a long wooden table " * 6), ("negative", "no spoons at all")]
     _, _, _, fits, _ = plan_for(items)
     assert len(fits.groups) == 2
-    _, _, _, tight, _ = plan_for(items, limits=replace(MULTI, max_context_bytes=64))
+    _, _, _, tight, _ = plan_for(items, limits=replace(MULTI, max_placement_context_bytes=64))
     assert not tight.groups
     assert set(tight.failures.values()) == {PlacementCode.CONTEXT_LIMIT_EXCEEDED}
     assert tight.details[0].endswith("bytes of keep and must-not-appear context; 64 allowed")
-    # The human F4 limits keep the frozen item caps and carry no byte bound.
     with pytest.raises(ValueError, match="context byte bound"):
-        replace(MULTI, max_context_bytes=None)
+        replace(MULTI, max_placement_context_bytes=cast(int, None))
     with pytest.raises(ValueError, match="context byte bound"):
-        replace(MULTI, max_context_bytes=0)
+        replace(MULTI, max_placement_context_bytes=0)
 
 
 def test_reserved_boxes_travel_only_when_present_and_only_in_reading_plans() -> None:
@@ -420,17 +420,17 @@ def test_reserved_boxes_travel_only_when_present_and_only_in_reading_plans() -> 
     assert payload(reserved)["reserved_boxes"] == [
         [round(value * scale) for value in box] for box in reserved
     ]
-    _, closed_ledger, closed_verdicts, closed_plan, closed_proposals = plan_for(
-        [("entity", "one bowl")], {0: "bowl"}, limits=CLOSED_MULTI
+    _, human_ledger, human_verdicts, human_plan, human_proposals = plan_for(
+        [("entity", "one bowl")], {0: "bowl"}, limits=HUMAN_F4
     )
-    (closed,) = closed_plan.groups
-    with pytest.raises(ValueError, match="needs count reading"):
+    (human,) = human_plan.groups
+    with pytest.raises(ValueError, match="automatic only"):
         render_placement_prompt(
-            ledger=closed_ledger,
-            verdicts=closed_verdicts,
-            proposals=closed_proposals,
-            group=closed,
-            limits=CLOSED_MULTI,
+            ledger=human_ledger,
+            verdicts=human_verdicts,
+            proposals=human_proposals,
+            group=human,
+            limits=HUMAN_F4,
             original_prompt="one bowl",
             source=c2._manifest(),
             reserved_boxes=reserved,
@@ -511,8 +511,7 @@ def _planning(limits: PlacementLimits) -> PlacementPlanningSettings:
             not in {
                 "semantic_vetoes",
                 "ordinal_requests",
-                "count_reading",
-                "max_context_bytes",
+                "automatic",
                 "planning_budget_seconds",
             }
         },

@@ -38,7 +38,7 @@ from test_sam_count_route import (  # noqa: F401  (english_only_reports is a fix
 )
 
 from image_correction.audit_plan import RequirementStatus
-from image_correction.count_observation import CountBound, observe_count
+from image_correction.count_observation import CountBound
 from image_correction.count_qualification import (
     AGREEMENT_KIND_REVISIONS,
     AGREEMENT_MEMBER_FAILED,
@@ -59,6 +59,7 @@ from image_correction.count_qualification import (
 )
 from image_correction.paths import ProjectPaths
 from scripts import count_verifier_qualification as script
+from tests.support.field_readings import observe_count
 
 # The SAM member reports here are exactly-English sets (the pre-guard shape): the tests combine
 # member readings, not a translator.
@@ -307,7 +308,6 @@ def test_rescored_members_combine_on_the_set_built_from_theirs(project_tmp: Path
     reports = members(project_tmp, count_set, sam_lie=4, vlm_lies={"four cups": 4})
     plain = combine(project_tmp, count_set, reports)
     document = count_set.model_dump(mode="json")
-    document["schema_version"] = "count-verifier-set/2"
     document["cases"][0]["candidate_alternatives"] = [4]
     new_set = CountVerifierSet.model_validate(document)
     rescored = []

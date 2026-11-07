@@ -202,8 +202,9 @@ class Qwen21BackendConfig:
     max_total_reference_pixels: int
 
     allow_tf32: bool
+    # Required (decision 315): the route's profile states it; the worker launch frame carries it.
+    condition_size_policy: ConditionSizePolicy
     safetensors_package_json: str | None = None
-    condition_size_policy: ConditionSizePolicy = "runtime_default"
     generation_settings_json: str | None = None
 
     def __post_init__(self) -> None:

@@ -2,9 +2,9 @@
 
 Fail-closed invariant I-SCR-1: a keyword is admitted only if all its letters belong to one
 configured family of the code allowlist (``KEYWORD_SCRIPTS``); any other letter is
-``script_unsupported`` and mixed families are ``script_mixed``. Only Latin and CJK carry
-lexical cue lists; the other scripts rely on the planner ledger (decision 282g, residual
-R-F2). Ledgers come from the labelled planner double ``_prose``; no model runs.
+``script_unsupported`` and mixed families are ``script_mixed``. No script carries a lexical
+cue list (decisions 576, 577): every script relies on the planner ledger. Ledgers come from
+the labelled planner double ``_prose``; no model runs.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from test_generation_retrieval_attacks import _prose
 from image_correction.generation_keyword_gate import (
     CONTROL_CHARACTER,
     KEYWORD_SCRIPTS,
-    NUMERAL,
     SCRIPT_MIXED,
     SCRIPT_UNSUPPORTED,
     KeywordGate,
@@ -94,16 +93,33 @@ def test_two_families_are_mixed(text: str) -> None:
     assert _refused(text) == SCRIPT_MIXED
 
 
-def test_a_latin_letter_outside_the_listed_latin_set_stays_unsupported() -> None:
-    # No denial layer reads a word any more (G5): the script layer is the one that refuses it.
+def test_a_latin_extension_letter_is_a_latin_letter_with_no_listed_latin_set() -> None:
+    # The listed Latin letter set is retired with the keyword table (decisions 576, 577): no
+    # word is read, so a confusable Latin letter hides no denial. The script family decides.
     for text in ("\N{LATIN SMALL LETTER ALPHA}pple", "\N{LATIN SMALL LETTER ESH}ip"):
-        assert _refused(text) == SCRIPT_UNSUPPORTED
-        assert _script_refusal(text, ALL.scripts) == SCRIPT_UNSUPPORTED
+        assert _refused(text) is None
+        assert _script_refusal(text, ALL.scripts) is None
+        assert _script_refusal(text, frozenset({"han"})) == SCRIPT_UNSUPPORTED
 
 
-@pytest.mark.parametrize("text", ["кошки ٣", "बिल्ली ३", "แมว ๒"])
-def test_a_digit_of_any_script_still_refuses(text: str) -> None:
-    assert _refused(text) == NUMERAL
+@pytest.mark.parametrize(
+    ("text", "script"), [("кошки ٣", "cyrillic"), ("बिल्ली ३", "devanagari"), ("แมว ๒", "thai")]
+)
+def test_a_digit_of_any_script_still_refuses_in_the_keyword_not_in_the_surface_gate(
+    text: str, script: str
+) -> None:
+    # The surface gate reads letters only; a numeral character is refused where the keyword
+    # is read against the planner's item (``polarity_authority.NUMERAL_CHARACTER``).
+    assert _refused(text, frozenset({script})) is None
+    original, ledger = _prose(text, [("entity", text, [])])
+    keyword_set = build_generation_keyword_set(
+        ledger,
+        original=original,
+        planner_settings=PLANNER,
+        settings=retrieval_settings(keyword_scripts=(script,)),
+    )
+    assert [item.status for item in keyword_set.keywords] == ["query_unsupported"]
+    assert not keyword_set.requested
 
 
 def test_a_joiner_inside_a_word_still_refuses_residual() -> None:
@@ -142,7 +158,6 @@ def test_a_cyrillic_prompt_follows_the_ledger_and_a_bound_negative_excludes() ->
         planner_settings=PLANNER,
         gate=gate,
         max_keywords=8,
-        name_numerals="record_match",
     )
     by_id = {item.id: item.text for item in ledger.requirements}
     assert [by_id[item.requirement_id] for item in extraction.requested] == ["Кошка"]
@@ -162,7 +177,6 @@ def test_an_untyped_cyrillic_negation_is_admitted_residual() -> None:
         planner_settings=PLANNER,
         gate=gate,
         max_keywords=8,
-        name_numerals="record_match",
     )
     assert [item.query for item in extraction.requested] == ["кошка без шляпы"]
 

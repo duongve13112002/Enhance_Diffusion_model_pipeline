@@ -78,7 +78,7 @@ def test_the_planner_text_puts_the_flag_on_the_negative_and_the_command_event() 
     for fragment in (
         "on its negative item and on the event that is the order itself",
         "never on a depicted action, relation or new item",
-        "('change X into Y' = flagged negative X, flagged event 'change', normal Y)",
+        "(an order turning X into Y = flagged negative X, flagged order event, normal Y)",
     ):
         assert fragment in _PLANNER_SYSTEM_TEXT
 

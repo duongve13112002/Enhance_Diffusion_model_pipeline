@@ -32,7 +32,7 @@ import math
 import re
 import time
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, Self, TypeVar, get_args
 
@@ -40,9 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementStatus
-from image_correction.auto_reference_negation import ENGLISH_FUNCTION_WORDS
 from image_correction.contracts import RegistryId, Sha256Digest
-from image_correction.count_claims import numeral_free_noun
 from image_correction.count_observation import (
     CountBound,
     CountDirection,
@@ -67,18 +65,26 @@ from image_correction.sam3_contracts import (
 from image_correction.vlm_prompts import RenderedVlmPrompt
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
     from image_correction.qwen_client import LocalImageAttachment, QwenValidatedResult
 
 T = TypeVar("T")
 
 SAM_COUNT_RULE: Final = "sam_count_v1"
+# Protocol-bound: the one language set whose claim is its own SAM concept (BCP 47 primary subtag).
+ENGLISH_ONLY: Final = frozenset({"en"})
 SAM_CONCEPT_REVISION: Final = "SAM_CONCEPT_EN_V01"
 SAM_CONCEPT_SCHEMA: Final = "sam-concept-v1"
-# Protocol-bound phrase limits of design 4a: 1..5 ASCII-letter tokens (a hyphen inside a
-# token allowed), at most 64 characters.
+# Protocol-bound phrase limits of design 4a: 1..5 ASCII tokens (letters and digits, a hyphen
+# inside a token allowed, at least one letter per token), at most 64 characters. SAM 3 reads
+# English text only (user, 2026-11-07), so the shape is the one the segmenter can take: a name
+# such as "f-16" or "3d glasses" is English, so a digit is not a reason to refuse it; a token
+# of digits alone is a number, not a noun, and is refused.
 CONCEPT_MAX_TOKENS: Final = 5
 CONCEPT_MAX_CHARACTERS: Final = 64
-_CONCEPT_TOKEN: Final = re.compile(r"[a-z]+(?:-[a-z]+)*\Z")
+_CONCEPT_TOKEN: Final = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+_ASCII_LETTER: Final = re.compile(r"[a-z]")
 # Protocol-bound: ``SamQuery.max_candidates`` accepts at most 128, so max_count + 1 <= 128.
 SAM_COUNT_QUERY_MAX: Final = 127
 # Protocol-bound: ``SamRequest.queries`` holds at most 64 queries.
@@ -200,10 +206,13 @@ def concept_prompt_sha256() -> str:
 def concept_phrase(text: object) -> str | None:
     """The SAM concept ``text`` names, after NFKC and casefold, or ``None`` (design 4a).
 
-    Accepted: 1..5 tokens of ASCII letters (a hyphen inside a token allowed), at most 64
-    characters, not only function words, and no numeral, multiplier, scale or comparison any
-    count grammar reads (a number in the query would bias the count). Plural and singular
-    are not normalised.
+    Accepted: 1..5 tokens of ASCII letters and digits (a hyphen inside a token allowed), each
+    with at least one letter, at most 64 characters. A digit inside a name is allowed ("f-16",
+    "3d glasses"); a token of digits alone (a bare count in the query would bias the count) is
+    not; a numeral of another script is not ASCII and fails the shape. No word list decides this
+    (decisions 576, 577): a spelled number is excluded by the planner's ``plain_noun_phrase``
+    statement about the quoted noun this concept translates, not here. Plural and singular are
+    not normalised.
     """
 
     if not isinstance(text, str):
@@ -214,8 +223,7 @@ def concept_phrase(text: object) -> str | None:
         not 1 <= len(tokens) <= CONCEPT_MAX_TOKENS
         or len(folded) > CONCEPT_MAX_CHARACTERS
         or not all(_CONCEPT_TOKEN.fullmatch(token) for token in tokens)
-        or all(token in ENGLISH_FUNCTION_WORDS for token in tokens)
-        or not numeral_free_noun(folded)
+        or not all(_ASCII_LETTER.search(token) for token in tokens)
     ):
         return None
     return folded
@@ -281,22 +289,36 @@ def concept_copies_entity(phrase: str, entity: str, max_distance: int) -> bool:
 
 
 def concept_untranslated(
-    phrase: str, entity: str, languages: frozenset[str], max_distance: int | None
+    phrase: str,
+    entity: str,
+    languages: frozenset[str],
+    max_distance: int | None,
+    verbatim_languages: frozenset[str],
 ) -> bool:
     """The copy guard's refusal: a converted concept of a claim that cannot be English
-    (``en`` not among its languages) that copies an ENTITY word. ``None``: no guard."""
+    (no verbatim language among the languages the reading model stated for it) that copies an
+    ENTITY word. ``None``: no guard.
+
+    The guard rests on provenance, not on spelling: which claim, and which languages the
+    planner stated for it. A loanword the planner tags with a verbatim language ("t-shirt"
+    inside a Vietnamese request) is not guarded; no vocabulary decides it.
+    """
 
     return (
         max_distance is not None
-        and "en" not in languages
+        and not (languages & verbatim_languages)
         and concept_copies_entity(phrase, entity, max_distance)
     )
 
 
-def concept_source(languages: frozenset[str]) -> ConceptSource:
-    """Verbatim only for a claim read in exactly English; a doubtful reading converts."""
+def concept_source(languages: frozenset[str], verbatim_languages: frozenset[str]) -> ConceptSource:
+    """Verbatim only for a claim read wholly in the profile's ``sam.verbatim_languages`` (SAM 3
+    takes English only, so the profile names the tags whose text is its own concept); an empty
+    or doubtful reading converts."""
 
-    return "verbatim_en" if languages == frozenset({"en"}) else "vlm_english_v1"
+    if languages and languages <= verbatim_languages:
+        return "verbatim_en"
+    return "vlm_english_v1"
 
 
 def render_concept_prompt(
@@ -408,15 +430,18 @@ def record_sha256(record: BaseModel) -> str:
     return hashlib.sha256(_canonical(record.model_dump(mode="json"))).hexdigest()
 
 
-def verbatim_concept(*, job_id: str, entity: str, languages: frozenset[str]) -> SamConceptRecord:
-    """The concept record of a claim read in exactly English: the ENTITY text itself, no call.
+def verbatim_concept(
+    *, job_id: str, entity: str, languages: frozenset[str], verbatim_languages: frozenset[str]
+) -> SamConceptRecord:
+    """The concept record of a claim read wholly in a verbatim language: the ENTITY text itself,
+    no call.
 
     The one implementation of the verbatim branch (``english_concept`` calls it); a claim of any
     other language set has no verbatim concept and is refused here.
     """
 
-    if concept_source(languages) != "verbatim_en":
-        raise ValueError("only a claim read in exactly English has a verbatim concept")
+    if concept_source(languages, verbatim_languages) != "verbatim_en":
+        raise ValueError("only a claim read wholly in a verbatim language has a verbatim concept")
     phrase = concept_phrase(entity)
     return SamConceptRecord(
         schema_version=SAM_CONCEPT_SCHEMA,
@@ -443,21 +468,28 @@ def english_concept(
     owner_run_id: str,
     timeout_seconds: float,
     copy_max_distance: int | None,
+    verbatim_languages: frozenset[str],
 ) -> SamConceptRecord:
     """The concept record of ``entity`` for a claim read in ``languages`` (316(5)).
 
-    No call for an exactly-English claim. Otherwise one call with no structural repair:
-    an unavailable client or a failed call is ``sam_concept_vlm_failed``, a reply that does
-    not validate ``sam_concept_reply_invalid``, ``null`` ``sam_concept_unavailable``, a
-    phrase ``concept_phrase`` refuses ``sam_concept_phrase_refused`` and a phrase the copy
-    guard refuses (``concept_untranslated``, ``None``: no guard) ``sam_concept_untranslated``.
+    No call for a claim read wholly in ``verbatim_languages``. Otherwise one call with no
+    structural repair: an unavailable client or a failed call is ``sam_concept_vlm_failed``, a
+    reply that does not validate ``sam_concept_reply_invalid``, ``null``
+    ``sam_concept_unavailable``, a phrase ``concept_phrase`` refuses
+    ``sam_concept_phrase_refused`` and a phrase the copy guard refuses
+    (``concept_untranslated``, ``None``: no guard) ``sam_concept_untranslated``.
     """
 
     from image_correction.qwen_client import QwenClientError
 
-    source = concept_source(languages)
+    source = concept_source(languages, verbatim_languages)
     if source == "verbatim_en":
-        return verbatim_concept(job_id=job_id, entity=entity, languages=languages)
+        return verbatim_concept(
+            job_id=job_id,
+            entity=entity,
+            languages=languages,
+            verbatim_languages=verbatim_languages,
+        )
     common: dict[str, Any] = {
         "schema_version": SAM_CONCEPT_SCHEMA,
         "job_id": job_id,
@@ -510,9 +542,75 @@ def english_concept(
     phrase = concept_phrase(value)
     if phrase is None:
         return refused("sam_concept_phrase_refused", response)
-    if concept_untranslated(phrase, entity, languages, copy_max_distance):
+    if concept_untranslated(phrase, entity, languages, copy_max_distance, verbatim_languages):
         return refused("sam_concept_untranslated", response)
     return SamConceptRecord(**common, **call, phrase=phrase, refusal=None, response_sha256=response)
+
+
+def concepts_for(
+    keys: Iterable[tuple[str, frozenset[str]]],
+    *,
+    job_id: str,
+    concept_client: Callable[[], AbstractContextManager[ConceptClient]] | None,
+    vlm_identity_sha256: str,
+    owner_run_id: str,
+    timeout_seconds: float,
+    copy_max_distance: int | None,
+    verbatim_languages: frozenset[str],
+    allow_cloud: bool = False,
+    original_prompt_sha256: str | None = None,
+) -> dict[tuple[str, frozenset[str]], SamConceptRecord]:
+    """The concept record of each distinct ``(ENTITY text, claim language set)``.
+
+    The one conversion every SAM caller uses (the ``sam`` route and method B's source counter,
+    G2j): a claim read in exactly English is its own concept with no call, every other claim goes
+    through ``english_concept`` inside ONE owned client context, released on exit. A client that
+    cannot start or stop fails every unread concept (``sam_concept_vlm_failed``); a cloud client is
+    bound to the job first (decision 555, 1B).
+    """
+
+    from image_correction.concept_provider_clients import CloudConceptClient
+
+    concepts: dict[tuple[str, frozenset[str]], SamConceptRecord] = {}
+
+    def concept_of(key: tuple[str, frozenset[str]], client: ConceptClient | None) -> None:
+        concepts[key] = english_concept(
+            job_id=job_id,
+            entity=key[0],
+            languages=key[1],
+            client=client,
+            vlm_identity_sha256=vlm_identity_sha256,
+            owner_run_id=owner_run_id,
+            timeout_seconds=timeout_seconds,
+            copy_max_distance=copy_max_distance,
+            verbatim_languages=verbatim_languages,
+        )
+
+    distinct = tuple(dict.fromkeys(keys))
+    converted = [
+        key for key in distinct if concept_source(key[1], verbatim_languages) == "vlm_english_v1"
+    ]
+    for key in distinct:
+        if key not in converted:
+            concept_of(key, None)  # verbatim: no call
+    if converted:
+        try:
+            if concept_client is None:
+                raise RuntimeError("no concept client")
+            with concept_client() as client:
+                if isinstance(client, CloudConceptClient):
+                    client.bind_job(
+                        job_id=job_id,
+                        allow_cloud=allow_cloud,
+                        original_prompt_sha256=original_prompt_sha256,
+                    )
+                for key in converted:
+                    concept_of(key, client)
+        except Exception:  # The VLM could not start or stop: every unread concept fails.
+            for key in converted:
+                if key not in concepts:
+                    concept_of(key, None)
+    return concepts
 
 
 # --- the count: rule sam_count_v1 -------------------------------------------------------------
@@ -778,6 +876,7 @@ def guarded_counts(
     entity: str,
     languages: frozenset[str],
     max_distance: int | None,
+    verbatim_languages: frozenset[str],
 ) -> tuple[int | None, int | None]:
     """The clean counts a reading may use under the copy guard (``None``: no guard).
 
@@ -788,7 +887,7 @@ def guarded_counts(
 
     if max_distance is None or concept_source != "vlm_english_v1":
         return candidate, source
-    if concept_untranslated(phrase, entity, languages, max_distance):
+    if concept_untranslated(phrase, entity, languages, max_distance, verbatim_languages):
         return None, None
     if concept_copies_entity(phrase, entity, max_distance):
         return (None if candidate == 0 else candidate), (None if source == 0 else source)
@@ -802,6 +901,7 @@ __all__ = [
     "CONCEPT_MAX_TOKENS",
     "CONCEPT_REFUSALS",
     "CONCEPT_SCHEMA",
+    "ENGLISH_ONLY",
     "SAM_CONCEPT_REVISION",
     "SAM_CONCEPT_SCHEMA",
     "SAM_COUNT_QUERY_MAX",
@@ -817,6 +917,7 @@ __all__ = [
     "concept_prompt_sha256",
     "concept_source",
     "concept_untranslated",
+    "concepts_for",
     "count_on_image",
     "edit_distance",
     "english_concept",

@@ -28,7 +28,6 @@ from image_correction.audit_plan import (
     AuditPlanValidationContext,
     PlacementPlanData,
     RegionKind,
-    RequirementKind,
 )
 from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID, AutomaticRefusal
 from image_correction.config import (
@@ -49,6 +48,7 @@ from image_correction.correction_jobs import (
     DurableCorrectionJob,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.language_fields import ledger_count_readings
 from image_correction.observation_audit import (
     EMPTY_SEMANTIC_VETOES,
     MAX_PLAN_KINDS,
@@ -57,16 +57,11 @@ from image_correction.observation_audit import (
     ObservationVerdict,
     PlacementCode,
     PlacementDecision,
-    PlacementGroup,
     PlacementLimits,
     PlacementSession,
     SemanticVetoTable,
     assemble_audit_plan,
-    ledger_ordinal,
-    ledger_text_closed,
     placement_proposal_groups,
-    trusted_count,
-    trusted_singular,
 )
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_reconciliation import reconcile_audit_plan
@@ -92,12 +87,9 @@ _RECORD_DOMAIN: Final = b"image-correction/automatic-placement/v1\0"
 # Protocol-bound, fine-grained job reason codes (R-190 grammar ``^[a-z][a-z0-9_.:-]{0,127}$``).
 REASON_PROPOSAL_INVALID: Final = "automatic_add_proposal_invalid"
 REASON_COUNT_MISMATCH: Final = "automatic_add_count_mismatch"
-REASON_COUNT_BEYOND_GRAMMAR: Final = "automatic_add_count_beyond_grammar"
 REASON_REPLY_BOUNDS: Final = "automatic_add_reply_bounds"
-REASON_COUNT_UNQUANTIFIED: Final = "automatic_add_count_unquantified"
 REASON_COUNT_UNESTABLISHED: Final = "automatic_add_count_unestablished"
 REASON_ORDINAL_COUNT_MISMATCH: Final = "automatic_add_ordinal_count_mismatch"
-REASON_TEXT_UNSUPPORTED: Final = "automatic_add_text_unsupported"
 REASON_OUT_OF_HOST_OR_REGION: Final = "automatic_add_out_of_host_or_region"
 REASON_OUT_OF_IMAGE: Final = "automatic_add_out_of_image"
 REASON_AREA_OUT_OF_RANGE: Final = "automatic_add_area_out_of_range"
@@ -120,12 +112,9 @@ AUTOMATIC_ADD_REASONS: Final = frozenset(
     {
         REASON_PROPOSAL_INVALID,
         REASON_COUNT_MISMATCH,
-        REASON_COUNT_BEYOND_GRAMMAR,
         REASON_REPLY_BOUNDS,
-        REASON_COUNT_UNQUANTIFIED,
         REASON_COUNT_UNESTABLISHED,
         REASON_ORDINAL_COUNT_MISMATCH,
-        REASON_TEXT_UNSUPPORTED,
         REASON_OUT_OF_HOST_OR_REGION,
         REASON_OUT_OF_IMAGE,
         REASON_AREA_OUT_OF_RANGE,
@@ -147,7 +136,6 @@ _PLACEMENT_CODE_REASONS: Final[dict[str, str]] = {
     PlacementCode.BOX_INVALID.value: REASON_PROPOSAL_INVALID,
     PlacementCode.KEEP_EVIDENCE_MISSING.value: REASON_PROPOSAL_INVALID,
     PlacementCode.COUNT_UNESTABLISHED.value: REASON_COUNT_UNESTABLISHED,
-    PlacementCode.COUNT_BEYOND_GRAMMAR.value: REASON_COUNT_BEYOND_GRAMMAR,
     PlacementCode.REPLY_BOUNDS.value: REASON_REPLY_BOUNDS,
     PlacementCode.COUNT_INCONSISTENT.value: REASON_COUNT_MISMATCH,
     PlacementCode.SIZE_OUT_OF_BOUNDS.value: REASON_AREA_OUT_OF_RANGE,
@@ -322,15 +310,13 @@ def placement_limits(
     guard: PlacementSemanticGuardSettings | None,
     *,
     ordinal_requests: bool = False,
-    count_reading: bool = False,
-    max_context_bytes: int | None = None,
+    automatic: bool = False,
 ) -> PlacementLimits:
     return PlacementLimits(
         **settings.model_dump(exclude={"enabled"}),
         semantic_vetoes=_vetoes(guard),
         ordinal_requests=ordinal_requests,
-        count_reading=count_reading,
-        max_context_bytes=max_context_bytes,
+        automatic=automatic,
     )
 
 
@@ -444,47 +430,6 @@ def check_selection(
         raise AutomaticPlacementError(REASON_OUT_OF_HOST_OR_REGION)
 
 
-def _total_established(ledger: RequirementLedger, group: PlacementGroup) -> bool:
-    """Whether the trusted ledger text, not the model-named target, fixes the group's total.
-
-    Fail-closed allowlist (N5): a total is established only by a trusted count over the
-    requirement text, or when every requirement of the group is a certified sentence whose
-    own noun phrase opens with a singular determiner. C2 totals a requirement without any
-    quantity as one, so a number-neutral phrase ("the cats", "apples", "her cups") would
-    otherwise add exactly one object for a request that may mean several. A closed ordinal
-    ("a second mug") was bound from the trusted text by C2 grouping and fixes the total n.
-    """
-
-    if group.ordinal:
-        return True
-    entity_names = tuple(
-        item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
-    )
-    if any(
-        trusted_count(item.text, group.target, entity_names=entity_names) is not None
-        for item in ledger.requirements
-    ):
-        return True
-    return all(
-        trusted_singular(
-            ledger.requirements[index].kind, ledger.requirements[index].text, group.target
-        )
-        for index in group.indices
-    )
-
-
-def _text_reason(ledger: RequirementLedger | None, default: str) -> str:
-    """``default`` unless a ledger text is outside the closed alphabet, then say so.
-
-    The C2 grammar is English-only (ASCII letters, digits, single spaces, one final period);
-    a text outside it is unsupported, not an unquantified request.
-    """
-
-    if ledger is not None and not ledger_text_closed(ledger):
-        return REASON_TEXT_UNSUPPORTED
-    return default
-
-
 def planning_readings(
     ledger: RequirementLedger, evidence: PendingPlacementEvidence
 ) -> tuple[tuple[ObservationVerdict, ...], dict[int, EditProposal]]:
@@ -522,21 +467,16 @@ def derive_selection(
 
     Mirrors ``reviewed_placement.revalidate_proposal`` without any human proposal: groups,
     strict reply parse, geometry, finalization and plan regeneration must all agree with
-    the stopped plan. The size, aspect, disjointness and mask checks are then added. A
-    ``vlm_reading`` plan may hold one group per object kind (decision 282b); every kind
-    must pass, and the checks run over the union of their boxes. The stored replies are
-    replayed, in order, into the same ``PlacementSession`` schedule the audit used (kinds
-    batched per call, D4 chunks); a missing, extra or unparsable reply is invalid.
+    the stopped plan. The size, aspect, disjointness and mask checks are then added. A plan
+    may hold one group per object kind (decision 282b); every kind must pass, and the checks
+    run over the union of their boxes. The stored replies are replayed, in order, into the
+    same ``PlacementSession`` schedule the audit used (kinds batched per call, D4 chunks); a
+    missing, extra or unparsable reply is invalid.
     """
 
     verdicts, edits = planning_readings(ledger, evidence)
-    reading = limits.count_reading == "vlm_reading"
     placement_limit = placement_limits(
-        planning,
-        guard,
-        ordinal_requests=limits.ordinal_requests,
-        count_reading=reading,
-        max_context_bytes=limits.max_placement_context_bytes if reading else None,
+        planning, guard, ordinal_requests=limits.ordinal_requests, automatic=True
     )
     grouped = placement_proposal_groups(
         ledger=ledger,
@@ -546,29 +486,7 @@ def derive_selection(
         limits=placement_limit,
     )
     if not grouped.groups or grouped.failures:
-        failed = set(grouped.failures.values())
-        # A named bound is reported as itself: it is a statement about the request, not a
-        # failure to read it.
-        for code in (PlacementCode.COUNT_BEYOND_GRAMMAR, PlacementCode.REPLY_BOUNDS):
-            if code in failed:
-                raise AutomaticPlacementError(
-                    reason_for_placement_code(code.value),
-                    next((text for text in grouped.details.values() if text), ""),
-                )
-        if PlacementCode.COUNT_UNESTABLISHED not in failed:
-            raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
-        raise AutomaticPlacementError(
-            REASON_COUNT_UNESTABLISHED
-            if placement_limit.count_reading
-            else _text_reason(ledger, REASON_COUNT_UNESTABLISHED)
-        )
-    # Decision 282d: a reading group takes its count from the cross-checked reply, so the
-    # English total grammar neither fixes nor refuses it.
-    if any(
-        not group.count_reading and not _total_established(ledger, group)
-        for group in grouped.groups
-    ):
-        raise AutomaticPlacementError(REASON_COUNT_UNQUANTIFIED)
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
     payloads = evidence.reply_payloads
     session = PlacementSession(
         ledger=ledger,
@@ -595,18 +513,11 @@ def derive_selection(
     expected_counts: list[int] = []
     reply_digests: list[str] = []
     for decision in decisions:
-        group = decision.group
-        first = session.first_reply(group.slot)
-        call_index = session.first_call_index(group.slot)
-        if first is None or call_index is None:
+        call_index = session.first_call_index(decision.group.slot)
+        if call_index is None:
             raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
-        # A reading group adds what validation derived from the cross-checked reading,
-        # which equals its merged new boxes.
-        expected_counts.append(
-            len(decision.new_boxes)
-            if group.count_reading
-            else group.required_total - first.visible_count
-        )
+        # Validation derived this from the cross-checked reading: the merged new boxes.
+        expected_counts.append(len(decision.new_boxes))
         reply_digests.append(hashlib.sha256(canonical_data(payloads[call_index])).hexdigest())
     regenerated = assemble_audit_plan(
         ledger=ledger, verdicts=verdicts, proposals=edits, placements=outcome
@@ -669,23 +580,19 @@ def derive_selection(
 def _raise_refusal(session: PlacementSession, decisions: tuple[PlacementDecision, ...]) -> None:
     """Raise the automatic reason of the first refused kind, in plan order.
 
-    O1: "a second mug" is accepted only with exactly n - 1 visible, and then adds exactly
-    one object: "a fourth mug" with three visible places one, like "exactly 4 mugs" does.
-    A kind the session stopped before deciding is reported only when no kind was refused.
+    O1: an ordinal reading is accepted only with exactly n - 1 visible, and then adds exactly
+    one object. A kind the session stopped before deciding is reported only when no kind was
+    refused.
     """
 
     for decision in decisions:
-        group = decision.group
-        reply = session.first_reply(group.slot)
-        if group.ordinal and reply is not None and reply.visible_count != group.required_total - 1:
-            raise AutomaticPlacementError(REASON_ORDINAL_COUNT_MISMATCH)
+        reply = session.first_reply(decision.group.slot)
         code = decision.code
         if code is None or code is PlacementCode.NOT_ATTEMPTED:
             continue
         if (
             code is PlacementCode.COUNT_INCONSISTENT
             and reply is not None
-            and reply.reading is not None
             and reply.reading.form is CountForm.ORDINAL
         ):
             raise AutomaticPlacementError(REASON_ORDINAL_COUNT_MISMATCH)
@@ -1031,18 +938,22 @@ def automatic_reason_for_codes(
 ) -> str | None:
     """First C2 ``PlacementCode`` among the reasons of a stopped outcome, as automatic reason.
 
-    ``ledger`` lets an unestablished count caused by text outside the closed English alphabet
-    report ``automatic_add_text_unsupported`` instead of a count reason.
+    ``ledger`` lets a count mismatch report the ordinal reason when the planner's carried
+    count fields read an ordinal; no text is parsed.
     """
 
     known = {item.value for item in PlacementCode}
     for code in reason_codes:
         if code in known:
             reason = reason_for_placement_code(code)
-            if reason == REASON_COUNT_UNESTABLISHED:
-                return _text_reason(ledger, reason)
-            if reason == REASON_COUNT_MISMATCH and ledger is not None:
-                return REASON_ORDINAL_COUNT_MISMATCH if ledger_ordinal(ledger) else reason
+            if (
+                reason == REASON_COUNT_MISMATCH
+                and ledger is not None
+                and any(
+                    reading.basis == "ordinal" for reading in ledger_count_readings(ledger).values()
+                )
+            ):
+                return REASON_ORDINAL_COUNT_MISMATCH
             return reason
     return None
 

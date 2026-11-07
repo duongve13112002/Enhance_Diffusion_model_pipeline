@@ -221,6 +221,32 @@ def test_parity_reports_score_difference_and_still_unloads_both_modes(project_tm
     ]
 
 
+def test_parity_score_tolerance_is_a_caller_value_with_no_source_ceiling(
+    project_tmp: Path,
+) -> None:
+    resolved = _resolved(project_tmp)
+    fixture = _fixture(resolved)
+    for invalid in (-1e-6, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="score tolerance"):
+            run_sam3_parity(
+                resolved,  # type: ignore[arg-type]
+                fixture=fixture,
+                output_directory=f"runs/parity-tolerance-{uuid4().hex}",
+                adapter_factory=lambda config: _FakeAdapter(config, [], []),
+                score_tolerance=invalid,
+            )
+    # Decision 315: a tolerance above the former 1e-3 ceiling is accepted and recorded.
+    result = run_sam3_parity(
+        resolved,  # type: ignore[arg-type]
+        fixture=fixture,
+        output_directory=f"runs/parity-tolerance-{uuid4().hex}",
+        adapter_factory=lambda config: _FakeAdapter(config, [], []),
+        score_tolerance=0.01,
+    )
+    evidence = json.loads(result.evidence_path.read_text(encoding="utf-8"))
+    assert evidence["comparison"]["score_absolute_tolerance"] == 0.01
+
+
 def test_parity_rejects_mask_pairs_below_strict_iou_threshold(project_tmp: Path) -> None:
     resolved = _resolved(project_tmp)
     fixture = _fixture(resolved)

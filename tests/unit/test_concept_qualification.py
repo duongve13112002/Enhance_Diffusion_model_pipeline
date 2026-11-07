@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from count_qualification_doubles import label
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from test_sam_count_route import ScriptedSam, foreign_case, registered, sam_truth, words_case
@@ -41,6 +42,7 @@ from image_correction.concept_provider_clients import (
     cloud_concept_client_factory,
 )
 from image_correction.config import RuntimeSettings
+from image_correction.count_qualification import concept_plan as _concept_plan
 from image_correction.count_qualification import (
     CLAUDE_CONCEPT_FIELDS,
     CLAUDE_ROUTE_FIELDS,
@@ -51,7 +53,6 @@ from image_correction.count_qualification import (
     bind_concept_client,
     claude_route_identity,
     concept_job_sha256,
-    concept_plan,
     report_digest,
     require_translator_reading,
     run_concept_smoke,
@@ -80,11 +81,18 @@ PHRASES = {"tasses": "cups", "verres": "cups"}
 REPORT = "runs/count-qualification/concept-qual.json"
 
 
+def concept_plan(
+    count_set: CountVerifierSet, verbatim_languages: frozenset[str] = frozenset({"en"})
+) -> Any:
+    # Test-only default: the committed profiles' ``sam.verbatim_languages``.
+    return _concept_plan(count_set, verbatim_languages=verbatim_languages)
+
+
 def second_foreign_case(index: int) -> dict[str, Any]:
     """A second French entity, so a set converts two distinct ENTITY texts."""
 
     case = foreign_case(index)
-    case.update(entity="verres", claims=[f"{n} verres" for n in (2, 3, 4)])
+    case.update(entity="verres", claims=[label(f"{n} verres", "total", n) for n in (2, 3, 4)])
     return case
 
 

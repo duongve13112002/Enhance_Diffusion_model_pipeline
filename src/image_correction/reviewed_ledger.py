@@ -64,65 +64,6 @@ from image_correction.vlm_provider_ids import same_stored_identity
 # fields and a second reader (`reviewed_segment_decisions`).
 _REFUSED_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cn", "Cs"})
 _VIEW_WHITESPACE = frozenset(" \t\n\r")
-# Safety-bound closed set of affirmative structure names (decision 144). Every JSON key
-# on a leaf's pointer, every XML tag and every attribute name of every element on its
-# path, and a tags-format key must be in this set (compared case-folded and exactly) for
-# the leaf to keep non-removal authority; array indices and XML position steps are
-# positional. Every other name, including `negative`, `negative_prompt`, `exclusions`,
-# `unwanted`, `remove` and `neg`, makes its whole subtree removal-only. The first group
-# is the accepted structured-prompt protocol (the non-NEGATIVE declared kind keys and the
-# `kind`/`text` pair); the rest are common affirmative field names, including every key
-# used by the WP8 structured prompts. Declarations on the path are proven separately
-# (`_path_proven`).
-_STRUCTURE_NAMES = frozenset(
-    {
-        "entity",
-        "entities",
-        "object",
-        "objects",
-        "subject",
-        "subjects",
-        "attribute",
-        "attributes",
-        "detail",
-        "details",
-        "count",
-        "identity",
-        "relation",
-        "relations",
-        "event",
-        "action",
-        "global",
-        "scene",
-        "context",
-        "kind",
-        "text",
-        "description",
-        "prompt",
-        "request",
-        "root",
-        "item",
-        "items",
-        "style",
-        "color",
-        "colour",
-        "background",
-        "foreground",
-        "setting",
-        "composition",
-        "lighting",
-        "caption",
-        "weather",
-        "requirement",
-        "requirements",
-        "group",
-        "edit",
-        "edits",
-        "target",
-        "targets",
-        "preserve",
-    }
-)
 # Protocol-bound: the prose locator of `prompt_segments` (`sentence[N]`).
 _SENTENCE_LOCATOR = re.compile(r"sentence\[[0-9]+\]")
 # Protocol-bound: the member or attribute name that the structured-prompt protocol reads
@@ -474,6 +415,11 @@ class _TypedSegment:
     segment: PromptSegment
     declared: RequirementKind | None
     structured: bool
+    # A declaration on the path (any ancestor, the segment itself or a `kind` member) says
+    # NEGATIVE or cannot be read: the prompt's own declared protocol denies the segment.
+    declared_denial: bool = False
+    # The segmenter's declaration was dropped because the value is longer than the atomic bound.
+    over_bound: bool = False
 
 
 def _structure_error() -> ReviewedLedgerError:
@@ -850,17 +796,17 @@ def _align(
 
 
 def _path_proven(leaf: _PathLeaf, declared: RequirementKind | None) -> bool:
-    """The whole path is affirmative structure: allowlisted names, bound declarations.
+    """A leaf with no structure name on its path is proven, unless declared NEGATIVE.
 
-    Every name on the path must be in the closed set. Every declaration on the path must
-    decode exactly to a non-NEGATIVE kind that the segmenter bound to this leaf, and the
-    segmenter's own declaration must be one of them. Anything else (unknown, inexact,
-    encoded, non-scalar, inherited from an ancestor or contradicting) gives no proof.
+    No list says which structure names are affirmative (decisions 576, 588), so a leaf under
+    any JSON key, XML tag or attribute, or tags key stays removal-only. Every declaration on
+    the path must still decode exactly to a non-NEGATIVE kind that the segmenter bound to
+    this leaf, and the segmenter's own declaration must be one of them.
     """
 
     if declared is RequirementKind.NEGATIVE:
         return False
-    if not all(name.casefold() in _STRUCTURE_NAMES for name in leaf.names):
+    if leaf.names:
         return False
     if not all(
         item.bound
@@ -914,7 +860,18 @@ def _typed_segments(
     else:
         paths = _align(raw, _tag_leaves(raw, original.parsed_content), sources)
     return tuple(
-        _TypedSegment(segment, source.declared_kind, _path_proven(path, source.declared_kind))
+        _TypedSegment(
+            segment,
+            source.declared_kind,
+            _path_proven(path, source.declared_kind),
+            source.declared_kind is RequirementKind.NEGATIVE
+            or any(
+                item.kind is None or item.kind is RequirementKind.NEGATIVE
+                for item in path.declarations
+            ),
+            source.declared_kind is not None
+            and excerpt_units(source.text) > settings.max_atomic_excerpt_units,
+        )
         for segment, source, path in zip(segments, sources, paths, strict=True)
     )
 
@@ -927,7 +884,13 @@ def _structure_tainted(typed: _TypedSegment) -> bool:
     tainted when its structure path is not proven affirmative. No word is read here.
     """
 
-    if typed.declared is RequirementKind.NEGATIVE and typed.segment.declared_kind is None:
+    # A kind dropped only because an ancestor key is undeclared stays tainted, never refused: the
+    # planner types that segment from the whole key path and the NEGATIVE declaration denies it.
+    if (
+        typed.declared is RequirementKind.NEGATIVE
+        and typed.segment.declared_kind is None
+        and (typed.segment.path_declared or typed.over_bound)
+    ):
         raise ReviewedLedgerError("ledger_negation_unsupported")
     return not typed.structured
 
@@ -1124,16 +1087,19 @@ def structural_negative_scope(
     original: PromptEnvelope,
     settings: RequirementPlannerSettings,
 ) -> frozenset[str]:
-    """The part of the removal-only scope that structure alone decides, with no word read.
+    """What the prompt's own declared protocol denies, with no word read and no key name judged.
 
     Every NEGATIVE requirement, its targets, overlapping spans, every requirement of a segment
-    whose structure path is not proven affirmative or that the prompt declares NEGATIVE, and
-    every dependent. It cannot grant authority: a caller that needs non-removal authority uses
-    :func:`reviewed_negative_scope`.
+    whose path holds a declaration (``DECLARED_KIND_KEYS``, a ``kind`` member or attribute) that
+    says NEGATIVE or cannot be read, and every dependent. An undeclared key name adds nothing:
+    what it means is the planner's polarity, read from the whole key path it receives (the
+    caller needs a checked planner record for that). It cannot grant authority: a caller that
+    needs non-removal authority uses :func:`reviewed_negative_scope`, which also keeps every
+    segment under any key name removal-only.
     """
 
     return _negative_scope(
-        ledger, original=original, settings=settings, decisions=None, fields=False
+        ledger, original=original, settings=settings, decisions=None, fields=False, by_name=False
     )
 
 
@@ -1158,7 +1124,7 @@ def reviewed_negative_scope(
         ledger, original=original, settings=settings, authority=authority
     )
     return _negative_scope(
-        ledger, original=original, settings=settings, decisions=decisions, fields=True
+        ledger, original=original, settings=settings, decisions=decisions, fields=True, by_name=True
     )
 
 
@@ -1169,6 +1135,7 @@ def _negative_scope(
     settings: RequirementPlannerSettings,
     decisions: Mapping[int, AuthorityDecision] | None,
     fields: bool,
+    by_name: bool,
 ) -> frozenset[str]:
     record = ledger.language_fields
     if fields and record is not None and any(item.shape == "refused" for item in record.shapes):
@@ -1191,7 +1158,13 @@ def _negative_scope(
                 return segment.index
         raise ReviewedLedgerError("ledger_source_offsets_missing")
 
-    tainted = {item.segment.index for item in typed if _structure_tainted(item)}
+    # Reviewed path (no planner record): any key name leaves a segment removal-only. A ledger
+    # whose polarity comes from the planner's checked record: only the declared protocol denies.
+    tainted = {
+        item.segment.index
+        for item in typed
+        if (_structure_tainted(item) if by_name else item.declared_denial)
+    }
     if fields:
         # A segment keeps non-removal authority only with an earned decision; a missing one is
         # unproven, never affirmative.

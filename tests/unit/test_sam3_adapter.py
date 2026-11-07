@@ -151,6 +151,8 @@ def adapter(
     return Sam3Adapter(
         Sam3AdapterConfig(
             allow_tf32=False,
+            instance_threshold=0.5,
+            mask_threshold=0.5,
             snapshot_path=snapshot,
             device="cpu",
             dtype="float32",
@@ -187,6 +189,9 @@ def test_runtime_loader_uses_verified_local_safetensors_arguments(project_tmp: P
 
     config = Sam3AdapterConfig(
         allow_tf32=False,
+        instance_threshold=0.5,
+        mask_threshold=0.5,
+        max_response_bytes=128 * 1024 * 1024,
         snapshot_path=project_tmp,
         device="cpu",
         dtype="float32",
@@ -466,6 +471,9 @@ def test_missing_snapshot_fails_before_runtime_import(project_tmp: Path) -> None
     runtime = Sam3Adapter(
         Sam3AdapterConfig(
             allow_tf32=False,
+            instance_threshold=0.5,
+            mask_threshold=0.5,
+            max_response_bytes=128 * 1024 * 1024,
             snapshot_path=project_tmp / "missing",
             device="cpu",
             dtype="float32",
@@ -515,6 +523,9 @@ def test_adapter_config_rejects_unsupported_runtime_contracts(
 ) -> None:
     values: dict[str, object] = {
         "allow_tf32": False,
+        "instance_threshold": 0.5,
+        "mask_threshold": 0.5,
+        "max_response_bytes": 128 * 1024 * 1024,
         "snapshot_path": project_tmp,
         "device": "cpu",
         "dtype": "float32",
@@ -554,6 +565,9 @@ class _AllocatorTorch:
 def _cuda_sam_config(project_tmp: Path, **changes: Any) -> Sam3AdapterConfig:
     values: dict[str, Any] = {
         "allow_tf32": False,
+        "instance_threshold": 0.5,
+        "mask_threshold": 0.5,
+        "max_response_bytes": 128 * 1024 * 1024,
         "snapshot_path": project_tmp,
         "device": "cuda:0",
         "dtype": "bfloat16",
@@ -668,6 +682,9 @@ def test_a_ram_refusal_loads_no_weights(project_tmp: Path) -> None:
 
     config = Sam3AdapterConfig(
         allow_tf32=False,
+        instance_threshold=0.5,
+        mask_threshold=0.5,
+        max_response_bytes=128 * 1024 * 1024,
         snapshot_path=project_tmp,
         device="cpu",
         dtype="float32",

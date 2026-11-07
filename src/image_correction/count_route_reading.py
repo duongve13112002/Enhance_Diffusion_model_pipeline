@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from image_correction.correction_jobs import CorrectionJobStore
     from image_correction.editor_contracts import ImagePayload
     from image_correction.gemini_count_route import GeminiCountReader
+    from image_correction.language_fields import CountReading as FieldCountReading
     from image_correction.sam_count_route import (
         ConceptClient,
         SamConceptRecord,
@@ -69,6 +70,9 @@ class CountRouteRow:
     # The planner's BCP 47 tags of the prompt the row was read from (digest-bound in the stored
     # authorization); never derived from ``text``. Empty names no language and admits nothing.
     languages: tuple[str, ...] = ()
+    # The planner's checked count of the row (digest-bound with the languages); the request
+    # carries it and no word of ``text`` is read. ``None`` makes the row's count unverifiable.
+    reading: FieldCountReading | None = None
 
     def __post_init__(self) -> None:
         relative = self.kind == "relative"
@@ -191,6 +195,7 @@ def route_row_request(
         provider_id=planner_provider_id,
         model_id=planner_model_id,
         allow_cloud=allow_cloud,
+        reading=row.reading,
     )
 
 
@@ -441,8 +446,10 @@ class SamCountRouteReader:
         timeout_seconds: float,
         concept_timeout_seconds: float,
         copy_max_distance: int | None,
+        verbatim_languages: frozenset[str],
     ) -> None:
         self._identity = identity
+        self._verbatim_languages = verbatim_languages
         self._translator = translator_sha256
         self._executor = executor
         self._concept_client = concept_client
@@ -497,13 +504,8 @@ class SamCountRouteReader:
         allow_cloud: bool = False,
         original_prompt_sha256: str | None = None,
     ) -> CountRouteReadings:
-        from image_correction.concept_provider_clients import CloudConceptClient
         from image_correction.count_qualification import SAM_FAILED_CALLS, tag_languages
-        from image_correction.sam_count_route import (
-            concept_source,
-            count_on_image,
-            english_concept,
-        )
+        from image_correction.sam_count_route import concepts_for, count_on_image
 
         keys = {row: (row.entity, tag_languages(row.languages)) for row in rows}
         owner = (
@@ -512,42 +514,19 @@ class SamCountRouteReader:
                 "\x00".join((job_id, service_id, candidate.descriptor.sha256)).encode("utf-8")
             ).hexdigest()[:40]
         )
-        concepts: dict[tuple[str, frozenset[str]], SamConceptRecord] = {}
-
-        def concept_of(key: tuple[str, frozenset[str]], client: ConceptClient | None) -> None:
-            concepts[key] = english_concept(
-                job_id=job_id,
-                entity=key[0],
-                languages=key[1],
-                client=client,
-                vlm_identity_sha256=self._translator,
-                owner_run_id=owner,
-                timeout_seconds=self._concept_timeout,
-                copy_max_distance=self._copy_max_distance,
-            )
-
-        distinct = tuple(dict.fromkeys(keys.values()))
-        converted = [key for key in distinct if concept_source(key[1]) == "vlm_english_v1"]
-        for key in distinct:
-            if key not in converted:
-                concept_of(key, None)  # verbatim: no call
-        if converted:
-            try:
-                if self._concept_client is None:
-                    raise RuntimeError("no concept client")
-                with self._concept_client() as client:
-                    if isinstance(client, CloudConceptClient):
-                        client.bind_job(
-                            job_id=job_id,
-                            allow_cloud=allow_cloud,
-                            original_prompt_sha256=original_prompt_sha256,
-                        )
-                    for key in converted:
-                        concept_of(key, client)
-            except Exception:  # The VLM could not start or stop: every unread concept fails.
-                for key in converted:
-                    if key not in concepts:
-                        concept_of(key, None)
+        # The one conversion (``concepts_for``) method B's source counter uses as well (G2j).
+        concepts = concepts_for(
+            keys.values(),
+            job_id=job_id,
+            concept_client=self._concept_client,
+            vlm_identity_sha256=self._translator,
+            owner_run_id=owner,
+            timeout_seconds=self._concept_timeout,
+            copy_max_distance=self._copy_max_distance,
+            verbatim_languages=self._verbatim_languages,
+            allow_cloud=allow_cloud,
+            original_prompt_sha256=original_prompt_sha256,
+        )
 
         def counts(image: ImagePayload, role: str, phrases: list[str]) -> dict[str, SamImageCount]:
             if not phrases:

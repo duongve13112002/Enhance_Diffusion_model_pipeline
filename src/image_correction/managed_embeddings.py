@@ -71,10 +71,9 @@ class ManagedEmbeddingError(RuntimeError):
 class ManagedEmbeddingSettings(BaseModel):
     """Injected settings for the exact approved managed embedding artifact.
 
-    The family fields default to the Qwen values only so that this injected object stays
-    constructible by the pre-existing Qwen callers; the profile schema
-    (``KnowledgeEmbeddingSettings``) has no defaults, and
-    ``assemble_knowledge_runtime_settings`` passes every field explicitly.
+    The family and modality fields are required, like the profile schema
+    (``KnowledgeEmbeddingSettings``) they come from; ``assemble_knowledge_runtime_settings``
+    passes every field explicitly (decision 315: no source default for a deployment choice).
     """
 
     model_config = ConfigDict(
@@ -82,7 +81,7 @@ class ManagedEmbeddingSettings(BaseModel):
     )
 
     provider: Literal["managed_local"]
-    family: ManagedEmbeddingFamily = QWEN3_EMBEDDING_FAMILY
+    family: ManagedEmbeddingFamily
     model: ManagedEmbeddingModel
     revision: ManagedEmbeddingRevision
     project_root: Path
@@ -92,7 +91,7 @@ class ManagedEmbeddingSettings(BaseModel):
     instruction: str | None = Field(min_length=1, max_length=4_096)
     query_prompt_name: str | None = None
     document_prompt_name: str | None = None
-    modalities: tuple[str, ...] = ("text",)
+    modalities: tuple[str, ...]
     image_max_soft_tokens: StrictInt | None = None
     max_images_per_input: StrictInt | None = None
     max_image_bytes: StrictInt | None = None

@@ -201,14 +201,18 @@ def test_g5_revalidates_all_negatives_even_with_forged_empty_forbidden_indices(
     negative = ledger.requirements[-1].model_copy(update={"text": negation})
     changed = ledger.model_copy(update={"requirements": (*ledger.requirements[:-1], negative)})
     decision = validate_placement(
-        changed, replace(group, forbidden_indices=()), reply, fixture.LIMITS
+        changed,
+        replace(group, forbidden_indices=()),
+        reply,
+        fixture.LIMITS,
+        original_prompt=fixture.CAT_PROMPT,
     )
     assert decision.code is PlacementCode.CONFLICTS_WITH_NEGATION
 
 
 def test_three_additions_need_no_configured_count_limit() -> None:
-    ledger = fixture.count_ledger("a intact table, three cups on the table", count="three cups")
-    ledger, verdicts, proposals = fixture.count_case(ledger)
+    prompt = "a intact table, 3 cups on the table"
+    ledger, verdicts, proposals = fixture.count_case(fixture.count_ledger(prompt, count="3 cups"))
     limits: PlacementLimits = fixture.LIMITS
     (group,) = placement_proposal_groups(
         ledger=ledger,
@@ -218,12 +222,13 @@ def test_three_additions_need_no_configured_count_limit() -> None:
         limits=limits,
     ).groups
     reply = fixture.count_reply(
-        required_total=3,
+        count_value=3,
+        count_span="3 cups",
         visible_count=0,
         existing_boxes=[],
         new_boxes=[[100, 480, 200, 580], [400, 480, 500, 580], [700, 480, 800, 580]],
     )
     parsed = parse_placement_reply(ledger, group, limits, reply)
-    decision = validate_placement(ledger, group, parsed, limits)
+    decision = validate_placement(ledger, group, parsed, limits, original_prompt=prompt)
     assert decision.code is None
     assert len(decision.new_boxes) == 3

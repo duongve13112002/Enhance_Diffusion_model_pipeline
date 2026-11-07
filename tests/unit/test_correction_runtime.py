@@ -170,6 +170,8 @@ def durable_store(project_tmp: Path) -> CorrectionJobStore:
         project_tmp / "runtime-artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=500,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=3,
             max_recovery_jobs=10,
             retention_seconds=60,
@@ -194,6 +196,8 @@ def candidate_settings() -> CandidateCoordinatorSettings:
         max_gpu_workers=1,
         placement_fallback="primary_only",
         relative_count_method="unverified",
+        count_route="none",
+        editor_placed_count="qualified_route",
     )
 
 

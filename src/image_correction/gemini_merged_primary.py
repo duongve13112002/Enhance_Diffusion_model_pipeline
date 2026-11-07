@@ -64,6 +64,9 @@ def gemini_merged_descriptor(model_id: str) -> PlannerProviderDescriptor:
         runtime_revision=GEMINI_VLM_RUNTIME_REVISION,
         deployment_mode=PlannerDeploymentMode.CLOUD_HOSTED,
         production_eligible=True,
+        structured_repair=True,
+        cloud_first=True,
+        local_runtime=False,
         credential_ref="gemini-api-key",
     )
 

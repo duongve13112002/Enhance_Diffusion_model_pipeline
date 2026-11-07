@@ -59,7 +59,8 @@ from tests.unit.merged_vlm_service_doubles import (
 )
 from tests.unit.test_auto_reference_stage import ScriptedAuditor as StageAuditor
 from tests.unit.test_auto_reference_stage import _gate_invocation as stage_invocation
-from tests.unit.test_auto_reference_stage import _gate_stage
+from tests.support.generation_polarity import stated_ledger
+from tests.unit.test_auto_reference_stage import _gate_stage, _ServedPlanner
 from tests.unit.test_correction_gate import ScriptedAuditor, UnusedQwenProvider
 
 SOURCE = b"gate-source-bytes"
@@ -165,8 +166,23 @@ def merged_gate(
         leak_min_span_bytes=LEAK_SPAN,
         candidate_check=candidate_check,
     )
+    # With an automatic-reference stage the planning double states the checked polarity record a
+    # served planner would (``stated_ledger``): the caller-typed structured ledger earns no
+    # keyword authority (decisions 576, 589). The merged step replaces the planner call, so the
+    # statement is applied to its plan. Labelled double, never live evidence.
+    planner = _base_planner() if stage is None else _ServedPlanner(_base_planner())
+    if stage is not None:
+        plan = step.plan
+
+        async def stated_plan(planning: Any) -> Any:
+            found = await plan(planning)
+            ledger = stated_ledger(found.planning.ledger)
+            planning_result = found.planning.model_copy(update={"ledger": ledger})
+            return dataclasses.replace(found, planning=planning_result)
+
+        step.plan = stated_plan  # type: ignore[method-assign]
     gate = RequirementAuditCoordinator(
-        planner=_base_planner(), auditor=auditor, auto_references=stage, merged=step
+        planner=planner, auditor=auditor, auto_references=stage, merged=step
     )
     return gate, step, source
 

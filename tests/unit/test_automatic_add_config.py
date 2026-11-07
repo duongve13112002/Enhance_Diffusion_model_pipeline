@@ -31,9 +31,7 @@ FIELDS = (
     "min_aspect",
     "max_aspect",
     "ordinal_requests",
-    "count_reading",
     "multi_kind_mode",
-    "max_placement_context_bytes",
     "review_page_enabled",
     "review_page_name",
     "post_edit_verification",  # decision 502
@@ -68,9 +66,8 @@ def test_committed_profiles_declare_every_automatic_add_value(path: str) -> None
     assert (declared.min_area_fraction, declared.max_area_fraction) == (0.002, 0.25)
     assert (declared.min_aspect, declared.max_aspect) == (0.25, 4.0)
     assert declared.ordinal_requests is True
-    assert declared.count_reading == "vlm_reading"
     assert declared.multi_kind_mode == "one_pass"
-    assert declared.max_placement_context_bytes == 4096
+    assert settings.placement_planning.max_placement_context_bytes == 4096
     assert declared.review_page_enabled is True
     assert declared.review_page_name == "add-review.html"
     # Decision 502: every committed profile lists the independent verifier explicitly.
@@ -81,8 +78,7 @@ def test_committed_profiles_declare_every_automatic_add_value(path: str) -> None
 
 
 def test_every_automatic_review_profile_adds_several_objects_through_the_reading_planner() -> None:
-    # R3-POLICY-CHOICES (decision 319(1)): several objects per edit stay the default, since
-    # the closed grammar places one group per audit (invariant I1).
+    # R3-POLICY-CHOICES (decision 319(1)): several objects per edit stay the default.
     swept = []
     for path in sorted(tracked_configs(ROOT, "*.yaml")):
         if path.name.endswith(".local.yaml"):
@@ -95,7 +91,6 @@ def test_every_automatic_review_profile_adds_several_objects_through_the_reading
         if block is None or block.get("enabled") is not True:
             continue
         swept.append(path.name)
-        assert block["count_reading"] == "vlm_reading", path
         assert block["multi_kind_mode"] == "one_pass", path
     assert len(swept) >= len(PROFILES)
 
@@ -132,17 +127,9 @@ def test_an_unknown_value_is_refused() -> None:
         ("max_aspect", float("inf")),
         ("ordinal_requests", 1),
         ("ordinal_requests", "true"),
-        ("count_reading", "VLM_READING"),
-        ("count_reading", "any_language"),
-        ("count_reading", True),
-        ("count_reading", None),
         ("multi_kind_mode", "SEQUENTIAL"),
         ("multi_kind_mode", "parallel"),
         ("multi_kind_mode", None),
-        ("max_placement_context_bytes", 255),
-        ("max_placement_context_bytes", "4096"),
-        ("max_placement_context_bytes", 4096.0),
-        ("max_placement_context_bytes", None),
         ("review_page_enabled", 1),
         ("review_page_name", "../escape.html"),
         ("review_page_name", "sub/page.html"),
@@ -175,11 +162,41 @@ def test_the_aspect_bound_has_no_source_ceiling(field: str, large: float) -> Non
 def test_the_placement_context_budget_has_no_source_ceiling(size: int) -> None:
     # Decision 315: the budget follows the deployed VLM's context window per slot.
     data = payload()
-    automatic_add(data)["max_placement_context_bytes"] = size
-    automatic_add(data)["count_reading"] = "vlm_reading"
-    review = RuntimeSettings.model_validate(data).correction.review  # type: ignore[union-attr]
-    declared = review.automatic_add
-    assert declared.max_placement_context_bytes == size
+    data["placement_planning"]["max_placement_context_bytes"] = size
+    loaded = RuntimeSettings.model_validate(data)
+    assert loaded.placement_planning.max_placement_context_bytes == size
+
+
+@pytest.mark.parametrize("invalid", [255, "4096", 4096.0, None])
+def test_an_invalid_placement_context_budget_is_refused(invalid: object) -> None:
+    data = payload()
+    data["placement_planning"]["max_placement_context_bytes"] = invalid
+    with pytest.raises(ValueError, match="max_placement_context_bytes"):
+        RuntimeSettings.model_validate(data)
+
+
+def test_a_missing_placement_context_budget_is_refused() -> None:
+    data = payload()
+    del data["placement_planning"]["max_placement_context_bytes"]
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        RuntimeSettings.model_validate(data)
+
+
+@pytest.mark.parametrize("key", ["count_reading", "max_placement_context_bytes"])
+def test_a_removed_automatic_add_key_is_refused(key: str) -> None:
+    data = payload()
+    automatic_add(data)[key] = "vlm_reading" if key == "count_reading" else 4096
+    with pytest.raises(ValueError, match=key):
+        RuntimeSettings.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "path",
+    (*PROFILES, "configs/evaluation/r3-gen-8gb-correction.example.yaml"),
+)
+def test_every_placement_profile_declares_its_context_budget(path: str) -> None:
+    raw = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+    assert raw["placement_planning"]["max_placement_context_bytes"] == 4096
 
 
 def test_the_minimum_area_must_stay_below_the_maximum() -> None:
@@ -248,13 +265,9 @@ def test_non_default_values_are_accepted_and_reach_the_settings() -> None:
         min_aspect=0.5,
         max_aspect=2.0,
         ordinal_requests=False,
-        count_reading="closed_grammar",
-        max_placement_context_bytes=None,
         review_page_enabled=False,
         review_page_name="other-page.html",
     )
-    # The closed grammar places one object kind (I1, decision 282b).
-    data["placement_planning"]["max_placements_per_audit"] = 1
     loaded = RuntimeSettings.model_validate(data)
     assert loaded.correction is not None
     declared = loaded.correction.review.automatic_add
@@ -262,26 +275,15 @@ def test_non_default_values_are_accepted_and_reach_the_settings() -> None:
     assert (declared.min_area_fraction, declared.max_area_fraction) == (0.01, 0.2)
     assert (declared.min_aspect, declared.max_aspect) == (0.5, 2.0)
     assert declared.ordinal_requests is False
-    assert declared.count_reading == "closed_grammar"
     assert declared.review_page_enabled is False
     assert declared.review_page_name == "other-page.html"
 
 
-def test_closed_grammar_refuses_a_context_byte_bound() -> None:
-    data = payload()
-    automatic_add(data).update(count_reading="closed_grammar", max_placement_context_bytes=4096)
-    data["placement_planning"]["max_placements_per_audit"] = 1
-    with pytest.raises(ValueError, match="required for vlm_reading and null for closed_grammar"):
-        RuntimeSettings.model_validate(data)
-
-
 def test_the_context_byte_bound_override_reaches_the_settings() -> None:
     data = payload()
-    automatic_add(data)["max_placement_context_bytes"] = 8192
+    data["placement_planning"]["max_placement_context_bytes"] = 8192
     loaded = RuntimeSettings.model_validate(data)
-    assert loaded.correction is not None
-    declared = loaded.correction.review.automatic_add
-    assert declared is not None and declared.max_placement_context_bytes == 8192
+    assert loaded.placement_planning.max_placement_context_bytes == 8192
 
 
 def _with_multipass(data: dict[str, Any], max_passes: int) -> dict[str, Any]:
@@ -316,25 +318,12 @@ def test_sequential_mode_requires_enabled_multipass() -> None:
         RuntimeSettings.model_validate(data)
 
 
-def test_sequential_mode_requires_the_count_reading() -> None:
-    data = _with_multipass(payload(), 3)
-    automatic_add(data).update(
-        multi_kind_mode="sequential",
-        count_reading="closed_grammar",
-        max_placement_context_bytes=None,
-    )
-    data["placement_planning"]["max_placements_per_audit"] = 1
-    with pytest.raises(ValueError, match="sequential multi-kind mode requires vlm_reading"):
-        RuntimeSettings.model_validate(data)
-
-
-def test_the_object_kind_setting_stays_one_with_the_count_reading() -> None:
-    # I1 holds for the F4 path and the closed grammar; the reading planner ignores it.
+def test_the_object_kind_setting_stays_one_for_the_human_attestation() -> None:
+    # The one-kind rule of human F4 is a validated profile rule; the automatic plan ignores it.
     data = payload()
     assert data["placement_planning"]["max_placements_per_audit"] == 1
-    assert automatic_add(data)["count_reading"] == "vlm_reading"
     data["placement_planning"]["max_placements_per_audit"] = 2
-    with pytest.raises(ValueError, match="is not implemented"):
+    with pytest.raises(ValueError, match="one object kind"):
         RuntimeSettings.model_validate(data)
 
 
@@ -565,3 +554,14 @@ def test_a_verification_block_outside_the_verifier_list_fails_closed_with_a_name
     assert judgement.reasons == (
         pv.REASON_NOT_INDEPENDENT if same else pv.REASON_VERIFIER_NOT_LISTED,
     )
+
+
+def test_placement_route_map_has_no_entry_count_ceiling_and_refuses_bad_ids() -> None:
+    from image_correction.config import AutomaticAddSettings
+
+    # Decision 315: the former 64-entry cap is gone; an unknown route is refused at load.
+    many = {f"route-{index}": "boxes" for index in range(65)}
+    assert AutomaticAddSettings.validate_route_ids(many) == many  # type: ignore[arg-type]
+    for bad in ("FLUX", "../flux", "", "a" * 129):
+        with pytest.raises(ValueError, match="route ID is invalid"):
+            AutomaticAddSettings.validate_route_ids({bad: "boxes"})  # type: ignore[arg-type]

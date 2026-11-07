@@ -141,7 +141,6 @@ from image_correction.support_assembly import (
 )
 from image_correction.user_mask import USER_MASK_EDITOR_UNSUPPORTED, order_routes_for_user_mask
 from image_correction.vlm_prompts import ImageManifestEntry
-from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 from image_correction.wait_limits import bounded_int32, bounded_wait
 
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
@@ -724,7 +723,7 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             sam_route_identity,
         )
         from image_correction.count_route_reading import SamCountRouteReader
-        from image_correction.count_source_counter import verification_client_context
+        from image_correction.count_source_counter import sam_concept_client
         from image_correction.vlm_selection import identity_digest
 
         sam = (
@@ -742,14 +741,10 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             identity = sam_count_identity(resolved.settings)
             route = sam_route_identity(resolved.settings)
             translator = identity_digest(route["concept"]["translator"])
-            if sam.concept_provider_id == PROVIDER_LOCAL:
-                concept_client = verification_client_context(resolved)
-            else:
-                # Decision 555 (1B): the cloud translator is named by provider and model in the
-                # route identity (the loader refuses ``use: attest`` until a report binds it).
-                from image_correction.concept_provider_clients import cloud_concept_client_factory
-
-                concept_client = cloud_concept_client_factory(resolved)
+            # Decision 555 (1B): a cloud translator is named by provider and model in the route
+            # identity (the loader refuses ``use: attest`` until a report binds it). The factory is
+            # the one method B's source counter uses as well (G2j).
+            concept_client = sam_concept_client(resolved)
         except CountQualificationError as error:
             raise ValueError(str(error)) from None
         return SamCountRouteReader(
@@ -763,6 +758,7 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             # The copy guard (decisions 333(2), 339(2)); the route identity binds the same
             # value, so a qualified report is used only with the distance it was judged at.
             copy_max_distance=sam.concept_copy_max_distance,
+            verbatim_languages=frozenset(sam.verbatim_languages),
         )
     raise ValueError(f"count counter {kind} has no production reader")
 

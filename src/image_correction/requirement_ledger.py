@@ -806,6 +806,12 @@ FieldStatusName = Literal["ok", "absent", "unknown", "mixed", "refused"]
 SegmentShapeName = Literal["affirmative", "removal_only", "unproven", "refused"]
 # Protocol-bound: the polarity enum of the wire-v8 planner fields (see ``_OptionalQuote`` below).
 PolarityName = Literal["affirmative", "negative", "mixed", "unknown"]
+# Protocol-bound: the closed relation enum of the wire-v12 planner fields (G7b). The first seven
+# values are the geometry vocabulary of ``observation_audit.PlacementRelation`` (a test keeps them
+# equal); ``other`` is the model's statement that the relation is none of them, which a placement
+# refuses. The model reads the relation in the prompt's own language; no word of any language
+# maps to a value in source.
+RelationTypeName = Literal["on", "in", "above", "below", "left of", "right of", "next to", "other"]
 # Safety-bound: one record never lists more reasons per item than the checker has distinct checks.
 MAX_FIELD_REASONS: Final = 16
 _REASON_CODE: Final = r"^[a-z][a-z0-9_]{0,63}$"
@@ -849,6 +855,20 @@ class LanguageImageRecord(LedgerModel):
     end: StrictInt = Field(ge=0)
 
 
+class LanguageRelationRecord(LedgerModel):
+    """A checked relation a RELATION item stated (T-LANG-MODEL-FIRST G7b): the model's reading.
+
+    ``relation`` is the closed enum value the model chose. ``anchor_start``/``anchor_end`` are the
+    span in the original prompt of the ENTITY item the model named as the anchor (an index inside
+    the item's ``depends_on``), so a later stage binds the anchor to the ledger entity that covers
+    the same text, by position, as a count reading is bound. No text is stored.
+    """
+
+    relation: RelationTypeName
+    anchor_start: StrictInt = Field(ge=0)
+    anchor_end: StrictInt = Field(ge=0)
+
+
 class LanguageItemRecord(LedgerModel):
     """The structure verdict of one planner item (index in reply order); no text, no quotes."""
 
@@ -875,6 +895,10 @@ class LanguageItemRecord(LedgerModel):
     # The model's statement that the item's noun phrase holds no spelled number (G2d); the edit
     # path reads it through ``noun_without_numeral``. Omitted while None, so stored bytes stay.
     plain_noun_phrase: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The checked relation of a RELATION item (G7b); omitted while None, so stored bytes stay.
+    relation: LanguageRelationRecord | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -1181,6 +1205,16 @@ class PlannerRequirementItem(LedgerModel):
     plain_noun_phrase: StrictBool | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Wire-v12 (prompt V26, G7b): on a RELATION item, the relation the model reads in the item's own
+    # words (closed enum) and the ENTITY item that is its anchor, by reply position; the anchor
+    # must also be listed in ``depends_on``. Shape only here; ``language_fields.evaluate_fields``
+    # checks the position (in ``depends_on``, an entity, located).
+    relation_type: RelationTypeName | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    relation_anchor: StrictInt | None = Field(
+        default=None, ge=0, lt=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
+    )
 
     @field_validator("excerpt")
     @classmethod
@@ -1344,16 +1378,11 @@ class BoundRequirement:
     edit_command: bool = False
 
 
-# Protocol-bound ceiling shared with RequirementPlannerSettings.max_atomic_excerpt_units.
-MAX_ATOMIC_EXCERPT_UNITS_CEILING = 64
-
-
 def _require_atomic_limit(value: int) -> None:
-    if type(value) is not int or not 1 <= value <= MAX_ATOMIC_EXCERPT_UNITS_CEILING:
-        raise ValueError(
-            "atomic excerpt unit limit must be an integer in "
-            f"[1, {MAX_ATOMIC_EXCERPT_UNITS_CEILING}]"
-        )
+    # No source ceiling (decision 315): the profile value RequirementPlannerSettings
+    # .max_atomic_excerpt_units is the only bound.
+    if type(value) is not int or value < 1:
+        raise ValueError("atomic excerpt unit limit must be a positive integer")
 
 
 def planner_segments(
@@ -1365,13 +1394,16 @@ def planner_segments(
 
     A declared segment longer than the atomic limit (for example one typed tag or
     JSON value holding a whole sentence) is handed to the planner for decomposition,
-    so an explicit catch-all cannot bypass the atomicity rule.
+    so an explicit catch-all cannot bypass the atomicity rule. So is a declared segment under
+    an undeclared ancestor key (``{"x": {"entity": "cat"}}``): the key above it may negate the
+    branch in any language, and only the planner, which receives the whole key path, can read it.
     """
 
     _require_atomic_limit(max_atomic_excerpt_units)
     return tuple(
         item
-        if item.declared_kind is None or excerpt_units(item.text) <= max_atomic_excerpt_units
+        if item.declared_kind is None
+        or (item.path_declared and excerpt_units(item.text) <= max_atomic_excerpt_units)
         else replace(item, declared_kind=None)
         for item in segment_prompt(original)
     )

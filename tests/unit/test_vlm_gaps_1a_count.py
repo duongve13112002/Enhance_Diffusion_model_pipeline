@@ -230,7 +230,9 @@ def _drop_count_stage(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def _no_gemini_counter(raw: dict[str, Any]) -> dict[str, Any]:
-    raw["count_verification"] = block()
+    # No Gemini counter and no SAM source counter (a SAM counter would need a concept provider
+    # that matches this profile's Gemini verifier, G2j): only the stage grant is under test.
+    raw["count_verification"] = block(relative_count={"method": "unverified"}, sam=None)
     return raw
 
 

@@ -69,9 +69,6 @@ IMPLEMENTATION_SOURCES = (
     "src/image_correction/requirement_ledger.py",
     "src/image_correction/observation_audit.py",
     "src/image_correction/observation_verify.py",
-    "src/image_correction/count_claims.py",
-    "src/image_correction/count_numerals.py",
-    "src/image_correction/language_tables.py",
     "src/image_correction/count_observation.py",
     "src/image_correction/add_counts.py",
     "src/image_correction/production_prompt_formats.py",
@@ -498,22 +495,6 @@ def board_memory_used_mib() -> int | None:
         return None
 
 
-def _language_data_bindings(root: Path) -> dict[str, str]:
-    """Content digests of the language data files the hashed readers load (R-255).
-
-    Like a missing implementation source, a root without the data files records no binding.
-    """
-
-    from image_correction.language_tables import (
-        configure_language_data_root_if_present,
-        language_data_bindings,
-    )
-
-    if not configure_language_data_root_if_present(root):
-        return {}
-    return language_data_bindings(IMPLEMENTATION_SOURCES)
-
-
 def command_run(args: argparse.Namespace, root: Path) -> int:
     if args.dry_run == args.confirm_live:
         raise DiagnosticDriverError("choose exactly one of --dry-run and --confirm-live")
@@ -612,12 +593,9 @@ def _run_live(
             "gpu_board_used_mib_before": board_memory_used_mib(),
         },
         "implementation": {
-            **{
-                path: _sha((root / path).read_bytes())
-                for path in IMPLEMENTATION_SOURCES
-                if (root / path).is_file()
-            },
-            **_language_data_bindings(root),
+            path: _sha((root / path).read_bytes())
+            for path in IMPLEMENTATION_SOURCES
+            if (root / path).is_file()
         },
     }
     started = time.monotonic()

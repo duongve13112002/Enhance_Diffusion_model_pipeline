@@ -321,10 +321,19 @@ def labelled_set(root: Path, cases: list[dict[str, Any]]) -> CountVerifierSet:
     )
 
 
+# Test-only table of noun forms (no suffix rule decides a form: decisions 576, 577).
+NOUN_FORMS = {"cup": "cups", "egg": "eggs", "bird": "birds", "bowl": "bowls"}
+
+
 def phrases_of(entity: str) -> dict[str, str | None]:
     route = route_of(entity)
-    singular = singular_of(route, {})
-    return {"route": route, "singular": singular, "plural": plural_of(route, {}), "oracle": None}
+    singular = singular_of(route, NOUN_FORMS)
+    return {
+        "route": route,
+        "singular": singular,
+        "plural": plural_of(route, NOUN_FORMS),
+        "oracle": None,
+    }
 
 
 class World:
@@ -776,7 +785,7 @@ def test_the_oracle_policy_never_competes_and_is_reported_as_an_upper_bound(
             "concept_refusal": None,
             "phrases": {
                 **phrases_of(trial.entity),
-                "oracle": singular_of(route_of(trial.entity), {}),
+                "oracle": singular_of(route_of(trial.entity), NOUN_FORMS),
             },
         }
         for trial in world.count_set.trials()

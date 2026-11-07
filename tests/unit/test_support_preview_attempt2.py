@@ -92,6 +92,9 @@ def test_all_cap_reaches_real_sam_parser_and_never_authorizes_truncation(project
     parser = Sam3Adapter(
         Sam3AdapterConfig(
             allow_tf32=False,
+            instance_threshold=0.5,
+            mask_threshold=0.5,
+            max_response_bytes=128 * 1024 * 1024,
             snapshot_path=project_tmp,
             device="cpu",
             dtype="float32",

@@ -14,6 +14,7 @@ import functools
 import hashlib
 import io
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,6 @@ from PIL import Image
 from image_correction.audit_plan import RequirementKind
 from image_correction.config import RequirementPlannerSettings, load_runtime_settings
 from image_correction.contracts import ImageSize
-from image_correction.count_observation import text_numerals
 from image_correction.editor_contracts import (
     ImageDescriptor,
     ImageMediaType,
@@ -66,10 +66,12 @@ from image_correction.visual_verifier import (
     VisualVerifier,
     VisualVerifierCall,
     VisualVerifierSettings,
+    _count_readings,
     generation_prompt_sha256,
     generation_references_sha256,
     generation_requirements_sha256,
 )
+from tests.support.field_readings import fielded_ledger
 
 _ROOT = Path(__file__).resolve().parents[2]
 JOB_ID = "gen-job-1"
@@ -91,12 +93,36 @@ MISSING = "no - missing"
 UNCLEAR = "cannot tell - hidden or unclear"
 
 
+# Test-only: the spelled numbers the fixture count texts use.
+FIXTURE_NUMBER_WORDS: dict[str, int] = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+}
+
+
+def text_numerals(text: str) -> tuple[int, ...]:
+    """The numbers a fixture text cites: digit runs, then the test-only English words."""
+
+    digits = tuple(int(token) for token in re.findall(r"\d+", text))
+    words = tuple(
+        FIXTURE_NUMBER_WORDS[token]
+        for token in re.findall(r"[a-z]+", text.casefold())
+        if token in FIXTURE_NUMBER_WORDS
+    )
+    return (*digits, *words)
+
+
 def count_reading(text: str, answer: str) -> dict[str, Any]:
     """The count fields an honest reader gives a COUNT item (decision 295 F1).
 
-    A numeral the application reads (digit, Han or English word) is read as an exact number,
-    counted as shown when the answer is satisfied and one more otherwise; text without one
-    (or with an unreadable one) is read as no number, counted once.
+    A numeral of the fixture texts (a digit run, or one of the test-only English words in
+    ``FIXTURE_NUMBER_WORDS``) is read as an exact number, counted as shown when the answer is
+    satisfied and one more otherwise; text without one is read as no number, counted once. The
+    words are this double's own: nothing in ``src`` reads them (decisions 576, 577).
     """
 
     values = text_numerals(text)
@@ -159,11 +185,19 @@ def _planner() -> RequirementPlannerSettings:
 
 
 def count_ledger(
-    text: str = COUNT_PROMPT, items: Sequence[tuple[str, str]] = COUNT_ITEMS
+    text: str = COUNT_PROMPT,
+    items: Sequence[tuple[str, str]] = COUNT_ITEMS,
+    *,
+    fielded: bool = False,
 ) -> tuple[str, RequirementLedger]:
     """The raw original prompt and its trusted planner ledger (labelled double: the planner
     reply is scripted as ``items``, each ``(kind, excerpt)``; binding and coverage are the real
-    ledger code with the dev profile's planner limits)."""
+    ledger code with the dev profile's planner limits).
+
+    ``fielded`` adds the checked counts a ``language_fields: required`` reply carries (the
+    test-only oracle of ``tests/support/field_readings``); without them a count has no reading
+    and is unverifiable, since the grammar left ``src`` (decisions 576, 577).
+    """
 
     envelope = build_prompt_envelope(
         prompt_id="original-prompt",
@@ -200,7 +234,7 @@ def count_ledger(
         order_verdicts=None,
     )
     assert is_trusted_generation_ledger(ledger)
-    return text, ledger
+    return text, (fielded_ledger(ledger) if fielded else ledger)
 
 
 INDEX_SEED: Any = object()
@@ -398,6 +432,8 @@ def report_for_request(
             for item in request.requirements
             if item.count_entities
         },
+        # As the live verifier passes them: the checked readings the request rows carry.
+        count_readings=_count_readings(request.requirements),
     )
     payload = VerificationPayload.validate_payload(assembled, context=request.validation_context())
     return GenerationVerificationReport(

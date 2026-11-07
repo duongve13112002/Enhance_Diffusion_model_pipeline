@@ -223,7 +223,6 @@ class AutoReferenceKnowledgeClient:
                 requested={
                     item.requirement_id: (item.query_text, item.facets) for item in keywords
                 },
-                name_keys={item.requirement_id: item.name_key for item in keywords},
                 now=now,
             )
             members = {
@@ -547,7 +546,6 @@ def _verify_binding(
     principal_id: str = SERVICE_PRINCIPAL_ID,
     expected_request_sha256: str,
     requested: Mapping[str, tuple[str, tuple[tuple[str, str], ...]]],
-    name_keys: Mapping[str, str | None],
     now: datetime,
 ) -> None:
     if (
@@ -568,9 +566,6 @@ def _verify_binding(
         for item in bundle.keywords
     }
     if resolved != dict(requested):
-        raise AutoReferenceClientError("bundle_keyword_mismatch")
-    # P3: each resolution echoes exactly the name key its keyword asked for (None for v1).
-    if {item.requirement_id: item.name_key for item in bundle.keywords} != dict(name_keys):
         raise AutoReferenceClientError("bundle_keyword_mismatch")
     if bundle.expires_at <= now:
         raise AutoReferenceClientError("bundle_expired")

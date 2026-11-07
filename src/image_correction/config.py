@@ -143,11 +143,6 @@ from .knowledge_text_projection import (
     TextProjection,
     validate_lexical_column_weights,
 )
-from .language_tables import (
-    active_keyword_gate_tables,
-    configure_language_data_root_if_present,
-    language_data_root_configured,
-)
 from .language_tag import LanguageTag
 from .likeness_block import fold_text as likeness_fold_text
 from .likeness_block import name_problem as likeness_name_problem
@@ -1395,12 +1390,12 @@ class VisionBackendSettings(FrozenConfigModel):
 class VisionSettings(FrozenConfigModel):
     """Every field except the optional keys (``_OPTIONAL_VISION_KEYS``) is a required profile value.
 
-    ``provider`` and ``protocol`` keep their single-value defaults here: owned by vlmn R3 (P4),
-    not classified as final by the config cleanup.
+    ``provider`` and ``protocol`` are required too (G9a, decision 315): each tracked profile
+    declares them, so no profile is completed from a source default.
     """
 
-    provider: Literal["openai_compatible"] = "openai_compatible"
-    protocol: Literal["openai_chat_completions"] = "openai_chat_completions"
+    provider: Literal["openai_compatible"]
+    protocol: Literal["openai_chat_completions"]
     # Chat runtime identity; its request fields come only from the N030 adapter table.
     runtime: VlmRuntime
     # ``attached`` (S5): the gateway fronts a vLLM or SGLang server an operator started on
@@ -1831,9 +1826,11 @@ class VisionSettings(FrozenConfigModel):
         if (
             self.deployment_mode == "managed_local"
             and self.server_parallel_slots is not None
-            and not 2 <= self.server_parallel_slots <= 16
+            and self.server_parallel_slots < 2
         ):
-            raise ValueError("a managed llama-server runs 2 to 16 parallel slots")
+            # Safety-bound floor (CLAUDE.md section 8: a service overlaps requests); the slot
+            # count has no source ceiling, the profile chooses it (decision 315).
+            raise ValueError("a managed llama-server runs at least 2 parallel slots")
         if self.deployment_mode == "attached":
             self._validate_attached(max(stage_max_output_tokens))
         local_server_values = (
@@ -2562,9 +2559,7 @@ class QwenImageRouteSettings(FrozenConfigModel):
     # Area side length the pipeline resizes every condition image to (its
     # ``output_resolution``); larger values cost more tokens, VRAM and time.
     condition_resolution: StrictInt = Field(ge=256)
-    condition_size_policy: Literal["runtime_default", "match_output", "match_condition"] = (
-        "runtime_default"
-    )
+    condition_size_policy: Literal["runtime_default", "match_output", "match_condition"]
     # Prefix KV cache of text and condition tokens after the first step. Enabled and
     # disabled runs are distinct but equally valid samples (pinned pipeline docstring).
     use_kv_cache: StrictBool
@@ -2725,15 +2720,14 @@ class ReferenceGenerationListenerSettings(FrozenConfigModel):
 
 # Keys added by WP12-A2 whose omission keeps the pre-A2 behavior (no served Images Edit
 # endpoint), so the ignored local evaluation profiles keep loading. Tracked profiles
-# declare them (``tests/unit/test_wp12_a2_profiles.py``). ``concurrency_mode`` (R2
-# WP12-B2b) is optional in the same way: its absence keeps the micro-batch listener.
+# declare them (``tests/unit/test_wp12_a2_profiles.py``). ``concurrency_mode`` is required
+# since G9b (decision 315): the listener mode is a deployment choice with no source default.
 _LOCAL_EDITOR_OPTIONAL_KEYS = frozenset(
     {
         "safetensors_package",
         "images_edit",
         "images_generations",
         "reference_generation",
-        "concurrency_mode",
         "flux_prompt_contract",
         "flux_prompt_projections",
         "qwen_prompt_contract",
@@ -2805,6 +2799,7 @@ class LocalEditorSettings(FrozenConfigModel):
     backend: Literal["flux2_klein_native_mask", "qwen_image_2_1", "sdxl_inpainting"] | None
     flux_prompt_contract: FluxPromptContract | None = None
     qwen_prompt_contract: QwenPromptContract | None = None
+
     # Projections a FLUX listener accepts. ``flux_reference_compact_v1`` stays valid here
     # because existing listener evidence binds this list; R3-A1 adds v2, the only
     # reference projection a correction route can now select.
@@ -2959,8 +2954,8 @@ class LocalEditorSettings(FrozenConfigModel):
     )
     # R2 WP12-B2b decision 56: ``capacity_one`` serves one request at a time with no
     # micro-batching and no concurrency evidence; a concurrent request is refused with
-    # 429 ``overloaded``. Optional key (``_LOCAL_EDITOR_OPTIONAL_KEYS``).
-    concurrency_mode: Literal["micro_batch", "capacity_one"] = "micro_batch"
+    # 429 ``overloaded``. Required key with no default (G9b, decision 315).
+    concurrency_mode: Literal["micro_batch", "capacity_one"]
 
     @model_validator(mode="before")
     @classmethod
@@ -3852,14 +3847,12 @@ ImagesEditPromptProjection = Literal[
     "qwen_image_indexed_v1",
 ]
 # Keys whose omission keeps the earlier behaviour, so the ignored local evaluation
-# profiles keep loading: ``prompt_projection`` (WP12-A2) keeps the V06 prompt, and
-# ``reference_tag_style`` (R3-A1) stays null. Tracked profiles declare them; a FLUX.2
-# Klein reference route must declare its projection and a Qwen route both.
-# ``reference_max_pixels`` (WP12-B2b) is required on every binding since WP12-B2c (QA
-# P3-3): a value on a FLUX.2 Klein reference route, null elsewhere.
+# profiles keep loading: ``reference_tag_style`` (R3-A1) stays null. Tracked profiles declare
+# them; a Qwen route must declare it. ``prompt_projection`` is required on every binding
+# since G9a (decision 315). ``reference_max_pixels`` (WP12-B2b) is required on every binding
+# since WP12-B2c (QA P3-3): a value on a FLUX.2 Klein reference route, null elsewhere.
 _OPENAI_IMAGES_OPTIONAL_KEYS = frozenset(
     {
-        "prompt_projection",
         "flux_prompt_contract",
         "qwen_prompt_contract",
         "reference_tag_style",
@@ -4013,10 +4006,11 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     runtime_revision: str
     mask_encoding: ImagesEditMaskEncoding
     extension_fields: tuple[ImagesEditExtensionField, ...] = Field(max_length=8)
-    # Optional key (``_OPENAI_IMAGES_OPTIONAL_KEYS``); the SDXL variant requires sdxl_clip_v1.
-    prompt_projection: ImagesEditPromptProjection = "edit_instruction_v06"
+    # Required (G9a, decision 315); the SDXL variant requires sdxl_clip_v1.
+    prompt_projection: ImagesEditPromptProjection
     flux_prompt_contract: FluxPromptContract | None = None
     qwen_prompt_contract: QwenPromptContract | None = None
+
     # R3-A1: how a Qwen-Image-2.1 prompt names its input images: ``qwen_angle``
     # (``<image1>`` is the canvas, ``<imageN>`` each reference) or ``picture_n``
     # ("Picture N"). Required and explicit on a Qwen route, null on every other route.
@@ -5357,7 +5351,7 @@ class RequirementPlannerSettings(SqliteSettings):
     # Schema-bound presence marker, not a deployment choice (decision 315 review P3): a profile
     # chooses planning by carrying or omitting the whole ``requirement_planner`` block (null =
     # off), so ``enabled: false`` would be a second, contradictory way to say "no planner".
-    enabled: Literal[True] = True
+    enabled: Literal[True]
     provider: str = Field(min_length=1, max_length=256)
     # No source defaults: ``require_explicit_profile`` refuses any construction that omits a
     # field, so a default here could never apply and only hid the deployment value.
@@ -5374,7 +5368,7 @@ class RequirementPlannerSettings(SqliteSettings):
     max_uncovered_unit_fraction: StrictFloat = Field(ge=0, lt=1)
     # Qwen audit protocol used after a complete ledger.
     audit_protocol: Literal["observation_first_v1", "full_audit_plan_v06"]
-    gemini_call_ledger_path: str = "./.tmp/gemini-call-ledger.sqlite3"
+    gemini_call_ledger_path: str
     gemini_ledger_busy_timeout_ms: StrictInt = Field(ge=1)
     # Paid-call limits (decisions 315, 457): an integer, or an explicit ``null`` for no limit.
     gemini_planner_logical_call_limit: CallLimit
@@ -5700,7 +5694,9 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     # snapshot (safety-bound, section 6; ``knowledge_runtime.build_managed_embedding_settings``
     # passes ``False``); acquisition is the explicit ``embedding-bootstrap`` command.
     dtype: Literal["float32", "float16", "bfloat16"] | None
-    allow_tf32: StrictBool = False
+    # Required key with no default (G9b, decision 315): the matmul precision of a managed
+    # embedding service is a deployment choice; every tracked profile declares it.
+    allow_tf32: StrictBool
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"] | None
     max_length_tokens: StrictInt | None = Field(default=None, ge=1)
     backend_close_timeout_seconds: StrictFloat | None = Field(
@@ -7162,18 +7158,21 @@ class KnowledgeSettings(FrozenConfigModel):
 
 
 class PolicySettings(FrozenConfigModel):
+    # Deny defaults (G9a, registry reason ``fail-closed-deny``): omission can only refuse more.
     allow_cloud: StrictBool = False
     allow_pose_change: StrictBool = False
     allow_layout_change: StrictBool = False
-    allow_global_edit: StrictBool = False
+    allow_global_edit: StrictBool
     # R3-POLICY-CHOICES (decision 321(3)): a request may ask for the verified part of a job
     # that cannot meet every requirement, delivered labelled partial and never as a pass.
     # Required explicitly (decision 315): today's committed value is false; opening it needs
     # the automatic review mode (checked on the runtime settings), whose disposition record
     # carries the label.
     allow_partial_result: StrictBool
+    # Fail-closed defaults (G9a, registry reason ``fail-closed-restrict``): the stricter choice
+    # applies when a profile omits it; ``preservation_mode`` is a real choice and is required.
     placement_approval: Literal["review_required", "approved_scope"] = "review_required"
-    preservation_mode: Literal["pixel_exact", "semantic"] = "semantic"
+    preservation_mode: Literal["pixel_exact", "semantic"]
     require_same_size: StrictBool = True
     # Safety-bound (section 10, pixel integrity): stated so a profile that asks for either is
     # refused by refuse_pixel_integrity_bypass, never silently ignored.
@@ -7552,10 +7551,9 @@ class AutomaticAddSettings(FrozenConfigModel):
     measured in pixels of the EXIF-normalized source. There is no limit on how many objects
     a request asks for (decision 278): a count is read up to the parser bound 999, and only
     feasibility (these area and aspect bounds, non-overlap, the protected regions, the
-    planning deadline) or a named protocol bound can refuse it. ``vlm_reading`` places more
-    than 64 objects of one kind by successive placement calls (D4) and every object kind of
-    the plan, kinds batched per call by ``max_placement_context_bytes``; the closed grammar
-    keeps one kind and the 64-box reply bound.
+    planning deadline) or a named protocol bound can refuse it. It places more than 64 objects
+    of one kind by successive placement calls (D4) and every object kind of the plan, kinds
+    batched per call by ``placement_planning.max_placement_context_bytes``.
     """
 
     enabled: StrictBool
@@ -7568,20 +7566,10 @@ class AutomaticAddSettings(FrozenConfigModel):
     # R-195: read "a second mug" (2nd..999th) as a final total n and add exactly one object
     # when n - 1 are visible; false keeps it terminal.
     ordinal_requests: StrictBool
-    # Decision 282d: ``vlm_reading`` lets the placement call read the count from the
-    # original prompt in any language, with a deterministic numeral cross-check
-    # (``add_counts``); ``closed_grammar`` keeps the English count grammar of C2.
-    count_reading: Literal["closed_grammar", "vlm_reading"]
     # Decision 282b: how a plan that adds several object kinds is edited. ``one_pass`` sends
     # every kind in one editor call; ``sequential`` runs one route-owned pass per kind
-    # (``correction.references.multipass``) and then one whole-request verification. Only
-    # ``vlm_reading`` places more than one kind.
+    # (``correction.references.multipass``) and then one whole-request verification.
     multi_kind_mode: Literal["one_pass", "sequential"]
-    # D6: UTF-8 bytes of keep and must-not-appear context (prompt lists and their schema
-    # sections) one ``vlm_reading`` placement call may carry; more refuses as
-    # ``placement_context_limit_exceeded``. Size it inside the VLM context window per slot.
-    # Null exactly when ``closed_grammar`` keeps the item caps of the F4 protocol.
-    max_placement_context_bytes: StrictInt | None = Field(ge=256)
     review_page_enabled: StrictBool
     # A bare file name below the job's run output directory.
     review_page_name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.html$")
@@ -7593,9 +7581,8 @@ class AutomaticAddSettings(FrozenConfigModel):
     # Decision 289a: ``boxes`` places every added object in a VLM box (the frozen path);
     # ``editor_placed`` lets a mask-free instruction editor place it and needs the
     # ``editor_placed`` block. In ``editor_placed`` mode the box keys above (area, aspect,
-    # ``ordinal_requests``, ``count_reading``, context bytes, review page) and
-    # ``placement_planning`` are not read by the automatic ADD. Declared by every profile and
-    # part of its digest (R-255).
+    # ``ordinal_requests``, review page) and ``placement_planning`` are not read by the
+    # automatic ADD. Declared by every profile and part of its digest (R-255).
     placement_mode: AddPlacementMode
     # Decision 299c: the per-editor default. A placement job runs the first ordered route
     # alone, so that route's entry here, else ``placement_mode``, is the placement mode of
@@ -7613,9 +7600,7 @@ class AutomaticAddSettings(FrozenConfigModel):
     @field_validator("placement_mode_by_route")
     @classmethod
     def validate_route_ids(cls, value: dict[str, AddPlacementMode]) -> dict[str, AddPlacementMode]:
-        if len(value) > 64 or any(
-            re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", route) is None for route in value
-        ):
+        if any(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", route) is None for route in value):
             raise ValueError("automatic ADD placement_mode_by_route route ID is invalid")
         return value
 
@@ -7630,13 +7615,6 @@ class AutomaticAddSettings(FrozenConfigModel):
     def bounds_are_ordered(self) -> AutomaticAddSettings:
         if self.min_area_fraction >= self.max_area_fraction:
             raise ValueError("automatic ADD minimum area must be below the maximum")
-        if (self.max_placement_context_bytes is None) != (self.count_reading == "closed_grammar"):
-            raise ValueError(
-                "automatic ADD max_placement_context_bytes is required for vlm_reading and "
-                "null for closed_grammar"
-            )
-        if self.multi_kind_mode == "sequential" and self.count_reading != "vlm_reading":
-            raise ValueError("automatic ADD sequential multi-kind mode requires vlm_reading")
         if (self.editor_placed is None) == self.declares_editor_placed:
             raise ValueError(
                 "automatic ADD editor_placed settings are required exactly for "
@@ -7827,9 +7805,14 @@ class SamCountRouteSettings(FrozenConfigModel):
 
     max_count: StrictInt = Field(ge=1, le=SAM_COUNT_MAX)
     timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
-    # The VLM English-concept call of one ENTITY text (``SAM_CONCEPT_EN_V01``). Required when
-    # SAM reads the candidate count (route ``sam`` or an agreement member); a SAM block used
-    # only as method B's SOURCE counter makes no concept call and leaves it out.
+    # The claim languages (primary subtags) whose ENTITY text is its own SAM concept, with no
+    # conversion call: a claim wholly in these is sent verbatim. SAM 3 takes English only, so a
+    # profile names the English tag. Required and never defaulted: the profile states which
+    # languages SAM may read (the route identity binds it).
+    verbatim_languages: tuple[LanguageTag, ...] = Field(min_length=1)
+    # The VLM English-concept call of one ENTITY text (``SAM_CONCEPT_EN_V01``). Required for
+    # every SAM use (route ``sam``, an agreement member or method B's SOURCE counter, G2j): SAM
+    # takes English only, so a claim not read as English is converted before it is asked.
     concept_timeout_seconds: StrictFloat | None = Field(
         default=None, gt=0.0, allow_inf_nan=False, exclude_if=lambda value: value is None
     )
@@ -7849,6 +7832,16 @@ class SamCountRouteSettings(FrozenConfigModel):
         default=None, min_length=1, max_length=64, exclude_if=lambda value: value is None
     )
     concept_max_calls_per_job: CallLimit = None
+
+    @field_validator("verbatim_languages")
+    @classmethod
+    def primary_subtags_distinct(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any("-" in tag for tag in value) or len(set(value)) != len(value):
+            raise ValueError(
+                "count_verification.sam.verbatim_languages must list distinct primary language "
+                "subtags (no region or script part)"
+            )
+        return tuple(sorted(value))
 
     @field_validator("concept_provider_id", mode="before")
     @classmethod
@@ -7978,12 +7971,13 @@ class CountVerificationSettings(FrozenConfigModel):
                     f"the {kind} block belongs exactly to a route, agreement member or "
                     f"source counter {kind}"
                 )
-        if self.sam is not None and ("sam" in counters) != (
-            self.sam.concept_timeout_seconds is not None
-        ):
+        # G2j: every SAM use names its English concept (the route, an agreement member and method
+        # B's source counter), so a source count asks SAM English, never the claim's own words.
+        if self.sam is not None and self.sam.concept_timeout_seconds is None:
             raise ValueError(
-                "count_verification.sam.concept_timeout_seconds belongs exactly to a sam "
-                "route or agreement member (the English-concept call, decision 316(5))"
+                "count_verification.sam.concept_timeout_seconds belongs to every sam use: a "
+                "route, an agreement member or the source counter (the English-concept call, "
+                "decision 316(5))"
             )
         return self
 
@@ -8230,9 +8224,9 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     ``max_resolution`` (decision 35) bounds the longest side sent to the editor: a larger
     source is downscaled (bicubic, aspect kept, sides rounded down to the route's size
     multiple, masks nearest-neighbour), and the candidate is resized back with the
-    route's ``restore_resample`` and composited inside the mask only. ``max_resolution``
-    and ``mask_dilation_px`` are optional for ignored local profiles written before
-    WP12-A2 and default to no transform (0 and null); tracked profiles declare them.
+    route's ``restore_resample`` and composited inside the mask only. ``mask_dilation_px``
+    is required since G9a (decision 315; 0 means no growth); ``max_resolution`` stays an
+    optional key whose absence means no transform (null).
     ``restore_resample`` is required (R-255). A non-default value requires
     ``deterministic_composite``.
     """
@@ -8245,7 +8239,7 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     # R3-EXPLICIT-CONFIG (decision 314): the Pillow filter that restores a downscaled
     # candidate to the source size; required key, null for ``native_only``.
     restore_resample: Literal["bilinear", "bicubic", "lanczos"] | None
-    mask_dilation_px: StrictInt = Field(default=0, ge=0)
+    mask_dilation_px: StrictInt = Field(ge=0)
     max_resolution: StrictInt | None = Field(default=None, ge=MIN_ROUTE_RESOLUTION)
 
     @model_validator(mode="after")
@@ -8517,14 +8511,16 @@ class CorrectionReferenceMultipassSettings(FrozenConfigModel):
 class CorrectionNegationJudgementSettings(FrozenConfigModel):
     """Who proves a correction keyword's clause negation-free (T4; N086 proposal 4).
 
-    ``word_list`` (the documented default) keeps the closed per-language negation lexicon
-    of ``auto_reference_negation``. ``vlm`` asks the VLM stage that serves the reference
-    audit, once per job and in any language, whether each pending keyword is negated in
-    the ORIGINAL request; ``timeout_seconds`` bounds that one call. Only ``vlm`` takes a
+    ``ledger`` (the documented default, decisions 576, 577) takes polarity from the planner's
+    checked item of the requirement (``polarity_authority``; it needs
+    ``requirement_planner.language_fields.mode: required``, else every keyword is
+    ``negation_scope_unproven``); no word is read. ``vlm`` asks the VLM stage that serves the
+    reference audit, once per job and in any language, whether each pending keyword is negated
+    in the ORIGINAL request; ``timeout_seconds`` bounds that one call. Only ``vlm`` takes a
     timeout, so no setting is silently ignored.
     """
 
-    mode: Literal["word_list", "vlm"]
+    mode: Literal["ledger", "vlm"]
     timeout_seconds: StrictInt | None = Field(ge=1)
 
     @model_validator(mode="before")
@@ -8539,12 +8535,6 @@ class CorrectionNegationJudgementSettings(FrozenConfigModel):
         if (self.mode == "vlm") != (self.timeout_seconds is not None):
             raise ValueError("only negation judgement mode vlm takes timeout_seconds")
         return self
-
-
-# The documented default: the word-list proof, omitted from dumps (configuration digest).
-DEFAULT_NEGATION_JUDGEMENT = CorrectionNegationJudgementSettings(
-    mode="word_list", timeout_seconds=None
-)
 
 
 class CorrectionReferenceSettings(FrozenConfigModel):
@@ -8578,9 +8568,9 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     A5 on/off evaluation (decision 162b). With a flag off the keyword stays text-only
     and caps the job.
 
-    ``negation_judgement`` (optional, R3-ADD-OPTIONS option 4) selects the T4 clause
-    proof; an omitted block is the word-list default and is left out of dumps, so every
-    existing digest stays the same. ``vlm`` needs mode ``auto``.
+    ``negation_judgement`` (R3-ADD-OPTIONS option 4) selects the clause proof and is a required
+    key in every block (G9b); the configuration digest of a profile with a reference block now
+    includes it (re-pinned by the PM). ``vlm`` needs mode ``auto``.
     """
 
     mode: Literal["off", "auto"]
@@ -8607,10 +8597,8 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     # least one, or an explicit null (unlimited; the window, day, stage and USD caps still
     # hold). Required in every block; read only when judge_provider_id is gemini.
     judge_max_calls_per_job: CallLimit
-    negation_judgement: CorrectionNegationJudgementSettings = Field(
-        default=DEFAULT_NEGATION_JUDGEMENT,
-        exclude_if=lambda value: value == DEFAULT_NEGATION_JUDGEMENT,
-    )
+    # Required key with no default (G9b, decision 315); always dumped, so a dump loads again.
+    negation_judgement: CorrectionNegationJudgementSettings
 
     @field_validator("judge_provider_id", mode="before")
     @classmethod
@@ -8622,8 +8610,7 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        # ``negation_judgement`` is optional: its default is today's behaviour.
-        if set(cls.model_fields) - {"negation_judgement"} - set(value):
+        if set(cls.model_fields) - set(value):
             raise ValueError("correction references must declare every setting explicitly")
         return value
 
@@ -8634,7 +8621,7 @@ class CorrectionReferenceSettings(FrozenConfigModel):
         if self.mode == "off":
             if self.knowledge is not None:
                 raise ValueError("references mode off cannot claim a knowledge client")
-            if self.negation_judgement.mode != "word_list":
+            if self.negation_judgement.mode != "ledger":
                 raise ValueError("negation judgement mode vlm needs references mode auto")
             if self.judge_provider_id != PROVIDER_LOCAL:
                 raise ValueError("a cloud reference judge needs references mode auto")
@@ -9064,13 +9051,9 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     Keywords are open-vocabulary (R3-VOCAB-WIDEN): ``max_keyword_characters`` bounds the
     normalized keyword query (at most the knowledge contract cap) and ``keyword_scripts``
     names the letter-script families the surface gate admits, from its closed allowlist
-    (the families the local embedding tokenizers cover). Only Latin and CJK have lexical
-    negation cue lists; the other scripts rely on the planner ledger alone (decision 282g).
-
-    ``name_numerals`` (P3, decision 355): ``record_match`` lets an ASCII digit run the
-    ledger and the gate's name veto prove part of a name ("Landmark 81") reach the
-    knowledge service with a ``name-key-v1`` key, kept only when an approved label or alias
-    has that exact key (else capped); ``refuse`` keeps every digit a numeral refusal.
+    (the families the local embedding tokenizers cover). No script has a lexical cue list:
+    polarity, image references and plain-noun status are the planner's and the judge's
+    statements (decisions 576, 577); a keyword with a numeral character is refused.
     """
 
     mode: Literal["off", "auto"]
@@ -9110,7 +9093,6 @@ class GenerationRetrievalSettings(FrozenConfigModel):
         ],
         ...,
     ] = Field(min_length=1, max_length=22)
-    name_numerals: Literal["record_match", "refuse"]
     knowledge: GenerationRetrievalKnowledgeSettings | None
     # R3-REF-VERIFY: applies whenever retrieval runs (``mode`` auto).
     reference_verification: GenerationReferenceVerificationSettings
@@ -9415,8 +9397,10 @@ class CorrectionSettings(FrozenConfigModel):
     region_replan_max_attempts: StrictInt = Field(ge=0)
     # R3-A3: optional for ignored local profiles written before it; absent means off.
     # Every tracked profile declares it (test_auto_reference_config).
+    # G9b: the profile dump is complete (an ``off`` block is dumped); the identity digest omits an
+    # inert block in ``runtime_settings_identity_payload``, so no digest moves.
     references: CorrectionReferenceSettings | None = Field(
-        default=None, exclude_if=_omit_off_references
+        default=None, exclude_if=lambda value: value is None
     )
     # Decision 301d: optional for profiles written before it; absent keeps one request per
     # plan and is left out of dumps (every existing digest stays the same). Every tracked
@@ -9721,9 +9705,6 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
     return destinations
 
 
-# Safety-bound (I1): what the closed grammar implements; a test keeps it equal to
-# ``observation_audit.MAX_AUTONOMOUS_PLACEMENT_GROUPS``.
-PLACEMENT_GROUPS_IMPLEMENTED = 1
 # Protocol-bound: wire ceiling of ``PlacementLimits``; a test keeps it equal to
 # ``observation_audit.MAX_PLACEMENT_GROUPS``.
 PLACEMENT_GROUPS_WIRE_BOUND = 8
@@ -9733,22 +9714,22 @@ class PlacementPlanningSettings(FrozenConfigModel):
     """Bounded Qwen placement of an object that a requirement adds (user decision 123).
 
     ``max_placements_per_audit`` is a profile value (R3-POLICY-CHOICES, decisions 315, 319(1)).
-    It governs the closed English grammar and human F4 only: the automatic ``vlm_reading``
-    planner has no kind count (decisions 278, 282b). A value above what the closed grammar
-    implements (``PLACEMENT_GROUPS_IMPLEMENTED``, safety invariant I1) is refused by name as
-    "not implemented", not as a clamp. How many instances of one object a request adds has
-    no setting (decision 278); only feasibility and named protocol bounds refuse a count.
-    Every setting must be declared explicitly.
+    It governs human F4 only: the automatic planner has no kind count (decisions 278, 282b).
+    The profile rule ``one_kind_per_f4_attestation`` refuses any other value by name, not as a
+    clamp. How many instances of one object a request adds has no setting (decision 278); only
+    feasibility and named protocol bounds refuse a count. Every setting must be declared
+    explicitly.
     """
 
     enabled: StrictBool
-    # Objects to add that one closed-grammar audit may place; one Qwen call (plus repair).
-    # The closed grammar has no pairwise proof that two texts name different objects
-    # (safety invariant I1), so a value above ``PLACEMENT_GROUPS_IMPLEMENTED`` is refused
-    # at load as not implemented; the wire bound is the protocol ceiling. The automatic
-    # ``vlm_reading`` planner places every object kind of the plan regardless (decisions
-    # 278, 282b) within the planning deadline.
+    # Object kinds one human F4 audit may place; one Qwen call (plus repair). The wire bound is
+    # the protocol ceiling. The automatic planner places every object kind of the plan
+    # regardless (decisions 278, 282b) within the planning deadline.
     max_placements_per_audit: StrictInt = Field(ge=1, le=PLACEMENT_GROUPS_WIRE_BOUND)
+    # D6: UTF-8 bytes of keep and must-not-appear context (prompt lists and their schema
+    # sections) one placement call may carry; more refuses as
+    # ``placement_context_limit_exceeded``. Size it inside the VLM context window per slot.
+    max_placement_context_bytes: StrictInt = Field(ge=256)
     # Footprint area of one added instance, as a fraction of the image area.
     min_box_area_fraction: StrictFloat = Field(gt=0.0, lt=1.0)
     max_box_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
@@ -9787,12 +9768,13 @@ class PlacementPlanningSettings(FrozenConfigModel):
         return value
 
     @model_validator(mode="after")
-    def placement_groups_are_implemented(self) -> PlacementPlanningSettings:
-        if self.max_placements_per_audit > PLACEMENT_GROUPS_IMPLEMENTED:
+    def one_kind_per_f4_attestation(self) -> PlacementPlanningSettings:
+        # Protocol-bound: one F4 reply is attested as one total of one object kind.
+        if self.max_placements_per_audit != 1:
             raise ValueError(
                 f"max_placements_per_audit {self.max_placements_per_audit} is not implemented: "
-                "the closed grammar has no pairwise distinctness proof (invariant I1); "
-                "several object kinds are added by automatic_add count_reading vlm_reading"
+                "human F4 attests one object kind, one reply and one total; several object "
+                "kinds are added by automatic_add"
             )
         return self
 
@@ -9869,10 +9851,9 @@ class PlacementSemanticGuardSettings(FrozenConfigModel):
 
     # Language tags of the attested prompts (decision 462: any RFC 5646 well-formed tag, no
     # registry in source; committed profiles say ``[en]``). A tag is stored case-folded and must
-    # have rows keyed by that exact tag in ``configs/languages/keyword_gate.json`` whenever the
-    # profile loader has configured the language data root (no fallback from ``pt-br`` to
-    # ``pt``). The English script allowlist of the clause checklist is a separate safety-bound
-    # gate: a language whose text falls outside it still reviews.
+    # be matched by exact tag (no fallback from ``pt-br`` to ``pt``). The English script
+    # allowlist of the clause checklist is a separate safety-bound gate: a language whose text
+    # falls outside it still reviews.
     supported_languages: tuple[LanguageTag, ...] = Field(min_length=1)
     veto_hypernyms: tuple[SemanticHypernymRelation, ...] = Field(max_length=SEMANTIC_MAX_HYPERNYMS)
     veto_synonyms: tuple[tuple[str, ...], ...] = Field(max_length=SEMANTIC_MAX_SYNONYM_GROUPS)
@@ -9912,18 +9893,8 @@ class PlacementSemanticGuardSettings(FrozenConfigModel):
     def validate_table(self) -> PlacementSemanticGuardSettings:
         if len(set(self.supported_languages)) != len(self.supported_languages):
             raise ValueError("supported languages must be unique")
-        # The row check needs the language data root: a process without one (CI, a tool that
-        # only reads profiles) cannot know the rows, and no guard path reads a per-language row,
-        # so membership in ``supported_languages`` is the whole gate either way. Syntax is always
-        # checked (``LanguageTag``).
-        if language_data_root_configured():
-            known = active_keyword_gate_tables().languages
-            unknown = [code for code in self.supported_languages if code not in known]
-            if unknown:
-                raise ValueError(
-                    f"supported languages {unknown} have no keyword gate rows "
-                    "keyed by that exact tag"
-                )
+        # No guard path reads a per-language row, so membership in ``supported_languages`` is
+        # the whole gate; the tag syntax is checked by ``LanguageTag``.
         canonical: dict[str, str] = {}
         for group in self.veto_synonyms:
             for term in group:
@@ -10142,8 +10113,8 @@ class GenerationStoreSettings(SqliteSettings):
     # Artifact-bound: the SQLite INTEGER storage limit of a count parameter.
     max_recovery_jobs: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
     interruption_policy: Literal["fail", "resume"]
-    # Restarts one job may be resumed by (decision 246 d); the next one ends it failed. The
-    # upper bound is the safety bound ``generation_jobs.MAX_RESUMES_BOUND``.
+    # Restarts one job may be resumed by (decision 246 d); the next one ends it failed. No source
+    # ceiling (decision 315): a crash loop spends (1 + value) x the per-job Claude cap.
     max_resumes_per_job: StrictInt = Field(ge=0)
 
     @model_validator(mode="before")
@@ -11324,14 +11295,12 @@ class RuntimeSettings(FrozenConfigModel):
     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
     # requires every YAML profile to declare it (null or an explicit block).
     vlm_diagnostic: VlmDiagnosticSettings | None = None
-    # S4 (decision 371): ``load_runtime_settings`` requires every YAML profile to declare
-    # it; the in-memory default is the single process every service supports.
-    scaling: ScalingSettings = ScalingSettings(max_replicas=1)
-    # S1 (decision 371/373): ``load_runtime_settings`` requires every YAML profile to declare
-    # it; the in-memory default is the quiet, keyed posture (no metrics, no public readiness).
-    signals: SignalsSettings = SignalsSettings(
-        retry_after_seconds=5, metrics_enabled=False, ready_public=False
-    )
+    # S4 (decision 371): required key with no source default (G9b, decision 315); every tracked
+    # profile declares it.
+    scaling: ScalingSettings
+    # S1 (decision 371/373): required key with no source default (G9b); every tracked profile
+    # declares it.
+    signals: SignalsSettings
 
     @model_validator(mode="after")
     def validate_public_readiness_scope(self) -> RuntimeSettings:
@@ -12916,10 +12885,9 @@ class RuntimeSettings(FrozenConfigModel):
             # correction planning stage strictly: the runtime admits a call only while
             # ``elapsed + worst case`` stays within the stage budget (``audit_service``
             # ``_place_missing_objects``), so a worst case equal to the stage deadline is never
-            # admitted once any time has passed. The closed grammar spends one call per implemented
-            # group (``max_placements_per_audit`` is validated to be at most
-            # ``PLACEMENT_GROUPS_IMPLEMENTED``); a ``vlm_reading`` plan may spend more, each
-            # admitted only while it fits this stage deadline (Q4) and otherwise refused as
+            # admitted once any time has passed. Human F4 spends one call per kind
+            # (``max_placements_per_audit``); an automatic plan may spend more, each admitted
+            # only while it fits this stage deadline (Q4) and otherwise refused as
             # ``placement_deadline_exceeded``.
             worst_case = (
                 placement.max_placements_per_audit
@@ -13162,6 +13130,8 @@ class RuntimeSettings(FrozenConfigModel):
                     "a sam count route needs segmentation.instance_threshold and "
                     "mask_threshold stated in the profile"
                 )
+        if "sam" in counters:
+            # G2j: the source counter converts its English concept like the route does.
             self._validate_sam_concept_provider(block)
         else:
             self._require_gemini_stage_listed_exactly(
@@ -14816,6 +14786,13 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
             block = payload["correction"].get("references")
             if block is not None:
                 block.pop("multipass", None)
+        # An ``off`` block and a ``ledger`` negation block are inert: omitted from the identity so
+        # every digest of a profile written before they were dumped stays put (G9b moved the
+        # omission here from the model, which now dumps its profile completely).
+        if _omit_off_references(references):
+            payload["correction"].pop("references", None)
+        elif references is not None and references.negation_judgement.mode == "ledger":
+            payload["correction"]["references"].pop("negation_judgement", None)
         # A disabled object-fit block is inert (nulls only): omit it so OFF digests stay put.
         if not settings.correction.object_fit.enabled:
             payload["correction"].pop("object_fit", None)
@@ -15648,7 +15625,6 @@ def load_runtime_settings(
 ) -> ResolvedRuntimeSettings:
     """Load one project-local YAML file without reading either configured credential."""
 
-    configure_language_data_root_if_present(project_root)
     try:
         project_paths = ProjectPaths(Path(project_root))
         resolved_config = project_paths.resolve(

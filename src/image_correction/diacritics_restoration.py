@@ -78,6 +78,9 @@ from .resource_settings import ResourceSettings
 
 # Artifact-bound: the approved immutable snapshot identity (PM go, 2026-10-16); the family names
 # the restoration implementation (the ViT5 text-to-text pipeline) that this snapshot belongs to.
+# ``RESTORER_MODEL`` is the repository of that snapshot, classified with its manifest
+# (``RESTORER_MANIFEST_PATH``): the profile states the same value and ``verify_restorer_snapshot``
+# refuses any other, so a model is never inferred from a name.
 RESTORER_FAMILY: Final = "vit5_diacritics"
 RESTORER_MODEL: Final = "nrl-ai/vn-diacritic-vit5-base"
 RESTORER_REVISION: Final = "30ea5a9e4a0b9436e18915fd4dbb5876eaee7325"
@@ -124,7 +127,9 @@ _SHA256: Final = re.compile(r"[0-9a-f]{64}")
 _MAX_PROFILE_BYTES: Final = 65_536
 PROFILE_KEY: Final = "diacritics_restorer"
 
-RestorerFamily = Literal["vit5_diacritics"]
+# Protocol-bound: the shape of a restoration family name. Which family is allowed is the
+# artifact-bound pin ``RESTORER_FAMILY``, checked against the snapshot at load, not here.
+_FAMILY_ID: Final = r"^[a-z][a-z0-9_]{0,63}$"
 RestorerDtype = Literal["float32", "float16", "bfloat16"]
 RestorerAttention = Literal["eager", "sdpa"]
 
@@ -137,7 +142,13 @@ class RestorerArtifactError(RuntimeError):
 
 
 def restoration_eligible(text: str) -> bool:
-    """Rule 1: the normalised prompt has an ASCII letter and no Latin mark (no ``đ``)."""
+    """Rule 1: the normalised prompt has an ASCII letter and no Latin mark (no ``đ``).
+
+    A script test only, with no word or language list: no language signal reaches the restorer
+    before it runs (the planner reply comes later and the pool and retrieval requests carry
+    none), so a language gate would be an ignored profile key. The gate is the profile's
+    ``restoration`` switch and the restorer's own integrity rule 3.
+    """
 
     normalized = normalize_query(text).text
     return any(c.isascii() and c.isalpha() for c in normalized) and unaccented_prompt(normalized)
@@ -181,7 +192,7 @@ def _relative_under(value: str, first: str, label: str) -> str:
 class RestorerIdentity(_Model):
     """Everything a restoration depends on."""
 
-    family: RestorerFamily
+    family: StrictStr = Field(pattern=_FAMILY_ID)
     model: StrictStr = Field(pattern=_REPOSITORY, max_length=256)
     revision: StrictStr = Field(pattern=_REVISION)
     dtype: RestorerDtype

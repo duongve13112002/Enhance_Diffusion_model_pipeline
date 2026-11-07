@@ -120,45 +120,35 @@ IRREGULAR = {"person": "people", "child": "children", "bus": "buses", "cookie": 
 @pytest.mark.parametrize(
     ("phrase", "singular", "plural"),
     [
-        ("eggs", "egg", "eggs"),
-        ("egg", "egg", "eggs"),
-        ("red apples", "red apple", "red apples"),
-        ("boxes", "box", "boxes"),
-        ("box", "box", "boxes"),
-        ("candies", "candy", "candies"),
-        ("candy", "candy", "candies"),
-        ("toy", "toy", "toys"),
-        ("glass", "glass", "glasses"),
-        ("houses", "house", "houses"),
-        ("house", "house", "houses"),
-        ("cheeses", "cheese", "cheeses"),
-        ("sizes", "size", "sizes"),
-        ("buzzes", "buzz", "buzzes"),
-        ("benches", "bench", "benches"),
         ("people", "person", "people"),
         ("person", "person", "people"),
         ("small children", "small child", "small children"),
+        ("small child", "small child", "small children"),
         ("bus", "bus", "buses"),
+        ("buses", "bus", "buses"),
         ("cookies", "cookie", "cookies"),
-        ("coffee-mugs", "coffee-mug", "coffee-mugs"),
+        # A noun the table does not name has no other form: no suffix rule invents one.
+        ("eggs", "eggs", "eggs"),
+        ("egg", "egg", "egg"),
+        ("glass", "glass", "glass"),
+        ("coffee-mugs", "coffee-mugs", "coffee-mugs"),
     ],
 )
-def test_variants_inflect_the_last_token_with_the_profile_irregulars(
-    phrase: str, singular: str, plural: str
-) -> None:
+def test_variants_come_only_from_the_stated_table(phrase: str, singular: str, plural: str) -> None:
     assert singular_of(phrase, IRREGULAR) == singular
     assert plural_of(phrase, IRREGULAR) == plural
 
 
-def test_without_the_irregular_table_a_regular_rule_is_applied() -> None:
-    # Why the table exists: the regular rules alone cannot know that "bus" is singular.
-    assert singular_of("bus", {}) == "bu"
-    assert singular_of("bus", {"bus": "buses"}) == "bus"
+@pytest.mark.parametrize("phrase", ["bus", "gas", "lens", "red apples", "boxes", "candies"])
+def test_without_a_table_no_form_is_derived_from_spelling(phrase: str) -> None:
+    # Class: a suffix rule on a user phrase ("bus" -> "bu"); with no table the phrase is its own
+    # only form.
+    assert singular_of(phrase, {}) == phrase
+    assert plural_of(phrase, {}) == phrase
 
 
 @given(st.from_regex(r"([a-z]{1,8} ){0,2}[a-z]{3,8}", fullmatch=True))
 def test_a_variant_keeps_the_leading_tokens_and_a_plural_stays_plural(phrase: str) -> None:
-    # The last token has at least three letters: "as" -> "ases" is the regular rules' limit.
     for inflect in (singular_of, plural_of):
         result = inflect(phrase, IRREGULAR)
         assert result.split(" ")[:-1] == phrase.split(" ")[:-1]

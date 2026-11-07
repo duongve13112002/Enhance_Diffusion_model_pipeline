@@ -346,8 +346,9 @@ class LauncherSettings(StrictModel):
     gpu_probe_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     gpu_memory_tolerance_mib: StrictInt = Field(ge=0)
     lease_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
-    # Compatibility default; the opt-in policy never advertises guaranteed coverage.
-    lease_budget_policy: Literal["guaranteed", "best_effort"] = "guaranteed"
+    # Required: the launcher file states the policy; ``best_effort`` never advertises guaranteed
+    # coverage.
+    lease_budget_policy: Literal["guaranteed", "best_effort"]
     # None preserves the explicitly configured uniform wait for existing launchers.
     service_lease_timeout_seconds: dict[str, StrictFloat] | None = None
     observation_window_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)

@@ -683,6 +683,8 @@ def _external(**overrides: Any) -> ExternalEmbeddingRuntime:
         "close_timeout_seconds": 0.5,
         "max_queue_requests": 4,
         "max_total_characters": 256,
+        "family": "qwen3_embedding",
+        "prompt_owner": "client",
     }
     values.update(overrides)
     return ExternalEmbeddingRuntime(**values)

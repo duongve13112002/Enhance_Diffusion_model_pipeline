@@ -105,7 +105,6 @@ def _requested(envelope: PromptEnvelope, ledger: RequirementLedger) -> list[str]
         planner_settings=PLANNER,
         gate=keyword_gate(retrieval_settings(keyword_scripts=("latin", "han", "cyrillic"))),
         max_keywords=8,
-        name_numerals="refuse",
     )
     by_id = {item.id: item.text for item in ledger.requirements}
     return [by_id[item.requirement_id] for item in extraction.candidates]
@@ -281,7 +280,6 @@ def test_mode_off_or_no_record_admits_nothing_and_is_reported() -> None:
         planner_settings=PLANNER,
         gate=keyword_gate(retrieval_settings()),
         max_keywords=4,
-        name_numerals="refuse",
     )
     assert extraction.candidates == ()
     assert {item.reason for item in extraction.excluded} == {"negation_scope_unproven"}

@@ -42,6 +42,8 @@ def settings(
         "resources": embedding_resource_block(gpus, vram=vram, ram=max_ram_bytes),
         "allow_tf32": False,
         "provider": "managed_local",
+        "family": "qwen3_embedding",
+        "modalities": ("text",),
         "model": QWEN3_EMBEDDING_MODEL,
         "revision": QWEN3_EMBEDDING_REVISION,
         "project_root": root,

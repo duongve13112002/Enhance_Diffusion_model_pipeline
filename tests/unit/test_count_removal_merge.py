@@ -25,22 +25,26 @@ from image_correction.count_observation import (
     CountBound,
     CountDirection,
     CountObservation,
-    attested_change,
-    count_check_status,
     effective_change,
-    observe_count,
 )
 from image_correction.count_removal import (
     CountBinding,
     CountRemovalError,
-    count_bindings,
-    removal_attested,
-    removal_task,
 )
 from image_correction.observation_audit import EditProposal, assemble_audit_plan
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.visual_composition import _count_fields
 from image_correction.visual_verifier import VerificationRequirementInput
+from tests.support.field_readings import (
+    attested_change,
+    bare,
+    count_bindings,
+    count_check_status,
+    fielded_ledger,
+    observe_count,
+    removal_attested,
+    removal_task,
+)
 from tests.unit.test_count_removal import COUNT_REGION, KEEP, SIDE, column_masks, sam_candidates
 from tests.unit.test_edit_batching import examples
 from tests.unit.test_missing_object_placement import (
@@ -66,7 +70,8 @@ def proposal(k: int, target: str = "cups") -> EditProposal:
 def ledger_for(items: list[tuple[str, str]]) -> tuple[RequirementLedger, str]:
     # An ENTITY item binds inside its COUNT excerpt ("two cups"), never as its own clause.
     prompt = ", ".join([*(text for kind, text in items if kind != "entity"), KEEP[1]])
-    return make_ledger(prompt, [*items, KEEP], max_excerpt_units=8), prompt
+    # Fielded: the checked readings a planner would have stated (test-only oracle).
+    return fielded_ledger(make_ledger(prompt, [*items, KEEP], max_excerpt_units=8)), prompt
 
 
 def assemble(ledger: RequirementLedger, removals: dict[int, EditProposal]) -> dict[str, Any]:
@@ -101,7 +106,7 @@ def test_two_t2_removals_of_one_target_are_one_counted_removal() -> None:
     assert selection.payload["keep_requirements"] == [KEEP[1]]
     assert task(plan, 5).request_sha256 == selection.request_sha256
     merged = CountBinding(CUPS, True, 3, COUNT_REGION, -3, ids[0])
-    assert count_bindings(plan) == {ids[0]: merged, ids[1]: merged}
+    assert bare(count_bindings(plan)) == {ids[0]: merged, ids[1]: merged}
 
 
 def test_a_merged_k_that_removes_every_instance_is_refused_by_name() -> None:

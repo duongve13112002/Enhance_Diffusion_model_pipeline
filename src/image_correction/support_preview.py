@@ -338,7 +338,8 @@ def interaction_envelope(
     selected pixels; drawing never removes the original union. All geometry is
     clipped by the original canvas, including dilation at its edges.
     """
-    if type(dilation_px) is not int or not 0 <= dilation_px <= 64:
+    # The profile value ``envelope_dilation_px`` has no source ceiling (decision 315).
+    if type(dilation_px) is not int or dilation_px < 0:
         raise SupportPreviewError("envelope_dilation_invalid")
     if type(max_fraction) is not float or not 0.0 < max_fraction <= 1.0:
         raise SupportPreviewError("envelope_fraction_invalid")

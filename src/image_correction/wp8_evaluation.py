@@ -87,7 +87,6 @@ from image_correction.evaluation_cases import (
     load_evaluation_suite,
 )
 from image_correction.image_headers import read_encoded_image_header
-from image_correction.language_tables import KEYWORD_GATE_RELATIVE_PATH, NUMERALS_RELATIVE_PATH
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.prompts import PromptEnvelope, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus
@@ -1212,9 +1211,8 @@ def implementation_closure(root: Path, *, package_dir: Path | None = None) -> di
 
     Every ``image_correction`` module is hashed where it is actually imported from (the
     harness drives the correction, planning, placement and editor code, not only its own
-    files); the harness script, the two language data files (they change what the guards
-    and readers accept) and every prompt file are hashed under the project root. An absent
-    script or table is recorded as null, never invented. The entry point asserts that
+    files); the harness script and every prompt file are hashed under the project root. An
+    absent script is recorded as null, never invented. The entry point asserts that
     the package is imported from this project's ``src``.
     """
 
@@ -1226,11 +1224,6 @@ def implementation_closure(root: Path, *, package_dir: Path | None = None) -> di
         result[f"image_correction/{path.name}"] = _sha256_bytes(path.read_bytes())
     script = root / HARNESS_SCRIPT
     result[HARNESS_SCRIPT] = _sha256_bytes(script.read_bytes()) if script.is_file() else None
-    for relative in (KEYWORD_GATE_RELATIVE_PATH, NUMERALS_RELATIVE_PATH):
-        table = root / relative
-        if _is_link(table):
-            raise WP8EvaluationError("the language data files must not be links")
-        result[relative.as_posix()] = _sha256_bytes(table.read_bytes()) if table.is_file() else None
     prompts = root / PROMPTS_DIRECTORY
     if _is_link(prompts):
         raise WP8EvaluationError("the prompts directory must not be a link")
@@ -1608,7 +1601,7 @@ def prepare_run(
         code_revision != settings.c2.accepted_revision
     ):
         # An accepted C2 is artifact-bound to the code that implements it; a profile that
-        # claims V08 on code without it is refused, never silently treated as BLOCKED.
+        # claims V09 on code without it is refused, never silently treated as BLOCKED.
         raise WP8EvaluationError("the accepted C2 revision is not the running code's revision")
     suite_bytes = read_project_file(
         root, settings.suite.suite_path, directories={"configs"}, max_bytes=MAX_SUITE_BYTES

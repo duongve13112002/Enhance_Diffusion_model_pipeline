@@ -32,11 +32,11 @@ authority:
   kept_host_decision: "126"
 qwen_mode: defer_stale
 c2:
-  # C2 is accepted (PLACEMENT_REFINE_V08, merged on main). The initial phase stays
-  # review_required, so V08 is not called there; approved_scope is a later dev freeze
-  # only after the live V08 grounding gate passes (decisions 124b/127).
+  # C2 is accepted (PLACEMENT_REFINE_V09). The initial phase stays review_required, so
+  # placement is not called there; approved_scope is a later dev freeze only after the
+  # live grounding gate passes (decisions 124b/127). The GPU round requalifies V09.
   disposition: accepted
-  accepted_revision: PLACEMENT_REFINE_V08
+  accepted_revision: PLACEMENT_REFINE_V09
   initial_placement_policy: review_required
 suite:
   suite_path: configs/evaluation/sprint4-cases.yaml

@@ -72,14 +72,30 @@ class PromptSegment:
     end: int
     text: str
     declared_kind: RequirementKind | None
+    # The innermost key or tag of the segment (JSON, XML), as the prompt spells it.
     context: str | None = None
+    # Every key or tag from the root to the segment, innermost last (JSON, XML), verbatim.
+    path: tuple[str, ...] = ()
+    # False when an ancestor key is not a declared kind key: the declared kind then cannot
+    # be trusted alone, because a key above it (in any language) may negate the whole branch.
+    path_declared: bool = True
+
+
+# Parser bound (class protocol-bound, reason parse-shape): the key paths sent to the planner
+# repeat each ancestor key once per segment, so a deep object with many leaves would multiply
+# the prompt. The prompt is refused when the repeated path characters exceed this multiple of
+# the prompt's own length; nothing is ever cut. It bounds the parse of a hostile document and
+# is not a deployment value.
+MAX_PATH_GROWTH = 16
+
+_Piece = tuple[str, int, int, RequirementKind | None, tuple[str, ...]]
 
 
 def segment_prompt(envelope: PromptEnvelope) -> tuple[PromptSegment, ...]:
     """Split the authoritative raw prompt into ordered, non-overlapping segments."""
 
     raw = envelope.raw_content
-    pieces: list[tuple[str, int, int, RequirementKind | None, str | None]]
+    pieces: list[_Piece]
     parsed = envelope.parse_status is ParseStatus.PARSED
     if parsed and envelope.declared_format is PromptFormat.TAGS:
         pieces = _tag_pieces(raw, envelope.parsed_content)
@@ -93,7 +109,7 @@ def segment_prompt(envelope: PromptEnvelope) -> tuple[PromptSegment, ...]:
     else:
         pieces = _prose_pieces(raw)
     segments: list[PromptSegment] = []
-    for locator, start, end, kind, context in pieces:
+    for locator, start, end, kind, path in pieces:
         start, end = _trim(raw, start, end)
         if end <= start or not any(character.isalnum() for character in raw[start:end]):
             continue
@@ -105,12 +121,17 @@ def segment_prompt(envelope: PromptEnvelope) -> tuple[PromptSegment, ...]:
                 end=end,
                 text=raw[start:end],
                 declared_kind=kind,
-                context=context,
+                context=path[-1] if path else None,
+                path=path,
+                path_declared=all(name.casefold() in DECLARED_KIND_KEYS for name in path[:-1]),
             )
         )
     for earlier, later in pairwise(segments):
         if later.start < earlier.end:
             raise PromptSegmentationError("prompt segments overlap")
+    repeated = sum(len(name) for item in segments if len(item.path) > 1 for name in item.path)
+    if repeated > MAX_PATH_GROWTH * len(raw):
+        raise PromptSegmentationError("prompt key paths exceed the segmentation bound")
     return tuple(segments)
 
 
@@ -125,10 +146,10 @@ def _trim(raw: str, start: int, end: int) -> tuple[int, int]:
 def _tag_pieces(
     raw: str,
     parsed: object,
-) -> list[tuple[str, int, int, RequirementKind | None, str | None]]:
+) -> list[_Piece]:
     if not isinstance(parsed, (tuple, list)):
         return _prose_pieces(raw)
-    pieces: list[tuple[str, int, int, RequirementKind | None, str | None]] = []
+    pieces: list[_Piece] = []
     for position, token in enumerate(parsed, start=1):
         if not isinstance(token, TagToken) or raw[token.start : token.end] != token.value:
             raise PromptSegmentationError("tag token does not match its source span")
@@ -139,19 +160,19 @@ def _tag_pieces(
             kind = DECLARED_KIND_KEYS.get(declared.strip().casefold())
             if kind is not None and value.strip():
                 value_start = token.start + len(declared) + len(separator)
-                pieces.append((locator, value_start, token.end, kind, None))
+                pieces.append((locator, value_start, token.end, kind, ()))
                 continue
-        pieces.append((locator, token.start, token.end, None, None))
+        pieces.append((locator, token.start, token.end, None, ()))
     return pieces
 
 
-def _prose_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, str | None]]:
-    pieces: list[tuple[str, int, int, RequirementKind | None, str | None]] = []
+def _prose_pieces(raw: str) -> list[_Piece]:
+    pieces: list[_Piece] = []
     start = 0
     for boundary in _PROSE_BOUNDARY.finditer(raw):
-        pieces.append((f"sentence[{len(pieces) + 1}]", start, boundary.start(), None, None))
+        pieces.append((f"sentence[{len(pieces) + 1}]", start, boundary.start(), None, ()))
         start = boundary.end()
-    pieces.append((f"sentence[{len(pieces) + 1}]", start, len(raw), None, None))
+    pieces.append((f"sentence[{len(pieces) + 1}]", start, len(raw), None, ()))
     return pieces
 
 
@@ -162,6 +183,8 @@ class _JsonLeaf:
     end: int
     key: str | None
     value: object
+    # The object keys from the root to this leaf; arrays add none.
+    path: tuple[str, ...] = ()
 
 
 _JSON_DECODER = json.JSONDecoder()
@@ -180,7 +203,7 @@ def _json_string(raw: str, index: int) -> tuple[str, int]:
 MAX_SEGMENT_JSON_DEPTH = 256
 
 
-def _json_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, str | None]]:
+def _json_pieces(raw: str) -> list[_Piece]:
     try:
         require_json_depth(raw, max_depth=MAX_SEGMENT_JSON_DEPTH)
     except ValueError:
@@ -198,7 +221,7 @@ def _json_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, 
         escaped = token.replace("~", "~0").replace("/", "~1")
         return f"/{escaped}" if pointer == "/" else f"{pointer}/{escaped}"
 
-    def value(index: int, pointer: str, key: str | None, depth: int) -> int:
+    def value(index: int, pointer: str, key: str | None, depth: int, keys: tuple[str, ...]) -> int:
         if depth > MAX_SEGMENT_JSON_DEPTH:
             raise PromptSegmentationError("JSON nesting exceeds the segmentation bound")
         index = skip(index)
@@ -218,7 +241,9 @@ def _json_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, 
                 if raw[index] != ":":
                     raise PromptSegmentationError("JSON object separator is invalid")
                 first_leaf = len(leaves)
-                index = value(index + 1, child_pointer(pointer, name), name, depth + 1)
+                index = value(
+                    index + 1, child_pointer(pointer, name), name, depth + 1, (*keys, name)
+                )
                 if len(leaves) == first_leaf + 1:
                     members[name] = first_leaf
                 index = skip(index)
@@ -236,7 +261,7 @@ def _json_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, 
                 return index + 1
             position = 0
             while True:
-                index = value(index, child_pointer(pointer, str(position)), key, depth + 1)
+                index = value(index, child_pointer(pointer, str(position)), key, depth + 1, keys)
                 position += 1
                 index = skip(index)
                 if raw[index] == ",":
@@ -247,29 +272,29 @@ def _json_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, 
                 raise PromptSegmentationError("JSON array delimiter is invalid")
         if character == '"':
             decoded, end = _json_string(raw, index)
-            leaves.append(_JsonLeaf(pointer, index + 1, end - 1, key, decoded))
+            leaves.append(_JsonLeaf(pointer, index + 1, end - 1, key, decoded, keys))
             return end
         match = _JSON_SCALAR.match(raw, index)
         if match is None:
             raise PromptSegmentationError("JSON scalar is invalid")
         if match.group(0) != "null":
-            leaves.append(_JsonLeaf(pointer, match.start(), match.end(), key, match.group(0)))
+            leaves.append(_JsonLeaf(pointer, match.start(), match.end(), key, match.group(0), keys))
         return match.end()
 
     try:
-        end = value(0, "/", None, 0)
+        end = value(0, "/", None, 0, ())
     except (IndexError, ValueError) as error:
         raise PromptSegmentationError("JSON prompt cannot be segmented") from error
     if skip(end) != len(raw):
         raise PromptSegmentationError("JSON prompt has trailing content")
-    pieces: list[tuple[str, int, int, RequirementKind | None, str | None]] = []
+    pieces: list[_Piece] = []
     for position, leaf in enumerate(leaves):
         if position in dropped:
             continue
         kind = declared.get(position)
         if kind is None and leaf.key is not None:
             kind = DECLARED_KIND_KEYS.get(leaf.key.casefold())
-        pieces.append((leaf.pointer, leaf.start, leaf.end, kind, leaf.key))
+        pieces.append((leaf.pointer, leaf.start, leaf.end, kind, leaf.path))
     return pieces
 
 
@@ -294,8 +319,8 @@ def _bind_declared_object(
     dropped.add(members["kind"])
 
 
-def _xml_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, str | None]]:
-    pieces: list[tuple[str, int, int, RequirementKind | None, str | None]] = []
+def _xml_pieces(raw: str) -> list[_Piece]:
+    pieces: list[_Piece] = []
     stack: list[tuple[str, str, RequirementKind | None, dict[str, int]]] = []
     root_seen = False
     text_counts: dict[str, int] = {}
@@ -307,7 +332,8 @@ def _xml_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, s
             return
         _tag, xpath, kind, _children = stack[-1]
         text_counts[xpath] = text_counts.get(xpath, 0) + 1
-        pieces.append((f"{xpath}/text()[{text_counts[xpath]}]", start, end, kind, _tag))
+        path = tuple(entry[0] for entry in stack)
+        pieces.append((f"{xpath}/text()[{text_counts[xpath]}]", start, end, kind, path))
 
     position = 0
     for token in _XML_TOKEN.finditer(raw):
@@ -347,7 +373,7 @@ def _xml_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, s
                         attributes_start + attribute.start(group),
                         attributes_start + attribute.end(group),
                         None,
-                        f"{tag}@{name}",
+                        (*(entry[0] for entry in stack), f"{tag}@{name}"),
                     )
                 )
             if kind is None:

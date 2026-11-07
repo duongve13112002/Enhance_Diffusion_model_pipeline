@@ -275,8 +275,8 @@ requirement_planner:
 # adds; the application validates it before any edit. Placement edits still need
 # exact human acceptance through the F4/W2 reviewed fork. review_required allows
 # bounded proposal-only work and never grants execution permission itself.
-# Closed-grammar and F4 placement is single-object (safety invariant I1), so
-# max_placements_per_audit accepts only 1; automatic vlm_reading has no kind count.
+# Human F4 attests one object kind (one reply, one total), so
+# max_placements_per_audit accepts only 1; automatic ADD has no kind count.
 policy:
   preservation_mode: semantic
   allow_global_edit: false
@@ -293,6 +293,9 @@ policy:
 placement_planning:
   enabled: true
   max_placements_per_audit: 1
+  # D6, provisional (decision 273 style, uncalibrated): about 16 short keep and
+  # must-not-appear items; it must stay inside the VLM context of one slot.
+  max_placement_context_bytes: 4096
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.3

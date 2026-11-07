@@ -65,7 +65,7 @@ from image_correction.claude_settings import (
 from image_correction.config import RuntimeSettings
 from image_correction.count_qualification import (
     CLAUDE_ROUTE_FIELDS,
-    SET_SCHEMA,
+    SET_SCHEMA_LABELLED,
     CountQualificationError,
     CountVerifierSet,
     claude_route_identity,
@@ -129,7 +129,7 @@ def registered(root: Path, cases: int) -> CountVerifierSet:
     documents = [cups_case(index) for index in range(cases)]
     write_case_images(root, documents)
     return CountVerifierSet.model_validate(
-        {"schema_version": SET_SCHEMA, "set_id": "claude-set", "cases": documents}
+        {"schema_version": SET_SCHEMA_LABELLED, "set_id": "claude-set", "cases": documents}
     )
 
 

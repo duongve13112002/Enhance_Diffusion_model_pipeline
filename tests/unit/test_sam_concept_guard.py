@@ -18,11 +18,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from count_qualification_doubles import label
 from hypothesis import assume, given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 from test_sam_count_route import (
-    SPACED,
+    TAGS,
     TASSES,
     ScriptedConcepts,
     ScriptedSam,
@@ -43,34 +44,81 @@ from image_correction.count_qualification import (
 )
 from image_correction.sam_count_route import (
     concept_copies_entity,
-    concept_untranslated,
     edit_distance,
     fold_letters,
-    guarded_counts,
 )
+from image_correction.sam_count_route import concept_untranslated as _concept_untranslated
+from image_correction.sam_count_route import guarded_counts as _guarded_counts
 from image_correction.vlm_selection import identity_digest
+
+# Test-only default: the committed profiles' ``sam.verbatim_languages``; the override test below
+# passes another set to the real functions.
+EN_ONLY = frozenset({"en"})
+
+
+def concept_untranslated(
+    phrase: str,
+    entity: str,
+    languages: frozenset[str],
+    max_distance: int | None,
+    verbatim_languages: frozenset[str] = EN_ONLY,
+) -> bool:
+    return _concept_untranslated(phrase, entity, languages, max_distance, verbatim_languages)
+
+
+def guarded_counts(*counts: int | None, **fields: Any) -> tuple[int | None, int | None]:
+    return _guarded_counts(*counts, **({"verbatim_languages": EN_ONLY} | fields))  # type: ignore[arg-type]
+
+
+def test_the_guard_follows_the_profiles_verbatim_languages_not_the_english_tag() -> None:
+    # A French claim is guarded when only English is verbatim, and unguarded (its text is its own
+    # concept) when the profile lists French; a claim that mentions "en" is not special.
+    french = frozenset({"fr"})
+    assert _concept_untranslated("tasses", TASSES, french, 0, EN_ONLY)
+    assert not _concept_untranslated("tasses", TASSES, french, 0, frozenset({"fr"}))
+    assert _concept_untranslated("tasses", TASSES, frozenset({"en"}), 0, frozenset({"fr"}))
+    assert not _concept_untranslated("tasses", TASSES, french, None, EN_ONLY)
+    assert _guarded_counts(
+        3,
+        0,
+        phrase="tasses",
+        concept_source="vlm_english_v1",
+        entity=TASSES,
+        languages=french,
+        max_distance=0,
+        verbatim_languages=EN_ONLY,
+    ) == (None, None)
+    assert _guarded_counts(
+        3,
+        0,
+        phrase="tasses",
+        concept_source="vlm_english_v1",
+        entity=TASSES,
+        languages=french,
+        max_distance=0,
+        verbatim_languages=frozenset({"fr"}),
+    ) == (3, None)
+
 
 # --- the six phrases of the research note, and a correct English phrase ----------------------
 
 UNTRANSLATED = [
-    # (ENTITY text, claim, the VLM's phrase); claims in exactly their own language.
-    ("coches", "tres coches", "coche"),
-    ("bougies", "trois bougies", "bougies"),
-    ("huevos", "tres huevos", "huevos"),
-    ("xe", "ba xe", "xe"),
-    (TASSES, "trois tasses", "tassels"),
-    ("cốc", "ba cốc", "coc"),  # Vietnamese "cup": accents stripped before comparing
+    # (ENTITY text, claim, the VLM's phrase, the planner's language tag of the claim).
+    ("coches", "tres coches", "coche", "es"),
+    ("bougies", "trois bougies", "bougies", "fr"),
+    ("huevos", "tres huevos", "huevos", "es"),
+    ("xe", "ba xe", "xe", "vi"),
+    (TASSES, "trois tasses", "tassels", "fr"),
+    ("cốc", "ba cốc", "coc", "vi"),  # Vietnamese "cup": accents stripped before comparing
 ]
 
 
-@pytest.mark.parametrize(("entity", "claim", "phrase"), UNTRANSLATED)
+@pytest.mark.parametrize(("entity", "claim", "phrase", "tag"), UNTRANSLATED)
 def test_an_untranslated_copy_is_refused_and_never_counted(
-    entity: str, claim: str, phrase: str
+    entity: str, claim: str, phrase: str, tag: str
 ) -> None:
-    from image_correction.count_claims import claim_languages
-
-    languages = claim_languages(claim, (entity,))
-    assert languages and "en" not in languages
+    languages = frozenset({tag})
+    assert "en" not in languages
     record = concept(ScriptedConcepts({entity: phrase}), entity, languages)
     assert (record.phrase, record.refusal) == (None, "sam_concept_untranslated")
     assert record.response_sha256 == "e" * 64  # the reply is bound, its phrase is not used
@@ -121,15 +169,15 @@ def test_a_correct_english_phrase_still_counts(
 
 
 def test_a_copy_for_a_claim_that_may_be_english_never_attests_absence() -> None:
-    # "3 bougies" reads in every spaced grammar, English included: "bougies" may be English.
+    # The claim may be read in English (``en`` among its tags): "bougies" may be English.
     common: dict[str, Any] = {
         "phrase": "bougies",
         "concept_source": "vlm_english_v1",
         "entity": "bougies",
-        "languages": frozenset(SPACED),
+        "languages": frozenset(TAGS),
         "max_distance": 1,
     }
-    record = concept(ScriptedConcepts({"bougies": "bougies"}), "bougies", frozenset(SPACED))
+    record = concept(ScriptedConcepts({"bougies": "bougies"}), "bougies", frozenset(TAGS))
     assert record.phrase == "bougies"
     assert guarded_counts(0, 0, **common) == (None, None)
     assert guarded_counts(4, 0, **common) == (4, None)
@@ -225,7 +273,7 @@ def test_one_edit_of_a_long_word_is_a_copy_at_distance_one(
 @given(
     WORD,
     WORD,
-    st.frozensets(st.sampled_from(SPACED)),
+    st.frozensets(st.sampled_from(TAGS)),
     st.one_of(st.none(), st.integers(min_value=0, max_value=3)),
     st.one_of(st.none(), st.integers(min_value=0, max_value=5)),
     st.one_of(st.none(), st.integers(min_value=0, max_value=5)),
@@ -408,10 +456,10 @@ def test_the_guard_decides_on_the_plain_spelling_alone(
 
 
 def french_words_case(index: int, entity: str = TASSES) -> dict[str, Any]:
-    """French changes (7 -> 3): they read in exactly ``fr`` (English impossible)."""
+    """French changes (7 -> 3): the case is tagged exactly ``fr`` (English excluded)."""
 
     case = words_case(index)
-    claims = [f"supprime {number} {entity}" for number in (5, 4, 3)]
+    claims = [label(f"supprime {number} {entity}", "relative", 7 - number) for number in (5, 4, 3)]
     case.update(language="fr", entity=entity, source_count=7, candidate_count=3, claims=claims)
     return case
 
@@ -450,9 +498,15 @@ def test_a_report_without_the_guard_cannot_hold_its_refusal(project_tmp: Path) -
         CountQualificationReport.model_validate(document)
 
 
-def test_a_copy_zero_of_a_digit_claim_is_unverifiable_and_bound(project_tmp: Path) -> None:
+def test_a_copied_concept_of_a_digit_claim_is_unverifiable_and_bound(project_tmp: Path) -> None:
+    # A case carries one language tag, so a claim "that may be English" is expressible only as a
+    # planner tag set (function-level test above); a ``fr`` case that copies its entity is refused.
     case = words_case(0)
-    case.update(language="fr", entity="bougies", claims=["2 bougies", "3 bougies", "4 bougies"])
+    case.update(
+        language="fr",
+        entity="bougies",
+        claims=[label(f"{n} bougies", "total", n) for n in (2, 3, 4)],
+    )
     count_set = registered(project_tmp, [case])
     identity = sam_count_identity(runtime(sam_document(count_set)))
     truth = {
@@ -467,7 +521,10 @@ def test_a_copy_zero_of_a_digit_claim_is_unverifiable_and_bound(project_tmp: Pat
     )
     assert {row.status for row in report.rows} == {RequirementStatus.UNVERIFIABLE}
     assert all(
-        row.sam and row.sam.candidate and row.sam.candidate.count == 0 for row in report.rows
+        row.sam
+        and row.sam.candidate is None
+        and row.sam.concept_refusal == "sam_concept_untranslated"
+        for row in report.rows
     )
     # Without the guard the same stored 0 is a VIOLATED reading: the guarded rows do not load
     # under a route that names no guard, and an unguarded verdict does not load under one.

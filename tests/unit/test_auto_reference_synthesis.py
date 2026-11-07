@@ -53,7 +53,12 @@ from image_correction.observation_audit import (
 )
 from image_correction.prompts import PromptEnvelope
 from image_correction.qwen_client import OwnedRawResponse, QwenClientError
-from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_ledger import (
+    LanguageFieldsRecord,
+    LanguageItemRecord,
+    RequirementKind,
+    RequirementLedger,
+)
 from tests.unit.auto_reference_doubles import Ref, ScriptedPlacement, build_bundle, placement_source
 from tests.unit.test_missing_object_placement import (
     ABSENT,
@@ -71,9 +76,37 @@ from tests.unit.test_missing_object_placement import (
     decide,
     verdicts,
 )
-from tests.unit.test_reviewed_ledger_simulation import _build, _envelope, _settings
+from tests.unit.test_reviewed_ledger_simulation import _build as _reviewed_build
+from tests.unit.test_reviewed_ledger_simulation import _envelope, _settings
 
-LEDGER = cat_ledger()
+
+def _build(original: PromptEnvelope, requirements: object) -> RequirementLedger:
+    """A reviewed ledger plus a labelled planner record: every item states a plain noun phrase.
+
+    Automatic reference authority needs a checked planner item spanning the text (decisions 576,
+    589); a ledger without the record grants none, so the fixture states it per requirement.
+    """
+
+    ledger = _reviewed_build(original, requirements)
+    items = tuple(
+        LanguageItemRecord(
+            item=index,
+            segment=0,
+            status="ok",
+            polarity="negative" if entry.kind is RequirementKind.NEGATIVE else "affirmative",
+            start=entry.source.start,
+            end=entry.source.end,
+            plain_noun_phrase=True,
+        )
+        for index, entry in enumerate(ledger.requirements)
+    )
+    record = LanguageFieldsRecord(max_quote_characters=64, items=items, shapes=())
+    return ledger.model_copy(update={"language_fields": record})
+
+
+# Automatic reference authority needs a checked planner item that states a plain noun phrase
+# (decisions 576, 589); a ledger without the record grants none.
+LEDGER = cat_ledger(stated=True)
 BENCH_ID, PARK_ID, CAT_ID, DOG_ID = (item.id for item in LEDGER.requirements)
 POLICY = CorrectionPolicy.model_validate(
     {**approved().model_dump(mode="json"), "placement_approval": "review_required"}
@@ -556,7 +589,9 @@ def test_a_plan_that_already_places_an_object_refuses_another_162b() -> None:
 
 
 def test_a_ledger_that_differs_from_the_plan_refuses_placement_162b() -> None:
-    other = _build(_envelope("Cat."), [{"segment": 0, "kind": "entity", "excerpt": "Cat"}])
+    # Same requirement ids and planner record, one requirement fewer than the plan's ledger: the
+    # keyword is still proven, so the plan-ledger comparison is what refuses.
+    other = LEDGER.model_copy(update={"requirements": LEDGER.requirements[:3]})
     result = _absent(placement=_placement(), ledger=other)
     _refused(result, "synthesis_refused", "plan_ledger_mismatch")
 
@@ -769,12 +804,20 @@ def test_the_decision_table_d13(
 
 def test_an_unsafe_subject_refuses_every_reference_edit_t3() -> None:
     original = _envelope("Photo frame. Cat.")
-    ledger = _build(
+    stated = _build(
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "Photo frame"},
             {"segment": 1, "kind": "entity", "excerpt": "Cat"},
         ],
+    )
+    # The planner's own statement that the first text is not a plain thing name (no word list
+    # reads "photo"); the second text keeps its plain statement.
+    record = stated.language_fields
+    assert record is not None
+    first = record.items[0].model_copy(update={"plain_noun_phrase": False})
+    ledger = stated.model_copy(
+        update={"language_fields": record.model_copy(update={"items": (first, *record.items[1:])})}
     )
     context = AuditPlanValidationContext(original_prompt=original.raw_content, policy=POLICY)
     frame = _ids(ledger)["Photo frame"]
@@ -787,10 +830,12 @@ def test_an_unsafe_subject_refuses_every_reference_edit_t3() -> None:
 @pytest.mark.parametrize(
     ("instruction", "purpose"),
     [
+        # Only a digit or an index token marks a pointer now; a words-only pointer ("the second
+        # picture", "the other photo") is the documented limit L4 of ``auto_reference_safety``
+        # (no model field covers plan-authored free text) and is pinned in its own test.
         ("Match the colour of image 2.", None),
-        ("Use the second picture for the brim.", None),
         ("Copy İMAGE 2 exactly.", None),
-        ("Make the setting a park.", "The area shown in the other photo."),
+        ("Make the setting a park.", "The area shown in picture 3."),
     ],
 )
 def test_plan_text_naming_an_image_refuses_every_reference_edit_i3(
@@ -912,9 +957,13 @@ def test_excluded_requirements_are_never_synthesized(
     extraction = extract_reference_keywords(
         ledger, plan, original=original, planner_settings=_settings(), max_keywords=8
     )
-    assert [(item.requirement_id, item.reason) for item in extraction.excluded] == [
-        (excluded_id, reason)
+    # Committed profiles state no planner identity, so a bystander entity may also be excluded as
+    # ``negation_scope_unproven``; the excluded requirement keeps its own reason and never
+    # becomes a candidate.
+    assert (excluded_id, reason) in [
+        (item.requirement_id, item.reason) for item in extraction.excluded
     ]
+    assert excluded_id not in {item.requirement_id for item in extraction.candidates}
     keywords = [
         PlannedKeyword(
             candidate=item, resolution="matched", audit_verdict=verdict, consistency="consistent"

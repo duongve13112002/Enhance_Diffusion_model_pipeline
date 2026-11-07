@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Self, cast
@@ -119,7 +119,6 @@ from image_correction.correction_runtime import (
     DurableCorrectionRuntime,
     correction_request_sha256,
 )
-from image_correction.count_qualification import tag_languages
 from image_correction.count_reading_carrier import carrier_from_ledger
 from image_correction.count_removal import (
     CountRemovalError,
@@ -138,7 +137,13 @@ from image_correction.count_source import (
     run_count_sources,
     stored_records,
 )
-from image_correction.count_source_counter import SourceCounter, SourceImage, run_counter_sources
+from image_correction.count_source_counter import (
+    SourceCounter,
+    SourceImage,
+    run_counter_sources,
+    sam_concept_client,
+    source_concept_basis,
+)
 from image_correction.deterministic_composite import (
     CANDIDATE_ROUTE_UNSUPPORTED,
     EDITOR_PLACED_ROUTE_MASK_BOUND,
@@ -154,6 +159,7 @@ from image_correction.evaluation_replay import (
 )
 from image_correction.image_headers import read_encoded_image_header, require_single_frame_image
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+from image_correction.language_fields import CountReading
 from image_correction.masking import combine_masks, intersect_masks, validate_mask_png
 from image_correction.reader_judges import bound_reader_request_policy
 from image_correction.reference_bundles import FrozenReferenceBundle
@@ -207,6 +213,7 @@ from image_correction.reviewed_plan_lineage import (
 )
 from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import SamCandidate, SamProvenance
+from image_correction.sam_count_route import SamConceptRecord, concepts_for
 from image_correction.support_assembly import (
     CandidateApproval,
     ReferenceImageEvidence,
@@ -310,13 +317,18 @@ def _relative_count_sources(
     source_image: SourceImage | None = None,
     allow_cloud: bool = False,
     original_prompt_sha256: str | None = None,
-    languages: frozenset[str],
+    tags: tuple[str, ...],
+    readings: Mapping[str, CountReading],
 ) -> tuple[CountSourceRecord, ...]:
     """Decisions 304, 317(3) method B: the source count of each relative COUNT.
 
-    ``languages`` are the planner's tags of the claim (the ledger's carried tags, never read from
-    text): the SAM counter asks SAM only the English concept of a claim read in exactly English
-    and refuses every other claim (``concept_refused``, G2i).
+    ``readings`` are the ledger's carried checked counts: a COUNT is relative when its reading
+    states a change, never from the words of its text.
+
+    ``tags`` are the planner's language tags of the claim (the ledger's carried tags, never read
+    from text): the SAM counter asks SAM only the English concept of the claim, by the conversion
+    the ``sam`` route uses (``concepts_for``; verbatim for exactly English, else one counted model
+    call), and a claim with no accepted concept is a ``concept_refused`` record (G2i, G2j).
 
     The configured counter reads it: SAM (one batched request), or the vlm, claude or gemini
     counter (one single-image call per target, ``count_source_counter``; the gemini counter is
@@ -326,7 +338,7 @@ def _relative_count_sources(
     form stays unverifiable).
     """
 
-    targets = plan_relative_targets(plan)
+    targets = plan_relative_targets(plan, readings)
     if not targets:
         return ()
     resolved = composition.resolved
@@ -360,6 +372,38 @@ def _relative_count_sources(
     if sam_counter is None:
         # Unreachable: method B with the SAM source counter requires the sam block (R-256).
         raise OperatorReviewError("count_verification.sam is not configured")
+    basis = source_concept_basis(settings)
+    if basis is None or sam_counter.concept_timeout_seconds is None:
+        # No identifiable translator: nothing is asked, the form stays unverifiable.
+        return ()
+    claim = basis.languages(tags)
+    concept_owner = (
+        "count-source-concept."
+        + hashlib.sha256(f"{job.job_id}\0{plan_sha256}".encode()).hexdigest()[:40]
+    )
+    concept_timeout = float(sam_counter.concept_timeout_seconds)
+    translator = str(basis.translator_sha256)
+
+    def translator_client() -> Any:
+        # Built on entry, so a translator that cannot start fails its concepts (never the grant).
+        return sam_concept_client(resolved)()
+
+    def convert(
+        keys: Iterable[tuple[str, frozenset[str]]],
+    ) -> Mapping[tuple[str, frozenset[str]], SamConceptRecord]:
+        return concepts_for(
+            keys,
+            job_id=job.job_id,
+            concept_client=translator_client,
+            vlm_identity_sha256=translator,
+            owner_run_id=concept_owner,
+            timeout_seconds=concept_timeout,
+            copy_max_distance=sam_counter.concept_copy_max_distance,
+            verbatim_languages=frozenset(sam_counter.verbatim_languages),
+            allow_cloud=allow_cloud,
+            original_prompt_sha256=original_prompt_sha256,
+        )
+
     try:
         expected: SamProvenance | None = _preview_sam_provenance(
             settings.require_segmentation(), correction.support_preview
@@ -382,7 +426,9 @@ def _relative_count_sources(
         max_plural_candidates=sam_counter.max_count,
         timeout_seconds=sam_counter.timeout_seconds,
         deadline_monotonic=time.monotonic() + remaining,
-        languages=languages,
+        languages=claim,
+        basis=basis,
+        convert=convert,
         prior=prior,
     )
 
@@ -1802,7 +1848,7 @@ def _count_selection_approval(
     candidates = results[0].candidates
     try:
         # A ledger that carries the checked fields states the removal count; one that does not
-        # keeps the word grammar until the cutover (no reading map is passed).
+        # has no reading, so the removal count is untyped (nothing is read from the words).
         carried = carrier_from_ledger(ledger)
         task = removal_task(
             plan,
@@ -2193,7 +2239,8 @@ def register_automatic_plan(
             ),
             allow_cloud=request.policy.allow_cloud is True,
             original_prompt_sha256=bundle.original_prompt_sha256,
-            languages=tag_languages(carried.languages),
+            tags=carried.languages,
+            readings=carried.by_requirement(),
         )
     approved_global: frozenset[str] = frozenset()
     if not resumed and any(item.kind is RegionKind.GLOBAL for item in plan_regions):

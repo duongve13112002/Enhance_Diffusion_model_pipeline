@@ -66,6 +66,7 @@ from image_correction.config import (
 )
 from image_correction.evaluation_cases import load_evaluation_suite
 from image_correction.generation_registry import GeminiGeneratorSettings
+from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
 from tests.support.vl_binding_history import revert_vl_binding_settings
@@ -1265,6 +1266,8 @@ def resolved_stack(base: str, names: tuple[str, ...], decision: str | None = Non
         )
         raw = merged(raw, overlay)
     if "claude-haiku-primary-verifier" in names:
+        # The byte-pinned 439 overlay cannot grant sam_concept: the stack runs method B off (G2k).
+        raw = relative_unverified(raw)
         raw["generation_pipeline"]["enabled"] = True
         raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (
             "qualification"

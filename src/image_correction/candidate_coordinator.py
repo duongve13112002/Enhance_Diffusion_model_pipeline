@@ -109,7 +109,7 @@ if TYPE_CHECKING:
         CountRouteReadings,
         CountRouteRow,
     )
-    from image_correction.count_source import SourceCounterIdentity
+    from image_correction.count_source import ConceptBasis, SourceCounterIdentity
     from image_correction.language_fields import CountReading as FieldCountReading
     from image_correction.placement_verification import (
         PlacementJudgement,
@@ -368,6 +368,11 @@ class CandidateCoordinatorSettings:
     # R-255: both come from the validated profile; no source default (decisions 287a, 304).
     placement_fallback: str
     relative_count_method: str
+    # G9b: the configured count route (``none`` skips count checks, decision 316(2)) and the
+    # editor-placed ADD enforcement (decision 317(1)) come from the validated profile, no source
+    # default; production wiring passes ``count_verification.route`` and ``.enforcement``.
+    count_route: str
+    editor_placed_count: str
     allow_global_edit: bool = False
     # B3b-2 (``correction.best_effort_edit.enabled``). Safety-bound: absent means a job with
     # no trusted plan keeps its refusal; production wiring always passes the profile value.
@@ -377,17 +382,15 @@ class CandidateCoordinatorSettings:
     # Safety-bound: absent means a final count is never attested by the verifier (G17).
     # Mapped from ``count_verification``: ``count_verified`` exactly for ``use: attest``.
     automatic_count_pass: str | None = None
-    # R-256: the configured count route (``none`` skips count checks, decision 316(2)).
-    count_route: str = "none"
-    # Decision 317(1), pre-mortem flaw 2. Safety-bound: absent means an editor-placed ADD's
-    # count also needs the qualified route; ``verifier_status`` trusts the result gate.
-    editor_placed_count: str = "qualified_route"
     # R-073: the verified, passing qualification report of the verifier route in use; it is
     # required by, and only allowed with, ``count_verified`` (R3-COUNT-VERIFIER-QUAL).
     count_qualification: QualifiedCountRoute | None = None
     # Decision 317(3): method B's configured vlm or claude SOURCE counter; a stored count
     # record serves F4 only when it names exactly this counter (``None`` for SAM).
     source_counter: SourceCounterIdentity | None = None
+    # G2j: what method B's SAM source record holds its English concept to (the configured
+    # translator and the planner's tag mode). Safety-bound: absent means no SAM record serves F4.
+    source_concept_basis: ConceptBasis | None = None
     # Decision 502. Safety-bound: absent means an automatic ADD placement never passes (it ends
     # at G17 unverified); production wiring passes ``automatic_add.post_edit_verification``.
     placement_verification: PlacementVerificationPolicy | None = None
@@ -412,6 +415,11 @@ class CandidateCoordinatorSettings:
 
             if not isinstance(self.source_counter, SourceCounterIdentity):
                 raise TypeError("source counter identity is invalid")
+        if self.source_concept_basis is not None:
+            from image_correction.count_source import ConceptBasis
+
+            if not isinstance(self.source_concept_basis, ConceptBasis):
+                raise TypeError("source concept basis is invalid")
         if self.count_qualification is not None:
             from image_correction.count_qualification import QualifiedCountRoute
 
@@ -1947,7 +1955,6 @@ class CandidateCoordinator:
                 removals.update(named)
             # I1: the exact total each COUNT requirement states, read by the application from
             # the stored plan's text; the reply's own form and number never decide a pass.
-            # Ledger entities are the only places a count's location tail may name.
             requirements = plan["requirements"]
             if not isinstance(requirements, list):
                 return None
@@ -1961,7 +1968,6 @@ class CandidateCoordinator:
                     if item["id"] in entity_texts:
                         return None
                     entity_texts[item["id"]] = item["text"]
-            entities = tuple(entity_texts.values())
             texts: dict[str, str] = {}
             relatives: dict[str, str] = {}
             bound: dict[str, tuple[str, ...]] = {}
@@ -1993,7 +1999,6 @@ class CandidateCoordinator:
                         attested_total(
                             item["text"],
                             bound[item["id"]],
-                            entities,
                             fields=readings is not None,
                             reading=None if readings is None else readings.get(item["id"]),
                         )
@@ -2024,6 +2029,7 @@ class CandidateCoordinator:
                         automatic_reviewer_id=AUTOMATIC_REVIEWER_ID,
                         method=self._settings.relative_count_method,
                         counter=self._settings.source_counter,
+                        basis=self._settings.source_concept_basis,
                     )
                     for key in relatives
                 }
@@ -2049,7 +2055,6 @@ class CandidateCoordinator:
             requirements=tuple(requirements),
             evidence=evidence,
             bindings=bindings,
-            entities=entities,
             texts=texts,
             relatives=relatives,
             bound=bound,
@@ -2087,6 +2092,7 @@ class CandidateCoordinator:
                             plan.texts[key],
                             plan.bound[key][0],
                             languages=plan.languages,
+                            reading=None if plan.readings is None else plan.readings.get(key),
                         )
                     )
                 elif key in plan.relatives:
@@ -2101,6 +2107,7 @@ class CandidateCoordinator:
                             plan.bound[key][0],
                             reference,
                             languages=plan.languages,
+                            reading=None if plan.readings is None else plan.readings.get(key),
                         )
                     )
         except (ValueError, TypeError, KeyError):
@@ -2185,7 +2192,6 @@ class CandidateCoordinator:
                 texts[key],
                 check.count,
                 plan.bound[key],
-                plan.entities,
                 fields=plan.readings is not None,
                 reading=None if plan.readings is None else plan.readings.get(key),
             ):
@@ -2298,7 +2304,6 @@ class CandidateCoordinator:
                 text,
                 first,
                 plan.bound[key],
-                plan.entities,
                 fields=plan.readings is not None,
                 reading=None if plan.readings is None else plan.readings.get(key),
             ):
@@ -2327,6 +2332,7 @@ class CandidateCoordinator:
             or row.text != text
             or plan.bound.get(key) != (row.entity,)
             or row.source_total != (plan.references.get(key) if relative else None)
+            or row.reading != (None if plan.readings is None else plan.readings.get(key))
         ):
             return None
         return text
@@ -2415,7 +2421,8 @@ class CandidateCoordinator:
 
         The reader's SAM identity must be the qualified one; the concept record must be this
         job's, of the row's one entity read in the claim's language set, with an accepted
-        phrase (verbatim only for exactly ``{en}``, otherwise converted by the qualified
+        phrase (verbatim only for a claim wholly in the qualified ``verbatim_languages``,
+        otherwise converted by the qualified
         translator); the counts must be clean counts of that phrase on the retained
         candidate (and, relative, the verified source), re-judged under the qualified copy
         guard (``guarded_counts``). ``sam_reading`` builds the application's observation;
@@ -2457,7 +2464,7 @@ class CandidateCoordinator:
                 or concept.job_id != job_id
                 or concept.entity_text != row.entity
                 or concept.languages != tuple(sorted(languages))
-                or concept.concept_source != concept_source(languages)
+                or concept.concept_source != concept_source(languages, sam.verbatim_languages)
                 or concept.phrase is None
                 or (converted and concept.vlm_identity_sha256 != sam.translator_sha256)
                 or (not relative and reading.source is not None)
@@ -2485,6 +2492,7 @@ class CandidateCoordinator:
                 entity=row.entity,
                 languages=languages,
                 max_distance=sam.copy_max_distance,
+                verbatim_languages=sam.verbatim_languages,
             )
             status, observation = sam_reading(
                 text,
@@ -3884,6 +3892,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
     cloud = correction.cloud_budget
     gemini_editor = resolved.settings.editor.gemini
     from image_correction.count_source import relative_count_method
+    from image_correction.count_source_counter import source_concept_basis
 
     block = resolved.settings.count_verification
     if block is None:
@@ -3936,6 +3945,7 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         relative_count_method=relative_count_method(block),
         count_qualification=qualification,
         source_counter=source_counter,
+        source_concept_basis=source_concept_basis(resolved.settings),
         placement_verification=(
             None
             if correction.review.automatic_add is None
@@ -4069,15 +4079,14 @@ class _FinalCountPlan:
     requirements: tuple[Any, ...]
     evidence: Any
     bindings: Mapping[str, CountBinding]
-    entities: tuple[str, ...]
     texts: Mapping[str, str]
     relatives: Mapping[str, str]
     bound: Mapping[str, tuple[str, ...]]
     references: Mapping[str, int | None]
     removals: frozenset[str]
     removal_texts: Mapping[str, str]
-    # The digest-bound checked readings of the authorization (None: no carrier, word grammar until
-    # the cutover) and the planner's language tags of the prompt they were read from.
+    # The digest-bound checked readings of the authorization (None: no carrier, so no count is
+    # read from words) and the planner's language tags of the prompt they were read from.
     readings: Mapping[str, FieldCountReading] | None = None
     languages: tuple[str, ...] = ()
 

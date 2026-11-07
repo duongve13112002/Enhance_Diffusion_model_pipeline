@@ -32,8 +32,9 @@ from image_correction.candidate_coordinator import (
 )
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.correction_pipeline import CorrectionPipelineResult, PipelineStatus
-from image_correction.count_observation import CountBound, CountObservation, observe_count
+from image_correction.count_observation import CountBound, CountObservation
 from image_correction.verification_contracts import PreservationStatus
+from tests.support.field_readings import observe_count
 from tests.unit.test_reference_pass_execution import execute
 from tests.unit.test_support_assembly import SOURCE
 

@@ -19,10 +19,10 @@ larger total, an unread or unmeasured language set) never attests.
 - The set (``count-verifier-set/1``) is the user's: per case a SOURCE and a CANDIDATE image
   with their SHA-256 and true counts, the counted entity text, a language tag and the
   claims. A ``/3`` set registers each claim's label (kind and expected total) as user data and
-  the entity as a quote of the claim (``ClaimLabel``); a ``/1`` or ``/2`` set is labelled once at
-  load by the legacy readers (``read_claim``) until it is re-registered as ``/3``. Scoring never
-  reads a claim by grammar (the label is the reading). A claim that cannot be labelled refuses
-  the set, and every case probes the
+  the entity as a quote of the claim (``ClaimLabel``); a ``/1`` or ``/2`` set carries plain claim
+  texts, which no reader labels any more (the grammar is gone, decisions 576, 577), so it is
+  refused until it is re-registered as ``/3``. Scoring never reads a claim by grammar (the label
+  is the reading). A claim that cannot be labelled refuses the set, and every case probes the
   totals N, N-1 and N+1 of each kind it uses wherever that total is valid. One CANDIDATE
   image belongs to one case (its claims hold every probe of it), so cases count images.
 - The runner makes one live call per claim through the configured verifier and decides
@@ -100,10 +100,7 @@ from image_correction.config import (
 from image_correction.contracts import FrozenJsonMapping, ImageSize, Sha256Digest
 from image_correction.count_observation import (
     CountObservation,
-    application_change,
     attested_match,
-    attested_total,
-    expected_total,
     quotes_bound,
 )
 from image_correction.count_removal import CountBinding
@@ -160,6 +157,7 @@ from image_correction.verification_contracts import (
     VerificationReport,
 )
 from image_correction.visual_verifier import (
+    VerificationCountReading,
     VerificationCountSource,
     VerificationRequirementInput,
     VisualVerificationRequest,
@@ -323,8 +321,10 @@ CLAUDE_CONCEPT_FIELDS: Final = (
 )
 # Protocol-bound: the label of a qualification job's original-prompt identity.
 CONCEPT_JOB_LABEL: Final = "sam-concept-qualification"
-# Protocol-bound fixed probe of the prompt fingerprint: a change to any rendered text changes
-# the fingerprint, and so the route.
+# Artifact-bound fixed probe of the prompt fingerprint: a change to any rendered text changes
+# the fingerprint, and so the route. The two strings are rendered into the probe prompt as data
+# (nothing reads them: no claim grammar is left), but their bytes are part of the fingerprint
+# every existing qualification report binds, so changing them requalifies every route.
 _PROBE_ENTITY: Final = "cups"
 _PROBE_CLAIMS: Final[Mapping[str, str]] = MappingProxyType(
     {"total": "2 cups", "relative": "add 1 more cups"}
@@ -478,29 +478,6 @@ class Trial:
         return self.held_at() is not None
 
 
-def read_claim(claim: str, entity: str, source_total: int) -> tuple[CountKind, int]:
-    """The kind and expected total the application reads from ``claim``, else ``ValueError``.
-
-    The production readers decide: a decision-278 exact total of the entity is a ``total``; a
-    closed-grammar change of the entity is ``relative`` and expects SOURCE plus the change.
-    """
-
-    total = attested_total(claim, (entity,), (entity,))
-    if total is not None:
-        return "total", total
-    change = application_change(claim, (entity,))
-    if change is None:
-        raise ValueError(
-            f"claim {claim!r} reads as neither an exact total nor a change of the entity"
-        )
-    expected = expected_total(source_total, change)
-    if source_total < 1 or expected is None:
-        raise ValueError(
-            f"relative claim {claim!r} needs source_count >= 1 and a total in 1..{COUNT_VALUE_MAX}"
-        )
-    return "relative", expected
-
-
 def registered_label(label: ClaimLabel, entity: str, source_total: int) -> tuple[CountKind, int]:
     """The kind and expected total a /3 claim registers, checked structurally, else ``ValueError``.
 
@@ -617,8 +594,12 @@ def case_trials(case: CountCase) -> tuple[Trial, ...]:
                 claim = item.text
                 kind, expected = registered_label(item, case.entity, case.source_count)
             else:
-                claim = item
-                kind, expected = read_claim(claim, case.entity, case.source_count)
+                # The grammar that labelled a plain claim text is gone (decisions 576, 577): the
+                # user registers each claim's kind and total as a /3 label.
+                raise ValueError(
+                    f"claim {item!r} is a plain text; register it as a labelled claim "
+                    f"({SET_SCHEMA_LABELLED})"
+                )
         except ValueError as error:
             raise ValueError(f"case {case.case_id}: {error}") from None
         trials.append(
@@ -753,13 +734,15 @@ def set_digest(count_set: CountVerifierSet) -> str:
 
 
 def source_set(count_set: CountVerifierSet) -> CountVerifierSet:
-    """Decision 326: the ``count-verifier-set/1`` set a ``/2`` set was built from: the same
-    document without its accepted alternatives. A ``/1`` set is its own source."""
+    """Decision 326: the set a ``/2`` or ``/3`` set was built from: the same document without its
+    accepted alternatives (a ``/2`` set reads as its ``/1`` source, a ``/3`` set stays ``/3``). A
+    ``/1`` set is its own source."""
 
-    if count_set.schema_version != SET_SCHEMA_ALTERNATIVES:
+    if count_set.schema_version == SET_SCHEMA:
         return count_set
     document = count_set.model_dump(mode="json")
-    document["schema_version"] = SET_SCHEMA
+    if count_set.schema_version == SET_SCHEMA_ALTERNATIVES:
+        document["schema_version"] = SET_SCHEMA
     for case in document["cases"]:
         case.pop("source_alternatives", None)
         case.pop("candidate_alternatives", None)
@@ -1026,9 +1009,7 @@ def row_flags(
     # The registered label is the reading and the entity is the quote that binds it; no word of
     # the claim is read by a grammar here.
     if trial.kind == "total":
-        reads = attested_match(
-            trial.claim, count, entities, entities, fields=True, reading=trial.reading
-        )
+        reads = attested_match(trial.claim, count, entities, fields=True, reading=trial.reading)
     else:
         binding = CountBinding(entities=entities, source=True, fields=True, reading=trial.reading)
         reads = any(
@@ -1256,7 +1237,8 @@ class CountQualificationReport(_Model):
         if set_digest(self.count_set) != self.set_sha256:
             raise ValueError("set_sha256 differs from the embedded set")
         if self.rescored_from is not None and (
-            self.count_set.schema_version != SET_SCHEMA_ALTERNATIVES
+            self.count_set.schema_version == SET_SCHEMA
+            or self.set_sha256 == self.rescored_from.set_sha256
             or set_digest(source_set(self.count_set)) != self.rescored_from.set_sha256
         ):
             raise ValueError("a rescored report's set must be built from its source report's set")
@@ -1332,14 +1314,14 @@ class CountQualificationReport(_Model):
         return self
 
 
-def _route_copy_guard(route: Mapping[str, Any], kind: object) -> int | None:
-    """The copy-guard distance of a report's sam route or sam agreement member."""
+def _route_copy_guard(route: Mapping[str, Any], kind: object) -> ConceptGuard | None:
+    """The concept guard of a report's sam route or sam agreement member (``None``: no sam)."""
 
     if kind == "sam":
-        return copy_guard_distance(route["sam"])
+        return concept_guard(route["sam"])
     if kind == "agreement":
         members = route["agreement"]["members"]
-        return copy_guard_distance(members["sam"]) if "sam" in members else None
+        return concept_guard(members["sam"]) if "sam" in members else None
     return None
 
 
@@ -1347,15 +1329,16 @@ def _sam_reading_consistent(
     trial: Trial,
     reading: SamTrialReading | None,
     row: TrialRow | MemberReading,
-    guard: int | None,
+    guard: ConceptGuard | None,
 ) -> bool:
     """Whether a sam row's outcome, status and count are what its stored reading gives
-    under the route's copy guard (``None``: a route qualified before the guard)."""
+    under the route's concept guard (``max_distance`` ``None``: a route qualified before the
+    guard; ``guard`` ``None``: the route has no sam identity)."""
 
-    if reading is None:
+    if reading is None or guard is None:
         return False
     relative = trial.kind == "relative"
-    if guard is None and reading.concept_refusal == "sam_concept_untranslated":
+    if guard.max_distance is None and reading.concept_refusal == "sam_concept_untranslated":
         return False
     if reading.phrase is None:
         # A refused concept makes no SAM query: no counts; a failed VLM call is a failed row.
@@ -1381,7 +1364,8 @@ def _sam_reading_consistent(
         concept_source=reading.concept_source,
         entity=trial.entity,
         languages=trial.languages,
-        max_distance=guard,
+        max_distance=guard.max_distance,
+        verbatim_languages=guard.verbatim_languages,
     )
     status, count = sam_reading(
         trial.claim,
@@ -1416,7 +1400,7 @@ def _agreement_members(
     return tuple(item.kind for item in members)
 
 
-def _member_consistent(trial: Trial, member: MemberReading, guard: int | None) -> bool:
+def _member_consistent(trial: Trial, member: MemberReading, guard: ConceptGuard | None) -> bool:
     """A member reading is its route's: a sam member by its stored counts, a vlm or claude
     member by one prompted call (a failed call carries no prompt digest or reading)."""
 
@@ -1470,7 +1454,7 @@ def agreement_reading(
 
 
 def _agreement_row_consistent(
-    trial: Trial, row: TrialRow, order: tuple[MemberKind, ...], guard: int | None
+    trial: Trial, row: TrialRow, order: tuple[MemberKind, ...], guard: ConceptGuard | None
 ) -> bool:
     reading = row.agreement
     if reading is None or tuple(item.kind for item in reading.members) != order:
@@ -1667,15 +1651,30 @@ def trial_request(
     provider_id: str,
     model_id: str,
     allow_cloud: bool = False,
+    reading: FieldCountReading | None = None,
 ) -> VisualVerificationRequest:
     """One COUNT row bound to the entity, as the F4 path builds it (``_count_fields``).
 
     A relative row asks the SOURCE count; the registered SOURCE count stands in for the SAM
     count of method B (out of band, never in the prompt). ``allow_cloud`` is the claude
-    route's labelled cloud call (R-256); the local routes never set it.
+    route's labelled cloud call (R-256); the local routes never set it. ``reading`` is the
+    checked count the row is read against (a registered label, or the planner's reading of a
+    job): the row then says ``count_fields`` and carries it, since no word of ``claim`` is
+    read (decisions 576, 577); without one the row's count is unverifiable.
     """
 
     relative = trial_kind == "relative"
+    carried = (
+        None
+        if reading is None
+        else VerificationCountReading(
+            basis=reading.basis,  # type: ignore[arg-type]
+            value=reading.value,
+            value_high=reading.value_high,
+            unit=reading.unit,  # type: ignore[arg-type]
+            digit_bound=reading.digit_bound,
+        )
+    )
     return VisualVerificationRequest(
         request_id=request_id,
         original_prompt=claim,
@@ -1688,6 +1687,8 @@ def trial_request(
                 count_text=claim,
                 count_entities=(entity,),
                 count_source=relative,
+                count_fields=reading is not None,
+                count_reading=carried,
             ),
         ),
         source=source,
@@ -1892,8 +1893,41 @@ def sam_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
                 "rule": CONCEPT_COPY_RULE,
                 "max_distance": block.sam.concept_copy_max_distance,
             },
+            # The claim languages whose text is its own SAM concept (profile value).
+            "verbatim_languages": sorted(block.sam.verbatim_languages),
         },
     }
+
+
+@dataclass(frozen=True, slots=True)
+class ConceptGuard:
+    """The concept settings a sam route identity names: the copy-guard distance (``None`` for a
+    route qualified before the guard) and the languages whose claims are their own concept."""
+
+    max_distance: int | None
+    verbatim_languages: frozenset[str]
+
+
+def concept_verbatim_languages(sam_identity: Mapping[str, Any]) -> frozenset[str]:
+    """The ``verbatim_languages`` a sam route identity names (a non-empty list of language
+    tags); an identity without them was qualified before the profile value and is refused."""
+
+    concept = sam_identity.get("concept")
+    value = concept.get("verbatim_languages") if isinstance(concept, Mapping) else None
+    if (
+        not isinstance(value, list | tuple)
+        or not value
+        or not all(isinstance(item, str) and item for item in value)
+        or list(value) != sorted(set(value))
+    ):
+        raise ValueError("a sam route names its concept verbatim_languages as a sorted tag list")
+    return frozenset(value)
+
+
+def concept_guard(sam_identity: Mapping[str, Any]) -> ConceptGuard:
+    """The route's copy-guard distance and verbatim languages, both read from the identity."""
+
+    return ConceptGuard(copy_guard_distance(sam_identity), concept_verbatim_languages(sam_identity))
 
 
 def copy_guard_distance(sam_identity: Mapping[str, Any]) -> int | None:
@@ -2175,6 +2209,7 @@ class QualifiedSam:
     identity: SamCountIdentity
     translator_sha256: str
     copy_max_distance: int | None
+    verbatim_languages: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -2406,6 +2441,7 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
             identity=sam_count_identity(settings),
             translator_sha256=identity_digest(deep_thaw(named["sam"]["concept"]["translator"])),
             copy_max_distance=copy_guard_distance(named["sam"]),
+            verbatim_languages=concept_verbatim_languages(named["sam"]),
         )
     return QualifiedCountRoute(
         report_sha256=block.report_sha256,
@@ -2552,6 +2588,7 @@ def _trial_request(
         provider_id=reader[0],
         model_id=reader[1],
         allow_cloud=allow_cloud,
+        reading=trial.reading,
     )
 
 
@@ -2926,25 +2963,30 @@ def rescore_report(
     """Decision 326: ``source``'s readings rescored on ``count_set``, without any call.
 
     Refused by name unless ``source`` is a live (not rescored) report on a
-    ``count-verifier-set/1`` set, ``source_sha256`` is its canonical digest, and
-    ``count_set`` is a ``/2`` set whose source set (``source_set``: the same document
-    without the accepted alternatives) has exactly the report's set digest, so every case,
-    image, claim, language and count matches. The route, its digest, the thresholds, the
-    concurrency and any member references are kept; the rows are ``rescore_rows``'s, the
-    summary and verdict are recomputed, and ``rescored_from`` names the source report.
+    ``count-verifier-set/1`` or ``/3`` set, ``source_sha256`` is its canonical digest, and
+    ``count_set`` is the matching ``/2`` or ``/3`` set whose source set (``source_set``: the
+    same document without the accepted alternatives) has exactly the report's set digest, so
+    every case, image, claim, language and count matches. The route, its digest, the
+    thresholds, the concurrency and any member references are kept; the rows are
+    ``rescore_rows``'s, the summary and verdict are recomputed, and ``rescored_from`` names
+    the source report.
     """
 
     if source.rescored_from is not None:
         raise CountQualificationError("a rescored report is never rescored again")
     if report_digest(source) != source_sha256:
         raise CountQualificationError("the source report differs from its digest")
-    if source.count_set.schema_version != SET_SCHEMA:
+    reads = source.count_set.schema_version
+    if reads not in (SET_SCHEMA, SET_SCHEMA_LABELLED):
         raise CountQualificationError(
-            f"rescoring reads a report on a {SET_SCHEMA} set (decision 326: /1 -> /2 only)"
+            f"rescoring reads a report on a {SET_SCHEMA} or {SET_SCHEMA_LABELLED} set "
+            "(decision 326: no alternatives to accepted alternatives only)"
         )
-    if count_set.schema_version != SET_SCHEMA_ALTERNATIVES:
+    writes = SET_SCHEMA_ALTERNATIVES if reads == SET_SCHEMA else SET_SCHEMA_LABELLED
+    # A /3 set equal to the report's own set carries no alternatives: nothing to rescore.
+    if count_set.schema_version != writes or set_digest(count_set) == source.set_sha256:
         raise CountQualificationError(
-            f"rescoring writes a report on a {SET_SCHEMA_ALTERNATIVES} set (accepted alternatives)"
+            f"rescoring writes a report on a {writes} set (accepted alternatives)"
         )
     if set_digest(source_set(count_set)) != source.set_sha256:
         raise CountQualificationError(
@@ -3002,15 +3044,18 @@ class ConceptPlan:
         return len(self.converted)
 
 
-def concept_plan(count_set: CountVerifierSet) -> ConceptPlan:
+def concept_plan(count_set: CountVerifierSet, *, verbatim_languages: frozenset[str]) -> ConceptPlan:
     """Distinct (ENTITY text, claim language set) keys of ``count_set``, in trial order, and the
-    ones the cloud translator would be asked about (the run's own key rule)."""
+    ones the cloud translator would be asked about (the run's own key rule, under the profile's
+    ``sam.verbatim_languages``)."""
 
     keys = tuple(dict.fromkeys((trial.entity, trial.languages) for trial in count_set.trials()))
     return ConceptPlan(
         set_digest(count_set),
         keys,
-        tuple(key for key in keys if concept_source(key[1]) == "vlm_english_v1"),
+        tuple(
+            key for key in keys if concept_source(key[1], verbatim_languages) == "vlm_english_v1"
+        ),
     )
 
 
@@ -3116,7 +3161,7 @@ def run_concept_smoke(
     timeout = count_block.sam.concept_timeout_seconds
     if timeout is None:
         raise CountQualificationError("count_verification.sam.concept_timeout_seconds is unset")
-    plan = concept_plan(count_set)
+    plan = concept_plan(count_set, verbatim_languages=frozenset(count_block.sam.verbatim_languages))
     if not plan.converted:
         raise CountQualificationError("the set converts no ENTITY text: there is nothing to smoke")
     key = plan.converted[0]
@@ -3135,6 +3180,7 @@ def run_concept_smoke(
             owner_run_id=owner_run_id,
             timeout_seconds=float(timeout),
             copy_max_distance=copy_guard_distance(route["sam"]),
+            verbatim_languages=concept_verbatim_languages(route["sam"]),
         )
         after = _booked_calls(client, job_id)
     booked = None if before is None or after is None else after - before
@@ -3211,7 +3257,7 @@ async def run_sam_qualification(
     sam_timeout = count_block.sam.timeout_seconds
     identity = sam_count_identity(settings)
     translator_sha256 = identity_digest(route["sam"]["concept"]["translator"])
-    guard = copy_guard_distance(route["sam"])
+    guard = concept_guard(route["sam"])
     job_id = concept_job_family(block.set_sha256)
 
     keys = tuple(dict.fromkeys((trial.entity, trial.languages) for trial in trials))
@@ -3226,10 +3272,13 @@ async def run_sam_qualification(
             vlm_identity_sha256=translator_sha256,
             owner_run_id=owner_run_id,
             timeout_seconds=float(concept_timeout),
-            copy_max_distance=guard,
+            copy_max_distance=guard.max_distance,
+            verbatim_languages=guard.verbatim_languages,
         )
 
-    converted = [key for key in keys if concept_source(key[1]) == "vlm_english_v1"]
+    converted = [
+        key for key in keys if concept_source(key[1], guard.verbatim_languages) == "vlm_english_v1"
+    ]
     require_translator_reading(len(converted))
     for key in keys:
         if key not in converted:
@@ -3349,7 +3398,8 @@ async def run_sam_qualification(
             concept_source=concept.concept_source,
             entity=trial.entity,
             languages=trial.languages,
-            max_distance=guard,
+            max_distance=guard.max_distance,
+            verbatim_languages=guard.verbatim_languages,
         )
         status, observation = sam_reading(
             trial.claim,
@@ -3398,6 +3448,7 @@ __all__ = [
     "AcceptedMatch",
     "AgreementMemberReport",
     "AgreementReading",
+    "ConceptGuard",
     "ConceptPlan",
     "ConceptSmoke",
     "CountCase",
@@ -3428,14 +3479,15 @@ __all__ = [
     "cloud_translator_identity",
     "combine_agreement",
     "comparable_route",
+    "concept_guard",
     "concept_job_family",
     "concept_job_sha256",
     "concept_plan",
+    "concept_verbatim_languages",
     "copy_guard_distance",
     "load_report",
     "load_set",
     "qualification_settings",
-    "read_claim",
     "read_image",
     "read_member_report",
     "reader_identity",

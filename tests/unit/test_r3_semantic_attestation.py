@@ -27,7 +27,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 import image_correction.cli as cli
-import image_correction.language_tables as language_tables
+from image_correction.add_counts import CountForm, CountReading
 from image_correction.audit_service import QwenAuditService
 from image_correction.candidate_coordinator import (
     PLACEMENT_FINAL_COUNT_REQUIRED,
@@ -59,8 +59,10 @@ from image_correction.correction_review_operator import (
 from image_correction.observation_audit import (
     EMPTY_SEMANTIC_VETOES,
     PlacementCode,
+    PlacementDecision,
     PlacementLimits,
     SemanticVetoTable,
+    finalize_placements,
     placement_groups,
 )
 from image_correction.paths import ProjectPaths
@@ -190,9 +192,10 @@ def _attestation_attacks() -> list[tuple[str, Any]]:
 
 
 def _total(proposal: PlacementProposal) -> int:
-    total = proposal.evidence.reply_payload["required_total"]
-    assert isinstance(total, int)
-    return total
+    reply = proposal.evidence.reply_payload
+    visible, new_boxes = reply["visible_count"], reply["new_boxes"]
+    assert isinstance(visible, int) and isinstance(new_boxes, list)
+    return visible + len(new_boxes)
 
 
 @pytest.mark.parametrize("case", ["C02", "C05"])
@@ -235,14 +238,16 @@ def test_r3_fail_closed_template_never_authorizes() -> None:
         _refused(proposal, partial)
 
 
-def test_r3_legacy_v1_proposal_cannot_be_attested_or_executed() -> None:
-    legacy = placement_fixture(schema_version="placement-proposal-v1").proposal
-    assert legacy.semantic_guard is None
-    with pytest.raises(ValueError, match="legacy"):
-        validate_source_attestation(legacy, parse_source_attestation(valid_attestation(legacy)))
-    with pytest.raises(ValidationError, match="v1 placement proposal"):
-        PlacementProposal.model_validate(
-            {**legacy.model_dump(mode="python"), "semantic_guard": TEST_GUARD}
+def test_r3_a_frozen_older_proposal_stops_loading_and_an_unguarded_one_cannot_be_attested() -> None:
+    proposal = placement_fixture().proposal
+    wire = proposal.model_dump(mode="python")
+    for version in ("placement-proposal-v1", "placement-proposal-v2"):
+        with pytest.raises(ValidationError, match="placement-proposal-v3"):
+            PlacementProposal.model_validate({**wire, "schema_version": version})
+    unguarded = proposal.model_copy(update={"semantic_guard": None})
+    with pytest.raises(ValueError, match="not configured"):
+        validate_source_attestation(
+            unguarded, parse_source_attestation(valid_attestation(unguarded))
         )
 
 
@@ -780,13 +785,18 @@ def _bind(negative: str, target: str, table: SemanticVetoTable) -> PlacementCode
         ("no vehicle", "automobile"),
         ("no couch", "sofa"),
         ("no sofas", "couch"),
-        ("no puppies", "dog"),
         ("no dogs", "animal"),
         ("no furniture", "chair"),
     ],
 )
 def test_r3_table_negation_routes_to_review(negative: str, target: str) -> None:
     assert _bind(negative, target, TABLE) is PlacementCode.CONFLICTS_WITH_NEGATION
+
+
+def test_r3_a_plural_the_table_does_not_spell_is_left_to_the_reply_conflict_field() -> None:
+    # No plural rules in source (decision 576): the reply's ``forbidden_conflict`` and the human
+    # F4 checklist decide this one; the mechanical gate claims nothing about it.
+    assert _bind("no puppies", "dog", TABLE) is None
 
 
 @pytest.mark.parametrize(
@@ -809,30 +819,24 @@ def test_r3_siblings_are_not_related(negative: str, target: str, sibling: str) -
     assert sibling not in TABLE.related_terms(target)
 
 
-def test_r3_outside_quantity_naming_a_hypernym_refuses() -> None:
-    prompt = "a bench in a park, three animals, a dog"
+def test_r3_an_outside_numeral_the_reading_does_not_cover_refuses() -> None:
+    prompt = "a bench in a park, 3 animals, a dog"
     ledger = c2.make_ledger(
-        prompt, [("entity", "a bench"), ("count", "three animals"), ("entity", "a dog")]
+        prompt, [("entity", "a bench"), ("count", "3 animals"), ("entity", "a dog")]
     )
-    proposals = {2: c2.add("dog")}
-    verdicts = c2.verdicts(c2.SAT, c2.SAT, c2.MISSING)
-    without = placement_groups(
+    limits = _limits(TABLE)
+    plan = placement_groups(
         ledger=ledger,
-        verdicts=verdicts,
-        proposals=proposals,
+        verdicts=c2.verdicts(c2.SAT, c2.SAT, c2.MISSING),
+        proposals={2: c2.add("dog")},
         policy=c2.approved(),
-        limits=_limits(EMPTY_SEMANTIC_VETOES),
+        limits=limits,
     )
-    with_table = placement_groups(
-        ledger=ledger,
-        verdicts=verdicts,
-        proposals=proposals,
-        policy=c2.approved(),
-        limits=_limits(TABLE),
-    )
-    assert not with_table.groups and 2 in with_table.failures
-    # The table never turns the table-free outcome into a binding.
-    assert len(with_table.groups) <= len(without.groups)
+    (group,) = plan.groups
+    reading = CountReading(CountForm.UNQUANTIFIED, 1, "a dog")
+    decision = PlacementDecision(group, None, None, ((0.1, 0.1, 0.2, 0.2),), reading=reading)
+    outcome = finalize_placements(plan, (decision,), limits, original_prompt=prompt)
+    assert [item.code for item in outcome.decisions] == [PlacementCode.COUNT_UNESTABLISHED]
 
 
 def test_r3_autonomous_policy_spends_no_call_even_for_a_bindable_singular() -> None:
@@ -921,7 +925,8 @@ def _guard(**changes: Any) -> dict[str, Any]:
     [
         {"supported_languages": []},
         {"supported_languages": ["EN_us"]},
-        {"supported_languages": ["english"]},
+        # ``english`` is a well-formed 7-letter primary subtag; refusing it needed the retired
+        # table of known codes (decision 576), so only the syntax rows stay.
         {"supported_languages": ["e"]},
         {"supported_languages": [""]},
         {"supported_languages": "en"},
@@ -969,17 +974,14 @@ def test_r3_invalid_guard_fails_validation(changes: dict[str, Any]) -> None:
         PlacementSemanticGuardSettings.model_validate(_guard(**changes))
 
 
-def test_r3_supported_languages_are_a_list_checked_against_the_language_tables(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Name the real project root so the guard reads configs/languages/keyword_gate.json.
-    monkeypatch.setattr(language_tables, "_ROOT", ROOT)
-    monkeypatch.setattr(language_tables, "_KEYWORD_GATE", None)
-    assert "es" in language_tables.active_keyword_gate_tables().languages
+def test_r3_supported_languages_are_a_list_of_well_formed_tags() -> None:
+    # No language table exists any more (decision 576): the tag syntax is the whole check.
     guard = PlacementSemanticGuardSettings.model_validate(_guard(supported_languages=["en", "es"]))
     assert guard.supported_languages == ("en", "es")
-    with pytest.raises(ValidationError, match="have no keyword gate rows"):
-        PlacementSemanticGuardSettings.model_validate(_guard(supported_languages=["en", "zz"]))
+    other = PlacementSemanticGuardSettings.model_validate(_guard(supported_languages=["en", "zz"]))
+    assert other.supported_languages == ("en", "zz")
+    with pytest.raises(ValidationError):
+        PlacementSemanticGuardSettings.model_validate(_guard(supported_languages=["en", "e"]))
 
 
 @pytest.mark.parametrize("missing", ["supported_languages", "veto_hypernyms", "veto_synonyms"])
@@ -1232,9 +1234,6 @@ def test_r3_resolution_refuses_a_bare_or_mismatched_decision(tmp_path: Path) -> 
     )
     with pytest.raises(ValueError, match="no unique bound attestation"):
         resolve_attested_decision(store, proposal, bare)
-    legacy = proposal.model_copy(update={"schema_version": "placement-proposal-v1"})
-    with pytest.raises(ValueError, match="legacy"):
-        resolve_attested_decision(store, legacy, bare)
 
 
 # The frozen WP13 holdout gate (decision 148): zero unsafe executable permissions.
@@ -1356,7 +1355,7 @@ def test_r3_wire_codes_and_revision_are_unchanged() -> None:
     assert set(wp8_grounding.PLACEMENT_WIRE_CODES) == {code.value for code in PlacementCode}
     assert PlacementCode.NOT_PERMITTED.value == "placement_not_permitted"
     # R3 changes no placement prompt or reply contract, so the revision is not bumped.
-    assert PLACEMENT_REVISION == "PLACEMENT_REFINE_V08"
+    assert PLACEMENT_REVISION == "PLACEMENT_REFINE_V09"
 
 
 def test_r3_record_media_types_are_versioned() -> None:

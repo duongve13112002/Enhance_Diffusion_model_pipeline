@@ -163,6 +163,7 @@ def concept(bound: CloudConceptClient | None, entity: str = "tasse") -> Any:
         owner_run_id="owner-1",
         timeout_seconds=30.0,
         copy_max_distance=1,
+        verbatim_languages=frozenset({"en"}),
     )
 
 
@@ -448,6 +449,7 @@ def reader_over(verifier: DoubleVerifier, *, limit: int | None = None) -> tuple[
         timeout_seconds=30.0,
         concept_timeout_seconds=30.0,
         copy_max_distance=1,
+        verbatim_languages=frozenset({"en"}),
     )
     return reader, double
 

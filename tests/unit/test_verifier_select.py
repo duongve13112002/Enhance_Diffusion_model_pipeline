@@ -54,6 +54,7 @@ from tests.config_factories import (
     verification_identity_problem,
     verification_settings,
 )
+from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT, profile
@@ -65,7 +66,8 @@ Mutation = Callable[[dict[str, Any]], None]
 def dev_raw() -> dict[str, Any]:
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     assert isinstance(raw, dict)
-    return raw
+    # These tests move the verifier to a cloud provider, so method B runs off (G2k).
+    return relative_unverified(raw)
 
 
 def agree_planner_chain(raw: dict[str, Any]) -> None:

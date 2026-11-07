@@ -116,7 +116,7 @@ class QwenServerConfig:
         # takes a larger context than the GGUF was trained on and the profile chooses it.
         integer_bounds = (
             (self.context_size, 1_024, None),
-            (self.parallel_slots, 2, 16),
+            (self.parallel_slots, 2, None),
             (self.image_min_tokens, 1, None),
             (self.image_max_tokens, 1, None),
         )
@@ -146,6 +146,8 @@ class QwenServerConfig:
             not self.device or len(self.device) > 512 or any(char.isspace() for char in self.device)
         ):
             raise ValueError("Qwen device selector is invalid")
+        # No source ceiling on a timeout (decision 315): a slow disk or a large model needs
+        # a longer start-up and the profile chooses it; only a non-finite value is refused.
         for value in (
             self.startup_timeout_seconds,
             self.shutdown_timeout_seconds,
@@ -155,8 +157,8 @@ class QwenServerConfig:
             if (
                 not isinstance(value, (int, float))
                 or isinstance(value, bool)
+                or not math.isfinite(value)
                 or value <= 0
-                or value > 600
             ):
                 raise ValueError("Qwen service timeout is invalid")
         if type(self.mmproj_offload) is not bool:

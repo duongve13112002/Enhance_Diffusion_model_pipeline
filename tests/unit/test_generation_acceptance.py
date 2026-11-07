@@ -217,7 +217,7 @@ def test_mixed_unverifiable_and_violated_is_not_completed() -> None:
 def test_neg02_count_requirement_is_judged_with_its_count_text() -> None:
     # NEG-02: "Two horses" is its own count requirement (bound to "horses"), so a wrong number
     # violates it and the shown number passes.
-    prompt, ledger = count_ledger()
+    prompt, ledger = count_ledger(fielded=True)
     (key,) = (
         f"r{index}"
         for index, item in enumerate(ledger.requirements)
@@ -1785,24 +1785,42 @@ def test_f04_the_tracked_profiles_select_automatically_through_resolve_selection
     ("text", "subjects", "expected"),
     [
         ("two", ["horse"], "two (about: horse)"),
-        ("two horses", ["horse"], "two horses"),
-        ("no spoon", ["spoon"], "no spoon"),
+        # Spelling decides nothing: a dependent requirement always names the ledger's subjects.
+        ("two horses", ["horse"], "two horses (about: horse)"),
+        ("no spoon", ["spoon"], "no spoon (about: spoon)"),
         ("Scarlet", ["car"], "Scarlet (about: car)"),
-        ("Oscar", ["car"], "Oscar (about: car)"),
-        ("two cars", ["car"], "two cars"),
-        ("Romantic", ["man"], "Romantic (about: man)"),
+        ("hai con ngựa", ["ngựa"], "hai con ngựa (about: ngựa)"),
         ("black fur", ["horse", "cat"], "black fur (about: horse; cat)"),
-        ("a RED Horse", ["horse"], "a RED Horse"),
         ("blue", [], "blue"),
     ],
 )
-def test_requirement_label_names_its_subjects_by_whole_word(
+def test_requirement_label_names_the_subjects_the_ledger_depends_on(
     text: str, subjects: list[str], expected: str
 ) -> None:
     from image_correction.generation_acceptance import _requirement_label
 
     texts = {subject: subject for subject in subjects}
     assert _requirement_label(text, subjects, texts) == expected
+
+
+def test_the_subject_connector_is_a_registered_value_bound_into_the_row_digest() -> None:
+    from pathlib import Path
+
+    from image_correction import generation_acceptance as module
+
+    assert module.SUBJECT_CONNECTOR_REVISION == "GENERATION_REQUIREMENT_SUBJECT_V01"
+    readme = (Path(__file__).resolve().parents[2] / "prompts" / "README.md").read_text("utf-8")
+    assert module.SUBJECT_CONNECTOR_REVISION in readme
+    # A new connector text is a new row text and so a new requirements digest.
+    before = ledger_requirements_sha256(LEDGER)
+    original = module.SUBJECT_CONNECTOR
+    try:
+        module.SUBJECT_CONNECTOR = "[regarding: {subjects}]"
+        changed = ledger_requirements_sha256(LEDGER)
+    finally:
+        module.SUBJECT_CONNECTOR = original
+    has_dependent = any(item.depends_on for item in LEDGER.requirements)
+    assert (changed != before) == has_dependent
 
 
 def test_driver_propagates_a_lost_reference_authority_from_the_verifier() -> None:

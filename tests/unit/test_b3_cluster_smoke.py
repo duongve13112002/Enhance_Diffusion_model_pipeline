@@ -2787,6 +2787,8 @@ def test_sam_probe_is_accepted_by_the_real_segment_route(
             batch_window_seconds=0.05,
             request_deadline_seconds=2.0,
             worker_startup_timeout_seconds=2.0,
+            max_image_pixels=16_777_216,
+            shutdown_timeout_seconds=5.0,
         ),
         lambda _: LabelledAdapter(),
         provenance=provenance,

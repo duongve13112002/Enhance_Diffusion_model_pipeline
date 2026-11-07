@@ -990,9 +990,9 @@ class QwenClient:
             or not user_text.strip()
         ):
             raise ValueError("inline Qwen prompt identity is invalid")
+        # The image count is bounded by ``max_total_image_bytes`` and by the service profile's
+        # ``max_images_per_request`` (checked by the gateway), not by a source constant.
         attachments = tuple(images)
-        if len(attachments) > 66:
-            raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
         image_ids = [item.image_id for item in attachments]
         if len(image_ids) != len(set(image_ids)):
             raise QwenClientError(
@@ -1236,8 +1236,6 @@ class AsyncQwenClient:
         ):
             raise ValueError("async Qwen timeout must be finite and positive")
         attachments = tuple(images)
-        if len(attachments) > 66:
-            raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
         image_ids = [item.image_id for item in attachments]
         if len(image_ids) != len(set(image_ids)):
             raise QwenClientError(

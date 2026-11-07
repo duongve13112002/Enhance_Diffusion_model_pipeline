@@ -45,11 +45,11 @@ from image_correction.auto_reference_negation_judge import (
 )
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.config import (
-    DEFAULT_NEGATION_JUDGEMENT,
     CorrectionNegationJudgementSettings,
     CorrectionReferenceSettings,
     RuntimeSettings,
     load_runtime_settings,
+    runtime_settings_identity_payload,
 )
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import OwnedRawResponse, QwenClientError
@@ -76,7 +76,7 @@ from tests.unit.test_auto_reference_stage import (
 )
 
 VLM = {"mode": "vlm", "timeout_seconds": 30}
-WORD_LIST = {"mode": "word_list", "timeout_seconds": None}
+LEDGER = {"mode": "ledger", "timeout_seconds": None}
 DOUBLE_MODEL = "test-double-vlm"
 
 
@@ -187,34 +187,43 @@ def _candidate_texts(result: KeywordExtraction, ledger: RequirementLedger) -> se
 # Configuration (audit row: validated config, example profile, non-default override).
 
 
-def test_default_is_word_list_and_left_out_of_dumps_and_digest() -> None:
+def test_the_key_is_required_dumped_and_ledger_is_left_out_of_the_digest_identity() -> None:
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
     correction = resolved.settings.correction
     assert correction is not None and correction.references is not None
-    # dev.yaml declares the default explicitly; it parses to the default and dumps nothing.
-    assert correction.references.negation_judgement == DEFAULT_NEGATION_JUDGEMENT
-    assert DEFAULT_NEGATION_JUDGEMENT.mode == "word_list"
-    assert "negation_judgement" not in correction.references.model_dump(mode="json")
-    declared = RuntimeSettings.model_validate(_with_references(reference_block()))
-    explicit = RuntimeSettings.model_validate(
-        _with_references(reference_block(negation_judgement=WORD_LIST))
+    # The profile declares the key; the profile dump keeps it, so a dump reloads.
+    assert correction.references.negation_judgement == CorrectionNegationJudgementSettings(
+        mode="ledger", timeout_seconds=None
     )
+    assert correction.references.model_dump(mode="json")["negation_judgement"] == LEDGER
+    declared = RuntimeSettings.model_validate(_with_references(reference_block()))
     vlm = RuntimeSettings.model_validate(_with_references(reference_block(negation_judgement=VLM)))
-    digests = [
-        runtime_config_sha256(replace(resolved, settings=item))
-        for item in (declared, explicit, vlm)
-    ]
+    digests = [runtime_config_sha256(replace(resolved, settings=item)) for item in (declared, vlm)]
     # Pre-mortem 5.5: the mode is bound by the config digest, so resume refuses a change.
-    assert digests[0] == digests[1] != digests[2]
-    vlm_references = vlm.correction.references  # type: ignore[union-attr]
-    assert vlm_references.model_dump(mode="json")["negation_judgement"] == VLM
+    assert digests[0] != digests[1]
+    ledger_identity = runtime_settings_identity_payload(declared)["correction"]["references"]
+    vlm_identity = runtime_settings_identity_payload(vlm)["correction"]["references"]
+    # The ledger mode adds nothing to the evidence projection, so every earlier digest stays.
+    assert "negation_judgement" not in ledger_identity
+    assert vlm_identity["negation_judgement"] == VLM
+
+
+def test_the_negation_judgement_key_is_refused_when_missing() -> None:
+    block = reference_block()
+    del block["negation_judgement"]
+    with pytest.raises(ValidationError, match="every setting|negation_judgement"):
+        CorrectionReferenceSettings.model_validate(block)
+    # A dump of a loaded profile carries the key, so it reloads without it being re-added.
+    loaded = CorrectionReferenceSettings.model_validate(reference_block())
+    assert CorrectionReferenceSettings.model_validate(loaded.model_dump(mode="json")) == loaded
 
 
 @pytest.mark.parametrize(
     ("block", "match"),
     [
         ({"mode": "vlm", "timeout_seconds": None}, "only negation judgement mode vlm"),
-        ({"mode": "word_list", "timeout_seconds": 30}, "only negation judgement mode vlm"),
+        ({"mode": "ledger", "timeout_seconds": 30}, "only negation judgement mode vlm"),
+        ({"mode": "word_list", "timeout_seconds": None}, "Input should be"),
         ({"mode": "vlm"}, "declare every setting"),
         ({"timeout_seconds": None}, "declare every setting"),
         ({"mode": "vlm_judgement", "timeout_seconds": 30}, "mode"),
@@ -247,9 +256,11 @@ def test_vlm_judgement_needs_references_mode_auto() -> None:
             reference_block(mode="off", knowledge=None, negation_judgement=VLM)
         )
     off = CorrectionReferenceSettings.model_validate(
-        reference_block(mode="off", knowledge=None, negation_judgement=WORD_LIST)
+        reference_block(mode="off", knowledge=None, negation_judgement=LEDGER)
     )
-    assert off.negation_judgement == DEFAULT_NEGATION_JUDGEMENT
+    assert off.negation_judgement == CorrectionNegationJudgementSettings(
+        mode="ledger", timeout_seconds=None
+    )
 
 
 def test_runtime_composes_the_judge_only_in_vlm_mode_and_inertly() -> None:
@@ -263,7 +274,7 @@ def test_runtime_composes_the_judge_only_in_vlm_mode_and_inertly() -> None:
         raise AssertionError("construction must not lease a Qwen client")
 
     stages = {}
-    for name, block in (("word_list", WORD_LIST), ("vlm", VLM)):
+    for name, block in (("ledger", LEDGER), ("vlm", VLM)):
         settings = RuntimeSettings.model_validate(
             _with_references(reference_block(negation_judgement=block))
         )
@@ -274,7 +285,7 @@ def test_runtime_composes_the_judge_only_in_vlm_mode_and_inertly() -> None:
         )
         assert isinstance(stage, AutoReferenceStage)
         stages[name] = stage
-    assert stages["word_list"]._negation_judge is None
+    assert stages["ledger"]._negation_judge is None
     assert callable(stages["vlm"]._negation_judge)
 
 
@@ -295,11 +306,15 @@ def test_stage_refuses_a_judge_that_does_not_match_the_mode(project_tmp: Path) -
 # Keyword extraction with the judgement (allowlist: only "affirmed" proves T4).
 
 
-def test_unsupported_language_is_unproven_by_the_word_list_and_judged_by_the_vlm() -> None:
+def test_a_typed_value_without_a_planner_item_is_unproven_and_judged_by_the_vlm() -> None:
+    # The caller's tags type a value, not its text: no planner item, no proof (decision 576).
     text = "entity:cat, entity:Hut ohne Federn"
-    word_list, runs, ledger = _extract(text, None)
+    unproven, runs, ledger = _extract(text, None)
     assert runs == []
-    assert [item.reason for item in word_list.excluded] == ["negation_scope_unproven"]
+    assert [item.reason for item in unproven.excluded] == [
+        "negation_scope_unproven",
+        "negation_scope_unproven",
+    ]
     judged, runs, ledger = _extract(text, NegationDouble())
     assert judged.failure is None and judged.excluded == ()
     assert [item.status for item in judged.candidates] == ["request", "request"]
@@ -371,16 +386,6 @@ def test_multilingual_negated_objects_never_become_keywords_4_1(text: str, negat
     assert undecided.candidates == ()
     judged_reasons = {item.reason for item in undecided.excluded}
     assert judged_reasons <= {"negated", "negation_scope_unproven"}
-
-
-@pytest.mark.parametrize(("text", "negated"), _MULTILINGUAL[:1] + _MULTILINGUAL[-1:])
-def test_a_hallucinated_affirmation_never_overrides_the_ledger_scope_4_1(
-    text: str, negated: str
-) -> None:
-    # Vietnamese and Chinese cues are in the closed lexicon: the ledger excludes or
-    # refuses before the judgement, so an "affirmed" for everything cannot admit them.
-    result, _, ledger = _extract(text, NegationDouble())
-    assert negated not in _candidate_texts(result, ledger)
 
 
 @pytest.mark.parametrize(
@@ -661,7 +666,7 @@ def _judgement(**updates: Any) -> dict[str, Any]:
         {"reply_sha256s": ()},
         {"model": None},
         {"calls": 2},
-        {"mode": "word_list"},
+        {"mode": "ledger"},
         {"verdicts": ({"requirement_id": "q1", "verdict": "affirmed"},) * 2},
         {"verdicts": ({"requirement_id": "q1", "verdict": "maybe"},)},
     ],
@@ -714,7 +719,7 @@ def test_stage_records_verdicts_and_stores_the_reply_first(project_tmp: Path) ->
     assert AutoReferenceEvidence.model_validate(dumped) == result.evidence
 
 
-def test_word_list_stage_evidence_has_no_judgement_key(project_tmp: Path) -> None:
+def test_ledger_stage_evidence_has_no_judgement_key(project_tmp: Path) -> None:
     original, ledger = _tags("entity:hat, entity:cat")
     harness = Harness(project_tmp, ledger)
     result = _run(harness, ledger, original, _source(project_tmp))

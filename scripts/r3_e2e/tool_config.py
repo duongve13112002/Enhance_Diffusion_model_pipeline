@@ -22,10 +22,6 @@ from pydantic import (
 
 from image_correction.auto_reference_safety import transfer_text_is_safe
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
-from image_correction.language_tables import (
-    configure_language_data_root_if_present,
-    language_data_root_configured,
-)
 from image_correction.references import (
     EDITOR_INPUT_ROLES,
     STANDARD_PROHIBITED_TRANSFERS,
@@ -509,10 +505,6 @@ def strict_json(payload: bytes | str) -> Any:
 
 
 def load_config(root: Path, filename: str) -> EvaluationConfig:
-    # The export-text safety check reads the language data while the config validates. A
-    # fresh CLI process has no root; name this project's, never replacing a configured one.
-    if not language_data_root_configured():
-        configure_language_data_root_if_present(root)
     path = project_path(root, filename, area=Path("configs"))
 
     # Refuse duplicate YAML keys rather than accepting a hidden last-value override.

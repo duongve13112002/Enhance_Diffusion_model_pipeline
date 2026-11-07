@@ -90,7 +90,7 @@ from image_correction.requirement_ledger import (
     build_structured_requirement_ledger,
 )
 from image_correction.requirement_planner import PlannerBusyError, PlannerProviderError
-from tests.support.generation_polarity import required_planner
+from tests.support.generation_polarity import required_planner, stated_ledger
 from tests.unit.auto_reference_doubles import JOB_ID, NOW, Ref, build_bundle
 from tests.unit.generation_retrieval_doubles import GENERATION
 from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
@@ -111,7 +111,10 @@ def _tags(
         raw_content=text,
         declared_format=PromptFormat.TAGS,
     )
-    return envelope, build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+    # Labelled double: a caller-typed tags ledger earns no keyword, so it carries the checked
+    # item record a served planner would state (decisions 576, 589).
+    ledger = build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+    return envelope, stated_ledger(ledger)
 
 
 KNOWLEDGE: dict[str, Any] = {
@@ -172,7 +175,6 @@ def retrieval_settings(**updates: Any) -> GenerationRetrievalSettings:
         "pre_check": "off",
         "max_keyword_characters": 128,
         "keyword_scripts": ("latin",),
-        "name_numerals": "record_match",
         "knowledge": KNOWLEDGE,
         # Pre-existing retrieval tests stay unverified; R3-REF-VERIFY tests opt in.
         "reference_verification": {**REFERENCE_VERIFICATION, "mode": "off"},
@@ -410,7 +412,8 @@ def test_caller_keywords_never_name_an_object_the_original_negates(caller: str) 
     keyword_set = _keyword_set(
         "entity:table, negative:dog", enhanced_tags=f"entity:table, {caller}, entity:bird"
     )
-    assert _queries(keyword_set) == ["table", "bird"]
+    # The original denies something, so no extra of the caller's prompt is admitted at all.
+    assert _queries(keyword_set) == ["table"]
     reasons = {(item.source, item.reason) for item in keyword_set.excluded}
     assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in reasons
     assert all("dog" not in query for query in _queries(keyword_set))
@@ -421,7 +424,7 @@ def test_a_zero_count_the_model_states_as_a_removal_yields_no_keyword_from_eithe
     keyword_set = _keyword_set(
         "entity:tree, negative:zero dogs", enhanced_tags="entity:tree, entity:dogs, entity:bird"
     )
-    assert _queries(keyword_set) == ["tree", "bird"]
+    assert _queries(keyword_set) == ["tree"]
     assert {item.reason for item in keyword_set.excluded} >= {NEGATED_IN_ORIGINAL}
 
 
@@ -440,7 +443,7 @@ def test_a_negative_kind_requirement_blocks_the_same_object_from_the_caller_prom
 ) -> None:
     # F1: the negative scope holds requirements of every kind, not only ENTITY ones.
     keyword_set = _keyword_set(original, enhanced_tags=f"entity:table, {caller}, entity:bird")
-    assert _queries(keyword_set) == ["table", "bird"]
+    assert _queries(keyword_set) == ["table"]
     assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in {
         (item.source, item.reason) for item in keyword_set.excluded
     }
@@ -616,7 +619,8 @@ def test_no_requirement_kind_of_a_denial_lets_the_object_return_through_the_call
         f"entity:{other}, {form.format(n=denied)}{bystander}",
         enhanced_tags=f"entity:{caller_form.format(n=denied)}, entity:bird",
     )
-    assert _queries(keyword_set, source="caller_enhanced") == ["bird"]
+    # Beside any denial the caller's prompt adds nothing (the whole extra set is dropped).
+    assert _queries(keyword_set, source="caller_enhanced") == []
     assert _queries(keyword_set, source="original") == [other]
     assert (
         "caller_enhanced",
@@ -819,7 +823,6 @@ class Service:
                 (item.requirement_id, item.query, self.refs.get(item.requirement_id, []))
                 for item in parsed.keywords
             ]
-            v2 = parsed.request_version == "auto-bundle-request-v2"
             self.built = build_bundle(
                 specs,
                 job_id=parsed.job_id,
@@ -827,9 +830,6 @@ class Service:
                 principal_id=self.signer,
                 min_cosine=self.min_cosine,
                 per_keyword=3,
-                name_keys={item.requirement_id: item.name_key for item in parsed.keywords}
-                if v2
-                else None,
             )
             return httpx.Response(
                 200,

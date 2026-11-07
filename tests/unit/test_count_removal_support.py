@@ -42,11 +42,10 @@ from image_correction.config import (
 )
 from image_correction.correction_pipeline import SupportStatus
 from image_correction.correction_review_operator import _count_selection_approval
-from image_correction.count_observation import CountBound, count_check_status, observe_count
+from image_correction.count_observation import CountBound
 from image_correction.count_removal import (
     CountSelectionOutcome,
     bind_selection,
-    removal_task,
 )
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.editor_contracts import MaskTransport
@@ -62,6 +61,12 @@ from image_correction.support_preview import (
     FrozenSupportPreview,
     PluralCandidateApproval,
     create_support_preview,
+)
+from tests.support.field_readings import (
+    count_check_status,
+    observe_count,
+    plan_oracle_readings,  # noqa: F401  (a fixture)
+    removal_task,
 )
 from tests.support.partial_off import without_partial_results
 from tests.unit.test_count_removal import (
@@ -80,6 +85,7 @@ from tests.unit.test_support_assembly import SamExecutor, _capabilities, _mask, 
 from tests.unit.test_support_preview import settings as preview_settings
 
 ROOT = Path(__file__).resolve().parents[2]
+pytestmark = pytest.mark.usefixtures("plan_oracle_readings")
 EVIDENCE = "e" * 64
 
 

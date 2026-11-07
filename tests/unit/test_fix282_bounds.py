@@ -19,15 +19,8 @@ from image_correction.automatic_placement import (
     decode_record,
 )
 from image_correction.automatic_review import AutomaticRefusal
-from image_correction.config import (
-    PLACEMENT_GROUPS_IMPLEMENTED,
-    PLACEMENT_GROUPS_WIRE_BOUND,
-    RuntimeSettings,
-)
-from image_correction.observation_audit import (
-    MAX_AUTONOMOUS_PLACEMENT_GROUPS,
-    MAX_PLACEMENT_GROUPS,
-)
+from image_correction.config import PLACEMENT_GROUPS_WIRE_BOUND, RuntimeSettings
+from image_correction.observation_audit import MAX_PLACEMENT_GROUPS
 from tests.unit.test_automatic_add_config import payload
 from tests.unit.test_automatic_add_record import automatic_job, stored_record
 
@@ -92,13 +85,14 @@ def test_max_placements_per_audit_outside_the_wire_bound_is_refused(value: int) 
         RuntimeSettings.model_validate(data)
 
 
-# Property (invariant I1): exactly the implemented value loads; every other integer is refused.
+# Property (invariant I1): one object kind per human attestation loads; every other integer is
+# refused by the load rule.
 @settings(max_examples=60, deadline=None)
 @given(value=st.integers(-5, MAX_PLACEMENT_GROUPS + 5))
 def test_only_the_implemented_placement_group_count_loads_property(value: int) -> None:
     data = payload()
     data["placement_planning"]["max_placements_per_audit"] = value
-    if value == PLACEMENT_GROUPS_IMPLEMENTED:
+    if value == 1:
         loaded = RuntimeSettings.model_validate(data)
         assert loaded.placement_planning is not None
         assert loaded.placement_planning.max_placements_per_audit == value
@@ -107,8 +101,7 @@ def test_only_the_implemented_placement_group_count_loads_property(value: int) -
             RuntimeSettings.model_validate(data)
 
 
-def test_the_placement_constants_stay_equal_to_the_runtime_ones() -> None:
-    assert PLACEMENT_GROUPS_IMPLEMENTED == MAX_AUTONOMOUS_PLACEMENT_GROUPS
+def test_the_placement_wire_bound_stays_equal_to_the_runtime_one() -> None:
     assert PLACEMENT_GROUPS_WIRE_BOUND == MAX_PLACEMENT_GROUPS
 
 

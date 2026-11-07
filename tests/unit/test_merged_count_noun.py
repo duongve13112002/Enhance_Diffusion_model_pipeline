@@ -29,7 +29,7 @@ from image_correction.merged_vlm_contract import (
     template_identity,
     validate_merged_payload,
 )
-from image_correction.planner_wire_schema import PLANNER_WIRE_SCHEMA_REVISION_V11
+from image_correction.planner_wire_schema import PLANNER_WIRE_SCHEMA_REVISION_V12
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
     ExtractionMethod,
@@ -125,31 +125,32 @@ def minted_noun(prompt: str, payload: dict[str, Any]) -> tuple[str, ...]:
     return tuple(reading.noun for reading in ledger_count_readings(ledger).values() if reading.noun)
 
 
-def test_the_merged_template_moves_to_v05_and_off_stays() -> None:
-    assert MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v05"
+def test_the_merged_template_moves_to_v06_and_off_stays() -> None:
+    assert MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v06"
     assert MERGED_VLM_TEMPLATE_ID == "merged_vlm_v03"
-    assert template_identity("merged_vlm_v05") == (
-        "merged_vlm_v05",
+    assert template_identity("merged_vlm_v06") == (
+        "merged_vlm_v06",
         MERGED_VLM_TEMPLATE_SHA256_V2,
     )
     assert merged_template_sha256(False) != MERGED_VLM_TEMPLATE_SHA256_V2
-    with pytest.raises(ValueError, match="unknown"):
-        template_identity("merged_vlm_v04")
+    for retired in ("merged_vlm_v04", "merged_vlm_v05"):
+        with pytest.raises(ValueError, match="unknown"):
+            template_identity(retired)
 
 
 @pytest.mark.parametrize(("lang", "prompt", "number", "noun"), ROWS, ids=IDS)
-def test_the_merged_wire_is_v11_and_asks_for_the_noun(
+def test_the_merged_wire_is_v12_and_asks_for_the_noun(
     lang: str, prompt: str, number: str, noun: str
 ) -> None:
     rendered = render_merged_request(request(prompt))
     payload = json.loads(rendered.user_text)
-    assert payload["output_schema_revision"] == f"merged-vlm-v2+{PLANNER_WIRE_SCHEMA_REVISION_V11}"
+    assert payload["output_schema_revision"] == f"merged-vlm-v2+{PLANNER_WIRE_SCHEMA_REVISION_V12}"
     branches = payload["output_schema"]["properties"]["plan"]["properties"]["requirements"][
         "items"
     ]["anyOf"]
     assert branches and all("count_noun_quote" in branch["properties"] for branch in branches)
     assert "count_noun_quote" in rendered.system_text
-    assert PLANNER_WIRE_SCHEMA_REVISION_V11 in rendered.system_text
+    assert PLANNER_WIRE_SCHEMA_REVISION_V12 in rendered.system_text
     assert rendered.prompt_revision == MERGED_VLM_TEMPLATE_ID_V2
 
 
@@ -161,7 +162,7 @@ def test_mode_off_keeps_the_noun_off_the_merged_wire(
     assert "count_noun_quote" not in rendered.user_text
     assert "count_noun_quote" not in rendered.system_text
     assert rendered.prompt_revision == MERGED_VLM_TEMPLATE_ID
-    assert PLANNER_WIRE_SCHEMA_REVISION_V11 not in rendered.user_text
+    assert PLANNER_WIRE_SCHEMA_REVISION_V12 not in rendered.user_text
 
 
 @pytest.mark.parametrize(("lang", "prompt", "number", "noun"), ROWS, ids=IDS)

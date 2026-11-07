@@ -269,7 +269,6 @@ def _off(**updates: Any) -> Callable[[], Any]:
             "pre_check": "off",
             "max_keyword_characters": 128,
             "keyword_scripts": ("latin",),
-            "name_numerals": "record_match",
             "knowledge": None,
             "reference_verification": dict(REFERENCE_VERIFICATION),
             "untrusted_ledger": UNTRUSTED_LEDGER,
@@ -316,8 +315,8 @@ def _off(**updates: Any) -> Callable[[], Any]:
         ({"keyword_scripts": ("cherokee",)}, "Input should be"),
         ({"keyword_scripts": ("LATIN",)}, "Input should be"),
         ({"keyword_scripts": "latin"}, "valid tuple"),
-        ({"name_numerals": "allow"}, "Input should be"),
-        ({"name_numerals": None}, "Input should be"),
+        # The retired ``name_numerals`` key is an unknown field now (decision 576).
+        ({"name_numerals": "record_match"}, "Extra inputs"),
         ({"knowledge": KNOWLEDGE}, "mode off cannot claim a knowledge client"),
         ({"unexpected": 1}, "Extra inputs"),
     ],
@@ -362,7 +361,7 @@ def test_auto_mode_needs_the_knowledge_client_and_every_field_is_explicit() -> N
         {"retrieval": retrieval_settings().model_dump(mode="python")} | _off_enhancement()
     )
     assert pipeline.retrieval.mode == "auto"
-    for field in ("max_keyword_characters", "keyword_scripts", "name_numerals"):
+    for field in ("max_keyword_characters", "keyword_scripts"):
         values = retrieval_settings().model_dump(mode="python")
         del values[field]
         with pytest.raises(ValidationError, match="declare every setting explicitly"):
@@ -370,10 +369,7 @@ def test_auto_mode_needs_the_knowledge_client_and_every_field_is_explicit() -> N
 
 
 def test_the_keyword_gate_limits_flow_through_with_non_default_values() -> None:
-    settings = _off(
-        max_keyword_characters=7, keyword_scripts=("han", "cyrillic", "lao"), name_numerals="refuse"
-    )()
-    assert settings.name_numerals == "refuse"
+    settings = _off(max_keyword_characters=7, keyword_scripts=("han", "cyrillic", "lao"))()
     assert settings.max_keyword_characters == 7
     assert settings.keyword_scripts == ("han", "cyrillic", "lao")
     assert settings.model_dump(mode="json")["keyword_scripts"] == ["han", "cyrillic", "lao"]

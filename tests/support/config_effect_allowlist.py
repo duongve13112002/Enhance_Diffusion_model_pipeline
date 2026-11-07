@@ -2268,16 +2268,6 @@ PINS: tuple[Exemption, ...] = (
         "315|qwen_reranker_artifacts.py|verify_qwen3_reranker_snapshot",
         ("reranker.RerankerIdentity.family",),
     ),
-    *_exempt(
-        SCHEMA_PINNED,
-        (
-            "model family of a pinned snapshot (artifact-bound, like its model and revision): the "
-            "family names the restoration implementation that the verified snapshot belongs to, "
-            "and the snapshot check refuses a profile written for another family"
-        ),
-        "315|diacritics_restoration.py|verify_restorer_snapshot",
-        ("diacritics_restoration.RestorerIdentity.family",),
-    ),
 )
 
 

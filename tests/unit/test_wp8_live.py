@@ -2933,7 +2933,7 @@ async def test_accepted_ground_phase_reads_real_v08_evidence_and_closes_continua
 ) -> None:
     write_settings(wp8_root, blocked_c2=False)
     run = prepare(wp8_root)
-    # No double: the freeze binds the merged V08 revision.
+    # No double: the freeze binds the merged V09 revision.
     assert run.freeze["c2_code_revision"] == wp8_grounding.ACCEPTED_PLACEMENT_REVISION
     inputs = load_live_inputs(run, require_verified_fixtures=False)
     ids = placement_case_ids(run, inputs)
@@ -2946,7 +2946,7 @@ async def test_accepted_ground_phase_reads_real_v08_evidence_and_closes_continua
         policy = unit_request(run, inputs, run.unit(main_unit(case_id))).policy
         assert policy.placement_approval == "review_required" and not policy.allow_cloud
         # The scripted C2 cat case stands in for this case's planning; the gate reads only
-        # the reason codes that the real V08 service and gate emit under this policy.
+        # the reason codes that the real V09 service and gate emit under this policy.
         outcome, evidence, calls = await v08_planning_evidence(
             wp8_root.parent / f"v08-{case_id}", policy, limits
         )
@@ -2980,7 +2980,7 @@ async def test_accepted_ground_phase_reads_real_v08_evidence_and_closes_continua
     assert record["code_revision"] == wp8_grounding.ACCEPTED_PLACEMENT_REVISION
     assert [item["status"] for item in record["cases"]] == ["unreachable", "unreachable"]
     assert record["case_reasons"] == [wp8_grounding.PLACEMENT_NOT_PERMITTED] * 2
-    # approved_scope stays dev-only after V08: only a separate freeze may enable it.
+    # approved_scope stays dev-only after V09: only a separate freeze may enable it.
     assert record["approved_scope_enabled"] is False
     assert record["continuation_reason"] == C2_GATE_NOT_PASSED
 

@@ -324,6 +324,7 @@ editor:
         algorithm_revision: qwen21-raw-template-rope-sglang-v1
         max_prompt_tokens: 2048
         condition_resolution: null
+        condition_size_policy: runtime_default
       source_size_multiple: 32
       reference_max_aspect_error: 0.02
       production_qualification: none
@@ -497,6 +498,7 @@ editor:
     # none, so the pipeline keeps zero negative embeddings; off in every profile.
     negative_prompt: null
     max_queue_depth: 64
+    concurrency_mode: micro_batch
     max_batch_size: 4
     max_concurrent_requests: 16
     batch_window_milliseconds: 10
@@ -694,6 +696,7 @@ editor:
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
+      concurrency_mode: micro_batch
       max_batch_size: 4
       max_concurrent_requests: 4
       batch_window_milliseconds: 100
@@ -1150,6 +1153,11 @@ count_verification:
   sam:
     max_count: 127
     timeout_seconds: 600.0
+    verbatim_languages: [en]  # claims wholly in these tags are sent as written (SAM takes English)
+    concept_timeout_seconds: 30.0  # the English-concept call: SAM takes English only (G2j)
+    concept_copy_max_distance: 1  # entity_copy_v2 edit distance
+    concept_provider_id: local  # local | claude | gemini
+    concept_max_calls_per_job: null  # null = unlimited (decision 457)
 correction:
   # Decision 378: a job with no trusted plan may still try one best-effort editor call.
   # Declared in every profile; takes effect with R3-ALWAYS-IMAGE B3b-2.
@@ -1273,16 +1281,9 @@ correction:
       max_aspect: 4.0
       # R-195: "a second mug" adds one object when exactly one mug is visible.
       ordinal_requests: true
-      # Decision 282d: the placement call reads the count from the original prompt in
-      # any language, cross-checked over every numeral system; closed_grammar keeps
-      # the English count grammar.
-      count_reading: vlm_reading
       # Decision 282b: several object kinds are added in one editor call; sequential
       # runs one pass per kind and needs correction.references.multipass enabled.
       multi_kind_mode: one_pass
-      # D6, provisional (decision 273 style, uncalibrated): about 16 short keep and
-      # must-not-appear items; it must stay inside the VLM context of one slot.
-      max_placement_context_bytes: 4096
       review_page_enabled: true
       review_page_name: add-review.html
       # R-255: declared explicitly (formerly an omitted optional key, left out of digests).
@@ -1378,6 +1379,9 @@ correction:
     max_identity_reference_images: 2
     judge_provider_id: local
     judge_max_calls_per_job: null  # gemini reference_judge calls per job; null = unlimited (window ledger still caps)
+    negation_judgement:  # clause proof: ledger = planner item polarity, vlm = one VLM call
+      mode: ledger
+      timeout_seconds: null
     # Plan synthesis (attempt 2, T1): a present-but-wrong keyword without a planned
     # edit gets one system-composed edit of this operation. Absent-object ADD
     # synthesis stays off until the A5 evaluation compares it on and off (user
@@ -1718,7 +1722,6 @@ generation_pipeline:
       [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
       malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
       armenian, gurmukhi]
-    name_numerals: record_match
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that
@@ -1783,7 +1786,7 @@ generation_pipeline:
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
 # F4: retain bounded box proposals for exact human acceptance through the W2 fork.
-# The closed grammar places one object (safety invariant I1); automatic vlm_reading
+# Human F4 places one object kind (one reply, one attested total); automatic ADD
 # places every object kind (decisions 278, 282b), each further 60 s call plus one repair
 # admitted only while it fits the 600 s planning stage (else placement_deadline_exceeded).
 # These are configured limits, not measured H200 qualification or placement quality
@@ -1814,6 +1817,9 @@ policy:
 placement_planning:
   enabled: true
   max_placements_per_audit: 1
+  # D6, provisional (decision 273 style, uncalibrated): about 16 short keep and
+  # must-not-appear items; it must stay inside the VLM context of one slot.
+  max_placement_context_bytes: 4096
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.3

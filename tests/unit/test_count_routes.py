@@ -32,7 +32,6 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 from test_automatic_config import ROOT
-from test_count_claims import _CLAIMS
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.config import (
@@ -44,7 +43,6 @@ from image_correction.config import (
     load_runtime_settings,
     resolve_runtime_settings,
 )
-from image_correction.count_claims import CLAIM_LANGUAGES, claim_languages, read_change, read_claim
 from image_correction.count_qualification import (
     REPORT_SCHEMA_V1,
     CountQualificationError,
@@ -91,10 +89,11 @@ QUALIFICATION = {
     "confidence": 0.95,
 }
 ENFORCEMENT = {"generation": "qualified_route", "editor_placed_add": "qualified_route"}
-SAM = {"max_count": SAM_COUNT_MAX, "timeout_seconds": 300.0}
+SAM = {"max_count": SAM_COUNT_MAX, "timeout_seconds": 300.0, "verbatim_languages": ["en"]}
 # A SAM counter that reads (route sam or an agreement member) names its English-concept call.
 # Decision 555 (1B): it also names the provider of that call and the calls one job may make to it.
 SAM_READING = SAM | {
+    "verbatim_languages": ["en"],
     "concept_timeout_seconds": 30.0,
     "concept_copy_max_distance": 1,
     "concept_provider_id": "local",
@@ -120,7 +119,8 @@ def block(**changes: Any) -> dict[str, Any]:
         "qualification": dict(QUALIFICATION),
         "enforcement": dict(ENFORCEMENT),
         "relative_count": {"method": "cross_check", "source_counter": "sam"},
-        "sam": dict(SAM),
+        # G2j: the source counter names its English concept like a reading SAM does.
+        "sam": dict(SAM_READING),
     } | changes
     return {key: value for key, value in document.items() if value is not None}
 
@@ -157,9 +157,10 @@ def block(**changes: Any) -> dict[str, Any]:
         ({"sam": SAM | {"timeout_seconds": float("nan")}}, "finite"),
         ({"sam": SAM | {"timeout_seconds": float("inf")}}, "finite"),
         ({"sam": SAM | {"timeout_seconds": 0.0}}, "greater than"),
-        ({"sam": SAM_READING}, "concept_timeout_seconds belongs exactly"),
-        ({"route": "sam", "relative_count": {"method": "unverified"}},
-         "concept_timeout_seconds belongs exactly"),
+        # Every SAM use (the source counter included) names its English concept (G2j).
+        ({"sam": SAM}, "concept_timeout_seconds belongs to every sam use"),
+        ({"route": "sam", "relative_count": {"method": "unverified"}, "sam": SAM},
+         "concept_timeout_seconds belongs to every sam use"),
         ({"sam": SAM_READING | {"concept_timeout_seconds": 0.0}}, "greater than"),
         ({"sam": SAM_READING | {"concept_timeout_seconds": float("nan")}}, "finite"),
         ({"sam": SAM_READING | {"concept_timeout_seconds": float("inf")}}, "finite"),
@@ -285,7 +286,7 @@ def _oracle(document: dict[str, Any]) -> bool:
     if source is not None and source in counters:
         return False
     needed = counters | ({source} if source is not None else set())
-    if "sam" in document and ("concept_timeout_seconds" in document["sam"]) != ("sam" in counters):
+    if "sam" in document and "concept_timeout_seconds" not in document["sam"]:
         return False
     return all((name in needed) == (name in document) for name in ("claude", "sam"))
 
@@ -621,11 +622,8 @@ def test_a_vlm_report_never_binds_another_route(project_tmp: Path) -> None:
 # --- the claim language scope (decision 317(2), pre-mortem flaw 3) ---------------------------
 
 
-@pytest.mark.parametrize(("code", "entity", "text"), [row[:3] for row in _CLAIMS])
-def test_every_language_reads_its_own_claims(code: str, entity: str, text: str) -> None:
-    languages = claim_languages(text, (entity,))
-    assert code in languages
-    assert languages <= set(CLAIM_LANGUAGES)
+# Test-only: planner tags of the languages the former grammar covered (no text is read for them).
+_TAGS = ("en", "vi", "id", "ru", "de", "es", "pt", "it", "fr", "zh", "ja", "ko", "th")
 
 
 def test_a_reading_of_one_language_never_attests_under_another() -> None:
@@ -640,33 +638,10 @@ def test_a_reading_of_one_language_never_attests_under_another() -> None:
         kinds=(QualifiedKind("total", "OBSERVATION_VERIFY_V04", 9),),
         language_sets=ENGLISH_SIGNATURES,
     )
-    for code, *_ in _CLAIMS:
+    for code in _TAGS:
         assert route.language_admitted((code,)) is (code == "en"), code
     assert route.language_admitted(("en-GB",))
     assert not route.language_admitted(())
-
-
-_TEXTS = [row[2] for row in _CLAIMS] + [
-    "add two more mugs",
-    "remove one of the cups",
-    "3 cups",
-    "3 杯子",
-    "再加两个杯子",
-    "three mugs and two cups",
-    "mugs",
-    "",
-]
-_ENTITIES = sorted({row[1] for row in _CLAIMS} | {"cups", "the cups"})
-
-
-@given(st.sampled_from(_TEXTS), st.lists(st.sampled_from(_ENTITIES), max_size=2))
-def test_a_reading_claim_always_has_a_language(text: str, entities: list[str]) -> None:
-    # Property (decision 130): whatever the application reads (a total or a change) names
-    # at least one grammar language, so the scope check never admits by an empty set.
-    languages = claim_languages(text, entities)
-    if read_claim(text, entities) is not None or read_change(text, entities) is not None:
-        assert languages
-    assert languages <= set(CLAIM_LANGUAGES)
 
 
 # --- generation COUNT rows (ATK-AUTH-04, decision 317(1)) ------------------------------------
@@ -711,7 +686,7 @@ def _verdict(
     gate: GenerationCountGate | None,
     statuses: dict[str, str] | None = None,
     *,
-    fielded: bool = False,
+    fielded: bool = True,
 ) -> Any:
     prompt, ledger = count_ledger()
     if fielded:
@@ -748,7 +723,7 @@ def test_an_attested_generation_count_passes_on_the_qualified_route() -> None:
     assert verdict.passed and verdict.count_basis == "qualified_route"
     assert verdict.count_unattested == 0
     # A ledger minted without the checked fields carries no planner tag: nothing is admitted.
-    legacy, _ = _verdict(gate)
+    legacy, _ = _verdict(gate, fielded=False)
     assert not legacy.passed or legacy.count_basis != "qualified_route"
 
 

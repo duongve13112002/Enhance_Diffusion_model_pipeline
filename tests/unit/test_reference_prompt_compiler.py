@@ -57,7 +57,6 @@ from image_correction.reference_prompt_compiler import (
     QWEN_INDEXED_PROMPT_ID,
     SDXL_CLIP_PROMPT_ID,
     ReferencePromptError,
-    _ordinal,
     compile_flux_reference_edit_instruction,
     compile_flux_reference_text,
     compile_gemini_instruction,
@@ -554,30 +553,39 @@ def test_partial_reference_use_keeps_a_text_only_edit_without_indexes() -> None:
         assert named_indexes(compiled) == {1, 2}
 
 
-def test_colliding_subject_nouns_get_ordinal_discriminators_only_on_collision() -> None:
+def test_colliding_subject_nouns_get_digit_discriminators_only_on_collision() -> None:
     request = build_request(("hat", "Hat", "a hat", "the scarf"))
 
     compiled = compile_flux_reference_edit_instruction(request)
 
     for line in (
-        "Image 2 shows the first hat.",
-        "Image 3 shows the second Hat.",
-        "Image 4 shows the third hat.",
+        "Image 2 shows the hat (1).",
+        "Image 3 shows the Hat (2).",
+        "Image 4 shows the hat (3).",
         "Image 5 shows the scarf.",
     ):
         assert line in compiled.text
     assert (
-        "Use the first hat from image 2, the second Hat from image 3, the third hat from "
+        "Use the hat (1) from image 2, the Hat (2) from image 3, the hat (3) from "
         "image 4 and the scarf from image 5."
     ) in compiled.text
     unique = compile_flux_reference_edit_instruction(build_request(("hat", "scarf")))
-    assert "first" not in unique.text and "second" not in unique.text
+    assert "(1)" not in unique.text and "(2)" not in unique.text
+
+
+def test_a_colliding_image_word_noun_never_reads_as_an_image_index() -> None:
+    request = build_request(("picture", "picture"))
+
+    compiled = compile_flux_reference_edit_instruction(request)
+
+    assert "Image 2 shows the picture (1)." in compiled.text
+    assert named_indexes(compiled) == {1, 2, 3}
 
 
 def test_a_discriminated_name_that_equals_another_subject_is_refused() -> None:
     for editor in EDITORS:
         with pytest.raises(ReferencePromptError) as caught:
-            compile_for(editor, build_request(("hat", "hat", "First hat")))
+            compile_for(editor, build_request(("hat", "hat", "Hat (1)")))
         assert caught.value.code == "reference_discriminator_unavailable"
 
 
@@ -587,37 +595,10 @@ def test_sixty_four_references_with_one_noun_are_all_discriminated() -> None:
     compiled = compile_flux_reference_edit_instruction(request)
 
     assert named_indexes(compiled) == set(range(1, MAX_REFERENCES + 2))
-    assert "Image 2 shows the first hat." in compiled.text
-    assert "Image 65 shows the sixty-fourth hat." in compiled.text
+    assert "Image 2 shows the hat (1)." in compiled.text
+    assert "Image 65 shows the hat (64)." in compiled.text
     gemini = compile_gemini_instruction(request)
-    assert gemini.images[-1].caption == "IMAGE 65 OF 65: reference for the sixty-fourth hat."
-
-
-@pytest.mark.parametrize(
-    ("number", "word"),
-    [
-        (1, "first"),
-        (9, "ninth"),
-        (10, "tenth"),
-        (11, "eleventh"),
-        (12, "twelfth"),
-        (19, "nineteenth"),
-        (20, "twentieth"),
-        (21, "twenty-first"),
-        (40, "fortieth"),
-        (64, "sixty-fourth"),
-        (69, "sixty-ninth"),
-    ],
-)
-def test_ordinal_words(number: int, word: str) -> None:
-    assert _ordinal(number) == word
-
-
-@pytest.mark.parametrize("number", [0, -1, 70, 100])
-def test_ordinal_refuses_out_of_range(number: int) -> None:
-    with pytest.raises(ReferencePromptError) as caught:
-        _ordinal(number)
-    assert caught.value.code == "reference_discriminator_unavailable"
+    assert gemini.images[-1].caption == "IMAGE 65 OF 65: reference for the hat (64)."
 
 
 @pytest.mark.parametrize("editor", EDITORS)
@@ -920,7 +901,7 @@ def test_reference_subject_accepts_a_plain_string_kind() -> None:
     assert reference_subject((plain,), ("e1",)) == "green boot"
 
 
-NOUNS = ("hat", "Hat", "the hat", "a scarf", "scarf", "belt", "first hat", "glove")
+NOUNS = ("hat", "Hat", "the hat", "a scarf", "scarf", "belt", "hat (1)", "glove")
 
 
 # Region endings that are index words without digits: before a numbered change line
@@ -962,7 +943,7 @@ def test_property_compiled_text_names_exactly_the_sent_positions(
     except ReferencePromptError as error:
         # The only permitted refusal for valid plan text is an ambiguous discriminated name.
         assert error.code == "reference_discriminator_unavailable"
-        assert "first hat" in subjects
+        assert "hat (1)" in subjects
         return
 
     guide = transport is MaskTransport.VISUAL_HINT

@@ -291,10 +291,11 @@ def test_policy_strict_invalid(settings: b3.LauncherSettings, value: Any) -> Non
         b3.LauncherSettings.model_validate(settings.model_dump() | {"lease_budget_policy": value})
 
 
-def test_policy_omitted_defaults_guaranteed(settings: b3.LauncherSettings) -> None:
+def test_policy_omitted_is_refused(settings: b3.LauncherSettings) -> None:
     raw = settings.model_dump()
     del raw["lease_budget_policy"]
-    assert b3.LauncherSettings.model_validate(raw).lease_budget_policy == "guaranteed"
+    with pytest.raises(ValidationError):
+        b3.LauncherSettings.model_validate(raw)
 
 
 budget_values = st.sampled_from([0.0, 1.0, 2.0, 4.0, 8.0, float("nan"), float("inf")])

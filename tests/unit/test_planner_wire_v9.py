@@ -165,8 +165,13 @@ def segment_texts() -> dict[int, str]:
 
 def raw_schema() -> dict[str, Any]:
     texts = [item.text for item in segments()]
+    # The merged call projects the current wire (v12: count noun and relation fields).
     return project_requirement_planner_wire_schema(
-        [item.index for item in segments()], excerpt_character_pattern(texts), language_fields=True
+        [item.index for item in segments()],
+        excerpt_character_pattern(texts),
+        language_fields=True,
+        count_noun=True,
+        relation=True,
     )
 
 
@@ -318,8 +323,10 @@ def test_the_projected_wire_stays_within_the_providers_optional_parameter_limit(
     against it here.
     """
 
+    # G7b measured: v10 20, v11 22 (count noun), v12 24 (relation_type and relation_anchor on the
+    # dependent branch). 24 is the limit itself: the next optional property needs a different shape.
     complexity = measure(projected())
-    assert complexity.optional_per_occurrence == 20
+    assert complexity.optional_per_occurrence == 24
     assert complexity.optional_per_occurrence <= DOCUMENTED_OPTIONAL_LIMIT
     assert complexity.any_of_branches == 2
 

@@ -56,7 +56,6 @@ from types import SimpleNamespace
 from typing import Any, Final
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
-from image_correction.language_tables import language_data_binding_bytes
 
 from .config import (
     EDIT_EVIDENCE_PROJECTION_CONTEXT,
@@ -318,9 +317,6 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "automatic_add_review_page.py",
     "add_counts.py",
     # R3-COUNT-FIX: the verifier count observation and comparison.
-    "count_claims.py",
-    "count_numerals.py",
-    "language_tables.py",
     "count_observation.py",
     # G2d: the checked count readings the edit path carries in its evidence.
     "count_reading_carrier.py",
@@ -340,9 +336,6 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "ocr_identity.py",
     "ocr_settings.py",
     "ocr_worker_wire.py",
-    # R3-NAME-IDENTITY: the keyword gate and auto-bundle client key numeral names.
-    "knowledge_name_match.py",
-    "number_words.py",
     "method_comparison.py",
     "verifier_switch.py",
     "automatic_placement.py",
@@ -355,7 +348,6 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     # R3-ALWAYS-IMAGE B4a/B4b and the concept/merged-VLM modules the import closure reaches.
     "concept_decision.py",
     "concept_mentions.py",
-    "generation_index_heads.py",
     "generation_keyword_gate.py",
     "generation_references.py",
     "merged_concept_evidence.py",
@@ -404,7 +396,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "auto_reference_evidence.py",
     "auto_reference_execution.py",
     "auto_reference_keywords.py",
-    "auto_reference_negation.py",
+    "polarity_authority.py",
     "auto_reference_negation_judge.py",
     "auto_reference_safety.py",
     "auto_reference_stage.py",
@@ -1000,7 +992,6 @@ def implementation_sha256(files: Sequence[str]) -> str:
     for name in files:
         digest.update(name.encode("ascii") + b"\0")
         digest.update((here / name).read_bytes() + b"\0")
-    digest.update(language_data_binding_bytes(files))
     return digest.hexdigest()
 
 

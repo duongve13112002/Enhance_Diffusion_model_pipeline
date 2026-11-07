@@ -119,6 +119,10 @@ _REQUIREMENT_ID: Final = "best-effort-requirement"
 _PRESERVATION_ID: Final = "best-effort-preservation"
 _REGION_ID: Final = "best-effort-region"
 _EDIT_ID: Final = "best-effort-edit"
+# Registered prompt values ``BEST_EFFORT_EDIT_VALUES_V01`` (prompts/README.md): the five texts
+# below and the two keep lines of ``editor_contracts`` are instruction to the editor model, bound
+# by the request digests that carry them; a changed sentence is a new revision.
+BEST_EFFORT_VALUES_REVISION: Final = "BEST_EFFORT_EDIT_VALUES_V01"
 _PRESERVATION_TEXT: Final = "Preserve what the request does not ask to change."
 # Decision 409: prompt-template values for the request's pose and layout permissions. A
 # permission that is false adds its text as one more mandatory preservation binding, so the

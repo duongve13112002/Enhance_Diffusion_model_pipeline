@@ -227,8 +227,12 @@ def test_a_negation_in_a_later_sentence_is_left_to_the_judge() -> None:
 def test_numbers_and_digits_never_reach_the_roster_subject() -> None:
     keyword = plan_of("2 bowls of pho").keyword_set.keywords[0]
     assert keyword.query == "2 bowls of pho" and keyword.subject == "bowls of pho"
-    spelled = plan_of("two bowls of pho").keyword_set.keywords[0]
-    assert "two" not in (spelled.subject or "").split()
+    # A spelled number is no word list's business any more (decisions 576, 589): the judge's
+    # ``not_plain`` verdict keeps the segment out of the roster.
+    spelled = "two bowls of pho"
+    plan = plan_of(spelled)
+    final = settle(plan, run_judge(plan, spelled, judge_replying("not_plain")))
+    assert final.requested == () and "query_unsupported" in final.cap_reasons
 
 
 def test_a_segment_the_surface_rules_refuse_is_query_unsupported_and_capped() -> None:

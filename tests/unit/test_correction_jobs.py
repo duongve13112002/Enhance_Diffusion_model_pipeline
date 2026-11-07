@@ -45,6 +45,8 @@ def store(
         project_tmp / f"{database_name}.artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=321,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=transaction_records,
             max_recovery_jobs=max_recovery_jobs,
             retention_seconds=retention_seconds,
@@ -228,6 +230,8 @@ def test_database_parent_replacement_is_rejected_before_reopen(project_tmp: Path
         project_tmp / "database-parent-artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=321,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=2,
             max_recovery_jobs=5,
             retention_seconds=60,
@@ -682,6 +686,8 @@ def test_restart_recovery_pauses_ambiguous_work_and_keeps_safe_queue(project_tmp
         job_store.artifact_root,
         CorrectionStoreLimits(
             busy_timeout_ms=321,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=3,
             max_recovery_jobs=5,
             retention_seconds=60,

@@ -49,6 +49,11 @@ def claude_planner_descriptor(model_id: str) -> PlannerProviderDescriptor:
         runtime_revision=CLAUDE_RUNTIME_REVISION,
         deployment_mode=PlannerDeploymentMode.CLOUD_HOSTED,
         production_eligible=True,
+        # A Claude primary keeps its first reply for one repair and stands first whatever the
+        # request's cloud permission (its attempts are budgeted by the Claude ledger).
+        structured_repair=True,
+        cloud_first=False,
+        local_runtime=False,
         credential_ref="claude-api-key",
     )
 

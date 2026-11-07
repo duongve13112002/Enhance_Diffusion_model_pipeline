@@ -9,18 +9,21 @@ job stays ``unverified``: this module only decides WHICH prompt text is searched
    segment text, so the hybrid retriever (BM25 and dense) reads the user's own words. No word
    list cuts a negated scope (decisions 576, 577).
 2. Surface rules: ``generation_keyword_gate.surface_refusal`` (control character, compatibility
-   form, length, one admitted script). No numeral, image-noun or deixis rule: those are proven
-   from a trusted ledger, which is absent here.
-3. Roster subject: the segment's words minus any number word or digit, so the roster never
-   states a count nobody proved; the result must pass ``generation_subject_is_safe``, else the
-   keyword is ``query_unsupported`` (capped, never sent).
-4. Negation judge: one VLM call reads the WHOLE request and answers ``affirmed``, ``negated`` or
-   ``unknown`` per segment. Only ``affirmed`` is requested; ``negated`` always excludes; an
-   ``unknown`` verdict, a failed call or an invalid reply follows ``unknown_policy`` (``exclude``
-   retrieves nothing and caps ``negation_scope_unproven``). This is the model-based line for
-   every script (S27); it adds no language rule. Every segment is negation-exposed (it may
-   continue a negated list: "no scallions, onions, or lime"): the judge is told so, and for
-   every segment ``unknown`` or a failed call excludes under every policy.
+   form, length, one admitted script). No numeral, image-noun or deixis rule reads a word:
+   the judge states whether a segment is a plain thing name (rule 4).
+3. Roster subject: the segment's words made of letters and marks only (a digit or a symbol is
+   dropped by its Unicode category); the result must pass ``generation_subject_is_safe``, else
+   the keyword is ``query_unsupported`` (capped, never sent).
+4. Judge: one VLM call reads the WHOLE request and answers ``affirmed``, ``negated``,
+   ``not_plain`` or ``unknown`` per segment. Only ``affirmed`` is requested; ``negated`` always
+   excludes; ``not_plain`` (the segment states a number or amount, a position, or points at an
+   input image) makes it ``query_unsupported`` (capped, never sent); an ``unknown`` verdict, a
+   failed call or an invalid reply follows ``unknown_policy`` (``exclude`` retrieves nothing and
+   caps ``negation_scope_unproven``). This is the model-based line for every script (S27); it
+   adds no language rule and no word list (decisions 576, 577). Every segment is
+   negation-exposed (it may continue a negated list: "no scallions, onions, or lime"): the
+   judge is told so, and for every segment ``unknown`` or a failed call excludes under every
+   policy.
 
 Fail-closed invariant (an allowlist): a segment is requested only when ALL hold: the untrusted
 path is ``on``; the prompt is within the window limit; it passes the surface rules and the
@@ -40,11 +43,7 @@ from typing import Any, Final, Literal
 from image_correction.concept_mentions import WINDOW_LIMIT_EXCEEDED, normalize_query, word_windows
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import GenerationRetrievalSettings
-from image_correction.generation_keyword_gate import (
-    generation_subject_is_safe,
-    number_tokens,
-    surface_refusal,
-)
+from image_correction.generation_keyword_gate import generation_subject_is_safe, surface_refusal
 from image_correction.generation_reference_verification import (
     ReferenceVerifierError,
     ReferenceVerifyCallable,
@@ -90,7 +89,10 @@ _JUDGE_SYSTEM: Final = (
     "request_text. Answer 'negated' when the request excludes, negates, forbids or removes any "
     "object the segment names, anywhere in either text, in any language or phrasing, or names "
     "it only as something to avoid. Answer 'affirmed' only when the request asks for the "
-    "objects the segment names to be in the picture. When negation_exposed is true the "
+    "objects the segment names to be in the picture. Answer 'not_plain' instead of 'affirmed' "
+    "when the segment states how many or how much of a thing, a position or order, or points at "
+    "an input image or picture, in any language, so its text alone cannot name a reference "
+    "picture; a name that holds a number counts as 'not_plain'. When negation_exposed is true the "
     "segment sits in a sentence with a negation: it may be a further item of the negated "
     "list (a comma or a conjunction continues a negation), so answer 'affirmed' only when "
     "the request clearly asks for it despite that negation. Answer 'unknown' when you cannot "
@@ -101,10 +103,12 @@ _JUDGE_SYSTEM: Final = (
 JUDGE_TEMPLATE_SHA256: Final = hashlib.sha256(
     f"{JUDGE_TEMPLATE_ID}\0{_JUDGE_SYSTEM}".encode()
 ).hexdigest()
-JudgeVerdict = Literal["affirmed", "negated", "unknown"]
+JudgeVerdict = Literal["affirmed", "negated", "not_plain", "unknown"]
 UnknownPolicy = Literal["exclude", "retrieve_unverified"]
 # Protocol-bound: the reply vocabulary of the judge template.
-JUDGE_VERDICTS: Final = ("affirmed", "negated", "unknown")
+JUDGE_VERDICTS: Final = ("affirmed", "negated", "not_plain", "unknown")
+# Protocol-bound status of a segment the judge called not plain: never requested, capped.
+NOT_PLAIN_STATUS: Final[KeywordStatus] = "query_unsupported"
 # Protocol-bound: the marks a roster-subject word may hold besides letters (hyphen, apostrophe,
 # right single quotation mark).
 _WORD_JOINERS: Final = "-'" + chr(0x2019)
@@ -222,7 +226,11 @@ def build_untrusted_plan(
 
 
 def _subject(query: str) -> str | None:
-    """The roster subject of a segment: its words without number words, digits or symbols."""
+    """The roster subject of a segment: its words made of letters and marks only.
+
+    A word with a digit or a symbol is dropped by its Unicode category; whether the remaining
+    words name a plain thing is the judge's verdict (``not_plain`` never reaches a roster).
+    """
 
     words = [word for word in query.split() if _plain_word(word)]
     for size in range(len(words), 0, -1):
@@ -233,9 +241,7 @@ def _subject(query: str) -> str | None:
 
 
 def _plain_word(word: str) -> bool:
-    if not all(unicodedata.category(c)[0] in {"L", "M"} or c in _WORD_JOINERS for c in word):
-        return False
-    return not number_tokens(word)
+    return all(unicodedata.category(c)[0] in {"L", "M"} or c in _WORD_JOINERS for c in word)
 
 
 def _payload(
@@ -399,7 +405,8 @@ def apply_judgement(
 ) -> GenerationKeywordSet:
     """The keyword set the retrieval request is built from (module rule 4).
 
-    ``affirmed`` keeps the segment requested; ``negated`` excludes it (no cap); ``unknown`` and a
+    ``affirmed`` keeps the segment requested; ``negated`` excludes it (no cap); ``not_plain``
+    keeps it as ``query_unsupported`` (never requested, the job is capped); ``unknown`` and a
     failed call follow ``unknown_policy``: ``exclude`` drops the segment with the reason
     ``negation_scope_unproven`` (capped), ``retrieve_unverified`` keeps it and caps the job. A
     negation-exposed segment (``exposed``) is never kept without an ``affirmed`` verdict, under
@@ -424,6 +431,8 @@ def apply_judgement(
             keywords.append(item)
         elif verdict == "negated":
             excluded.append(_excluded(item, NEGATED_BY_JUDGE))
+        elif verdict == "not_plain":
+            keywords.append(replace(item, status=NOT_PLAIN_STATUS))
         elif unknown_policy == "retrieve_unverified" and item.keyword_id not in exposed:
             unproven = True
             keywords.append(item)

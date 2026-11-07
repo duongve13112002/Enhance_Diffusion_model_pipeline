@@ -159,20 +159,12 @@ class CountRemovalIdentity:
 def count_removals_meet(left: CountRemovalIdentity, right: CountRemovalIdentity) -> bool:
     """R3-COUNT-SAME-TARGET: whether two counted removals name one target.
 
-    Their names meet (``count_removal_names``), or the closed count grammar reads a member
-    text of one as a change or total of the other's SAM text ("remove one cup" against
-    "cups"; ``count_observation.reads_target``). Spellings the grammar cannot fold and
-    synonyms are left to the SAM instance check (``count_removal.check_removals_distinct``).
+    Their names meet (``count_removal_names``). No word of a member text is read (decisions 576,
+    577): "remove one cup" against "cups", other spellings and synonyms are left to the SAM
+    instance check (``count_removal.check_removals_distinct``).
     """
 
-    # Deferred: the grammar module imports this one.
-    from image_correction.count_observation import reads_target
-
-    if left.names & right.names:
-        return True
-    return any(reads_target(text, right.sam_text) for text in left.texts) or any(
-        reads_target(text, left.sam_text) for text in right.texts
-    )
+    return bool(left.names & right.names)
 
 
 class RegionSelection(StrEnum):

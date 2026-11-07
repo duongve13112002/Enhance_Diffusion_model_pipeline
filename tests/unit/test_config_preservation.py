@@ -304,14 +304,27 @@ def test_non_default_dilation_and_resolution_reach_only_that_route() -> None:
     assert (other.mask_dilation_px, other.max_resolution) == (0, None)
 
 
-def test_a_profile_without_the_transform_keys_loads_with_no_transform() -> None:
+def test_a_profile_without_max_resolution_loads_with_no_resolution_transform() -> None:
     payload = _payload()
     for entry in _preservation(payload).values():
-        del entry["mask_dilation_px"]
         del entry["max_resolution"]
     settings = RuntimeSettings.model_validate(payload)
     strategy = technical_profiles_from_runtime(_resolved(settings))["sdxl-images-edit"].preservation
-    assert (strategy.mask_dilation_px, strategy.max_resolution) == (0, None)
+    assert (strategy.mask_dilation_px, strategy.max_resolution) == (_dilation(payload), None)
+
+
+def _dilation(payload: dict[str, object]) -> int:
+    value = _preservation(payload)["sdxl-images-edit"]["mask_dilation_px"]
+    assert isinstance(value, int)
+    return value
+
+
+def test_a_profile_without_mask_dilation_px_is_refused() -> None:
+    # G9a (decision 315): mask_dilation_px is a required profile value, 0 meaning no growth.
+    payload = _payload()
+    del _preservation(payload)["sdxl-images-edit"]["mask_dilation_px"]
+    with pytest.raises(ValueError, match="mask_dilation_px"):
+        RuntimeSettings.model_validate(payload)
 
 
 @pytest.mark.parametrize(

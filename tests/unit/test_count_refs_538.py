@@ -33,6 +33,7 @@ from image_correction.generation_planning import (
     generation_prompt_envelope,
     is_trusted_generation_ledger,
 )
+from image_correction.language_fields import CountReading
 from image_correction.prompts import PromptEnvelope, PromptRole
 from image_correction.requirement_ledger import (
     ExtractionMethod,
@@ -116,7 +117,6 @@ def _generation(raw: str, items: Sequence[Item], *, max_keywords: int = 8) -> An
         planner_settings=PLANNER,
         gate=GATE,
         max_keywords=max_keywords,
-        name_numerals="record_match",
     )
 
 
@@ -211,7 +211,29 @@ def _entity_and_count(text: str) -> tuple[LedgerRequirement, list[LedgerRequirem
 
 def _exclusion_of(text: str) -> str | None:
     entity, requirements = _entity_and_count(text)
-    return _exclusion(entity, requirements, negative=frozenset(), removed=set())
+    return _exclusion(entity, requirements, negative=frozenset(), removed=set(), readings={})
+
+
+@pytest.mark.parametrize(
+    ("basis", "value", "expected"),
+    [("total", 0, "count_zero"), ("total", 1, None), ("delta", 0, None)],
+)
+def test_only_a_carried_total_of_zero_excludes(
+    basis: str, value: int, expected: str | None
+) -> None:
+    entity, requirements = _entity_and_count("Một bát")
+    count = next(item for item in requirements if item.kind is RequirementKind.COUNT)
+    reading = CountReading(basis, value, None, "single", False)
+    assert (
+        _exclusion(
+            entity,
+            requirements,
+            negative=frozenset(),
+            removed=set(),
+            readings={count.id: reading},
+        )
+        == expected
+    )
 
 
 # Test-only digit families: the code point of the zero digit of each script (0 to 9 follow).
@@ -226,7 +248,7 @@ ZERO_DIGIT = {
 DIGITS = {
     name: "".join(chr(zero + value) for value in range(10)) for name, zero in ZERO_DIGIT.items()
 }
-# Test-only count phrases the closed English grammar cannot read, in several languages.
+# Test-only count phrases with no decimal digit, in several languages.
 UNREADABLE = [
     "Một bát",
     "Một",

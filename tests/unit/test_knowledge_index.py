@@ -1362,6 +1362,8 @@ async def test_external_embedding_queue_and_transport_share_one_deadline() -> No
         close_timeout_seconds=0.1,
         max_queue_requests=2,
         max_total_characters=128,
+        family="qwen3_embedding",
+        prompt_owner="client",
     )
 
     class SlowClient:
@@ -1424,6 +1426,8 @@ async def test_external_close_timeout_waits_for_owned_transport_exit() -> None:
         close_timeout_seconds=0.01,
         max_queue_requests=2,
         max_total_characters=128,
+        family="qwen3_embedding",
+        prompt_owner="client",
     )
     release = asyncio.Event()
     transport_cancelled = asyncio.Event()

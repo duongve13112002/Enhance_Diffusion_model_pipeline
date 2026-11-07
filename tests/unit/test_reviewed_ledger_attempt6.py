@@ -114,13 +114,13 @@ def test_any_cdata_section_leaves_no_segment_proven(name: str) -> None:
     _segments_all_unproven(raw)
 
 
-def test_the_same_text_without_cdata_keeps_its_proof() -> None:
-    # Non-vacuity: the plain spelling is one segment with the recognition view's own
-    # verdict, and an affirmative value keeps full authority.
+def test_the_same_text_without_cdata_is_one_segment_and_the_tag_name_taints() -> None:
+    # Non-vacuity: the plain spelling parses to one segment (no refusal); G5i: the tag names
+    # on its path are what leave it removal-only.
     plain = BODY.format("red logo")
     typed = _typed_for(_envelope(plain, PromptFormat.XML), "red logo")
-    assert typed.structured
-    assert not _structure_tainted(typed)
+    assert typed.segment.text == "red logo"
+    assert _structure_tainted(typed)
 
 
 @given(
@@ -161,13 +161,15 @@ OPEN_DECLARATIONS = (
 
 
 @pytest.mark.parametrize("declaration", CLOSED_DECLARATIONS)
-def test_the_closed_xml_declaration_keeps_the_proof(declaration: str) -> None:
+def test_the_closed_xml_declaration_is_read_and_the_tag_name_taints(declaration: str) -> None:
+    # G5i: the closed form is still parsed (no refusal); the tag names leave the segment
+    # removal-only, as for the same prompt without a declaration.
     raw = declaration + DECLARED
     original = _envelope(raw, PromptFormat.XML)
     assert original.parse_status is ParseStatus.PARSED
     typed = _typed_for(original, "red logo")
-    assert typed.structured
-    assert not _structure_tainted(typed)
+    assert typed.segment.text == "red logo"
+    assert _structure_tainted(typed)
 
 
 @pytest.mark.parametrize("declaration", OPEN_DECLARATIONS)
@@ -187,7 +189,7 @@ def test_any_other_xml_declaration_gives_no_proof(declaration: str) -> None:
     quote=st.sampled_from(('"', "'")),
     space=st.sampled_from((" ", "  ", "\t", "\n")),
 )
-def test_property_a_declaration_proves_only_in_the_closed_form(
+def test_property_a_declaration_is_read_only_in_the_closed_form(
     version: str, encoding: str | None, standalone: str | None, quote: str, space: str
 ) -> None:
     parts = [f"<?xml{space}version={quote}{version}{quote}"]
@@ -210,8 +212,9 @@ def test_property_a_declaration_proves_only_in_the_closed_form(
         event("refused by the parser or the ledger")
         assert not closed, raw
         return
-    event("closed, proven" if closed else "open, tainted")
-    assert tainted is not closed, raw
+    # G5i: the tag names on the path leave every segment tainted; only the closed form is read.
+    event("closed, read" if closed else "open, tainted")
+    assert tainted, raw
 
 
 # End to end through the real fork, registration and registry paths.

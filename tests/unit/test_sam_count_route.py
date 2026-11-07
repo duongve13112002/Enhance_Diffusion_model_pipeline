@@ -27,7 +27,7 @@ from typing import Any
 
 import pytest
 import yaml
-from count_qualification_doubles import write_case_images
+from count_qualification_doubles import label, write_case_images
 from hypothesis import given
 from hypothesis import strategies as st
 from PIL import Image
@@ -43,6 +43,7 @@ from image_correction.count_qualification import (
     CountQualificationError,
     CountQualificationReport,
     CountVerifierSet,
+    concept_verbatim_languages,
     reader_identity,
     route_differences,
     route_identity,
@@ -77,6 +78,7 @@ from image_correction.sam_count_route import (
     sam_reading,
 )
 from scripts import count_verifier_qualification as script
+from tests.support.field_readings import reading_for
 from tests.support.tracked_configs import copy_tracked_tree
 from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
@@ -87,6 +89,7 @@ LENIENT = {"min_cases": 1, "max_false_attestations": 0, "confidence": 0.95}
 SAM_BLOCK = {
     "max_count": 32,
     "timeout_seconds": 60.0,
+    "verbatim_languages": ["en"],
     "concept_timeout_seconds": 30.0,
     "concept_copy_max_distance": 1,
     "concept_provider_id": "local",
@@ -96,6 +99,8 @@ REPORT = "runs/count/sam.json"
 SIDE = 4
 COC = "cốc"  # Vietnamese "cup", kept verbatim as multilingual fixture text
 TASSES = "tasses"  # French "cups", multilingual fixture text
+# Test-only language tags a claim may be read in (``en`` among them: it may be English).
+TAGS = ("de", "en", "es", "fr", "it", "vi")
 
 
 def sam_document(count_set: CountVerifierSet | None = None, **sam: Any) -> dict[str, Any]:
@@ -250,11 +255,16 @@ def test_contract_0_2_reports_thresholds_and_0_1_stays_byte_identical() -> None:
         ("  Red   Cups ", "red cups"),
         ("coffee-mugs", "coffee-mugs"),
         ("ﬁsh", "fish"),  # NFKC folds the ligature to ASCII
-        ("3 cups", None),
-        ("three cups", None),
-        ("dozen eggs", None),
-        ("pair of shoes", None),
-        ("the", None),
+        ("3 cups", None),  # a token of digits alone is a number, not a noun
+        ("f-16", "f-16"),  # a digit inside a name is English SAM can take
+        ("3d glasses", "3d glasses"),
+        ("2x4 lumber", "2x4 lumber"),
+        ("007", None),
+        ("-", None),
+        ("٣ cups", None),  # a numeral of another script is not ASCII
+        # No word of any language is read (decisions 576, 577): a spelled number, a quantity word
+        # or a determiner is the planner's business (``plain_noun_phrase``), not a list here.
+        ("three cups", "three cups"),
         ("a red small wooden toy car", None),
         ("tách", None),
         ("cups!", None),
@@ -264,7 +274,9 @@ def test_contract_0_2_reports_thresholds_and_0_1_stays_byte_identical() -> None:
         (None, None),
     ],
 )
-def test_the_concept_phrase_is_short_ascii_and_numeral_free(text: Any, phrase: str | None) -> None:
+def test_the_concept_phrase_is_short_ascii_with_a_letter_in_every_token(
+    text: Any, phrase: str | None
+) -> None:
     assert concept_phrase(text) == phrase
 
 
@@ -274,18 +286,36 @@ def test_an_accepted_phrase_is_folded_ascii_and_stable(text: str) -> None:
     if phrase is not None:
         assert phrase.isascii() and phrase == phrase.casefold()
         assert 1 <= len(phrase.split()) <= 5 and len(phrase) <= 64
-        assert not any(character.isdigit() for character in phrase)
+        assert all(any(c.isalpha() for c in token) for token in phrase.split())
         assert concept_phrase(phrase) == phrase
 
 
-def test_only_a_claim_read_in_exactly_english_is_verbatim() -> None:
-    assert concept_source(frozenset({"en"})) == "verbatim_en"
+EN_ONLY = frozenset({"en"})
+
+
+def test_only_a_claim_wholly_in_the_profiles_verbatim_languages_is_verbatim() -> None:
+    assert concept_source(frozenset({"en"}), EN_ONLY) == "verbatim_en"
     for languages in (frozenset(), frozenset({"vi"}), frozenset({"en", "fr"})):
-        assert concept_source(languages) == "vlm_english_v1"
+        assert concept_source(languages, EN_ONLY) == "vlm_english_v1"
+
+
+def test_the_verbatim_languages_are_the_profiles_not_a_constant() -> None:
+    # A non-default override: a profile that lets SAM read en and fr as written.
+    both = frozenset({"en", "fr"})
+    assert concept_source(frozenset({"fr"}), both) == "verbatim_en"
+    assert concept_source(frozenset({"en", "fr"}), both) == "verbatim_en"
+    assert concept_source(frozenset({"en", "vi"}), both) == "vlm_english_v1"
+    # The English tag is not special: a set that omits it converts an English claim.
+    assert concept_source(frozenset({"en"}), frozenset({"fr"})) == "vlm_english_v1"
+    assert concept_source(frozenset({"en"}), frozenset()) == "vlm_english_v1"
 
 
 def concept(
-    client: Any, entity: str, languages: frozenset[str], copy_max_distance: int | None = 1
+    client: Any,
+    entity: str,
+    languages: frozenset[str],
+    copy_max_distance: int | None = 1,
+    verbatim_languages: frozenset[str] = EN_ONLY,
 ) -> SamConceptRecord:
     return english_concept(
         job_id="job-1",
@@ -296,6 +326,7 @@ def concept(
         owner_run_id="run-1",
         timeout_seconds=30.0,
         copy_max_distance=copy_max_distance,
+        verbatim_languages=verbatim_languages,
     )
 
 
@@ -324,7 +355,7 @@ def test_an_english_claim_makes_no_call_and_another_converts() -> None:
     ("client", "refusal"),
     [
         (ScriptedConcepts({COC: None}), "sam_concept_unavailable"),
-        (ScriptedConcepts({COC: "three cups"}), "sam_concept_phrase_refused"),
+        (ScriptedConcepts({COC: "3 cups"}), "sam_concept_phrase_refused"),
         (ScriptedConcepts({COC: "tách"}), "sam_concept_phrase_refused"),
         (
             ScriptedConcepts(
@@ -495,7 +526,16 @@ def test_no_executor_or_no_time_left_is_unavailable() -> None:
 def test_the_reading_is_the_applications(
     text: str, candidate: int | None, source: int | None, relative: bool, status: Any
 ) -> None:
-    found, observation = sam_reading(text, "cups", candidate, relative=relative, source=source)
+    # The number is the planner's checked reading (a test-only oracle here), never a word of text.
+    found, observation = sam_reading(
+        text,
+        "cups",
+        candidate,
+        relative=relative,
+        source=source,
+        fields=True,
+        reading=reading_for(text),
+    )
     assert found is status
     if status is not RequirementStatus.UNVERIFIABLE:
         assert observation is not None and observation.observed == candidate
@@ -504,7 +544,7 @@ def test_the_reading_is_the_applications(
 # --- configuration and identity ---------------------------------------------------------------
 
 
-def test_the_concept_timeout_belongs_exactly_to_a_reading_sam_route() -> None:
+def test_the_concept_settings_belong_to_every_sam_use() -> None:
     document = sam_document()
     runtime(document)
     for field in ("concept_timeout_seconds", "concept_copy_max_distance"):
@@ -516,14 +556,94 @@ def test_the_concept_timeout_belongs_exactly_to_a_reading_sam_route() -> None:
     document["count_verification"]["sam"].pop("concept_timeout_seconds")
     with pytest.raises(ValidationError, match="concept_timeout_seconds"):
         runtime(document)
-    # Method B's SAM SOURCE counter makes no concept call: the fields are refused there.
-    source_only = yaml.safe_load((ROOT / PROFILE).read_text(encoding="utf-8"))
-    source_only["count_verification"]["sam"]["concept_timeout_seconds"] = 30.0
-    source_only["count_verification"]["sam"]["concept_copy_max_distance"] = 1
-    source_only["count_verification"]["sam"]["concept_provider_id"] = "local"
-    source_only["count_verification"]["sam"]["concept_max_calls_per_job"] = None
-    with pytest.raises(ValidationError, match="concept_timeout_seconds"):
-        runtime(source_only)
+
+
+def source_counter_document() -> dict[str, Any]:
+    # A profile whose SAM block serves only method B's source counter (G2j).
+    document = yaml.safe_load((ROOT / PROFILE).read_text(encoding="utf-8"))
+    sam = document["count_verification"]["sam"]
+    sam.update(
+        concept_timeout_seconds=30.0,
+        concept_copy_max_distance=1,
+        concept_provider_id="local",
+        concept_max_calls_per_job=None,
+    )
+    return document
+
+
+def test_the_source_counter_sam_loads_with_its_concept_settings_and_honours_an_override() -> None:
+    document = source_counter_document()
+    sam = runtime(document).count_verification.sam
+    assert sam is not None and sam.concept_timeout_seconds == 30.0
+    document["count_verification"]["sam"].update(
+        concept_timeout_seconds=12.5, concept_copy_max_distance=2, concept_max_calls_per_job=3
+    )
+    sam = runtime(document).count_verification.sam
+    assert sam is not None
+    assert (sam.concept_timeout_seconds, sam.concept_copy_max_distance) == (12.5, 2)
+    assert sam.concept_max_calls_per_job == 3
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "concept_timeout_seconds",
+        "concept_copy_max_distance",
+        "concept_provider_id",
+        "concept_max_calls_per_job",
+    ],
+)
+def test_a_source_counter_sam_without_a_concept_setting_is_refused(field: str) -> None:
+    document = source_counter_document()
+    document["count_verification"]["sam"].pop(field)
+    with pytest.raises(ValidationError, match=r"concept_"):
+        runtime(document)
+
+
+def test_verbatim_languages_is_a_required_profile_value_with_no_default() -> None:
+    document = sam_document()
+    assert document["count_verification"]["sam"]["verbatim_languages"] == ["en"]
+    document["count_verification"]["sam"].pop("verbatim_languages")
+    with pytest.raises(ValidationError, match="verbatim_languages"):
+        runtime(document)
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ([], "at least 1"),
+        (["en-GB"], "primary language subtags"),
+        (["en", "en"], "distinct"),
+        (["en", "EN"], "distinct"),
+        (["e"], "RFC 5646"),
+        ([""], "RFC 5646"),
+        ("en", "valid tuple|valid list|tuple"),
+        ([1], "RFC 5646|string"),
+    ],
+)
+def test_verbatim_languages_refuses_a_malformed_value(value: Any, message: str) -> None:
+    document = sam_document()
+    document["count_verification"]["sam"]["verbatim_languages"] = value
+    with pytest.raises(ValidationError, match=message):
+        runtime(document)
+
+
+def test_verbatim_languages_override_reaches_the_reader_and_the_route_identity() -> None:
+    document = sam_document()
+    document["count_verification"]["sam"]["verbatim_languages"] = ["fr", "en"]
+    settings = runtime(document)
+    sam = settings.count_verification.sam
+    assert sam is not None and sam.verbatim_languages == ("en", "fr")
+    concept = route_identity(settings)["sam"]["concept"]
+    assert list(concept["verbatim_languages"]) == ["en", "fr"]
+    assert concept_verbatim_languages(route_identity(settings)["sam"]) == frozenset({"en", "fr"})
+
+
+@pytest.mark.parametrize("value", [None, [], [""], ["fr", "en"], "en"])
+def test_a_route_identity_without_a_sorted_tag_list_is_refused(value: Any) -> None:
+    identity = {"concept": {} if value is None else {"verbatim_languages": value}}
+    with pytest.raises(ValueError, match="verbatim_languages"):
+        concept_verbatim_languages(identity)
 
 
 @pytest.mark.parametrize("distance", [0, 2])
@@ -540,6 +660,7 @@ def test_the_production_reader_guards_copies_at_the_configured_distance(
     settings = runtime(sam_document(concept_copy_max_distance=distance))
     reader = production_module._member_reader(SimpleNamespace(settings=settings), "sam")
     assert reader._copy_max_distance == distance  # type: ignore[attr-defined]
+    assert reader._verbatim_languages == frozenset({"en"})  # type: ignore[attr-defined]
     guard = route_identity(settings)["sam"]["concept"]["copy_guard"]
     assert guard["max_distance"] == distance
 
@@ -582,6 +703,11 @@ def test_a_sam_route_converts_with_the_local_qwen_verifier_only() -> None:
             ("count_verification", "sam", "concept_copy_max_distance"),
             2,
             "sam.concept.copy_guard.max_distance",
+        ),
+        (
+            ("count_verification", "sam", "verbatim_languages"),
+            ["en", "fr"],
+            "sam.concept.verbatim_languages",
         ),
     ],
 )
@@ -626,22 +752,30 @@ def words_case(index: int) -> dict[str, Any]:
         "source_count": 2,
         "candidate_image": f"data/count-set/{index:03d}/candidate.png",
         "candidate_count": 3,
-        "claims": ["two cups", "three cups", "four cups", "add one more cups", "add two more cups"],
+        "claims": [
+            label("two cups", "total", 2),
+            label("three cups", "total", 3),
+            label("four cups", "total", 4),
+            label("add one more cups", "relative", 3),
+            label("add two more cups", "relative", 4),
+        ],
     }
 
 
 def foreign_case(index: int) -> dict[str, Any]:
-    """A French case of totals: a digit claim reads in every spaced grammar (it converts)."""
+    """A French case of totals: a digit claim of a non-English entity (it converts)."""
 
     case = words_case(index)
-    case.update(language="fr", entity=TASSES, claims=[f"{n} {TASSES}" for n in (2, 3, 4)])
+    case.update(
+        language="fr", entity=TASSES, claims=[label(f"{n} {TASSES}", "total", n) for n in (2, 3, 4)]
+    )
     return case
 
 
 def registered(root: Path, cases: list[dict[str, Any]]) -> CountVerifierSet:
     write_case_images(root, cases)
     return CountVerifierSet.model_validate(
-        {"schema_version": "count-verifier-set/1", "set_id": "sam-set", "cases": cases}
+        {"schema_version": "count-verifier-set/3", "set_id": "sam-set", "cases": cases}
     )
 
 

@@ -347,7 +347,6 @@ def _count_row_attested(
         requirement.text,
         observation,
         bound,
-        tuple(entity_texts.values()),
         fields=ledger.language_fields is not None,
         reading=reading,
     ):
@@ -749,22 +748,30 @@ def candidate_request_id(job_id: str, candidate_index: int) -> str:
     return f"{job_id}-c{candidate_index}"
 
 
+# Registered prompt value ``GENERATION_REQUIREMENT_SUBJECT_V01`` (prompts/README.md): the one
+# connector the verifier reads between a dependent requirement and the entities it is about.
+# Part of every judged row's text, so a new revision changes ``requirements_sha256``.
+SUBJECT_CONNECTOR_REVISION: Final = "GENERATION_REQUIREMENT_SUBJECT_V01"
+SUBJECT_CONNECTOR: Final = "(about: {subjects})"
+# Protocol-bound: separates the entities of one dependent requirement inside the connector.
+_SUBJECT_SEPARATOR: Final = "; "
+
+
 def _requirement_label(text: str, depends_on: Sequence[str], texts: dict[str, str]) -> str:
     """The text a verifier judges: the requirement plus the entities it is about.
 
     A bare "two" or "no spoon" would be judged without its subject, so a dependent
-    requirement names the entities it depends on unless its own text already does. The
-    test is on whole words (an optional plural ending allowed), so "Scarlet" does not
-    name a "car".
+    requirement always names the entities the ledger says it depends on (``depends_on``
+    ids, in ledger order). Whether the requirement's own wording already names them is not
+    decided from spelling in any language: the repeat costs the verifier nothing, a missed
+    subject would change what it judges.
     """
 
-    folded = text.casefold()
-    subjects = [
-        texts[item]
-        for item in depends_on
-        if re.search(rf"(?<!\w){re.escape(texts[item].casefold())}(?:e?s)?(?!\w)", folded) is None
-    ]
-    return f"{text} (about: {'; '.join(subjects)})" if subjects else text
+    subjects = [texts[item] for item in depends_on]
+    if not subjects:
+        return text
+    connector = SUBJECT_CONNECTOR.format(subjects=_SUBJECT_SEPARATOR.join(subjects))
+    return f"{text} {connector}"
 
 
 def _ledger_rows(ledger: RequirementLedger) -> tuple[tuple[str, RequirementKind, str], ...]:

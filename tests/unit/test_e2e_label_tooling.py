@@ -1555,62 +1555,13 @@ def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
         assert "Traceback" not in result.stderr
 
 
-def test_load_config_names_the_language_root_of_a_fresh_process(tmp_path: Path) -> None:
-    """A tool process starts without a language data root; ``load_config`` names its project's."""
-
-    import os
-    import subprocess
-
-    repository = _SCRIPTS_DIR.parents[1]
-    root = tmp_path / "project"
-    copy_tracked_tree(repository, root, "configs/languages")
-    (root / "configs/empty.yaml").write_text("{}\n", encoding="utf-8")
-    probe = (
-        "import pathlib, sys\n"
-        "from image_correction.language_tables import (\n"
-        "    language_data_root, language_data_root_configured)\n"
-        "from scripts.r3_e2e.tool_config import load_config\n"
-        "root = pathlib.Path(sys.argv[1])\n"
-        "assert not language_data_root_configured()\n"
-        "try:\n"
-        "    load_config(root, 'configs/empty.yaml')\n"
-        "except ValueError:\n"
-        "    pass\n"
-        "else:\n"
-        "    raise SystemExit('an empty evaluation config must be refused')\n"
-        "assert language_data_root() == root.resolve(), language_data_root()\n"
-    )
-    process_env = {
-        **os.environ,
-        "PYTHONNOUSERSITE": "1",
-        "PYTHONDONTWRITEBYTECODE": "1",
-        "PYTHONPATH": os.pathsep.join((str(repository / "src"), str(repository))),
-        "TEMP": str(tmp_path),
-        "TMP": str(tmp_path),
-    }
-    result = subprocess.run(
-        [sys.executable, "-c", probe, str(root)],
-        cwd=repository,
-        env=process_env,
-        text=True,
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-
-
-def test_load_config_never_replaces_a_configured_language_root(tmp_path: Path) -> None:
-    from image_correction.language_tables import language_data_root
+def test_an_empty_evaluation_config_is_refused(tmp_path: Path) -> None:
     from scripts.r3_e2e.tool_config import load_config
 
-    configured = language_data_root()
-    bare = tmp_path / "bare"
-    (bare / "configs").mkdir(parents=True)
-    (bare / "configs/empty.yaml").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs/empty.yaml").write_text("{}\n", encoding="utf-8")
     with pytest.raises(ValueError):
-        load_config(bare, "configs/empty.yaml")
-    assert language_data_root() == configured
+        load_config(tmp_path, "configs/empty.yaml")
 
 
 def test_output_targets_are_create_only(join_bundle: tuple) -> None:

@@ -3,11 +3,12 @@
 Decoding this module's records never grants permission. Only the execution registry
 resolves an accepted, uniquely claimed proposal into in-process authority.
 
-R3 (user decision 148, N056): a ``placement-proposal-v2`` can be accepted only with a
+R3 (user decision 148, N056): a ``placement-proposal-v3`` can be accepted only with a
 complete human attestation of every prompt clause and every SOURCE instance, stored as
 an immutable artifact that the decision identity binds. A placement child's candidate
-can be accepted only with a separate human count of the displayed final image. A
-``placement-proposal-v1`` still decodes as historical data but can never be accepted.
+can be accepted only with a separate human count of the displayed final image. The count
+comes from the reply's reading (``PLACEMENT_REFINE_V09``), so a frozen earlier version no
+longer decodes.
 """
 
 from __future__ import annotations
@@ -51,7 +52,6 @@ from image_correction.contracts import (
 )
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
-from image_correction.language_tables import language_data_bindings
 from image_correction.language_tag import LanguageTag
 from image_correction.observation_audit import (
     EMPTY_SEMANTIC_VETOES,
@@ -117,10 +117,9 @@ class PlacementEvidenceReader(Protocol):
 PLACEMENT_PROPOSAL_MEDIA_TYPE = "application/vnd.image-correction.placement-proposal+json;version=1"
 PROPOSAL_MAX_BYTES = 1_048_576
 _PROPOSAL_DOMAIN = b"reviewed-placement-proposal-v1\0"
-# R3 protocol-bound identities. The proposal digest domain stays v1 for both proposal
-# versions: the schema_version inside the canonical bytes already separates them.
-PLACEMENT_PROPOSAL_V1: Final = "placement-proposal-v1"
-PLACEMENT_PROPOSAL_V2: Final = "placement-proposal-v2"
+# R3 protocol-bound identities. The proposal digest domain keeps its v1 name: the
+# schema_version inside the canonical bytes separates versions.
+PLACEMENT_PROPOSAL_V3: Final = "placement-proposal-v3"
 # Counting policy of decision 148: only real, physically present, distinct instances.
 COUNT_POLICY_ID: Final = "physical-instances-v1"
 SOURCE_ATTESTATION_SCHEMA: Final = "correction-placement-source-attestation-v1"
@@ -217,8 +216,7 @@ class PendingPlacementEvidence(_PlacementData):
 
 
 class PlacementProposal(_PlacementData):
-    # v1 is historical data that can never be accepted; v2 freezes the semantic guard.
-    schema_version: Literal["placement-proposal-v1", "placement-proposal-v2"]
+    schema_version: Literal["placement-proposal-v3"]
     proposal_id: RegistryId
     parent_job_id: RegistryId
     parent_actor_id: RegistryId
@@ -233,8 +231,7 @@ class PlacementProposal(_PlacementData):
     plan_payload: dict[str, JsonValue]
     plan_sha256: Sha256Digest
     placement_settings: PlacementPlanningSettings
-    # v2 only: the guard in force at publication (null keeps attested acceptance off).
-    # Omitted while null, so every v1 proposal keeps its exact canonical bytes.
+    # The guard in force at publication (null keeps attested acceptance off); omitted while null.
     semantic_guard: PlacementSemanticGuardSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -273,16 +270,13 @@ class PlacementProposal(_PlacementData):
 
     @model_validator(mode="after")
     def validate_binding(self) -> Self:
-        if self.schema_version == PLACEMENT_PROPOSAL_V1 and self.semantic_guard is not None:
-            raise ValueError("a v1 placement proposal cannot carry a semantic guard")
         if self.auto_references is not None and (
-            self.schema_version != PLACEMENT_PROPOSAL_V2
-            or self.semantic_guard is None
+            self.semantic_guard is None
             or self.auto_references.ledger_sha256 != self.ledger.sha256
             or self.auto_references.bundle_sha256 is None
             or self.auto_references.plan_synthesis is not None
         ):
-            raise ValueError("automatic placement needs guarded v2 parent reference evidence")
+            raise ValueError("automatic placement needs guarded parent reference evidence")
         if self.created_at >= self.deadline_at:
             raise ValueError("placement proposal has expired")
         if len(self.response_artifact_ids) != len(self.response_sha256s):
@@ -336,7 +330,7 @@ def data_plan_sha256(payload: object) -> str:
 
 
 def proposal_semantic_vetoes(proposal: PlacementProposal) -> SemanticVetoTable:
-    """The frozen veto table of a proposal; a v1 proposal predates the table."""
+    """The frozen veto table of a proposal; the empty table when no guard was in force."""
 
     guard = proposal.semantic_guard
     if guard is None:
@@ -389,8 +383,9 @@ def revalidate_proposal(proposal: PlacementProposal) -> PlacementPlanData:
         raise ValueError("placement group no longer validates")
     group = grouped.groups[0]
     reply = parse_placement_reply(ledger, group, limits, evidence.reply_payload)
-    decision = validate_placement(ledger, group, reply, limits)
-    outcome = finalize_placements(grouped, (decision,), limits)
+    original_prompt = proposal.parent_request.original_prompt
+    decision = validate_placement(ledger, group, reply, limits, original_prompt=original_prompt)
+    outcome = finalize_placements(grouped, (decision,), limits, original_prompt=original_prompt)
     if decision.code is not None or not outcome.accepted_by_index():
         raise ValueError("placement geometry or binding no longer validates")
     regenerated = assemble_audit_plan(
@@ -494,15 +489,10 @@ def _placement_package_entries() -> dict[str, str]:
 def placement_implementation_sha256() -> str:
     """Bind the whole installed project package; changed code requires a new proposal.
 
-    The source package is the artifact-bound scope, independent of deployment paths. The
-    verified language table digests are bound too, because the readers behind the planner
-    guards change behaviour with them; this needs the language data root and is read per
-    call (the table digests are cached by ``language_tables``, so a new root takes effect).
-    No historical proposal or qualification is rebound when this digest changes.
+    The source package is the artifact-bound scope, independent of deployment paths. No
+    historical proposal or qualification is rebound when this digest changes.
     """
-    entries = _placement_package_entries()
-    bindings = language_data_bindings(Path(name).name for name in entries)
-    return hashlib.sha256(canonical_data({**entries, **bindings})).hexdigest()
+    return hashlib.sha256(canonical_data(_placement_package_entries())).hexdigest()
 
 
 def validate_placement_child_lineage(
@@ -948,7 +938,7 @@ def publish_pending_placement(
         )
         response_ids.append(response_record.artifact_id)
     proposal = PlacementProposal(
-        schema_version=PLACEMENT_PROPOSAL_V2,
+        schema_version=PLACEMENT_PROPOSAL_V3,
         proposal_id=proposal_id,
         parent_job_id=job.job_id,
         parent_actor_id=job.actor_id,
@@ -1059,7 +1049,13 @@ def placement_support_masks(proposal: PlacementProposal) -> tuple[bytes, ...]:
         raise ValueError("placement protected evidence is invalid")
     group = grouped.groups[0]
     reply = parse_placement_reply(proposal.ledger, group, limits, evidence.reply_payload)
-    decision = validate_placement(proposal.ledger, group, reply, limits)
+    decision = validate_placement(
+        proposal.ledger,
+        group,
+        reply,
+        limits,
+        original_prompt=proposal.parent_request.original_prompt,
+    )
     if decision.code is not None:
         raise ValueError("placement protected evidence no longer validates")
     size = proposal.child_request.source_size
@@ -1653,24 +1649,26 @@ def placement_prompt_problems(proposal: PlacementProposal) -> tuple[str, ...]:
 
 
 def _reply_counts(proposal: PlacementProposal) -> tuple[int, int, int]:
-    """``(required_total, visible_count, additions)`` of the frozen, revalidated reply."""
+    """``(required_total, visible_count, additions)`` of the frozen, revalidated reply.
+
+    Revalidation derived the additions from the reply's cross-checked reading, so the total
+    is what the image shows after them, whichever count form the reply read.
+    """
 
     reply = proposal.evidence.reply_payload
-    total, visible, new_boxes, existing = (
-        reply.get("required_total"),
+    visible, new_boxes, existing = (
         reply.get("visible_count"),
         reply.get("new_boxes"),
         reply.get("existing_boxes"),
     )
     if (
-        type(total) is not int
-        or type(visible) is not int
+        type(visible) is not int
         or not isinstance(new_boxes, list)
         or not isinstance(existing, list)
         or len(existing) != visible
     ):
         raise ValueError("placement reply counts are invalid")
-    return total, visible, len(new_boxes)
+    return visible + len(new_boxes), visible, len(new_boxes)
 
 
 def validate_source_attestation(
@@ -1680,7 +1678,7 @@ def validate_source_attestation(
 
     Every clause is present once, in checklist order, with its exact text digest and a
     ``compatible`` verdict; every enumerated SOURCE instance is a real instance; no
-    unlisted instance exists; the attested total equals the bound total; and the
+    unlisted instance exists; the attested total equals the reply's total; and the
     additions equal their difference (at least one). The frozen veto table and every C2
     check run again. Anything else, including a disabled guard or an unsupported
     language or script, refuses: an unresolved attestation stays non-executable.
@@ -1688,8 +1686,6 @@ def validate_source_attestation(
 
     if not isinstance(attestation, PlacementSourceAttestation):
         raise TypeError("placement attestation is invalid")
-    if proposal.schema_version != PLACEMENT_PROPOSAL_V2:
-        raise ValueError("a legacy placement proposal cannot be attested")
     if (
         attestation.proposal_id != proposal.proposal_id
         or attestation.proposal_sha256 != proposal_sha256(proposal)
@@ -1756,8 +1752,6 @@ def resolve_attested_decision(
 
     if decision.decision != "accept" or decision.proposal_id != proposal.proposal_id:
         raise ValueError("placement decision is not an acceptance of this proposal")
-    if proposal.schema_version != PLACEMENT_PROPOSAL_V2:
-        raise ValueError("a legacy placement proposal cannot be executed")
     records = [
         item
         for item in store.artifacts_for_job(proposal.parent_job_id)
@@ -2039,12 +2033,13 @@ def placement_review_html(proposal: PlacementProposal, source_bytes: bytes) -> b
         + ";base64,"
         + base64.b64encode(source_bytes).decode("ascii")
     )
+    total, _, _ = _reply_counts(proposal)
     content = (
         '<!doctype html><html lang="en"><meta charset="utf-8"><title>Exact placement review</title>'
         "<h1>Exact placement proposal</h1><p>Accept or reject this exact proposal. "
         "Changes require a new planning request. Acceptance requires a complete human "
         "attestation of every prompt clause and every SOURCE instance.</p>"
-        f"<p>Target: {escaped(str(reply['object']))}; total {reply['required_total']}; "
+        f"<p>Target: {escaped(str(reply['object']))}; total {total}; "
         f"visible {reply['visible_count']}; additions {len(reply['new_boxes'])}</p>"
         f"<p>Host: {escaped(str(reply.get('anchor', 'none')))}</p>"
         f"<h2>Negative requirements</h2><ul>{negative_html}</ul>"
@@ -2106,15 +2101,16 @@ def _attestation_review_html(
 ) -> str:
     escaped = html.escape
     guard = proposal.semantic_guard
-    if proposal.schema_version != PLACEMENT_PROPOSAL_V2 or guard is None:
+    if guard is None:
         return (
             "<h2>Attestation</h2><p>Attested acceptance is unavailable for this proposal "
-            "(legacy proposal or no configured semantic guard). Reject it or plan again.</p>"
+            "(no configured semantic guard). Reject it or plan again.</p>"
         )
     try:
         checklist = placement_clause_checklist(proposal)
         template = placement_attestation_template(proposal)
         problems = placement_prompt_problems(proposal)
+        total, _, _ = _reply_counts(proposal)
     except ValueError:
         return (
             "<h2>Attestation</h2><p>The clause checklist cannot be completed for this "
@@ -2148,7 +2144,7 @@ def _attestation_review_html(
         f"<th>Supported script</th></tr>{rows}</table>"
         f"<p>Configured veto terms related to the target: "
         f"{escaped(', '.join(related) or 'none')}</p>"
-        f"<p>Confirm the required total ({reply['required_total']}), that each numbered "
+        f"<p>Confirm the required total ({total}), that each numbered "
         "green instance is a real instance, and that no real instance is unlisted. "
         f"Proposal SHA-256 to bind: {identity}</p>"
         "<h3>Attestation template (every verdict starts unresolved)</h3><pre>"

@@ -56,6 +56,7 @@ from image_correction.reviewed_placement import (
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from image_correction.vlm_prompts import ImageManifestEntry
 from image_correction.vlm_selection import configured_planner_identity
+from tests.support.generation_polarity import required_planner, stated_ledger
 from tests.unit.auto_reference_doubles import Ref, ScriptedJudge, ScriptedPlacement, build_bundle
 from tests.unit.reviewed_placement_fixtures import placement_fixture, valid_attestation
 from tests.unit.test_auto_reference_client import Service
@@ -83,7 +84,9 @@ async def inherited(tmp_path, project_root, monkeypatch, request):
             )
         }
     )
-    ledger = fixture.proposal.ledger
+    # The served planner states a checked item per requirement; a reviewed ledger alone is
+    # caller-typed and earns no automatic reference authority (decisions 576, 589).
+    ledger = stated_ledger(fixture.proposal.ledger)
     now = datetime.now(UTC)
     built = build_bundle(
         [
@@ -140,7 +143,7 @@ async def inherited(tmp_path, project_root, monkeypatch, request):
     )
     stage = AutoReferenceStage(
         settings=references,
-        planner_settings=resolved.settings.requirement_planner,
+        planner_settings=required_planner(resolved.settings.requirement_planner),
         client_factory=lambda: knowledge_client(service),
         judge=ScriptedJudge(default="absent"),
         project_root=local_root,

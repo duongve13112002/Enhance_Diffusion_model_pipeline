@@ -88,6 +88,9 @@ def _descriptor() -> PlannerProviderDescriptor:
         model_id="qwen35-test",
         deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
         production_eligible=True,
+        structured_repair=False,
+        cloud_first=False,
+        local_runtime=True,
     )
 
 

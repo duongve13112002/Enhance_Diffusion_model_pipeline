@@ -406,9 +406,10 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
                 raise ValueError("native-mask evidence requires source-canvas control tests")
         elif self.mask_empty_full_partial_tested or self.mask_source_canvas_tested:
             raise ValueError("mask observations require a native-mask profile")
-        if not 0 <= self.max_reference_images <= 64:
+        # Wire-bound: the reference list length (``MAX_REFERENCES``, the editor contract).
+        if not 0 <= self.max_reference_images <= MAX_REFERENCES:
             raise ValueError("max_reference_images is outside its finite supported range")
-        if not 0 <= self.observed_reference_images <= 64:
+        if not 0 <= self.observed_reference_images <= MAX_REFERENCES:
             raise ValueError("observed_reference_images is outside its finite supported range")
         if self.reference_support is ReferenceSupport.NONE:
             if self.max_reference_images != 0 or self.observed_reference_images != 0:

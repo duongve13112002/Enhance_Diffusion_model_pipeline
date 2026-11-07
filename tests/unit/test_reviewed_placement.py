@@ -191,6 +191,8 @@ def test_publication_uses_configured_seed_and_original_response_bytes(
         tmp_path / "publication-artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=500,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=3,
             max_recovery_jobs=10,
             retention_seconds=0,
@@ -312,6 +314,8 @@ def test_retention_never_separates_placement_parent_and_child_evidence(tmp_path:
         store.artifact_root,
         CorrectionStoreLimits(
             busy_timeout_ms=500,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=3,
             max_recovery_jobs=10,
             retention_seconds=1,

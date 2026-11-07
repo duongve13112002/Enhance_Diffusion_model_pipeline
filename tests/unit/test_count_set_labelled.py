@@ -132,7 +132,9 @@ def test_a_labelled_case_cannot_mix_texts_and_labels() -> None:
         CountVerifierSet.model_validate(broken)
 
 
-def test_a_plain_claim_set_refused_as_v3_and_a_v1_set_still_loads_by_the_legacy_reader() -> None:
+def test_a_plain_claim_set_is_refused_as_v1_and_as_v3() -> None:
+    # Decisions 576, 577: the grammar that labelled plain texts is gone; a plain text set has no
+    # registered label, so neither its own schema nor a promotion to /3 loads it.
     legacy = {
         "schema_version": "count-verifier-set/1",
         "set_id": "legacy",
@@ -143,10 +145,11 @@ def test_a_plain_claim_set_refused_as_v3_and_a_v1_set_still_loads_by_the_legacy_
             }
         ],
     }
-    assert [t.kind for t in CountVerifierSet.model_validate(legacy).trials()].count("total") == 3
+    with pytest.raises(ValidationError, match="plain text"):
+        CountVerifierSet.model_validate(legacy)
     promoted = copy.deepcopy(legacy)
     promoted["schema_version"] = SET_SCHEMA_LABELLED
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="plain text"):
         CountVerifierSet.model_validate(promoted)
 
 

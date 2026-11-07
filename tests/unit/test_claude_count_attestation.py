@@ -45,7 +45,7 @@ from test_count_attestation import (
     t2_evidence,
     t2_plan,
 )
-from test_relative_count_method import APPLES, apples, relative_result, stored_evidence
+from test_relative_count_method import APPLES, BASIS, apples, relative_result, stored_evidence
 
 from image_correction import count_route_reading
 from image_correction.candidate_coordinator import (
@@ -248,6 +248,8 @@ async def run_claude(
         count_qualification=qualification or claude_route(),
         count_route="claude",
         relative_count_method=method,
+        # A stored SAM source count serves only with its English-concept record (G2j).
+        source_concept_basis=BASIS,
     )
     coordinator = CandidateCoordinator(
         store=store,

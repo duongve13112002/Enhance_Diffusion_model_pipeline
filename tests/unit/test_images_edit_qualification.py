@@ -609,8 +609,8 @@ def test_maskless_route_with_references_derives_weellm_evidence(tmp_path: Path, 
     assert "Paint the mug cobalt blue." in sent_prompt
     # Each sent reference is named by its position tag and the bound subject noun.
     assert "Edit <image1>." in sent_prompt
-    assert "<image2> shows the first reference object." in sent_prompt
-    assert "<image3> shows the second reference object." in sent_prompt
+    assert "<image2> shows the reference object (1)." in sent_prompt
+    assert "<image3> shows the reference object (2)." in sent_prompt
     (instruction_request,) = record["batches"][0]
     assert instruction_request.transport_prompt == "Paint the mug cobalt blue."
     # QA P3-2: each edit records its own serving batch, and passed its candidate check.
@@ -723,10 +723,10 @@ def test_native_mask_route_sends_ordered_references_with_its_mask(tmp_path: Path
     assert "The native mask marks the only area that may change." in sent_prompt
     # R3-A1: the indexed projection names each reference by its subject and position.
     assert (
-        "Use the first reference object from image 2 and the second reference object"
+        "Use the reference object (1) from image 2 and the reference object (2)"
         " from image 3." in sent_prompt
     )
-    assert "Image 3 shows the second reference object." in sent_prompt
+    assert "Image 3 shows the reference object (2)." in sent_prompt
     assert "images-edit-reference-case" not in sent_prompt
     served = dev.settings.editor.openai_images_routes[FLUX_ROUTE]
     # A FLUX.2 Klein reference route carries its cap and raw ceiling (WP12-B2c).
@@ -2625,8 +2625,8 @@ def test_reference_case_prompt_projects_the_test_owned_request() -> None:
     )
     assert compact != qwen
     assert probe.prompt in compact and probe.prompt in qwen
-    assert "Image 2 shows the first reference object." in compact
-    assert "<image2> shows the first reference object." in qwen
+    assert "Image 2 shows the reference object (1)." in compact
+    assert "<image2> shows the reference object (1)." in qwen
     assert "<image" not in compact
     # A Qwen projection without its tag style cannot be projected.
     with pytest.raises(ImagesEditQualificationError, match="cannot be projected"):

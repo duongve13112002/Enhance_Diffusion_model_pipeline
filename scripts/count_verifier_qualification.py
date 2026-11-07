@@ -1,9 +1,9 @@
 """Count-verifier qualification runner (R-073, R-253, R-110, R-256; R3-COUNT-VERIFIER-QUAL).
 
 ``digest``
-    Validate a labelled count set (``count-verifier-set/1``, or ``/2`` with accepted
-    alternative counts) and print its canonical digest,
-    which the user registers as ``count_verification.qualification.set_sha256`` once every
+    Validate a labelled count set (``count-verifier-set/3``: every claim carries its registered
+    kind and expected total; accepted alternative counts are optional) and print its canonical
+    digest, which the user registers as ``count_verification.qualification.set_sha256`` once every
     true count is confirmed. The zero-digest example set is refused.
 ``run``
     Run every claim of the registered set once through the configured count route
@@ -46,8 +46,9 @@
     member report must be on the registered set with the profile's thresholds and a route
     equal to the member's configured identity. Prints the same JSON line as ``run``.
 ``rescore``
-    Decision 326: reuse a report's readings on the ``count-verifier-set/2`` set built from
-    its ``/1`` set (accepted alternative counts), without any call or profile. Refused unless
+    Decision 326: reuse a report's readings on the ``count-verifier-set/3`` set built from
+    its ``/3`` set without alternatives (accepted alternative counts), without any call or
+    profile. Refused unless
     the new set without its alternatives is exactly the report's set. Each row keeps its
     reading; its flags, the summary and the verdict are re-derived; the new report keeps the
     route and names the source report (``rescored_from``: path, digest, set digest). A
@@ -94,12 +95,9 @@ def _refused(error: Exception) -> int:
 
 def command_digest(args: argparse.Namespace) -> int:
     from image_correction.count_qualification import CountQualificationError, load_set, set_digest
-    from image_correction.language_tables import configure_language_data_root
     from image_correction.paths import ProjectPaths
 
     try:
-        # The claim grammars read this project's language tables (no profile is loaded here).
-        configure_language_data_root(args.project_root)
         count_set = load_set(ProjectPaths(args.project_root), args.set)
         summary = {
             "set_id": count_set.set_id,
@@ -217,6 +215,17 @@ def _concept_client(
     return cloud_concept_client_factory(resolved, call_ceiling=call_ceiling)
 
 
+def _verbatim_languages(resolved: ResolvedRuntimeSettings) -> frozenset[str]:
+    """The profile's ``count_verification.sam.verbatim_languages`` (the claims sent as written)."""
+
+    from image_correction.count_qualification import CountQualificationError
+
+    block = resolved.settings.count_verification
+    if block is None or block.sam is None:
+        raise CountQualificationError("the profile has no count_verification.sam block")
+    return frozenset(block.sam.verbatim_languages)
+
+
 def _check_concept_calls(
     resolved: ResolvedRuntimeSettings, count_set: object, ceiling: int | None, *, smoke: bool
 ) -> int:
@@ -241,7 +250,7 @@ def _check_concept_calls(
         raise ValueError("the count set is invalid")
     if ceiling is None or type(ceiling) is not int or ceiling < 1:
         raise CountQualificationError("--max-concept-calls (at least 1) is required")
-    calls = concept_plan(count_set).calls
+    calls = concept_plan(count_set, verbatim_languages=_verbatim_languages(resolved)).calls
     require_translator_reading(calls)  # a set that converts nothing qualifies no translator
     needed = 1 if smoke else 1 + calls
     if needed > ceiling:
@@ -361,7 +370,7 @@ def command_concept_plan(args: argparse.Namespace) -> int:
         if provider is None:
             raise CountQualificationError("the profile has no cloud sam concept provider")
         count_set = load_set(resolved.project_paths, args.set)
-        plan = concept_plan(count_set)
+        plan = concept_plan(count_set, verbatim_languages=_verbatim_languages(resolved))
         require_translator_reading(plan.calls)
         block = resolved.settings.count_verification
         assert block is not None and block.sam is not None and block.qualification is not None
@@ -399,12 +408,10 @@ def command_concept_job(args: argparse.Namespace) -> int:
         load_set,
         set_digest,
     )
-    from image_correction.language_tables import configure_language_data_root
     from image_correction.paths import ProjectPaths
     from image_correction.sam_count_route import SAM_CONCEPT_REVISION
 
     try:
-        configure_language_data_root(args.project_root)
         digest = set_digest(load_set(ProjectPaths(args.project_root), args.set))
     except (CountQualificationError, ValueError) as error:
         return _refused(error)
@@ -445,18 +452,18 @@ def command_run(args: argparse.Namespace) -> int:
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
         smoke = bool(args.concept_smoke)
+        output = None
+        output_name = ""
         if smoke:
             if args.output is not None:
                 raise CountQualificationError("--concept-smoke writes no report: drop --output")
-        elif args.output is None:
-            raise CountQualificationError("--output is required")
-        output = (
-            None
-            if smoke
-            else resolved.project_paths.resolve(
-                args.output, approved_directories=REPORT_DIRECTORIES
+        else:
+            if args.output is None:
+                raise CountQualificationError("--output is required")
+            output_name = args.output
+            output = resolved.project_paths.resolve(
+                output_name, approved_directories=REPORT_DIRECTORIES
             )
-        )
         if output is not None and output.exists():
             raise CountQualificationError("the output report already exists")
         count_set = load_set(resolved.project_paths, args.set)
@@ -470,7 +477,9 @@ def command_run(args: argparse.Namespace) -> int:
         if args.route == "sam":
             # Cloud or local: a set that converts nothing leaves the translator unread, so no
             # report may bind it (decision 564); refused before any server start or call.
-            require_translator_reading(concept_plan(count_set).calls)
+            require_translator_reading(
+                concept_plan(count_set, verbatim_languages=_verbatim_languages(resolved)).calls
+            )
         cloud_concept = args.route == "sam" and _cloud_concept_provider(resolved) is not None
         if smoke and not cloud_concept:
             raise CountQualificationError("--concept-smoke needs a cloud sam concept provider")
@@ -496,7 +505,7 @@ def command_run(args: argparse.Namespace) -> int:
             RunBinding(
                 "count_verifier_qualification",
                 (args.config,),
-                (args.output,),
+                (output_name,),
                 groups=route_groups,  # type: ignore[arg-type]
                 gpu_ids=runtime_gpu_ids(args.project_root, (args.config,), route_groups),
             ),
@@ -602,12 +611,9 @@ def command_rescore(args: argparse.Namespace) -> int:
         rescore_report,
         write_report,
     )
-    from image_correction.language_tables import configure_language_data_root
     from image_correction.paths import ProjectPathError, ProjectPaths
 
     try:
-        # The claim grammars read this project's language tables (no profile is loaded here).
-        configure_language_data_root(args.project_root)
         paths = ProjectPaths(args.project_root)
         output = paths.resolve(args.output, approved_directories=REPORT_DIRECTORIES)
         if output.exists():

@@ -276,7 +276,7 @@ def _count_case() -> tuple[Any, Any, Any, Any, Any, str]:
         make_report,
     )
 
-    prompt, ledger = count_ledger()
+    prompt, ledger = count_ledger(fielded=True)
     candidate = generation_candidate()
     report = make_report(ledger, candidate, original_prompt=prompt)
     count_ids = [item.id for item in ledger.requirements if item.kind is RequirementKind.COUNT]

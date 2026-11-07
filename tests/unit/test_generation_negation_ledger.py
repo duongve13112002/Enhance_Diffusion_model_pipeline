@@ -22,17 +22,17 @@ from __future__ import annotations
 
 import pytest
 
-from image_correction.generation_keyword_gate import (
-    KeywordGate,
-    denial_cues,
-)
+from image_correction import generation_keywords
+from image_correction.audit_plan import RequirementKind
+from image_correction.auto_reference_keywords import KeywordExtraction
+from image_correction.generation_keyword_gate import KeywordGate
 from image_correction.generation_keywords import (
-    GenerationKeywordExtraction,
     extract_generation_keywords,
     generation_negative_scope,
 )
 from image_correction.generation_references import LEDGER_UNTRUSTED
 from image_correction.generation_retrieval import build_generation_keyword_set
+from image_correction.language_fields import CountReading
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import CoverageVerdict, RequirementLedger
 from tests.support.generation_polarity import JudgeDouble
@@ -43,7 +43,7 @@ from tests.unit.test_generation_retrieval_attacks import Item, _prose
 GATE = KeywordGate(max_characters=128, scripts=frozenset({"latin"}))
 
 
-Extracted = tuple[PromptEnvelope, RequirementLedger, GenerationKeywordExtraction, dict[str, str]]
+Extracted = tuple[PromptEnvelope, RequirementLedger, KeywordExtraction, dict[str, str]]
 
 
 def _extract(text: str, items: list[Item], gate: KeywordGate = GATE) -> Extracted:
@@ -54,41 +54,34 @@ def _extract(text: str, items: list[Item], gate: KeywordGate = GATE) -> Extracte
         planner_settings=PLANNER,
         gate=gate,
         max_keywords=8,
-        name_numerals="record_match",
     )
     by_id = {item.id: item.text for item in ledger.requirements}
     return original, ledger, extraction, by_id
 
 
-def _requested(extraction: GenerationKeywordExtraction, by_id: dict[str, str]) -> list[str]:
+def _requested(extraction: KeywordExtraction, by_id: dict[str, str]) -> list[str]:
     return [
         by_id[item.requirement_id] for item in extraction.candidates if item.status == "request"
     ]
 
 
-def _excluded(
-    extraction: GenerationKeywordExtraction, by_id: dict[str, str]
-) -> list[tuple[str, str]]:
+def _excluded(extraction: KeywordExtraction, by_id: dict[str, str]) -> list[tuple[str, str]]:
     return [(by_id[item.requirement_id], item.reason) for item in extraction.excluded]
 
 
-@pytest.mark.parametrize(
-    ("text", "keys"),
-    [
-        ("drop earrings", ["drop"]),
-        ("gluten free bread", ["free"]),
-        ("no hat", [None]),
-        ("con mèo không đội mũ", [None]),
-        ("stainless steel", []),
-        ("wireless earbuds", []),
-        ("removable lid", []),
-    ],
-)
-def test_only_the_closed_liftable_class_carries_a_lift_key(
-    text: str, keys: list[str | None]
-) -> None:
-    # Cue tables stay until step 2 deletes them and this test with them (nothing reads them now).
-    assert sorted({key for _, _, key in denial_cues(text)}, key=str) == keys
+def test_a_carried_total_of_zero_excludes_its_entity(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Labelled double: stands for the planner's checked zero of the COUNT item.
+    def zero(ledger: RequirementLedger) -> dict[str, CountReading]:
+        counted = (item for item in ledger.requirements if item.kind is RequirementKind.COUNT)
+        return {item.id: CountReading("total", 0, None, "single", False) for item in counted}
+
+    monkeypatch.setattr(generation_keywords, "ledger_count_readings", zero)
+    _, _, extraction, by_id = _extract(
+        "A dog. Two cats.",
+        [("entity", "A dog", []), ("entity", "cats", []), ("count", "Two", [1])],
+    )
+    assert _requested(extraction, by_id) == ["A dog"]
+    assert _excluded(extraction, by_id) == [("cats", "count_zero")]
 
 
 def test_a_bystander_beside_a_bound_negative_is_requested() -> None:
@@ -187,7 +180,6 @@ def test_a_user_typed_tag_with_a_former_cue_word_reaches_the_judge_like_any_othe
         planner_settings=PLANNER,
         gate=GATE,
         max_keywords=8,
-        name_numerals="record_match",
     )
     by_id = {item.id: item.text for item in ledger.requirements}
     assert _requested(extraction, by_id) == ["drop earrings", "gluten-free bread", "lamp"]
@@ -204,7 +196,6 @@ def test_an_untrusted_ledger_requests_nothing() -> None:
         planner_settings=PLANNER,
         gate=GATE,
         max_keywords=8,
-        name_numerals="record_match",
     )
     assert extraction.candidates == () and extraction.failure == LEDGER_UNTRUSTED
 
@@ -222,7 +213,6 @@ def test_a_cat_without_a_hat_mistyped_as_one_entity_reaches_the_judge_which_excl
         planner_settings=PLANNER,
         gate=GATE,
         max_keywords=8,
-        name_numerals="record_match",
     )
     assert _requested(extraction, by_id) == ["A cat without a hat"]
     keyword_set = build_generation_keyword_set(
@@ -240,6 +230,5 @@ def test_a_cat_without_a_hat_mistyped_as_one_entity_reaches_the_judge_which_excl
         planner_settings=PLANNER,
         gate=GATE,
         max_keywords=8,
-        name_numerals="record_match",
     )
     assert refused.candidates == () and refused.failure == LEDGER_UNTRUSTED

@@ -1,4 +1,4 @@
-"""Decision 282d: automatic ADD reads the count in any language (``count_reading``).
+"""Decision 282d: placement reads the count in any language from the model's reply.
 
 Every placement reply here is a labelled CPU double of the placement VLM; nothing here is
 live VLM, SAM or editor evidence.
@@ -35,7 +35,7 @@ from image_correction.config import (
     PostEditVerifier,
 )
 from image_correction.observation_audit import (
-    PLACEMENT_READING_REVISION,
+    PLACEMENT_REVISION,
     PlacementCode,
     PlacementLimits,
     parse_placement_reply,
@@ -46,7 +46,7 @@ from image_correction.observation_audit import (
 )
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_runtime import (
-    _count_reading_enabled,
+    _automatic_add_on,
     placement_limits_from_settings,
 )
 from tests.unit import test_missing_object_placement as c2
@@ -56,10 +56,9 @@ READING = replace(
     c2.LIMITS,
     max_placements_per_audit=1,
     ordinal_requests=True,
-    count_reading=True,
-    max_context_bytes=4096,
+    automatic=True,
 )
-CLOSED = replace(READING, count_reading=False, max_context_bytes=None)
+HUMAN_F4 = replace(READING, ordinal_requests=False, automatic=False)
 AUTOMATIC = AutomaticAddSettings(
     enabled=True,
     min_area_fraction=0.002,
@@ -67,9 +66,7 @@ AUTOMATIC = AutomaticAddSettings(
     min_aspect=0.25,
     max_aspect=4.0,
     ordinal_requests=True,
-    count_reading="vlm_reading",
     multi_kind_mode="one_pass",
-    max_placement_context_bytes=4096,
     review_page_enabled=True,
     review_page_name="add-review.html",
     # R-255: the placement keys are declared (the boxes path of the committed profiles).
@@ -92,9 +89,11 @@ def plan_for(
     *,
     limits: PlacementLimits = READING,
     add: tuple[int, ...] = (0,),
+    relations: dict[int, tuple[str, int]] | None = None,
+    prompt: str | None = None,
 ) -> tuple[str, RequirementLedger, Any]:
-    prompt = " ".join(text for _, text in items)
-    ledger = c2.make_ledger(prompt, items, max_excerpt_units=16)
+    prompt = " ".join(text for _, text in items) if prompt is None else prompt
+    ledger = c2.make_ledger(prompt, items, max_excerpt_units=16, relations=relations)
     pairs = [
         c2.MISSING if index in add else c2.ABSENT if kind == "negative" else c2.SAT
         for index, (kind, _) in enumerate(items)
@@ -125,7 +124,7 @@ def reading_reply(
     }
 
 
-def closed_reply(total: int, *, target: str) -> dict[str, Any]:
+def reply_without_reading(total: int, *, target: str) -> dict[str, Any]:
     reply = reading_reply("delta", total, "unused", target=target, new=total)
     for key in ("count_form", "count_value", "count_span"):
         del reply[key]
@@ -138,7 +137,7 @@ def decide(
     reply: dict[str, Any],
     *,
     limits: PlacementLimits = READING,
-    original_prompt: str | None = "",
+    original_prompt: str = "",
 ) -> PlacementCode | None:
     prompt, ledger, plan = plan_for([("entity", text)], target, limits=limits)
     (group,) = plan.groups
@@ -205,10 +204,6 @@ def test_without_the_original_prompt_no_reading_is_trusted() -> None:
     reply = reading_reply("delta", 2, "2 mugs", target="mugs", new=2)
     assert decide("add 2 mugs", "mugs", reply) is None
     assert (
-        decide("add 2 mugs", "mugs", reply, original_prompt=None)
-        is PlacementCode.COUNT_UNESTABLISHED
-    )
-    assert (
         decide("add 2 mugs", "mugs", reply, original_prompt="add 3 mugs")
         is PlacementCode.COUNT_UNESTABLISHED
     )
@@ -264,7 +259,7 @@ def test_ordinal_form_exists_only_where_ordinal_requests_are_enabled() -> None:
 def test_reading_schema_and_prompt_replace_the_trusted_total() -> None:
     prompt, ledger, plan = plan_for([("entity", "thêm 3 cái cốc")], "cốc")
     (group,) = plan.groups
-    assert group.count_reading and group.required_total == 1 and group.relation is None
+    assert group.relation is None
     schema = placement_schema(ledger, group, READING)
     properties = schema["properties"]
     assert "required_total" not in properties and "required_total" not in schema["required"]
@@ -282,34 +277,25 @@ def test_reading_schema_and_prompt_replace_the_trusted_total() -> None:
     )
     payload = json.loads(rendered.user_text)
     assert rendered_schema == schema
-    assert payload["protocol_revision"] == PLACEMENT_READING_REVISION
+    assert payload["protocol_revision"] == PLACEMENT_REVISION
     assert payload["original_prompt"] == prompt and "required_total" not in payload
     assert "count_span" in rendered.system_text
-    # A closed-mode reply (``required_total``, no reading) is a schema failure here.
+    # A reply without a reading (the retired ``required_total`` shape) is a schema failure.
     with pytest.raises(ValidationError):
-        parse_placement_reply(ledger, group, READING, closed_reply(1, target="cốc"))
+        parse_placement_reply(ledger, group, READING, reply_without_reading(1, target="cốc"))
 
 
-def test_group_and_limits_must_agree_on_the_reading_mode() -> None:
-    prompt, ledger, plan = plan_for([("entity", "add 2 mugs")], "mugs")
+def test_the_human_path_reads_the_same_reply_and_never_chunks_or_batches() -> None:
+    prompt, ledger, plan = plan_for([("entity", "add 2 mugs")], "mugs", limits=HUMAN_F4)
     (group,) = plan.groups
     reply = parse_placement_reply(
-        ledger, group, READING, reading_reply("delta", 2, "2 mugs", target="mugs", new=2)
+        ledger, group, HUMAN_F4, reading_reply("delta", 2, "2 mugs", target="mugs", new=2)
     )
-    assert validate_placement(ledger, group, reply, READING, original_prompt=prompt).code is None
-    for forged_group, limits in ((group, CLOSED), (replace(group, count_reading=False), READING)):
-        decision = validate_placement(ledger, forged_group, reply, limits, original_prompt=prompt)
-        assert decision.code is PlacementCode.COUNT_UNESTABLISHED
-    # A closed group never accepts a reply that carries a reading.
-    _, closed_ledger, closed_plan = plan_for([("entity", "two mugs")], "mugs", limits=CLOSED)
-    (closed_group,) = closed_plan.groups
-    parsed = parse_placement_reply(
-        closed_ledger, closed_group, CLOSED, closed_reply(2, target="mugs")
+    assert validate_placement(ledger, group, reply, HUMAN_F4, original_prompt=prompt).code is None
+    # No original prompt, no trusted reading, on the human path as on the automatic one.
+    assert validate_placement(ledger, group, reply, HUMAN_F4, original_prompt="").code is (
+        PlacementCode.COUNT_UNESTABLISHED
     )
-    assert validate_placement(closed_ledger, closed_group, parsed, CLOSED).code is None
-    smuggled = replace(parsed, reading=CountReading(CountForm.DELTA, 2, "two mugs"))
-    decision = validate_placement(closed_ledger, closed_group, smuggled, CLOSED)
-    assert decision.code is PlacementCode.COUNT_UNESTABLISHED
 
 
 # Pre-mortem class "identity/binding": the reading binder only refuses; it never invents an
@@ -336,26 +322,47 @@ def test_reading_binder_refuses_a_target_that_a_negation_names(
     assert not plan.groups and plan.failures[0] is PlacementCode.CONFLICTS_WITH_NEGATION
 
 
-def test_a_parsed_relation_binds_and_unparsed_text_places_without_an_anchor() -> None:
-    items = [("entity", "a intact table"), ("relation", "a cup on the table")]
-    _, _, plan = plan_for(items, "cup", add=(1,))
+@pytest.mark.parametrize(
+    ("prompt", "anchor", "target", "relation"),
+    [
+        ("a cup on the table", "the table", "cup", "on"),
+        ("một cái cốc trên bàn", "bàn", "cốc", "on"),
+        ("杯子在桌子左边", "桌子", "杯子", "left of"),
+    ],
+    ids=["en", "vi", "zh"],
+)
+def test_a_relation_binds_through_the_checked_fields_in_any_language(
+    prompt: str, anchor: str, target: str, relation: str
+) -> None:
+    # The ledger orders by position: the relation sentence (index 0) precedes the entity inside it.
+    items = [("entity", anchor), ("relation", prompt)]
+    _, _, plan = plan_for(items, target, add=(0,), relations={1: (relation, 0)}, prompt=prompt)
     (group,) = plan.groups
-    assert (group.relation, group.anchor_name) == ("on", "table")
+    assert (group.relation, group.anchor_name) == (relation, anchor)
+
+
+def test_a_relation_that_cannot_be_bound_refuses_with_its_reason() -> None:
+    prompt = "một cái cốc trên bàn"
+    items = [("entity", "bàn"), ("relation", prompt)]
+    # No checked reading at all (a ledger without the language record): never skipped silently.
+    _, _, plan = plan_for(items, "cốc", add=(0,), prompt=prompt)
+    assert not plan.groups and plan.failures == {0: PlacementCode.RELATION_UNESTABLISHED}
+    # The model said none of the closed values fits.
+    _, _, plan = plan_for(items, "cốc", add=(0,), relations={1: ("other", 0)}, prompt=prompt)
+    assert plan.failures == {0: PlacementCode.RELATION_UNSUPPORTED}
     # The target as the relation's anchor is refused, never re-read as its subject.
-    _, _, plan = plan_for(items, "table", add=(1,))
-    assert not plan.groups and 1 in plan.failures
-    vietnamese = [("entity", "một cái bàn"), ("relation", "một cái cốc trên bàn")]
-    _, _, plan = plan_for(vietnamese, "cốc", add=(1,))
-    (group,) = plan.groups
-    assert group.relation is None and group.anchor_name is None
+    english = [("entity", "the table"), ("relation", "a cup on the table")]
+    _, _, plan = plan_for(
+        english, "table", add=(0,), relations={1: ("on", 0)}, prompt="a cup on the table"
+    )
+    assert plan.failures == {0: PlacementCode.RELATION_UNESTABLISHED}
 
 
-def test_the_reading_binder_accepts_text_the_closed_grammar_refuses() -> None:
+def test_both_paths_bind_text_in_any_language() -> None:
     for text, target in (("thêm 3 cái cốc", "cốc"), ("桌上要有三个杯子", "杯子")):
-        _, _, closed = plan_for([("entity", text)], target, limits=CLOSED)
-        assert not closed.groups
-        _, _, reading = plan_for([("entity", text)], target)
-        assert len(reading.groups) == 1
+        for limits in (HUMAN_F4, READING):
+            _, _, plan = plan_for([("entity", text)], target, limits=limits)
+            assert len(plan.groups) == 1
 
 
 @cache
@@ -440,7 +447,8 @@ def test_automatic_selection_takes_the_count_from_the_reading() -> None:
     assert derived.expected_count == 1 and len(derived.boxes) == 1
     # The same stored reply without a reading is refused in reading mode.
     _, evidence, _ = planning_inputs(fx.stopped_evidence_bytes)
-    assert _derive_reason(fx, dict(evidence.reply_payload)) == REASON_PROPOSAL_INVALID
+    unread = {key: value for key, value in evidence.reply_payload.items() if key != "count_span"}
+    assert _derive_reason(fx, unread) == REASON_PROPOSAL_INVALID
     # A digit-free span cannot refute a word count; the box count still has to agree.
     assert _derive_reason(fx, stored_reading(fx, "unquantified", 2, "a hat")) == (
         REASON_COUNT_MISMATCH
@@ -465,31 +473,33 @@ def test_automatic_ordinal_reading_reasons() -> None:
     assert _derive_reason(fx, none_visible) == REASON_ORDINAL_COUNT_MISMATCH
 
 
-def test_count_reading_reaches_only_the_enabled_automatic_planner_limits() -> None:
+def test_the_automatic_flag_reaches_only_the_enabled_automatic_planner_limits() -> None:
     def resolved(automatic: Any) -> Any:
         review = SimpleNamespace(automatic_add=automatic)
         return SimpleNamespace(settings=SimpleNamespace(correction=SimpleNamespace(review=review)))
 
-    assert _count_reading_enabled(resolved(AUTOMATIC)) is True
-    closed = AUTOMATIC.model_copy(update={"count_reading": "closed_grammar"})
-    assert _count_reading_enabled(resolved(closed)) is False
+    assert _automatic_add_on(resolved(AUTOMATIC)) is True
     disabled = AUTOMATIC.model_copy(update={"enabled": False})
-    assert _count_reading_enabled(resolved(disabled)) is False
-    assert _count_reading_enabled(resolved(None)) is False
-    assert _count_reading_enabled(SimpleNamespace(settings=SimpleNamespace(correction=None))) is (
-        False
-    )
+    assert _automatic_add_on(resolved(disabled)) is False
+    assert _automatic_add_on(resolved(None)) is False
+    assert _automatic_add_on(SimpleNamespace(settings=SimpleNamespace(correction=None))) is False
     planning = placement_fixture("A3").proposal.placement_settings
     default = placement_limits_from_settings(planning)
-    assert default is not None and default.count_reading is False
-    override = placement_limits_from_settings(planning, count_reading=True, max_context_bytes=512)
-    assert override is not None and override.count_reading is True
-    assert override.max_context_bytes == 512
-    # D6: a reading planner without a context bound fails closed (decision 282b).
+    assert default is not None and default.automatic is False
+    override = placement_limits_from_settings(
+        planning.model_copy(update={"max_placement_context_bytes": 512}), automatic=True
+    )
+    assert override is not None and override.automatic is True
+    assert override.max_placement_context_bytes == 512
+
+
+@pytest.mark.parametrize("flag", [1, "true", None])
+def test_placement_limits_reject_a_non_bool_automatic_flag(flag: object) -> None:
+    with pytest.raises(ValueError, match="automatic flag"):
+        replace(READING, automatic=flag)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("bytes_limit", [0, True, "4096", None])
+def test_placement_limits_reject_an_invalid_context_bound(bytes_limit: object) -> None:
     with pytest.raises(ValueError, match="context byte bound"):
-        placement_limits_from_settings(planning, count_reading=True)
-
-
-def test_placement_limits_reject_a_non_bool_reading_flag() -> None:
-    with pytest.raises((TypeError, ValueError)):
-        replace(READING, count_reading=1)  # type: ignore[arg-type]
+        replace(READING, max_placement_context_bytes=bytes_limit)  # type: ignore[arg-type]

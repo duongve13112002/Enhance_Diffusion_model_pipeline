@@ -1,0 +1,636 @@
+{
+  "schema": "ceiling-compare-registry-v1",
+  "about": "Reviewed class and reason of every comparison against a chosen numeric limit in src/image_correction (G9a, gate 4, decisions 315, 457). Found by tests/support/ceiling_compare_scan.py; compared by tests/unit/test_ceiling_compare_ratchet.py. A site is (file, comparison text); a repeated text is listed repeatedly. Classes: protocol-bound, artifact-bound, safety-bound (real limits), defect (a chosen limit that is not yet a profile value; the ceiling in the test may only fall). A new limit on a user or deployment value is added by dropping the literal, never by adding a row.",
+  "reasons": {
+    "http-status": "HTTP status classes and the valid status range 100..599 (RFC 9110 section 15); a response property, not a deployment value",
+    "tcp-port": "TCP port range 1..65535 (16-bit); 1024 is the first unprivileged port, the loopback service convention of CLAUDE.md section 6",
+    "value-domain": "mathematical or format domain of the quantity (8-bit channel 0..255, zlib level 0..9, percent 0..100, sRGB knee 0.04045); no deployment value is clamped",
+    "seed-wire": "seed range of the editor wire and its record: a non-negative signed 64-bit integer (EditRequest.seed)",
+    "field-length": "length bound of an identifier, label, model name, key or free-text field of a wire or record schema; the field is not a deployment value and the bound guards parsers",
+    "auth-backstop": "backstop on the length of an authorization header value read from a profile credential file or a peer (decision 457 Q4: guards on untrusted input); no real credential approaches it",
+    "payload-backstop": "byte backstop on a payload from a peer, a provider reply or a parsed file; the profile value is validated below it (decision 457 Q4)",
+    "file-header": "minimum number of bytes needed to read the magic bytes and the dimensions of a PNG, JPEG, WebP or GIF header",
+    "file-format": "marker, schema-version or record-layout constant of a file format or a stored schema (JPEG RSTn markers, store schema 3)",
+    "unicode": "Unicode and ASCII code point boundaries (control characters, printable ASCII, surrogates, noncharacters, planes; Unicode Standard chapter 3)",
+    "parse-shape": "bounded shape of a parsed token, line, record or protocol frame (field counts, minimum lengths, ordinal widths); the format fixes it, not a deployment choice",
+    "windows-limit": "documented Windows process limits (32767 UTF-16 units for a command line or environment block) and 32-bit pid or count widths of the ownership records",
+    "geometry": "a polygon needs at least three points; tensor and container traversal is bounded to a shallow depth so a hostile return value cannot loop",
+    "artifact-tolerance": "tolerance recorded by the pinned artifact evidence (the DINO verified-drift field), part of the artifact identity",
+    "prompt-token-limit": "upper bound is the position limit of the pinned model (QWEN21_ROPE_POSITION_LIMIT), the floor of 64 keeps one instruction sentence; the profile value is free between them",
+    "floor": "lower bound, not a ceiling: every profile value above it is accepted (decision 315 forbids ceilings on a deployment value); the floor keeps a degenerate value out",
+    "output-truncation": "truncation of an error report to its first ten fields so a hostile document cannot flood a log line",
+    "smoke-threshold": "quality threshold of a smoke-report validator written in source; it belongs in the smoke profile",
+    "quality-threshold": "minimum host-support fraction of the observation audit and the support assembly: a quality threshold chosen in source, to become a profile value (G9b residual; observation_audit.py is held by w-lmf-g7b)",
+    "integer-width": "largest value the storage or wire integer type holds (signed or unsigned 32, 53 or 64 bits, SQLite INTEGER); a representation limit, not a choice",
+    "unit-constant": "unit conversion factor (bytes per MiB or GiB), not a limit on a chosen value",
+    "model-card-limit": "limit published by the model card, the provider documentation or the qualified artifact (reference images, token windows, embedding dimensions, rope positions, inline request bytes); a different value would not run on that artifact",
+    "worker-wire": "frame, batch, progress and generation bounds of the versioned worker wire protocol; both ends of the pipe enforce the same constant",
+    "payload-count-backstop": "count, rank, index, depth or pixel backstop on a parsed record, a peer payload or a diagnostic list; the profile value is validated below it and no deployment choice is clamped (decision 457 Q4)"
+  },
+  "groups": [
+    {
+      "class": "protocol-bound",
+      "reason": "http-status",
+      "sites": {
+        "image_correction/auto_reference_client.py": ["300 <= status < 400", "400 <= status < 600"],
+        "image_correction/b3_cluster_smoke.py": ["response.status_code >= 400"],
+        "image_correction/cold_start_harness.py": ["200 <= status < 300"],
+        "image_correction/concept_pool_client.py": ["300 <= status < 400", "400 <= status < 600"],
+        "image_correction/concept_retrieval_client.py": ["300 <= status < 400", "400 <= status < 600"],
+        "image_correction/correction_gate.py": ["status < 500"],
+        "image_correction/correction_http_client.py": ["300 <= status < 400", "400 <= status < 500"],
+        "image_correction/editor_client.py": ["300 <= response.status_code < 400"],
+        "image_correction/gemini_editor.py": ["100 <= value <= 599", "100 <= value <= 599", "500 <= code < 600"],
+        "image_correction/gemini_flash_lite_planner.py": ["100 <= value <= 599", "100 <= value <= 599"],
+        "image_correction/gemini_vlm_provider.py": ["100 <= value <= 599", "100 <= value <= 599", "400 <= status < 500"],
+        "image_correction/generation_http_client.py": ["300 <= status < 400", "400 <= status < 500", "400 <= status < 600"],
+        "image_correction/image_generation_client.py": ["300 <= status < 400", "400 <= status <= 599", "status >= 400"],
+        "image_correction/images_edit_endpoint.py": ["400 <= status < 500"],
+        "image_correction/images_edit_qualification.py": ["300 <= status < 400", "status < 300", "status >= 400"],
+        "image_correction/openai_images_editor.py": ["500 <= status_code <= 599"],
+        "image_correction/reference_generation.py": ["400 <= status <= 599"],
+        "image_correction/requirement_planner.py": ["100 <= status <= 599"],
+        "image_correction/sam3_client.py": ["300 <= response.status_code < 400"],
+        "image_correction/service_cold_start.py": ["200 <= status < 300"],
+        "image_correction/vlm_backend.py": ["status >= 500"],
+        "image_correction/vlm_diagnostic.py": ["100 <= value <= 599", "100 <= value <= 599"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "tcp-port",
+      "sites": {
+        "image_correction/b3_cluster_smoke.py": ["1024 <= port <= 65535", "max(private_ports) > 65535", "max(private_ports) > 65535"],
+        "image_correction/claude_settings.py": ["1 <= parsed.port <= 65535"],
+        "image_correction/config.py": ["last_port > 65535"],
+        "image_correction/qwen_service.py": ["1024 <= self.port <= 65535", "base.port + len(devices) - 1 > 65535"],
+        "image_correction/vast_flow_profile.py": ["1024 <= port <= 65535"],
+        "image_correction/vast_host.py": ["1024 <= value <= 65535"],
+        "image_correction/vast_remote.py": ["1 <= port <= 65535"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "value-domain",
+      "sites": {
+        "image_correction/auto_reference_access.py": ["0 <= self.png_compress_level <= 9"],
+        "image_correction/config.py": ["0 <= channel <= 255"],
+        "image_correction/correction_composition.py": ["0 <= self.pixel_change_threshold <= 255"],
+        "image_correction/judging_report.py": ["value > 100"],
+        "image_correction/method_comparison.py": ["0 < percentile <= 100"],
+        "image_correction/preservation_metric.py": ["scaled <= 0.04045"],
+        "image_correction/region_replan.py": ["0 <= x0 < x1 <= 100", "0 <= y0 < y1 <= 100"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "seed-wire",
+      "sites": {
+        "image_correction/flux2_editor.py": ["0 <= item.seed <= 9223372036854775807"],
+        "image_correction/flux2_private_http.py": ["0 <= seed <= 9223372036854775807"],
+        "image_correction/flux2_reference_smoke.py": ["0 <= seed <= 9223372036854775807"],
+        "image_correction/local_editor.py": ["0 <= item.seed <= 9223372036854775807"],
+        "image_correction/qwen21_editor.py": ["0 <= item.seed <= 9223372036854775807"],
+        "image_correction/qwen21_qualification.py": ["0 <= seed <= 9223372036854775807", "0 <= seed <= 9223372036854775807", "0 <= seed <= 9223372036854775807"],
+        "image_correction/support_assembly.py": ["0 <= self.editor_seed <= 9223372036854775807"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "field-length",
+      "sites": {
+        "image_correction/auto_reference_negation_judge.py": ["1 <= len(reply.model) <= 256"],
+        "image_correction/cold_start_probe.py": ["1 <= len(text) <= 64"],
+        "image_correction/correction_gate.py": ["1 <= len(item) <= 256"],
+        "image_correction/correction_jobs.py": ["1 <= len(media_type) <= 256", "len(record.reason_codes) > 32"],
+        "image_correction/editor_contracts.py": ["len(item) > 256"],
+        "image_correction/editor_model_packages.py": ["len(key) > 512"],
+        "image_correction/editor_safetensors.py": ["len(key) > 512"],
+        "image_correction/gemini_call_ledger.py": ["len(logical_call_id) > 512"],
+        "image_correction/gemini_flash_lite_planner.py": ["len(field) <= 192", "len(message) > 4096"],
+        "image_correction/gemini_reference_smoke.py": ["len(reason) > 512", "len(value) > 512"],
+        "image_correction/generation_reference_verification.py": ["1 <= len(reply.model) <= 256"],
+        "image_correction/generation_untrusted_keywords.py": ["1 <= len(reply.model) <= 256"],
+        "image_correction/knowledge_contracts.py": ["len(item) > 64", "len(name) > 128"],
+        "image_correction/knowledge_curator_import.py": ["len(pattern) > 256", "len(value) > 4096"],
+        "image_correction/knowledge_index.py": ["len(item) > 1024", "len(item) > 2048", "len(name) > 128"],
+        "image_correction/masking.py": ["len(self.candidate_id) > 128"],
+        "image_correction/merged_vlm_references.py": ["1 <= len(item) <= 256", "1 <= len(self.model) <= 256"],
+        "image_correction/prompts.py": ["len(element.tag) > 1024", "len(pointer) > 2048", "len(xpath) > 2048"],
+        "image_correction/qwen21_artifacts.py": ["len(key) > 512"],
+        "image_correction/qwen_client.py": ["1 <= len(finish_reason) <= 64", "1 <= len(reason) <= 512", "1 <= len(response_model) <= 256", "1 <= len(self.label) <= 256", "len(self.expected_model) > 256"],
+        "image_correction/qwen_service.py": ["len(self.device) > 512", "len(self.model_alias) > 128"],
+        "image_correction/reference_retrieval.py": ["len(value) > 256"],
+        "image_correction/references.py": ["len(item) > 128", "len(item) > 128"],
+        "image_correction/requirement_ledger.py": ["len(label) > 128"],
+        "image_correction/requirement_planner.py": ["len(schema_error_codes) > 8"],
+        "image_correction/resource_envelope.py": ["len(field) > 20", "len(fields[0]) > 20"],
+        "image_correction/sprint4_evaluation.py": ["1 <= len(value) <= 128", "1 <= len(value) <= 128"],
+        "image_correction/sqlite_driver.py": ["len(self.accepted_risk) > 1024"],
+        "image_correction/vast_host.py": ["len(value) > 256", "len(value) > 512"],
+        "image_correction/wp8_evaluation.py": ["0 < len(item['prompt']) <= 4096"]
+      }
+    },
+    {
+      "class": "safety-bound",
+      "reason": "auth-backstop",
+      "sites": {
+        "image_correction/editor_client.py": ["len(self.authorization_value) > 8192"],
+        "image_correction/editor_service.py": ["len(authorization_value) > 8192"],
+        "image_correction/openai_embeddings.py": ["len(value) > 8192"],
+        "image_correction/openai_images_editor.py": ["len(value) > 8192"],
+        "image_correction/sam3_client.py": ["len(self.authorization_value) > 8192"],
+        "image_correction/sam3_service.py": ["len(authorization_value) > 8192"]
+      }
+    },
+    {
+      "class": "safety-bound",
+      "reason": "payload-backstop",
+      "sites": {
+        "image_correction/dino_smoke.py": ["len(driver) > 65536"],
+        "image_correction/edit_compiler.py": ["len(encoded) > 262144"],
+        "image_correction/flux2_private_http.py": ["len(response.content) > 4096", "len(response.content) > 4096"],
+        "image_correction/masking.py": ["len(png) > 32 * 1024 * 1024"],
+        "image_correction/qwen21_qualification.py": ["len(response.content) <= 4096"],
+        "image_correction/resource_envelope.py": ["len(executable) > 4096"],
+        "image_correction/sam3_adapter.py": ["1 <= self.max_response_bytes <= 512 * 1024 * 1024"],
+        "image_correction/sam3_process_ownership.py": ["len(raw) > 4096"],
+        "image_correction/sprint4_evaluation.py": ["0 < path.stat().st_size <= 262144"],
+        "image_correction/vast_host.py": ["len(raw) <= 4096"]
+      }
+    },
+    {
+      "class": "artifact-bound",
+      "reason": "file-header",
+      "sites": {
+        "image_correction/embedding_inputs.py": ["len(data) >= 12"],
+        "image_correction/image_headers.py": ["directory_offset < 8", "len(data) < 12", "len(view) < 8"],
+        "image_correction/knowledge_import.py": ["len(data) < 20", "len(data) >= 12", "len(data) >= 12"],
+        "image_correction/qwen_client.py": ["len(data) >= 12"],
+        "image_correction/qwen_smoke.py": ["len(data) < 24"],
+        "image_correction/sam3_client.py": ["len(data) >= 12"]
+      }
+    },
+    {
+      "class": "artifact-bound",
+      "reason": "file-format",
+      "sites": {
+        "image_correction/knowledge_import.py": ["208 <= marker <= 215", "208 <= marker <= 215"],
+        "image_correction/knowledge_store.py": ["existing_schema < 3"]
+      }
+    },
+    {
+      "class": "artifact-bound",
+      "reason": "unicode",
+      "sites": {
+        "image_correction/config.py": ["ord(character) < 33"],
+        "image_correction/qwen_client.py": ["ord(character) < 32"],
+        "image_correction/reviewed_ledger.py": ["32 <= value <= 55295", "55296 <= value <= 56319", "56320 <= low <= 57343", "56320 <= value <= 57343", "57344 <= value <= 65533", "65536 <= value <= 1114111"],
+        "image_correction/reviewed_placement.py": ["55296 <= value <= 57343", "value > 1114111"],
+        "image_correction/test_ui/labels.py": ["ord(ch) < 32"],
+        "image_correction/vast_host.py": ["33 <= byte <= 126"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "parse-shape",
+      "sites": {
+        "image_correction/images_edit_qualification.py": ["len(key) > 4", "len(values) > 4"],
+        "image_correction/knowledge_curator_pin.py": ["len(text) <= 9"],
+        "image_correction/linux_process_ownership.py": ["len(raw) <= 9"],
+        "image_correction/local_filesystem.py": ["len(fields) < 5"],
+        "image_correction/outbound_tls.py": ["len(suffix) >= 4"],
+        "image_correction/paths.py": ["len(text) >= 7"],
+        "image_correction/qwen21_artifacts.py": ["size < 9"],
+        "image_correction/qwen21_component_mapping.py": ["group_size < 4"],
+        "image_correction/qwen21_editor.py": ["len(args) > 6"],
+        "image_correction/reviewed_placement.py": ["len(digits) > 8"],
+        "image_correction/test_ui/app.py": ["len(raw) <= 4"],
+        "image_correction/vast_host.py": ["len(image) >= 24", "len(parts) < 4", "len(parts) > 9"],
+        "image_correction/vast_remote.py": ["len(blob) < 4", "len(value) <= 5", "length > 64"],
+        "image_correction/windows_acl_adapter.py": ["head.find('G:', 2) < 3", "len(spelled) < 3"],
+        "image_correction/generation_http_client.py": ["0 <= index <= 9999"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "windows-limit",
+      "sites": {
+        "image_correction/sam3_process_ownership.py": ["0 < pid <= 4294967295", "count >= 131072", "count >= 131072", "len(command.encode('utf-16-le')) // 2 >= 32767", "len(environment.encode('utf-16-le')) // 2 >= 32767"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "geometry",
+      "sites": {
+        "image_correction/flux2_editor.py": ["depth < 3", "depth < 3", "depth < 3", "inspected < 64"],
+        "image_correction/support_preview.py": ["len(hull) >= 3"]
+      }
+    },
+    {
+      "class": "artifact-bound",
+      "reason": "artifact-tolerance",
+      "sites": {
+        "image_correction/dino_artifacts.py": ["0 <= drift <= 0.001"]
+      }
+    },
+    {
+      "class": "artifact-bound",
+      "reason": "prompt-token-limit",
+      "sites": {
+        "image_correction/qwen21_editor.py": ["64 <= self.max_prompt_tokens <= QWEN21_ROPE_POSITION_LIMIT"],
+        "image_correction/qwen_prompt_contract.py": ["64 <= self.max_prompt_tokens <= _ROPE_POSITION_LIMIT"]
+      }
+    },
+    {
+      "class": "safety-bound",
+      "reason": "floor",
+      "sites": {
+        "image_correction/config.py": ["value < 3"],
+        "image_correction/editor_client.py": ["self.max_prompt_characters < 1024"],
+        "image_correction/flux2_editor.py": ["self.max_prompt_characters < 1024"],
+        "image_correction/flux2_reference_smoke.py": ["min(header.width, header.height) < 64"],
+        "image_correction/gemini_reference_smoke.py": ["image.height < 16", "image.width < 16"],
+        "image_correction/local_editor.py": ["self.max_prompt_characters < 1024"],
+        "image_correction/preservation_metric.py": ["variance < 1e-09"],
+        "image_correction/qwen21_editor.py": ["self.condition_resolution < 256", "self.max_prompt_characters < 1024"],
+        "image_correction/qwen_prompt_contract.py": ["self.condition_resolution < 256"],
+        "image_correction/vast_host.py": ["number < 0.5"]
+      }
+    },
+    {
+      "class": "safety-bound",
+      "reason": "output-truncation",
+      "sites": {
+        "image_correction/sam_count_sweep_profile.py": ["len(found) > 10"]
+      }
+    },
+    {
+      "class": "artifact-bound",
+      "reason": "artifact-tolerance",
+      "sites": {
+        "image_correction/concept_window_scoring.py": ["COSINE_PARITY_TOLERANCE=1e-09"],
+        "image_correction/knowledge_text_projection.py": ["MAX_LEXICAL_COLUMN_WEIGHT=100.0", "MIN_LEXICAL_COLUMN_WEIGHT=0.01"],
+        "image_correction/model_artifacts.py": ["MIN_STALE_AFTER_SECONDS=0.03"],
+        "image_correction/preservation_metric.py": ["_SAMPLE_TOLERANCE_PX=0.5", "_VARIANCE_FLOOR=1e-06"],
+        "image_correction/sam3_parity.py": ["MASK_IOU_MINIMUM=0.999"]
+      }
+    },
+    {
+      "class": "artifact-bound",
+      "reason": "model-card-limit",
+      "sites": {
+        "image_correction/config.py": ["FLUX2_KLEIN_MAX_REFERENCE_IMAGES=4", "FLUX_REFERENCE_MAX_PIXELS=1048576", "QWEN21_MAX_REFERENCE_IMAGES=9"],
+        "image_correction/embedding_families.py": ["EMBEDDINGGEMMA2_MAX_LENGTH_TOKENS=8192", "QWEN3_VL_MAX_LENGTH_TOKENS=32768", "QWEN3_VL_MIN_DIMENSIONS=64", "QWEN3_VL_NATIVE_DIMENSIONS=2048"],
+        "image_correction/embedding_gemma2_backend.py": ["EMBEDDINGGEMMA2_MAX_LENGTH_TOKENS=8192"],
+        "image_correction/flux2_editor.py": ["FLUX2_KLEIN_MAX_REFERENCE_IMAGES=4", "FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS=512"],
+        "image_correction/flux_prompt_contract.py": ["FLUX_QUALIFIED_PROJECT_CEILING_TOKENS=512"],
+        "image_correction/flux_prompt_tokens.py": ["FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS=512"],
+        "image_correction/gemini_editor.py": ["GEMINI_FLASH_LITE_MAX_INPUT_IMAGES=14"],
+        "image_correction/gemini_vlm_provider.py": ["GEMINI_INLINE_REQUEST_BYTE_LIMIT=20000000"],
+        "image_correction/generation_prompt_budget.py": ["FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS=512", "_QWEN_ROPE_POSITIONS=8192"],
+        "image_correction/generation_registry.py": ["FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS=512", "GEMINI_DOCUMENTED_DEFAULT_IMAGE_TOKENS=1120"],
+        "image_correction/images_edit_qualification.py": ["REFERENCE_WIRE_MAX_IMAGES=10"],
+        "image_correction/local_editor.py": ["SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS=1024"],
+        "image_correction/private_flux_evaluation.py": ["FLUX_REFERENCE_MAX_PIXELS=1048576"],
+        "image_correction/qwen21_artifacts.py": ["MAX_GGUF_METADATA_ENTRIES=100000", "MAX_QWEN21_PROFILE_BYTES=16384"],
+        "image_correction/qwen21_editor.py": ["QWEN21_MAX_REFERENCE_IMAGES=9", "QWEN21_ROPE_POSITION_LIMIT=8192"],
+        "image_correction/qwen3_vl_embedding_backend.py": ["QWEN3_VL_MAX_LENGTH_TOKENS=32768", "QWEN3_VL_MIN_DIMENSIONS=64", "QWEN3_VL_NATIVE_DIMENSIONS=2048", "_MAX_ASPECT_RATIO=200"],
+        "image_correction/qwen_condition_size.py": ["SCALAR_MAX=2048", "SCALAR_MIN=256"],
+        "image_correction/qwen_embedding_backend.py": ["QWEN3_EMBEDDING_MAX_DIMENSIONS=1024", "QWEN3_EMBEDDING_MIN_DIMENSIONS=32"],
+        "image_correction/qwen_prompt_contract.py": ["_ROPE_POSITION_LIMIT=8192"],
+        "image_correction/qwen_prompt_tokens.py": ["_ROPE_POSITION_LIMIT=8192"],
+        "image_correction/reference_downscale.py": ["FLUX_REFERENCE_MAX_PIXELS=1048576"],
+        "image_correction/reference_generation.py": ["REFERENCE_WIRE_MAX_IMAGES=10"],
+        "image_correction/vlm_diagnostic.py": ["GEMINI_INLINE_REQUEST_BYTE_LIMIT=20000000"]
+      }
+    },
+    {
+      "class": "defect",
+      "reason": "quality-threshold",
+      "sites": {
+        "image_correction/observation_audit.py": ["MIN_HOST_SUPPORT_FRACTION=0.1"],
+        "image_correction/support_assembly.py": ["MIN_HOST_SUPPORT_FRACTION=0.1"]
+      }
+    },
+    {
+      "class": "defect",
+      "reason": "smoke-threshold",
+      "sites": {
+        "image_correction/cold_start_harness.py": ["_CLOCK_SLACK_SECONDS=0.1"],
+        "image_correction/editor_concurrency_smoke.py": ["_VRAM_RETURN_TOLERANCE_MIB=64"],
+        "image_correction/editor_smoke.py": ["_EDIT_REGION_MIN_MAE=0.5", "_EMPTY_MASK_MAX_MAE=12.0", "_OUTSIDE_MASK_MAX_MAE=12.0", "_VRAM_RETURN_TOLERANCE_MIB=64"],
+        "image_correction/flux2_smoke.py": ["_VRAM_RETURN_TOLERANCE_MIB=64"],
+        "image_correction/images_edit_qualification.py": ["MIN_POLL_MILLISECONDS=50", "_EDIT_REGION_MIN_MAE=0.5", "_OUTSIDE_MASK_MAX_MAE=12.0", "_VRAM_RETURN_TOLERANCE_MIB=64"],
+        "image_correction/qwen21_qualification.py": ["_EDIT_MAE_FLOOR=0.5", "_VRAM_RETURN_TOLERANCE_MIB=64"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "field-length",
+      "sites": {
+        "image_correction/add_counts.py": ["MAX_COUNT_SPAN_CHARACTERS=256"],
+        "image_correction/auto_reference_audit.py": ["_MAX_RESPONSE_CHARACTERS=65536"],
+        "image_correction/auto_reference_keywords.py": ["KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS=4096", "MAX_STATED_TEXT_CHARACTERS=1024"],
+        "image_correction/auto_reference_negation_judge.py": ["MAX_NEGATION_REASON_CHARACTERS=512", "_MAX_RESPONSE_CHARACTERS=65536"],
+        "image_correction/auto_reference_safety.py": ["MAX_REFERENCE_SUBJECT=256"],
+        "image_correction/best_effort_edit.py": ["_MAX_PROMPT_CHARACTERS=1024|4096"],
+        "image_correction/concept_cards.py": ["MAX_PROJECTION_CHARACTERS=8192"],
+        "image_correction/config.py": ["KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS=4096", "SEMANTIC_TERM_MAX_CHARS=48"],
+        "image_correction/correction_pipeline.py": ["MAX_PIPELINE_REASONS=128"],
+        "image_correction/count_source.py": ["_SAM_REQUEST_QUERY_MAX=64", "_SAM_TEXT_MAX=512"],
+        "image_correction/deliverable_label.py": ["MAX_REASON_CODES=32"],
+        "image_correction/edit_source_approval.py": ["MAX_TEXT_CHARACTERS=256"],
+        "image_correction/editor_placed_exterior.py": ["_MAX_REPLY_CHARACTERS=4096"],
+        "image_correction/embedding_gemma2_artifacts.py": ["_MAX_PROMPT_CHARACTERS=1024|4096"],
+        "image_correction/followup_edit_plan.py": ["MAX_PROMPT_CHARACTERS=65536"],
+        "image_correction/generation_keyword_gate.py": ["MAX_REFERENCE_SUBJECT=256"],
+        "image_correction/generation_prompt_composition.py": ["_MAX_SUBJECT_CHARACTERS=256"],
+        "image_correction/generation_reference_verification.py": ["MAX_VERDICT_REASON_CHARACTERS=512", "_MAX_RESPONSE_CHARACTERS=65536"],
+        "image_correction/generation_retrieval.py": ["_MAX_ID_CHARACTERS=128"],
+        "image_correction/images_edit_served_evidence.py": ["MIN_INBOUND_KEY_CHARACTERS=32"],
+        "image_correction/knowledge_auto_bundles.py": ["_MAX_FACET_VALUE_CHARACTERS=1024"],
+        "image_correction/knowledge_concept_labels.py": ["_REASON_MAX_CHARS=4096", "_SHOWN_CHARS=48"],
+        "image_correction/knowledge_curator_import.py": ["MAX_CONCEPT_LABEL_CHARACTERS=1024", "_MESSAGE_VALUE_CHARS=64"],
+        "image_correction/knowledge_curator_review.py": ["_REASON_MAX_CHARS=4096"],
+        "image_correction/knowledge_infor_import.py": ["_MESSAGE_VALUE_CHARS=64"],
+        "image_correction/knowledge_text_projection.py": ["MAX_PROJECTION_CHARACTERS=8192"],
+        "image_correction/language_tag.py": ["MAX_LANGUAGE_TAG_CHARACTERS=64"],
+        "image_correction/merged_vlm_contract.py": ["_MAX_NAME_CHARACTERS=200"],
+        "image_correction/model_memory_pass.py": ["_MAX_REPLY_CHARACTERS=4096"],
+        "image_correction/observation_audit.py": ["MAX_ANCHOR_CHARACTERS=80"],
+        "image_correction/observation_verify.py": ["MAX_EVIDENCE_CHARACTERS=400"],
+        "image_correction/reference_prompt_compiler.py": ["MAX_REFERENCE_SUBJECT=256"],
+        "image_correction/round_agreement.py": ["MAX_REQUIREMENT_CHARACTERS=512"],
+        "image_correction/sam_count_route.py": ["CONCEPT_MAX_CHARACTERS=64", "SAM_COUNT_QUERY_MAX=127", "_SAM_REQUEST_QUERY_MAX=64", "CONCEPT_MAX_TOKENS=5"],
+        "image_correction/service_boundary.py": ["MIN_INBOUND_KEY_CHARACTERS=32"],
+        "image_correction/service_dispatch.py": ["_RETRY_AFTER_MAX_CHARS=128"],
+        "image_correction/test_ui/ids.py": ["MAX_PATH_CHARACTERS=240"],
+        "image_correction/user_supplied_references.py": ["MAX_REFERENCE_SUBJECT=256"],
+        "image_correction/vlm_backend.py": ["_MAX_VERSION_CHARACTERS=64"],
+        "image_correction/vlm_runtime.py": ["MAX_STOP_SEQUENCE_CHARACTERS=64"],
+        "image_correction/vlm_served_identity.py": ["MAX_SERVED_TEXT=256"],
+        "image_correction/wp8_report.py": ["_MAX_ARTIFACT_URL_CHARACTERS=512"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "integer-width",
+      "sites": {
+        "image_correction/call_limits.py": ["CALL_LIMIT_STORAGE_BOUND=9223372036854775807"],
+        "image_correction/editor_safetensors.py": ["MAX_TENSOR_DIMENSION=2147483647"],
+        "image_correction/editor_worker_protocol.py": ["MAX_FRAME_BYTES=4294967295", "MAX_GENERATION=9223372036854775807"],
+        "image_correction/gemini_call_ledger.py": ["GEMINI_CALL_LIMIT_STORAGE_BOUND=9223372036854775807"],
+        "image_correction/gemini_smoke.py": ["GEMINI_CALL_LIMIT_STORAGE_BOUND=9223372036854775807"],
+        "image_correction/generation_jobs.py": ["SQLITE_COUNT_LIMIT_MAX=4611686018427387904"],
+        "image_correction/images_edit_endpoint.py": ["_MAX_SEED=9223372036854775807"],
+        "image_correction/images_edit_qualification.py": ["_MAX_INFO_INTEGER=4611686018427387904"],
+        "image_correction/ocr_worker_wire.py": ["MAX_FRAME_BYTES=4294967295", "MAX_GENERATION=9223372036854775807"],
+        "image_correction/qwen21_artifacts.py": ["MAX_TENSOR_DIMENSION=2147483647"],
+        "image_correction/qwen_service.py": ["INT32_MAX=2147483647"],
+        "image_correction/resource_envelope.py": ["MAX_CAPACITY_BYTES=18446744073709551615"],
+        "image_correction/sam3_worker_protocol.py": ["MAX_FRAME_BYTES=4294967295", "MAX_GENERATION=9223372036854775807"],
+        "image_correction/vlm_backend.py": ["_MAX_GAUGE_COUNT=9007199254740992"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "parse-shape",
+      "sites": {
+        "image_correction/config.py": ["MAX_CONFIG_DEPTH=64"],
+        "image_correction/editor_worker.py": ["DIAGNOSTIC_CAUSE_DEPTH=3"],
+        "image_correction/image_generation.py": ["ROUTE_N_PARSER_BOUND=999999"],
+        "image_correction/knowledge_import.py": ["_MAX_JSON_NESTING=128"],
+        "image_correction/licence_provenance.py": ["_MAX_SUMMARY_DEPTH=4"],
+        "image_correction/ocr_worker_wire.py": ["MAX_DEPTH=16"],
+        "image_correction/prompt_segments.py": ["MAX_SEGMENT_JSON_DEPTH=256"],
+        "image_correction/reviewed_ledger.py": ["_JSON_MAX_DEPTH=256"],
+        "image_correction/round_agreement.py": ["MAX_RECORD_DEPTH=64"],
+        "image_correction/support_assembly.py": ["SAM_REQUEST_MAX_QUERIES=64"],
+        "image_correction/vlm_diagnostic.py": ["_MAX_SCHEMA_DEPTH=32"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "unit-constant",
+      "sites": {
+        "image_correction/config.py": ["GIB_BYTES=1073741824"],
+        "image_correction/resource_envelope.py": ["MIB_BYTES=1048576"],
+        "image_correction/resources.py": ["_WEELLM_BUDGET_UNIT_BYTES=1073741824"],
+        "image_correction/vast_remote_session.py": ["MIB=1048576"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "value-domain",
+      "sites": {
+        "image_correction/add_counts.py": ["COUNT_VALUE_MAX=999"],
+        "image_correction/count_observation.py": ["COUNT_VALUE_MAX=999"],
+        "image_correction/count_qualification.py": ["COUNT_VALUE_MAX=999"],
+        "image_correction/count_removal.py": ["COUNT_VALUE_MAX=999"],
+        "image_correction/deterministic_composite.py": ["MAX_PNG_COMPRESS_LEVEL=9", "MIN_ROUTE_RESOLUTION=64"],
+        "image_correction/editor_process.py": ["FIRST_INHERITABLE_DESCRIPTOR=3"],
+        "image_correction/generation_jobs_api.py": ["CANDIDATE_INDEX_DIGITS=4"],
+        "image_correction/global_structure_metrics.py": ["SOBEL_MINIMUM_SIDE=3"],
+        "image_correction/image_headers.py": ["_VP8X_BODY_BYTES=10"],
+        "image_correction/linux_process_ownership.py": ["FIRST_INHERITABLE_DESCRIPTOR=3"],
+        "image_correction/observation_audit.py": ["COUNT_VALUE_MAX=999"],
+        "image_correction/observation_verify.py": ["COUNT_VALUE_MAX=999"],
+        "image_correction/ocr_text.py": ["SPOTTING_SCALE=1000"],
+        "image_correction/reviewed_ledger.py": ["_XML_MAX_REFERENCE_DIGITS=16"],
+        "image_correction/reviewed_placement.py": ["PLACEMENT_COORDINATE_SCALE=1000"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "windows-limit",
+      "sites": {
+        "image_correction/windows_acl_adapter.py": ["_MAX_SDDL_CHARACTERS=1048576", "_SID_MAX_BYTES=68", "_SID_MIN_BYTES=8", "_TOKEN_USER_MAX_BYTES=256"]
+      }
+    },
+    {
+      "class": "protocol-bound",
+      "reason": "worker-wire",
+      "sites": {
+        "image_correction/editor_process.py": ["MAX_BATCH_ITEMS=8|32", "MAX_PROGRESS_FRAMES=65536"],
+        "image_correction/editor_worker_protocol.py": ["MAX_BATCH_ITEMS=8|32", "MAX_PROGRESS_STEPS=65536"],
+        "image_correction/image_generation.py": ["MAX_BATCH_ITEMS=8|32"],
+        "image_correction/reference_generation.py": ["MAX_BATCH_ITEMS=8|32"],
+        "image_correction/sam3_process.py": ["MAX_BATCH_ITEMS=8|32"],
+        "image_correction/sam3_worker_protocol.py": ["MAX_BATCH_ITEMS=8|32"]
+      }
+    },
+    {
+      "class": "safety-bound",
+      "reason": "floor",
+      "sites": {
+        "image_correction/editor_process.py": ["self.max_process_rss_bytes < 1 << 30"],
+        "image_correction/knowledge_curator_pin.py": ["SCRYPT_MIN_N=16384"],
+        "image_correction/openai_images_editor.py": ["self.ram_budget_bytes < 4 << 30", "self.vram_budget_bytes < 1 << 30"]
+      }
+    },
+    {
+      "class": "safety-bound",
+      "reason": "payload-backstop",
+      "sites": {
+        "image_correction/arm_window_store.py": ["MAX_WITNESS_BYTES=4096"],
+        "image_correction/audit_provider_clients.py": ["MAX_SOURCE_READ_BYTES=134217728"],
+        "image_correction/automatic_add_review_page.py": ["_MAX_IMAGE_BYTES=67108864"],
+        "image_correction/automatic_placement.py": ["AUTOMATIC_PLACEMENT_MAX_BYTES=2097152"],
+        "image_correction/automatic_review.py": ["_MAX_CLARIFICATION_BYTES=32768", "_MAX_REPORT_BYTES=1048576|4194304|8388608"],
+        "image_correction/b3_cluster_smoke.py": ["MAX_RESPONSE_BYTES=16777216"],
+        "image_correction/claude_capabilities.py": ["MAX_SNAPSHOT_BYTES=262144"],
+        "image_correction/claude_settings.py": ["LEGACY_ARM_GRANTS_MAX_BYTES=4096"],
+        "image_correction/client_dispatch.py": ["PROBE_BODY_MAX_BYTES=65536"],
+        "image_correction/cold_start_harness.py": ["_MAX_INFO_BYTES=262144"],
+        "image_correction/cold_start_probe.py": ["MAX_PROBE_DOCUMENT_BYTES=262144"],
+        "image_correction/concept_model_pool.py": ["_MAX_PROFILE_BYTES=65536|262144"],
+        "image_correction/config.py": ["MAX_CONFIG_BYTES=262144", "_IMAGES_EDIT_MULTIPART_ALLOWANCE=65536", "len(data) > 1 << 20"],
+        "image_correction/correction_http_client.py": ["MAX_CONFIG_BYTES=262144"],
+        "image_correction/correction_jobs.py": ["PROPOSAL_MAX_BYTES=1048576", "_DELIVERABLE_MAX_BYTES=65536"],
+        "image_correction/count_qualification.py": ["MAX_REPORT_BYTES=4194304|67108864", "MAX_ROUTE_BYTES=262144"],
+        "image_correction/deliverable_label.py": ["MAX_HEADER_VALUE_BYTES=8000"],
+        "image_correction/deterministic_composite.py": ["MAX_MASK_IMAGE_BYTES=33554432"],
+        "image_correction/diacritics_restoration.py": ["_MAX_PROFILE_BYTES=65536|262144"],
+        "image_correction/dino_artifacts.py": ["MAX_DINO_METADATA_BYTES=1048576"],
+        "image_correction/edit_source_approval.py": ["MAX_APPROVAL_BYTES=262144"],
+        "image_correction/editor_client.py": ["_MAX_ERROR_RESPONSE_BYTES=4096"],
+        "image_correction/editor_concurrency_smoke.py": ["_MAX_REPORT_BYTES=1048576|4194304|8388608"],
+        "image_correction/editor_safetensors.py": ["MAX_SAFETENSORS_HEADER_BYTES=4194304", "_MAX_JSON_BYTES=4194304|16777216"],
+        "image_correction/editor_smoke.py": ["_MAX_REPORT_BYTES=1048576|4194304|8388608"],
+        "image_correction/embedding_families.py": ["MAX_EMBEDDING_IMAGE_BYTES=268435456"],
+        "image_correction/evaluation_cases.py": ["MAX_LIVE_IMAGE_BYTES=16777216", "MAX_MANIFEST_BYTES=1048576|4194304|8388608"],
+        "image_correction/external_embedding_probe.py": ["MAX_EMBEDDING_EVIDENCE_BYTES=1048576"],
+        "image_correction/external_openai_services.py": ["MAX_CAPABILITY_EVIDENCE_BYTES=262144|4194304"],
+        "image_correction/flux2_operations.py": ["len(data) > 1 << 20"],
+        "image_correction/flux2_private_http.py": ["MAX_REPORT_BYTES=4194304|67108864"],
+        "image_correction/flux2_reference_smoke.py": ["launch_path.stat().st_size > 4 << 20"],
+        "image_correction/flux2_service_concurrency_smoke.py": ["_MAX_REPORT_BYTES=1048576|4194304|8388608"],
+        "image_correction/flux2_smoke.py": ["_MAX_REPORT_BYTES=1048576|4194304|8388608"],
+        "image_correction/flux_correction_prompt.py": ["_MAX_PROMPT_UTF8_BYTES=262144"],
+        "image_correction/flux_prompt_tokens.py": ["_MAX_TOKENIZER_FILE_BYTES=67108864"],
+        "image_correction/followup_edit_plan.py": ["MAX_IMAGE_BYTES=67108864", "MAX_PLAN_BYTES=1048576", "MAX_RECORD_BYTES=1048576|4194304"],
+        "image_correction/gemini_multimodal_protocol_probe.py": ["_MAX_INLINE_IMAGE_BYTES=10485760"],
+        "image_correction/gemini_reference_smoke.py": ["_LOCK_RECORD_LIMIT=256", "_MAX_REPORT_BYTES=1048576|4194304|8388608", "_SIZE=256"],
+        "image_correction/gemini_smoke.py": ["_MAX_REPORT_BYTES=1048576|4194304|8388608"],
+        "image_correction/generation_http_client.py": ["MAX_CONFIG_BYTES=262144", "MAX_HEADER_VALUE_BYTES=8000"],
+        "image_correction/generation_jobs.py": ["MAX_ARTIFACT_BYTES=268435456", "MAX_RECORD_BYTES=1048576|4194304"],
+        "image_correction/generation_request_images.py": ["_SUBJECT_LIMIT=256"],
+        "image_correction/generation_run.py": ["MAX_PROMPT_FILE_BYTES=1048576"],
+        "image_correction/gpu_ledger.py": ["LEDGER_MAX_BYTES=1048576"],
+        "image_correction/gpu_preflight_profile.py": ["MAX_PROFILE_BYTES=65536|262144|1048576"],
+        "image_correction/host_service_set.py": ["MAX_HOST_SERVICE_SET_BYTES=65536"],
+        "image_correction/image_generation.py": ["len(data) > 1 << 20", "len(data) > 1 << 20"],
+        "image_correction/image_headers.py": ["MAX_EXIF_BYTES=262144"],
+        "image_correction/images_edit_qualification.py": ["MAX_REPORT_BYTES=4194304|67108864", "MAX_SERVICE_INFO_BYTES=4194304", "_MAX_ERROR_BODY_BYTES=65536"],
+        "image_correction/job_manifest.py": ["MAX_MANIFEST_BYTES=1048576|4194304|8388608"],
+        "image_correction/judging_report.py": ["MAX_DOCUMENT_BYTES=16777216"],
+        "image_correction/knowledge_contracts.py": ["MAX_CONFLICT_PAYLOAD_BYTES=65536"],
+        "image_correction/knowledge_curator_import.py": ["MAX_CONFIG_BYTES=262144", "_ZIP_ARCHIVE_OVERHEAD_BYTES=22"],
+        "image_correction/language_fields.py": ["MAX_AUTHORITY_REPORT_BYTES=1048576"],
+        "image_correction/linux_process_ownership.py": ["MAX_CONTROL_BYTES=131072"],
+        "image_correction/managed_service_server.py": ["MAX_CAPABILITY_EVIDENCE_BYTES=262144|4194304"],
+        "image_correction/model_artifacts.py": ["MAX_ARTIFACT_MANIFEST_BYTES=1048576"],
+        "image_correction/ocr_supervisor.py": ["STDERR_TAIL_BYTES=8192"],
+        "image_correction/outbound_tls.py": ["MAX_CA_BUNDLE_BYTES=4194304"],
+        "image_correction/preservation_calibration.py": ["MAX_MANIFEST_BYTES=1048576|4194304|8388608", "MAX_PRE_REGISTRATION_BYTES=1048576"],
+        "image_correction/qwen21_acquisition.py": ["_MAX_RESULT_BYTES=4096"],
+        "image_correction/qwen21_artifacts.py": ["MAX_SAFETENSORS_HEADER_BYTES=4194304"],
+        "image_correction/qwen21_component_mapping.py": ["_MAX_MARKER_BYTES=1024"],
+        "image_correction/qwen21_editor.py": ["MAX_CONFIG_BYTES=262144"],
+        "image_correction/qwen21_qualification.py": ["_MAX_REPORT_BYTES=1048576|4194304|8388608"],
+        "image_correction/qwen_client.py": ["MAX_SOURCE_READ_BYTES=134217728"],
+        "image_correction/reference_prompt_compiler.py": ["_MAX_PROMPT_UTF8_BYTES=262144"],
+        "image_correction/requirement_planner.py": ["PLANNER_ATTEMPT_PROTOCOL_LIMIT=4"],
+        "image_correction/reranker.py": ["_MAX_PROFILE_BYTES=65536|262144"],
+        "image_correction/resource_envelope.py": ["MAX_MEMINFO_BYTES=65536", "MAX_NVIDIA_SMI_OUTPUT_BYTES=65536"],
+        "image_correction/reviewed_placement.py": ["ATTESTATION_MAX_BYTES=262144"],
+        "image_correction/reviewed_plan_lineage.py": ["MAX_LINEAGE_BYTES=1048576"],
+        "image_correction/round_agreement.py": ["MAX_REQUIREMENTS_BYTES=4194304"],
+        "image_correction/sam3_client.py": ["_MAX_ERROR_RESPONSE_BYTES=4096"],
+        "image_correction/sam3_contracts.py": ["MAX_MASK_BYTES=33554432"],
+        "image_correction/sam_count_dump.py": ["MAX_REPORT_BYTES=4194304|67108864"],
+        "image_correction/sam_count_sweep_profile.py": ["MAX_PROFILE_BYTES=65536|262144|1048576"],
+        "image_correction/sdk_dispatch.py": ["PROBE_BODY_MAX_BYTES=65536"],
+        "image_correction/service_signal_front.py": ["RETRY_AFTER_PEEK_BYTES=4096"],
+        "image_correction/sprint4_evaluation.py": ["MAX_LIVE_IMAGE_BYTES=16777216", "MAX_RAW_RESPONSE_ARTIFACT_BYTES=16777216", "MAX_RECORD_BYTES=1048576|4194304"],
+        "image_correction/test_ui/labels.py": ["_MAX_LABEL_BYTES=65536"],
+        "image_correction/test_ui/prompt_texts.py": ["_MAX_FILE_BYTES=2097152"],
+        "image_correction/test_ui/runs.py": ["_MAX_JSON_BYTES=4194304|16777216"],
+        "image_correction/test_ui/settings.py": ["MAX_CONFIG_BYTES=262144"],
+        "image_correction/test_ui/views.py": ["_MAX_SLOT_BYTES=65536"],
+        "image_correction/user_supplied_references.py": ["MAX_DISPOSITION_BYTES=1024"],
+        "image_correction/vast_flow_profile.py": ["MAX_JSON_FILE_BYTES=4194304", "MAX_SPEC_BYTES=1048576"],
+        "image_correction/vast_host.py": ["MAX_EDIT_IMAGE_BYTES=33554432", "MAX_PLACEHOLDER_BYTES=65536", "MAX_PROBE_RESPONSE_BYTES=268435456", "MAX_TOKEN_BYTES=4096", "MAX_TOOL_JSON_BYTES=1048576", "MAX_VLM_PROBE_RESPONSE_BYTES=1048576"],
+        "image_correction/vast_remote.py": ["MAX_TOOL_JSON_BYTES=1048576"],
+        "image_correction/vlm_arm.py": ["_MAX_RUN_FILE_BYTES=16777216"],
+        "image_correction/vlm_diagnostic.py": ["MAX_CASES_FILE_BYTES=262144", "MAX_CASE_IMAGE_BYTES=33554432"],
+        "image_correction/wp8_live_io.py": ["MAX_OPERATOR_OUTPUT_BYTES=65536"],
+        "image_correction/wp8_live_process.py": ["_LOG_LIMIT=9999"]
+      }
+    },
+    {
+      "class": "safety-bound",
+      "reason": "payload-count-backstop",
+      "sites": {
+        "image_correction/auto_reference_keywords.py": ["MAX_STATED_ITEMS=64"],
+        "image_correction/cold_start_probe.py": ["MAX_GENERATED_PIXELS=16777216", "MAX_GENERATED_SIDE=8192", "MAX_PARTS=16"],
+        "image_correction/config.py": ["SEMANTIC_MAX_SYNONYM_MEMBERS=8"],
+        "image_correction/correction_jobs.py": ["MAX_UNMET_REQUIREMENTS=256"],
+        "image_correction/count_reading_carrier.py": ["MAX_LEDGER_REQUIREMENTS=512", "MAX_PAYLOAD_LANGUAGES=8"],
+        "image_correction/deliverable_label.py": ["MAX_UNMET_REQUIREMENTS=256"],
+        "image_correction/edit_source_approval.py": ["MAX_ENTRIES=1000"],
+        "image_correction/editor_client.py": ["MAX_REFERENCES=64"],
+        "image_correction/editor_safetensors.py": ["MAX_TENSOR_ENTRIES=100000", "MAX_TENSOR_RANK=8"],
+        "image_correction/editor_service.py": ["MAX_REFERENCES=64"],
+        "image_correction/embedding_families.py": ["MAX_EMBEDDING_IMAGE_PIXELS=67108864"],
+        "image_correction/flux2_reference_smoke.py": ["_MAX_PROBE_SIDE=512"],
+        "image_correction/fold_order_check.py": ["MAX_ORDER_CANDIDATES=32", "MAX_ORDER_ENTITIES=32"],
+        "image_correction/followup_edit_plan.py": ["MAX_CASES=100"],
+        "image_correction/gemini_multimodal_protocol_probe.py": ["_MAX_IMAGE_PIXELS=50000000"],
+        "image_correction/generation_http_client.py": ["MAX_UNMET_REQUIREMENTS=256"],
+        "image_correction/generation_pipeline.py": ["_MAX_STORED_CAPS=128"],
+        "image_correction/generation_registry.py": ["MAX_CANDIDATES_PER_JOB=10000"],
+        "image_correction/gpu_ledger.py": ["MAX_GPU_INDEX=99"],
+        "image_correction/images_edit_endpoint.py": ["MAX_TRANSPORT_PROMPT=65536"],
+        "image_correction/images_edit_qualification.py": ["MAX_CONCURRENT_ROUNDS=8", "MAX_CPU_SAMPLES=100000", "MAX_SEED=2147483647|9223372036854775807", "_MAX_GPU_ID=99", "_MAX_INFORMATIONAL_RESPONSES=8", "_MAX_INFO_ITEMS=4096", "_MAX_INFO_NUMBER=1000000000000000.0", "_MAX_INFO_REQUEST_IDS=1024"],
+        "image_correction/knowledge_contracts.py": ["MAX_REGION_LINKS=256"],
+        "image_correction/knowledge_curator_import.py": ["MAX_RIGHTS_CLASSES=64"],
+        "image_correction/knowledge_curator_pin.py": ["PIN_MAX_CHARS=128", "SCRYPT_MAX_N=262144", "SCRYPT_MAX_P=4", "SCRYPT_MAX_R=16"],
+        "image_correction/linux_process_ownership.py": ["MAX_INHERITED_DESCRIPTORS=100", "MAX_OWNED_PROCESSES=4096"],
+        "image_correction/masking.py": ["MAX_MASK_CANDIDATES=128"],
+        "image_correction/merged_vlm_edit.py": ["MAX_TRANSPORT_PROMPT=65536"],
+        "image_correction/observation_audit.py": ["MAX_ADDED_INSTANCES=64", "MAX_EXISTING_INSTANCES=64", "MAX_PLACEMENT_GROUPS=8", "MAX_PLAN_KINDS=64"],
+        "image_correction/openai_images_editor.py": ["MAX_REFERENCES=64"],
+        "image_correction/planner_wire_schema.py": ["MAX_LEDGER_REQUIREMENTS=512"],
+        "image_correction/preservation_label_kit.py": ["MAX_INDEX_RECORDS=100000"],
+        "image_correction/preservation_metric.py": ["MAX_REPORTED_FLAGGED_TILES=64"],
+        "image_correction/prompt_segments.py": ["MAX_PATH_GROWTH=16"],
+        "image_correction/qwen21_artifacts.py": ["MAX_TENSOR_ENTRIES=100000", "MAX_TENSOR_RANK=8"],
+        "image_correction/region_replan.py": ["MAX_AVOID_TARGETS=16"],
+        "image_correction/requirement_planner.py": ["MAX_REFUSAL_PROBLEMS=8"],
+        "image_correction/resource_admission.py": ["_MAX_HOST_GPU_ID=99"],
+        "image_correction/reviewed_placement.py": ["MAX_CHECKLIST_CLAUSES=256", "MAX_STORED_ATTESTATIONS=64"],
+        "image_correction/rights_classes.py": ["MAX_RIGHTS_CLASSES=64"],
+        "image_correction/round_agreement.py": ["MAX_REQUIREMENTS_PER_CASE=64"],
+        "image_correction/sam3_process_ownership.py": ["MAX_OWNED_PROCESSES=4096"],
+        "image_correction/test_ui/runs.py": ["_MAX_IMAGES_PER_RUN=64", "_MAX_LISTED_RUNS=50"],
+        "image_correction/vast_host.py": ["MAX_PROBE_IMAGE_SIDE=2048", "MAX_PROBE_INPUT_IMAGES=16"],
+        "image_correction/vast_remote.py": ["MAX_PROBE_IMAGE_SIDE=2048", "MAX_PROBE_INPUT_IMAGES=16"],
+        "image_correction/vlm_arm.py": ["_MAX_ROLE_ROWS=12"],
+        "image_correction/vlm_gateway.py": ["_MAX_CONTENT_PARTS=256", "_MAX_MESSAGES=64"],
+        "image_correction/vlm_runtime.py": ["MAX_STOP_SEQUENCES=4"],
+        "image_correction/wp8_evaluation.py": ["MAX_CLOSURE_FILES=2048", "MAX_RECEIPTS_PER_ROW=8", "MAX_SUPPLEMENT_CASES=16"],
+        "image_correction/wp8_live_io.py": ["MAX_TELEMETRY_WORKERS=64"],
+        "image_correction/wp8_report.py": ["MAX_REPORT_VERSIONS=999"]
+      }
+    },
+    {
+      "class": "defect",
+      "reason": "smoke-threshold",
+      "sites": {
+        "image_correction/flux2_smoke.py": ["case.inside_mask_mae < 0.5", "case.outside_mask_mae > 12.0", "cases['empty'].mean_absolute_error > 12.0", "cases['full'].mean_absolute_error < 0.5"]
+      }
+    }
+  ]
+}

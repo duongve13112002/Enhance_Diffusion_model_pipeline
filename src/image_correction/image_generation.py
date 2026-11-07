@@ -39,7 +39,6 @@ from image_correction.json_depth import (
 )
 
 from .image_headers import require_single_frame_image
-from .language_tables import language_data_bindings
 from .paths import resolve_project_path
 
 GENERATIONS_PATH = "/v1/images/generations"
@@ -856,20 +855,10 @@ def implementation_files() -> tuple[Path, ...]:
 
 
 def implementation_digest() -> str:
-    """Hash the closure's code plus the language tables its readers use.
+    """Hash the closure's code (the source hashes frozen at startup)."""
 
-    A table edit changes behaviour as a source edit does, so the verified table digests of the
-    closure's consumer modules are part of the identity (the root must be configured). The
-    table digests are read live (in memory); the source hashes are the startup-frozen ones.
-    """
-
-    files, hashes = _source_scope()
-    return json_digest(
-        {
-            **hashes,
-            **language_data_bindings(path.name for path in files),
-        }
-    )
+    _, hashes = _source_scope()
+    return json_digest(hashes)
 
 
 def require_generation_evidence(

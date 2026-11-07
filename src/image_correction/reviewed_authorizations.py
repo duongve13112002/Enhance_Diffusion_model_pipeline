@@ -728,8 +728,8 @@ class ReviewedExecutionRegistry:
                 route_chain=job_route_chain(self._resolved, self._store, proposal.parent_job_id),
             )
             validate_placement_child_lineage(self._store, proposal)
-            # R3 (decision 148): authority exists only for a v2 proposal whose accept
-            # binds one complete, valid human attestation; rechecked at every resolution.
+            # R3 (decision 148): authority exists only for a proposal whose accept binds
+            # one complete, valid human attestation; rechecked at every resolution.
             resolve_attested_decision(self._store, proposal, decision)
         except (TypeError, ValueError) as error:
             raise ReviewedAuthorizationError("placement proposal binding changed") from error

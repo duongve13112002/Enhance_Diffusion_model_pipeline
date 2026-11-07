@@ -294,7 +294,7 @@ def write_settings(
 ) -> None:
     """Write the run profile from the tracked example.
 
-    The tracked example binds the merged, accepted C2 (V08). The default fixture still
+    The tracked example binds the merged, accepted C2 (V09). The default fixture still
     configures the BLOCKED branch, which the contract keeps as a fail-closed choice, so
     most phase tests use the 44-row sheet; ``blocked_c2=False`` runs the example's
     accepted branch, which has its own freeze, grounding and continuation tests.
@@ -750,9 +750,9 @@ def test_accepted_c2_freeze_binds_the_running_placement_revision(
         with pytest.raises(WP8EvaluationError, match="accepted C2 revision"):
             prepare(wp8_root)
         assert not (wp8_root / "runs/r2-editor-comparison/t1").exists()
-    monkeypatch.setattr(wp8_grounding, "c2_code_revision", lambda: "PLACEMENT_REFINE_V08")
+    monkeypatch.setattr(wp8_grounding, "c2_code_revision", lambda: "PLACEMENT_REFINE_V09")
     run = prepare(wp8_root)
-    assert run.freeze["c2_code_revision"] == "PLACEMENT_REFINE_V08"
+    assert run.freeze["c2_code_revision"] == "PLACEMENT_REFINE_V09"
     assert run.freeze["c2"]["disposition"] == "accepted"
     assert run.sheet.total == 48
     continuation = run.slot(slug("C02", SDXL, stratum="placement", phase="continuation"))
@@ -766,7 +766,7 @@ def test_accepted_c2_freeze_binds_the_running_placement_revision(
 def test_main_accepted_c2_example_freezes_without_a_double(wp8_root: Path) -> None:
     write_settings(wp8_root, blocked_c2=False)
     run = prepare(wp8_root)
-    assert run.settings.c2.accepted_revision == "PLACEMENT_REFINE_V08"
+    assert run.settings.c2.accepted_revision == "PLACEMENT_REFINE_V09"
     assert run.freeze["c2_code_revision"] == run.settings.c2.accepted_revision
     assert run.sheet.total == 48
 

@@ -2,6 +2,13 @@
  "description": "T-LANG-MODEL-FIRST language-table registry. tests/unit/test_language_table_ratchet.py scans src/image_correction for module-level containers with >= 8 alphabetic entries and requires every one to be listed here; a class other than residual-* is a justified, non-user-language table; residual-* and data-file rows count toward the ceiling the test refuses to see raised.",
  "tables": [
   {
+   "file": "src/image_correction/requirement_ledger.py",
+   "name": "RelationTypeName",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "The closed wire enum of the planner's relation_type: the model chooses a value; no word of any language maps to it in source (G7b)."
+  },
+  {
    "file": "src/image_correction/planner_schema_diagnostics.py",
    "name": "_BOUND_LABELS",
    "class": "protocol-bound",
@@ -21,55 +28,6 @@
    "class": "non-language",
    "entries": 16,
    "reason": "Export list or display label; no user-language matching."
-  },
-  {
-   "file": "src/image_correction/auto_reference_negation.py",
-   "name": "ACCENTED_NEGATORS",
-   "class": "residual-negation",
-   "entries": 9,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/auto_reference_negation.py",
-   "name": "_FUNCTION_BY_LANGUAGE",
-   "class": "residual-negation",
-   "entries": 8,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/auto_reference_negation.py",
-   "name": "_VIETNAMESE_SYLLABLE",
-   "class": "residual-negation",
-   "entries": 12,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/auto_reference_safety.py",
-   "name": "EDITOR_DENIAL_WORDS",
-   "class": "residual-negation",
-   "entries": 10,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/auto_reference_safety.py",
-   "name": "_VIETNAMESE_NUMBERS",
-   "class": "residual-count",
-   "entries": 16,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/auto_reference_safety.py",
-   "name": "_RAW_IMAGE_NOUNS",
-   "class": "residual-image-index",
-   "entries": 14,
-   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
-  },
-  {
-   "file": "src/image_correction/auto_reference_safety.py",
-   "name": "_RAW_DEIXIS",
-   "class": "residual-image-index",
-   "entries": 10,
-   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
   },
   {
    "file": "src/image_correction/automatic_review.py",
@@ -156,308 +114,21 @@
    "reason": "Export list or display label; no user-language matching."
   },
   {
-   "file": "src/image_correction/count_claims.py",
-   "name": "GRAMMARS",
-   "class": "residual-count",
-   "entries": 269,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_claims.py",
-   "name": "_JA_REMOVE",
-   "class": "residual-count",
-   "entries": 11,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_claims.py",
-   "name": "_KO_REMOVE",
-   "class": "residual-count",
-   "entries": 18,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_claims.py",
-   "name": "_KO_ADD",
-   "class": "residual-count",
-   "entries": 8,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_claims.py",
-   "name": "CHANGE_FORMS",
-   "class": "residual-count",
-   "entries": 48,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_claims.py",
-   "name": "_ONES",
-   "class": "residual-count",
-   "entries": 30,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_claims.py",
-   "name": "_PARTITIVES",
-   "class": "residual-count",
-   "entries": 17,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_VI_UNITS",
-   "class": "residual-count",
-   "entries": 9,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_ID_UNITS",
-   "class": "residual-count",
-   "entries": 9,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_RU_UNITS",
-   "class": "residual-count",
-   "entries": 12,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_RU_TEENS",
-   "class": "residual-count",
-   "entries": 10,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_RU_TENS",
-   "class": "residual-count",
-   "entries": 8,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_RU_HUNDREDS",
-   "class": "residual-count",
-   "entries": 9,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_RU_OBLIQUE",
-   "class": "residual-count",
-   "entries": 36,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_DE_UNITS",
-   "class": "residual-count",
-   "entries": 9,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_DE_TEENS",
-   "class": "residual-count",
-   "entries": 10,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_DE_TENS",
-   "class": "residual-count",
-   "entries": 8,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_ES_UNITS",
-   "class": "residual-count",
-   "entries": 9,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_ES_VEINTI",
-   "class": "residual-count",
-   "entries": 9,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_ES_HUNDREDS",
-   "class": "residual-count",
-   "entries": 8,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_PT_UNITS",
-   "class": "residual-count",
-   "entries": 11,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_PT_TO_NINETEEN",
-   "class": "residual-count",
-   "entries": 14,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_PT_TENS",
-   "class": "residual-count",
-   "entries": 8,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_PT_HUNDREDS",
-   "class": "residual-count",
-   "entries": 8,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_IT_UNITS",
-   "class": "residual-count",
-   "entries": 9,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_IT_TEENS",
-   "class": "residual-count",
-   "entries": 10,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_IT_TENS",
-   "class": "residual-count",
-   "entries": 8,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_FR_UNITS",
-   "class": "residual-count",
-   "entries": 9,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_FR_TEENS",
-   "class": "residual-count",
-   "entries": 10,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_FR_TENS",
-   "class": "residual-count",
-   "entries": 8,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "THAI_CLASSIFIERS",
-   "class": "residual-count",
-   "entries": 10,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_VI_SCALES",
-   "class": "residual-count",
-   "entries": 10,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_ID_SCALES",
-   "class": "residual-count",
-   "entries": 10,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_RU_SCALES",
-   "class": "residual-count",
-   "entries": 28,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_DE_SCALES",
-   "class": "residual-count",
-   "entries": 15,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_ES_SCALES",
-   "class": "residual-count",
-   "entries": 15,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_PT_SCALES",
-   "class": "residual-count",
-   "entries": 17,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_IT_SCALES",
-   "class": "residual-count",
-   "entries": 14,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_FR_SCALES",
-   "class": "residual-count",
-   "entries": 21,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_LEXICONS",
-   "class": "residual-count",
-   "entries": 32,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "_JA_NATIVE",
-   "class": "residual-count",
-   "entries": 11,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/count_numerals.py",
-   "name": "SUPPORTED_LANGUAGES",
-   "class": "residual-count",
-   "entries": 14,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
    "file": "src/image_correction/count_qualification.py",
    "name": "__all__",
    "class": "non-language",
-   "entries": 25,
+   "entries": 26,
    "reason": "Export list or display label; no user-language matching."
   },
   {
    "file": "src/image_correction/count_route_reading.py",
+   "name": "__all__",
+   "class": "non-language",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/count_source.py",
    "name": "__all__",
    "class": "non-language",
    "entries": 9,
@@ -567,62 +238,6 @@
    "class": "protocol-bound",
    "entries": 22,
    "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
-  },
-  {
-   "file": "src/image_correction/generation_keyword_gate.py",
-   "name": "_ACCENTED_NEVER_LIFTED",
-   "class": "residual-negation",
-   "entries": 13,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/generation_keyword_gate.py",
-   "name": "_COMPOUND_ENTRIES",
-   "class": "residual-negation",
-   "entries": 14,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/generation_keyword_gate.py",
-   "name": "_CUE_BIGRAMS",
-   "class": "residual-negation",
-   "entries": 14,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/generation_keyword_gate.py",
-   "name": "_VIETNAMESE_ACCENTED",
-   "class": "residual-negation",
-   "entries": 12,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/generation_keyword_gate.py",
-   "name": "_RUSSIAN_IMAGE",
-   "class": "residual-image-index",
-   "entries": 39,
-   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
-  },
-  {
-   "file": "src/image_correction/generation_keyword_gate.py",
-   "name": "_VIETNAMESE_DEIXIS",
-   "class": "residual-image-index",
-   "entries": 11,
-   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
-  },
-  {
-   "file": "src/image_correction/generation_keyword_gate.py",
-   "name": "_KINSHIP_FOLLOWERS",
-   "class": "residual-negation",
-   "entries": 14,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/generation_keyword_gate.py",
-   "name": "__all__",
-   "class": "non-language",
-   "entries": 8,
-   "reason": "Export list or display label; no user-language matching."
   },
   {
    "file": "src/image_correction/generation_output_size.py",
@@ -800,111 +415,6 @@
    "reason": "Export list or display label; no user-language matching."
   },
   {
-   "file": "src/image_correction/number_words.py",
-   "name": "VIETNAMESE_CARDINALS",
-   "class": "residual-count",
-   "entries": 15,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_UNIT_WORDS",
-   "class": "residual-english-vlm-reply",
-   "entries": 9,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_TEEN_WORDS",
-   "class": "residual-english-vlm-reply",
-   "entries": 10,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_TENS_WORDS",
-   "class": "residual-english-vlm-reply",
-   "entries": 8,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_ORDINAL_STEMS",
-   "class": "residual-english-vlm-reply",
-   "entries": 24,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_FUNCTION_WORDS",
-   "class": "residual-english-vlm-reply",
-   "entries": 20,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_ANCHOR_DETERMINERS",
-   "class": "residual-english-vlm-reply",
-   "entries": 8,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_ANCHOR_STOP_WORDS",
-   "class": "residual-english-vlm-reply",
-   "entries": 11,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_QUANTITY_WORDS",
-   "class": "residual-english-vlm-reply",
-   "entries": 35,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_COUNT_LEADS",
-   "class": "residual-english-vlm-reply",
-   "entries": 20,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_COUNT_MULTIPLIERS",
-   "class": "residual-english-vlm-reply",
-   "entries": 15,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_NOMINAL_FUNCTION_WORDS",
-   "class": "residual-english-vlm-reply",
-   "entries": 355,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_RELATION_PHRASES",
-   "class": "residual-english-vlm-reply",
-   "entries": 60,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_IRREGULAR_PLURALS",
-   "class": "residual-english-vlm-reply",
-   "entries": 22,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
-   "file": "src/image_correction/observation_audit.py",
-   "name": "_MEASURE_UNITS",
-   "class": "residual-english-vlm-reply",
-   "entries": 22,
-   "reason": "English function-word/numeral lexicon that parses the VLM observation reply (the reply language is fixed by the prompt, not user text); registered residual, counted by the ratchet."
-  },
-  {
    "file": "src/image_correction/observation_audit.py",
    "name": "__all__",
    "class": "non-language",
@@ -954,20 +464,6 @@
    "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
   },
   {
-   "file": "src/image_correction/reference_prompt_compiler.py",
-   "name": "_UNIT_ORDINALS",
-   "class": "residual-image-index",
-   "entries": 9,
-   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
-  },
-  {
-   "file": "src/image_correction/reference_prompt_compiler.py",
-   "name": "_TEEN_ORDINALS",
-   "class": "residual-image-index",
-   "entries": 10,
-   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
-  },
-  {
    "file": "src/image_correction/references.py",
    "name": "STANDARD_PROHIBITED_TRANSFERS",
    "class": "non-language",
@@ -980,13 +476,6 @@
    "class": "non-language",
    "entries": 28,
    "reason": "Export list or display label; no user-language matching."
-  },
-  {
-   "file": "src/image_correction/reviewed_ledger.py",
-   "name": "_STRUCTURE_NAMES",
-   "class": "residual-ledger-lexicon",
-   "entries": 45,
-   "reason": "Structure-name lexicon of the reviewed ledger; registered residual, counted by the ratchet."
   },
   {
    "file": "src/image_correction/route_a_credential_shape.py",
@@ -1164,16 +653,5 @@
    "reason": "Export list or display label; no user-language matching."
   }
  ],
- "data_files": [
-  {
-   "path": "configs/languages/keyword_gate.json",
-   "class": "data-file",
-   "reason": "Natural-language keyword-gate data moved out of source; counted so a list cannot hide in JSON."
-  },
-  {
-   "path": "configs/languages/numerals.json",
-   "class": "data-file",
-   "reason": "Natural-language numeral data moved out of source; counted so a list cannot hide in JSON."
-  }
- ]
+ "data_files": []
 }

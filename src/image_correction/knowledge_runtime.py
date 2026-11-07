@@ -68,10 +68,9 @@ class ExternalEmbeddingRuntime:
     close_timeout_seconds: float
     max_queue_requests: int
     max_total_characters: int
-    # Defaults keep this injected record constructible by the pre-R3-E2 Qwen callers; the
-    # profile schema has no defaults and the assembler passes both explicitly.
-    family: Literal["qwen3_embedding", "embeddinggemma2", "qwen3_vl_embedding"] = "qwen3_embedding"
-    prompt_owner: Literal["client", "server"] = "client"
+    # Required, like the profile schema; the assembler passes both explicitly.
+    family: Literal["qwen3_embedding", "embeddinggemma2", "qwen3_vl_embedding"]
+    prompt_owner: Literal["client", "server"]
 
     def __post_init__(self) -> None:
         # One owner per path (PM decision 1): the client formats only Qwen queries with

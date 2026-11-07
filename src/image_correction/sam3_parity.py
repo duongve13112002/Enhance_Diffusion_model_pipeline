@@ -12,6 +12,7 @@ import binascii
 import hashlib
 import io
 import json
+import math
 import os
 import sys
 import time
@@ -96,8 +97,9 @@ def run_sam3_parity(
     segmentation = resolved.settings.segmentation
     if segmentation is None or segmentation.deployment_mode != "managed_local":
         raise Sam3ParityError("SAM 3 parity requires a managed local profile")
-    if not 0 <= score_tolerance <= 1e-3:
-        raise ValueError("SAM 3 parity score tolerance must be in [0, 0.001]")
+    # The caller chooses the tolerance (no source ceiling, decision 315); the evidence records it.
+    if not math.isfinite(score_tolerance) or score_tolerance < 0:
+        raise ValueError("SAM 3 parity score tolerance must be finite and not negative")
     initialize_owned_torch_precision((segmentation.allow_tf32,), "sam3_parity")
     try:
         fixture_path = resolve_project_path(

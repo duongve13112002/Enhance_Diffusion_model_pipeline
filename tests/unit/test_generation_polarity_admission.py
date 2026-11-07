@@ -142,7 +142,6 @@ def test_no_record_means_no_decision_and_every_entity_is_excluded_unproven() -> 
         planner_settings=PLANNER,
         gate=keyword_gate(retrieval_settings()),
         max_keywords=4,
-        name_numerals="refuse",
     )
     assert extraction.candidates == ()
     assert {item.reason for item in extraction.excluded} == {"negation_scope_unproven"}

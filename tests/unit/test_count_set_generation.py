@@ -13,7 +13,6 @@ import html
 import importlib.util
 import io
 import json
-import re
 import socket
 import subprocess
 import sys
@@ -27,13 +26,27 @@ from hypothesis import strategies as st
 from PIL import Image
 from pydantic import ValidationError
 
-import image_correction.language_tables as language_tables
-from image_correction.count_qualification import load_set, read_claim, set_digest
+from image_correction.count_qualification import (
+    ClaimLabel,
+    load_set,
+    registered_label,
+    set_digest,
+)
 from image_correction.image_generation import GenerationError
 from image_correction.paths import ProjectPaths
 from tests.support.tracked_configs import copy_tracked_tree
 
 _SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+
+
+def registered(item: Any, entity: str, source: int) -> tuple[str, int]:
+    """The kind and total a ladder item registers as a /3 label (structure only, no grammar)."""
+
+    return registered_label(
+        ClaimLabel(text=item.text, kind=item.kind, expected_total=item.expected_total),
+        entity,
+        source,
+    )
 
 
 def _load(name: str, path: Path) -> Any:
@@ -216,8 +229,12 @@ def test_languages_and_claim_kinds_are_covered_and_every_claim_reads() -> None:
     assert {case.spec.language for case in cases} == {"en", "vi", "de", "fr", "es", "ja"}
     kinds: set[str] = set()
     for case in cases:
-        for claim in case.spec.claims:
-            kind, _ = read_claim(claim, case.spec.entity, case.source.planned_count)
+        ladder = gen.claim_ladder(
+            case.spec, plan.claim_forms, case.source.planned_count, case.candidate.planned_count
+        )
+        assert [item.text for item in ladder] == list(case.spec.claims)
+        for item in ladder:
+            kind, _ = registered(item, case.spec.entity, case.source.planned_count)
             kinds.add(kind)
     assert kinds == {"total", "relative"}
     gen.check_claims_readable(plan)
@@ -249,7 +266,7 @@ def test_the_eleven_edit_entries_and_their_reuse() -> None:
         (lambda d: d["cycles"][0]["images"].pop(), "below min_candidate_images"),
         (lambda d: d["cycles"][0]["images"][1].update(planned_count=3), "consecutive counts"),
         (lambda d: d["cycles"][0]["images"][2]["case"]["claims"].append("9 cups"), "claims differ"),
-        (lambda d: d["cycles"][0]["images"][2]["case"].update(language="xx"), "grammar language"),
+        (lambda d: d["cycles"][0]["images"][2]["case"].update(language="xx"), "no claim forms"),
         (
             lambda d: d["cycles"][0]["images"][2]["case"].update(entity=""),
             "String should have at least",
@@ -341,9 +358,10 @@ def test_a_total_claim_needs_a_language_with_a_total_form() -> None:
         gen.Plan.model_validate(document)
 
 
-def test_an_unreadable_claim_is_caught_by_the_grammar_check() -> None:
+def test_a_claim_that_does_not_quote_its_entity_is_caught_by_the_label_check() -> None:
     document = example_document()
-    document["claim_forms"]["en"]["total"] = "{n} {noun} on the table"
+    # A suffix glued to the noun makes the entity no whole-word quote of the claim.
+    document["claim_forms"]["en"]["total"] = "{n} {noun}ish"
     new_forms = {
         name: gen.ClaimForm.model_validate(form) for name, form in document["claim_forms"].items()
     }
@@ -356,7 +374,7 @@ def test_an_unreadable_claim_is_caught_by_the_grammar_check() -> None:
             )
             image["case"]["claims"] = [item.text for item in ladder]
     plan = gen.Plan.model_validate(document)
-    with pytest.raises(gen.PlanError, match="unreadable"):
+    with pytest.raises(gen.PlanError, match="does not quote the entity"):
         gen.check_claims_readable(plan)
 
 
@@ -410,6 +428,32 @@ def test_ladder_matches_the_documented_example() -> None:
     ]
 
 
+def test_the_words_style_spells_numbers_from_the_plans_own_table() -> None:
+    # The script holds no number word: any language's spelling is plan data, digits beyond it.
+    table = gen.ClaimForm.model_validate(
+        {**example_document()["claim_forms"]["en"], "number_words": ["nil", "uno", "duo"]}
+    )
+    ladder = gen.claim_ladder(_spec(numerals="words", claim_kinds=["total"]), {"en": table}, 2, 3)
+    assert [item.text for item in ladder] == ["duo cups", "3 cups", "4 cups"]
+    digits = gen.claim_ladder(_spec(claim_kinds=["total"]), {"en": table}, 2, 3)
+    assert [item.text for item in digits] == ["2 cups", "3 cups", "4 cups"]
+
+
+def test_a_words_case_needs_its_language_to_state_a_number_table() -> None:
+    # The example plan has `numerals: words` cases, so dropping the English table must be refused.
+    document = example_document()
+    del document["claim_forms"]["en"]["number_words"]
+    with pytest.raises(ValueError, match="no number_words table"):
+        gen.Plan.model_validate(document)
+
+
+@pytest.mark.parametrize("words", [[], [""], [" one"], ["{n}"], ["a}"]])
+def test_a_number_table_is_refused_when_empty_blank_untrimmed_or_braced(words: list[str]) -> None:
+    form = {**example_document()["claim_forms"]["en"], "number_words": words}
+    with pytest.raises(ValueError):
+        gen.ClaimForm.model_validate(form)
+
+
 def test_ladder_edges() -> None:
     zero_target = gen.claim_ladder(_spec(), forms(), 3, 0)
     assert [item.text for item in zero_target] == ["1 cups", "remove 2 cups"]
@@ -446,7 +490,7 @@ def test_every_ladder_claim_reads_back_as_the_ladder_intends(
         numerals="words" if words and language == "en" else "digits",
     )
     for item in gen.claim_ladder(spec, forms(), source, candidate):
-        assert read_claim(item.text, spec.entity, source) == (item.kind, item.expected_total)
+        assert registered(item, spec.entity, source) == (item.kind, item.expected_total)
         if item.kind == "relative":
             assert item.expected_total != source
 
@@ -456,7 +500,7 @@ def test_japanese_ladder_is_relative_only_and_readable(candidate: int, source: i
     spec = _spec(language="ja", entity="コップ", claim_kinds=["relative"])
     for item in gen.claim_ladder(spec, forms(), source, candidate):
         assert item.kind == "relative"
-        assert read_claim(item.text, spec.entity, source) == ("relative", item.expected_total)
+        assert registered(item, spec.entity, source) == ("relative", item.expected_total)
 
 
 # Counts typed by the user ---------------------------------------------------------------------
@@ -996,7 +1040,7 @@ def test_build_set_round_trips_through_load_set_and_the_digest_command(
     # With matching counts the claims equal the planned claims.
     cases = {case.case_id: case for case in gen.plan_cases(plan)}
     for case in loaded.cases:
-        assert list(case.claims) == list(cases[case.case_id].spec.claims)
+        assert [claim.text for claim in case.claims] == list(cases[case.case_id].spec.claims)
     capsys.readouterr()
     code = qualification.main(["digest", "--project-root", str(project), "--set", summary["set"]])
     out = capsys.readouterr().out
@@ -1014,9 +1058,9 @@ def test_the_true_counts_come_only_from_the_csv(reviewed: tuple[Path, Any]) -> N
     loaded = load_set(ProjectPaths(project), summary["set"])
     case = next(case for case in loaded.cases if case.case_id == "cups-05")
     assert case.candidate_count == 1
-    assert case.claims[0] == "1 tazas"  # totals 1 and 2: 0 is not a claimable total
+    assert case.claims[0].text == "1 tazas"  # totals 1 and 2: 0 is not a claimable total
     planned = next(item for item in gen.plan_cases(plan) if item.case_id == "cups-05")
-    assert list(case.claims) != list(planned.spec.claims)
+    assert [claim.text for claim in case.claims] != list(planned.spec.claims)
 
 
 def _rewrite(project: Path, plan: Any, name: str, edit: Any) -> str:
@@ -1099,7 +1143,7 @@ def test_build_set_writes_accepted_alternatives_per_image(reviewed: tuple[Path, 
     filled, first, second = _with_alternatives(project, plan, "accepted.csv", _accept_one_less)
     summary = gen.build_set(plan, ProjectPaths(project), project / filled, None)
     loaded = load_set(ProjectPaths(project), summary["set"])
-    assert loaded.schema_version == "count-verifier-set/2"
+    assert loaded.schema_version == "count-verifier-set/3"
     cases = {case.case_id: case for case in loaded.cases}
     accepted = (cases[first].candidate_count - 1,)
     assert cases[first].candidate_alternatives == accepted
@@ -1108,9 +1152,9 @@ def test_build_set_writes_accepted_alternatives_per_image(reviewed: tuple[Path, 
     assert cases[second].candidate_alternatives is None
     others = [case for case in loaded.cases if case.case_id not in {first, second}]
     assert all(c.source_alternatives is c.candidate_alternatives is None for c in others)
-    # The claims and the plain set are unchanged; only the alternatives and the schema differ.
+    # The claims and the plain set are unchanged; only the alternatives differ (one /3 form).
     plain_loaded = load_set(ProjectPaths(project), plain_set["set"])
-    assert plain_loaded.schema_version == "count-verifier-set/1"
+    assert plain_loaded.schema_version == "count-verifier-set/3"
     assert [c.claims for c in plain_loaded.cases] == [c.claims for c in loaded.cases]
     assert summary["set_sha256"] != plain_set["set_sha256"]
 
@@ -1176,20 +1220,13 @@ def test_build_set_needs_both_alternative_columns(reviewed: tuple[Path, Any]) ->
         gen.build_set(plan, ProjectPaths(project), path, None)
 
 
-def _forget_language_root(monkeypatch: pytest.MonkeyPatch) -> None:
-    # As a fresh process: no root configured and no tables loaded.
-    for name in ("_ROOT", "_KEYWORD_GATE", "_NUMERALS"):
-        monkeypatch.setattr(language_tables, name, None)
-
-
-def test_the_entry_points_read_the_project_language_tables(
-    reviewed: tuple[Path, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_the_entry_points_build_the_set_and_print_its_digest(
+    reviewed: tuple[Path, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``--build-set`` and ``digest`` load no profile, so each names the root itself."""
+    """``--build-set`` and ``digest`` load no profile and need no language data."""
 
     project, plan = reviewed
     filled = write_filled_csv(project, plan, planned_counts(plan))
-    _forget_language_root(monkeypatch)
     arguments = [
         "--project-root",
         str(project),
@@ -1200,7 +1237,6 @@ def test_the_entry_points_read_the_project_language_tables(
         filled,
     ]
     assert gen.main(arguments) == 0
-    _forget_language_root(monkeypatch)
     set_file = gen.layout_of(plan).set_file
     capsys.readouterr()
     assert qualification.main(["digest", "--project-root", str(project), "--set", set_file]) == 0
@@ -1844,53 +1880,42 @@ def test_a_gpu_exactly_at_the_threshold_still_waits() -> None:
 # Claim number agreement --------------------------------------------------------------------------
 
 
-def test_the_singular_noun_is_used_for_the_numeral_one_only() -> None:
-    spec = _spec(singular="cup")
-    texts = [item.text for item in gen.claim_ladder(spec, forms(), 3, 1)]
-    assert texts == ["1 cup", "2 cups", "remove 2 cups", "remove 1 cup"]
-    words = _spec(singular="cup", numerals="words", claim_kinds=["total"])
+def test_the_ladder_quotes_the_case_entity_for_every_numeral() -> None:
+    # No grammar reads a claim, so no singular form is derived: the entity is quoted as registered.
+    texts = [item.text for item in gen.claim_ladder(_spec(), forms(), 3, 1)]
+    assert texts == ["1 cups", "2 cups", "remove 2 cups", "remove 1 cups"]
+    words = _spec(numerals="words", claim_kinds=["total"])
     assert [item.text for item in gen.claim_ladder(words, forms(), 1, 2)] == [
-        "one cup",
+        "one cups",
         "two cups",
         "three cups",
     ]
-    added = _spec(singular="cup", claim_kinds=["relative"])
+    added = _spec(claim_kinds=["relative"])
     assert [item.text for item in gen.claim_ladder(added, forms(), 2, 3)] == [
-        "add 1 more cup",
+        "add 1 more cups",
         "add 2 more cups",
     ]
-    assert gen.claim_ladder(_spec(), forms(), 3, 1)[0].text == "1 cups"  # no singular given
 
 
-def test_a_singular_noun_is_for_english_only() -> None:
-    with pytest.raises(ValueError, match="English only"):
-        _spec(language="de", entity="Tassen", singular="Tasse")
-    with pytest.raises(ValueError):
-        _spec(singular="{cup}")
+def test_a_singular_noun_key_is_refused_as_an_extra_input() -> None:
+    with pytest.raises(ValueError, match="Extra inputs"):
+        _spec(singular="cup")
 
 
 @given(source=st.integers(0, 30), candidate=st.integers(0, 30), words=st.booleans())
-def test_every_english_singular_claim_reads_back_as_the_ladder_intends(
+def test_every_ladder_claim_registers_as_the_ladder_intends(
     source: int, candidate: int, words: bool
 ) -> None:
-    spec = _spec(singular="cup", numerals="words" if words else "digits")
+    spec = _spec(numerals="words" if words else "digits")
     for item in gen.claim_ladder(spec, forms(), source, candidate):
-        assert read_claim(item.text, spec.entity, source) == (item.kind, item.expected_total)
+        assert registered(item, spec.entity, source) == (item.kind, item.expected_total)
 
 
-def test_the_example_plan_never_says_one_with_a_plural_noun() -> None:
+def test_every_claim_of_the_example_plan_quotes_its_case_entity() -> None:
     plan = gen.Plan.model_validate(example_document())
-    english = [case for case in gen.plan_cases(plan) if case.spec.language == "en"]
-    assert english and all(case.spec.singular for case in english)
-    for case in english:
-        noun = re.escape(case.spec.entity)
+    for case in gen.plan_cases(plan):
         for claim in case.spec.claims:
-            assert re.search(rf"(?<!\d)1 {noun}|\bone {noun}", claim) is None
-    assert any(
-        re.search(rf"(?<!\d)1 {re.escape(case.spec.singular)}\b", claim)
-        for case in english
-        for claim in case.spec.claims
-    )
+            assert case.spec.entity in claim
 
 
 # Command line and listener edges -----------------------------------------------------------------

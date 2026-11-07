@@ -291,7 +291,7 @@ class AuthoritySettings(_Strict):
 class C2Settings(_Strict):
     disposition: C2Disposition
     # Artifact-bound identity of the accepted C2 contract; null when BLOCKED.
-    accepted_revision: Literal["PLACEMENT_REFINE_V08"] | None
+    accepted_revision: Literal["PLACEMENT_REFINE_V09"] | None
     # Decision 124b/127: the initial phase always runs review-required placement.
     initial_placement_policy: Literal["review_required"]
 
@@ -585,9 +585,10 @@ class ThinkingSettings(_Strict):
     def bounded(self) -> Self:
         if len(self.measured_stages) != len(set(self.measured_stages)):
             raise ValueError("thinking stages must be unique")
-        if not math.isfinite(self.max_time_ratio) or not 1.0 <= self.max_time_ratio <= 2.0:
-            # Decision 37: an enabled stage may take at most twice the thinking-off time.
-            raise ValueError("thinking max_time_ratio must be between 1 and 2")
+        if not math.isfinite(self.max_time_ratio) or self.max_time_ratio < 1.0:
+            # The profile chooses the ratio (decision 37 chose 2.0 and every profile says so);
+            # a ratio under 1 would demand a stage faster than thinking off.
+            raise ValueError("thinking max_time_ratio must be finite and at least 1")
         if self.thinking_budget_tokens >= self.max_output_tokens:
             raise ValueError("the thinking budget must stay below max_output_tokens")
         return self
@@ -941,7 +942,7 @@ class RowKey:
         }:
             raise WP8ContractError("row key fields are invalid")
         px = value["mask_dilation_px"]
-        if type(px) is not int or not 0 <= px <= 64:
+        if type(px) is not int or px < 0:
             raise WP8ContractError("row key dilation is invalid")
         for name in ("suite_id", "case_id", "editor_route_id"):
             item = value[name]

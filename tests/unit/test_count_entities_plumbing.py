@@ -16,11 +16,13 @@ from pydantic import ValidationError
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.generation_acceptance import build_generation_verification_request
+from image_correction.language_fields import CountReading
 from image_correction.observation_verify import assemble_generation_verification_payload
 from image_correction.visual_verifier import (
     VerificationRequirementInput,
     _validate_generation_output,
 )
+from tests.support.field_readings import fielded_ledger
 from tests.unit.generation_acceptance_doubles import generation_candidate
 from tests.unit.test_reviewed_ledger_simulation import _build, _envelope
 
@@ -30,6 +32,8 @@ BOUND = ("At least three horses.", 0, "horses", 0, "At least three horses")
 UNBOUND = ("Horses. At least three horses.", 0, "Horses", 1, "At least three horses")
 _MAX_RESPONSE_BYTES = 65_536
 _SATISFIED = "yes - clearly shown"
+# The planner's checked reading of "at least three" (labelled double; the words are never read).
+_AT_LEAST_THREE = CountReading("at_least", 3, None, "single", False)
 
 
 def _request(case: tuple[str, int, str, int, str] = BOUND):
@@ -44,7 +48,7 @@ def _request(case: tuple[str, int, str, int, str] = BOUND):
     return build_generation_verification_request(
         job_id="job-plumbing",
         candidate=generation_candidate(0),
-        ledger=ledger,
+        ledger=fielded_ledger(ledger, overrides={count: _AT_LEAST_THREE}),
         original_prompt=prompt,
         references=(),
         planner_provider_id="qwen",
@@ -172,12 +176,23 @@ def test_the_assembly_applies_the_entities_it_is_given() -> None:
         "other": {"evidence": "Nothing else.", "answer": "no other damage"},
     }
     texts = {"req_b": "at least 3 horses"}
-    plain = assemble_generation_verification_payload(reply, requirements=rows, count_texts=texts)
+    readings = {"req_b": _AT_LEAST_THREE}
+    plain = assemble_generation_verification_payload(
+        reply, requirements=rows, count_texts=texts, count_readings=readings
+    )
     bound = assemble_generation_verification_payload(
-        reply, requirements=rows, count_texts=texts, count_entities={"req_b": ("horses",)}
+        reply,
+        requirements=rows,
+        count_texts=texts,
+        count_entities={"req_b": ("horses",)},
+        count_readings=readings,
     )
     other = assemble_generation_verification_payload(
-        reply, requirements=rows, count_texts=texts, count_entities={"req_b": ("mugs",)}
+        reply,
+        requirements=rows,
+        count_texts=texts,
+        count_entities={"req_b": ("mugs",)},
+        count_readings=readings,
     )
     assert plain["checks"][1]["status"] == "unverifiable"
     assert bound["checks"][1]["status"] == "satisfied"

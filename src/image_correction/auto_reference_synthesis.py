@@ -89,6 +89,7 @@ from image_correction.observation_audit import (
     render_placement_prompt,
     validate_placement,
 )
+from image_correction.polarity_authority import user_span_refusal
 from image_correction.qwen_client import (
     LocalImageAttachment,
     OwnedRawResponse,
@@ -360,7 +361,14 @@ def plan_reference_edits(
     """Decide every keyword (D13 revised), synthesize edits and compose instructions."""
 
     intents = [
-        _intent(item, plan=plan, settings=settings, bundle=bundle, has_entries=has_editor_entries)
+        _intent(
+            item,
+            plan=plan,
+            ledger=ledger,
+            settings=settings,
+            bundle=bundle,
+            has_entries=has_editor_entries,
+        )
         for item in keywords
     ]
     changes = _Changes(plan.model_dump(mode="json"))
@@ -432,6 +440,7 @@ def _intent(
     item: PlannedKeyword,
     *,
     plan: AuditPlan,
+    ledger: RequirementLedger,
     settings: SynthesisSettings,
     bundle: AutoReferenceBundle | None,
     has_entries: Callable[[str], bool],
@@ -482,9 +491,18 @@ def _intent(
             return _Intent(item, "text_only", "edit_unplanned")
     if bundle is None or not has_entries(requirement_id):
         intent.refuse("no_editor_reference")
-    elif not subject_is_safe(keyword_subject(plan, requirement_id)):
+    elif not subject_is_safe(keyword_subject(plan, requirement_id)) or _user_span_unproven(
+        ledger, requirement_id
+    ):
         intent.refuse("subject_unsupported")
     return intent
+
+
+def _user_span_unproven(ledger: RequirementLedger, requirement_id: str) -> bool:
+    """True unless a planner item spans the ENTITY's text as a plain noun phrase (G4a, 589)."""
+
+    entity = next((item for item in ledger.requirements if item.id == requirement_id), None)
+    return entity is None or user_span_refusal(ledger, entity) is not None
 
 
 def _refuse_changed(intents: Sequence[_Intent], rewritten: set[str], detail: str) -> None:
@@ -957,7 +975,9 @@ def _synthesize_absent(
     decision = validate_placement(
         ledger, group, placed.value, limits, original_prompt=placement.original_prompt
     )
-    outcome = finalize_placements(grouped, (decision,), limits)
+    outcome = finalize_placements(
+        grouped, (decision,), limits, original_prompt=placement.original_prompt
+    )
     accepted = outcome.accepted()
     if len(accepted) != 1 or not received:
         item.refuse(

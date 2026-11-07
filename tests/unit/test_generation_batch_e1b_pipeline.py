@@ -30,7 +30,6 @@ from tests.unit.test_generation_batch_e1_pipeline import (
     image,
 )
 from tests.unit.test_generation_correction_stage import StubCorrector
-from tests.unit.test_generation_name_identity import NIKE
 from tests.unit.test_generation_pipeline_failures import dated
 from tests.unit.test_generation_pipeline_runtime import JOB
 from tests.unit.test_generation_pipeline_runtime import context as runtime_context
@@ -57,6 +56,7 @@ STREET_ITEMS = (
     ("negative", "without Landmark 81", [2]),
     ("entity", "Landmark 81", None),
 )
+NIKE = [("entity", "cap", None), ("identity", "Nike", [0])]
 NAMED = "A street at the harbor, Landmark 81"
 NAMED_ITEMS = (("entity", "A street at the harbor", None), ("entity", "Landmark 81", None))
 GUIDE = {"role": ReferenceRole.PLACEMENT_GUIDE, "strength": BindingStrength.SHOULD_GUIDE}

@@ -1535,3 +1535,23 @@ def test_interrupted_unload_preserves_cancellation_and_refuses_reuse(project_tmp
         fake.survive_kill = False
         owned.stop()
     assert manager.snapshot()["held_gpu_ids"] == []
+
+
+def test_managed_slot_count_has_a_floor_and_no_source_ceiling() -> None:
+    from image_correction.config import VisionSettings
+
+    # Decision 315: 16 slots was the former source ceiling; the profile chooses the count and
+    # the per-slot context rule still ties it to the context size.
+    payload = managed_vision_payload()
+    slots = int(str(payload["server_parallel_slots"]))
+    scale = 32 // slots
+    wide = VisionSettings.model_validate(
+        payload
+        | {
+            "server_parallel_slots": slots * scale,
+            "context_size": int(str(payload["context_size"])) * scale,
+        }
+    )
+    assert wide.server_parallel_slots == slots * scale
+    with pytest.raises(ValueError, match="at least 2 parallel slots"):
+        VisionSettings.model_validate(payload | {"server_parallel_slots": 1})

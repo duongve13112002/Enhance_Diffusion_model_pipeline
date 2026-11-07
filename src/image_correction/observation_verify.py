@@ -641,8 +641,8 @@ def assemble_verification_payload(
     )
     count_texts = count_texts or {}
     count_entities = count_entities or {}
-    # A key present means the row is read from the model's checked fields (a ``None`` value is no
-    # reading, so the count is unverifiable); an absent key keeps the closed text grammar.
+    # A key present means the row is read from the planner's checked fields (a ``None`` value is
+    # no reading, so the count is unverifiable); an absent key reads nothing from the words.
     count_readings = count_readings or {}
     # Missing structural evidence is unknown, never an implicit pass.
     allowed = set(schema["properties"])

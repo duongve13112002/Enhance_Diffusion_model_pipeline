@@ -51,6 +51,7 @@ from image_correction.support_assembly import (
     assemble_correction_pipeline_input,
 )
 from image_correction.support_preview import FrozenSupportPreview
+from tests.support.field_readings import plan_oracle_readings  # noqa: F401  (a fixture)
 from tests.unit.test_automatic_mint import automatic_fixture, routes_of
 from tests.unit.test_count_removal import COUNTED, PLATES, SIDE
 from tests.unit.test_count_removal_pairs import COUNT_REGION, PLATES_REGION, UniqueSam
@@ -69,6 +70,7 @@ PAIR_ITEMS = (
 )
 SINGLE_PROMPT = "two cups, cup on table"
 SINGLE_ITEMS = (("count", "two cups"), ("entity", "cups"), ("relation", "cup on table"))
+pytestmark = pytest.mark.usefixtures("plan_oracle_readings")
 # UniqueSam reports three one-pixel instances per query; each removal keeps a different one.
 PICKS = {COUNT_REGION: "c0-0", PLATES_REGION: "c1-1"}
 # test-only: the synthetic fixture's atomic-excerpt limit (the planner double and its ledger agree).

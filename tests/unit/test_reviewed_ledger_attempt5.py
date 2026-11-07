@@ -44,6 +44,7 @@ from image_correction.reviewed_ledger import (
     _json_leaves,
     _structure_tainted,
     _typed_segments,
+    _xml_leaves,
 )
 from tests.support.reviewed_fork_profile import affirmative_items, required_language_fields
 from tests.unit.test_language_fields_runtime import Judge
@@ -354,15 +355,18 @@ BOUND_CONTROLS: dict[str, tuple[str, PromptFormat, RequirementKind | None]] = {
 
 
 @pytest.mark.parametrize("name", sorted(BOUND_CONTROLS))
-def test_exact_bound_declarations_and_undeclared_paths_keep_the_proof(name: str) -> None:
+def test_only_prose_keeps_the_proof_whatever_the_structure_is_bound_to(name: str) -> None:
+    # G5i: no structure-name list is kept, so every named structure is removal-only, even one
+    # whose declaration is exact and bound; prose has no name on its path and keeps the proof.
     raw, fmt, kind = BOUND_CONTROLS[name]
     original = _envelope(raw, fmt)
     text = raw if fmt is PromptFormat.NATURAL_LANGUAGE else DENIED
     typed = _typed_for(original, text)
     assert typed.declared is kind
-    assert typed.structured
-    assert not _structure_tainted(typed)
-    if typed.segment.declared_kind is None:
+    prose = fmt is PromptFormat.NATURAL_LANGUAGE
+    assert typed.structured is prose
+    assert _structure_tainted(typed) is not prose
+    if prose:
         _full_authority(_fields_ledger(original, _all_items(original, text)), original, text)
 
 
@@ -403,21 +407,27 @@ def test_taint_words_in_value_position_are_removal_only(word: str, fmt: PromptFo
     original = _envelope(raw, fmt)
     text = f"{word} red logo"
     ledger = _fields_ledger(original, [{"segment": 0, "kind": "attribute", "excerpt": text}])
-    # Migrated from test_taint_words_in_value_position_are_removal_only: the taint-word list is
-    # deleted with the lexicon, so such a word in a value is ordinary text to the source (the
-    # structure path alone is proven here); the second reader judges what the value means.
-    _full_authority(ledger, original, text)
+    # The taint-word list is deleted with the lexicon, so such a word in a value is ordinary text
+    # to the source; the second reader judges what it means. Under a JSON key or XML tag the
+    # structure name alone leaves the value removal-only (G5i).
+    if fmt is PromptFormat.NATURAL_LANGUAGE:
+        _full_authority(ledger, original, text)
+    else:
+        _no_free_edit(ledger, original, text)
 
 
 @pytest.mark.parametrize(
     "fmt", [PromptFormat.JSON, PromptFormat.XML, PromptFormat.NATURAL_LANGUAGE]
 )
-def test_value_position_control_keeps_full_authority(fmt: PromptFormat) -> None:
+def test_value_position_control_differs_only_by_the_structure_name(fmt: PromptFormat) -> None:
     raw = _value_prompt("bright", fmt)
     original = _envelope(raw, fmt)
     text = "bright red logo"
     ledger = _fields_ledger(original, [{"segment": 0, "kind": "attribute", "excerpt": text}])
-    _full_authority(ledger, original, text)
+    if fmt is PromptFormat.NATURAL_LANGUAGE:
+        _full_authority(ledger, original, text)
+    else:
+        _no_free_edit(ledger, original, text)
 
 
 # R4-F2: a declared structured format must parse strictly; no prose fallback for authority.
@@ -558,26 +568,24 @@ def _declared_paths(draw: st.DrawFn) -> tuple[str, PromptFormat, bool, Requireme
         RequirementKind.ATTRIBUTE,
     )
 )
-def test_property_a_path_declaration_proves_only_when_exact_and_bound(
+def test_property_a_named_path_never_proves_whatever_its_declaration_is(
     case: tuple[str, PromptFormat, bool, RequirementKind | None],
 ) -> None:
-    raw, fmt, proven, kind = case
-    label = "unbound" if not proven else "undeclared" if kind is None else "bound"
+    # G5i: every drawn prompt has a structure name on its path and no name list is kept, so
+    # none proves, bound or not; the exact bound declaration is still read as the segmenter's.
+    raw, fmt, bound_or_undeclared, kind = case
+    label = "unbound" if not bound_or_undeclared else "undeclared" if kind is None else "bound"
     event(f"{fmt.value} {label}")
     original = _envelope(raw, fmt)
     try:
         typed = _typed_for(original, "red cup")
         tainted = _structure_tainted(typed)
     except ReviewedLedgerError:
-        # A refusal grants no authority; only a proven case must be admitted.
-        assert not proven, raw
+        # A refusal grants no authority either.
         return
-    if proven:
-        # Non-vacuity: an exact bound declaration (or none) keeps the proof.
-        assert not tainted, raw
+    assert tainted, raw
+    if kind is not None:
         assert typed.declared is kind, raw
-    else:
-        assert tainted, raw
 
 
 # End to end through the real fork, registration and registry paths.
@@ -860,10 +868,16 @@ def test_an_encoded_kind_attribute_gives_no_proof_even_when_the_tag_agrees() -> 
     assert typed.declared is RequirementKind.ENTITY
     assert not typed.structured
     assert _structure_tainted(typed)
-    control = _envelope(
-        '<request><entity kind="entity">red logo</entity></request>', PromptFormat.XML
-    )
-    assert _typed_for(control, DENIED).structured
+    # G5i: the named structure is unproven either way, so the binding is read at the leaf.
+    leaves = [leaf for leaf in _xml_leaves(raw) if raw[leaf.start : leaf.end] == DENIED]
+    assert len(leaves) == 1
+    assert not all(item.bound for item in leaves[0].declarations)
+    control = '<request><entity kind="entity">red logo</entity></request>'
+    (control_leaf,) = [
+        leaf for leaf in _xml_leaves(control) if control[leaf.start : leaf.end] == DENIED
+    ]
+    assert control_leaf.declarations
+    assert all(item.bound for item in control_leaf.declarations)
 
 
 def test_a_structural_leaf_the_segmenter_omits_refuses(monkeypatch: pytest.MonkeyPatch) -> None:

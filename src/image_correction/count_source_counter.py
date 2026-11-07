@@ -38,6 +38,7 @@ from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.call_limits import valid_limit
 from image_correction.count_source import (
     COUNT_SOURCE_SCHEMA,
+    ConceptBasis,
     CountSourceRecord,
     CountSourceStatus,
     SourceCounterIdentity,
@@ -170,6 +171,41 @@ def source_counter_identity(settings: RuntimeSettings) -> SourceCounterIdentity 
     return SourceCounterIdentity(kind, identity_digest(identity))
 
 
+def source_concept_basis(settings: RuntimeSettings) -> ConceptBasis | None:
+    """What method B's SAM SOURCE counter holds its English concept to (G2j), else ``None``.
+
+    The translator is the sam route identity's (provider, model and client of
+    ``count_verification.sam.concept_provider_id``, the same digest the ``sam`` route binds);
+    ``tags_required`` is the planner's ``language_fields.mode``. ``None`` for another counter, no
+    planner, or a translator that cannot be identified (no SAM record then serves).
+    """
+
+    from image_correction.count_qualification import CountQualificationError, sam_route_identity
+    from image_correction.vlm_selection import identity_digest
+
+    block = settings.count_verification
+    planner = settings.requirement_planner
+    if (
+        block is None
+        or planner is None
+        or block.relative_count.method != "cross_check"
+        or block.source_counter() != "sam"
+    ):
+        return None
+    try:
+        translator = identity_digest(sam_route_identity(settings)["concept"]["translator"])
+    except (CountQualificationError, ValueError):
+        return None
+    sam = block.sam
+    if sam is None:
+        return None
+    return ConceptBasis(
+        translator,
+        planner.language_fields.mode == "required",
+        frozenset(sam.verbatim_languages),
+    )
+
+
 def editor_count_source_references(
     settings: RuntimeSettings, support: SupportAssemblyRequest
 ) -> dict[str, int]:
@@ -192,7 +228,10 @@ def editor_count_source_references(
     except (CountQualificationError, ValueError):
         return {}
     return request_count_source_references(
-        relative_count_method(settings.count_verification), support, counter
+        relative_count_method(settings.count_verification),
+        support,
+        counter,
+        basis=source_concept_basis(settings),
     )
 
 
@@ -893,6 +932,29 @@ def verification_client_context(
     return owned
 
 
+def sam_concept_client(
+    resolved: ResolvedRuntimeSettings,
+) -> Callable[[], AbstractContextManager[Any]]:
+    """The English-concept client of every SAM use (G2j): ``count_verification.sam``'s provider.
+
+    ``local`` is the owned verification VLM; ``claude`` and ``gemini`` are the counted cloud
+    translators (decision 555, 1B), never assumed. The one factory the ``sam`` route and method
+    B's source counter share. ``ValueError`` when no concept provider is configured.
+    """
+
+    from image_correction.vlm_provider_ids import PROVIDER_LOCAL
+
+    block = resolved.settings.count_verification
+    sam = None if block is None else block.sam
+    if sam is None or sam.concept_provider_id is None:
+        raise ValueError("count_verification.sam with concept_provider_id is required")
+    if sam.concept_provider_id == PROVIDER_LOCAL:
+        return verification_client_context(resolved)
+    from image_correction.concept_provider_clients import cloud_concept_client_factory
+
+    return cloud_concept_client_factory(resolved)
+
+
 def source_counter_from_settings(resolved: ResolvedRuntimeSettings) -> SourceCounter | None:
     """The configured vlm or claude SOURCE counter under ``use: attest``, else ``None``.
 
@@ -957,6 +1019,8 @@ __all__ = [
     "editor_count_source_references",
     "parse_source_count",
     "run_counter_sources",
+    "sam_concept_client",
+    "source_concept_basis",
     "source_count_prompt_sha256",
     "source_count_user_text",
     "source_counter_from_settings",

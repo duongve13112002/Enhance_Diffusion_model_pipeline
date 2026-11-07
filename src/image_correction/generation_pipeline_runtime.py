@@ -94,6 +94,7 @@ from image_correction.generation_pipeline import (
     PromptOutcome,
     StageContext,
     StageFailureError,
+    StageReviewError,
     plan_ledger_is_trusted,
 )
 from image_correction.generation_planning import (
@@ -172,6 +173,11 @@ from image_correction.image_generation import (
 )
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.image_references import (
+    ImageReading,
+    image_reading_evidence,
+    run_image_reader,
+)
 from image_correction.knowledge_auto_bundles import AutoBundleRights
 from image_correction.merged_vlm_generation import MergedGenerationPlan, MergedGenerationStep
 from image_correction.merged_vlm_service import MergedTarget
@@ -206,6 +212,7 @@ from image_correction.requirement_planner import (
     PlannerSourceImageMissingError,
     RequirementPlannerService,
 )
+from image_correction.resources import run_non_abandonable_thread
 from image_correction.route_a_evidence import RouteAPick
 from image_correction.verifier_attestation import configured_verifier_rule, verifier_may_attest
 from image_correction.visual_verifier import VisualVerifier
@@ -351,8 +358,16 @@ class ProductionGenerationStages:
         concept_stage: ConceptSelectionStage | None = None,
         model_memory: ModelMemoryStage | None = None,
         second_reader: NegationJudgeCallable | None = None,
+        image_reader: NegationJudgeCallable | None = None,
+        image_reader_identity: Mapping[str, Any] | None = None,
     ) -> None:
         self._settings = settings
+        # Reader 2 of a model-stated image number (``language_fields.image_reader``, decision 589);
+        # None unless its mode is ``judge``. A ``judge`` profile without it sends a request with
+        # attached images to review. The identity (``reader_identity_record``) goes into the
+        # evidence of every reading.
+        self._image_reader = image_reader
+        self._image_reader_identity = image_reader_identity
         # The profile's ``language_fields.reviewed_second_reader`` judge (provider by its role, the
         # reader factory); None unless the reader mode is ``judge``.
         self._second_reader = second_reader
@@ -536,6 +551,8 @@ class ProductionGenerationStages:
             raise StageFailureError(PLANNER_UNAVAILABLE) from None
         except ValueError:
             raise StageFailureError("planner_request_invalid") from None
+        # Once, on the final ledger (a planner repair has already settled), before retrieval.
+        image_reading = await self._read_image_numbers(context, ledger)
         if merged is None:
             provider_id, model_id = _planner_identity(ledger)
         else:
@@ -585,7 +602,48 @@ class ProductionGenerationStages:
             _planner_record(ledger),
             merged,
             untrusted=untrusted,
+            image_reading=image_reading,
         )
+
+    async def _read_image_numbers(
+        self, context: StageContext, ledger: RequirementLedger
+    ) -> dict[str, Any] | None:
+        """Reader 2 of the request's image numbers; a number it does not confirm stops the job.
+
+        The attached images are the request's user references in request order. The profile's
+        ``language_fields.image_reader`` decides whether it runs (``None``: off, nothing to
+        record); a difference between reader 1 and reader 2, an ``unknown``, a failed call or a
+        missing reader ends the job ``needs_review`` before anything is retrieved or generated
+        (``StageReviewError``). Either way the evidence (``ImageReadingEvidence``, as JSON) goes
+        to the job record: on the error for a stop, on ``PlanOutcome`` for a pass.
+        """
+
+        fields = self._planner_settings.language_fields
+        if fields.image_reader.mode == "off":
+            return None
+        allow_cloud = context.submission.allow_cloud is True
+        attached = len(context.submission.user_references or ())
+
+        def read() -> ImageReading:
+            with bound_reader_request_policy(allow_cloud):
+                return run_image_reader(
+                    self._image_reader,
+                    ledger=ledger,
+                    request_text=context.submission.prompt,
+                    settings=fields.image_reader,
+                    attached_images=attached,
+                    owner_run_id=context.job_id,
+                    cancelled=context.cancelled,
+                    remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
+                )
+
+        reading = await run_non_abandonable_thread(read)
+        evidence = image_reading_evidence(
+            reading, attached_images=attached, reader=self._image_reader_identity
+        ).model_dump(mode="json")
+        if reading.review is not None:
+            raise StageReviewError(reading.review, evidence)
+        return evidence
 
     async def _plan_merged(self, context: StageContext) -> MergedGenerationPlan:
         """The merged call in place of the planner call, bound to this exact original prompt."""
@@ -1738,6 +1796,8 @@ def build_production_stages(
         count_gate=generation_count_gate(resolved),
         concept_stage=concept_stage,
         second_reader=getattr(requirement_runtime, "second_reader", None),
+        image_reader=getattr(requirement_runtime, "image_reader", None),
+        image_reader_identity=getattr(requirement_runtime, "image_reader_identity", None),
         model_memory=model_memory_stage_from_settings(
             resolved,
             stage_contexts={"verification": verification_context, "audit": audit_context},

@@ -268,7 +268,11 @@ def test_the_local_provider_reads_through_the_leased_client() -> None:
     client = LocalClient(affirm_all())
     judge = reader_judge("local", lambda: client, profile_allow_cloud=False)
     reading = run_image_reader(
-        judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
+        judge,
+        ledger=ledger_two(),
+        request_text=request_text(),
+        settings=JUDGE_ON,
+        attached_images=5,
     )
     assert (len(reading.confirmed), reading.calls, len(client.calls)) == (2, 1, 1)
     # A local reader needs no cloud admission: ``profile_allow_cloud`` is False here.
@@ -287,7 +291,11 @@ def test_the_claude_provider_reads_through_the_reader_role_and_spends_one_reader
     audit = claude_reader(tmp_path / "claude")
     judge = reader_judge("claude", audit.client_context, profile_allow_cloud=True)
     reading = run_image_reader(
-        judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
+        judge,
+        ledger=ledger_two(),
+        request_text=request_text(),
+        settings=JUDGE_ON,
+        attached_images=5,
     )
     assert (len(reading.confirmed), reading.calls) == (2, 1)
     # One row, in the reader's own window: the audit role counted nothing.
@@ -300,11 +308,19 @@ def test_the_claude_reader_window_is_a_profile_value_and_refuses_past_it(tmp_pat
     audit = claude_reader(tmp_path / "claude", limit=1)
     judge = reader_judge("claude", audit.client_context, profile_allow_cloud=True)
     first = run_image_reader(
-        judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
+        judge,
+        ledger=ledger_two(),
+        request_text=request_text(),
+        settings=JUDGE_ON,
+        attached_images=5,
     )
     assert len(first.confirmed) == 2
     second = run_image_reader(
-        judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
+        judge,
+        ledger=ledger_two(),
+        request_text=request_text(),
+        settings=JUDGE_ON,
+        attached_images=5,
     )
     # The window is spent: the second read is refused before any SDK call, nothing is confirmed.
     assert second.confirmed == {} and second.failure is not None
@@ -318,7 +334,11 @@ def test_an_audit_client_refuses_the_reader_call_and_a_reader_client_refuses_an_
     audit = claude_audit(tmp_path / "audit", [affirm_all()], configured=reader_settings())
     judge = reader_judge("claude", audit.client_context, profile_allow_cloud=True)
     reading = run_image_reader(
-        judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
+        judge,
+        ledger=ledger_two(),
+        request_text=request_text(),
+        settings=JUDGE_ON,
+        attached_images=5,
     )
     assert reading.confirmed == {} and audit.sdk_calls() == [] and audit.ledger_rows() == []
     # The reader role books only the reader call kind.
@@ -363,7 +383,11 @@ def test_the_gemini_provider_reads_through_the_reader_stage_in_either_job_mode(
     rig, context = gemini_reader(tmp_path / "gemini", affirm_all(), mode=mode)
     judge = reader_judge("gemini", context, profile_allow_cloud=True)
     reading = run_image_reader(
-        judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
+        judge,
+        ledger=ledger_two(),
+        request_text=request_text(),
+        settings=JUDGE_ON,
+        attached_images=5,
     )
     assert (len(reading.confirmed), reading.calls) == (2, 1)
     # One row, booked under the reader's own stage (never the audit's).
@@ -374,7 +398,11 @@ def test_a_gemini_audit_stage_never_books_a_reader_call(tmp_path: Path) -> None:
     rig, context = gemini_reader(tmp_path / "gemini", affirm_all(), stage="audit")
     judge = reader_judge("gemini", context, profile_allow_cloud=True)
     reading = run_image_reader(
-        judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
+        judge,
+        ledger=ledger_two(),
+        request_text=request_text(),
+        settings=JUDGE_ON,
+        attached_images=5,
     )
     assert reading.confirmed == {} and (len(rig.calls), len(rig.rows())) == (0, 0)
 
@@ -384,7 +412,11 @@ def test_a_gemini_audit_stage_never_books_a_reader_call(tmp_path: Path) -> None:
 
 def refusal(judge: Any) -> str:
     reading = run_image_reader(
-        judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
+        judge,
+        ledger=ledger_two(),
+        request_text=request_text(),
+        settings=JUDGE_ON,
+        attached_images=5,
     )
     assert reading.confirmed == {}
     return str(reading.failure)
@@ -406,7 +438,11 @@ def test_a_request_that_forbids_the_cloud_sends_nothing(tmp_path: Path) -> None:
     # The veto only withdraws: a request that allows the cloud reads as the profile says.
     with bound_reader_request_policy(True):
         reading = run_image_reader(
-            judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
+            judge,
+            ledger=ledger_two(),
+            request_text=request_text(),
+            settings=JUDGE_ON,
+            attached_images=5,
         )
     assert len(reading.confirmed) == 2
 

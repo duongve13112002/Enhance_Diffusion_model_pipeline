@@ -33,7 +33,7 @@ from enum import StrEnum
 from typing import Final, Literal
 
 # Protocol-bound parser bound, not a product limit: the reply's count field, the digit
-# reader below and the C2 count grammar read 1 to this value, so a hostile span is never
+# reader below reads 1 to this value, so a hostile span is never
 # converted into an unbounded integer. A cited numeral above it is refused by name
 # (``count_above_bound``, ``REPLY_BOUNDS``) instead of being clamped or ignored.
 COUNT_VALUE_MAX: Final = 999

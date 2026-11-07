@@ -18,23 +18,14 @@ from pydantic import ValidationError
 
 from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementKind, RequirementStatus
-from image_correction.count_claims import ClaimKind, read_change, read_claim
 from image_correction.count_observation import (
     CountBound,
     CountDirection,
     CountObservation,
-    application_change,
-    attested_change,
-    attested_total,
-    count_check_status,
     expected_total,
-    observe_count,
 )
 from image_correction.count_removal import (
     CountBinding,
-    count_bindings,
-    removal_attested,
-    stored_count_bindings,
     stored_removal_source,
 )
 from image_correction.observation_verify import (
@@ -54,6 +45,19 @@ from image_correction.visual_verifier import (
     VerificationRequirementInput,
     VisualVerificationRequest,
 )
+from tests.support.field_readings import (
+    application_change,
+    attested_change,
+    attested_total,
+    bare,
+    count_bindings,
+    count_check_status,
+    fielded_binding,
+    observe_count,
+    reading_for,
+    removal_attested,
+    stored_count_bindings,
+)
 from tests.unit.test_count_entities_plumbing import _request as generation_request
 from tests.unit.test_count_removal import T1_PROMPT, T2_PROMPT, count_plan, t1_ledger, t2_ledger
 from tests.unit.test_observation_verify import _observation_settings
@@ -65,122 +69,27 @@ CUPS = ("cups",)
 REMOVE = "Remove one of the cups"
 RELATIVE_FORM = "more or fewer than in SOURCE"
 
-# One removal of one instance per supported language; the entity is the SAM target text.
-REMOVALS = [
-    ("en", "remove one of the cups", "cups"),
-    ("vi", "xóa một trong những cốc", "cốc"),
-    ("id", "hapus satu cangkir", "cangkir"),
-    ("ru", "удали одну из чашек", "чашек"),
-    ("de", "Entferne eine der Tassen", "Tassen"),
-    ("es", "quita una de las tazas", "tazas"),
-    ("pt", "remova uma das xícaras", "xícaras"),
-    ("it", "rimuovi una delle tazze", "tazze"),
-    ("fr", "supprime une des tasses", "tasses"),
-    ("zh", "去掉其中一个杯子", "杯子"),
-    ("ja", "猫を1匹削除して", "猫"),
-    ("ko", "컵을 하나 제거해", "컵"),
-    ("th", "ลบแก้วออก 1 ใบ", "แก้ว"),
-]
-ADDITIONS = [
-    ("en", "add two more mugs", "mugs"),
-    ("vi", "thêm hai cái cốc nữa", "cốc"),
-    ("id", "tambahkan dua cangkir lagi", "cangkir"),
-    ("ru", "добавь ещё две чашки", "чашки"),
-    ("de", "Füge zwei weitere Tassen hinzu", "Tassen"),
-    ("es", "añade dos tazas más", "tazas"),
-    ("pt", "adicione mais duas xícaras", "xícaras"),
-    ("it", "aggiungi altre due tazze", "tazze"),
-    ("fr", "ajoute deux tasses de plus", "tasses"),
-    ("zh", "再加两个杯子", "杯子"),
-    ("ja", "猫をもう2匹追加して", "猫"),
-    ("ko", "컵을 두 개 더 추가해", "컵"),
-    ("th", "เพิ่มแก้วอีก 2 ใบ", "แก้ว"),
-]
-# Pre-mortem attack classes: each text has no single typed change of the bound entity.
+# The per-language removal and addition grammar tables and their tests are gone with the grammar
+# (decisions 576, 577): a change is the planner's checked reading (``test_count_observation``).
 REFUSED = [
-    ("negation", "do not remove one of the cups", "cups"),
-    ("negation", "nicht eine der Tassen entfernen", "Tassen"),
-    ("negation", "không xóa một cốc", "cốc"),
-    ("two numbers", "remove one of the two cups", "cups"),
-    ("two numbers", "remove 1 of the 2 cups", "cups"),
-    ("mixed language", "remove eine der cups", "cups"),
-    ("mixed language", "Entferne one of the Tassen", "Tassen"),
-    ("entity's own number", "remove one of the cups", "3 cups"),
-    ("zero", "remove 0 cups", "cups"),
-    ("zero", "remove zero cups", "cups"),
     ("another noun", "remove one of the mugs", "cups"),
-    ("a total", "keep one cup", "cup"),
-    ("a total", "2 cups", "cups"),
-    ("invisible tail", "remove one of the cups​", "cups"),
-    ("over the maximum", "remove 1000 cups", "cups"),
-    ("both directions", "remove one cup and add two cups", "cups"),
-    # PM decision (fail-closed): bare Vietnamese "bỏ" also means "put".
-    ("ambiguous verb", "bỏ một trong những cốc", "cốc"),
-    ("ambiguous verb", "bỏ 1 cốc", "cốc"),
-    ("ambiguous verb", "bỏ hai cốc", "cốc"),
-    # P3-c: a written "one" agrees with a noun only where the grammar can see it.
-    ("number agreement", "ein Tassen mehr", "Tassen"),
-    ("number agreement", "un vasos menos", "vasos"),
-    ("number agreement", "quita un vasos", "vasos"),
-    ("written one without a partitive", "Entferne eine Tasse", "Tasse"),
-    ("written one without a partitive", "eine Tasse mehr", "Tasse"),
+    ("entity's own number", "remove one of the cups", "3 cups"),
+    ("no numeral", "remove some of the cups", "cups"),
 ]
-# Sibling forms that still read: an unambiguous Vietnamese removal word, and a digit, whose
-# agreement no language marks.
-STILL_READ = [
-    ("vi", "bỏ đi một cốc", "cốc", -1),
-    ("vi", "bỏ bớt một cốc", "cốc", -1),
-    ("vi", "bớt đi một cốc", "cốc", -1),
-    ("vi", "xóa bỏ một cốc", "cốc", -1),
-    ("vi", "loại bỏ 2 cốc", "cốc", -2),
-    ("de", "Entferne 1 Tasse", "Tasse", -1),
-    ("es", "quita 1 vaso", "vaso", -1),
-    ("es", "quita uno de los vasos", "vasos", -1),
-    ("ru", "удали 1 чашку", "чашку", -1),
-    ("fr", "retire 1 tasse", "tasse", -1),
-]
-
-
-@pytest.mark.parametrize(("language", "text", "entity"), REMOVALS)
-def test_a_removal_reads_as_minus_one_in_every_language(
-    language: str, text: str, entity: str
-) -> None:
-    assert read_change(text, (entity,)) == -1, language
-    assert application_change(text, (entity,)) == -1, language
-
-
-@pytest.mark.parametrize(("language", "text", "entity"), ADDITIONS)
-def test_an_addition_reads_as_plus_two_in_every_language(
-    language: str, text: str, entity: str
-) -> None:
-    assert read_change(text, (entity,)) == 2, language
-    assert application_change(text, (entity,)) == 2, language
 
 
 @pytest.mark.parametrize(("attack", "text", "entity"), REFUSED)
-def test_a_text_without_one_typed_change_is_refused(attack: str, text: str, entity: str) -> None:
+def test_a_text_without_one_typed_change_of_the_bound_noun_is_refused(
+    attack: str, text: str, entity: str
+) -> None:
     assert application_change(text, (entity,)) is None, attack
 
 
-@pytest.mark.parametrize(("language", "text", "entity", "change"), STILL_READ)
-def test_an_unambiguous_sibling_form_still_reads(
-    language: str, text: str, entity: str, change: int
-) -> None:
-    assert application_change(text, (entity,)) == change, language
-
-
-@pytest.mark.parametrize(("language", "text", "entity"), REMOVALS + ADDITIONS)
-def test_a_change_text_never_reads_as_a_total(language: str, text: str, entity: str) -> None:
-    # F4 refuses a relative COUNT item by its binding (F-A4-1); this is the second wall: no
-    # change text also reads as an exact total that could attest it.
-    assert attested_total(text, (entity,)) is None, language
-
-
-def test_a_numeral_no_reader_reads_leaves_the_change_untyped() -> None:
-    # I2: the grammar folds fullwidth letters, but the numeral readers do not read them.
-    fullwidth = "remove \uff4f\uff4e\uff45 of the cups"  # "one" in fullwidth Latin letters
-    assert read_change(fullwidth, CUPS) == -1
-    assert application_change(fullwidth, CUPS) is None
+@pytest.mark.parametrize("text", ["remove one of the cups", "add two more cups"])
+def test_a_change_text_never_reads_as_a_total(text: str) -> None:
+    # F4 refuses a relative COUNT item by its binding (F-A4-1); this is the second wall: the
+    # reading of a change is no exact total that could attest it.
+    assert attested_total(text, CUPS) is None
 
 
 @pytest.mark.parametrize("entities", [(), ("cups", "mugs")])
@@ -446,8 +355,8 @@ TWO_REGIONS: dict[str, Any] = {
 
 
 def test_the_stored_plan_binds_t2_and_a_relative_count_but_not_two_regions() -> None:
-    assert stored_count_bindings(T2_STORED) == {"q1": CountBinding(CUPS, True, 1, "r1")}
-    assert stored_count_bindings(ADD_STORED) == {"q1": CountBinding(CUPS, True)}
+    assert bare(stored_count_bindings(T2_STORED)) == {"q1": CountBinding(CUPS, True, 1, "r1")}
+    assert bare(stored_count_bindings(ADD_STORED)) == {"q1": CountBinding(CUPS, True)}
     assert stored_count_bindings(TWO_REGIONS) == {}
     shared = {**T2_STORED, "edits": [{**T2_STORED["edits"][0], "requirement_ids": ["q1", "q2"]}]}
     assert stored_count_bindings(shared) == {}
@@ -489,7 +398,7 @@ def test_property_every_binding_comes_from_plan_ids(plan: dict[str, Any]) -> Non
             == -region["selection_count"]
         ]
         assert len(binders) == 1
-        assert binding == CountBinding(
+        assert bare({key: binding})[key] == CountBinding(
             (binders[0]["sam_text"],), True, binders[0]["selection_count"], binders[0]["id"]
         )
 
@@ -612,10 +521,10 @@ def test_the_audit_plan_binds_t1_to_its_entity_and_t2_to_the_sam_target() -> Non
     t2 = count_plan(t2_ledger(), T2_PROMPT)
     (removal,) = (item for item in t2.requirements if item.text == REMOVE)
     (region,) = (item for item in t2.regions if item.selection_count is not None)
-    assert count_bindings(t2) == {removal.id: CountBinding(CUPS, True, 1, region.id)}
+    assert bare(count_bindings(t2)) == {removal.id: CountBinding(CUPS, True, 1, region.id)}
     t1 = count_plan(t1_ledger(), T1_PROMPT)
     (count,) = (item for item in t1.requirements if item.kind is RequirementKind.COUNT)
-    assert count_bindings(t1) == {count.id: CountBinding(CUPS, False)}
+    assert bare(count_bindings(t1)) == {count.id: CountBinding(CUPS, False)}
     # A k the text does not read leaves the removal unbound (the edit is refused elsewhere).
     assert count_bindings(count_plan(t2_ledger(), T2_PROMPT, k=2)) == {}
 
@@ -701,7 +610,11 @@ def assemble_source(reply: dict[str, Any], **changes: Any) -> dict[str, Any]:
         "count_entities": {"q1": CUPS},
         "count_sources": frozenset({"q1"}),
     }
-    return assemble_verification_payload(reply, **(values | changes))
+    values |= changes
+    # Test-only: the planner's checked reading of each readable row text (see field_readings).
+    readings = {row[0]: reading_for(row[1]) for row in values["requirements"]}
+    values.setdefault("count_readings", {k: v for k, v in readings.items() if v is not None})
+    return assemble_verification_payload(reply, **values)
 
 
 def test_the_source_count_comes_before_the_candidate_count() -> None:
@@ -797,12 +710,13 @@ def edit_request(*rows: VerificationRequirementInput) -> VisualVerificationReque
 
 @pytest.mark.asyncio
 async def test_a_live_edit_call_asks_the_source_count_and_records_v06() -> None:
+    binding = fielded_binding(CountBinding(CUPS, True, 1), REMOVE)
     row = VerificationRequirementInput(
         requirement_id="q1",
         kind=RequirementKind.ATTRIBUTE,
         text=REMOVE,
         mandatory=True,
-        **_count_fields({"q1": CountBinding(CUPS, True, 1)}, {"q1": REMOVE}, "q1", REMOVE),
+        **_count_fields({"q1": binding}, {"q1": REMOVE}, "q1", REMOVE),
     )
     request = edit_request(row)
     reply = source_reply()
@@ -821,50 +735,3 @@ async def test_a_live_edit_call_asks_the_source_count_and_records_v06() -> None:
     (check,) = report.payload.checks
     assert check.status is SAT
     assert check.count is not None and (check.count.source, check.count.change) == (3, -1)
-
-
-@pytest.mark.parametrize(
-    ("text", "entity"),
-    [
-        ("exactly two or more mugs", "mugs"),
-        ("exactly 2 or more mugs", "mugs"),
-        ("chính xác 2 cốc trở lên", "cốc"),
-    ],
-)
-def test_an_exact_marker_with_an_open_end_reads_no_claim(text: str, entity: str) -> None:
-    # Attempt-3 P3: "exactly N or more" is never read as the lenient "at least N".
-    assert read_claim(text, (entity,)) is None
-
-
-@pytest.mark.parametrize(
-    ("text", "kind"),
-    [
-        ("three red tulips", ClaimKind.EXACT),
-        ("3 red tulips", ClaimKind.EXACT),
-        ("five red tulips", None),
-        ("at least three red tulips", None),
-    ],
-)
-def test_an_entity_that_states_a_number_binds_only_that_number(
-    text: str, kind: ClaimKind | None
-) -> None:
-    # Mutant x1: the entity's own number must equal the claim's.
-    claim = read_claim(text, ("three red tulips",))
-    assert (claim and claim.kind) == kind
-    if claim is not None:
-        assert claim.low == 3
-
-
-@pytest.mark.parametrize(
-    ("text", "entity"),
-    [
-        ("3个杯子以上", "杯子以上"),
-        ("杯子以上3个", "杯子以上"),
-        ("3匹の猫以上", "猫以上"),
-        ("3 이상 컵", "이상 컵"),
-        ("3个至少杯子", "至少杯子"),
-    ],
-)
-def test_an_entity_carrying_a_comparison_mark_reads_no_claim(text: str, entity: str) -> None:
-    # Mutant x2: a comparison mark inside the bound noun never becomes an exact count.
-    assert read_claim(text, (entity,)) is None

@@ -197,6 +197,9 @@ def adapter_config(
     cuda = device != "cpu"
     return Sam3AdapterConfig(
         allow_tf32=False,
+        instance_threshold=0.5,
+        mask_threshold=0.5,
+        max_response_bytes=128 * 1024 * 1024,
         snapshot_path=snapshot,
         device=device,
         dtype=dtype,
@@ -585,7 +588,7 @@ def variants(**changes: Any) -> VariantSettings:
     values: dict[str, Any] = {
         "singular": True,
         "plural": True,
-        "irregular_plurals": {},
+        "irregular_plurals": {"cup": "cups"},
         "oracle_nouns": {},
     }
     return VariantSettings(**{**values, **changes})
@@ -653,6 +656,8 @@ def loaded_profile(root: Path, **sections: dict[str, Any]) -> LoadedProfile:
         output="runs/sweep/dump.jsonl",
     )
     document["dump"]["variants"]["oracle_nouns"] = {}
+    # Test-only noun table: no suffix rule decides a form (decisions 576, 577).
+    document["dump"]["variants"]["irregular_plurals"]["cup"] = "cups"
     document["sweep"]["dump"] = "runs/sweep/dump.jsonl"
     document["sweep"]["phrase_policies"] = [
         item for item in document["sweep"]["phrase_policies"] if item["name"] != "oracle"

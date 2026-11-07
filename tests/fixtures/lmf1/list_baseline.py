@@ -10,7 +10,7 @@ values) are recorded in the output, not hidden here. Run with the project ``.ven
     python tests/fixtures/lmf1/list_baseline.py <project_root> <output.json>
 
 Historical (G5g): the script runs only at head c0a6e701. Later heads delete the lists it calls
-(``negation_checks``, the cue-table window keys, ``enhancer_image_indexes``), so it is not
+(``negation_checks``, the cue-table window keys, ``enhancer_image_indexes``, ``count_claims``), so it is not
 runnable there; ``baseline_c0a6e701.json`` is the frozen evidence it wrote and stays as is.
 
 The count bound-entity is the last space-separated token of the count text (the whole text minus
@@ -31,13 +31,10 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from image_correction import auto_reference_safety as ars  # noqa: E402
 from image_correction import concept_mentions as cm  # noqa: E402
-from image_correction import count_claims as cc  # noqa: E402
 from image_correction import generation_keyword_gate as gg  # noqa: E402
 from image_correction import prompt_enhancement as pe  # noqa: E402
 from image_correction import reviewed_ledger as rl  # noqa: E402
-from image_correction.language_tables import configure_language_data_root  # noqa: E402
 
-configure_language_data_root(ROOT)
 GATE = gg.KeywordGate(max_characters=80, scripts=gg.KEYWORD_SCRIPTS)
 WINDOW_ARGS = dict(
     max_words=4,
@@ -77,6 +74,9 @@ def a2_mention_plan(prompt: str) -> dict:
 
 
 def a4_claim(text: str, quote: str) -> str:
+    # Imported here: ``count_claims`` was deleted after head c0a6e701 (G2k, decisions 576, 577).
+    from image_correction import count_claims as cc
+
     if " " in text.strip():
         entity = text.strip().rsplit(" ", 1)[-1]
     else:

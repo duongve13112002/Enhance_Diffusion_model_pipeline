@@ -81,6 +81,9 @@ def descriptor(kind: PlannerProviderKind) -> PlannerProviderDescriptor:
             model_id="qwen35-2b",
             deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
             production_eligible=True,
+            structured_repair=False,
+            cloud_first=False,
+            local_runtime=True,
         )
     return PlannerProviderDescriptor(
         provider_id="gemini-fallback",
@@ -88,6 +91,9 @@ def descriptor(kind: PlannerProviderKind) -> PlannerProviderDescriptor:
         model_id="gemini-3.1-flash-lite",
         deployment_mode=PlannerDeploymentMode.CLOUD_HOSTED,
         production_eligible=True,
+        structured_repair=True,
+        cloud_first=kind is PlannerProviderKind.GEMINI,
+        local_runtime=False,
         credential_ref="gemini-service-key",
     )
 
@@ -756,6 +762,9 @@ def test_luna_is_rejected_from_production_and_external_requires_https_credential
             model_id="gpt-5.6-luna",
             deployment_mode=PlannerDeploymentMode.EXTERNAL,
             production_eligible=True,
+            structured_repair=False,
+            cloud_first=False,
+            local_runtime=False,
             endpoint="https://planner.example.test/v1",
             credential_ref="service-key",
         )
@@ -766,9 +775,78 @@ def test_luna_is_rejected_from_production_and_external_requires_https_credential
             model_id="qwen35-2b",
             deployment_mode=PlannerDeploymentMode.EXTERNAL,
             production_eligible=True,
+            structured_repair=False,
+            cloud_first=False,
+            local_runtime=True,
             endpoint="http://planner.example.test/v1",
             credential_ref="service-key",
         )
+
+
+def test_capability_fields_are_required_and_not_defaulted() -> None:
+    fields = PlannerProviderDescriptor.model_fields
+    for name in ("structured_repair", "cloud_first", "local_runtime"):
+        assert fields[name].is_required()
+    payload = descriptor(PlannerProviderKind.GEMINI).model_dump()
+    del payload["cloud_first"]
+    with pytest.raises(ValidationError, match="cloud_first"):
+        PlannerProviderDescriptor.model_validate(payload)
+
+
+def test_capability_fields_refuse_a_contradiction() -> None:
+    gemini = descriptor(PlannerProviderKind.GEMINI).model_dump()
+    local = descriptor(PlannerProviderKind.LOCAL).model_dump()
+    with pytest.raises(ValidationError, match="cloud-first planner must be cloud hosted"):
+        PlannerProviderDescriptor.model_validate({**local, "cloud_first": True})
+    with pytest.raises(ValidationError, match="local-runtime planner is not cloud first"):
+        PlannerProviderDescriptor.model_validate({**gemini, "local_runtime": True})
+    with pytest.raises(ValidationError, match="local-runtime planner is not cloud first"):
+        PlannerProviderDescriptor.model_validate({**local, "structured_repair": True})
+
+
+def _gemini_named(*, cloud_first: bool, structured_repair: bool) -> ScriptedProvider:
+    provider = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
+    provider.descriptor = PlannerProviderDescriptor.model_validate(
+        {
+            **provider.descriptor.model_dump(),
+            "cloud_first": cloud_first,
+            "structured_repair": structured_repair,
+        }
+    )
+    return provider
+
+
+def _primary_only(provider: ScriptedProvider, *, repair_attempts: int = 0) -> Any:
+    return make_requirement_planner_service(
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+        qwen=provider,
+        primary_repair_attempts=repair_attempts,
+        max_attempts=4,
+    )
+
+
+def test_primary_repair_needs_the_structured_repair_capability() -> None:
+    quiet = _gemini_named(cloud_first=True, structured_repair=False)
+    with pytest.raises(ValueError, match="structured_repair capability"):
+        _primary_only(quiet, repair_attempts=1)
+    _primary_only(_gemini_named(cloud_first=True, structured_repair=True), repair_attempts=1)
+
+
+@pytest.mark.asyncio
+async def test_the_chain_reads_cloud_first_and_not_the_provider_name() -> None:
+    # Same provider name, different stated capability: only the cloud-first one needs the
+    # request's cloud permission and ends in review without it.
+    first = _gemini_named(cloud_first=True, structured_repair=False)
+    refused = await _primary_only(first).plan(invocation("cap-first", allow_cloud=False))
+    assert first.calls == []
+    assert refused.decision is PlannerServiceDecision.NEEDS_REVIEW
+    ordinary = _gemini_named(cloud_first=False, structured_repair=False)
+    done = await _primary_only(ordinary).plan(invocation("cap-plain", allow_cloud=False))
+    assert ordinary.calls == [PlannerAttemptKind.NORMAL]
+    assert done.decision is PlannerServiceDecision.COMPLETE
 
 
 class OverlapProvider(ScriptedProvider):
@@ -1171,7 +1249,7 @@ async def test_non_default_atomic_unit_limit_changes_the_blocking_decision() -> 
     [
         ("yes", 4, "boolean"),
         (False, 0, "unit limit"),
-        (False, 65, "unit limit"),
+        # No source ceiling above 1 (decision 315): the profile value is the only bound.
         (False, True, "unit limit"),
     ],
 )

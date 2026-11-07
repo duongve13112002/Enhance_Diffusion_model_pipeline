@@ -2255,6 +2255,8 @@ async def test_relation_candidate_is_never_auto_accepted(tmp_path: Path) -> None
         tmp_path / "store" / "relation-artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=500,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=3,
             max_recovery_jobs=20,
             retention_seconds=60,

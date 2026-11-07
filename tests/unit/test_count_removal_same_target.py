@@ -28,11 +28,14 @@ from image_correction.count_removal import (
     CountRemovalError,
     CountSelectionOutcome,
     check_removals_distinct,
-    count_bindings,
 )
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.masking import combine_masks
 from image_correction.reviewed_authorizations import runtime_config_sha256
+from tests.support.field_readings import (
+    count_bindings,
+    plan_oracle_readings,  # noqa: F401  (a fixture)
+)
 from tests.support.tracked_configs import copy_tracked_tree, tracked_configs
 from tests.unit.test_count_removal import (
     COUNT_REGION,
@@ -58,6 +61,7 @@ from tests.unit.test_support_assembly import _mask
 from tests.unit.test_support_preview import settings as preview_settings
 
 ROOT = Path(__file__).resolve().parents[2]
+pytestmark = pytest.mark.usefixtures("plan_oracle_readings")
 OVERLAP = 0.5
 
 
@@ -73,18 +77,16 @@ def test_import_origin_is_the_worktree() -> None:
 @pytest.mark.parametrize(
     "first,second",
     [
-        (("Remove one cup", "cup", 1), ("Remove one of the cups", "cups", 1)),
-        (("Remove one of the cups", "cups", 1), ("Remove one cup", "cup", 1)),
-        (("Remove one person", "person", 1), ("Remove two people", "people", 2)),
-        (("Remove two children", "children", 2), ("Remove one child", "child", 1)),
-        (("Remove one mouse", "mouse", 1), ("Remove one of the mice", "mice", 1)),
-        (("Remove one knife", "knife", 1), ("Remove one of the knives", "knives", 1)),
+        (("Remove one of the cups", "cups", 1), ("Remove two of the cups", "cups", 2)),
+        (("Remove two people", "people", 2), ("Remove one of the people", "people", 1)),
+        (("Remove one cup", "cup", 1), ("Remove one of the cup", "cup", 1)),
     ],
 )
-def test_number_forms_of_one_target_merge_to_the_summed_k(
+def test_removals_of_one_named_target_merge_to_the_summed_k(
     first: tuple[str, str, int], second: tuple[str, str, int]
 ) -> None:
-    # F1: before the fix "cup" and "cups" were two removals that could select one cup.
+    # Decisions 576, 577: two removals merge when their target names are the same; another
+    # spelling ("cup" against "cups") is no merge here, the SAM instance check separates them.
     ledger, prompt = ledger_for([("attribute", first[0]), ("attribute", second[0])])
     payload = assemble(ledger, {0: proposal(first[2], first[1]), 1: proposal(second[2], second[1])})
     plan = validate_plan(payload, prompt)
@@ -101,9 +103,9 @@ def test_number_forms_of_one_target_merge_to_the_summed_k(
     assert task(plan, total + 1).selection_count == total
 
 
-def test_three_removals_merge_transitively_and_a_synonym_stays_apart() -> None:
-    # 5.1/5.2: "cup", "cups", "two cups" are one cluster; "mug" no grammar reads, so it
-    # stays its own removal and only the SAM instance check can keep it from the cups.
+def test_removals_of_one_name_merge_and_another_spelling_or_synonym_stays_apart() -> None:
+    # 5.1/5.2: the two "cups" removals are one cluster; "cup" (another spelling) and "mug" (a
+    # synonym) stay their own removals, and only the SAM instance check can keep them apart.
     items = ["Remove one cup", "Remove one of the cups", "Remove two cups", "Remove one mug"]
     ledger, prompt = ledger_for([("attribute", text) for text in items])
     payload = assemble(
@@ -121,15 +123,15 @@ def test_three_removals_merge_transitively_and_a_synonym_stays_apart() -> None:
         for item in plan.regions
         if item.selection is RegionSelection.COUNT
     ]
-    assert counted == [("cup", 4), ("mug", 1)]
+    assert counted == [("cup", 1), ("cups", 3), ("mug", 1)]
 
 
-def test_a_total_and_a_change_of_two_number_forms_refuse_by_name() -> None:
-    # 4.1: "two cups" (COUNT total of "cups") and "Remove one cup" (target "cup").
+def test_a_total_and_a_removal_of_one_named_target_refuse_by_name() -> None:
+    # 4.1: "two cups" (COUNT total of "cups") and a removal whose target is the same name.
     ledger, _ = ledger_for(
-        [("count", "two cups"), ("entity", "cups"), ("attribute", "Remove one cup")]
+        [("count", "two cups"), ("entity", "cups"), ("attribute", "Remove one of the cups")]
     )
-    payload = assemble(ledger, {0: proposal(1, "cups"), 2: proposal(1, "cup")})
+    payload = assemble(ledger, {0: proposal(1, "cups"), 2: proposal(1, "cups")})
     assert (payload["recommendation"], payload["edits"]) == ("review", [])
     assert payload["open_questions"] == [
         f"Requirement {ledger.requirements[index].id} asks for a counted removal of a "
@@ -138,37 +140,22 @@ def test_a_total_and_a_change_of_two_number_forms_refuse_by_name() -> None:
     ]
 
 
-def test_a_cluster_met_through_another_target_refuses_unless_each_text_reads_the_lead() -> None:
-    # Review F2: the first text reads the second's target ("cups"), so they meet, but the
-    # lead's SAM text is "mugs" and "Remove one of the cups" reads no removal of it: two
-    # different SAM texts never merge on a mere meeting (kills ``len(texts) >= 1``).
+def test_two_targets_of_different_names_never_merge_or_refuse_on_their_words() -> None:
+    # Decisions 576, 577: no member text is read against another's target. Different names
+    # ("mugs", "cups") are two removals; the SAM instance check separates the instances.
     ledger, _ = ledger_for(
         [("attribute", "Remove one of the cups"), ("attribute", "Remove one mug")]
     )
     payload = assemble(ledger, {0: proposal(1, "mugs"), 1: proposal(1, "cups")})
-    assert (payload["recommendation"], payload["edits"]) == ("review", [])
-    assert [item.split(" asks")[0] for item in payload["open_questions"]] == [
-        f"Requirement {ledger.requirements[index].id}" for index in (0, 1)
-    ]
+    assert payload["recommendation"] == "edit" and payload["open_questions"] == []
 
 
-def test_a_member_text_reading_an_addition_of_the_lead_never_merges() -> None:
-    # A text that reads the lead's target as a change of +2 meets it, but only removals
-    # merge: a positive change refuses by name (kills dropping ``change < 0``).
-    ledger, _ = ledger_for([("attribute", "Remove one cup"), ("attribute", "Add two more cups")])
-    payload = assemble(ledger, {0: proposal(1, "cup"), 1: proposal(2, "cups")})
-    assert (payload["recommendation"], payload["edits"]) == ("review", [])
-    assert [item.split(" asks")[0] for item in payload["open_questions"]] == [
-        f"Requirement {ledger.requirements[index].id}" for index in (0, 1)
-    ]
-
-
-def test_the_plan_validator_refuses_two_count_regions_whose_texts_read_each_other() -> None:
-    # A plan from any producer: the plates region retargeted to "cup", which the cups
-    # total "two cups" reads, is one entity counted by two removals.
+def test_the_plan_validator_refuses_two_count_regions_of_one_target_name() -> None:
+    # A plan from any producer: the plates region retargeted to "cups", the name of the cups
+    # total "two cups", is one entity counted by two removals.
     data = pair_plan().model_dump(mode="json")
     (plates,) = [item for item in data["regions"] if item["id"] == PLATES_REGION]
-    plates["sam_text"] = "cup"
+    plates["sam_text"] = "cups"
     with pytest.raises(ValidationError, match=COUNT_REMOVAL_SAME_ENTITY):
         validate_plan(data, PAIR_PROMPT)
 

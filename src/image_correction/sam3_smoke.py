@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import platform
 import sys
@@ -70,11 +71,17 @@ class _ResourceMonitor:
         pid: int,
         gpu_ids: tuple[int, ...],
         *,
-        cadence_seconds: float = 0.2,
+        cadence_seconds: float,
         owned_process_ids: Callable[[], tuple[int, ...]] = lambda: (),
     ) -> None:
-        if not 0.1 <= cadence_seconds <= 0.25:
-            raise ValueError("resource monitor cadence must be in [0.1, 0.25] seconds")
+        # The cadence is a caller value (command argument): finite and positive, no source cap.
+        if (
+            isinstance(cadence_seconds, bool)
+            or not isinstance(cadence_seconds, (int, float))
+            or not math.isfinite(cadence_seconds)
+            or cadence_seconds <= 0
+        ):
+            raise ValueError("resource monitor cadence must be a finite positive number")
         self._pid = pid
         self._gpu_ids = gpu_ids
         self._cadence_seconds = cadence_seconds
@@ -109,6 +116,10 @@ class _ResourceMonitor:
     def samples(self) -> tuple[dict[str, object], ...]:
         with self._lock:
             return tuple(self._samples)
+
+    @property
+    def cadence_seconds(self) -> float:
+        return self._cadence_seconds
 
     @property
     def stopped(self) -> bool:
@@ -182,6 +193,7 @@ def run_sam3_live_smoke(
     *,
     fixture_directory: str | Path,
     output_directory: str | Path,
+    resource_cadence_seconds: float,
     service_factory: Callable[[object], Sam3SmokeService] = sam3_service_from_settings,
 ) -> Sam3LiveSmokeResult:
     """Run declared fixture cases, then prove compatible concurrent service work."""
@@ -227,6 +239,7 @@ def run_sam3_live_smoke(
     monitor = _ResourceMonitor(
         os.getpid(),
         _gpu_ids(segmentation),
+        cadence_seconds=resource_cadence_seconds,
         owned_process_ids=owned_process_ids,
     )
     summaries: list[dict[str, object]] = []
@@ -363,7 +376,7 @@ def run_sam3_live_smoke(
         "compute_lifecycle": lifecycle,
         "service_stopped": service_stopped,
         "resource_monitor": {
-            "cadence_seconds": 0.2,
+            "cadence_seconds": monitor.cadence_seconds,
             "sample_count": len(monitor.samples),
             "thread_exited": monitor.stopped,
         },
@@ -571,7 +584,7 @@ def _failure_payload(
         "total_wall_seconds": round(time.monotonic() - total_started, 6),
         "concurrent_pair_seconds": concurrent_pair_seconds,
         "resource_monitor": {
-            "cadence_seconds": 0.2,
+            "cadence_seconds": monitor.cadence_seconds,
             "sample_count": len(monitor.samples),
             "thread_exited": monitor.stopped,
         },

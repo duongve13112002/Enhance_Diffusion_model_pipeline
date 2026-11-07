@@ -358,7 +358,8 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     resolved_settings = resolved
     store = object()
     runtime_settings = SimpleNamespace(config_sha256="c" * 64)
-    requirement_runtime = object()
+    # Test double of a RequirementAuditRuntime: no second reader (reviewed_second_reader off).
+    requirement_runtime = SimpleNamespace(second_reader=None)
     candidates = object()
     app = object()
     captured_app: dict[str, object] = {}
@@ -1000,7 +1001,8 @@ def _pre_review_budget_check(
 
     def capture_requirement(_resolved, **kwargs):
         captured.update(kwargs)
-        return object()
+        # Test double of a RequirementAuditRuntime: no second reader (reviewed_second_reader off).
+        return SimpleNamespace(second_reader=None)
 
     def capture_routes(_resolved, callbacks):
         if route_callbacks is not None:

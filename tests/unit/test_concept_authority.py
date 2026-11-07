@@ -429,7 +429,9 @@ def real_ledger(*polarities: tuple[str, Any]) -> Any:
 
     _, _, ledger = retrieved()
     if not polarities:
-        return ledger
+        # ``retrieved`` now states a polarity record (decisions 576, 589); "none asked" is a
+        # ledger without one, which proves nothing.
+        return ledger.model_copy(update={"language_fields": None})
     items = []
     for index, (word, polarity) in enumerate(polarities):
         found = requirement_named(ledger, word)

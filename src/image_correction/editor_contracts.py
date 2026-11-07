@@ -54,7 +54,10 @@ _TRANSPORT_FIELDS = ("strength", "transport_prompt", "rewritten_intent")
 
 # Artifact-bound template text of the additive rewrite section (hashed into the compiled prompt's
 # template digest). The keep lines are decision 409: a pose or layout permission that is false
-# adds its line, written by the code and never by the model.
+# adds its line, written by the code and never by the model. Registered prompt values
+# ``EDIT_TEMPLATE_VALUES_V01`` (prompts/README.md): the text is instruction to the editor model, not
+# a rule on the user's words; a changed sentence is a new revision.
+EDIT_TEMPLATE_VALUES_REVISION = "EDIT_TEMPLATE_VALUES_V01"
 REWRITTEN_INTENT_HEADING = "REWRITTEN REQUEST"
 REWRITTEN_INTENT_CLOSING = (
     "This restates the request above and adds nothing: every requirement, preservation rule "

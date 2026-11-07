@@ -1251,7 +1251,8 @@ def test_production_composition_builds_the_executor_from_bound_evidence(
     monkeypatch.setattr(
         production_module,
         "requirement_audit_runtime_from_settings",
-        lambda _resolved, **_kwargs: SimpleNamespace(),
+        # Test double of a RequirementAuditRuntime: no second reader (reviewed_second_reader off).
+        lambda _resolved, **_kwargs: SimpleNamespace(second_reader=None),
     )
     monkeypatch.setattr(
         production_module,

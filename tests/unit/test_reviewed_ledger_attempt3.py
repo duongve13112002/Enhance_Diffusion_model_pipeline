@@ -536,24 +536,15 @@ def test_absence_wordings_are_ordinary_text_to_the_source(text: str) -> None:
 
 @pytest.mark.parametrize(
     "key",
-    ["without", "no_logo", "free", "none", "zero", "nothing"],
+    ["without", "no_logo", "free", "none", "zero", "nothing", "item"],
 )
 @pytest.mark.parametrize("fmt", [PromptFormat.JSON, PromptFormat.XML])
-def test_structure_names_carry_denial_and_taint_the_segment(key: str, fmt: PromptFormat) -> None:
-    # Migrated: now under the ``required`` profile with an affirming authority, so the taint is
-    # what keeps the segment removal-only; a neutral key (control) keeps full authority.
-    def ledger_for(name: str) -> tuple[PromptEnvelope, RequirementLedger]:
-        raw = '{"' + name + '":"logo"}' if fmt is PromptFormat.JSON else f"<{name}>logo</{name}>"
-        original = _envelope(raw, fmt)
-        return original, _fields_ledger(
-            original, [{"segment": 0, "kind": "attribute", "excerpt": "logo"}]
-        )
-
-    original, ledger = ledger_for("item")
-    identifier = _requirement_id(ledger, "logo")
-    for operation in EditOperationKind:
-        _guard(ledger, original, identifier, operation, authority=AFFIRMED, settings=_fields_wide())
-    original, ledger = ledger_for(key)
+def test_every_structure_name_leaves_the_segment_removal_only(key: str, fmt: PromptFormat) -> None:
+    # G5i: no name list is kept, so a denial-looking key and a neutral one (`item`) both leave
+    # the segment removal-only even under an affirming authority.
+    raw = '{"' + key + '":"logo"}' if fmt is PromptFormat.JSON else f"<{key}>logo</{key}>"
+    original = _envelope(raw, fmt)
+    ledger = _fields_ledger(original, [{"segment": 0, "kind": "attribute", "excerpt": "logo"}])
     identifier = _requirement_id(ledger, "logo")
     _guard(
         ledger,
@@ -580,9 +571,6 @@ AFFIRMATIVE = (
     ("cốc gỗ màu đỏ", PromptFormat.NATURAL_LANGUAGE),
     (unicodedata.normalize("NFD", "cốc gỗ màu đỏ"), PromptFormat.NATURAL_LANGUAGE),
     ("红色的杯子", PromptFormat.NATURAL_LANGUAGE),
-    ('{"item":"red cup"}', PromptFormat.JSON),
-    ("<root><item>red cup</item></root>", PromptFormat.XML),
-    ("<root><item>red &amp; blue cup</item></root>", PromptFormat.XML),
 )
 
 

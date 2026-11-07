@@ -795,6 +795,8 @@ def test_sam3_live_smoke_command_is_explicit_and_reports_scheduler_evidence(
             "runs/sam3-fixtures",
             "--output-dir",
             "runs/sam3-output",
+            "--resource-cadence-seconds",
+            "0.4",
         ]
     )
 

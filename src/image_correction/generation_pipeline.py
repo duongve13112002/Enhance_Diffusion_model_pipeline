@@ -312,6 +312,8 @@ CAP_VERIFICATION_TIMEOUT: Final = "verification_timeout"
 _CALLER_ENHANCED_MODES: Final = frozenset({"caller_supplied", "caller_or_vlm"})
 # Protocol-bound: bound of one reason code (the store's own pattern).
 _CODE = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
+# Protocol-bound: the job-record key of reader 2's image-number evidence (``ImageReadingEvidence``).
+IMAGE_READING_RECORD_KEY: Final = "image_reading"
 # Protocol-bound: the priority of a stage queued for a heavy slot (lower is admitted first).
 # The enhancer (a managed VLM that the generator cannot share a small GPU with) is admitted
 # before every queued stage and never waits behind a generation, which may hold the slot for
@@ -359,6 +361,21 @@ class StageFailureError(RuntimeError):
         self.code = code if _CODE.fullmatch(code) is not None else "stage_failed"
         # Payload-free diagnosis the stage wants kept with the failed job (for example the
         # planner attempt outcomes); stored under ``failure_evidence`` in the job record.
+        self.evidence = dict(evidence) if evidence else None
+
+
+class StageReviewError(RuntimeError):
+    """A stage stopped the job for review before any candidate exists (decision 590, 3A).
+
+    ``code`` becomes the reason code of a ``needs_review`` job: nothing is generated, the request
+    waits for a person. No cap or deadline is added here; the job simply ends in that state.
+    """
+
+    def __init__(self, code: str, evidence: Mapping[str, Any] | None = None) -> None:
+        super().__init__(code)
+        self.code = code if _CODE.fullmatch(code) is not None else "stage_review"
+        # Payload-free evidence of why the stage stopped (for example the image reading), kept
+        # in the job record under ``image_reading`` by ``_run``.
         self.evidence = dict(evidence) if evidence else None
 
 
@@ -886,6 +903,10 @@ class PlanOutcome:
     # ledger is trusted, the path is off, or for a resumed plan, whose retrieval is never re-run).
     # ``keyword_set`` is then this plan's candidate set, judged inside the retrieval stage.
     untrusted: UntrustedRetrievalPlan | None = None
+    # B7b: reader 2's evidence of the request's image numbers (``ImageReadingEvidence`` as JSON;
+    # ``None`` while ``language_fields.image_reader`` is off and for a resumed plan, whose record
+    # already holds it). A stopped reading never reaches here: ``StageReviewError`` carries it.
+    image_reading: Mapping[str, Any] | None = None
 
     @property
     def ledger_trusted(self) -> bool:
@@ -1432,6 +1453,7 @@ def _incident_terminal(
     failure: str | None,
     candidates: int,
     unverified: str | None = None,
+    review: str | None = None,
 ) -> tuple[GenerationJobState, str]:
     """Terminal state of a run that ended without a verdict (never ``completed``)."""
 
@@ -1439,6 +1461,9 @@ def _incident_terminal(
         return GenerationJobState.CANCELLED, "cancelled_by_caller"
     if shutdown:
         return GenerationJobState.FAILED, "interrupted"
+    if review is not None and failure is None:
+        # A stage stopped the job for a person before any candidate (``StageReviewError``).
+        return GenerationJobState.NEEDS_REVIEW, review
     if failure is not None:
         return GenerationJobState.FAILED, failure
     if unverified is not None:
@@ -3399,6 +3424,7 @@ class GenerationPipelineService:
     async def _run(self, run: _Run, resume: _ResumePoint | None = None) -> None:
         failure: str | None = None
         unverified: str | None = None
+        review: str | None = None
         cancelled = False
         superseded = False
         try:
@@ -3414,6 +3440,10 @@ class GenerationPipelineService:
             run.caps.add(CAP_DEADLINE)
         except _UnverifiedError as error:
             unverified = error.reason
+        except StageReviewError as error:
+            review = error.code
+            if error.evidence is not None:
+                run.record[IMAGE_READING_RECORD_KEY] = error.evidence
         except _StageOverrunError as error:
             # A stage with no softer rule of its own: failed, never timed out (F1).
             failure = f"{error.stage}_timeout"
@@ -3449,6 +3479,7 @@ class GenerationPipelineService:
             and not cancelled
             and failure is None
             and unverified is None
+            and review is None
             and not run.deadline_hit
             and run.job_id not in self._concluding
         ):
@@ -3465,6 +3496,7 @@ class GenerationPipelineService:
                 cancelled=cancelled,
                 deadline=run.deadline_hit,
                 unverified=unverified,
+                review=review,
             )
 
     async def _execute(self, run: _Run, resume: _ResumePoint | None = None) -> None:
@@ -3521,6 +3553,8 @@ class GenerationPipelineService:
                 run.record["planner_evidence"] = dict(plan.evidence)
                 # Decision 296e: who authored the final ledger and, if untrusted, why.
                 run.record["planner_attribution"] = plan.evidence.get("attribution")
+            if plan.image_reading is not None:
+                run.record[IMAGE_READING_RECORD_KEY] = dict(plan.image_reading)
             if plan.merged is not None:
                 # R3-MERGED-VLM: the stage observation (closed codes, counts, seconds) and the
                 # received reply texts the evidence digests name (purged with the prompts).
@@ -5554,6 +5588,7 @@ class GenerationPipelineService:
         deadline: bool = False,
         shutdown: bool = False,
         unverified: str | None = None,
+        review: str | None = None,
     ) -> None:
         state, reason = _incident_terminal(
             cancelled=cancelled,
@@ -5562,6 +5597,7 @@ class GenerationPipelineService:
             failure=failure,
             candidates=len(run.candidates),
             unverified=unverified,
+            review=review,
         )
         update: dict[str, Any] = {
             **run.record,

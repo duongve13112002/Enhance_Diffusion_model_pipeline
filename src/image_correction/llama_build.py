@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -61,12 +62,15 @@ class LlamaBuildConfig:
             raise ValueError("llama.cpp build platform is invalid")
         if type(self.allow_network) is not bool:
             raise ValueError("llama.cpp network permission must be boolean")
-        if type(self.parallel_jobs) is not int or not 1 <= self.parallel_jobs <= 64:
+        # No source ceiling on build jobs or the build deadline (decision 315): the profile
+        # sizes both to the build host.
+        if type(self.parallel_jobs) is not int or self.parallel_jobs < 1:
             raise ValueError("llama.cpp build parallelism is invalid")
         if (
             isinstance(self.timeout_seconds, bool)
             or not isinstance(self.timeout_seconds, (int, float))
-            or not 30 <= self.timeout_seconds <= 7_200
+            or not math.isfinite(self.timeout_seconds)
+            or self.timeout_seconds <= 0
         ):
             raise ValueError("llama.cpp build timeout is invalid")
         if self.platform.accelerator not in {

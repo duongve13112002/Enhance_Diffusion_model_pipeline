@@ -287,6 +287,7 @@ editor:
       algorithm_revision: qwen21-raw-template-rope-sglang-v1
       max_prompt_tokens: 2048
       condition_resolution: null
+      condition_size_policy: runtime_default
     # N030: the SGLang Qwen-Image-2.1 input validation stage requires height and width
     # divisible by 32. Violating sources are refused before transport, never resized.
     source_size_multiple: 32
@@ -693,6 +694,11 @@ count_verification:
   sam:
     max_count: 127
     timeout_seconds: 300.0
+    verbatim_languages: [en]  # claims wholly in these tags are sent as written (SAM takes English)
+    concept_timeout_seconds: 30.0  # the English-concept call: SAM takes English only (G2j)
+    concept_copy_max_distance: 1  # entity_copy_v2 edit distance
+    concept_provider_id: local  # local | claude | gemini
+    concept_max_calls_per_job: null  # null = unlimited (decision 457)
 correction:
   # Decision 378: a job with no trusted plan may still try one best-effort editor call.
   # Declared in every profile; takes effect with R3-ALWAYS-IMAGE B3b-2.
@@ -859,6 +865,9 @@ correction:
     max_identity_reference_images: 2
     judge_provider_id: local
     judge_max_calls_per_job: null  # gemini reference_judge calls per job; null = unlimited (window ledger still caps)
+    negation_judgement:  # clause proof: ledger = planner item polarity, vlm = one VLM call
+      mode: ledger
+      timeout_seconds: null
     # Plan synthesis (attempt 2, T1): a present-but-wrong keyword without a planned
     # edit gets one system-composed edit of this operation. Absent-object ADD
     # synthesis stays off until the A5 evaluation compares it on and off (user
@@ -1062,7 +1071,6 @@ generation_pipeline:
       [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
       malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
       armenian, gurmukhi]
-    name_numerals: record_match
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that

@@ -49,6 +49,9 @@ DESCRIPTOR = PlannerProviderDescriptor(
     model_id="qwen35-2b",
     deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
     production_eligible=True,
+    structured_repair=False,
+    cloud_first=False,
+    local_runtime=True,
 )
 CONCEPTS_CLIENT: dict[str, Any] = {
     "base_url": "http://127.0.0.1:8070",

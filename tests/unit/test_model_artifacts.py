@@ -1369,6 +1369,15 @@ def test_github_release_downloader_streams_exact_verified_asset(
     ]
 
 
+def test_github_release_downloader_timeout_has_no_source_ceiling() -> None:
+    # Decision 315: the former one-hour ceiling is gone; only a non-finite or non-positive
+    # value is refused.
+    assert GitHubReleaseDownloader("b123", timeout_seconds=7_200.0).timeout_seconds == 7_200.0
+    for invalid in (0, -1.0, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="download timeout"):
+            GitHubReleaseDownloader("b123", timeout_seconds=invalid)  # type: ignore[arg-type]
+
+
 def test_github_release_downloader_rejects_unapproved_redirect(
     project_tmp: Path,
 ) -> None:

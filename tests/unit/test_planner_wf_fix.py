@@ -950,15 +950,15 @@ def test_the_prompt_states_the_enforced_rules_in_short_sentences() -> None:
         # V20 (decision 547): the new sentence, then each condensed rule's kept wording.
         "A count, event or relation about quoted identity text has no entity: omit depends_on",
         "the change its excerpt asks for, from the prompt's own words",
-        "A negative item normally means absence (no X, without X, never X)",
-        "an existing thing removed or swapped",
+        "A negative item normally means absence",
+        "an existing thing removed or swapped (any language)",
         # V21 (decision 554) condensed the targets, array and absence wording, whose rules
         # these fragments keep. V22 (decision 561): the flag also sits on the event item that
         # is the edit order itself, never on a depicted action, relation or new item.
         "on its negative item and on the event that is the order itself",
         "never on a depicted action, relation or new item",
-        "('change X into Y' = flagged negative X, flagged event 'change', normal Y)",
-        "never for plain absence, keeping something",
+        "(an order turning X into Y = flagged negative X, flagged order event, normal Y)",
+        "plain absence, keeping something",
         "Targets must be existing, distinct entity items; no cycles",
         "Written text is copied exactly, one text per item",
         "Split longer phrases at word boundaries into consecutive excerpts",
@@ -1027,9 +1027,10 @@ PROFILES = committed_profiles()
 # V19 was 3705 bytes with 25 bytes of headroom; V20 adds 21 bytes; V21 (decision 554) adds the
 # flag clause and condenses other wording to the same size; V22 (decision 561) extends the flag
 # to the event that is the edit order and condenses six more bytes (headroom 10). The names
-# keep their V19 prefix.
-V19_SYSTEM_BYTES = 3720
-V19_HEADROOM_BYTES = 10
+# keep their V19 prefix. G7d removed the English cue example words in the same revision
+# (67 bytes less, headroom 77).
+V19_SYSTEM_BYTES = 3653
+V19_HEADROOM_BYTES = 77
 
 
 def test_every_committed_profile_with_a_planner_is_covered_by_the_headroom_test() -> None:

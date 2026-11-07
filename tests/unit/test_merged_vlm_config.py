@@ -284,7 +284,7 @@ def test_the_block_accepts_mode_on_and_derives_the_stage_budget_from_three_keys(
     assert wider.stage_seconds(0.5) == 2 * 7.5 + 1.5 + 0.5
 
 
-def test_a_runtime_profile_accepts_mode_on_with_the_word_list_judge() -> None:
+def test_a_runtime_profile_accepts_mode_on_with_the_ledger_judge() -> None:
     settings = RuntimeSettings.model_validate(_on(_payload("configs/dev.yaml")))
 
     assert settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
@@ -300,7 +300,7 @@ def test_a_runtime_profile_refuses_mode_on_next_to_the_vlm_negation_judge() -> N
     RuntimeSettings.model_validate(
         _on(
             _with_references(
-                reference_block(negation_judgement={"mode": "word_list", "timeout_seconds": None})
+                reference_block(negation_judgement={"mode": "ledger", "timeout_seconds": None})
             )
         )
     )

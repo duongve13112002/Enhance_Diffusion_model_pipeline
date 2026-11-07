@@ -30,6 +30,7 @@ from count_qualification_doubles import (
     ScriptedVerifier,
     bound_settings,
     cups_case,
+    label,
     qualified_route,
     suite_route,
     with_block,
@@ -68,6 +69,7 @@ from image_correction.count_observation import (
 from image_correction.count_qualification import (
     KIND_REVISIONS,
     SET_SCHEMA,
+    SET_SCHEMA_LABELLED,
     UNREGISTERED_SHA256,
     AcceptedMatch,
     AgreementReading,
@@ -86,7 +88,6 @@ from image_correction.count_qualification import (
     TrialRow,
     load_report,
     load_set,
-    read_claim,
     report_bytes_bound,
     report_digest,
     route_differences,
@@ -125,7 +126,7 @@ def registered(
 ) -> tuple[CountVerifierSet, dict[str, tuple[int, int]]]:
     truth = write_case_images(root, documents)
     count_set = CountVerifierSet.model_validate(
-        {"schema_version": SET_SCHEMA, "set_id": "test-set", "cases": documents}
+        {"schema_version": SET_SCHEMA_LABELLED, "set_id": "test-set", "cases": documents}
     )
     return count_set, truth
 
@@ -198,13 +199,13 @@ def test_the_example_set_is_refused_until_the_user_registers_its_digests() -> No
         load_set(ProjectPaths(ROOT), EXAMPLE_SET)
 
 
-def test_the_registered_example_reads_every_claim_with_the_production_readers() -> None:
+def test_the_registered_example_carries_every_claim_label_as_registered() -> None:
     trials = CountVerifierSet.model_validate(registered_example()).trials()
     assert {(t.case_id, t.claim): (t.kind, t.expected_total, t.positive) for t in trials} == {
         ("en-cups-001", "2 cups"): ("total", 2, False),
         ("en-cups-001", "3 cups"): ("total", 3, True),
         ("en-cups-001", "4 cups"): ("total", 4, False),
-        ("en-cups-001", "add one more cup"): ("relative", 3, True),
+        ("en-cups-001", "add one more to the cups"): ("relative", 3, True),
         ("en-cups-001", "add two more cups"): ("relative", 4, False),
         ("de-tassen-001", "2 Tassen"): ("total", 2, False),
         ("de-tassen-001", "3 Tassen"): ("total", 3, True),
@@ -218,33 +219,57 @@ def test_the_registered_example_reads_every_claim_with_the_production_readers() 
 
 
 @pytest.mark.parametrize(
-    "claim",
+    ("claim", "message"),
     [
-        "about 3 cups",
-        "3 or 4 cups",
-        "a couple of cups",
-        "some cups",
-        "3 plates",
-        # Decision 278: the exact total grammar is closed; this form is not one of it.
-        "2 cốc",
+        # A claim that does not quote the case's entity is not a claim about it.
+        (label("3 plates", "total", 3), "does not quote the entity"),
+        # A relative claim never names the SOURCE total itself.
+        (label("add 0 more cups", "relative", 2), "other than it"),
+        # A plain text among labels is a mixed case.
+        ("3 cups more", "all texts or all labelled"),
     ],
 )
-def test_a_claim_the_application_cannot_read_refuses_the_set(claim: str) -> None:
+def test_a_claim_without_a_registered_label_refuses_the_set(claim: Any, message: str) -> None:
     document = registered_example()
     document["cases"][0]["claims"].append(claim)
-    with pytest.raises(ValidationError, match="reads as neither"):
+    with pytest.raises(ValidationError, match=message):
+        CountVerifierSet.model_validate(document)
+
+
+def test_a_plain_text_set_is_refused_because_no_grammar_reads_its_claims() -> None:
+    # Decisions 576, 577: a /1 set's plain texts were labelled by a per-language grammar that is
+    # gone; the user registers each claim's kind and total as a /3 label instead.
+    document = registered_example()
+    document["schema_version"] = SET_SCHEMA
+    for case in document["cases"]:
+        case["claims"] = [item["text"] for item in case["claims"]]
+    with pytest.raises(ValidationError, match="plain text"):
         CountVerifierSet.model_validate(document)
 
 
 @pytest.mark.parametrize(
     ("claims", "missing"),
     [
-        (["2 cups", "3 cups", "add one more cup", "add two more cups"], "total claims miss"),
-        (["3 cups", "4 cups", "2 cups", "add one more cup"], "relative claims miss"),
+        (
+            [
+                label("2 cups", "total", 2),
+                label("3 cups", "total", 3),
+                label("add one more to the cups", "relative", 3),
+                label("add two more cups", "relative", 4),
+            ],
+            "total claims miss",
+        ),
+        (
+            [
+                *(label(f"{n} cups", "total", n) for n in (2, 3, 4)),
+                label("add one more to the cups", "relative", 3),
+            ],
+            "relative claims miss",
+        ),
     ],
 )
 def test_every_kind_a_case_uses_probes_n_minus_one_n_and_n_plus_one(
-    claims: list[str], missing: str
+    claims: list[Any], missing: str
 ) -> None:
     document = registered_example()
     document["cases"][0]["claims"] = claims
@@ -481,7 +506,7 @@ def test_one_candidate_image_belongs_to_one_case(project_tmp: Path, share: str) 
         second["source_sha256"] = f"{7:064x}"
     with pytest.raises(ValidationError, match="register one CANDIDATE image"):
         CountVerifierSet.model_validate(
-            {"schema_version": SET_SCHEMA, "set_id": "dup", "cases": documents}
+            {"schema_version": SET_SCHEMA_LABELLED, "set_id": "dup", "cases": documents}
         )
 
 
@@ -492,7 +517,7 @@ def test_a_source_image_may_serve_several_cases(project_tmp: Path) -> None:
     documents[1]["source_image"] = documents[0]["source_image"]
     documents[1]["source_sha256"] = documents[0]["source_sha256"]
     count_set = CountVerifierSet.model_validate(
-        {"schema_version": SET_SCHEMA, "set_id": "shared-source", "cases": documents}
+        {"schema_version": SET_SCHEMA_LABELLED, "set_id": "shared-source", "cases": documents}
     )
     assert len({trial.candidate_sha256 for trial in count_set.trials()}) == 2
 
@@ -697,10 +722,13 @@ def test_a_row_attests_only_a_satisfied_typed_reading_of_its_own_total(
     else:
         assume(expected > source)
         claim = f"add {expected - source} more cups"
-    assert read_claim(claim, "cups", source) == (kind, expected)
     trial = Trial("c", 0, "en", "cups", claim, kind, expected, true_total, source, "f" * 64)
+    # The registered label is the checked reading (no word of the claim is read).
+    checked = trial.reading
     if kind == "total":
-        reading = observe_count(claim, CountBound.EXACT, expected, observed, ("cups",))
+        reading = observe_count(
+            claim, CountBound.EXACT, expected, observed, ("cups",), fields=True, reading=checked
+        )
     else:
         reading = observe_count(
             claim,
@@ -709,6 +737,8 @@ def test_a_row_attests_only_a_satisfied_typed_reading_of_its_own_total(
             observed,
             ("cups",),
             source=reading_source,
+            fields=True,
+            reading=checked,
         )
     attested, false, exact, unverifiable = row_flags(trial, status, reading)
     if attested:
@@ -1375,7 +1405,10 @@ def test_the_report_bound_grows_by_each_text_bytes_once_per_place_it_is_written(
     grown = extra.encode("utf-8")
     if field == "claim":
         victim = in_case[0]
-        case["claims"] = [text + extra if text == victim.claim else text for text in case["claims"]]
+        case["claims"] = [
+            item | {"text": item["text"] + extra} if item["text"] == victim.claim else item
+            for item in case["claims"]
+        ]
         edited = [
             replace(item, claim=item.claim + extra) if item is victim else item for item in trials
         ]
@@ -1882,7 +1915,7 @@ def test_the_script_refuses_a_set_with_unencodable_text_by_field(
     assert (
         script.main(["--project-root", str(project_tmp), "digest", "--set", "data/set.json"]) == 2
     )
-    assert json.loads(capsys.readouterr().err)["error"].endswith("at cases.0.claims.0")
+    assert json.loads(capsys.readouterr().err)["error"].endswith("at cases.0.claims.0.text")
 
 
 def test_bound_settings_helper_binds_a_real_report(project_tmp: Path) -> None:

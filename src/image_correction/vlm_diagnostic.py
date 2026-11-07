@@ -46,7 +46,7 @@ from image_correction.config import (
     VLM_DIAGNOSTIC_STAGES,
     VlmDiagnosticSettings,
 )
-from image_correction.count_observation import application_change
+from image_correction.count_observation import change_of
 from image_correction.gemini_call_ledger import (
     GeminiBudgetExhaustedError,
     GeminiCallLedger,
@@ -58,6 +58,7 @@ from image_correction.gemini_client_pin import pinned_gemini_client_from_options
 from image_correction.gemini_flash_lite_planner import GEMINI_PLANNER_RUNTIME_REVISION
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.language_fields import ledger_count_readings
 from image_correction.observation_audit import (
     OBSERVATION_AUDIT_OBSERVE_REVISION,
     parse_observations,
@@ -1717,11 +1718,18 @@ def verification_stage(
         and item.depends_on
         and all(target in entity_texts for target in item.depends_on)
     }
+    readings = ledger_count_readings(ledger)
     count_sources = frozenset(
         item.id
         for item in ledger.requirements
         if item.id in count_entities
-        and application_change(item.text, count_entities[item.id]) is not None
+        and change_of(
+            item.text,
+            count_entities[item.id],
+            fields=item.id in readings,
+            reading=readings.get(item.id),
+        )
+        is not None
     )
     goals = tuple(preservation_goals)
     rows = tuple((text, True, kinds[identifier]) for identifier, text in requirements)

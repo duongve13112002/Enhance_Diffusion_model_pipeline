@@ -61,6 +61,7 @@ from image_correction.generation_verifier_route import (
 )
 from image_correction.verification_contracts import verification_trust
 from image_correction.visual_verifier import VisualVerifierError
+from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT, USD_CALL
@@ -119,7 +120,8 @@ RECORD_KEYS = {
 def verifier_payload() -> dict[str, Any]:
     """dev + the arm overlay + an enabled generation pipeline + the Claude verifier."""
 
-    raw = arm_overlaid("dev")
+    # A cloud verifier stack runs method B off: the local concept call has no local VLM (G2k).
+    raw = relative_unverified(arm_overlaid("dev"))
     pipeline = raw["generation_pipeline"]
     pipeline["enabled"] = True
     pipeline["generators"]["flux2-klein"]["client"]["request"]["mode"] = "qualification"
@@ -161,7 +163,8 @@ def test_the_tracked_verifier_overlay_on_the_arm_profile_loads_and_names_window_
     )
     assert "schema_version" not in overlay and "profile" not in overlay
     assert set(overlay) == {"verification", "claude", "count_verification"}
-    raw = merged(raw, overlay)
+    # The overlay is byte-pinned and its 439 window cannot grant sam_concept: method B is off.
+    raw = relative_unverified(merged(raw, overlay))
     pipeline = raw["generation_pipeline"]
     pipeline["enabled"] = True
     pipeline["generators"]["flux2-klein"]["client"]["request"]["mode"] = "qualification"
@@ -791,10 +794,12 @@ def test_a_gate_whose_verifier_may_not_attest_attests_nothing_and_says_unqualifi
 
 def test_a_qualified_route_attests_a_local_count_row_but_never_a_primary_claude_one() -> None:
 
-    _, report = _verdict(None)
+    # A ledger with the planner's checked fields (a ledger without them admits no count).
+    _, report = _verdict(None, fielded=True)
     route = _generation_route(report)
     attesting, _ = _verdict(
-        GenerationCountGate("qualified_route", "vlm", route, attesting_providers=("local",))
+        GenerationCountGate("qualified_route", "vlm", route, attesting_providers=("local",)),
+        fielded=True,
     )
     blocked, _ = _verdict(
         GenerationCountGate(
@@ -803,7 +808,8 @@ def test_a_qualified_route_attests_a_local_count_row_but_never_a_primary_claude_
             route,
             verifier_may_attest=False,
             attesting_providers=("local",),
-        )
+        ),
+        fielded=True,
     )
 
     assert attesting.passed and attesting.count_unattested == 0 and not attesting.primary_verifier
@@ -1126,6 +1132,8 @@ def overlay_payload(*, claude_verifier: bool = True) -> dict[str, Any]:
         raw = merged(raw, yaml.safe_load(VERIFIER_OVERLAY.read_text(encoding="utf-8")))
         # Decision 537: the 439 stack's Claude verifier is an approved attester, listed explicitly.
         raw = merged(raw, yaml.safe_load(ATTEST_OVERLAY.read_text(encoding="utf-8")))
+        # The 439 window cannot grant sam_concept, so the stack runs method B off (G2k).
+        raw = relative_unverified(raw)
     pipeline = raw["generation_pipeline"]
     pipeline["enabled"] = True
     pipeline["generators"]["flux2-klein"]["client"]["request"]["mode"] = "qualification"
@@ -1347,7 +1355,7 @@ def test_the_correction_role_beside_the_arm_is_refused_with_the_pipeline_off_too
 
 
 def test_the_correction_role_with_claude_api_and_no_arm_still_loads() -> None:
-    raw = overlay_payload(claude_verifier=False)
+    raw = relative_unverified(overlay_payload(claude_verifier=False))
     raw["verification"].update(
         provider_id="claude",
         model_id=MODEL,

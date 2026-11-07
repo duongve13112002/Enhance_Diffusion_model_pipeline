@@ -118,13 +118,20 @@ PLANNER_PROMPT_REVISION_V24 = "REQUIREMENT_LEDGER_V24"
 # V25 (G2h) = V24 plus the count-noun sentence and wire-v11: the planner call's ``required`` render.
 # The merged call shares the V24 text until its own revision.
 PLANNER_PROMPT_REVISION_V25 = "REQUIREMENT_LEDGER_V25"
+# V26 (G7b) = V25 plus the relation sentence and wire-v12: the ``required`` render of a request that
+# asks for the relation fields (the planner and the merged call both do).
+PLANNER_PROMPT_REVISION_V26 = "REQUIREMENT_LEDGER_V26"
 
 
-def planner_prompt_revision(language_fields: bool, *, count_noun: bool = False) -> str:
+def planner_prompt_revision(
+    language_fields: bool, *, count_noun: bool = False, relation: bool = False
+) -> str:
     """The prompt revision a request with (or without) the language fields is rendered under."""
 
     if not language_fields:
         return PLANNER_PROMPT_REVISION
+    if relation:
+        return PLANNER_PROMPT_REVISION_V26
     return PLANNER_PROMPT_REVISION_V25 if count_noun else PLANNER_PROMPT_REVISION_V24
 
 
@@ -160,7 +167,11 @@ class PlannerDeploymentMode(StrEnum):
 
 
 class PlannerProviderDescriptor(PlannerModel):
-    """Versioned provider identity without a credential value."""
+    """Versioned provider identity without a credential value, and what the provider can do.
+
+    The three capability fields are stated by each provider adapter; the planner chain reads
+    them and never the provider's name (``provider_kind`` is identity for evidence only).
+    """
 
     contract_version: Literal["1"] = PLANNER_CONTRACT_VERSION
     provider_id: RegistryId
@@ -171,6 +182,14 @@ class PlannerProviderDescriptor(PlannerModel):
     )
     deployment_mode: PlannerDeploymentMode
     production_eligible: StrictBool
+    # The provider keeps its first reply for one bounded repair attempt when it stands first.
+    structured_repair: StrictBool
+    # The provider stands first only for a request that allows the cloud; a local member may
+    # follow it, and no attempt is made or recorded without the permission.
+    cloud_first: StrictBool
+    # Its replies carry the local runtime's failure evidence, and its failed attempts may be
+    # retried locally or escalated (a local planner).
+    local_runtime: StrictBool
     endpoint: str | None = Field(default=None, min_length=1, max_length=2_048, repr=False)
     credential_ref: RegistryId | None = None
 
@@ -213,6 +232,11 @@ class PlannerProviderDescriptor(PlannerModel):
                 raise ValueError("cloud planner requires an opaque credential reference")
         elif self.deployment_mode is not PlannerDeploymentMode.EXTERNAL and self.credential_ref:
             raise ValueError("only external or cloud planners accept a credential reference")
+        cloud = self.deployment_mode is PlannerDeploymentMode.CLOUD_HOSTED
+        if self.cloud_first and not cloud:
+            raise ValueError("a cloud-first planner must be cloud hosted")
+        if self.local_runtime and (cloud or self.cloud_first or self.structured_repair):
+            raise ValueError("a local-runtime planner is not cloud first and has no cloud repair")
         if self.provider_kind is PlannerProviderKind.LUNA_AGENT_SIMULATION:
             if (
                 self.production_eligible
@@ -543,40 +567,41 @@ class RequirementPlannerService:
             raise ValueError("planner primary repair attempts must be 0 or 1")
         if type(local_attempts) is not int or local_attempts not in {1, 2}:
             raise ValueError("planner local attempts must be 1 or 2")
-        if primary_repair_attempts and primary.descriptor.provider_kind not in _CLOUD_PRIMARIES:
+        if primary_repair_attempts and not primary.descriptor.structured_repair:
             raise ValueError(
-                "planner primary repair attempts apply only to a Claude or Gemini primary"
+                "planner primary repair attempts need a primary planner with the "
+                "structured_repair capability"
             )
         if escalation is not None and (
-            fallback_enabled
-            or fallback is not None
-            or primary.descriptor.provider_kind is not PlannerProviderKind.LOCAL
+            fallback_enabled or fallback is not None or not primary.descriptor.local_runtime
         ):
             # Four attempt slots: local normal, local retry, one escalation, one repair.
-            raise ValueError("Claude escalation needs a local Qwen planner and no other fallback")
-        if primary.descriptor.provider_kind not in {
-            PlannerProviderKind.LOCAL,
-            *_CLOUD_PRIMARIES,
-        }:
             raise ValueError(
-                "the primary requirement planner must be Qwen, configured Claude or Gemini"
+                "cloud escalation needs a primary planner with the local_runtime capability "
+                "and no other fallback"
+            )
+        if not (
+            primary.descriptor.local_runtime
+            or primary.descriptor.deployment_mode is PlannerDeploymentMode.CLOUD_HOSTED
+        ):
+            raise ValueError(
+                "the primary requirement planner must be a local-runtime or cloud-hosted planner"
             )
         if not primary.descriptor.production_eligible:
             raise ValueError("the primary requirement planner must be production eligible")
         local_fallback = (
             fallback is not None
-            and primary.descriptor.provider_kind is PlannerProviderKind.GEMINI
-            and fallback.descriptor.provider_kind is PlannerProviderKind.LOCAL
+            and primary.descriptor.cloud_first
+            and fallback.descriptor.local_runtime
         )
         if (
             fallback is not None
             and not local_fallback
-            and fallback.descriptor.provider_kind
-            not in {PlannerProviderKind.GEMINI, PlannerProviderKind.CLAUDE}
+            and fallback.descriptor.deployment_mode is not PlannerDeploymentMode.CLOUD_HOSTED
         ):
             raise ValueError(
-                "the production fallback must be configured Gemini Flash-Lite or Claude "
-                "(or the local Qwen planner behind a Gemini primary)"
+                "the production fallback must be a cloud-hosted planner "
+                "(or a local-runtime planner behind a cloud-first primary)"
             )
         if fallback is not None and not fallback.descriptor.production_eligible:
             raise ValueError("the configured fallback must be production eligible")
@@ -604,13 +629,14 @@ class RequirementPlannerService:
             raise ValueError("planner response limit must be a positive integer")
         if type(include_source_image) is not bool:
             raise TypeError("planner source-image inclusion must be boolean")
-        if type(max_atomic_excerpt_units) is not int or not 1 <= max_atomic_excerpt_units <= 64:
-            raise ValueError("planner atomic excerpt unit limit must be in [1, 64]")
+        # No source ceiling on either unit count (decision 315): the profile chooses them.
+        if type(max_atomic_excerpt_units) is not int or max_atomic_excerpt_units < 1:
+            raise ValueError("planner atomic excerpt unit limit must be a positive integer")
         if (
             type(min_blocking_uncovered_run_units) is not int
-            or not 1 <= min_blocking_uncovered_run_units <= 64
+            or min_blocking_uncovered_run_units < 1
         ):
-            raise ValueError("planner minimum blocking uncovered run must be in [1, 64]")
+            raise ValueError("planner minimum blocking uncovered run must be a positive integer")
         if (
             type(max_uncovered_unit_fraction) is not float
             or not 0 <= max_uncovered_unit_fraction < 1
@@ -773,14 +799,11 @@ class RequirementPlannerService:
     def _is_qwen_like(self, provider: PlannerProvider) -> bool:
         """Whether the provider's replies carry Qwen-style failure evidence.
 
-        The configured primary always does (a Claude primary keeps this as before); a local
-        Qwen planner behind a Gemini primary does too.
+        The configured primary always does; a local-runtime planner behind a cloud-first
+        primary does too.
         """
 
-        return (
-            provider is self._primary
-            or provider.descriptor.provider_kind is PlannerProviderKind.LOCAL
-        )
+        return provider is self._primary or provider.descriptor.local_runtime
 
     def _attempt_allowed(self, attempts: list[PlannerAttemptEvidence]) -> bool:
         """Return whether the configured attempt cap leaves room for one more provider call.
@@ -810,7 +833,7 @@ class RequirementPlannerService:
         return (
             self._primary_repair_attempts >= 1
             and self._attempt_allowed(attempts)
-            and self._primary.descriptor.provider_kind in _CLOUD_PRIMARIES
+            and self._primary.descriptor.structured_repair
             and previous_content is not None
             and (
                 outcome in _QWEN_REPAIR_OUTCOMES
@@ -843,8 +866,8 @@ class RequirementPlannerService:
                 fallback_used=False,
             )
 
-        if self._primary.descriptor.provider_kind is PlannerProviderKind.GEMINI:
-            return await self._plan_gemini_first(
+        if self._primary.descriptor.cloud_first:
+            return await self._plan_cloud_first(
                 invocation,
                 attempts,
                 structured,
@@ -956,7 +979,7 @@ class RequirementPlannerService:
             else PlannerAttemptKind.REEVALUATION
         )
         if (
-            self._primary.descriptor.provider_kind is PlannerProviderKind.LOCAL
+            self._primary.descriptor.local_runtime
             and self._local_attempts >= 2
             and outcome in _QWEN_RETRY_OUTCOMES
             and self._attempt_allowed(attempts)
@@ -1111,7 +1134,7 @@ class RequirementPlannerService:
             fallback_used=fallback_used,
         )
 
-    async def _plan_gemini_first(
+    async def _plan_cloud_first(
         self,
         invocation: RequirementPlanningInvocation,
         attempts: list[PlannerAttemptEvidence],
@@ -1120,11 +1143,11 @@ class RequirementPlannerService:
         deadline: float,
         work_deadline: float,
     ) -> RequirementPlanningResult:
-        """Run a Gemini primary (decision 319(4)), then the local planner if one follows.
+        """Run a cloud-first primary (decision 319(4)), then the local planner if one follows.
 
         A cloud primary runs only for a request that allows the cloud. Without that
-        permission no Gemini attempt is made or recorded: the local member takes over, or the
-        sequence ends in review. After a Gemini failure the local member runs only for
+        permission no cloud attempt is made or recorded: the local member takes over, or the
+        sequence ends in review. After a cloud failure the local member runs only for
         the same outcomes that send a local primary to a fallback; a refusal or a rate
         limit never moves the job to another model.
         """
@@ -1324,6 +1347,7 @@ class RequirementPlannerService:
             max_atomic_excerpt_units=self._max_atomic_excerpt_units,
             language_fields=self._language_fields_mode == "required",
             count_noun=self._language_fields_mode == "required",
+            relation=self._language_fields_mode == "required",
         )
         try:
             completion = await provider.complete(
@@ -1614,8 +1638,6 @@ _QWEN_REPAIR_OUTCOMES = frozenset(
 _FALLBACK_TRIGGER_OUTCOMES = _QWEN_RETRY_OUTCOMES
 # Review code of a request that may not use the cloud when a cloud planner stands alone.
 PLANNER_CLOUD_NOT_PERMITTED_CODE = "planner_cloud_not_permitted"
-# Providers that may stand first in the chain besides the local planner.
-_CLOUD_PRIMARIES = frozenset({PlannerProviderKind.CLAUDE, PlannerProviderKind.GEMINI})
 # Decision 236 trigger (a) allowlist: response, schema and coverage failures of the
 # bounded local attempt (an untrusted complete ledger also escalates). A refusal or a
 # rate limit never escalates to another model.
@@ -1966,7 +1988,11 @@ def _with_attempts(
 
 
 # Worked examples as data, so a test can replay each one as a reply: every index in the
-# rendered text is derived from the item order and cannot drift from the items.
+# rendered text is derived from the item order and cannot drift from the items. Registered prompt
+# data ``REQUIREMENT_PLANNER_ILLUSTRATIONS_V01`` (prompts/README.md): an English and a Chinese
+# sentence (decision 534: the set is mixed-language, no single-language illustration); they teach
+# the item shape and are never matched against a prompt.
+PLANNER_ILLUSTRATIONS_REVISION = "REQUIREMENT_PLANNER_ILLUSTRATIONS_V01"
 PlannerIllustration = tuple[int, str, tuple[tuple[str, str, tuple[int, ...] | None], ...]]
 PLANNER_ILLUSTRATIONS: tuple[PlannerIllustration, ...] = (
     (
@@ -2028,14 +2054,14 @@ _PLANNER_SYSTEM_TEXT = (
     "view/composition; negative = must not appear. "
     "Every item names change_kind, the change its excerpt asks "
     "for, from the prompt's own words. A negative item normally "
-    "means absence (no X, without X, never X): omit "
+    "means absence: omit "
     "requested_edit, its change_kind is ignored. Only when the user's own words order "
-    "an existing thing removed or swapped (remove, delete, replace X, "
-    "any language) set requested_edit true with change_kind object_remove, "
+    "an existing thing removed or swapped (any language) "
+    "set requested_edit true with change_kind object_remove, "
     "object_replace or text, on its negative item and on the event that is the order itself, "
     "never on a depicted action, relation or new item "
-    "('change X into Y' = flagged negative X, flagged event 'change', normal Y); never for plain "
-    "absence, keeping something, an exception (do not remove X) or a double negation. "
+    "(an order turning X into Y = flagged negative X, flagged order event, normal Y); never for "
+    "plain absence, keeping something, an exception or a double negation. "
     "Written text is copied exactly, one text per item: identity for "
     "text to show, requested_edit negative for text an order removes or swaps, both "
     "with change_kind text. "
@@ -2094,6 +2120,15 @@ _PLANNER_COUNT_NOUN_TEXT = (
     " A count requirement also gives count_noun_quote: the thing the number counts, copied "
     "exactly from this item's excerpt as whole words, in the inflection written there, with its "
     "modifiers and without the number; never translated."
+)
+# Prompt V26 (G7b): the relation of a relation item, chosen by the model, never matched in source.
+_PLANNER_RELATION_TEXT = (
+    " A relation requirement also gives relation_type, the closed value that matches how the "
+    "words place one thing against another (other when none fits), and relation_anchor, the "
+    "list position of the entity it is placed against; that position is also in its depends_on."
+    " A segment with field_path is the value found under that key path of a structured prompt: "
+    "the keys say where the text sits, they are not requirements, and every excerpt is still "
+    "copied from the segment text."
 )
 _PLANNER_REPAIR_TEXT = (
     " Your previous reply is shown as untrusted data together with the problems the "
@@ -2224,6 +2259,7 @@ def render_requirement_planner_prompt(
     max_atomic_excerpt_units: int,
     language_fields: bool = False,
     count_noun: bool = False,
+    relation: bool = False,
 ) -> RenderedPlannerPrompt:
     """Serialize untrusted prompt segments only as JSON data.
 
@@ -2245,6 +2281,7 @@ def render_requirement_planner_prompt(
         max_atomic_excerpt_units=max_atomic_excerpt_units,
         language_fields=language_fields,
         count_noun=count_noun,
+        relation=relation,
     )
 
 
@@ -2261,6 +2298,7 @@ def render_requirement_planner_prompt_for_envelopes(
     max_atomic_excerpt_units: int,
     language_fields: bool = False,
     count_noun: bool = False,
+    relation: bool = False,
 ) -> RenderedPlannerPrompt:
     """Render the planner prompt for prompt envelopes; the image is optional context."""
 
@@ -2289,6 +2327,7 @@ def render_requirement_planner_prompt_for_envelopes(
         excerpt_character_pattern([item.text for item in segments]),
         language_fields=language_fields,
         count_noun=language_fields and count_noun,
+        relation=language_fields and relation,
     )
     system_text = _PLANNER_SYSTEM_TEXT.format(
         max_units=max_atomic_excerpt_units, illustrations=_render_illustrations()
@@ -2297,14 +2336,20 @@ def render_requirement_planner_prompt_for_envelopes(
         system_text += _PLANNER_FIELDS_TEXT
         if count_noun:
             system_text += _PLANNER_COUNT_NOUN_TEXT
+        if relation:
+            system_text += _PLANNER_RELATION_TEXT
     if include_source_image:
         system_text += _PLANNER_IMAGE_TEXT
     if attempt is PlannerAttemptKind.REPAIR:
         system_text += _PLANNER_REPAIR_TEXT
         if schema_field_problems:
             system_text += _PLANNER_FIELD_REPAIR_TEXT
-    schema_revision = planner_wire_schema_revision(language_fields, count_noun=count_noun)
-    prompt_revision = planner_prompt_revision(language_fields, count_noun=count_noun)
+    schema_revision = planner_wire_schema_revision(
+        language_fields, count_noun=count_noun, relation=relation
+    )
+    prompt_revision = planner_prompt_revision(
+        language_fields, count_noun=count_noun, relation=relation
+    )
     payload: dict[str, Any] = {
         "stage": "requirement_planning",
         "attempt": attempt.value,
@@ -2315,6 +2360,7 @@ def render_requirement_planner_prompt_for_envelopes(
                 "segment": item.index,
                 "text": item.text,
                 **({"field": item.context} if item.context is not None else {}),
+                **({"field_path": list(item.path)} if len(item.path) > 1 else {}),
             }
             for item in segments
         ],

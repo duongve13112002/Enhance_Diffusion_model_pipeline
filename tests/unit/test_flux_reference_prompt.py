@@ -186,8 +186,8 @@ def test_instruction_only_and_reference_free_requests_are_projected() -> None:
     assert "native mask" not in text
     assert set(prompt_image_indexes(text)) == {1, 2, 3, 4}
     assert (
-        "Use the first reviewed emblem from image 2, the second reviewed emblem from "
-        "image 3 and the third reviewed emblem from image 4." in text
+        "Use the reviewed emblem (1) from image 2, the reviewed emblem (2) from "
+        "image 3 and the reviewed emblem (3) from image 4." in text
     )
     payload = no_mask.model_dump(mode="python")
     payload["references"] = ()
@@ -301,8 +301,8 @@ def test_served_reference_case_prompt_binds_the_compact_projection() -> None:
     compact = compile_flux_reference_instruction(request)
     assert LIVE_PROMPT in compact
     assert (
-        "Use the first reference object from image 2, the second reference object from "
-        "image 3 and the third reference object from image 4." in compact
+        "Use the reference object (1) from image 2, the reference object (2) from "
+        "image 3 and the reference object (3) from image 4." in compact
     )
     digest = hashlib.sha256(compact.encode("utf-8")).hexdigest()
     again = hashlib.sha256(

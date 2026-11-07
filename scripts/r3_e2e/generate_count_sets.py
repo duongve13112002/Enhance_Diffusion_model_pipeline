@@ -62,19 +62,18 @@ from pydantic import (
 )
 
 from image_correction.add_counts import COUNT_VALUE_MAX
-from image_correction.count_claims import CLAIM_LANGUAGES
 from image_correction.count_qualification import (
-    SET_SCHEMA,
-    SET_SCHEMA_ALTERNATIVES,
+    SET_SCHEMA_LABELLED,
+    ClaimLabel,
     CountQualificationError,
     CountVerifierSet,
     load_set,
-    read_claim,
+    registered_label,
     set_digest,
+    tag_languages,
 )
 from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
 from image_correction.image_generation import GenerationError
-from image_correction.language_tables import configure_language_data_root
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.process_origin import child_origin_environment
 from image_correction.wait_limits import bounded_wait
@@ -124,30 +123,6 @@ EDIT_COLUMNS: Final = (
 # Protocol-bound: a count is written as ASCII digits, at most as long as the largest valid count.
 _COUNT_TEXT: Final = re.compile(f"[0-9]{{1,{len(str(COUNT_VALUE_MAX))}}}")
 _SIZE_TEXT: Final = re.compile(r"([1-9][0-9]{1,4})x([1-9][0-9]{1,4})")
-# Protocol-bound English number words for the "words" numeral style (digits beyond twenty).
-_ENGLISH_WORDS: Final = (
-    "zero",
-    "one",
-    "two",
-    "three",
-    "four",
-    "five",
-    "six",
-    "seven",
-    "eight",
-    "nine",
-    "ten",
-    "eleven",
-    "twelve",
-    "thirteen",
-    "fourteen",
-    "fifteen",
-    "sixteen",
-    "seventeen",
-    "eighteen",
-    "nineteen",
-    "twenty",
-)
 # Safety-bound: a transport error that may succeed again; every other generator refusal is final.
 _RETRYABLE_STATUSES: Final = frozenset({429, 500, 502, 503, 504})
 
@@ -203,11 +178,19 @@ class Defaults(_Model):
 
 
 class ClaimForm(_Model):
-    """One language's claim templates; ``{n}`` is the numeral and ``{noun}`` the case entity."""
+    """One language's claim templates; ``{n}`` is the numeral and ``{noun}`` the case entity.
+
+    ``number_words`` is the plan's own spelling of the numbers 0, 1, 2, ... in this language, for
+    the cases whose ``numerals`` is ``words`` (a value beyond the table is written in digits).
+    The script holds no number word of any language.
+    """
 
     total: StrictStr | None
     add: StrictStr
     remove: StrictStr
+    number_words: Annotated[tuple[StrictStr, ...], Field(min_length=1, max_length=1000)] | None = (
+        None
+    )
 
     @model_validator(mode="after")
     def require_placeholders(self) -> Self:
@@ -217,6 +200,9 @@ class ClaimForm(_Model):
                 continue
             if text.count("{n}") != 1 or text.count("{noun}") != 1 or text != text.strip():
                 raise ValueError(f"form {name} needs exactly one {{n}} and one {{noun}}")
+        for word in self.number_words or ():
+            if not word or word != word.strip() or "{" in word or "}" in word:
+                raise ValueError("number_words entries are trimmed, non-empty and without braces")
         return self
 
 
@@ -231,24 +217,15 @@ class CaseSpec(_Model):
     language: StrictStr
     entity: Noun
     numerals: Literal["digits", "words"]
-    # The noun for the numeral 1 ("1 cup"); English only, the one language whose singular forms
-    # the production grammar reads (source-verified probe). Absent: ``entity`` is used.
-    singular: Noun | None = None
     claim_kinds: Annotated[tuple[Kind, ...], Field(min_length=1, max_length=2)]
     claims: Annotated[tuple[StrictStr, ...], Field(min_length=1, max_length=16)]
 
     @field_validator("language")
     @classmethod
     def require_language(cls, value: str) -> str:
-        if value not in CLAIM_LANGUAGES:
-            raise ValueError(f"language {value!r} is not a count grammar language")
+        if not tag_languages((value,)):
+            raise ValueError(f"language {value!r} is not a well-formed language tag")
         return value
-
-    @model_validator(mode="after")
-    def require_english_singular(self) -> Self:
-        if self.singular is not None and self.language != "en":
-            raise ValueError("a singular noun is read in English only")
-        return self
 
     @field_validator("claim_kinds")
     @classmethod
@@ -395,11 +372,11 @@ def plan_cases(plan: Plan) -> tuple[CasePlan, ...]:
     )
 
 
-def numeral(value: int, style: str) -> str:
-    """The numeral text of a claim: digits, or English words up to twenty."""
+def numeral(value: int, words: Sequence[str] | None) -> str:
+    """The numeral text of a claim: the plan's spelling of ``value`` if it has one, else digits."""
 
-    if style == "words" and value < len(_ENGLISH_WORDS):
-        return _ENGLISH_WORDS[value]
+    if words is not None and value < len(words):
+        return words[value]
     return str(value)
 
 
@@ -428,8 +405,10 @@ def claim_ladder(
     claims: list[LadderClaim] = []
 
     def render(template: str, value: int) -> str:
-        noun = spec.singular if value == 1 and spec.singular is not None else spec.entity
-        return template.replace("{n}", numeral(value, spec.numerals)).replace("{noun}", noun)
+        # The claim quotes the case entity as registered (``registered_label``): no singular
+        # form is derived, since no grammar reads a claim any more (decisions 576, 577).
+        spelled = form.number_words if spec.numerals == "words" else None
+        return template.replace("{n}", numeral(value, spelled)).replace("{noun}", spec.entity)
 
     if "total" in spec.claim_kinds and form.total is not None:
         claims.extend(LadderClaim(render(form.total, value), "total", value) for value in totals)
@@ -450,8 +429,8 @@ def _validate_case(case: CasePlan, forms: Mapping[str, ClaimForm]) -> None:
         raise ValueError(f"case {case.case_id}: no claim forms for language {spec.language}")
     if "total" in spec.claim_kinds and forms[spec.language].total is None:
         raise ValueError(f"case {case.case_id}: {spec.language} has no total claim form")
-    if spec.numerals == "words" and spec.language != "en":
-        raise ValueError(f"case {case.case_id}: word numerals are read in English only")
+    if spec.numerals == "words" and forms[spec.language].number_words is None:
+        raise ValueError(f"case {case.case_id}: {spec.language} has no number_words table")
     planned = tuple(
         item.text
         for item in claim_ladder(
@@ -466,7 +445,11 @@ def _validate_case(case: CasePlan, forms: Mapping[str, ClaimForm]) -> None:
 
 
 def check_claims_readable(plan: Plan) -> None:
-    """Every planned claim reads through the production readers as the ladder intends."""
+    """Every planned claim is a valid registered label of its case (structure, no grammar).
+
+    The ladder states each claim's kind and total; ``registered_label`` checks that the claim
+    quotes the case's entity and that a change names a SOURCE of at least one (decisions 576, 577).
+    """
 
     problems: list[str] = []
     for case in plan_cases(plan):
@@ -474,18 +457,13 @@ def check_claims_readable(plan: Plan) -> None:
             case.spec, plan.claim_forms, case.source.planned_count, case.candidate.planned_count
         )
         for item in ladder:
+            label = ClaimLabel(text=item.text, kind=item.kind, expected_total=item.expected_total)
             try:
-                kind, expected = read_claim(item.text, case.spec.entity, case.source.planned_count)
+                registered_label(label, case.spec.entity, case.source.planned_count)
             except ValueError as error:
                 problems.append(f"{case.case_id}: {error}")
-                continue
-            if (kind, expected) != (item.kind, item.expected_total):
-                problems.append(
-                    f"{case.case_id}: {item.text!r} reads {kind} {expected}, not "
-                    f"{item.kind} {item.expected_total}"
-                )
     if problems:
-        raise PlanError("claims unreadable by the production grammar: " + "; ".join(problems[:8]))
+        raise PlanError("claims not registrable as labels: " + "; ".join(problems[:8]))
 
 
 def _bounded_read(path: Path, limit: int, label: str) -> bytes:
@@ -1452,7 +1430,7 @@ def build_set(
         source_count = confirmed.counts[case.source.image_id]
         candidate_count = confirmed.counts[case.candidate.image_id]
         claims = [
-            item.text
+            {"text": item.text, "kind": item.kind, "expected_total": item.expected_total}
             for item in claim_ladder(case.spec, plan.claim_forms, source_count, candidate_count)
         ]
         if not claims:
@@ -1480,8 +1458,7 @@ def build_set(
                 **accepted,
             }
         )
-    schema = SET_SCHEMA_ALTERNATIVES if confirmed.alternatives else SET_SCHEMA
-    document = {"schema_version": schema, "set_id": plan.set_id, "cases": cases}
+    document = {"schema_version": SET_SCHEMA_LABELLED, "set_id": plan.set_id, "cases": cases}
     try:
         count_set = CountVerifierSet.model_validate(document)
     except ValidationError as error:
@@ -1839,8 +1816,6 @@ def profile_check(plan: Plan, selection: Selection, defaults: Defaults) -> dict[
 
 def run(args: argparse.Namespace) -> int:
     paths = ProjectPaths(args.project_root)
-    # The claim grammars read this project's language tables (no profile loads them here).
-    configure_language_data_root(paths.root)
     plan = load_plan(paths, args.plan)
     defaults = _override(plan.defaults, args)
     plan = plan.model_copy(update={"defaults": defaults})

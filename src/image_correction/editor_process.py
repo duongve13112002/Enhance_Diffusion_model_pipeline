@@ -163,14 +163,12 @@ class EditorProcessConfig:
                 isinstance(time_value, bool)
                 or not isinstance(time_value, (int, float))
                 or not math.isfinite(time_value)
-                or not 0 < time_value <= 3_600
+                or time_value <= 0
             ):
                 raise ValueError("editor process time limits are invalid")
-        if self.cpu_threads > 256:
-            raise ValueError("editor process CPU thread count is invalid")
+        # No source ceiling on a deadline or a thread count (decision 315): the profile chooses.
         if self.max_process_rss_bytes is not None and (
-            type(self.max_process_rss_bytes) is not int
-            or not 1 << 30 <= self.max_process_rss_bytes <= 512 << 30
+            type(self.max_process_rss_bytes) is not int or self.max_process_rss_bytes < 1 << 30
         ):
             raise ValueError("editor process RAM budget is invalid")
 

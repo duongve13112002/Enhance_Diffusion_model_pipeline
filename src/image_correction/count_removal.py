@@ -15,9 +15,9 @@ application reads it itself, never from a reply alone:
   counted noun phrase, and ``observe_count(text, EXACT, N, M)`` over the M SAM instances is
   a typed surplus whose delta is k.
 - T2, any other non-negative requirement ("remove one of the cups", "Entferne eine der
-  Tassen"): the whole text is one closed per-language removal form of the SAM target
-  (``count_claims.CHANGE_FORMS``; ``application_change`` reads -k with every numeral equal
-  to k), it is not itself a total of the target, and 1 <= k < M (removing every instance is
+  Tassen"): the ledger's checked reading states a removal of k of the SAM target
+  (``count_observation.change_of``; no word of the text is read), it is not itself a total of
+  the target, and 1 <= k < M (removing every instance is
   the ALL selection, which keeps G29). "keep 1 cup only" or "make it 5 apples" may state a
   total, so T2 refuses them. The final image is then checked against the typed M - k
   (decision 302c, ``count_observation.attested_change``).
@@ -75,7 +75,7 @@ from image_correction.count_observation import (
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 from image_correction.language_fields import CountReading
 from image_correction.masking import combine_masks, shares_instance, validate_mask_png
-from image_correction.observation_audit import PLACEMENT_COORDINATE_SCALE, trusted_count
+from image_correction.observation_audit import PLACEMENT_COORDINATE_SCALE
 from image_correction.sam3_contracts import SamCandidate
 from image_correction.support_preview import PluralCandidateApproval
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
@@ -240,14 +240,14 @@ def _concept_bound(
 def _t2_removed(
     text: str,
     sam_text: str,
-    entity_names: tuple[str, ...],
     readings: Mapping[str, CountReading] | None,
     requirement_id: str,
 ) -> int:
     """T2: the k a removal text of ``sam_text`` reads as, never a total of it; else a refusal.
 
-    With ``readings`` (the ledger's checked counts, T-LANG-MODEL-FIRST G2) the change is the
-    reading bound to ``requirement_id``; no reading is a refusal and no word of the text is read.
+    The change is the ledger's checked reading (T-LANG-MODEL-FIRST G2) bound to
+    ``requirement_id``; no reading is a refusal and no word of the text is read. A reading is a
+    change by construction (``reading_change``), so it is never also a total.
     """
 
     change = change_of(
@@ -258,10 +258,6 @@ def _t2_removed(
     )
     if change is None or change > 0:
         raise CountRemovalError("count_removal_count_untyped")
-    # A reading is a change by construction (``reading_change``); only the word grammar needs the
-    # check that the text is not also a total.
-    if readings is None and trusted_count(text, sam_text, entity_names=entity_names) is not None:
-        raise CountRemovalError("count_removal_count_mismatch")
     return -change
 
 
@@ -302,7 +298,6 @@ def _requested_k(
         for member in members
     ):
         raise CountRemovalError("count_removal_plan_invalid")
-    entity_names = tuple(entity_texts.values())
     if type(observed) is not int or not 1 <= observed <= COUNT_VALUE_MAX:
         raise CountRemovalError("count_removal_not_surplus")
     ids = tuple(owners[0].requirement_ids)
@@ -318,7 +313,7 @@ def _requested_k(
         if any(member.kind is RequirementKind.COUNT for member in members if member):
             raise CountRemovalError("count_removal_plan_invalid")
         removed = [
-            _t2_removed(member.text, region.sam_text, entity_names, readings, member.id)
+            _t2_removed(member.text, region.sam_text, readings, member.id)
             for member in members
             if member
         ]
@@ -341,13 +336,11 @@ def _requested_k(
             reading, tuple(entity_texts[item] for item in requirement.depends_on)
         )
         fields = readings is not None
-        total = attested_total(text, bound, entity_names, fields=fields, reading=reading)
+        total = attested_total(text, bound, fields=fields, reading=reading)
         if total is None:
             raise CountRemovalError("count_removal_count_untyped")
-        # The SAM query must be the counted noun phrase itself, so M counts what N counts: with a
-        # checked reading that is ``_concept_bound`` above; the word grammar is not consulted.
-        if not fields and trusted_count(text, region.sam_text, entity_names=entity_names) != total:
-            raise CountRemovalError("count_removal_count_mismatch")
+        # The SAM query must be the counted noun phrase itself, so M counts what N counts: that
+        # is ``_concept_bound`` above.
         observation = observe_count(
             text, CountBound.EXACT, total, observed, bound, fields=fields, reading=reading
         )
@@ -360,7 +353,7 @@ def _requested_k(
         return ids, k
     # T2: the bound entity is the SAM target of the edit's count region; the change the
     # application reads is the removal count, not a total of the target.
-    if _t2_removed(text, region.sam_text, entity_names, readings, requirement.id) != k:
+    if _t2_removed(text, region.sam_text, readings, requirement.id) != k:
         raise CountRemovalError("count_removal_count_mismatch")
     if not k < observed:
         raise CountRemovalError("count_removal_not_surplus")
@@ -387,8 +380,8 @@ class CountBinding:
     merged_change: int | None = None
     lead: str | None = None
     # T-LANG-MODEL-FIRST G2: ``fields`` says the ledger carried a checked reading and the count is
-    # read from ``reading`` only (None: no reading bound, unverifiable); without it the word
-    # grammar still reads, until the cutover is finished.
+    # read from ``reading`` only (None: no reading bound, unverifiable); without ``fields`` no
+    # word is read and the count is unverifiable (the grammar is gone, decisions 576, 577).
     fields: bool = False
     reading: CountReading | None = None
 

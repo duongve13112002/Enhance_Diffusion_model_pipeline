@@ -29,7 +29,6 @@ from image_correction.generation_retrieval import (
 )
 from image_correction.knowledge_auto_bundles import (
     AUTO_BUNDLE_REQUEST_VERSION,
-    AUTO_BUNDLE_REQUEST_VERSION_V2,
     AUTO_BUNDLE_REQUEST_VERSION_V3,
     AutoBundleRequest,
     auto_bundle_request_sha256,
@@ -157,7 +156,6 @@ def test_without_picks_the_request_is_the_unchanged_v1_request(
     assert request == build_retrieval_request(keyword_set, job_id="job-1")
     assert all(item.concept_id is None and item.pool_sha256 is None for item in request.keywords)
     assert "concept_id" not in request.model_dump(mode="json")["keywords"][0]
-    assert request.request_version != AUTO_BUNDLE_REQUEST_VERSION_V2
 
 
 def test_a_pick_for_a_keyword_that_is_not_requested_is_refused() -> None:
