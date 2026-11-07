@@ -829,6 +829,19 @@ class LanguageCountRecord(LedgerModel):
     end: StrictInt = Field(ge=0)
 
 
+class LanguageImageRecord(LedgerModel):
+    """A checked image number a planner item stated (T-LANG-MODEL-FIRST G3): the model's reading.
+
+    ``index`` is the 1-based position of an input image the item's text refers to; its quote was
+    located in the prompt and its digits (when it has any) equal ``index``. ``start``/``end`` are
+    the item's span in the original prompt, as for ``LanguageCountRecord``. The quote is not stored.
+    """
+
+    index: StrictInt = Field(ge=1, le=MAX_FIELD_IMAGE_INDEX)
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(ge=0)
+
+
 class LanguageItemRecord(LedgerModel):
     """The structure verdict of one planner item (index in reply order); no text, no quotes."""
 
@@ -841,6 +854,10 @@ class LanguageItemRecord(LedgerModel):
     # Omitted while None, so a ledger minted before the carrier keeps its bytes and carries no
     # reading (a word-bound count of such a ledger is unverifiable, never read from words).
     count: LanguageCountRecord | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Same rule for the image number: a record minted before this carrier keeps its bytes.
+    image_index: LanguageImageRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class LanguageShapeRecord(LedgerModel):

@@ -38,11 +38,12 @@ from image_correction.add_counts import CountUnreadableError, numeral_values
 from image_correction.audit_plan import RequirementKind
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
-from image_correction.prompt_segments import segment_prompt
+from image_correction.prompt_segments import PromptSegment, segment_prompt
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import (
     LanguageCountRecord,
     LanguageFieldsRecord,
+    LanguageImageRecord,
     LanguageItemRecord,
     LanguageShapeRecord,
     PlannerRequirementItem,
@@ -204,6 +205,50 @@ def _unique_span(raw: str, needle: str) -> tuple[int, int] | Literal["ambiguous"
     return hits[0]
 
 
+# (text of a segment with its neighbours, start and end of the segment inside that text)
+QuoteWindow = tuple[str, int, int]
+
+
+def _quote_problem(
+    raw: str, quote: str, span: tuple[int, int] | None, window: QuoteWindow | None
+) -> Literal["not_in_segment", "ambiguous", "off_item"] | None:
+    """Why a count or image quote is not one occurrence beside its item, else ``None``.
+
+    The prompt splitter is surface punctuation, so it may cut between a number and the words it
+    belongs to ("2." | "resimdeki gibi"). Given a ``window`` (the item's segment with its neighbours
+    and the segment's bounds inside that text) the quote may lie across that cut: it must occur
+    exactly once among the places that touch the item (nothing readable between), the ones inside
+    the item's own segment first. Without a window the quote must lie inside the segment, as before.
+    """
+
+    if window is None:
+        located = _unique_span(raw, quote)
+        if located is None:
+            return "not_in_segment"
+        if located == "ambiguous":
+            return "ambiguous"
+        return "off_item" if span is not None and not _touching(raw, located, span) else None
+    text, low, high = window
+    view = _view(text)
+    folded = _fold(quote)
+    if view is None or not folded.strip():
+        return "not_in_segment"
+    hits = sorted(set(_occurrences(view, folded)))
+    if not hits:
+        return "not_in_segment"
+    if span is None:
+        return "ambiguous" if len(hits) > 1 else None
+    item = (span[0] + low, span[1] + low)
+    near = [hit for hit in hits if _touching(text, hit, item)]
+    if not near:
+        return "off_item"
+    # A place inside the item's own segment wins, so a repeated number in the next sentence
+    # ("Buy 2. Do not buy 2.") never makes a clean in-segment quote ambiguous.
+    inside = [hit for hit in near if low <= hit[0] and hit[1] <= high]
+    candidates = inside or near
+    return "ambiguous" if len(candidates) > 1 else None
+
+
 def _quote_shape_problem(quote: str, max_characters: int) -> str | None:
     if not quote.strip() or quote != quote.strip():
         return "quote_blank_or_padded"
@@ -291,7 +336,11 @@ def _digits_problem(quote: str, expected: Sequence[int]) -> tuple[str | None, bo
 
 
 def _count_problem(
-    item: PlannerRequirementItem, raw: str, span: tuple[int, int] | None, max_quote: int
+    item: PlannerRequirementItem,
+    raw: str,
+    span: tuple[int, int] | None,
+    max_quote: int,
+    window: QuoteWindow | None = None,
 ) -> tuple[str | None, CountReading | None]:
     group = (item.count_basis, item.count_value, item.count_unit, item.count_quote)
     if all(part is None for part in group) and item.count_value_high is None:
@@ -309,13 +358,9 @@ def _count_problem(
     problem = _quote_shape_problem(item.count_quote, max_quote)
     if problem is not None:
         return problem, None
-    located = _unique_span(raw, item.count_quote)
-    if located is None:
-        return "count_quote_not_in_segment", None
-    if located == "ambiguous":
-        return "count_quote_ambiguous", None
-    if span is not None and not _touching(raw, located, span):
-        return "count_quote_off_item", None
+    where = _quote_problem(raw, item.count_quote, span, window)
+    if where is not None:
+        return f"count_quote_{where}", None
     expected = [item.count_value] + ([item.count_value_high] if item.count_value_high else [])
     if item.count_basis == "range" and item.count_value_high is not None:
         # One bound may be a word ("two or 3"): digits present must be a sub-sequence of the range.
@@ -338,7 +383,11 @@ def _count_problem(
 
 
 def _image_problem(
-    item: PlannerRequirementItem, raw: str, span: tuple[int, int] | None, max_quote: int
+    item: PlannerRequirementItem,
+    raw: str,
+    span: tuple[int, int] | None,
+    max_quote: int,
+    window: QuoteWindow | None = None,
 ) -> str | None:
     if item.image_index is None and item.image_index_quote is None:
         return None
@@ -349,13 +398,9 @@ def _image_problem(
     problem = _quote_shape_problem(item.image_index_quote, max_quote)
     if problem is not None:
         return problem
-    located = _unique_span(raw, item.image_index_quote)
-    if located is None:
-        return "image_quote_not_in_segment"
-    if located == "ambiguous":
-        return "image_quote_ambiguous"
-    if span is not None and not _touching(raw, located, span):
-        return "image_quote_off_item"
+    where = _quote_problem(raw, item.image_index_quote, span, window)
+    if where is not None:
+        return f"image_quote_{where}"
     digits_problem, _ = _digits_problem(item.image_index_quote, [item.image_index])
     return digits_problem
 
@@ -376,18 +421,35 @@ def _missing_index_problem(
     return "image_index_missing" if re.search(pattern, _fold(item.excerpt)) else None
 
 
+def segment_windows(prompt: str, segments: Sequence[PromptSegment]) -> Mapping[int, QuoteWindow]:
+    """Each segment's text widened by its two neighbours, for a quote that crosses a split."""
+
+    windows: dict[int, QuoteWindow] = {}
+    for position, segment in enumerate(segments):
+        first = segments[max(position - 1, 0)].start
+        last = segments[min(position + 1, len(segments) - 1)].end
+        windows[segment.index] = (
+            prompt[first:last],
+            segment.start - first,
+            segment.end - first,
+        )
+    return windows
+
+
 def evaluate_fields(
     payload: RequirementPlannerPayload,
     segment_texts: Mapping[int, str],
     *,
     max_quote_characters: int,
     index_heads: Collection[str] = (),
+    windows: Mapping[int, QuoteWindow] | None = None,
 ) -> FieldsEvaluation:
     """Check every item's fields against the segment texts; the result is data, never a raise.
 
     Segment texts are the planner segments the reply was projected over. An item whose segment is
     unknown, or whose excerpt cannot be located exactly once, is ``REFUSED`` (it has no span, so it
-    can prove nothing). The check can only withhold authority.
+    can prove nothing). The check can only withhold authority. ``windows`` maps a segment to its
+    text with its neighbours (``_quote_problem``), so a count or image quote may cross a split.
     """
 
     if type(max_quote_characters) is not int or max_quote_characters < 1:
@@ -462,10 +524,11 @@ def evaluate_fields(
             ):
                 reasons.append("affirmative_overlaps_negative_item")
         if raw is not None:
-            problem, count = _count_problem(item, raw, span, max_quote_characters)
+            window = None if windows is None else windows.get(item.segment)
+            problem, count = _count_problem(item, raw, span, max_quote_characters, window)
             if problem:
                 reasons.append(problem)
-            problem = _image_problem(item, raw, span, max_quote_characters)
+            problem = _image_problem(item, raw, span, max_quote_characters, window)
             if problem:
                 reasons.append(problem)
         missing = _missing_index_problem(item, index_heads)
@@ -698,6 +761,25 @@ def _count_record(
     )
 
 
+def _image_record(
+    verdict: ItemVerdict, segment_starts: Mapping[int, int]
+) -> LanguageImageRecord | None:
+    """The checked image number of an item that is fully ``ok`` and located, else none."""
+
+    start = segment_starts.get(verdict.segment)
+    if (
+        verdict.image_index is None
+        or verdict.status is not FieldStatus.OK
+        or verdict.reasons
+        or verdict.span is None
+        or start is None
+    ):
+        return None
+    return LanguageImageRecord(
+        index=verdict.image_index, start=start + verdict.span[0], end=start + verdict.span[1]
+    )
+
+
 def ledger_record(
     evaluation: FieldsEvaluation,
     *,
@@ -722,6 +804,7 @@ def ledger_record(
                 status=verdict.status.value,
                 reasons=verdict.reasons,
                 count=_count_record(verdict, starts),
+                image_index=_image_record(verdict, starts),
             )
             for verdict in evaluation.items
         ),
@@ -750,7 +833,12 @@ def attach_language_record(
 
     parts = segment_prompt(original)
     segments = {item.index: item.text for item in parts}
-    evaluation = evaluate_fields(payload, segments, max_quote_characters=max_quote_characters)
+    evaluation = evaluate_fields(
+        payload,
+        segments,
+        max_quote_characters=max_quote_characters,
+        windows=segment_windows(original.raw_content, parts),
+    )
     record = ledger_record(
         evaluation,
         max_quote_characters=max_quote_characters,
@@ -786,6 +874,30 @@ def ledger_count_readings(ledger: RequirementLedger) -> Mapping[str, CountReadin
             found[requirement.id] = CountReading(
                 hit.basis, hit.value, hit.value_high, hit.unit, hit.digit_bound
             )
+    return found
+
+
+def ledger_image_indexes(ledger: RequirementLedger) -> Mapping[str, int]:
+    """The model's checked image number of every requirement it can be bound to, by requirement id.
+
+    Binding is by position, as for ``ledger_count_readings``: exactly one item with a checked image
+    number whose span overlaps the requirement's own source span. No record, an unplaced
+    requirement, no item or several items give no reading: the number is then unread and is never
+    taken from words. A reading is the model's claim; it grants nothing without a second reader.
+    """
+
+    record = ledger.language_fields
+    if record is None:
+        return {}
+    stated = [item.image_index for item in record.items if item.image_index is not None]
+    found: dict[str, int] = {}
+    for requirement in ledger.requirements:
+        start, end = requirement.source.start, requirement.source.end
+        if start is None or end is None:
+            continue
+        hits = [item for item in stated if item.start < end and start < item.end]
+        if len(hits) == 1:
+            found[requirement.id] = hits[0].index
     return found
 
 
