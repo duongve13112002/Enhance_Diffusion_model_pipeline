@@ -666,13 +666,14 @@ def test_context_reaches_registry_status_from_receipt(
         directory = world.root / worker["codex"]["hooks"]["policy_dir"]
         policy = directory / (worker["codex"]["hook_id"] + ".json")
         body = json.loads(policy.read_text(encoding="utf-8"))
-        (directory / (body["launch_id"] + ".jsonl")).write_text(
-            json.dumps(
-                {"type": "context", "session_id": THREAD_A, "turn_id": "t1", "input_tokens": 12345}
-            )
-            + "\n",
-            encoding="utf-8",
+        observation = event(worker)
+        observation.update(
+            hook_event_name="PostModelRequest",
+            status="completed",
+            error=None,
+            token_usage={"input_tokens": 12345},
         )
+        guard.observe(observation, body, directory, "PostModelRequest")
         return result
 
     monkeypatch.setattr(cw, "launch_turn", launch)
@@ -762,3 +763,159 @@ def test_lexical_private_target_refuses_before_filesystem_resolution(
     monkeypatch.setattr(Path, "resolve", unexpected_resolve)
     with pytest.raises(ValueError, match="protected"):
         guard.target(".secrets/file", Path(worker["cwd"]), Path(body["root"]))
+
+
+def main_reply(
+    admitted: tuple, payload: object, kind: str, capsys: pytest.CaptureFixture
+) -> tuple[int, dict]:
+    _worker, policy, body = admitted
+    data = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+    code = guard.main(
+        ["--policy", str(policy), "--digest", body["digest"], "--event", kind], io.BytesIO(data)
+    )
+    return code, json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("kind", ["PreToolUse", "Stop", "PostToolUse", "PostModelRequest"])
+@pytest.mark.parametrize(
+    "payload",
+    [b"{", b"\xff", b"null", b" " * 65],
+    ids=["malformed-json", "invalid-utf8", "non-object", "oversized"],
+)
+def test_event_failure_reply_and_host_error_contract(
+    admitted: tuple, kind: str, payload: bytes, capsys: pytest.CaptureFixture
+) -> None:
+    worker, policy, body = admitted
+    body["options"]["max_input_bytes"] = 64
+    policy.write_text(json.dumps(body), encoding="utf-8")
+    code, reply = main_reply(admitted, payload, kind, capsys)
+    assert code == (1 if kind == "PostModelRequest" else 0)
+    if kind == "PreToolUse":
+        assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert host.read_receipts(worker, policy, THREAD_A) == (None, [])
+    else:
+        if kind in ("Stop", "PostToolUse"):
+            assert reply["decision"] == "block" and reply["reason"]
+        else:
+            assert reply["systemMessage"]
+        assert "hookSpecificOutput" not in reply
+        with pytest.raises(ValueError, match="host hook failed"):
+            host.read_receipts(worker, policy, THREAD_A)
+    if kind == "Stop":
+        assert main_reply(admitted, payload, kind, capsys) == (0, {})
+
+
+@pytest.mark.parametrize("kind", ["PreToolUse", "Stop", "PostToolUse", "PostModelRequest"])
+def test_always_raising_adapter_uses_event_specific_failure(
+    admitted: tuple, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, kind: str
+) -> None:
+    def broken(*args: object, **kwargs: object) -> dict:
+        raise RuntimeError("deliberately broken adapter")
+
+    monkeypatch.setattr(guard, "run", broken)
+    code, reply = main_reply(admitted, b"{}", kind, capsys)
+    assert code == (1 if kind == "PostModelRequest" else 0)
+    if kind == "PreToolUse":
+        assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+    elif kind == "PostModelRequest":
+        assert reply["systemMessage"]
+    else:
+        assert reply["decision"] == "block"
+    if kind == "Stop":
+        assert main_reply(admitted, b"{}", kind, capsys) == (0, {})
+
+
+def test_stop_failure_shares_normal_continuation_marker_and_active_flag(
+    admitted: tuple, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    worker, policy, _body = admitted
+    e = {k: v for k, v in event(worker).items() if not k.startswith("tool_")}
+    e.update(hook_event_name="Stop", stop_hook_active=False, last_assistant_message=None)
+    assert invoke(admitted, e, "Stop")["decision"] == "block"
+
+    def broken(*args: object) -> dict:
+        raise RuntimeError("broken checklist reader")
+
+    monkeypatch.setattr(guard, "stop", broken)
+    assert main_reply(admitted, e, "Stop", capsys) == (0, {})
+    fresh_policy = host.prepare(worker)
+    fresh = worker, fresh_policy, json.loads(fresh_policy.read_text(encoding="utf-8"))
+    e["stop_hook_active"] = True
+    assert main_reply(fresh, e, "Stop", capsys) == (0, {})
+    assert not (policy.parent / (fresh[2]["launch_id"] + ".stop")).exists()
+
+
+@pytest.mark.parametrize("kind", ["Stop", "PostToolUse", "PostModelRequest"])
+def test_unusable_policy_has_valid_failure_reply_without_continuation_loop(
+    admitted: tuple, capsys: pytest.CaptureFixture, kind: str
+) -> None:
+    _worker, policy, _body = admitted
+    policy.write_bytes(b"broken json")
+    code, reply = main_reply(admitted, b"{}", kind, capsys)
+    if kind == "Stop":
+        assert code == 0 and reply["continue"] is False and reply["stopReason"]
+        assert main_reply(admitted, b"{}", kind, capsys) == (code, reply)
+    else:
+        assert code == 1
+        assert reply["decision"] == "block" if kind == "PostToolUse" else reply["systemMessage"]
+
+
+def test_unparseable_event_retains_legacy_deny(
+    admitted: tuple, capsys: pytest.CaptureFixture
+) -> None:
+    code, reply = main_reply(admitted, b"{}", "UnknownEvent", capsys)
+    assert code == 0 and reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_bom_task_first_section_is_complete_and_duplicate_section_is_untrusted(
+    admitted: tuple,
+) -> None:
+    worker, policy, body = admitted
+    task = Path(worker["cwd"]) / "completion.md"
+    body["task_file"] = str(task)
+    body["options"].update(stop_section="## Finished", stop_labels=["Proof"])
+    policy.write_text(json.dumps(body), encoding="utf-8-sig")
+    contents = "## Finished\n- [x] Proof: verified\n"
+    task.write_text(contents, encoding="utf-8-sig")
+    e = {k: v for k, v in event(worker).items() if not k.startswith("tool_")}
+    e.update(hook_event_name="Stop", stop_hook_active=False, last_assistant_message=None)
+    assert invoke(admitted, e, "Stop") == {}
+    task.write_text(contents + "\n" + contents, encoding="utf-8-sig")
+    assert invoke(admitted, e, "Stop")["decision"] == "block"
+
+
+def test_observe_parser_contract_and_failure_is_not_success(
+    admitted: tuple, capsys: pytest.CaptureFixture
+) -> None:
+    worker, policy, body = admitted
+    observation = event(worker)
+    observation.update(
+        hook_event_name="PostModelRequest",
+        status="completed",
+        error=None,
+        token_usage={"input_tokens": 2468},
+    )
+    guard.observe(observation, body, policy.parent, "PostModelRequest")
+    assert host.read_receipts(worker, policy, THREAD_A) == (2468, [])
+    malformed = {**observation, "token_usage": {"input_tokens": "invalid"}}
+    for key in ("tool_name", "tool_input", "tool_use_id", "permission_mode"):
+        malformed.pop(key)
+    assert main_reply(admitted, malformed, "PostModelRequest", capsys)[1]["systemMessage"]
+    with pytest.raises(ValueError, match="host hook failed"):
+        host.read_receipts(worker, policy, THREAD_A)
+
+
+def test_lost_image_receipt_failure_cannot_return_success_without_pending_record(
+    admitted: tuple, capsys: pytest.CaptureFixture
+) -> None:
+    worker, policy, body = admitted
+    worker["codex"]["role"] = "codex-image"
+    worker["codex"]["hook_allowed_tools"].append(host.IMAGE_TOOL)
+    body["allowed_tools"] = worker["codex"]["hook_allowed_tools"]
+    policy.write_text(json.dumps(body), encoding="utf-8")
+    image_event = event(worker, host.IMAGE_TOOL, {"prompt": "dummy"})
+    image_event.update(hook_event_name="PostToolUse", tool_response=[])
+    code, reply = main_reply(admitted, image_event, "PostToolUse", capsys)
+    assert code == 0 and reply["decision"] == "block"
+    with pytest.raises(ValueError, match=r"host hook failed.*PostToolUse"):
+        host.read_receipts(worker, policy, THREAD_A)

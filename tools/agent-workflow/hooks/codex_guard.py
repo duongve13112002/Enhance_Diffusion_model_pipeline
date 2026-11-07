@@ -13,6 +13,10 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, BinaryIO
 
 
+class AdmissionRefusalError(ValueError):
+    """An expected role refusal, distinguishable from a broken adapter."""
+
+
 def deny(reason: str) -> dict[str, Any]:
     return {
         "hookSpecificOutput": {
@@ -36,7 +40,7 @@ def strict_json(data: bytes) -> Any:
         raise ValueError(f"non-finite JSON constant: {value}")
 
     return json.loads(
-        data.decode("utf-8", errors="strict"), object_pairs_hook=pairs, parse_constant=invalid
+        data.decode("utf-8-sig", errors="strict"), object_pairs_hook=pairs, parse_constant=invalid
     )
 
 
@@ -209,7 +213,7 @@ def identity(event: dict[str, Any], policy: dict[str, Any], kind: str) -> None:
 def admit(event: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
     name, args = event["tool_name"], event["tool_input"]
     if type(name) is not str or name not in policy["allowed_tools"]:
-        raise ValueError("tool name not on the exact role allowlist")
+        raise AdmissionRefusalError("tool name not on the exact role allowlist")
     cwd, root, opts = Path(event["cwd"]), Path(policy["root"]), policy["options"]
     if name == "Bash":
         shape(args, {"command"})
@@ -304,7 +308,7 @@ def stop(event: dict[str, Any], policy: dict[str, Any], directory: Path) -> dict
             data = b""
         if len(data) > opts["max_task_bytes"]:
             raise ValueError("task file too large")
-        lines = data.decode("utf-8").splitlines()
+        lines = data.decode("utf-8-sig").splitlines()
         if lines.count(opts["stop_section"]) == 1:
             section = lines[lines.index(opts["stop_section"]) + 1 :]
             end = next(
@@ -319,6 +323,17 @@ def stop(event: dict[str, Any], policy: dict[str, Any], directory: Path) -> dict
             )
     if complete:
         return {}
+    return request_continuation(
+        policy,
+        directory,
+        "Fill "
+        + opts["stop_section"]
+        + " with checked, nonempty labels: "
+        + ", ".join(opts["stop_labels"]),
+    )
+
+
+def request_continuation(policy: dict[str, Any], directory: Path, reason: str) -> dict[str, Any]:
     # Launch-scoped atomic claim: even a forged/reset active flag or changed turn
     # id cannot cause a second continuation within this host-launched turn.
     marker = directory / (policy["launch_id"] + ".stop")
@@ -327,13 +342,7 @@ def stop(event: dict[str, Any], policy: dict[str, Any], directory: Path) -> dict
             stream.write(b"continued")
     except FileExistsError:
         return {}
-    return {
-        "decision": "block",
-        "reason": "Fill "
-        + opts["stop_section"]
-        + " with checked, nonempty labels: "
-        + ", ".join(opts["stop_labels"]),
-    }
+    return {"decision": "block", "reason": reason}
 
 
 def observe(event: dict[str, Any], policy: dict[str, Any], directory: Path, kind: str) -> None:
@@ -373,16 +382,19 @@ def observe(event: dict[str, Any], policy: dict[str, Any], directory: Path, kind
             stream.write(json.dumps(receipt) + "\n")
 
 
-def run(argv: list[str], stream: BinaryIO) -> dict[str, Any]:
-    # The executable bootstrap has no worker imports. A broken/missing policy,
-    # helper, stdin or argument is caught by main and cannot turn into an allow.
+def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(exit_on_error=False)
     parser.add_argument("--policy", required=True)
     parser.add_argument("--digest", required=True)
     parser.add_argument(
         "--event", required=True, choices=("PreToolUse", "Stop", "PostToolUse", "PostModelRequest")
     )
-    args = parser.parse_args(argv)
+    return parser.parse_args(argv)
+
+
+def load_policy(
+    args: argparse.Namespace, *, check_digest: bool = True
+) -> tuple[Path, dict[str, Any]]:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import codex_hooks as host
@@ -396,13 +408,30 @@ def run(argv: list[str], stream: BinaryIO) -> dict[str, Any]:
     opts = host.options(policy["options"])
     if path.parent.resolve() != (root / opts["policy_dir"]).resolve():
         raise ValueError("policy outside root-owned state directory")
-    if policy["digest"] != args.digest or host.fingerprint(root, opts) != args.digest:
+    if check_digest and (
+        policy["digest"] != args.digest or host.fingerprint(root, opts) != args.digest
+    ):
         raise ValueError("host definitions changed after launch")
     host.names(policy["allowed_tools"], host.TOOLS, "hook_allowed_tools")
+    launch_id = text(policy["launch_id"])
+    if len(launch_id) != 32 or any(c not in "0123456789abcdef" for c in launch_id):
+        raise ValueError("invalid host launch identity")
+    return path, policy
+
+
+def run(argv: list[str], stream: BinaryIO, context: dict[str, Any] | None = None) -> dict[str, Any]:
+    # Worker input is read only after the root-owned policy is validated.
+    args = parse_args(argv)
+    path, policy = load_policy(args)
+    opts = policy["options"]
+    import codex_hooks as host
+
     data = stream.read(opts["max_input_bytes"] + 1)
     if len(data) > opts["max_input_bytes"]:
         raise ValueError("hook stdin exceeds configured byte limit")
     event = strict_json(data)
+    if context is not None:
+        context["event"] = event
     identity(event, policy, args.event)
     if args.event == "PreToolUse":
         output = admit(event, policy)
@@ -428,15 +457,61 @@ def run(argv: list[str], stream: BinaryIO) -> dict[str, Any]:
     return {}
 
 
-def main(argv: list[str] | None = None, stream: BinaryIO | None = None) -> int:
+def failure_reply(
+    argv: list[str], exc: BaseException, event: Any = None
+) -> tuple[dict[str, Any], int]:
+    reason = "host guard refused unexpected/invalid state: " + type(exc).__name__
     try:
-        output = run(
-            sys.argv[1:] if argv is None else argv, sys.stdin.buffer if stream is None else stream
+        args = parse_args(argv)
+    except BaseException:
+        return deny(reason), 0
+    if args.event == "PreToolUse":
+        return deny(str(exc) if isinstance(exc, AdmissionRefusalError) else reason), 0
+    try:
+        # Definitions may have changed, causing the original failure. The policy
+        # must still pass root/path/schema/launch checks; never read worker config.
+        path, policy = load_policy(args, check_digest=False)
+        import codex_hooks as host
+
+        receipt = path.parent / (policy["launch_id"] + ".jsonl")
+        host.no_links(receipt)
+        with receipt.open("a", encoding="utf-8") as file:
+            file.write(
+                json.dumps({"type": "hook_failure", "event": args.event, "reason": reason}) + "\n"
+            )
+        if args.event == "Stop":
+            if isinstance(event, dict) and event.get("stop_hook_active") is True:
+                return {}, 0
+            return request_continuation(policy, path.parent, reason), 0
+    except BaseException as reporting_error:
+        # No safe marker means no continuation: valid Stop termination cannot
+        # loop. Observer reporting failure is loud on stderr and nonzero too.
+        sys.stderr.write(
+            reason + "; failure reporting unavailable: " + type(reporting_error).__name__ + "\n"
         )
+        if args.event == "Stop":
+            return {"continue": False, "stopReason": reason}, 0
+        if args.event == "PostToolUse":
+            return {"decision": "block", "reason": reason}, 1
+        return {"systemMessage": reason}, 1
+    if args.event == "PostToolUse":
+        return {"decision": "block", "reason": reason}, 0
+    # PostModelRequest treats stdout as diagnostics, not control output.
+    # A nonzero status plus stderr marks the native observer failed too.
+    sys.stderr.write(reason + "\n")
+    return {"systemMessage": reason}, 1
+
+
+def main(argv: list[str] | None = None, stream: BinaryIO | None = None) -> int:
+    arguments = sys.argv[1:] if argv is None else argv
+    code = 0
+    context: dict[str, Any] = {}
+    try:
+        output = run(arguments, sys.stdin.buffer if stream is None else stream, context)
     except BaseException as exc:
-        output = deny("host guard refused unexpected/invalid state: " + type(exc).__name__)
+        output, code = failure_reply(arguments, exc, context.get("event"))
     print(json.dumps(output, ensure_ascii=True))
-    return 0
+    return code
 
 
 if __name__ == "__main__":

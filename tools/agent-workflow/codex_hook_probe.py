@@ -75,16 +75,30 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
         output["folder"] = str(folder)
         output["dacl_flag"] = dacl_flag(folder, cx["check_timeout_seconds"])
         print(f"fresh folder {folder}; DACL flag {output['dacl_flag']}", flush=True)
-        denied = {**cx, "deny": [*cx["deny"], str(canary)]}
-        command = ["sandbox"]
-        for override in backend.permission_overrides(denied):
-            command += ["-c", override]
-        command += ["-P", denied["permission_profile"]]
-        command += backend.reader_argv(backend.reader_interpreter(cx, ROOT), reader, canary)
-        backend.check_argv(command, "sandbox", cx["write"])
-        result = run(
-            [*cx["command"], *command], cwd=cwd, env=env, timeout=cx["check_timeout_seconds"]
+
+        def read_canary(
+            settings: dict[str, Any], echo: bool = False
+        ) -> subprocess.CompletedProcess[str]:
+            command = ["sandbox"]
+            for override in backend.permission_overrides(settings):
+                command += ["-c", override]
+            command += ["-P", settings["permission_profile"]]
+            command += backend.reader_argv(
+                backend.reader_interpreter(cx, ROOT), reader, canary, echo
+            )
+            backend.check_argv(command, "sandbox", cx["write"])
+            return run(
+                [*cx["command"], *command], cwd=cwd, env=env, timeout=cx["check_timeout_seconds"]
+            )
+
+        control = read_canary(cx, echo=True)
+        output["canary_control"] = (
+            control.returncode == 0 and control.stdout == "owned non-secret canary"
         )
+        if not output["canary_control"]:
+            raise ValueError(f"fresh-directory canary positive control FAILED: {canary}")
+        denied = {**cx, "deny": [*cx["deny"], str(canary)]}
+        result = read_canary(denied)
         output["canary_denied"] = result.returncode == 77 and result.stdout == ""
         if not output["canary_denied"]:
             raise ValueError(
@@ -109,19 +123,20 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
                 "tool_input": {},
                 "tool_use_id": "denied-probe",
             }
+            adapter_argv = [
+                str(backend.reader_interpreter(cx, ROOT)),
+                "-B",
+                "-I",
+                str(ROOT / "tools/agent-workflow/hooks/codex_guard.py"),
+                "--policy",
+                str(policy),
+                "--digest",
+                body["digest"],
+                "--event",
+                "PreToolUse",
+            ]
             adapter = run(
-                [
-                    str(backend.reader_interpreter(cx, ROOT)),
-                    "-B",
-                    "-I",
-                    str(ROOT / "tools/agent-workflow/hooks/codex_guard.py"),
-                    "--policy",
-                    str(policy),
-                    "--digest",
-                    body["digest"],
-                    "--event",
-                    "PreToolUse",
-                ],
+                adapter_argv,
                 input=json.dumps(event),
                 cwd=cwd,
                 env=env,
@@ -130,10 +145,58 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
             reply = json.loads(adapter.stdout)
             output["direct_adapter_denied"] = (
                 adapter.returncode == 0
-                and reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+                and isinstance(reply, dict)
+                and reply.get("hookSpecificOutput")
+                == {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "tool name not on the exact role allowlist",
+                }
             )
             if not output["direct_adapter_denied"]:
                 raise ValueError("direct host adapter did not deny spawn_agent")
+            if "Bash" in cx["hook_allowed_tools"]:
+                allowed_name, allowed_input = (
+                    "Bash",
+                    {"command": "echo codex-hook-positive-control"},
+                )
+            elif "view_image" in cx["hook_allowed_tools"]:
+                allowed_name, allowed_input = "view_image", {"path": str(canary)}
+            elif "apply_patch" in cx["hook_allowed_tools"]:
+                allowed_name = "apply_patch"
+                allowed_input = {
+                    "command": f"*** Begin Patch\n*** Add File: {folder / 'positive.txt'}\n+control\n*** End Patch\n"
+                }
+            else:
+                raise ValueError("positive control needs an allowed non-image tool")
+            event.update(
+                tool_name=allowed_name, tool_input=allowed_input, tool_use_id="allowed-probe"
+            )
+            allowed = run(
+                adapter_argv,
+                input=json.dumps(event),
+                cwd=cwd,
+                env=env,
+                timeout=cx["check_timeout_seconds"],
+            )
+            allow_reply = json.loads(allowed.stdout)
+            specific = (
+                allow_reply.get("hookSpecificOutput") if isinstance(allow_reply, dict) else None
+            )
+            output["direct_adapter_allowed"] = allowed.returncode == 0 and (
+                allow_reply == {}
+                or (
+                    isinstance(specific, dict)
+                    and set(allow_reply) == {"hookSpecificOutput"}
+                    and set(specific) == {"hookEventName", "additionalContext"}
+                    and specific["hookEventName"] == "PreToolUse"
+                    and isinstance(specific["additionalContext"], str)
+                )
+            )
+            if not output["direct_adapter_allowed"]:
+                raise ValueError(
+                    "direct host adapter rejected or failed the allowed-tool positive control"
+                )
         finally:
             policy.unlink()
         output["tested_codex_version"] = cx["tested_codex_version"]

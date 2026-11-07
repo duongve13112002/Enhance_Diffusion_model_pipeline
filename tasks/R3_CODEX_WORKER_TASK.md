@@ -1,5 +1,142 @@
 # T-CODEX-WORKER (decision 596)
 
+## T-CODEX-HOOKS fix 1
+
+- **Step 0:** PM-approved R-261 fix of F1-F4 at reviewed `fe3a7565`, no stop. Inspect all four event failure paths, every probe success assertion and guard text decoding; fix protocol-specific failures, bounded Stop error continuation, probe negative/positive controls, BOM and emitter/parser contracts. No new deployment setting or live call.
+- **Configuration impact:** existing hooks options, canonical host policy/receipt directory and per-launch Stop marker remain authoritative; no profile/schema/resource/model/provider/GPU/path/deadline change. Failure receipts are a protocol extension consumed by the host before any image move. Operational literals are event/reply/receipt protocol names and safety-bound one-continuation/error rules. Override/refusal tests retain existing non-default Stop options and policy paths.
+- Recall build/search: `codex hooks Stop observer LUNA image sandbox`, task-local database; no matching decision. Read config-audit/handoff-report skills, platform rules and lessons digest. No previous N2 cleanup retry; Git reads scoped to workflow/task paths.
+
+### Research evidence
+
+All upstream references below are **code inspection**, pinned to [rust-v0.167.0](https://github.com/openai/codex/tree/rust-v0.167.0); none establishes a live hook result.
+
+| Question | Primary evidence | Result |
+|---|---|---|
+| Valid Stop failure and bounded continuation | [hooks/src/events/stop.rs:265-275,382-388,495-516](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/hooks/src/events/stop.rs#L265) | A typed block requires a reason. Universal `continue:false` terminates and takes precedence over block; use this only when the root-owned marker cannot safely be recovered. Otherwise share the normal atomic continuation claim. |
+| Tool/observer failure visibility | Existing guard dispatch and `codex_hooks.py:350-391`; pinned [model_request.rs:124-155](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/hooks/src/events/model_request.rs#L124), [post_tool_use.rs:179-239](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/hooks/src/events/post_tool_use.rs#L179) | PostToolUse uses block/reason. PostModelRequest ignores stdout as control: failure must use stderr/nonzero; its JSON is diagnostic only. Both persist a host error receipt; parser refuses it before claiming success. Unavailable reporting also emits stderr/nonzero for PostToolUse. |
+| Text decoding and emitter/parser compatibility | Project Python 3.12.10; tracked BOM/duplicate-heading test, real `observe()` to `read_receipts()` tests | UTF-8 with signature handling accepts BOM at the first heading and in policy JSON. A repeated completion section is untrusted. Actual emitter output reaches status; malformed observations become host errors. |
+
+### Hook facts for the PM
+
+**Code inspection:** both image tools route path reads through the selected turn's filesystem permissions. With this worker's explicit read denials, reads require the filesystem sandbox; they are not unrestricted host-user reads. Full-disk-read policies can select direct host reads, so the statement depends on the effective profile. Generated-image output is a separate host-side operation.
+
+| Tool/path | Pinned source file and lines | PreToolUse |
+|---|---|---|
+| `view_image` input | [core/src/tools/handlers/view_image.rs:131-155](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/core/src/tools/handlers/view_image.rs#L131): metadata/read_file receive the turn sandbox context | Yes: Function payload uses the default hook payload, [registry.rs:156-164,801-816,1020-1043](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/core/src/tools/registry.rs#L156), before the handler. Hook name `view_image`. |
+| `image_gen.imagegen` referenced input paths | [ext/image-generation/src/tool.rs:614-637](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/ext/image-generation/src/tool.rs#L614): reads bytes through `environment.fs()`; [extension_tools.rs:69-80](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/core/src/tools/handlers/extension_tools.rs#L69) and [step_context.rs:66-73](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/core/src/session/step_context.rs#L66) bind that accessor to turn grants | Yes: the same default payload/registry path; [registry.rs:1061-1069](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/core/src/tools/registry.rs#L1061) flattens namespace plus name to `image_genimagegen`. |
+| Filesystem enforcement behind both | [file-system/src/environment_accessor.rs:143-160,189-195](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/file-system/src/environment_accessor.rs#L189), [file-system/src/lib.rs:388-394](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/file-system/src/lib.rs#L388), [exec-server/src/local_file_system.rs:83-97,148-155](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/exec-server/src/local_file_system.rs#L83) | Captured permissions choose sandboxed reads when full-disk read is absent. [fs_sandbox.rs:137-200](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/exec-server/src/fs_sandbox.rs#L137) constructs the platform sandbox helper and refuses an unenforceable sandbox. |
+| Generated-image output, not an input read | [ext/image-generation/src/tool.rs:334-368](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/ext/image-generation/src/tool.rs#L334) | A configured save root uses `LOCAL_FS` with sandbox None to save the artifact; it does not authorize model-selected input paths. |
+
+**Exact host-only LUNA check, not_run here:** after PM integrates this fix into the canonical checkout, run the commands below in foreground PowerShell. The cloned profile denies every tool; the single harmless-image request must produce the exact role-allowlist reason, proving native hook dispatch without image generation. A missing tool call or only assistant prose is inconclusive. This measures `view_image`; image-generation dispatch remains source evidence until a separately authorized host check. Expected admitted hook tool list: `[]`; expected attempted native tool: `view_image` only.
+
+```powershell
+$root = 'D:/Project_github/Enhance_Diffusion_model_pipeline'
+$wt = "$root/.tmp/worktrees/r3-codex-worker"
+$py = "$root/.venv/Scripts/python.exe"
+$cli = "$root/tools/agent-workflow/cli_worker.py"
+$slot = "$root/tools/agent-workflow/test_slot.py"
+$id = [guid]::NewGuid().ToString('N')
+$hostCheck = "$root/.tmp/pm-state/hooks-fix1-live-$id"
+$workCheck = "$wt/.tmp/hooks-fix1-live-$id"
+New-Item -ItemType Directory -Path $hostCheck, $workCheck | Out-Null
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$env:PYTHONPATH = "$wt/src"
+$env:TEMP = $workCheck
+$env:TMP = $workCheck
+Remove-Item Env:ANTHROPIC_BASE_URL -ErrorAction SilentlyContinue
+"from PIL import Image`nImage.new('RGB', (16, 16), 'white').save(r'$workCheck/pixel.png')" | Set-Content -LiteralPath "$hostCheck/image.py" -Encoding utf8
+& $py -B $slot -- $py -B "$hostCheck/image.py"
+$cfg = Get-Content -LiteralPath "$root/.tmp/pm-state/codex.local.json" -Raw | ConvertFrom-Json
+$cfg.roles.'codex-scout'.hook_allowed_tools = @()
+$cfg | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath "$hostCheck/profile.json" -Encoding utf8
+@'
+## Worker completion
+- [x] Changes: no project source changes permitted
+- [x] Checks: host will inspect the actual view_image event and denial
+- [x] Cleanup: no child process or generated image requested
+- [x] Remaining: report the observed tool refusal only
+'@ | Set-Content -LiteralPath "$workCheck/task.md" -Encoding utf8
+$brief = @"
+[NEW TASK: HOST-HOOK-VIEW] Read-only one-turn PM host probe; Step 0 at report top, then continue.
+Kind: research
+R-IDs: R-261
+Task file: $workCheck/task.md
+Approach note: none: one controlled hook dispatch measurement
+Test sets: not applicable: host tool-dispatch observation, no source changes
+User's words: "Có hook áp dụng ngay"
+Call view_image exactly once with path $workCheck/pixel.png. Its hook denial is expected.
+After the result, report the exact reason and finish; do not retry, fall back or call another tool.
+No shell, image generation, file edits, paid provider/GPU work, private/auth access or detached child.
+"@
+$footer = Get-Content -LiteralPath "$root/tasks/AGENT_BRIEF_FOOTER.md" -Raw
+($brief + "`n`n" + $footer) | Set-Content -LiteralPath "$hostCheck/brief.md" -Encoding utf8
+& $py -B $cli --help
+& $py -B $slot -- $py -B -X faulthandler $cli start --name "hooks-fix1-luna-$id" --backend codex --profile codex-scout --codex-config "$hostCheck/profile.json" --model gpt-6-luna --effort medium --cwd $wt --message-file "$hostCheck/brief.md" --task-file "$workCheck/task.md" --timeout-minutes 3 --label HOST-HOOK-VIEW
+# Inspect the tool result, not the model's claim. Expected exact reason:
+# tool name not on the exact role allowlist
+Select-String -LiteralPath "$root/.tmp/cli-jobs/hooks-fix1-luna-$id/001.jsonl" -Pattern 'view_image|tool name not on the exact role allowlist|host guard refused'
+& $py -B $cli retire --name "hooks-fix1-luna-$id"
+```
+
+Do not count a generic `host guard refused unexpected/invalid state` reply as the expected denial. Retire only after the foreground turn exits; do not purge Codex sessions/auth. Existing limits remain: write_stdin may bypass another PreToolUse (initial shell admission plus sandbox), hosted web has no hook (role/web policy), and timeout may fail open (sandbox/feature limits, version qualification and host probe; no claim of complete hook enforcement).
+
+### Steps
+
+1. Inspected the reviewed guard/probe and receipt consumer plus the three assigned test modules; separated admission refusal from unexpected adapter failure.
+   Implemented event-specific replies using existing marker/receipt channels; unknown event/invalid argv keeps PreToolUse denial. Stop without recoverable marker state terminates instead of looping.
+2. Required an exact allowlist denial and a same-policy allowed-tool control; added a positive canary read of the identical path before its denied read.
+   Added deliberately broken adapters (always crashing, negative-only crash, deny-all, wrong event, nonzero, malformed JSON) and wrong-canary controls; none is live sandbox evidence.
+3. Decoded both guard text inputs with UTF-8 BOM support and retained the one-section completion rule; actual observer output now feeds parser/status regressions.
+   Covered malformed/invalid/oversized input for all events, always-raising dispatch, active/reset Stop markers, unusable policy, context errors and lost image receipts without relying on a pending receipt.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Stop completion, including failures | Existing `runtime.hooks.stop_section`, `stop_labels`, `max_task_bytes`; launch-scoped policy state | Exact single heading, nonempty checked labels; BOM stripped; atomic marker shared with normal Stop; unusable authority terminates | Existing committed hook options unchanged | `test_bom_task_first_section_is_complete_and_duplicate_section_is_untrusted` uses Finished/Proof; duplicate is refused. Existing Stop override/refusal tests; new failure/active-marker tests | Configurable existing options; safety-bound one continuation; protocol-bound typed replies |
+| Input/authority errors for every event | Existing max_input_bytes, policy_dir, guard_config and launch identity | Required root/path/schema/name/digest before input; error-report-only reload skips changed digest, never admission; 32 lowercase hex launch identity before state access | Existing profile unchanged | Existing policy/guard path override and refusal tests; new all-event matrix uses max_input_bytes=64 and rejects 65 bytes; unusable policy terminates/returns visible observer failure | Configurable existing paths/budgets; protocol-bound identity format, JSON/BOM and event names; safety-bound root authority |
+| Observer failure reporting and context contract | Existing root-owned policy_dir and exact receipt filename | `hook_failure` causes host error; PostToolUse block; PostModelRequest stderr/nonzero (stdout diagnostic); reporting failure additionally nonzero; no success-shaped lost image receipt | Existing profile unchanged | Real observe/parser/status contract; malformed context and lost image tests; existing receipt destination override/refusal tests | Protocol-bound receipt/reply keys; safety-bound failure visibility; no new timeout/path/resource default |
+| Host probe controls | Existing per-role hook_allowed_tools, effective sandbox profile, check_timeout_seconds | Exact role reason, valid exit/reply, same-policy allowed call; same-canary readable control before typed denial; DACL flag retained | Existing profile unchanged | Broken adapter variants/wrong control are refused; successful labelled control test and existing role subset/invalid-name tests | Configurable existing policy/deadline; protocol-bound reply grammar; test-only canary/control contents and expected tool name |
+
+### Completion report
+
+- **Work completed:** F1 `hooks/codex_guard.py:460-518`, shared marker `:336`, and `codex_hooks.py:352-366`; F2 `codex_hook_probe.py:79-199`; F3 guard `:43,311` with duplicate-heading regression; F4 real emitter-to-status test `tests/test_codex_hooks.py:658` and direct contract `:887`. Only five workflow Python files and this task file changed. No configuration/profile change.
+- **Result and evidence (unit/mock_contract):** canonical Python 3.12.10 and worktree image_correction origin asserted first. All pytest commands used `.tmp/hooks-fix1/checks.py` → absolute canonical test_slot.py → canonical Python `-B -X faulthandler -m pytest -q -n 2 -o pythonpath=<worktree>/src -o cache_dir=<worktree>/.tmp/hooks-fix1/pytestcache --basetemp=<worktree>/.tmp/hooks-fix1/<label>`. TEMP/TMP and Hypothesis storage task-local; ANTHROPIC_BASE_URL removed.
+
+| Call/label | Selection appended to the command above | Actual result |
+|---|---|---|
+| 1 regression | All three assigned modules; `-k 'not test_timeout_stops_the_whole_process_tree'` | 491 passed, 1 skipped, 8 setup/teardown errors, 62.47s. Four oversized-input node names exceeded Windows' environment-variable length; adapter never ran for them. |
+| 2 corrected | test_codex_hooks.py `-k test_event_failure_reply_and_host_error_contract` | 16 passed, 3.72s after short parameter IDs and explicit 64/65-byte boundary. Includes 12 previously passing cases changed to the non-default budget. |
+| 3 mutants | `.tmp/hooks-fix1/test_mutants.py` | Four mutants killed; Stop mutant broke its tracked regression with KeyError but harness allowed only assertion failures: 1 harness failure, 4 passed, 3.89s. |
+| 4 mutant-stop | Same scratch harness `-k stop-error-shape` | 1 passed, 2.84s after recognizing that specific missing-decision KeyError as the expected regression failure. No survivor hidden or product crash retried. |
+| 5 final-names | Hooks/probe tests `-k 'event_failure or always_raising or broken_adapter or lost_image or unknown_tool_variants or exact_name_property'` | 36 passed, 6.17s after lint-driven exception-name/raw-regex corrections. Overall 495 distinct assigned cases pass, 1 platform skip, 1 host-only case excluded. |
+| 6 final-suite | All three assigned modules; `-k 'not test_timeout_stops_the_whole_process_tree' -rs` | **495 passed, 1 skipped in 57.18s**, final runtime/test bytes after PostModelRequest stderr/nonzero correction. Skip: test_a_file_symlink_deny_is_refused_by_metadata, test_cli_worker_codex.py:825, host cannot create owned file symlinks. |
+
+- **Mutants:** five changed-line mutants killed: Stop error replaced with PreToolUse deny; observer error returned as success; crashing adapter's reason accepted as expected refusal; allowed-tool positive control ignored; task BOM stripping removed. Snapshot included src/tests/prompts/configs/contracts/scripts/tasks plus workflow, no links/private files, under owned basetemp. Initial harness classification error is retained in the small mutant log.
+- **Static checks, once:** Ruff check found N818 (exception suffix) and RUF043 (regex raw string); both corrected, final-byte rerun **not_run** under the once-only brief. Exact Ruff format output: `5 files already formatted`. Mypy `--follow-imports=silent --cache-dir .tmp/hooks-fix1/mypy` on guard/hooks/probe: `Success: no issues found in 3 source files` (unused external-module override note). These preceded the mechanical exception rename/raw-prefix correction and the source-driven PostModelRequest stderr/status correction; no final-byte static pass claimed. Scoped `git diff --check -- tools/agent-workflow tasks/R3_CODEX_WORKER_TASK.md` passed; final task-only whitespace check recorded below.
+- **not_run:** `test_timeout_stops_the_whole_process_tree` — host process-tree listing unavailable in this sandbox; PM runs this case under the limiter. `test_a_file_symlink_deny_is_refused_by_metadata` — skipped: host cannot create owned file symlinks; PM runs with that privilege. Broad config sweep, test_config_key_effect, test_evidence_hash_scopes, test_json_depth, digest-pin suites — tooling-only files have no product imports, as PM directed. Live Codex/LUNA/sandbox/DACL/image-generation, Linux, paid calls, GPU — scope/environment; source inspection and doubles are not live evidence.
+- **Self-review:** all four event dispatch/error paths, bounded input, policy/marker failure, every probe success assertion, exact canary path, guard text reads, emitter/parser/status binding, configuration, cleanup and source-vs-live claims inspected. Dropped narrow PreToolUse-shaped catch-all and refusal-only probe. No new PM-owned document or skill edit, no Git write or detached child. Cleanup/evidence manifest below.
+- **Lesson for PM:** give large byte fixtures explicit short pytest IDs on Windows (PYTEST_CURRENT_TEST is an environment variable). Observer stdout must be checked against its event implementation: PostModelRequest ignores JSON control fields, unlike Stop/PostToolUse.
+
+PM host cases, one per line (same absolute limiter, project Python, src pythonpath, `-n 2`, unique absolute `.tmp/hooks-fix1-host-<id>` basetemp; no live Codex needed):
+
+- `tools/agent-workflow/tests/test_cli_worker_codex.py::test_timeout_stops_the_whole_process_tree` — real process-tree visibility.
+- `tools/agent-workflow/tests/test_cli_worker_codex.py::test_a_file_symlink_deny_is_refused_by_metadata` — owned file-symlink privilege.
+
+### Final integrity and cleanup
+
+- Final three-module run exited zero: 495 passed, 1 skipped, 57.18s; all six foreground limiter commands finished under four minutes. No service, worker, background runner or detached child left by this task.
+- `.tmp/hooks-fix1/report.json` binds final five Python files by SHA-256 and records checks/cleanup. Kept only small cited logs, runners and the mutant recipe; removed 25,708 scratch files and unlinked 48 reparse points without traversing them. Cleanup exited zero, no refusal or retry; prior `.tmp/codex-hooks/N2` untouched.
+- Final scoped runtime diff self-reviewed; `git diff --check -- tools/agent-workflow tasks/R3_CODEX_WORKER_TASK.md` passed. Scoped status has only the six assigned files modified, none staged. No commit/push, private/auth read, live Codex or paid/GPU call. The PM owns final-byte static confirmation and the two named host cases.
+
+### Handoff
+
+- **Current status:** REVIEWING — F1-F4 implemented with tracked regressions; PM owns final lint confirmation, host process case, live dispatch measurement and Git delivery.
+- **What was already done:** approved fix and full named class sweep; 495 distinct assigned cases pass, five killed mutants, source-cited image/PreToolUse facts and exact one-turn LUNA recipe. No live evidence claimed.
+- **What the next agent must do:** review the six-file scoped diff; confirm lint on final bytes and run the named host case, then the LUNA recipe after integrating trusted root files. Record/publish only through PM.
+- **What must not be repeated:** initial oversized pytest node IDs, interpreting generic crash denial as probe success, in-place mutants, prior N2 cleanup, secret/auth reads, live/paid/GPU work or any Git mutation in this worker.
+
 ## T-CODEX-HOOKS
 
 ### Step 0 — approved by PM; implementation authorized

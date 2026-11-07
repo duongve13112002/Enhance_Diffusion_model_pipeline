@@ -349,7 +349,7 @@ def check_version(
 def read_receipts(
     worker: Mapping[str, Any], policy: Path, thread: str | None
 ) -> tuple[int | None, list[str]]:
-    body = json.loads(policy.read_text(encoding="utf-8"))
+    body = json.loads(policy.read_text(encoding="utf-8-sig"))
     directory = policy.parent
     context: int | None = None
     moved: list[str] = []
@@ -359,9 +359,11 @@ def read_receipts(
     if not receipt.exists():
         return context, moved
     no_links(receipt)
-    with receipt.open(encoding="utf-8") as stream:
+    with receipt.open(encoding="utf-8-sig") as stream:
         for line in stream:
             item = json.loads(line)
+            if item.get("type") == "hook_failure":
+                raise ValueError(f"host hook failed ({item['event']}): {item['reason']}")
             if item["session_id"] != thread:
                 raise ValueError("hook receipt belongs to another thread")
             if item["type"] == "context":
