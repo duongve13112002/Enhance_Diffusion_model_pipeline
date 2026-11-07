@@ -354,7 +354,10 @@ def test_a_caller_keyword_equal_after_normalization_is_a_duplicate() -> None:
     filler = chr(0x3164)
     padded = _keyword_set("entity:wooden chair", enhanced_tags=f"entity:wooden{filler}chair")
     assert _queries(padded) == ["wooden chair"]
-    assert padded.enhanced_keywords_source == "caller_enhanced_untrusted"
+    # The blank filler folds to a space, so it is the same query: a duplicate, not a second one.
+    assert [(item.source, item.reason) for item in padded.excluded] == [
+        ("caller_enhanced", "duplicate_of_original")
+    ]
 
 
 def test_a_mixed_script_caller_prompt_admits_no_keyword() -> None:
@@ -363,14 +366,16 @@ def test_a_mixed_script_caller_prompt_admits_no_keyword() -> None:
     keyword_set = _keyword_set(
         "entity:red dog", enhanced_tags=f"entity:red dog, entity:red {medal}"
     )
-    assert _queries(keyword_set) == ["red dog"]
-    assert keyword_set.enhanced_keywords_source == "caller_enhanced_untrusted"
+    # G5: the homoglyph keyword is refused by the script rule (``query_unsupported``), no longer
+    # by an untrusted caller scope; it is never requested and an optional one never caps.
+    assert [item.query for item in keyword_set.requested] == ["red dog"]
     request = build_retrieval_request(keyword_set, job_id=JOB_ID)
     assert [item.query for item in request.keywords] == ["red dog"]
     assert keyword_set.cap_reasons == ()
-    # In the ORIGINAL prompt the same attack fails the whole prompt closed and caps.
+    # In the ORIGINAL prompt the same attack is unsupported too, and that caps the job.
     attacked = _keyword_set(f"entity:red dog, entity:red {medal}")
-    assert attacked.keywords == () and attacked.cap_reasons == ("negation_scope_unproven",)
+    assert [item.query for item in attacked.requested] == ["red dog"]
+    assert attacked.cap_reasons == ("query_unsupported",)
 
 
 def test_a_query_over_the_bound_is_unsupported_and_never_requested(
@@ -402,22 +407,25 @@ def test_a_query_over_the_bound_is_unsupported_and_never_requested(
 
 @pytest.mark.parametrize("caller", ["entity:dog", "entity:dogs", "entity:red dog"])
 def test_caller_keywords_never_name_an_object_the_original_negates(caller: str) -> None:
+    # G5: the model types the denial NEGATIVE (the structural form). ``entity:no dog`` held the
+    # denial inside an entity text, which a cue table used to read; that form reaches the second
+    # reader now (``test_generation_polarity_judge_migration``).
     keyword_set = _keyword_set(
-        "entity:table, entity:no dog", enhanced_tags=f"entity:table, {caller}, entity:bird"
+        "entity:table, negative:dog", enhanced_tags=f"entity:table, {caller}, entity:bird"
     )
     assert _queries(keyword_set) == ["table", "bird"]
     reasons = {(item.source, item.reason) for item in keyword_set.excluded}
-    assert ("original", "negated") in reasons
     assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in reasons
     assert all("dog" not in query for query in _queries(keyword_set))
 
 
-def test_zero_count_entities_yield_no_keyword_from_either_prompt() -> None:
+def test_a_zero_count_the_model_states_as_a_removal_yields_no_keyword_from_either_prompt() -> None:
+    # G5: ``entity:zero dogs`` is no typed denial and no cue is read; the stated removal is.
     keyword_set = _keyword_set(
-        "entity:tree, entity:zero dogs", enhanced_tags="entity:tree, entity:dogs, entity:bird"
+        "entity:tree, negative:zero dogs", enhanced_tags="entity:tree, entity:dogs, entity:bird"
     )
     assert _queries(keyword_set) == ["tree", "bird"]
-    assert {item.reason for item in keyword_set.excluded} >= {"negated", NEGATED_IN_ORIGINAL}
+    assert {item.reason for item in keyword_set.excluded} >= {NEGATED_IN_ORIGINAL}
 
 
 @pytest.mark.parametrize(
@@ -518,23 +526,53 @@ def test_a_hand_built_plan_with_an_untrusted_caller_ledger_admits_nothing(
     assert keyword_set.cap_reasons == () and keyword_set.ledger_sha256 == ledger.sha256
 
 
+def _without_record(ledger: Any) -> Any:
+    """A ledger whose language record is missing: the polarity of its segments is unproven.
+
+    Natural-language ledgers need a record (a TAGS ledger is typed by structure and needs none),
+    so the callers below build them with the labelled planner double ``_prose``."""
+
+    return ledger.model_copy(update={"language_fields": None})
+
+
+def _prose_ledger(text: str, prompt_id: str = "original-prompt") -> tuple[Any, Any]:
+    from tests.unit.test_generation_retrieval_attacks import _prose
+
+    return _prose(
+        text, [("entity", "A cup", []), ("relation", "on a mat", [])], prompt_id=prompt_id
+    )
+
+
 def test_an_unproven_caller_scope_admits_nothing_and_never_caps() -> None:
-    # Gemini F-01: the caller prompt's own failure returns before any candidate is read.
-    keyword_set = _keyword_set("entity:cat", enhanced_tags="entity:cup, entity:lacking hat")
-    assert _queries(keyword_set) == ["cat"]
-    assert keyword_set.enhanced_keywords_source == "caller_enhanced_untrusted"
-    assert keyword_set.excluded == () and keyword_set.cap_reasons == ()
-    assert keyword_set.ledger_sha256 == _tags("entity:cat")[1].sha256
+    # G5: ``lacking hat`` was a cue; the unproven scope is now a caller ledger with no language
+    # record (no decision, so nothing is admitted from it). The original stays untouched.
+    original, ledger = _tags("entity:cat")
+    envelope, enhanced_ledger = _prose_ledger("A cup on a mat.", "caller-enhanced")
+    plan = EnhancedKeywordPlan("caller_enhanced", 1, _without_record(enhanced_ledger), envelope)
+    keyword_set = build_generation_keyword_set(
+        ledger,
+        original=original,
+        planner_settings=PLANNER,
+        settings=retrieval_settings(**ENHANCED_OPTION),
+        enhanced=plan,
+    )
+    assert [item.query for item in keyword_set.requested] == ["cat"]
+    assert keyword_set.cap_reasons == ()
 
 
 def test_an_unproven_original_scope_yields_no_keyword_and_ignores_the_caller_prompt() -> None:
-    keyword_set = _keyword_set(
-        "entity:cat, entity:lacking hat", enhanced_tags="entity:cat, entity:cup"
+    original, ledger = _prose_ledger("A cup on a mat.")
+    envelope, enhanced_ledger = _tags("entity:cat, entity:cup", "caller-enhanced")
+    keyword_set = build_generation_keyword_set(
+        _without_record(ledger),
+        original=original,
+        planner_settings=PLANNER,
+        settings=retrieval_settings(**ENHANCED_OPTION),
+        enhanced=EnhancedKeywordPlan("caller_enhanced", 1, enhanced_ledger, envelope),
     )
-    assert keyword_set.keywords == () and keyword_set.failure == "negation_scope_unproven"
+    assert keyword_set.requested == ()
+    assert {item.reason for item in keyword_set.excluded} == {"negation_scope_unproven"}
     assert keyword_set.cap_reasons == ("negation_scope_unproven",)
-    assert keyword_set.enhanced_keywords_source == "none"
-    assert keyword_set.enhanced_prompt_sha256 is None
 
 
 def test_an_unbound_ledger_or_plan_is_refused() -> None:
@@ -567,7 +605,9 @@ _NOUNS = ("cat", "dog", "hat", "cup", "bird", "horse", "table", "chair", "coat",
 @settings(max_examples=40, deadline=None)
 @given(
     st.sampled_from([item for item in _NOUNS if item != "bird"]),
-    st.sampled_from(["negative:{n}", "entity:no {n}"]),
+    # G5: ``entity:no {n}`` is a cue word inside a typed entity; the second reader owns it
+    # (``test_generation_polarity_judge_migration``). Only the structural denial is a property.
+    st.sampled_from(["negative:{n}"]),
     st.sampled_from(["", ", scene:park", ", attribute:red"]),
     st.sampled_from(["{n}", "red {n}"]),
 )
@@ -1069,7 +1109,13 @@ def test_no_requested_keyword_is_text_only_without_a_service_call_and_not_capped
 
 
 def test_an_unproven_negative_scope_caps_and_never_retrieves() -> None:
-    keyword_set = _keyword_set("entity:cat, entity:lacking hat")
+    original, ledger = _prose_ledger("A cup on a mat.")
+    keyword_set = build_generation_keyword_set(
+        _without_record(ledger),
+        original=original,
+        planner_settings=PLANNER,
+        settings=retrieval_settings(),
+    )
     outcome = _retrieve(keyword_set, lambda: pytest.fail("no client may be built"))
     assert outcome.bundle.status == "text_only"
     assert outcome.bundle.cap_reasons == ("negation_scope_unproven",)

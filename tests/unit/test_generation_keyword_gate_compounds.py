@@ -48,14 +48,15 @@ from image_correction.generation_keyword_gate import (
     generation_subject_refusal,
     keyword_refusal,
 )
-from image_correction.generation_keywords import _segment_cues
 from image_correction.generation_retrieval import GenerationKeywordSet
 from image_correction.knowledge_auto_bundles import normalize_ingress_text
+from tests.support.generation_polarity import JudgeDouble
 from tests.unit.test_generation_keyword_gate_nofamily import (
     SCAN_GROWTH,
     SCAN_RATIO_LIMIT,
     _scan_cost_ratio,
 )
+from tests.unit.test_generation_polarity_admission import _judge, _runtime
 from tests.unit.test_generation_retrieval_attacks import Item, _prose, _reasons, _set
 
 LATIN = KeywordGate(max_characters=128, scripts=frozenset({"latin"}))
@@ -173,12 +174,9 @@ def test_a_failing_matcher_never_opens_the_gate(monkeypatch: pytest.MonkeyPatch)
         denial_refusal("không gian")
     with pytest.raises(RuntimeError):
         denial_cue_spans("không gian")
-    with pytest.raises(RuntimeError):
-        keyword_refusal(
-            ("không gian",), normalize_ingress_text("không gian", field="keyword"), LATIN
-        )
-    with pytest.raises(RuntimeError):
-        generation_subject_refusal("không gian")
+    # G5: ``keyword_refusal`` and ``generation_subject_refusal`` read no cue any more, so they
+    # never reach the matcher; only the cue-table entry points above are left to exercise
+    # (they go in step 2 with the tables).
 
 
 # --- 2: admitted phrases ---------------------------------------------------------------------
@@ -401,7 +399,7 @@ def test_the_marked_portrait_exempts_only_its_own_dung() -> None:
     assert denial_cue_spans("chân dung dung vẽ") == ((10, 14),)
     assert denial_cue_spans("chan dung co gai") == ((5, 9),)
     assert generation_subject_refusal("chân dung cô gái") is None
-    assert generation_subject_refusal("chan dung co gai") is not None
+    assert generation_subject_refusal("chan dung co gai") is None  # no cue is read (G5)
     query = normalize_ingress_text("chân dung cô gái", field="keyword")
     assert keyword_refusal(("chân dung cô gái",), query, LATIN) is None
 
@@ -570,18 +568,18 @@ def test_a_neighbour_that_is_not_the_exact_word_is_no_phrase() -> None:
 # --- 7: callers: roster, query, ledger --------------------------------------------------------
 
 
-def test_the_roster_path_reads_the_same_decision() -> None:
+def test_the_roster_path_reads_no_negation_word_in_any_spelling() -> None:
+    # G5: it used to refuse the second group by cue; the model's polarity owns that now.
     for text in ("không gian", "thiếu nữ", "Chân dung", "bay trên không"):
         assert generation_subject_refusal(text) is None, text
     for text in ("không", "không gian không", "chân không có", "khong gian", "không-gian"):
-        assert generation_subject_refusal(text) is not None, text
+        assert generation_subject_refusal(text) not in (NEGATION_CUE, ZERO_QUANTITY), text
 
 
-def test_a_cue_in_a_raw_span_still_refuses_when_the_merged_query_reads_a_phrase() -> None:
+def test_a_cue_in_a_raw_span_is_not_read_whatever_the_merged_query_holds() -> None:
     query = normalize_ingress_text("không gian", field="keyword")
-    assert keyword_refusal(("không gian",), query, LATIN) is None
-    assert keyword_refusal(("không", "gian"), query, LATIN) == NEGATION_CUE
-    assert keyword_refusal(("gian", "không"), query, LATIN) == NEGATION_CUE
+    for raw in (("không gian",), ("không", "gian"), ("gian", "không")):
+        assert keyword_refusal(raw, query, LATIN) is None, raw
 
 
 def test_a_trusted_planner_ledger_requests_a_phrase_and_refuses_the_negated_text() -> None:
@@ -593,31 +591,35 @@ def test_a_trusted_planner_ledger_requests_a_phrase_and_refuses_the_negated_text
     assert [unicodedata.normalize("NFC", q) for q in _requested(_set(original, ledger))] == [
         "không gian"
     ]
-    separate: list[Item] = [
-        ("event", "Vẽ không, gian", None),
-        ("entity", "không", []),
-        ("entity", "gian", []),
-    ]
-    original, ledger = _prose("Vẽ không, gian.", separate)
+    # The model states the removal (NEGATIVE): the segment holds it, so nothing is requested.
+    separate: list[Item] = [("entity", "Gian", []), ("negative", "không", [])]
+    original, ledger = _prose("Gian, không.", separate)
     assert _requested(_set(original, ledger)) == []
 
 
-def test_the_segment_slice_accounts_for_the_non_phrase_negator_only() -> None:
+def test_the_model_states_the_negator_and_the_phrase_stays_requested() -> None:
+    # G5: the segment slice and its cue account are deleted. The removal is a second sentence
+    # the model types NEGATIVE; the phrase of the first stays requested and the thing removed not.
     negated: list[Item] = [
         ("entity", "Không gian", []),
-        ("negative", "không có mây", [2]),
+        ("negative", "Không có mây", [2]),
         ("entity", "mây", []),
     ]
-    original, ledger = _prose("Không gian không có mây.", negated)
+    original, ledger = _prose("Không gian. Không có mây.", negated)
     keyword_set = _set(original, ledger)
     assert "mây" not in _requested(keyword_set)
     assert _requested(keyword_set) == ["không gian"]
-    # One entity holding the second ``không``: the phrase is exempt, the negator is not.
+    # One entity that holds the negator: no word is read at extraction, so it is requested and
+    # the second reader (not a table) is the one that can exclude it.
     bare: list[Item] = [("entity", "Không gian không có mây", [])]
     original, ledger = _prose("Không gian không có mây.", bare)
     keyword_set = _set(original, ledger)
-    assert _requested(keyword_set) == []
-    assert ("original", "negation_scope_unproven") in _reasons(keyword_set)
+    assert _requested(keyword_set) == ["không gian không có mây"]
+    gone, _ = _judge(
+        _runtime(JudgeDouble(lambda text: "negated")), "Không gian không có mây.", keyword_set
+    )
+    assert gone.requested == ()
+    assert ("original", "negated_by_judge") in _reasons(gone)
 
 
 # --- 7b: a slice is judged against the whole text ---------------------------------------------
@@ -665,19 +667,13 @@ def test_a_slice_end_changes_nothing_for_a_phrase_that_needs_no_clause_end() -> 
             assert gate.denial_cues(text, following) == gate.denial_cues(text), (text, following)
 
 
-def test_a_ledger_segment_slice_is_judged_against_the_whole_text() -> None:
+# Retired by G5, named: ``test_a_ledger_segment_slice_is_judged_against_the_whole_text`` pinned
+# ``generation_keywords._segment_cues``, the per-segment cue scan of the cue-waiver machinery,
+# which is deleted (the keyword path reads no cue; a segment's polarity is the planner's record).
+# The whole-text cue-span half stays below until step 2 deletes ``denial_cue_spans``.
+def test_the_whole_text_cue_span_of_a_split_clause_is_unchanged() -> None:
     whole = "bé chân không\ncó giày"
-    cut = len("bé chân không")
     assert denial_cue_spans(whole) == ((8, 13),)
-    assert [(a, b) for a, b, _ in _segment_cues(whole, 0, cut)] == [(8, 13)]
-    for other in ("bé chân không。có giày", "bé chân không\r\ncó giày", "bé chân không có giày"):
-        assert [(a, b) for a, b, _ in _segment_cues(other, 0, cut)] == [(8, 13)], other
-    # the true end of the whole text, or a closer after the slice, closes the clause
-    assert _segment_cues("bé chân không", 0, cut) == ()
-    for closer in _CLOSERS:
-        assert _segment_cues("bé chân không" + closer + "\ncó giày", 0, cut) == (), closer
-    # a slice in the middle keeps its offsets
-    assert [(a, b) for a, b, _ in _segment_cues("x\n" + whole, 2, 2 + cut)] == [(10, 15)]
 
 
 # --- 8: size and time -------------------------------------------------------------------------
@@ -938,9 +934,7 @@ def test_overlapping_entries_cannot_happen_in_one_view() -> None:
 )
 def test_u0345_fused_to_a_latin_cue_word_still_refuses(text: str) -> None:
     assert denial_refusal(text) is not None, text.encode("unicode_escape")
-    assert keyword_refusal((text,), unicodedata.normalize("NFKC", text), LATIN) is not None, (
-        text.encode("unicode_escape")
-    )
+    # G5: ``keyword_refusal`` reads no cue, so only the cue-table entry point refuses here.
 
 
 def test_u0345_at_every_position_of_every_english_cue_refuses() -> None:
@@ -1106,7 +1100,6 @@ def test_a_compatibility_form_negator_with_the_mark_refuses_like_the_plain_text(
         text = marked + " hat"
         assert gate.denial_cues(text), (family, negator, text.encode("unicode_escape"))
         assert denial_refusal(text) is not None, text.encode("unicode_escape")
-        assert keyword_refusal((text,), unicodedata.normalize("NFKC", text), LATIN) is not None
 
 
 def test_every_compatibility_letter_form_keeps_the_cue_when_the_mark_is_added() -> None:

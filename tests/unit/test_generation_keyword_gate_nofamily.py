@@ -369,11 +369,14 @@ def test_the_roster_and_keyword_paths_admit_a_listed_word(text: str) -> None:
 
 
 @pytest.mark.parametrize("text", ["no", "nö", "nó't", "nỗ", "no hat", "n o"])
-def test_the_roster_path_refuses_every_other_spelling(text: str) -> None:
-    assert generation_subject_refusal(text) is not None, text
+def test_the_roster_path_reads_no_negation_spelling(text: str) -> None:
+    # G5 (decision 576): the roster path read the cue tables and refused every other spelling of
+    # ``no``; it now reads no negation word, so it never names a negation code. A typed NEGATIVE
+    # requirement and the second reader own polarity (``test_generation_polarity_admission``).
+    assert generation_subject_refusal(text) not in ("negation_cue", "zero_quantity"), text
 
 
-def test_a_trusted_planner_ledger_requests_the_bow_and_refuses_the_negated_one() -> None:
+def test_a_trusted_planner_ledger_requests_the_bow_and_withholds_the_removed_one() -> None:
     items: list[Item] = [
         ("event", "Vẽ cái nơ đỏ", None),
         ("entity", "nơ đỏ", []),
@@ -385,13 +388,15 @@ def test_a_trusted_planner_ledger_requests_the_bow_and_refuses_the_negated_one()
     assert [unicodedata.normalize("NFC", q) for q in _requested(_set(original, ledger))] == [
         "nơ đỏ"
     ]
+    # The model states the removal (kind NEGATIVE, polarity negative): the segment holds a
+    # removal, so the bow is withheld whatever the spelling of the word that denies it.
     negated: list[Item] = [
-        ("event", "Vẽ cô gái, no nơ", None),
-        ("entity", "cô gái", []),
-        ("entity", "nơ", []),
+        ("entity", "Cô gái", []),
+        ("negative", "no nơ", []),
     ]
-    original, ledger = _prose("Vẽ cô gái, no nơ.", negated)
-    assert "nơ" not in _requested(_set(original, ledger))
+    original, ledger = _prose("Cô gái, no nơ.", negated)
+    # One segment holds the removal, so no member of it earns a keyword (fail closed).
+    assert _requested(_set(original, ledger)) == []
 
 
 # --- B: letter spacing (pre-mortem C.4) ------------------------------------------------
@@ -717,8 +722,8 @@ def test_a_failing_letter_run_scan_never_opens_the_gate(monkeypatch: pytest.Monk
     monkeypatch.setattr(gate, "_spaced_letter_cues", broken)
     with pytest.raises(RuntimeError):
         denial_refusal("n o hat")
-    with pytest.raises(RuntimeError):
-        keyword_refusal(("n o hat",), normalize_ingress_text("n o hat", field="keyword"), LATIN)
+    # G5: ``keyword_refusal`` no longer runs the letter-run scan (it reads no cue), so only the
+    # remaining cue table path above is exercised until step 2 deletes it.
 
 
 def test_a_failing_list_check_never_opens_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -954,11 +959,8 @@ def test_the_platform_unicode_data_version_is_recorded() -> None:
     assert unicodedata.unidata_version
 
 
-def test_a_keyword_set_never_requests_a_letter_spaced_negation() -> None:
-    items: list[Item] = [
-        ("event", "Draw a girl, n o hat", None),
-        ("entity", "girl", []),
-        ("entity", "hat", []),
-    ]
-    original, ledger = _prose("Draw a girl, n o hat.", items)
-    assert "hat" not in _requested(_set(original, ledger))
+def test_a_keyword_set_never_requests_what_the_model_states_removed_in_spaced_letters() -> None:
+    # The spelling is irrelevant: the planner states the removal (NEGATIVE), whatever its letters.
+    items: list[Item] = [("entity", "A girl", []), ("negative", "n o hat", [])]
+    original, ledger = _prose("A girl, n o hat.", items)
+    assert _requested(_set(original, ledger)) == []

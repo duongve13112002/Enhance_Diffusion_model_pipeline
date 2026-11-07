@@ -33,7 +33,6 @@ from image_correction.generation_keyword_gate import (
     SUBJECT_CHARACTER,
     TEXT_TOO_LONG,
     ZERO_QUANTITY,
-    CueWaiver,
     KeywordGate,
     _unfoldable_latin,
     denial_cue_spans,
@@ -83,46 +82,51 @@ def test_ordinary_open_vocabulary_text_is_admitted(text: str) -> None:
     assert refusal(text) is None, text
 
 
+# G5 (decision 576): the surface gate reads no negation word in any language; whether a keyword
+# names a denied thing is the planner's stated polarity plus one judge call
+# (``test_generation_polarity_admission``). The old cue-refusal rows now pass the gate by
+# design; only the structural rules (numeral, deixis, script, form) still refuse.
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("no hat", NEGATION_CUE),
-        ("dog without leash", NEGATION_CUE),
-        ("NOT red", NEGATION_CUE),
-        ("don't", NEGATION_CUE),
-        ("don\N{RIGHT SINGLE QUOTATION MARK}t", NEGATION_CUE),
-        ("dont", NEGATION_CUE),
+        ("no hat", None),
+        ("dog without leash", None),
+        ("NOT red", None),
+        ("don't", None),
+        ("don\N{RIGHT SINGLE QUOTATION MARK}t", None),
+        ("dont", None),
         # Decision 282g: no suffix rule; "sugar-free" holds the whole word "free".
         ("sleeveless shirt", None),
         ("stainless steel kettle", None),
         ("wireless earbuds", None),
         ("removable lid", None),
-        ("sugar-free cake", NEGATION_CUE),
-        ("lacking wheels", NEGATION_CUE),
-        ("except bananas", NEGATION_CUE),
-        ("w/o lid", NEGATION_CUE),
-        ("anything other than red", NEGATION_CUE),
-        ("zero dogs", ZERO_QUANTITY),
-        ("0 cars", ZERO_QUANTITY),
-        ("\N{FULLWIDTH DIGIT ZERO} cars", ZERO_QUANTITY),
-        ("none", ZERO_QUANTITY),
-        ("nothing", ZERO_QUANTITY),
-        ("không mũ", NEGATION_CUE),
-        ("khong mu", NEGATION_CUE),
-        ("chưa có", NEGATION_CUE),
-        ("trừ rượu", NEGATION_CUE),
-        ("tru ruou", NEGATION_CUE),
-        ("perro sin sombrero", NEGATION_CUE),
-        ("hund ohne hut", NEGATION_CUE),
-        ("chien sans chapeau", NEGATION_CUE),
-        ("cane senza cappello", NEGATION_CUE),
-        ("não", NEGATION_CUE),
-        ("nö hat", NEGATION_CUE),
-        # A confusable spelling of a cue is still the cue (the denial check runs first).
-        ("n\N{CYRILLIC SMALL LETTER O} hat", NEGATION_CUE),
+        ("sugar-free cake", None),
+        ("lacking wheels", None),
+        ("except bananas", None),
+        ("w/o lid", None),
+        ("anything other than red", DEIXIS),
+        # A zero numeral is still a numeral (a structural rule, not a polarity rule).
+        ("zero dogs", NUMERAL),
+        ("0 cars", NUMERAL),
+        ("\N{FULLWIDTH DIGIT ZERO} cars", COMPATIBILITY_FORM),
+        ("none", None),
+        ("nothing", None),
+        ("không mũ", None),
+        ("khong mu", None),
+        ("chưa có", None),
+        ("trừ rượu", None),
+        ("tru ruou", None),
+        ("perro sin sombrero", None),
+        ("hund ohne hut", None),
+        ("chien sans chapeau", None),
+        ("cane senza cappello", None),
+        ("não", None),
+        ("nö hat", None),
+        # A confusable spelling is a mixed-script text: the script rule refuses it, not a cue.
+        ("n\N{CYRILLIC SMALL LETTER O} hat", SCRIPT_MIXED),
     ],
 )
-def test_denial_cues_refuse_on_word_boundaries(text: str, expected: str | None) -> None:
+def test_the_gate_reads_no_negation_word(text: str, expected: str | None) -> None:
     assert refusal(text) == expected, text
 
 
@@ -151,7 +155,7 @@ def test_marked_vietnamese_syllables_match_exactly_and_plain_ones_by_skeleton() 
     # words ("nơ", "nô", "nốt", "nó", "nở", "nổ", "nợ") is no "no" cue; any other marked
     # spelling of the core negators ("nỗ") still refuses.
     assert refusal("nơ đỏ") is None
-    assert refusal("nỗ lực") == NEGATION_CUE
+    assert refusal("nỗ lực") is None  # no cue is read; the planner's polarity decides
 
 
 def test_invisible_characters_cannot_hide_or_split_a_cue() -> None:
@@ -222,10 +226,10 @@ def test_private_use_unassigned_and_surrogate_spans_are_refused(character: str) 
     assert generation_subject_refusal(raw) == SUBJECT_CHARACTER
 
 
-def test_han_is_admitted_only_when_configured_and_its_cues_refuse() -> None:
+def test_han_is_admitted_only_when_configured_and_its_structure_refuses() -> None:
     assert refusal("熊猫", BOTH) is None
-    assert refusal("没有熊猫", BOTH) == NEGATION_CUE
-    assert refusal("零只猫", BOTH) == ZERO_QUANTITY
+    assert refusal("没有熊猫", BOTH) is None  # polarity is the planner's, not a cue's
+    assert refusal("零只猫", BOTH) == NUMERAL
     assert refusal("猫的照片", BOTH) == IMAGE_REFERENCE
     # F2: kana and Hangul are HAN-family letters; with no cue list they rely on the planner
     # ledger (residual R-F2). Not configured, HAN stays unsupported.
@@ -282,7 +286,7 @@ def test_keyword_refusal_refuses_non_string_inputs() -> None:
         ("hat 2", SUBJECT_CHARACTER),
         ("the <image1>", SUBJECT_CHARACTER),
         ("image", IMAGE_REFERENCE),
-        ("no hat", NEGATION_CUE),
+        ("no hat", None),  # no negation word is read; the typed NEGATIVE requirement owns it
         ("a" * 256, None),
         ("a" * 257, TEXT_TOO_LONG),
         # The editor bound applies to the subject as sent: NFC composition (258 code
@@ -371,13 +375,13 @@ def test_a_former_stem_word_is_admitted_without_any_ledger(text: str) -> None:
     assert generation_subject_is_safe(text)
 
 
-def test_a_cat_without_a_hat_fails_closed_whatever_the_waiver() -> None:
-    text = "a cat without a hat"
-    assert refusal(text) == NEGATION_CUE  # no ledger waiver at all
-    ((start, end, key),) = denial_cues(text)
-    assert key is None  # "without" is never liftable, so no waiver can name it
-    forged = CueWaiver(spans=(frozenset({(start, end)}),), words=frozenset({"without"}))
-    assert keyword_refusal((text,), text, LATIN, cue_waiver=forged) == NEGATION_CUE
+# Retired by G5, named: ``test_a_cat_without_a_hat_fails_closed_whatever_the_waiver`` pinned the
+# never-liftable cue ``without`` and a forged ``CueWaiver``; the waiver and the cue refusal are
+# deleted. The same intent, a denied hat never earns a keyword, is live in
+# ``test_generation_polarity_admission`` (a removal segment earns nothing and is withheld from
+# callers). What stays here is the gate half: it passes the sentence and decides nothing about it.
+def test_a_cat_without_a_hat_passes_the_gate_because_polarity_is_not_its_to_read() -> None:
+    assert refusal("a cat without a hat") is None
 
 
 def test_every_never_lifted_list_has_a_reason_and_holds_only_cues() -> None:
@@ -420,16 +424,11 @@ def test_property_an_ascii_word_is_a_cue_exactly_when_it_is_listed(
 
 
 @given(_CUE_WORDS)
-def test_property_a_listed_cue_refuses_unwaived_and_lifts_only_when_liftable(cue: str) -> None:
+def test_property_a_listed_cue_word_never_makes_the_gate_name_a_negation(cue: str) -> None:
+    # G5: ``CueWaiver`` and the unwaived refusal are deleted; polarity is the planner's. Only a
+    # structural code (numeral, deixis, ...) may remain, never a negation or zero-quantity code.
     text = f"red {cue} car"
-    assert keyword_refusal((text,), text, LATIN) in (NEGATION_CUE, ZERO_QUANTITY)
-    cues = denial_cues(text)
-    waiver = CueWaiver(
-        spans=(frozenset((start, end) for start, end, _ in cues),),
-        words=frozenset(key for _, _, key in cues if key is not None),
-    )
-    lifted = keyword_refusal((text,), text, LATIN, cue_waiver=waiver)
-    assert (lifted is None) == (cue not in _ASCII_NEVER), cue
+    assert keyword_refusal((text,), text, LATIN) not in ("negation_cue", "zero_quantity")
 
 
 # Hypothesis property: no text containing a listed negation or zero cue, in any Unicode
@@ -511,11 +510,12 @@ def _cue_variants(draw: st.DrawFn) -> str:
 
 
 @given(_cue_variants(), st.sampled_from([LATIN, BOTH]))
-def test_no_text_with_a_listed_cue_is_ever_admitted_property(text: str, gate: KeywordGate) -> None:
-    assert denial_cue_spans(text), repr(text)
+def test_no_cue_variant_makes_the_gate_name_a_negation(text: str, gate: KeywordGate) -> None:
+    # G5: the gate reads no negation word in any Unicode variant, so it can neither admit nor
+    # refuse on one; a variant is refused only by a structural rule (script, form, numeral).
+    # Whether a denied thing earns a keyword is ``test_generation_polarity_admission``.
     normalized = normalize_ingress_text(text, field="keyword")
-    assert keyword_refusal((text,), normalized, gate) is not None, repr(text)
-    assert not generation_subject_is_safe(text)
+    assert keyword_refusal((text,), normalized, gate) not in ("negation_cue", "zero_quantity")
 
 
 @pytest.mark.parametrize(
@@ -680,7 +680,9 @@ def test_an_apostrophe_never_hides_a_denial_cue(
     text = template.format(a=apostrophe)
     assert denial_refusal(text) == expected, text
     assert denial_cue_spans(f"A room, {text}."), text
-    assert keyword_refusal((text,), "hat", LATIN) == expected, text
+    # G5: ``keyword_refusal`` no longer reads a cue from the raw prompt text; the cue tables above
+    # (``denial_refusal``, ``denial_cue_spans``) go in step 2, and their intent is polarity.
+    assert keyword_refusal((text,), "hat", LATIN) is None, text
 
 
 @pytest.mark.parametrize("text", ["O'Neill", "O\N{RIGHT SINGLE QUOTATION MARK}Neill", "cat's toy"])

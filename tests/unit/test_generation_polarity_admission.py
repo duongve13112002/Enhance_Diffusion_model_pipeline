@@ -22,6 +22,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.auto_reference_negation_judge import NegationJudgeReply
 from image_correction.generation_keywords import (
     admitted,
     extract_generation_keywords,
@@ -189,11 +190,36 @@ def test_property_a_missing_decision_never_admits(verdict: str | None) -> None:
 
 def _context(prompt: str, enhanced: str | None = None) -> Any:
     return SimpleNamespace(
-        submission=SimpleNamespace(prompt=prompt, enhanced_prompt=enhanced),
+        submission=SimpleNamespace(prompt=prompt, enhanced_prompt=enhanced, allow_cloud=True),
         job_id="job-1",
         deadline_monotonic=time.monotonic() + 100.0,
         cancelled=lambda: False,
     )
+
+
+def as_reader(verifier: Callable[..., Any]) -> Callable[..., NegationJudgeReply]:
+    """Labelled double: the ``JudgeDouble`` answers as the profile's second reader (the reader
+    factory's callable shape) so the trusted judge's own path is exercised, not the verifier's."""
+
+    def judge(
+        *,
+        system_text: str,
+        user_text: str,
+        owner_run_id: str,
+        response_schema: Any,
+        timeout_seconds: float,
+    ) -> NegationJudgeReply:
+        reply = verifier(
+            system_text=system_text,
+            user_text=user_text,
+            images=(),
+            owner_run_id=owner_run_id,
+            response_schema=response_schema,
+            timeout_seconds=timeout_seconds,
+        )
+        return NegationJudgeReply(content=reply.content, sha256=reply.sha256, model=reply.model)
+
+    return judge
 
 
 def _runtime(
@@ -209,7 +235,8 @@ def _runtime(
     )
     return SimpleNamespace(
         _planner_settings=PLANNER.model_copy(update={"language_fields": fields}),
-        _reference_verifier=verifier,
+        # No ``_reference_verifier`` attribute: the trusted judge must not read it.
+        _second_reader=None if verifier is None else as_reader(verifier),
     )
 
 

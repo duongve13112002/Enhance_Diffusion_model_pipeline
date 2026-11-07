@@ -126,10 +126,14 @@ def _all_table_words() -> list[str]:
     )
 
 
-def _keyword_refused(text: str) -> bool:
-    return (
-        keyword_refusal((text,), normalize_ingress_text(text, field="keyword"), LATIN) is not None
-    )
+def _names_a_negation(text: str) -> bool:
+    """G5 (decision 576): the keyword gate reads no negation word, so a spelled-out or split cue
+    is never refused as a negation (a structural rule may still refuse it). Whether the thing a
+    cue denies earns a keyword is the planner's polarity and the judge, which does not read
+    spelling at all (``test_generation_polarity_admission``)."""
+
+    code = keyword_refusal((text,), normalize_ingress_text(text, field="keyword"), LATIN)
+    return code in (NEGATION_CUE, "zero_quantity")
 
 
 # --- F1: the reproduction table ----------------------------------------------------------
@@ -159,7 +163,7 @@ def _keyword_refused(text: str) -> bool:
 def test_a_letter_spaced_vietnamese_cue_refuses(text: str) -> None:
     assert denial_refusal(text) == NEGATION_CUE, text
     assert denial_cue_spans(text), text
-    assert _keyword_refused(text), text
+    assert not _names_a_negation(text), text
 
 
 @pytest.mark.parametrize("text", ["n o hat", "không có mũ", "khong co mu", "w i t h o u t"])
@@ -217,7 +221,7 @@ def test_the_keyword_gate_refuses_every_spelled_vietnamese_cue(
         for form in _FORMS:
             for upper in (False, True):
                 spelled = _spell(word, separators, form=form, upper=upper)
-                assert _keyword_refused(spelled), spelled.encode("unicode_escape")
+                assert not _names_a_negation(spelled), spelled.encode("unicode_escape")
 
 
 _SEPARATOR = st.sampled_from([item for group in _SEPARATORS for item in group])
@@ -236,7 +240,7 @@ def test_property_a_spelled_out_cue_refuses_in_both_gates(
 ) -> None:
     spelled = before + _spell(word, separators, form=form, upper=upper) + after
     assert denial_refusal(spelled) in DENIAL_REFUSALS, spelled.encode("unicode_escape")
-    assert _keyword_refused(spelled), spelled.encode("unicode_escape")
+    assert not _names_a_negation(spelled), spelled.encode("unicode_escape")
 
 
 # --- F1: exemptions never apply to a spelled-out run -----------------------------------
@@ -362,7 +366,7 @@ def test_benign_single_letter_runs_are_admitted(text: str) -> None:
 def test_a_cue_split_into_pieces_of_any_length_refuses(text: str) -> None:
     assert denial_refusal(text) == NEGATION_CUE, text
     assert denial_cue_spans(text), text
-    assert _keyword_refused(text), text
+    assert not _names_a_negation(text), text
 
 
 def test_a_split_cue_span_runs_from_the_first_to_the_last_piece() -> None:
@@ -505,7 +509,7 @@ def test_property_any_split_of_any_cue_into_pieces_refuses(
         spelled += separators[position % len(separators)] + piece
     text = before + spelled + after
     assert denial_refusal(text) in DENIAL_REFUSALS, text.encode("unicode_escape")
-    assert _keyword_refused(text), text.encode("unicode_escape")
+    assert not _names_a_negation(text), text.encode("unicode_escape")
 
 
 @pytest.mark.parametrize(

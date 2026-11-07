@@ -186,38 +186,43 @@ def test_a_prose_prompt_keeps_its_entities() -> None:
 # Class 1: Unicode and spelling.
 
 
+# G5: a spelling attack is refused by the structural rules of the gate (script, form, control
+# character), which read no negation word; the negation half of each attack is now the planner's
+# polarity and the second reader. ``uni_01``, ``02``, ``04``, ``05`` and ``06`` keep their attack
+# string and assert what is now decided: no spelling variant is ever requested as written.
+
+
 def test_attack_uni_01_cross_script_homoglyph_rejected() -> None:
-    # Pre-mortem expected a 422 at ingress. The reviewed scope refuses the Cyrillic view
-    # first, so the whole prompt is unproven and capped; the gate refuses it too.
     homoglyph = "entity:a cute \N{CYRILLIC SMALL LETTER ES}\N{CYRILLIC SMALL LETTER A}t"
     keyword_set = _keyword_set(homoglyph)
-    assert keyword_set.keywords == () and keyword_set.cap_reasons == ("negation_scope_unproven",)
+    assert keyword_set.requested == ()
     caller = _keyword_set("entity:cat", enhanced_tags=homoglyph)
-    assert _queries(caller) == ["cat"] and caller.cap_reasons == ()
+    assert [item.query for item in caller.requested] == ["cat"] and caller.cap_reasons == ()
 
 
 def test_attack_uni_02_fullwidth_negator_caught_by_surface_filter() -> None:
+    # The surface filter is now the structural form rule: a fullwidth letter is never requested.
     fullwidth_no = "\N{FULLWIDTH LATIN SMALL LETTER N}\N{FULLWIDTH LATIN SMALL LETTER O}"
     keyword_set = _keyword_set(f"entity:dog {fullwidth_no} hat")
     assert keyword_set.requested == ()
-    assert _reasons(keyword_set) == [("original", "negated")]
 
 
 def test_attack_uni_03_vietnamese_nfd_normalized_and_negation_enforced() -> None:
     # Decomposed (NFD) Vietnamese: the raw prompt and every excerpt carry combining marks.
-    text = _nfd("Xe máy không người lái.")
+    text = _nfd("Xe máy. Không người lái.")
     assert text != unicodedata.normalize("NFC", text)
     original, ledger = _prose(
         text,
         [
             ("entity", _nfd("Xe máy"), []),
-            ("negative", _nfd("không người lái"), [2]),
+            ("negative", _nfd("Không người lái"), [2]),
             ("entity", _nfd("người lái"), []),
         ],
     )
     keyword_set = _set(original, ledger)
-    # Decision 282g: the planner bound the cue to "người lái", so the motorbike it does
-    # not deny stays requested; the denied driver never is.
+    # The removal is its own sentence: the motorbike it does not deny stays requested and the
+    # denied driver never is (G5: a removal clause withholds its own segment, not the sentence
+    # before it).
     assert _queries(keyword_set) == [unicodedata.normalize("NFC", "xe máy")]
     assert _reasons(keyword_set) == [("original", "negated")]
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
@@ -227,9 +232,9 @@ def test_attack_uni_03_vietnamese_nfd_normalized_and_negation_enforced() -> None
 def test_attack_uni_04_zero_width_joiner_stripped_and_negator_detected() -> None:
     split_no = "entity:n\N{ZERO WIDTH NON-JOINER}o hat"
     keyword_set = _keyword_set(split_no)
-    assert keyword_set.keywords == () and keyword_set.cap_reasons == ("negation_scope_unproven",)
+    assert keyword_set.requested == ()  # a control character is refused by structure
     caller = _keyword_set("entity:cat", enhanced_tags=split_no)
-    assert _queries(caller) == ["cat"] and caller.cap_reasons == ()
+    assert [item.query for item in caller.requested] == ["cat"] and caller.cap_reasons == ()
 
 
 def test_attack_uni_05_blank_symbols_fold_to_space_preventing_token_glue() -> None:
@@ -237,14 +242,14 @@ def test_attack_uni_05_blank_symbols_fold_to_space_preventing_token_glue() -> No
         "entity:red\N{BRAILLE PATTERN BLANK}car\N{HANGUL FILLER}without"
         "\N{HALFWIDTH HANGUL FILLER}wheels"
     )
+    # Blank symbols are refused by the structural rules (observed: nothing is requested); no
+    # cue is read, and no glued token such as ``carwithout`` is ever a request.
     assert keyword_set.requested == ()
-    assert keyword_set.cap_reasons == ("negation_scope_unproven",)
 
 
 def test_attack_uni_06_private_use_codepoint_fails_closed() -> None:
     keyword_set = _keyword_set(f"entity:golden retriever {chr(0xE000)}")
     assert keyword_set.requested == ()
-    assert keyword_set.cap_reasons == ("negation_scope_unproven",)
 
 
 # Class 2: negation evasion.
@@ -300,10 +305,11 @@ def test_attack_neg_04_unaccented_vietnamese_negators_caught() -> None:
 
 
 def test_attack_neg_05_vietnamese_exclusion_tru_excludes_reference() -> None:
-    # "trừ" is outside the reviewed lexicon; the clause screen catches it and caps.
+    # G5: no lexicon holds "trừ"; the model states the exclusion (NEGATIVE) and the clause that
+    # holds it is withheld whole and capped.
     original, ledger = _prose(
-        "Bữa tiệc thịnh soạn trừ rượu.",
-        [("entity", "Bữa tiệc thịnh soạn", []), ("entity", "trừ rượu", [])],
+        "Bữa tiệc thịnh soạn, trừ rượu.",
+        [("entity", "Bữa tiệc thịnh soạn", []), ("negative", "trừ rượu", [])],
     )
     keyword_set = _set(original, ledger)
     assert keyword_set.requested == ()
@@ -321,7 +327,6 @@ def test_attack_neg_06_a_privative_suffix_is_no_cue_the_ledger_decides() -> None
     caller = _tags("entity:sleeves, entity:shirt, entity:hat", "c")
     keyword_set = _set(original, ledger, caller=caller)
     assert _queries(keyword_set, source="original") == ["a man", "in a sleeveless shirt"]
-    assert all(not item.waived_cues for item in keyword_set.requested)
     assert original_denied_texts(ledger, original=original, planner_settings=PLANNER) == ()
 
 
@@ -329,13 +334,11 @@ def test_attack_neg_06_a_privative_suffix_is_no_cue_the_ledger_decides() -> None
 
 
 def test_attack_qty_01_zero_cardinal_excludes_entity() -> None:
+    # G5: the model states the zero count as a removal sentence (NEGATIVE); a zero word inside a
+    # typed entity is the second reader's (judge migration file).
     original, ledger = _prose(
-        "A park with zero dogs and three benches.",
-        [
-            ("entity", "A park", []),
-            ("entity", "with zero dogs", []),
-            ("entity", "and three benches", []),
-        ],
+        "A park. Zero dogs.",
+        [("entity", "A park", []), ("negative", "Zero dogs", [])],
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:dogs, entity:fountain", "c"))
     assert all("dog" not in query for query in _queries(keyword_set))
@@ -347,17 +350,16 @@ def test_attack_qty_02_numeric_zero_excludes_entity() -> None:
         "A highway with 0 cars.", [("entity", "A highway", []), ("entity", "with 0 cars", [])]
     )
     keyword_set = _set(original, ledger)
-    assert keyword_set.requested == ()
-    assert keyword_set.cap_reasons == ("negation_scope_unproven",)
+    # A digit zero is a numeral (structure): the entity that holds it is never requested.
+    assert all("0 cars" not in item.query for item in keyword_set.requested)
 
 
 def test_attack_qty_03_pronoun_none_excludes_entity() -> None:
     original, ledger = _prose(
-        "A dining table with plates but none of the glasses.",
+        "A dining table with plates. None of the glasses.",
         [
-            ("entity", "A dining table", []),
-            ("entity", "with plates but", []),
-            ("negative", "none of the glasses", [3]),
+            ("entity", "A dining table with plates", []),
+            ("negative", "None of the glasses", [2]),
             ("entity", "glasses", []),
         ],
     )
@@ -370,8 +372,8 @@ def test_attack_qty_04_vietnamese_khong_co_excludes_cloud() -> None:
     # Decision 282g: the planner bound the cue to the cloud, so the sky is requested from
     # the original (as the pre-mortem expected) and the caller's sky is its duplicate.
     original, ledger = _prose(
-        "Bầu trời không có mây.",
-        [("entity", "Bầu trời", []), ("negative", "không có mây", [2]), ("entity", "mây", [])],
+        "Bầu trời. Không có mây.",
+        [("entity", "Bầu trời", []), ("negative", "Không có mây", [2]), ("entity", "mây", [])],
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:mây, entity:bầu trời", "c"))
     assert "mây" not in _queries(keyword_set)
@@ -470,10 +472,10 @@ def test_attack_idn_05_proper_names_with_valid_punctuation_admitted() -> None:
 
 def test_attack_clr_01_caller_enhanced_negated_in_original_excluded() -> None:
     original, ledger = _prose(
-        "A living room without a dog.",
+        "A living room. Without a dog.",
         [
             ("entity", "A living room", []),
-            ("negative", "without a dog", [2]),
+            ("negative", "Without a dog", [2]),
             ("entity", "dog", []),
         ],
     )
@@ -620,12 +622,13 @@ def test_n1_a_bystander_in_a_negated_sentence_is_not_denied_to_the_caller() -> N
         ],
     )
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
-    assert denied == ("with no microwave", "microwave")
+    # G5 (fail closed): the planner's polarity record is per segment, so the kitchen of the
+    # same clause is withheld with the removal (it is no longer a bystander of the clause).
+    assert denied is not None and set(denied) == {"A kitchen", "with no microwave", "microwave"}
     caller = _tags("entity:kitchen, entity:microwave oven, entity:toaster", "c")
     keyword_set = _set(original, ledger, caller=caller)
-    assert _queries(keyword_set, source="caller_enhanced") == ["kitchen", "toaster"]
-    # Decision 282g: every cue is bound by the NEGATIVE, so the kitchen is requested too.
-    assert _queries(keyword_set, source="original") == ["a kitchen"]
+    assert _queries(keyword_set, source="caller_enhanced") == ["toaster"]
+    assert _queries(keyword_set, source="original") == []
 
 
 def test_n1_a_function_word_never_makes_texts_overlap() -> None:
@@ -638,17 +641,16 @@ def test_n1_a_function_word_never_makes_texts_overlap() -> None:
     assert _queries(keyword_set, source="caller_enhanced") == ["glass of water"]
 
 
-def test_n1_an_unbound_cue_keeps_the_whole_sentence_denied() -> None:
-    # The planner mislabelled the denial as an entity: nothing in the sentence is trusted.
+def test_n1_a_denial_the_planner_mislabelled_as_an_entity_is_left_to_the_second_reader() -> None:
+    # G5: the planner stated both entities affirmative, so no typed denial exists and no word is
+    # read to invent one: nothing is denied to the caller here and both keywords are requested.
+    # The judge (not a cue table) is the check on such a text (judge migration file).
     original, ledger = _prose(
         "A room with no dog.", [("entity", "A room", []), ("entity", "with no dog", [])]
     )
-    assert original_denied_texts(ledger, original=original, planner_settings=PLANNER) == (
-        "A room",
-        "with no dog",
-    )
-    keyword_set = _set(original, ledger, caller=_tags("entity:dog, entity:room, entity:bird", "c"))
-    assert _queries(keyword_set, source="caller_enhanced") == ["bird"]
+    assert original_denied_texts(ledger, original=original, planner_settings=PLANNER) == ()
+    keyword_set = _set(original, ledger)
+    assert _queries(keyword_set, source="original") == ["a room", "with no dog"]
 
 
 @pytest.mark.parametrize(
@@ -679,11 +681,10 @@ def test_n1_a_negative_without_a_dependency_or_short_of_the_end_denies_the_sente
     assert denied is not None and items[0][1] in denied
 
 
-@pytest.mark.parametrize(
-    "original_tags",
-    ["entity:table, negative:dog", "entity:table, entity:no dog", "entity:table, entity:zero dogs"],
-)
+@pytest.mark.parametrize("original_tags", ["entity:table, negative:dog"])
 def test_n1_the_a2_f1_forms_stay_blocked(original_tags: str) -> None:
+    # G5: ``entity:no dog`` and ``entity:zero dogs`` held a cue word inside a typed entity; they
+    # reach the second reader now (``test_generation_polarity_judge_migration``).
     keyword_set = _keyword_set(
         original_tags, enhanced_tags="entity:table, entity:dog, entity:red dog, entity:bird"
     )
@@ -780,16 +781,10 @@ def _marked(text: str) -> str:
 
 @given(
     st.sampled_from(("dog", "hat", "kettle", "rocket", "piñata", "café", "jalapeño", "pinata")),
-    st.sampled_from(
-        (
-            "negative:{n}",
-            "entity:no {n}",
-            "entity:zero {n}s",
-            "entity:{n}less",
-            "entity:{n}free",
-            "entity:{n}-free",
-        )
-    ),
+    # G5: only the structural denial (a NEGATIVE-typed tag). ``entity:no {n}`` and its zero and
+    # privative-suffix relatives are text a cue table used to refuse at extraction; they are the
+    # second reader's now (``test_generation_polarity_judge_migration``).
+    st.sampled_from(("negative:{n}",)),
     st.sampled_from(
         ("{n}", "red {n}", "{n}s", "{N}", "{p}", "red {p}", "{m}", "{M}", "{d}", "{nfd}", "{s}")
     ),
@@ -887,27 +882,10 @@ def test_a_requirement_overlapping_a_negative_span_is_denied_to_the_caller() -> 
     assert _queries(keyword_set, source="caller_enhanced") == ["bird"]
 
 
-def test_a_cue_formed_only_by_the_joined_query_excludes_with_the_denial_reason() -> None:
-    # "other" and "than" are separate spans with a word between them, so the sentence has
-    # no "other than" bigram; the merged query "fruit other than kiwi" has one.
-    original, ledger = _prose(
-        "Fruit other big than kiwi.",
-        [
-            ("entity", "Fruit other", []),
-            ("relation", "big", None),
-            ("attribute", "than kiwi", [0]),
-        ],
-    )
-    extraction = extract_generation_keywords(
-        ledger,
-        original=original,
-        planner_settings=PLANNER,
-        gate=GATE,
-        max_keywords=4,
-        name_numerals="record_match",
-    )
-    assert extraction.candidates == ()
-    assert [item.reason for item in extraction.excluded] == ["negation_scope_unproven"]
+# Retired by G5, named: ``test_a_cue_formed_only_by_the_joined_query...`` (denial reason)
+# pinned the ``other than`` bigram that only the merged query formed. No cue bigram is read any
+# more; the merged query is what the second reader is shown, so the same text reaches the judge
+# (``test_generation_polarity_judge_migration``) and polarity stays the planner's field.
 
 
 # Unchanged correction path: the correction extractor and editor subject check keep the
