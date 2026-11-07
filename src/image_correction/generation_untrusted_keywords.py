@@ -91,11 +91,13 @@ JUDGE_TEMPLATE_ID: Final = "generation_untrusted_negation_judge_v01"
 _JUDGE_SYSTEM: Final = (
     "You decide, for one image-generation request, whether the user wants what each listed "
     "segment names to appear in the picture. The JSON payload holds request_text, the user's "
-    "request exactly as written, in any language; request_sha256, its digest; and segments, "
-    "each with an id, a text taken from request_text (letter case may differ) and "
-    "negation_exposed. Read the whole request, not only the "
-    "segment. Answer 'negated' when the request excludes, negates, forbids or removes any "
-    "object the segment names, anywhere in the request, in any language or phrasing, or names "
+    "request exactly as written, in any language; request_sha256, its digest; optionally "
+    "caller_prompt_text, a second text the caller supplied for the same request; and segments, "
+    "each with an id, a source ('request' or 'caller_prompt'), a text taken from the text its "
+    "source names (letter case may differ) and negation_exposed. Read the whole text the "
+    "segment's source names, not only the segment, and for a 'caller_prompt' segment also "
+    "request_text. Answer 'negated' when the request excludes, negates, forbids or removes any "
+    "object the segment names, anywhere in either text, in any language or phrasing, or names "
     "it only as something to avoid. Answer 'affirmed' only when the request asks for the "
     "objects the segment names to be in the picture. When negation_exposed is true the "
     "segment sits in a sentence with a negation: it may be a further item of the negated "
@@ -281,23 +283,27 @@ def _plain_word(word: str) -> bool:
 
 
 def _payload(
-    prompt: str, keywords: tuple[GenerationKeyword, ...], exposed: frozenset[str]
+    prompt: str,
+    keywords: tuple[GenerationKeyword, ...],
+    exposed: frozenset[str],
+    caller_prompt: str | None = None,
 ) -> tuple[str, dict[str, str]]:
     ids = {f"N{number}": item.keyword_id for number, item in enumerate(keywords, start=1)}
     segments = [
         {
             "id": f"N{number}",
+            "source": "caller_prompt" if item.source == "caller_enhanced" else "request",
             "text": item.query,
             "negation_exposed": item.keyword_id in exposed,
         }
         for number, item in enumerate(keywords, start=1)
     ]
     digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-    text = json.dumps(
-        {"request_text": prompt, "request_sha256": digest, "segments": segments},
-        ensure_ascii=False,
-    )
-    return text, ids
+    document: dict[str, Any] = {"request_text": prompt, "request_sha256": digest}
+    if caller_prompt is not None:
+        document["caller_prompt_text"] = caller_prompt
+    document["segments"] = segments
+    return json.dumps(document, ensure_ascii=False), ids
 
 
 def judge_response_schema(wire_ids: list[str]) -> dict[str, Any]:
@@ -337,13 +343,16 @@ def judge_segments(
     timeout_seconds: float,
     remaining_seconds: Callable[[], float],
     cancelled: Callable[[], bool],
+    caller_prompt: str | None = None,
 ) -> JudgeOutcome:
     """Ask the VLM once for a verdict per requested segment; any defect is one closed failure.
 
     Nothing is asked when no segment is requested. ``exposed`` (the plan's negation-exposed
     keyword ids) is flagged on each segment. The prompt must be the one the keyword set binds.
-    A reply counts only when its digest is the SHA-256 of its text, it names the request
-    digest and answers every listed id exactly once with a listed verdict.
+    A requested caller-enhanced keyword needs ``caller_prompt``, the text whose digest the set
+    binds (``enhanced_prompt_sha256``); it rides in the same single call. A reply counts only
+    when its digest is the SHA-256 of its text, it names the request digest and answers every
+    listed id exactly once with a listed verdict.
     """
 
     requested = keyword_set.requested
@@ -352,6 +361,12 @@ def judge_segments(
     digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
     if digest != keyword_set.original_prompt_sha256:
         return JudgeOutcome(None, JUDGE_FAILED)
+    if any(item.source == "caller_enhanced" for item in requested) and (
+        caller_prompt is None
+        or hashlib.sha256(caller_prompt.encode("utf-8")).hexdigest()
+        != keyword_set.enhanced_prompt_sha256
+    ):
+        return JudgeOutcome(None, JUDGE_FAILED)
     if verifier is None:
         return JudgeOutcome(None, JUDGE_UNAVAILABLE)
     if cancelled():
@@ -359,7 +374,8 @@ def judge_segments(
     remaining = remaining_seconds()
     if remaining <= 0:
         return JudgeOutcome(None, JUDGE_TIMEOUT_EXHAUSTED)
-    user_text, ids = _payload(prompt, requested, exposed)
+    carried = caller_prompt if any(item.source == "caller_enhanced" for item in requested) else None
+    user_text, ids = _payload(prompt, requested, exposed, carried)
     try:
         reply = verifier(
             system_text=_JUDGE_SYSTEM,

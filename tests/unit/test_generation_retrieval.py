@@ -90,11 +90,14 @@ from image_correction.requirement_ledger import (
     build_structured_requirement_ledger,
 )
 from image_correction.requirement_planner import PlannerBusyError, PlannerProviderError
+from tests.support.generation_polarity import required_planner
 from tests.unit.auto_reference_doubles import JOB_ID, NOW, Ref, build_bundle
 from tests.unit.generation_retrieval_doubles import GENERATION
 from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
 
-PLANNER = planner_settings()
+# ``required`` listing the labelled planner double (tests/support/generation_polarity.py): the
+# keyword path admits nothing without the checked polarity record of a listed identity (G5).
+PLANNER = required_planner(planner_settings())
 DUMMY_KEY = "test-owned-dummy-generation-key-0123456789"
 PREFIX = "/knowledge-v1/auto-bundles"
 

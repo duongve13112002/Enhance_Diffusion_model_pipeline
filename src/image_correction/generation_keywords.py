@@ -267,8 +267,7 @@ def _typed_by_structure(ledger: RequirementLedger, original: PromptEnvelope) -> 
     """Every requirement was typed by the caller's own structure (tags, keys, JSON, XML)."""
 
     return (
-        original.declared_format
-        not in {PromptFormat.NATURAL_LANGUAGE, PromptFormat.OPAQUE}
+        original.declared_format not in {PromptFormat.NATURAL_LANGUAGE, PromptFormat.OPAQUE}
         and bool(ledger.requirements)
         and all(
             item.source.extraction_method is ExtractionMethod.STRUCTURED

@@ -60,6 +60,7 @@ from image_correction.requirement_ledger import (
     ledger_from_planner_payload,
     planner_segments,
 )
+from tests.support.generation_polarity import carry, with_fields
 from tests.unit.test_generation_retrieval import (
     ENHANCED_OPTION,
     PLANNER,
@@ -99,7 +100,7 @@ def _prose(
             entry["depends_on"] = list(depends_on)
         requirements.append(entry)
     payload = RequirementPlannerPayload.model_validate(
-        {"contract_version": "3", "requirements": requirements}
+        {"contract_version": "3", "requirements": with_fields(requirements)}
     )
     ledger = ledger_from_planner_payload(
         edit_instruction=False,
@@ -118,7 +119,8 @@ def _prose(
     )
     assert ledger.status is LedgerStatus.COMPLETE
     assert ledger.coverage_verdict is CoverageVerdict.TRUSTED, ledger.diagnostics
-    return envelope, ledger
+    # The double's reply also carries the model-stated polarity, checked into the ledger's record.
+    return envelope, carry(ledger, payload, envelope)
 
 
 def _set(
