@@ -28,7 +28,7 @@ S23 | Config everything: no source constant for a limit, window, provider or mod
 S24 | Lean live files within their character budgets; repo text English, replies to the user in Vietnamese | decisions 165, 263 | `doc_budgets.json` via `session_context.py`
 S25 | Facts from the store or the run record, never from memory; references 0 = pipeline bug | 2026-10-18 "bạn lại làm sai requirement và quên những gì đã disscuss" | G1 `preflight_check.py` `references_zero` (reasons only from `zero_reference_allowed_reasons`)
 S26 | Supervisor every 45 min while work is active, never 120 | memory supervisor-cadence-45 | `pm_invariants.py`
-S27 | No hardcode to pass, nor as checker: anything that may vary = config or model; no per-language rules | decision 589, 2026-11-07 | remembered only
+S27 | No hardcode to pass, nor as checker: anything that may vary = config or model; no per-language rules | decision 589, 2026-11-07 | language table ratchet
 S28 | A status-update request also refreshes tracked `tasks/STATUS.md` | memory stay-on-flow | remembered only
 S29 | Wait for the user only on a truly important decision, else keep working | 2026-10-28 (verbatim: archive) | remembered only
 S30 | Prefer the ambitious, experiment-proven option over the safest; budgets, gates, S01 unchanged | decision 567 | remembered only

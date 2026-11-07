@@ -95,7 +95,7 @@ def test_a_fix_brief_needs_root_cause_and_class_sweep(tag: str) -> None:
 
 def test_a_feature_or_code_brief_with_an_approach_note_passes() -> None:
     assert (
-        rules(brief("code", SETS, approach="Approach note: none: one-line fix, nothing to reuse\n"))
+        rules(brief("code", SETS, approach="Approach note: none: one-line fix, read `brief_lint.py`\n"))
         == set()
     )
     assert rules(brief("feature", SETS + BASE_OK, rids="R-261", approach=APPROACH)) == set()
@@ -108,6 +108,11 @@ def test_a_feature_or_code_brief_without_an_approach_note_is_flagged() -> None:
 
 def test_an_approach_note_shorter_than_twenty_characters_is_flagged() -> None:
     assert rules(brief("code", SETS, approach="Approach note: none: x\n")) == {"approach-note"}
+
+
+def test_a_none_approach_note_must_name_the_file_read() -> None:
+    vague = "Approach note: none: one-line fix, nothing to reuse here\n"
+    assert rules(brief("code", SETS, approach=vague)) == {"approach-note"}
 
 
 def test_a_review_brief_needs_no_approach_note() -> None:

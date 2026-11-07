@@ -31,7 +31,8 @@ line in any case or a `Kind:` header outside a fence):
   `Class sweep:` header lines (at least 20 characters each), so no fix goes out before its root cause and the audit
   of every sibling site.
 - approach-note (decision 582): a feature or code brief carries an `Approach note:` header line, at least 20
-  characters, naming a project-relative path or `none: <reason>` (the approach scout comes before the code).
+  characters, naming a project-relative path or `none: <reason>` (the approach scout comes before the code). A `none`
+  reason names the file the PM read to skip the scout (user 2026-11-07, routing reminder).
 """
 
 from __future__ import annotations
@@ -203,6 +204,9 @@ _FIX_WORD = re.compile(r"(?<![a-z])fix", re.IGNORECASE)
 _RCA_MIN_CHARS = 20
 # Same layout reason for the approach note: shortest value that can name a project path or `none: <reason>`.
 _APPROACH_MIN_CHARS = 20
+_APPROACH_NONE = re.compile(r"none\b", re.IGNORECASE)
+# A skipped scout is justified by a file actually read, not by a phrase.
+_APPROACH_READ_FILE = re.compile(r"[\w./-]+\.(?:py|md|yaml|yml|json|ps1)\b")
 _RID = re.compile(r"(?<![\w-])R-\d+[a-z]?(?![\w-])")
 _SETS_WAIVER = re.compile(
     r"^\s*(?:[-*]\s+)?\*{0,2}Test sets\*{0,2}\s*:\s*\*{0,2}\s*not applicable\s*:\s*(\S.{9,})$",
@@ -456,13 +460,15 @@ def _brief_findings(
                 "root cause and the audit of every sibling site come before any fix (decision 568)"
             )
             findings.append(Finding("root-cause", 1, message))
-    if (
-        kind in APPROACH_KINDS
-        and len(header.get("approach note", (0, ""))[1]) < _APPROACH_MIN_CHARS
+    approach = header.get("approach note", (0, ""))[1]
+    if kind in APPROACH_KINDS and (
+        len(approach) < _APPROACH_MIN_CHARS
+        or (_APPROACH_NONE.match(approach) and not _APPROACH_READ_FILE.search(approach))
     ):
         message = (
-            "a feature or code brief states `Approach note:` (a project-relative path or `none: <reason>`, "
-            f"at least {_APPROACH_MIN_CHARS} characters): the approach scout comes before the code (decision 582)"
+            "a feature or code brief states `Approach note:` (a project-relative path or `none: <reason>` naming "
+            f"the file read, at least {_APPROACH_MIN_CHARS} characters): the approach scout comes before the code "
+            "(decision 582)"
         )
         findings.append(Finding("approach-note", 1, message))
     if kind == "run":
