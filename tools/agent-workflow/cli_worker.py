@@ -36,6 +36,8 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
+# Native Windows exposes this builtin independently of mutable sys.platform/os.name strings.
+NATIVE_WINDOWS = hasattr(sys, "getwindowsversion")
 REGISTRY = ROOT / ".tmp" / "pm-state" / "cli-workers.json"
 LOCK = REGISTRY.with_suffix(".lock")
 JOBS = ROOT / ".tmp" / "cli-jobs"
@@ -495,8 +497,8 @@ def log_waiver(entry: dict[str, Any]) -> None:
 
 
 def pid_alive(pid: int) -> bool:
-    """Whether a process with this PID exists. Never `os.kill(pid, 0)` on Windows: there any signal value terminates it."""
-    if sys.platform == "win32":
+    """Whether this PID exists. Windows uses a query handle, never a signal-zero console event."""
+    if NATIVE_WINDOWS:
         import ctypes
         from ctypes import wintypes
 
@@ -1179,6 +1181,8 @@ def status_rows(include_retired: bool) -> list[dict[str, Any]]:
     for name, w in load().items():
         if w.get("status") == "retired" and not include_retired:
             continue
+        if w.get("backend") == "codex" and w.get("status") != "retired":
+            sibling("codex_backend").require_worker(w)
         row: dict[str, Any] = {
             "name": name,
             "backend": w.get("backend", "claude"),
@@ -1327,6 +1331,8 @@ def record_ledger(
     """Append the turn's ledger row and warn on a low cache share from the worker's second turn (not for an
     `aggregate` row: it mixes several turns, so its share says nothing about this one). A ledger failure never hides
     the turn: it is printed."""
+    if worker.get("backend") == "codex":
+        sibling("codex_backend").require_worker(worker)
     settings = worker.get("_usage")
     if not settings:
         return
@@ -1380,13 +1386,13 @@ def clean_scratch(cx: dict[str, Any], cwd: str, drop_directory: bool = False) ->
     there). Only a directory this launcher created and marked (`codex_backend.scratch_problem`): an unmarked, linked
     or foreign one is never deleted. The marker stays so the next turn reuses the directory, unless `drop_directory`
     (retire) removes the directory too; returns the entries not removed."""
+    problem = sibling("codex_backend").scratch_problem(cx, Path(cwd))
+    if problem:
+        return [f"{problem}; not removed"]
     scratch = Path(cx["scratch"])
     failed: list[str] = []
     if not scratch.exists() and not is_link(scratch):
         return failed
-    problem = sibling("codex_backend").scratch_problem(cx, Path(cwd))
-    if problem:
-        return [f"{problem}; not removed"]
     marker = sibling("codex_backend").SCRATCH_WORKER_MARKER
     for entry in sorted(scratch.iterdir()):
         if entry.name == marker:
@@ -1413,6 +1419,7 @@ def run_codex_turn(
 ) -> int:
     """One Codex turn: `codex exec` / `exec resume` with the prompt on stdin, outcome from the `--json` events."""
     backend, snap = sibling("codex_backend"), sibling("usage_snapshot")
+    backend.require_worker(worker)
     cx = worker["codex"]
     job_dir = JOBS / name
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -1432,7 +1439,8 @@ def run_codex_turn(
         )  # the worker was marked busy: never leave it so
         raise
     home, stale = Path(cx["home"]), worker["_usage"]["stale_minutes"]
-    before = snap.ledger_usage(snap.codex_snapshot(home, time.time(), stale))
+    session_file_limit = worker["_usage"]["session_file_limit"]
+    before = snap.ledger_usage(snap.codex_snapshot(home, time.time(), stale, session_file_limit))
     started = time.monotonic()
     rc = launch_turn(name, worker, cmd, env, log, timeout_minutes, stdin_file=prompt_file)
     seconds = time.monotonic() - started
@@ -1469,7 +1477,7 @@ def run_codex_turn(
             or f"(no agent message; {'; '.join(problems) or 'empty'}; see {log.name})",
             encoding="utf-8",
         )
-    after = snap.ledger_usage(snap.codex_snapshot(home, time.time(), stale))
+    after = snap.ledger_usage(snap.codex_snapshot(home, time.time(), stale, session_file_limit))
     with RegistryLock():
         data = load()
         w = data.get(name)
@@ -1477,6 +1485,7 @@ def run_codex_turn(
             print(f"worker {name}: registry entry changed during the turn; result not recorded")
             print(f"result file: {result_file}")
             return 0 if ok else 1
+        backend.require_worker(w)
         for key in PROCESS_KEYS:
             w.pop(key, None)
         w.pop("current_log", None)
@@ -1833,7 +1842,13 @@ def main() -> int:
             failed: list[str] = []
             if entry.get("backend") == "codex":
                 # Host-side cleanup of the worker's own scratch directory (Codex cannot delete what it created there).
-                failed += clean_scratch(entry["codex"], str(entry["cwd"]), drop_directory=True)
+                problem = sibling("codex_backend").stored_codex_problem(entry.get("codex"))
+                if problem:
+                    print(
+                        f"worker {a.name} retired; incompatible stored configuration ({problem}); cleanup skipped"
+                    )
+                else:
+                    failed += clean_scratch(entry["codex"], str(entry["cwd"]), drop_directory=True)
             if a.purge_transcript:
                 if entry.get("backend") == "codex":
                     thread = entry.get("thread_id")
@@ -1841,11 +1856,14 @@ def main() -> int:
                         sibling("codex_backend").purge_session(
                             Path(entry["codex"]["home"]), thread, failed
                         )
-                        if thread
+                        if thread and not problem
                         else []
                     )
                     print(
-                        "\n".join(f"deleted {p}" for p in deleted) or "no Codex session file found"
+                        "Codex session purge skipped: incompatible stored configuration"
+                        if problem
+                        else "\n".join(f"deleted {p}" for p in deleted)
+                        or "no Codex session file found"
                     )
                 else:
                     deleted = purge_transcript(str(entry.get("session_id", "")), failed=failed)
@@ -1914,6 +1932,8 @@ def main() -> int:
             w = data.get(a.name)
             if not w or w["status"] == "retired":
                 raise SystemExit(f"worker {a.name} is not available")
+            if w.get("backend") == "codex":
+                sibling("codex_backend").require_worker(w)
             running = live_processes(w)
             if running:
                 raise SystemExit(
@@ -2047,6 +2067,7 @@ def codex_start_fields(ap: argparse.ArgumentParser, a: argparse.Namespace) -> di
 def codex_gates(worker: dict[str, Any]) -> None:
     """Refusals before any registry change or process: files exist, the secrets deny is proven (fail closed)."""
     backend = sibling("codex_backend")
+    backend.require_worker(worker)
     backend.preflight(worker["codex"], ROOT)
     backend.startup_check(worker, ROOT, backend.child_env(worker, os.environ, ROOT))
 
@@ -2075,6 +2096,7 @@ def turn_usage_settings(
         and entry.get("backend") == "codex"
         and entry.get("status") != "retired"
     ):
+        backend.require_worker(entry)
         if a.effort:
             entry = {**entry, "effort": backend.validate_effort("--effort", a.effort)}
         backend.require_thread(entry)

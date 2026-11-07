@@ -161,3 +161,221 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
   - `M tools/agent-workflow/usage_snapshot.py`
 - last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker\tasks\R3_CODEX_WORKER_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker\tools\agent-workflow\tests\test_cli_worker_codex.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker\tools\agent-workflow\codex_backend.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker\.tmp\codex-fix1\run_mut.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker\tools\agent-workflow\setup_codex_python.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker\tools\agent-workflow\usage_snapshot.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker\tools\agent-workflow\cli_worker.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker\tools\agent-workflow\README.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex_worker_placeholder`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker\tools\agent-workflow\tests\fake_codex.py`
 - last assistant text: Waiting for the digest-pin run to finish.
+
+## Fix round 2
+
+### Brief and Step 0 (R-261; decisions 596, 597)
+
+- **Goal:** close F2, F5 and the stale resolved-registry-row class without changing stored model, effort or deny paths.
+- **Done check:** tracked regressions cover typed denial evidence, restored/coarse mtimes, stale-row refusal before side effects, retirement and failed-start retry; scoped checks and 3-6 changed-line mutants are reported truthfully.
+- **Scope:** `tools/agent-workflow/{codex_backend.py,usage_snapshot.py,cli_worker.py,codex_profiles.json,README.md,tests/test_cli_worker_codex.py}` and this task file. Existing earlier-round changes stay intact.
+- **Run limit:** at most six foreground pytest calls, each under four minutes and `-n 2`, through the test-slot limiter; no live Codex, network, paid calls, GPU, installs, Git writes, private-file reads or PM-owned document edits. **Trivial:** no.
+- **Current status:** PM approved Step 0; implementation is complete, executable verification is blocked by the required shared test-slot lock. Not accepted as tested.
+
+1. **Unknowns and failure modes:**
+   - F2: the plain reader accepts unrelated errors; missing or unusable typed interpreters must refuse before a worker starts. Cover Windows copy and POSIX project-venv selection without probing private files.
+   - F5: restored/coarse mtimes invalidate the early-exit assumption. Inspect all bounded candidates, including timestamp-less rows; expose the candidate bound as validated configuration rather than retaining `NEWEST_FILES = 8` as a deployment choice.
+   - Stale rows: partial resolved `codex` blocks can reach environment creation, command construction, status, cleanup or ledger reads. Validate required shape/types before process or registry changes; keep retirement usable and skip cleanup whose ownership cannot be proved.
+   - Failed preparation can leave a directory without a usable marker; preserve ownership checks while making failed-start retry safe. The canonical venv launcher reportedly cannot start here; verify the supplied project Python and limiter before tests, never substitute system Python.
+   - Broad importer/digest checks and mutants must fit the call/time cap; group focused selections once, with no redundant reruns. Unavailable platform/live evidence remains `not_run`.
+2. **Questions (ranked, proposed answers):**
+   1. Approve this plan? Answered: PM explicitly approved the plan in the next brief; `usage.session_file_limit` is required, example 8, and PM alone updates local configs. No unresolved product-semantic question.
+3. **Plan and finish checks:**
+   1. Audit every denial-decision branch, mtime-ordered exit and stored-`codex` read before code changes; inventory required resolved keys and existing test doubles. Record the invariant and sibling sweep here.
+   2. Require one typed-reader path on both platforms; add explicit stale-row validation at all operational entry points, preserve retirement, and make owned scratch preparation recoverable after failure. Remove the snapshot early break, thread a required configured candidate bound through consumers, and update the local-profile guidance.
+   3. Add tracked regressions for the brief's exact counterexamples plus missing/invalid key types and failure-before-side-effect assertions. Run the specified importer, configuration, evidence/depth and digest-pin selections within the six-call cap; reserve calls for 3-6 changed-line mutants on a scratch copy.
+   4. Run Ruff check, Ruff format check and mypy once on changed modules; quote exact format output. Self-review all three classes, fill audit/test/mutant results and the four handoff labels, then remove owned scratch and report scoped Git status. No staging or commit.
+
+### Research required before code and evidence
+
+No new external API or algorithm is proposed: this round repairs project-owned validation, reader invocation and snapshot selection. Reuse the earlier research table for Codex 0.160; no live behaviour is inferred from doubles.
+
+| Question | Source (version) | Read raw or summary | Finding | Class |
+|---|---|---|---|---|
+| What permits false denial evidence? | `codex_backend.py:789-892`, working tree at round-2 start | raw | `reader_argv` selects shell readers; the untyped branch accepts codes 1..125 after a control read. | source-verified |
+| Why can the newer observation be hidden? | `usage_snapshot.py:132-178`, same tree | raw | The loop breaks when a candidate mtime precedes the best row time; row timestamps need not be bounded by restored mtimes. | source-verified |
+| Where can a stale row mutate state or fail? | `codex_backend.py:677-749`; `cli_worker.py:1788-1860,2047-2082`, base `442b50c8` | raw | Scratch checks partly tolerate missing ownership fields, but preparation indexes them; send runs gates before the registry lock, and retirement saves before cleanup. Completed sibling inventory is under Steps. | source-verified |
+
+### Configuration impact
+
+- `runtime.python_dir`: Windows requires a usable configured Python copy; POSIX uses the project venv interpreter for the typed reader. Missing interpreters refuse; no plain-reader fallback. Existing timeout and permission settings remain enforced.
+- Snapshot candidate count: `usage.session_file_limit` replaces `NEWEST_FILES`; it is required, positive, validated by `validate_usage` and `codex_snapshot`, and forwarded by snapshot CLI/collect and both ledger snapshots. Committed example: 8; non-default values are allowed. PM must add this exact key to `.tmp/pm-state/codex.local*.json`; none of those files was read or changed.
+- Stored resolved `codex` fields: validate the current required keys/types without silently rebuilding them from today's profile. Incompatible rows require retirement and restart; retirement must remain available without unproved cleanup.
+- Scratch path/ownership lifecycle: no new deployment value; retain configured directories and marker authority, with failure/retry coverage. Model/provider/device/concurrency/inference settings are unchanged because no model execution path is added.
+
+### Configuration audit (implemented; every executable test below is `not_run`)
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Windows reader copy path | `runtime.python_dir` | `validate_runtime`, `resolve_worker`, `reader_interpreter`; missing copy/null refused on Windows | `.tmp/codex-python`; README local guidance | `test_windows_typed_reader_honours_a_non_default_copy_directory`; `test_missing_typed_reader_is_refused_before_processes_or_registry_changes`, existing config-refusal table | configurable |
+| POSIX interpreter identity | Project `.venv/bin/python` | Required project venv, never a PATH/plain-reader fallback | README POSIX guidance | `test_posix_without_a_copy_accepts_only_a_typed_denial`; missing-reader test, both platform cases | artifact-bound (project interpreter layout; Windows `python.exe` also artifact-bound) |
+| Denial verdict / reader argv | No deployment choice | Same typed reader/control path; only `READER_DENIED` or `READER_MISSING`, empty output and host existence attest | Both platform instructions | `test_posix_without_a_copy_refuses_untyped_failures_after_a_good_control` includes rc 74; existing typed-reader exception-class, control, host-existence and no-text-match tests | protocol-bound (reader codes, argv and Python platform tag) |
+| Snapshot candidate count | `usage.session_file_limit` | Positive int; missing, bool, string and non-positive refused; no source ceiling/default | `codex_profiles.json`: 8 | `test_session_file_limit_changes_selection_and_is_forwarded_by_all_consumers` (1 vs 2 and CLI/ledger forwarding); config-refusal table and `test_snapshot_refuses_an_invalid_candidate_limit` | configurable |
+| Stored resolved-row shape | Registry `codex` block | All 16 required fields checked for current types; null permitted only on the two nullable fields | `resolve_worker` output | `test_stale_codex_fields_refuse_before_side_effects_and_retire_still_works` (missing/wrong type for every key); non-object-block test; Hypothesis `test_incomplete_resolved_rows_are_never_accepted` | protocol-bound (field names/types, bool/int distinctions) |
+| Incompatible-row admission / retirement | Stored row, no configuration migration | Typed `StaleWorkerError` before send/status/turn/ledger effects and before post-turn registry update; retire skips unproved cleanup/purge | Newly resolved rows remain unchanged | Same stale-field cases; `test_backend_sibling_entrypoints_refuse_stale_rows_before_scratch_creation`; `test_turn_completion_rechecks_the_stored_row_before_registry_or_ledger_writes` | safety-bound |
+| Scratch path and failure/retry lifecycle | `runtime.scratch_dir`; stored ownership fields | Existing containment/markers; failed marker write rolls back only the just-created directory with matching identity | `.tmp/codex-run` | `test_failed_scratch_marker_write_does_not_block_the_next_start` uses `.tmp/retry-owned-scratch`; failed-startup/replacement-directory tests and existing foreign/unmarked/link refusal tests | configurable (path); safety-bound (marker tokens and identity/rollback invariant) |
+
+Other retained changed-path literals: error text is diagnostic only; comparison zeroes and `None`/boolean sentinels enforce schema/reader contracts (protocol-bound), marker identity `root` is safety-bound, and regression timestamps, percentages, paths and example counts in tests are test-only. No new cost, quality, resource or deployment default remains in source. Unchanged operational values retain the earlier audit rows. Audit acceptance is blocked until tests run.
+
+### Steps
+
+1. Sweep: `startup_check` has one untyped decision branch; `codex_snapshot` has one mtime early exit; `newest_sessions` only bounds/orders candidates. Stored-key consumers are permission/argv builders, scratch/environment/preflight/startup helpers and CLI gates, turn, retirement and ledger; status also needs compatibility admission before process inspection.
+   Invariant: only typed reader denial codes with successful control and host-existence evidence attest; every bounded candidate competes by row time; incompatible stored rows cause typed refusal before operational side effects, except retirement which skips unproved cleanup. Approved by PM in the implementation brief.
+2. Implemented: typed-only `reader_argv` and platform interpreter selection; required configurable session bound and complete bounded scan; shape/type admission at stored-key entry points, retirement without unproved cleanup, and marker-write rollback bound to the created directory identity.
+   Added tracked regressions and local-config guidance; no model, effort or deny path is silently rewritten. No changes under `src/` or `configs/`; original-round files outside this brief remain unchanged.
+3. Verification: required slot acquisition failed before the environment assertion could execute. No pytest invocation or mutant was launched; no provider/GPU/live process was started.
+   Ruff and mypy each ran once; the one format-check difference was applied verbatim without a repeat. Self-review covered correctness, typed failure paths, configuration, ownership/cleanup, both platform branches, scope and docs; executable evidence remains absent.
+
+### Checks, tests and mutants
+
+- Interpreter: `Get-Command python` = project `.tmp/codex-python/python.exe`; `python -B -m pip --version` = pip 25.0.1 in canonical `.venv/Lib/site-packages` (Python 3.12). The canonical `.venv/Scripts/python.exe ... test_slot.py --help` cannot create its base-Python process. No interpreter/package substitution or install.
+- Environment/slot command: `python -B .tmp/codex-fix2/run_checks.py env`, which launches the absolute canonical `test_slot.py -- <project-copy-python> -B <task>/origin.py`. Exit 1: `PermissionError: [Errno 13] Permission denied: 'D:\\Project_github\\Enhance_Diffusion_model_pipeline\\.tmp\\pm-state\\test-slots\\slot-0.lock'`. No retry or alternate limiter. Import-origin assertion: `not_run` because the child never started.
+- Planned test environment (not exercised): source first in `PYTHONPATH`, followed by canonical venv packages needed by the supplied interpreter copy; `pytest -o pythonpath=<worktree>/src`; no user site/bytecode; owned task-local temp/cache/basetemp paths; `ANTHROPIC_BASE_URL` removed. The driver records owned PIDs and enforces a 225 s foreground bound with tree cleanup, but no pytest path reached it.
+- `python -B .tmp/codex-fix2/run_checks.py lint`: runs `python -B -m ruff check` on the three changed runtime modules and the test file once: `All checks passed!`; `python -B -m mypy` on those three runtime modules once: `Success: no issues found in 3 source files` (unused-config-section note only). These precede the final two test-only additions, a comment edit and the exact format correction; no repeat was made.
+- Exact `python -B -m ruff format --check` output on the same four files (once):
+
+```text
+unformatted: File would be reformatted
+    --> tools\agent-workflow\cli_worker.py:1863:72
+     |
+1862 |                         if problem
+     -                         else "\n".join(f"deleted {p}" for p in deleted) or "no Codex session file found"
+1863 +                         else "\n".join(f"deleted {p}" for p in deleted)
+1864 +                         or "no Codex session file found"
+1865 |                     )
+     |
+
+1 file would be reformatted, 3 files already formatted
+```
+
+That exact line-wrap fix is applied; final format check is `not_run` (once-only instruction). Initial formatting used scratch copies under `.tmp/codex-fix2/format` and applied their diffs with Edit, never a tracked-file shell write.
+
+- **Required tests: all `not_run`, shared slot lock denied (0 of 6 pytest calls used).** Workflow files: `test_cli_worker_codex`, `test_cli_worker`, `test_cli_worker_identity`, plus every other importer: `test_cli_worker_live`, `test_guard_settings`, `test_tool_guard`, `test_ctx_nudge`, `test_clean_checkout`, `test_brief_lint`, `test_process_guard`, `test_pm_invariants`, `test_precompact_snapshot`, `test_pm_supervisor`, `test_hook_robustness`. Application files under `tests/unit/`: `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, `test_object_fit_config`, `test_call_limit_null`, `test_auto_reference_off_golden`, `test_vlm_provider_neutral`; source-origin test also unrun. Extra `configs/` sweeps: not applicable, no profile under that directory changed. Live Windows/POSIX sandbox, real Codex, network, GPU, quality/latency and paid calls: `not_run`, prohibited by scope.
+- New regressions are the `test_posix_without_a_copy_*`, `test_missing_typed_reader_*`, `test_windows_typed_reader_*`, `test_stale_codex_fields_*`, `test_a_non_object_resolved_block_*`, `test_turn_completion_*`, `test_incomplete_resolved_rows_*`, `test_backend_sibling_entrypoints_*`, `test_failed_scratch_marker_write_*`, `test_failed_startup_check_*`, `test_failed_marker_rollback_*`, `test_restored_or_coarse_mtime_*`, `test_session_file_limit_*`, `test_snapshot_refuses_*` functions plus required-key/type cases in the existing configuration-refusal table. F5 contains B mtime 120/row 100 expired, A mtime 90/row 110 active 40%, and a tied/coarse-mtime sibling.
+
+| Changed-line mutant proposed for a scratch copy | Focused tracked regression | Result |
+|---|---|---|
+| M1: accept any code 1..125 instead of the two typed denial codes | `test_posix_without_a_copy_refuses_untyped_failures_after_a_good_control` | `not_run`: limiter blocked; not created or claimed killed |
+| M2: restore the mtime-based break inside the bounded scan | `test_restored_or_coarse_mtime_cannot_hide_the_newest_active_row` | `not_run`: same blocker |
+| M3: omit `scratch_root` from the resolved text-key contract | `test_stale_codex_fields_refuse_before_side_effects_and_retire_still_works` (missing scratch_root) | `not_run`: same blocker |
+
+No earlier mutants replayed. Baseline and mutant execution must wait for a PM session able to use the shared limiter; do not infer regression or mutation adequacy from this source review.
+
+### Result and self-review
+
+| Finding | Implementation | Evidence / limit |
+|---|---|---|
+| F2 P1 | `codex_backend.py:872,891,977`: typed reader required, shell-reader branch removed, only reader denial codes count | Source-verified; regressions tracked but unrun |
+| F5 P2 | `usage_snapshot.py:146-168`: all configured bounded candidates compared; row time wins independently of mtime | Exact counterexample tracked; unrun |
+| Stale row | `codex_backend.py:482`; `cli_worker.py:1183,1333,1419,1486,1843,1934,2068,2100`: typed refusal before effects; retirement skips unproved cleanup | Missing/wrong types across every stored key, sibling entry points and post-turn reload covered in tracked tests; unrun |
+| Failed-start scratch | `codex_backend.py:770-825`: failed marker writes roll back only the newly created directory with matching identity | Root/worker marker failure, next-start retry and foreign replacement regressions tracked; unrun |
+
+Configuration rows have no known missing implementation or hidden default; their test gate remains open. Static review found no remaining instance of the three reported trust gaps. This is source/static evidence, not test acceptance or quality/performance qualification.
+
+Git: base/HEAD remains `442b50c8`; only the six authorized workflow files plus this task file are modified. No staging, commit, push or other Git write. `git diff --check -- tools tasks` is the final whitespace check. Cleanup was rejected by execution policy in the Step 0 turn; per the PM's no-retry instruction, all owned `.tmp/codex-fix2/` remains (recall DB, driver, scratch formatting copies and small check logs). No processes remain; reclaimed space: 0.
+
+### Handoff
+
+- **Current status:** all requested code fixes implemented; test/mutation acceptance blocked by the shared test-slot permission denial. No claim of passing tests.
+- **What was already done:** sibling sweep, typed reader, configurable bound, stale-row admission/retirement, ownership-bound failure rollback, tracked regressions, docs and one Ruff/mypy/format pass; exact commands and limitations above.
+- **What the next agent must do:** PM adds `usage.session_file_limit: 8` to local JSON configs, runs the named tests and 3-6 changed-line mutants through the shared limiter within the six-call/time cap, reviews the diff, and performs permitted scratch cleanup/integration. PM owns Git actions.
+- **What must not be repeated:** no retry of the denied lock or cleanup from this worker; no earlier-round mutants, broad suite, live Codex, secret/auth/run reads, silent profile substitution, extra Ruff/mypy runs on the same bytes, Git writes or PM-owned file edits.
+
+### Finish continuation: Step 0 (new brief; R-261)
+
+- **Goal / done check:** eliminate the Windows console-interrupt class, add validated write grants for the shared limiter, and execute the outstanding scoped checks and changed-line mutants with exact results. **Trivial:** no. PM explicitly approved this continuation; implementation and six direct pytest calls are complete below.
+- **Scope:** existing round-2 files, `tools/agent-workflow/test_slot.py` and `tests/test_cli_worker_live.py` for the explicitly named sibling sites; a focused limiter test may be added if no existing test owns that contract. No PM-owned files, local configs or Git writes. Preserve earlier round-2 fixes.
+- **Run limit:** this brief explicitly waives the limiter requirement for this continuation: direct `python -m pytest`, one foreground call at a time, `-n 2`, each below four minutes, six pytest calls total including mutant calls. No live Codex, private files, network, GPU, installs or paid calls. Existing denied cleanup/lock operations are not retried.
+
+1. **Unknowns and failure modes:**
+   - Source-confirmed hazard: `test_cli_worker_codex.py:805,831,843,856` mutates `cb.sys.platform`, which is the process-global imported `sys` module; `cli_worker.pid_alive` branches on that same attribute and can reach real `os.kill(pid, 0)` on Windows. The native console interruption and rc `0xC000013A` are PM live evidence, reproduced 3/3; no unsafe reproduction is needed here.
+   - `test_cli_worker_live.py:716,777` also mutates global platform state, although its kill calls are doubled. Audit both process-check production sites (`cli_worker.py:524`, `test_slot.py:42`) and replace mutable-global host detection without changing normal Claude-worker behavior.
+   - Write grants could escape the project through absolute paths, traversal or links, or overlap a denied file/directory in either ancestor direction. Validate lexical overlap before touching protected paths, then resolved containment/overlap; never open a private file to validate a grant. New resolved-row fields must join stale-row validation, not receive silent defaults.
+   - Broad importer/digest sets must fit the six-call/time cap alongside three proposed mutants. Existing unrelated/environment failures must be reported rather than retried away. Source-origin assertion, local temp paths and isolated process ownership remain required.
+2. **Questions (ranked; proposed answers):**
+   1. Approve this continuation plan? Answered: PM approved it explicitly and instructed implementation to the end. The direct-pytest waiver overrides footer item 10 only for this continuation; the PM updates local configs.
+3. **Plan / finish checks:**
+   1. Add a module-local reader-platform seam and remove global `sys.platform`/`os.name` patches from the named tests. Use native Windows detection independent of those mutable names for both production signal-zero sites; keep POSIX process simulations behind explicit doubles. Add a regression that raises immediately if the platform-test path calls `os.kill`, so failure cannot signal a console.
+   2. Add required `runtime.extra_write_paths` (tracked `[]`), resolve root-relative entries, refuse outside-root and denied-path overlap in both directions before admission, persist validated grants and emit `"write"` entries in the existing inline filesystem table. Cover non-default limiter-folder grants, missing key, traversal/absolute/outside-link paths, direct/ancestor/descendant denies, and link aliases with owned fixtures.
+   3. Update README/local-config guidance, factory/row fixtures, research/audit rows and this continuation's two-line step entries. Run the prescribed importer/config/evidence/depth/digest sets in at most three normal calls, reserving three calls for the existing M1-M3 scratch mutants; include delta mutants only if they fit the same six-call cap without weakening coverage. Every call is foreground, `-n 2`, bounded below four minutes, with explicit source selection and task-local basetemp.
+   4. Self-review once; run Ruff check, Ruff format check and mypy once after final code/test bytes. Record exact counts, intended mutant assertion failures, unrun checks, scoped Git status and remaining scratch. Do not repeat the console crash or denied cleanup.
+
+#### Research evidence and Configuration impact (before runtime edits)
+
+| Question | Source/version | Read | Finding | Class |
+|---|---|---|---|---|
+| Can the reader-platform test select the wrong real process API? | Current `codex_backend.py:872-889`, `cli_worker.py:497-531`, named Codex/live test sites; base `442b50c8` plus current round-2 delta | raw | Modules import the shared `sys` module; tests mutate its platform string, and the launcher selects its signal-zero branch from that mutable string. | source-verified |
+| Is the zero-signal primitive appropriate on Windows? | Project Python 3.12 copy `Lib/subprocess.py:1660-1663`; PM's 3/3 console interruption report | raw / PM report | Windows subprocess code deliberately routes console control events through `os.kill`; PM observed the unsafe zero-signal path. Avoid all real zero-signal probes on Windows. | source-verified / experiment (PM) |
+| How are writes currently granted? | `codex_backend.py:393-468,538-544`, current tree | raw | Resolved rows persist deny entries only; the inline filesystem table has workspace access and denied paths, no configurable extra write grants. | source-verified |
+
+`runtime.extra_write_paths` is a new required list of root-relative paths; committed value `[]`, PM-local example `[".tmp/pm-state/test-slots"]`. Validation must resolve links, preserve root containment and refuse equality/ancestor/descendant overlap with every deny. Store resolved grants without rebuilding an existing worker from a changed profile. Platform selection is a test seam/native invariant, not a new user setting. No model, effort, device, inference, timeout or concurrency choice changes.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Extra write grants | `runtime.extra_write_paths`; persisted `write` and `project_root` | Required list; relative paths; normalized/resolved containment and no overlap with any deny; aliases/streams refused; changed stored targets refused | Tracked `[]`; PM-local limiter folder example above | Passed N1: `test_extra_write_paths_grant_only_the_configured_limiter_folder`, automatic missing-runtime-key cases, `test_extra_write_paths_reject_wrong_types_and_non_relative_paths`, `test_extra_write_paths_refuse_every_denied_overlap_direction`, `test_extra_write_paths_refuse_link_escapes_and_denied_aliases`, `test_stored_write_grants_are_rechecked_after_a_path_becomes_a_link`, auth-parent refusal and Hypothesis descendant invariant. Passed N2: private-deny-leaf case-fold/no-resolution regression | configurable (path values); artifact-bound (`project_root` identity) |
+| Filesystem access token / argv authority | Existing inline permission table and `check_argv`/`check_override` allowlist | Only the validated grant list permits `"write"`; unknown write overrides still refused; all deny entries retained | Same Codex profile | Passed N1 non-default grant test parses exec and sandbox TOML and refuses an unrelated write override; existing argv grammar/property tests passed | protocol-bound (`write` token, TOML/argv); safety-bound (empty default grant allowlist) |
+| Windows process API selection | Native host identity, independent of mutable platform strings | `NATIVE_WINDOWS = hasattr(sys, "getwindowsversion")`; `READER_PLATFORM` affects reader/preflight selection only | No deployment setting | Passed N1: `test_simulated_posix_reader_never_reaches_os_kill_on_windows`, `test_native_windows_process_checks_ignore_module_local_platform_strings`, labelled POSIX signal-zero double. Passed N2: corrected POSIX lock owner/boot double | safety-bound |
+
+Source shape literals `write`/`project_root` are protocol-bound field names; `.secrets`/`auth.json`, overlap rules and Windows path-alias/stream refusal are safety-bound. The new committed empty list is an explicit configurable value, not a source deployment default. Diagnostic strings are never authorization evidence. Unchanged model/effort/timeout/resource values retain the earlier audit.
+
+#### Continuation steps
+
+1. Confirmed and fixed the shared-platform class: `READER_PLATFORM` is local to the backend; real process liveness uses `NATIVE_WINDOWS`, derived from a Windows builtin. The six named tests use narrow seams/local proxies or process doubles; no shared platform string changes.
+   Added traps for `os.kill` on the simulated-reader and both native-Windows process-check paths. PM approved this continuation; the direct-pytest waiver supersedes the earlier limiter blocker for these checks.
+2. Implemented required `runtime.extra_write_paths`, persisted `write`/`project_root`, root/link/deny overlap validation, and matching argv-grammar authority. Missing resolved keys stay incompatible, never silently filled.
+   Added non-default limiter-folder, missing/type/path/overlap/link/property regressions and local-config guidance. New safety literals are native-host identity and path ambiguity/overlap rules; `write` is the Codex permission wire token, not a material default.
+3. Executed six sequential foreground pytest commands under the explicit waiver, all `-n 2`, each below four minutes. All three original mutants were killed by their intended tracked regressions; no console interruption occurred.
+   Corrected the lock test's owner/boot double after its first failure and proved it in N2. The copied harness caused long-path Git fixture errors and an empty tracked-profile set; N3 used the actual worktree and exercised the four profile/digest suites. Other failures and limitations are preserved below, not retried away.
+4. Self-reviewed the full delta for platform isolation, permission authority, stale-row handling, failure paths, configuration, lifecycle and docs. Final Ruff check, format check and mypy each ran once and passed.
+   No live Codex/provider/GPU/network operation, install, user config edit or project Git write. Existing cleanup denial was not retried; retained verification paths are listed below.
+
+#### Continuation checks and exact results (supersedes earlier `not_run` execution entries)
+
+Driver: `.tmp/codex-fix2/finish_checks.py`; each pytest child uses the project Python copy with `-B -X faulthandler -m pytest -q -n 2 -o pythonpath=<tested src> --basetemp=<tested root>/.tmp/f2/<label>`. One child at a time, a 225 s bound, recorded owned PID and return code; no delayed faulthandler timers. `ANTHROPIC_BASE_URL` is removed; no user site/bytecode; all temp/cache paths are project-local. Source first in `PYTHONPATH`, canonical venv packages second (the supplied copy needs them). Parent import-origin assertions passed before every call; N1 also passed `test_b3_best_effort::test_source_origin`.
+
+Normal and mutant invocation: `python -B .tmp/codex-fix2/finish_checks.py <label>`. The driver expands the following exact selections; these are six pytest calls total, not a full suite. N1/N2 and mutants use a 3,775-file tracked-only copied tree under `.tmp/codex-fix2/finish/tree`; the six changed Python files are hash-bound in `finish/source-manifest.json`. No `.git`, `.secrets` or `runs` is copied. N3 runs in the actual worktree so Git-backed profile enumeration uses the correct index. Code/test deltas after N1 were the corrected lock double, import ordering and private-deny-leaf case-fold handling; N2 covered those and the unmutated M1-M3 targets before mutations. Each mutant restores the exact original scratch bytes in `finally`.
+
+| Call | Selection | Exact result / elapsed | Evidence |
+|---|---|---|---|
+| N1 | Source-origin test; workflow `test_cli_worker_codex`, `test_cli_worker`, `test_cli_worker_identity`, `test_cli_worker_live`, `test_guard_settings`, `test_tool_guard`, `test_ctx_nudge`, `test_clean_checkout`, `test_brief_lint`, `test_process_guard`, `test_pm_invariants`, `test_precompact_snapshot`, `test_pm_supervisor`, `test_hook_robustness` | **1629 passed, 8 failed, 32 errors**, 144.55 s; exit 1 | `.tmp/codex-fix2/finish/N1.log` |
+| N2 | `tests/unit/test_config_key_effect.py`, `test_evidence_hash_scopes.py`, `test_json_depth.py`, `test_object_fit_config.py`; corrected POSIX lock test; private-deny-leaf regression; unmutated M1 target (4 cases), M2 target (2), stale-field target (36) | **357 passed, 4 failed, 1 skipped**, 1 warning, 187.50 s; exit 1 | `finish/N2.log` |
+| N3 | Actual-worktree `tests/unit/test_object_fit_config.py`, `test_call_limit_null.py`, `test_auto_reference_off_golden.py`, `test_vlm_provider_neutral.py` | **844 passed, 23 failed**, 2 warnings, 104.78 s; exit 1 | `finish/N3.log` |
+| M1 | Changed `conclusive` to accept any code 1..125; focused `test_posix_without_a_copy_refuses_untyped_failures_after_a_good_control` | **3 failed, 1 passed**, 3.18 s; killed: `DID NOT RAISE SystemExit` for 1, 3 and 74 | `finish/M1.log` |
+| M2 | Restored the mtime-based early break; focused `test_restored_or_coarse_mtime_cannot_hide_the_newest_active_row` | **1 failed, 1 passed**, 1.74 s; killed: `assert 100.0 == 110` | `finish/M2.log` |
+| M3 | Removed `scratch_root` from the changed resolved text-key contract; focused missing-scratch_root stale-field case | **1 failed**, 1.91 s; killed: `KeyError: 'scratch_root'` instead of typed refusal | `finish/M3.log` |
+
+Normal-call aggregate: **2830 passed, 35 failed, 32 errors, 1 skipped** (includes the two failures subsequently resolved below; no all-green claim). Mutants: **3/3 killed**, only changed lines mutated on the scratch copy. Optional extra delta mutants: `not_run`, six-call cap exhausted; earlier unrelated mutants were not replayed. No crash, `KeyboardInterrupt` or rc `0xC000013A` occurred in these six calls.
+
+Failure inventory and disposition:
+
+- **Resolved during this continuation:** N1 `test_a_posix_lock_of_a_live_owner_survives_even_when_rename_would_succeed` initially doubled `pid_alive`, but `lock_owner_holds` actually needs `process_start`/`boot_time`; corrected to labelled owner/boot doubles and passed in N2. N2 `test_the_profile_set_under_test_is_not_empty` and its one empty-parameter skip were caused by Git-backed enumeration from an untracked copied subtree; the complete object-fit suite ran in the actual worktree in N3 with no object-fit failures.
+- **32 N1 setup errors:** every error is the fixture's local Git push failing with `Filename too long` under the copied-tree basetemp. This is a verification-harness path choice, not proof of a production defect. Shorter `.tmp/f2` basetemps were used afterwards; the 32 setups were not replayed under the six-call cap.
+- **Three N1 lifecycle failures:** `test_cli_worker_identity::test_the_same_pid_and_creation_time_is_ours_within_the_tolerance`, `test_cli_worker_live::test_kill_tree_ends_only_the_given_process` timed out waiting after the existing Windows `taskkill` path; `test_cli_worker_codex::test_timeout_stops_the_whole_process_tree` still saw its recorded 120 s dummy descendant alive. Normal Win32 termination logic was unchanged by this continuation. These are failed managed-sandbox lifecycle evidence, not a claimed proven permission diagnosis or a pass; no retry. Popen fixture teardown owns the first two children. Final read-only `Get-Process -Id 8668` found the recorded 120 s descendant absent; no signal/kill was sent by that check.
+- **Other four unresolved N1 failures:** `test_pm_invariants::test_read_of_the_result_silences_it_until_it_changes` (missing result warning; already recorded as timing-sensitive in round 1), `test_real_busy_worker_without_supervisor_end_to_end` (empty stdout, JSON decode failure), `test_process_listing_finds_a_real_child_by_its_command_line` (no host process list), and `test_hook_robustness::test_note_saved_with_a_bom_still_injects_its_first_section` (the real sibling name `r3-fold-relation` contains `old`, as recorded in round 1). No out-of-scope fix or attribution to an unchanged base test without evidence.
+- **25 SQLite setup refusals:** N2 `test_stored_review_bundle_with_audit_receipt_depth[claude|gemini]` plus all 23 N3 failures in `test_call_limit_null` report `SqliteSetupError: selected pysqlite3 is outside the active project environment`. The canonical venv package location is outside the supplied interpreter copy's `sys.prefix`. No prefix spoofing, SQLite validator bypass or dependency install was used. Full N3 failure names are in its cited log.
+- **One N2 child-import failure:** `test_severity_of_the_four_previously_unhashed_qwen_http_modules_part_one`: the control import returned `import_error`; its `source_environment()` sets child `PYTHONPATH` to source only, losing the canonical package directory needed by this interpreter copy. This does not qualify import/evidence scope correctness on a working canonical venv. No weakening of the test.
+- App warnings are the existing Starlette/AnyIO deprecation. Extra `rg -l "configs/" tests` sweeps are not applicable: no profile under `configs/` changed. Live Codex grant enforcement, POSIX-host execution, provider/network calls, GPU, quality and latency remain `not_run` (outside authorization).
+
+Static commands: `python -B .tmp/codex-fix2/finish_checks.py lint` expands `python -B -m ruff check` and `python -B -m ruff format --check` over `codex_backend.py`, `cli_worker.py`, `usage_snapshot.py`, `test_slot.py`, `tests/test_cli_worker_codex.py`, `tests/test_cli_worker_live.py`, and `python -B -m mypy` over the four runtime files. Each ran once on final code/test bytes. Exact outputs:
+
+```text
+All checks passed!
+6 files already formatted
+pyproject.toml: note: unused section(s): module = ['defusedxml.*', 'surya.*', 'transformers', 'yaml']
+Success: no issues found in 4 source files
+```
+
+#### Continuation result / next-agent setup
+
+- Console-interrupt class fixed at `codex_backend.py:26,945`, `cli_worker.py:40,501`, `test_slot.py:20,32`; native signal traps passed on Windows. Shared global platform mutation is absent from the named test paths; POSIX process simulations are explicit doubles. Real Claude-worker host selection remains the native Windows path.
+- Write-grant class fixed at `codex_backend.py:405-452,517-518,614-624,663-708`; required key is **`runtime.extra_write_paths`**, tracked `[]`. PM-local value for the limiter: **`[".tmp/pm-state/test-slots"]`**. Keep the earlier required **`usage.session_file_limit: 8`**. PM alone edits `.tmp/pm-state/codex.local*.json`; no local config was read or edited. Existing rows lacking `write`/`project_root` must retire/restart, not migrate silently.
+- F2/F5/stale-row fixes remain implemented and have targeted passing baseline tests plus the three killing mutants. Broad acceptance remains open because the normal runs above are not all green. Required follow-up needs a usable canonical venv (including child imports and SQLite prefix), host termination/process-list support, and shorter Git-fixture paths; these environment boundaries were not altered in production code.
+- Scratch retained: previously denied `.tmp/codex-fix2/` (including copied baseline and small cited logs) was not retried. New harness cache/basetemp `.tmp/f2/` also remains: its generic root was not ownership-marked before creation, so it is not blindly deleted. Future harnesses must bind a unique owned task root before writing. Reclaimed space: 0. No project Git writes; nine intended files modified, nothing staged. The final whitespace check uses `git diff --check -- tools tasks`.
+- Final integrity: all six changed Python-file SHA-256 values match the frozen manifest in both the worktree and the restored scratch tree; no mutant remains applied. All recorded runners completed, the recorded dummy descendant is absent, and no owned process remains. Final `git diff --check -- tools tasks` passed.
+
+#### Continuation handoff
+
+- **Current status:** requested code/configuration changes complete; six direct checks executed without console interruption; all three required mutants killed. Broader verification is failed/limited as recorded, not accepted as all passing.
+- **What was already done:** narrow platform seam and native guards, write grants/deny preservation/argv authority, tracked regressions and property test, corrected owner/boot double, exact check/mutant evidence and final passing Ruff/format/mypy; no staging.
+- **What the next agent must do:** PM adds the two named local config keys, retires/restarts stale rows, reviews the diff and remaining failed/errored checks, arranges usable host/venv verification and safe retained-temp cleanup, then owns integration/Git actions.
+- **What must not be repeated:** no extra pytest beyond this brief's six-call cap, global platform mutation around real process code, unsafe interrupt reproduction, SQLite-prefix spoofing, denied limiter/cleanup retry, private-file access, project Git writes or provider/GPU calls.

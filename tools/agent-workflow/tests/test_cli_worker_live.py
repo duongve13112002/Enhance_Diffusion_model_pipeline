@@ -713,8 +713,11 @@ def test_pid_alive_on_posix_uses_signal_zero(
         if raises is not None:
             raise raises
 
-    monkeypatch.setattr(cw.sys, "platform", "linux")
-    monkeypatch.setattr(cw.os, "kill", fake_kill)
+    monkeypatch.setattr(cw, "NATIVE_WINDOWS", False)
+    # A module-local proxy, never the shared os module (which xdist/subprocess also use).
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(cw, "os", SimpleNamespace(kill=fake_kill))
     assert cw.pid_alive(4321) is expected and calls == [(4321, 0)]
 
 
@@ -774,13 +777,14 @@ def test_a_posix_lock_of_a_live_owner_survives_even_when_rename_would_succeed(
     reg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On POSIX `rename` works on an open file, so only the owner check protects a stalled holder."""
-    monkeypatch.setattr(cw.sys, "platform", "linux")
-    monkeypatch.setattr(cw.os, "kill", lambda pid, sig: None)  # every pid is alive
     cw.LOCK.write_text("4321 tok", encoding="ascii")
     old = time.time() - 10 * cw.STALE_LOCK_SECONDS
+    # Labelled POSIX owner/boot doubles: no host API or shared platform string is changed.
+    monkeypatch.setattr(cw, "process_start", lambda pid: old - 60)
+    monkeypatch.setattr(cw, "boot_time", lambda: old - 120)
     os.utime(cw.LOCK, (old, old))
     cw.RegistryLock.break_stale()
     assert cw.LOCK.read_text(encoding="ascii") == "4321 tok"
-    monkeypatch.setattr(cw.os, "kill", lambda pid, sig: (_ for _ in ()).throw(ProcessLookupError()))
+    monkeypatch.setattr(cw, "process_start", lambda pid: None)
     cw.RegistryLock.break_stale()
     assert not cw.LOCK.exists()

@@ -29,9 +29,8 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-# Bounded tail of a session file read for its last token_count row, and how many newest files are tried.
+# Protocol-bound maximum tail bytes decoded from one session file; candidate count lives in usage config.
 TAIL_BYTES = 1_048_576
-NEWEST_FILES = 8
 WEEKLY_MINUTES = 10080
 
 
@@ -129,7 +128,7 @@ def last_token_row(path: Path) -> dict[str, Any] | None:
     return None
 
 
-def newest_sessions(sessions: Path, count: int = NEWEST_FILES) -> list[tuple[float, Path]]:
+def newest_sessions(sessions: Path, count: int) -> list[tuple[float, Path]]:
     """The `count` most recently modified session files as (mtime, path), newest first."""
     candidates: list[tuple[float, Path]] = []
     for folder, dirs, files in os.walk(sessions, followlinks=False):
@@ -144,20 +143,20 @@ def newest_sessions(sessions: Path, count: int = NEWEST_FILES) -> list[tuple[flo
     return heapq.nlargest(count, candidates)
 
 
-def codex_snapshot(home: Path, now: float, stale_minutes: int) -> dict[str, Any]:
+def codex_snapshot(
+    home: Path, now: float, stale_minutes: int, session_file_limit: int
+) -> dict[str, Any]:
     """The newest `token_count` row by its own timestamp across the candidate session files.
 
     File mtime only orders the scan: a later non-token append to an old session moves its mtime but not its last
-    token row, so the first file with a row is not necessarily the newest observation. A row's time never exceeds its
-    file's mtime, hence the scan stops once the next file is older than the best row found. A row without a
-    timestamp is dated by its file's mtime."""
+    token row, so the first file with a row is not necessarily the newest observation. Restored or coarse mtimes
+    can precede row timestamps: every bounded candidate is compared. A row without a timestamp uses file mtime."""
+    sibling("codex_backend")._positive_int("usage", "session_file_limit", session_file_limit)
     sessions = home / "sessions"
     if not sessions.is_dir():
         return unknown("no sessions directory", source=str(sessions))
     best: tuple[float, str, dict[str, Any]] | None = None
-    for modified, path in newest_sessions(sessions):
-        if best is not None and modified < best[0]:
-            break
+    for modified, path in newest_sessions(sessions, session_file_limit):
         row = last_token_row(path)
         if row is None:
             continue
@@ -256,6 +255,7 @@ def collect(
     home: Path,
     claude_file: Path | None,
     stale_minutes: int,
+    session_file_limit: int,
     now: float | None = None,
     antigravity_command: str | None = None,
     command_timeout_seconds: int | None = None,
@@ -265,7 +265,7 @@ def collect(
     return {
         "collected_at": dt.datetime.fromtimestamp(stamp, dt.UTC).isoformat(),
         "claude": guarded(claude_snapshot, claude_file, stamp, stale_minutes),
-        "codex": guarded(codex_snapshot, home, stamp, stale_minutes),
+        "codex": guarded(codex_snapshot, home, stamp, stale_minutes, session_file_limit),
         "antigravity": guarded(
             antigravity_snapshot, antigravity_command, command_timeout_seconds, runner
         ),
@@ -326,6 +326,7 @@ def main() -> int:
         home,
         args.claude_file,
         settings["stale_minutes"],
+        settings["session_file_limit"],
         antigravity_command=settings["antigravity_command"],
         command_timeout_seconds=settings["command_timeout_seconds"],
     )

@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SLOTS = ROOT / ".tmp" / "pm-state" / "test-slots"
 POLL_SECONDS = 15.0
+NATIVE_WINDOWS = hasattr(sys, "getwindowsversion")
 
 
 def _limit() -> int:
@@ -28,7 +29,7 @@ def _limit() -> int:
 
 
 def _alive(pid: int) -> bool:
-    if os.name == "nt":
+    if NATIVE_WINDOWS:
         import ctypes
 
         handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)

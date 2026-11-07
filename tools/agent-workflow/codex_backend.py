@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -21,6 +22,8 @@ from typing import Any, NoReturn
 
 HERE = Path(__file__).resolve().parent
 CONFIG = HERE / "codex_profiles.json"
+# Only reader selection uses this seam; tests never mutate the shared sys module.
+READER_PLATFORM = sys.platform
 
 TOP_KEYS = ("runtime", "roles", "usage")
 RUNTIME_KEYS = (
@@ -29,6 +32,7 @@ RUNTIME_KEYS = (
     "windows_sandbox",
     "permission_profile",
     "extra_deny_paths",
+    "extra_write_paths",
     "scratch_dir",
     "python_dir",
     "check_timeout_seconds",
@@ -91,6 +95,7 @@ CREDENTIAL_NAME = re.compile(
 ROLE_KEYS = ("model", "effort", "web_search", "timeout_minutes")
 USAGE_KEYS = (
     "stale_minutes",
+    "session_file_limit",
     "cache_warn_ratio",
     "antigravity_command",
     "command_timeout_seconds",
@@ -234,6 +239,9 @@ def validate_usage(owner: str, entry: object) -> dict[str, Any]:
     agy = entry["antigravity_command"]
     return {
         "stale_minutes": _positive_int(owner, "stale_minutes", entry["stale_minutes"]),
+        "session_file_limit": _positive_int(
+            owner, "session_file_limit", entry["session_file_limit"]
+        ),
         "cache_warn_ratio": float(ratio),
         "antigravity_command": None
         if agy is None
@@ -268,6 +276,9 @@ def validate_runtime(entry: object) -> dict[str, Any]:
     extras = entry["extra_deny_paths"]
     if not isinstance(extras, list):
         refuse(f"{owner}, field 'extra_deny_paths': expected a list")
+    writes = entry["extra_write_paths"]
+    if not isinstance(writes, list):
+        refuse(f"{owner}, field 'extra_write_paths': expected a list")
     python_dir = entry["python_dir"]
     allow = entry["env_allow"]
     if not isinstance(allow, list):
@@ -285,6 +296,7 @@ def validate_runtime(entry: object) -> dict[str, Any]:
         "windows_sandbox": sandbox,
         "permission_profile": profile,
         "extra_deny_paths": [_text(owner, "extra_deny_paths", p, spaces=True) for p in extras],
+        "extra_write_paths": [_write_relative(owner, p) for p in writes],
         "scratch_dir": _relative_dir(owner, "scratch_dir", entry["scratch_dir"]),
         "python_dir": None
         if python_dir is None
@@ -390,6 +402,56 @@ def protected_roots(root: Path, cwd: Path) -> list[Path]:
     return unique
 
 
+def _write_relative(owner: str, value: object) -> str:
+    text = _relative_dir(owner, "extra_write_paths", value)
+    parts = re.split(r"[\\/]", text)
+    # Ambiguous Windows aliases/streams must not bypass a denied path on either supported host.
+    if any(":" in part or (part != "." and part.rstrip(" .") != part) for part in parts):
+        refuse(f"{owner}, extra_write_paths: ambiguous path component: {text!r}")
+    return str(Path(*parts))
+
+
+def write_paths(
+    root: Path, denied: Sequence[str], entries: Sequence[str], *, relative: bool
+) -> list[str]:
+    """Resolve grants without granting a denied path or an ancestor that would contain it.
+
+    Check lexical overlap first so a direct private-path request is refused without resolving that path.
+    Private deny leaf names are never opened: canonicalize their parents; other denies also bind link aliases.
+    """
+    root = root.resolve()
+    denies = [Path(os.path.abspath(path)) for path in denied]
+    grants: list[str] = []
+    for entry in entries:
+        requested = root / _write_relative("codex runtime", entry) if relative else Path(entry)
+        if not requested.is_absolute():
+            refuse("stored extra write path must be absolute; retire and restart the worker")
+        lexical = Path(os.path.abspath(requested))
+        if any(lexical.is_relative_to(d) or d.is_relative_to(lexical) for d in denies):
+            refuse(f"extra_write_paths overlaps a denied path: {entry!r}")
+        try:
+            resolved = requested.resolve()
+        except (OSError, RuntimeError) as exc:
+            refuse(f"extra_write_paths cannot resolve {entry!r}: {type(exc).__name__}")
+        if not resolved.is_relative_to(root):
+            refuse(f"extra_write_paths leaves the project root: {entry!r}")
+        # A more-specific deny under an already denied directory is redundant; don't resolve inside it.
+        try:
+            canonical_denies = [
+                path.parent.resolve() / path.name
+                if path.name.casefold() in (".secrets", "auth.json")
+                else path.resolve()
+                for path in denies
+                if not any(path != other and path.is_relative_to(other) for other in denies)
+            ]
+        except (OSError, RuntimeError) as exc:
+            refuse(f"extra_write_paths cannot bind deny paths: {type(exc).__name__}")
+        if any(resolved.is_relative_to(d) or d.is_relative_to(resolved) for d in canonical_denies):
+            refuse(f"extra_write_paths overlaps a denied path after resolving links: {entry!r}")
+        grants.append(str(resolved))
+    return list(dict.fromkeys(grants))
+
+
 def resolve_worker(
     cfg: dict[str, Any],
     role: str,
@@ -452,6 +514,8 @@ def resolve_worker(
             "permission_profile": runtime["permission_profile"],
             "windows_sandbox": runtime["windows_sandbox"],
             "deny": list(dict.fromkeys(deny)),
+            "write": write_paths(root, deny, runtime["extra_write_paths"], relative=True),
+            "project_root": str(root.resolve()),
             "web_search": settings["web_search"],
             "scratch": str(scratch),
             "scratch_root": str(scratch_root),
@@ -466,6 +530,65 @@ def resolve_worker(
     )
 
 
+class StaleWorkerError(SystemExit):
+    """The stored resolved configuration cannot be used by this version of the launcher."""
+
+
+class ReaderUnavailableError(SystemExit):
+    """A usable project interpreter is required for typed denial evidence."""
+
+
+def stored_codex_problem(cx: object) -> str | None:
+    """Inspect the current resolved-row contract without filling or rewriting any stored value."""
+    if not isinstance(cx, dict):
+        return "codex must be an object"
+    text_keys = (
+        "role",
+        "config_path",
+        "home",
+        "permission_profile",
+        "web_search",
+        "scratch",
+        "scratch_root",
+        "scratch_owner",
+        "project_root",
+    )
+    for key in text_keys:
+        if not isinstance(cx.get(key), str) or not cx[key].strip():
+            return f"codex.{key} must be nonempty text"
+    for key in ("python_dir", "windows_sandbox"):
+        if key not in cx or (
+            cx[key] is not None and (not isinstance(cx[key], str) or not cx[key].strip())
+        ):
+            return f"codex.{key} must be null or nonempty text"
+    for key in ("command", "deny", "env_allow", "write"):
+        value = cx.get(key)
+        if (
+            not isinstance(value, list)
+            or (key in ("command", "deny") and not value)
+            or any(not isinstance(item, str) or not item.strip() for item in value)
+        ):
+            return f"codex.{key} must be a list of text"
+    if type(cx.get("export_home")) is not bool:
+        return "codex.export_home must be boolean"
+    for key in ("check_timeout_seconds", "timeout_minutes"):
+        if type(cx.get(key)) is not int or cx[key] <= 0:
+            return f"codex.{key} must be a positive integer"
+    return None
+
+
+def require_stored_codex(cx: object) -> None:
+    problem = stored_codex_problem(cx)
+    if problem:
+        raise StaleWorkerError(
+            f"incompatible Codex registry row: {problem}; retire and restart the worker"
+        )
+
+
+def require_worker(worker: Mapping[str, Any]) -> None:
+    require_stored_codex(worker.get("codex"))
+
+
 def toml_string(text: str) -> str:
     if any(ord(c) < 32 or ord(c) == 127 for c in text):
         refuse("a control character cannot go into a -c override")
@@ -475,13 +598,21 @@ def toml_string(text: str) -> str:
 def filesystem_table(cx: Mapping[str, Any]) -> str:
     """Inline TOML table of the permission profile: `.secrets` in every workspace root plus every absolute deny path.
     An inline table is required: a dotted key with ":workspace_roots" fails (PM message 2026-11-07)."""
+    require_stored_codex(cx)
+    grants = write_paths(Path(cx["project_root"]), cx["deny"], cx["write"], relative=False)
+    if grants != cx["write"]:
+        raise StaleWorkerError(
+            "stored write paths changed after resolving links; retire and restart the worker"
+        )
     entries = [f'{toml_string(":workspace_roots")}={{{toml_string(".secrets")}="deny"}}']
     entries += [f'{toml_string(path)}="deny"' for path in cx["deny"]]
+    entries += [f'{toml_string(path)}="write"' for path in grants]
     return "{" + ",".join(entries) + "}"
 
 
 def permission_overrides(cx: Mapping[str, Any]) -> list[str]:
     """`-c` values that define the effective permission profile (never `--sandbox`: it replaces the profile)."""
+    require_stored_codex(cx)
     name = cx["permission_profile"]
     items = [
         f"default_permissions={toml_string(name)}",
@@ -529,7 +660,7 @@ def _deny_only(value: object) -> bool:
     return value == "deny"
 
 
-def check_override(item: str) -> tuple[str, str]:
+def check_override(item: str, write_grants: Sequence[str] = ()) -> tuple[str, str]:
     """One `-c key=value` of the allowlist: the key must be known and the value must have its exact safe shape.
     Returns (key, value). Anything else is refused, so no equivalent spelling of a forbidden setting gets through."""
     match = OVERRIDE.match(item)
@@ -558,7 +689,14 @@ def check_override(item: str) -> tuple[str, str]:
             table = tomllib.loads("v = " + value)["v"]
         except tomllib.TOMLDecodeError:
             table = None
-        ok = _deny_only(table)
+        ok = (
+            isinstance(table, dict)
+            and bool(table)
+            and all(
+                _deny_only(access) or (path in write_grants and access == "write")
+                for path, access in table.items()
+            )
+        )
     if not ok:
         refuse(
             f"refused -c override {item[:120]!r}: only the host's permission profile, effort, web mode and the "
@@ -567,7 +705,7 @@ def check_override(item: str) -> tuple[str, str]:
     return key, value
 
 
-def check_argv(args: Sequence[str], mode: str) -> int:
+def check_argv(args: Sequence[str], mode: str, write_grants: Sequence[str] = ()) -> int:
     """Fail-closed grammar of the arguments after the executable. `mode` is `exec`, `resume` or `sandbox`.
 
     Only the flags below are allowed (`-s`, `--sandbox`, `--dangerously-*`, `--full-auto`, `--add-dir`, `--oss`,
@@ -594,7 +732,7 @@ def check_argv(args: Sequence[str], mode: str) -> int:
             )
         value = args[index + 1]
         if flag == "-c":
-            key, _ = check_override(value)
+            key, _ = check_override(value, write_grants)
             if key in keys:
                 refuse(f"refused arguments: -c {key} is given twice")
             keys[key] = value
@@ -642,6 +780,7 @@ def check_argv(args: Sequence[str], mode: str) -> int:
 
 def build_command(worker: Mapping[str, Any], resume: bool, result_file: Path) -> list[str]:
     """`codex exec` (or `exec resume <thread>`) for one turn; the prompt comes on stdin (`-`)."""
+    require_worker(worker)
     cx = worker["codex"]
     prefix = list(cx["command"])
     check_prefix(prefix)
@@ -663,7 +802,7 @@ def build_command(worker: Mapping[str, Any], resume: bool, result_file: Path) ->
         args += ["-c", item]
     args += ["-o", str(result_file)]
     args += [thread, "-"] if resume else ["-"]
-    check_argv(args, "resume" if resume else "exec")
+    check_argv(args, "resume" if resume else "exec", cx["write"])
     return [*prefix, *args]
 
 
@@ -681,7 +820,10 @@ def scratch_problem(cx: Mapping[str, Any], cwd: Path) -> str | None:
     The directory is created and marked by `prepare_scratch` (a marker in the root and one in the worker directory
     naming the worker); an existing unmarked directory, a link, the checkout itself or anything outside it is
     never touched, so a misconfigured `scratch_dir` cannot make the host delete project files."""
-    if "scratch_root" not in cx or "scratch_owner" not in cx:
+    if any(
+        not isinstance(cx.get(key), str) or not cx[key]
+        for key in ("scratch", "scratch_root", "scratch_owner")
+    ):
         return f"{cx.get('scratch')}: the registry entry predates scratch ownership markers; nothing is deleted"
     checkout = cwd.resolve()
     root, worker = Path(cx["scratch_root"]), Path(cx["scratch"])
@@ -698,8 +840,33 @@ def scratch_problem(cx: Mapping[str, Any], cwd: Path) -> str | None:
     return None
 
 
+def _marked_directory(path: Path, marker_name: str, owner: str, *, parents: bool = False) -> None:
+    """Roll back only the directory just created here if writing its ownership marker fails."""
+    path.mkdir(parents=parents)
+    identity = path.stat()
+    marker = path / marker_name
+    try:
+        marker.write_text(json.dumps({"owner": owner}), encoding="utf-8")
+    except BaseException as exc:
+        try:
+            current = path.stat()
+            if (
+                path.resolve() != path
+                or path.is_symlink()
+                or os.path.isjunction(path)
+                or (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino)
+            ):
+                raise OSError("scratch directory identity changed; rollback deletes nothing")
+            marker.unlink(missing_ok=True)
+            path.rmdir()
+        except OSError as cleanup:
+            exc.add_note(f"scratch preparation rollback failed: {cleanup}")
+        raise
+
+
 def prepare_scratch(cx: Mapping[str, Any], cwd: Path) -> Path:
     """Create the root and the worker's scratch directory with their ownership markers (or validate existing ones)."""
+    require_stored_codex(cx)
     checkout = cwd.resolve()
     root, worker = Path(cx["scratch_root"]), Path(cx["scratch"])
     if root == checkout or not root.is_relative_to(checkout) or worker.parent != root:
@@ -719,13 +886,9 @@ def prepare_scratch(cx: Mapping[str, Any], cwd: Path) -> Path:
                 f"(no {SCRATCH_ROOT_MARKER}); name a new directory in runtime.scratch_dir"
             )
     else:
-        root.mkdir(parents=True)
-        (root / SCRATCH_ROOT_MARKER).write_text(json.dumps({"owner": "root"}), encoding="utf-8")
+        _marked_directory(root, SCRATCH_ROOT_MARKER, "root", parents=True)
     if not worker.exists():
-        worker.mkdir()
-        (worker / SCRATCH_WORKER_MARKER).write_text(
-            json.dumps({"owner": cx["scratch_owner"]}), encoding="utf-8"
-        )
+        _marked_directory(worker, SCRATCH_WORKER_MARKER, cx["scratch_owner"])
     problem = scratch_problem(cx, cwd)
     if problem:
         refuse(f"scratch directory refused: {problem}")
@@ -736,6 +899,7 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) ->
     """Environment of a Codex turn: an allowlist of the ambient one (no credential variable survives), CODEX_HOME
     only when configured (an ambient one is kept so the derived home matches), TEMP/TMP in the checkout, the project
     interpreter copy first on PATH with the venv's site-packages."""
+    require_worker(worker)
     cx = worker["codex"]
     allowed = ENV_ALLOWLIST | {n.upper() for n in cx["env_allow"]}
     env = {k: v for k, v in base.items() if k.upper() in allowed}
@@ -769,21 +933,36 @@ def interpreter_in(python_dir: Path) -> Path:
 
 def preflight(cx: Mapping[str, Any], root: Path) -> None:
     """Files the turn needs, refused before the registry marks the worker busy."""
+    require_stored_codex(cx)
+    reader_interpreter(cx, root)
     first = cx["command"][0]
     if not (Path(first).is_file() or shutil.which(first)):
         refuse(f"codex executable not found: {first!r} (runtime.codex_command)")
-    if cx["python_dir"]:
-        if not interpreter_in(Path(cx["python_dir"])).is_file():
-            refuse(
-                f"project interpreter copy missing under {cx['python_dir']}: run "
-                "`<.venv python> -B tools/agent-workflow/setup_codex_python.py`"
+    if READER_PLATFORM == "win32" and site_packages(root) is None:
+        refuse(f"no site-packages under {root / '.venv'}: the interpreter copy has no packages")
+
+
+def reader_interpreter(cx: Mapping[str, Any], root: Path) -> Path:
+    """Windows needs the configured sandbox copy; POSIX uses the project's venv, never PATH Python."""
+    require_stored_codex(cx)
+    if READER_PLATFORM == "win32":
+        if not cx["python_dir"]:
+            raise ReaderUnavailableError(
+                "typed reader requires runtime.python_dir on Windows; run setup_codex_python.py"
             )
-        if site_packages(root) is None:
-            refuse(f"no site-packages under {root / '.venv'}: the interpreter copy has no packages")
+        interpreter = Path(cx["python_dir"]) / "python.exe"
+    else:
+        interpreter = root / ".venv" / "bin" / "python"
+    if not interpreter.is_file():
+        raise ReaderUnavailableError(
+            f"typed reader interpreter missing: {interpreter}; Windows: run setup_codex_python.py; "
+            "POSIX: create the project .venv"
+        )
+    return interpreter
 
 
-def reader_argv(path: Path) -> list[str]:
-    return ["cmd", "/c", "type", str(path)] if os.name == "nt" else ["cat", str(path)]
+def reader_argv(interpreter: Path, script: Path, path: Path, echo: bool = False) -> list[str]:
+    return [str(interpreter), "-I", "-S", str(script), str(path), *(["echo"] if echo else [])]
 
 
 def startup_check(
@@ -796,13 +975,15 @@ def startup_check(
 
     Through `codex sandbox` with the exact permission overrides of the job: (1) a control read of a project file
     must succeed (the sandbox and the reader work), (2) a read of each existing tracked `.secrets/README.md` must
-    end non-zero with empty stdout while the host sees the file. With the project Python copy the exit code must also
-    name the exception (permission denied, or not found for a file the host sees); without it (POSIX, plain reader)
-    any ordinary failure code 1..125 is accepted, which is weaker. Error text is never matched. Anything else
+    end with a typed denial code and empty stdout while the host sees the file. The reader uses the configured
+    Python copy on Windows and the project venv interpreter on POSIX. Its exit code must name the exception
+    (permission denied, or not found for a file the host sees). Error text is never matched. Anything else
     refuses. No other path under `.secrets/` and never auth.json is read; the auth.json deny is part of the same
     profile (`cx['deny']`) and cannot be probed without reading it.
     """
+    require_worker(worker)
     cx = worker["codex"]
+    interpreter = reader_interpreter(cx, root)
     cwd = Path(worker["cwd"])
     home_auth = str(Path(cx["home"]) / "auth.json")
     secrets = [str(c / ".secrets") for c in protected_roots(root, cwd)]
@@ -820,30 +1001,16 @@ def startup_check(
     check_dir.mkdir(exist_ok=True)
     control = check_dir / "control.txt"
     control.write_text(CONTROL_TOKEN, encoding="utf-8")
-    interpreter = interpreter_in(Path(cx["python_dir"])) if cx["python_dir"] else None
     reader_script = check_dir / "reader.py"
-    if interpreter is not None:
-        reader_script.write_text(READER_SOURCE, encoding="utf-8")
+    reader_script.write_text(READER_SOURCE, encoding="utf-8")
     prefix = [*cx["command"], "sandbox", "-C", str(cwd)]
     for item in permission_overrides(cx):
         prefix += ["-c", item]
     prefix += ["-P", cx["permission_profile"]]
 
-    def command_for(path: Path, echo: bool) -> list[str]:
-        if interpreter is None:
-            return reader_argv(path)
-        return [
-            str(interpreter),
-            "-I",
-            "-S",
-            str(reader_script),
-            str(path),
-            *(["echo"] if echo else []),
-        ]
-
     def read(path: Path, echo: bool = False) -> tuple[int, str, str]:
-        argv = [*prefix, *command_for(path, echo)]
-        check_argv(argv[len(cx["command"]) :], "sandbox")
+        argv = [*prefix, *reader_argv(interpreter, reader_script, path, echo)]
+        check_argv(argv[len(cx["command"]) :], "sandbox", cx["write"])
         try:
             done = runner(
                 argv,
@@ -877,14 +1044,10 @@ def startup_check(
                 "the profile does not deny .secrets, the job is not started"
             )
         # Evidence, never message text (it varies with locale and shell): the host saw the file exist, the control
-        # read through the identical reader worked, and the read failed with empty stdout. Through the project
-        # Python copy the exit code must also name the exception class (permission denied, or not found while the
+        # read through the identical reader worked, and the read failed with empty stdout. The typed reader's
+        # exit code must also name the exception class (permission denied, or not found while the
         # host still sees the file: hidden by the deny); any other code is a reader or sandbox failure.
-        if interpreter is not None:
-            conclusive = code in (READER_DENIED, READER_MISSING)
-        else:
-            # 126 and above, or negative: not found, a signal or a crash of the launcher itself.
-            conclusive = 1 <= code <= 125
+        conclusive = code in (READER_DENIED, READER_MISSING)
         if not conclusive or not target.is_file():
             refuse(
                 f"codex startup check inconclusive: the read of {label} ended with rc={code} "

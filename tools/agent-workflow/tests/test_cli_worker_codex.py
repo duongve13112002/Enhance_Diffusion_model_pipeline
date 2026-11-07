@@ -14,7 +14,9 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -76,6 +78,8 @@ class World:
             (checkout / ".secrets" / "README.md").write_text("tracked readme", encoding="utf-8")
         (self.root / ".venv" / "Lib" / "site-packages").mkdir(parents=True)
         (self.root / ".venv" / "lib" / "python3.12" / "site-packages").mkdir(parents=True)
+        (self.root / ".venv" / "bin").mkdir()
+        (self.root / ".venv" / "bin" / "python").write_text("", encoding="utf-8")
         self.python_dir = self.root / ".tmp" / "codex-python"
         (self.python_dir / "bin").mkdir(parents=True)
         (self.python_dir / "python.exe").write_text("", encoding="utf-8")
@@ -115,6 +119,7 @@ class World:
                 "windows_sandbox": "elevated",
                 "permission_profile": "project-worker",
                 "extra_deny_paths": [],
+                "extra_write_paths": [],
                 "scratch_dir": ".tmp/codex-run",
                 "python_dir": ".tmp/codex-python",
                 "check_timeout_seconds": 20,
@@ -130,6 +135,7 @@ class World:
             },
             "usage": {
                 "stale_minutes": 60,
+                "session_file_limit": 8,
                 "cache_warn_ratio": 0.5,
                 "antigravity_command": None,
                 "command_timeout_seconds": 20,
@@ -520,6 +526,7 @@ REFUSALS = [
     (drop(["usage"]), "expected exactly the keys"),
     (drop(["usage", "stale_minutes"]), "missing field"),
     (drop(["usage", "cache_warn_ratio"]), "missing field"),
+    (drop(["usage", "session_file_limit"]), "missing field"),
     (put(ROLE + ["model"], "<codex model id>"), "placeholder"),
     (put(ROLE + ["model"], ""), "non-empty"),
     (put(ROLE + ["model"], "two words"), "white-space"),
@@ -566,6 +573,9 @@ REFUSALS = [
     (put(RUNTIME + ["extra_deny_paths"], "x"), "expected a list"),
     (put(["usage", "cache_warn_ratio"], 0), "above 0"),
     (put(["usage", "cache_warn_ratio"], 1.5), "above 0"),
+    (put(["usage", "session_file_limit"], 0), "positive integer"),
+    (put(["usage", "session_file_limit"], True), "positive integer"),
+    (put(["usage", "session_file_limit"], "8"), "positive integer"),
     (put(["usage", "stale_minutes"], 0), "positive integer"),
 ]
 
@@ -615,6 +625,137 @@ def test_extra_deny_paths_accept_absolute_and_root_relative_entries(world: World
     assert cb.toml_string(str(absolute)) + '="deny"' in table
 
 
+def test_extra_write_paths_grant_only_the_configured_limiter_folder(world: World) -> None:
+    world.write_config(put(RUNTIME + ["extra_write_paths"], [".tmp/pm-state/test-slots"]))
+    assert world.start() == 0
+    cx = world.entry()["codex"]
+    granted = str(world.root / ".tmp" / "pm-state" / "test-slots")
+    assert cx["write"] == [granted] and cx["project_root"] == str(world.root)
+    for call in [world.execs()[0], world.sandboxes()[0]]:
+        item = next(
+            a for a in call["argv"] if a.startswith("permissions.project-worker.filesystem=")
+        )
+        table = tomllib.loads(item)["permissions"]["project-worker"]["filesystem"]
+        assert table[granted] == "write"
+        assert all(table[path] == "deny" for path in cx["deny"])
+        assert table[":workspace_roots"] == {".secrets": "deny"}
+    unsafe = 'permissions.project-worker.filesystem={"/outside"="write"}'
+    with pytest.raises(SystemExit):
+        cb.check_override(unsafe, cx["write"])
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        None,
+        "folder",
+        [None],
+        [True],
+        ["../outside"],
+        ["/outside"],
+        ["C:/outside"],
+        [".secrets. /child"],
+        [".secrets:stream"],
+    ],
+)
+def test_extra_write_paths_reject_wrong_types_and_non_relative_paths(
+    world: World, paths: Any
+) -> None:
+    world.write_config(put(RUNTIME + ["extra_write_paths"], paths))
+    with pytest.raises(SystemExit):
+        world.start()
+    assert not world.calls() and not cw.REGISTRY.exists()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [".", ".secrets", ".secrets/child", "protected", "protected/nested", "protected/nested/child"],
+)
+def test_extra_write_paths_refuse_every_denied_overlap_direction(world: World, path: str) -> None:
+    def change(cfg: dict[str, Any]) -> None:
+        cfg["runtime"].update(extra_write_paths=[path], extra_deny_paths=["protected/nested"])
+
+    world.write_config(change)
+    with pytest.raises(SystemExit):
+        world.start()
+    assert not world.calls() and not cw.REGISTRY.exists()
+
+
+@pytest.mark.parametrize("target_kind", ["outside", "private", "deny-alias"])
+def test_extra_write_paths_refuse_link_escapes_and_denied_aliases(
+    world: World, target_kind: str
+) -> None:
+    link = world.root / "write-link"
+    target = world.tmp / "outside" if target_kind == "outside" else world.root / "protected"
+    if target_kind == "private":
+        target = (
+            world.root / ".secrets"
+        )  # owned dummy fixture, never the repository's private directory
+    target.mkdir(exist_ok=True)
+    if not make_link(link, target):
+        pytest.skip("host cannot create directory links")
+    if target_kind == "deny-alias":
+        world.write_config(
+            lambda cfg: cfg["runtime"].update(
+                extra_write_paths=["protected"], extra_deny_paths=["write-link"]
+            )
+        )
+    else:
+        world.write_config(put(RUNTIME + ["extra_write_paths"], ["write-link"]))
+    with pytest.raises(SystemExit):
+        world.start()
+    assert not world.calls() and not cw.REGISTRY.exists()
+
+
+def test_stored_write_grants_are_rechecked_after_a_path_becomes_a_link(world: World) -> None:
+    cfg = cb.load_codex_config(world.config)
+    cfg["runtime"]["extra_write_paths"] = ["granted"]
+    cx, _, _ = cb.resolve_worker(
+        cfg, "codex-dev", world.root, world.cwd, "w1", world.config, os.environ
+    )
+    outside = world.tmp / "outside"
+    outside.mkdir()
+    if not make_link(world.root / "granted", outside):
+        pytest.skip("host cannot create directory links")
+    with pytest.raises(SystemExit):
+        cb.filesystem_table(cx)
+
+
+def test_extra_write_paths_cannot_grant_the_parent_of_the_auth_deny(world: World) -> None:
+    world.write_config(
+        lambda cfg: cfg["runtime"].update(
+            codex_home=str(world.root / "codex-home"), extra_write_paths=["codex-home"]
+        )
+    )
+    with pytest.raises(SystemExit):
+        world.start()
+    assert not world.calls()
+
+
+@settings(max_examples=30, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(suffix=st.text(alphabet="abcdef012345", min_size=1, max_size=12))
+def test_write_grants_never_admit_a_denied_descendant(world: World, suffix: str) -> None:
+    cx = worker_dict(world)["codex"]
+    with pytest.raises(SystemExit):
+        cb.write_paths(world.root, cx["deny"], [f".secrets/{suffix}"], relative=True)
+    accepted = cb.write_paths(world.root, cx["deny"], [f"allowed/{suffix}"], relative=True)
+    assert Path(accepted[0]).is_relative_to(world.root)
+
+
+def test_write_validation_never_resolves_a_private_deny_leaf(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    private = world.root / "owned-dummy" / "AUTH.JSON"
+    resolve = Path.resolve
+
+    def no_private_leaf(path: Path, *args: Any, **kwargs: Any) -> Path:
+        assert path != private, "private deny leaf must not be resolved"
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", no_private_leaf)
+    assert cb.write_paths(world.root, [str(private)], ["allowed"], relative=True)
+
+
 def test_the_usage_command_settings_are_honoured(world: World) -> None:
     def change(cfg: dict[str, Any]) -> None:
         cfg["usage"].update(antigravity_command="C:/tools/agy.cmd", command_timeout_seconds=7)
@@ -646,6 +787,7 @@ def test_committed_profiles_are_refused_until_the_placeholders_are_replaced() ->
     assert all(set(role) == set(cb.ROLE_KEYS) for role in raw["roles"].values())
     assert cb.load_usage_settings() == {
         "stale_minutes": 60,
+        "session_file_limit": 8,
         "cache_warn_ratio": 0.5,
         "antigravity_command": None,
         "command_timeout_seconds": 60,
@@ -666,7 +808,8 @@ def test_preflight_names_missing_files(world: World) -> None:
         cb.preflight({**cx, "command": [str(world.tmp / "no-such-codex")]}, world.root)
     (world.python_dir / "python.exe").unlink()
     (world.python_dir / "bin" / "python").unlink()
-    with pytest.raises(SystemExit, match="setup_codex_python"):
+    (world.root / ".venv" / "bin" / "python").unlink()
+    with pytest.raises(cb.ReaderUnavailableError):
         cb.preflight(cx, world.root)
 
 
@@ -746,7 +889,8 @@ def test_startup_check_probes_through_codex_sandbox_with_the_job_permissions(wor
     assert read[0].name == "control.txt"
     # The reader is the project interpreter copy running the host-written script (isolated, no site import).
     command = argv[argv.index("-P") + 2 :]
-    assert command[0] == str(cb.interpreter_in(world.python_dir)) and command[1:3] == ["-I", "-S"]
+    assert command[0] == str(cb.reader_interpreter(world.entry()["codex"], world.root))
+    assert command[1:3] == ["-I", "-S"]
     assert Path(command[3]).parent.name == "check" and Path(command[3]).name == "reader.py"
     assert command[-1] == "echo"  # only the control read echoes content
     assert "echo" not in first[1]["argv"] and "echo" not in first[2]["argv"]
@@ -762,8 +906,8 @@ def read_target(call: dict[str, Any]) -> Path:
     return Path(command[4] if command[1:3] == ["-I", "-S"] else command[-1])
 
 
-# No interpreter copy (POSIX): the plain `cat` / `type` reader.
-PLAIN = put(RUNTIME + ["python_dir"], None)
+# POSIX needs no Windows copy, but still runs the typed reader under the project venv.
+NO_COPY = put(RUNTIME + ["python_dir"], None)
 
 
 @pytest.mark.parametrize(
@@ -788,25 +932,21 @@ def test_startup_check_fails_closed(world: World, sandbox: dict[str, str], match
     assert not cw.REGISTRY.exists() and world.execs() == []  # nothing registered, no job process
 
 
-@pytest.mark.parametrize(
-    ("sandbox", "match"),
-    [
-        ({"secrets": "readable"}, "FAILED"),
-        ({"secrets": "readable-rc1"}, "FAILED"),
-        ({"secrets": "bad-code"}, "inconclusive"),  # rc 127: the launcher could not run the reader
-        ({"secrets": "crash"}, "inconclusive"),
-        ({"secrets": "timeout"}, "could not run"),
-        ({"control": "fail"}, "control read failed"),
-    ],
-)
-def test_startup_check_fails_closed_with_the_plain_reader(
-    world: World, sandbox: dict[str, str], match: str
+@pytest.mark.parametrize("mode", ["silent-fail", "other-oserror", "bad-code", "crash"])
+def test_posix_without_a_copy_refuses_untyped_failures_after_a_good_control(
+    world: World, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
-    world.write_config(lambda cfg: (PLAIN(cfg), cfg["runtime"].update(check_timeout_seconds=2)))
-    world.plan(sandbox=sandbox)
-    with pytest.raises(SystemExit, match=match):
+    monkeypatch.setattr(cb, "READER_PLATFORM", "linux")
+    world.write_config(NO_COPY)
+    world.plan(sandbox={"secrets": mode})
+    with pytest.raises(SystemExit):
         world.start()
     assert not cw.REGISTRY.exists() and world.execs() == []
+    assert (
+        len(world.sandboxes()) == 2
+    )  # good control, then unrelated error (including OSError rc 74)
+    command = world.sandboxes()[0]["argv"]
+    assert command[command.index("-P") + 2] == str(world.root / ".venv" / "bin" / "python")
 
 
 @pytest.mark.parametrize("secrets", ["denied", "denied-missing"])
@@ -818,15 +958,79 @@ def test_startup_check_accepts_a_denial_by_exit_code_through_the_interpreter(
     assert world.start() == 0
 
 
-@pytest.mark.parametrize("secrets", ["denied", "silent-fail"])
-def test_startup_check_with_the_plain_reader_accepts_an_ordinary_failure_code(
-    world: World, secrets: str
+@pytest.mark.parametrize("secrets", ["denied", "denied-missing"])
+def test_posix_without_a_copy_accepts_only_a_typed_denial(
+    world: World, monkeypatch: pytest.MonkeyPatch, secrets: str
 ) -> None:
-    world.write_config(PLAIN)  # weaker than the interpreter path, documented in the README
+    monkeypatch.setattr(cb, "READER_PLATFORM", "linux")
+    world.write_config(NO_COPY)
     world.plan(sandbox={"secrets": secrets})
     assert world.start() == 0
     argv = world.sandboxes()[0]["argv"]
-    assert argv[argv.index("-P") + 2 :][0] in {"cmd", "cat"}
+    assert argv[argv.index("-P") + 2 :][1:3] == ["-I", "-S"]
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_missing_typed_reader_is_refused_before_processes_or_registry_changes(
+    world: World, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    monkeypatch.setattr(cb, "READER_PLATFORM", platform)
+    if platform == "win32":
+        world.write_config(NO_COPY)
+    else:
+        (world.root / ".venv" / "bin" / "python").unlink()
+    with pytest.raises(cb.ReaderUnavailableError):
+        world.start()
+    assert not cw.REGISTRY.exists() and not world.calls()
+
+
+def test_windows_typed_reader_honours_a_non_default_copy_directory(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cb, "READER_PLATFORM", "win32")
+    alternate = world.root / ".tmp" / "alternate-python"
+    alternate.mkdir()
+    (alternate / "python.exe").write_text("", encoding="utf-8")
+    world.write_config(put(RUNTIME + ["python_dir"], ".tmp/alternate-python"))
+    worker = worker_dict(world)
+    interpreter = cb.reader_interpreter(worker["codex"], world.root)
+    assert interpreter == alternate / "python.exe"
+    assert cb.reader_argv(interpreter, alternate / "reader.py", world.msg)[0] == str(interpreter)
+
+
+@pytest.mark.skipif(not cw.NATIVE_WINDOWS, reason="native Windows signal-zero safety")
+def test_simulated_posix_reader_never_reaches_os_kill_on_windows(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_platform = sys.platform
+    real_os = cw.os
+
+    class NoSignalOs:
+        def __getattr__(self, name: str) -> Any:
+            if name == "kill":
+                raise AssertionError("platform-test path reached os.kill")
+            return getattr(real_os, name)
+
+    monkeypatch.setattr(cw, "os", NoSignalOs())
+    monkeypatch.setattr(cb, "READER_PLATFORM", "linux")
+    world.write_config(NO_COPY)
+    assert world.start() == 0
+    assert sys.platform == original_platform
+
+
+@pytest.mark.skipif(not cw.NATIVE_WINDOWS, reason="native Windows process checks")
+def test_native_windows_process_checks_ignore_module_local_platform_strings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slot = cw.sibling("test_slot")
+
+    def no_signal(*args: Any) -> None:
+        raise AssertionError("Windows liveness reached os.kill")
+
+    for module, check in ((cw, cw.pid_alive), (slot, slot._alive)):
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+        monkeypatch.setattr(module, "os", SimpleNamespace(name="posix", kill=no_signal))
+        assert check(-1) is False
 
 
 def test_startup_check_writes_exactly_the_reader_source_and_a_control_file(world: World) -> None:
@@ -1158,6 +1362,182 @@ def test_timeout_stops_the_whole_process_tree(world: World) -> None:
     assert world.entry()["status"].startswith("error")
 
 
+STORED_CODEX_KEYS = (
+    "role",
+    "config_path",
+    "command",
+    "home",
+    "export_home",
+    "permission_profile",
+    "windows_sandbox",
+    "deny",
+    "write",
+    "project_root",
+    "web_search",
+    "scratch",
+    "scratch_root",
+    "scratch_owner",
+    "python_dir",
+    "check_timeout_seconds",
+    "env_allow",
+    "timeout_minutes",
+)
+
+
+@pytest.mark.parametrize("key", STORED_CODEX_KEYS)
+@pytest.mark.parametrize("mode", ["missing", "wrong-type"])
+def test_stale_codex_fields_refuse_before_side_effects_and_retire_still_works(
+    world: World, key: str, mode: str
+) -> None:
+    worker = {
+        **worker_dict(world),
+        "session_id": "sid",
+        "status": "idle",
+        "_usage": {"cache_warn_ratio": 0.5},
+    }
+    if mode == "missing":
+        del worker["codex"][key]
+    else:
+        worker["codex"][key] = "yes" if key == "export_home" else True
+    cw.save({"w1": worker})
+    before = cw.REGISTRY.read_bytes()
+    for operation in (
+        world.send,
+        lambda: world.run("status", "--json"),
+        lambda: cw.record_ledger(worker, "w1", 1, 1.0, "ok", {}, None, None, "turn"),
+        lambda: cw.run_codex_turn("w1", worker, BRIEF, True, 1, 1),
+    ):
+        with pytest.raises(cb.StaleWorkerError) as refused:
+            operation()
+        assert "retire" in str(refused.value) and "restart" in str(refused.value)
+        assert cw.REGISTRY.read_bytes() == before
+        assert not world.calls() and not cw.LEDGER.exists() and not cw.JOBS.exists()
+        assert not (world.cwd / ".tmp" / "codex-run").exists()
+    assert world.run("retire", "--name", "w1", "--purge-transcript") == 0
+    after = world.entry()
+    assert after["status"] == "retired"
+    assert after["codex"] == worker["codex"]  # no silent repair, including model/effort/deny
+    assert (after["model"], after["effort"]) == (worker["model"], worker["effort"])
+
+
+@pytest.mark.parametrize("cx", [None, [], "old"])
+def test_a_non_object_resolved_block_is_a_typed_refusal_and_can_be_retired(
+    world: World, cx: Any
+) -> None:
+    worker = {**worker_dict(world), "codex": cx, "session_id": "sid", "status": "idle"}
+    cw.save({"w1": worker})
+    with pytest.raises(cb.StaleWorkerError):
+        world.send()
+    assert world.run("retire", "--name", "w1") == 0
+
+
+def test_turn_completion_rechecks_the_stored_row_before_registry_or_ledger_writes(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    launch = cw.launch_turn
+    corrupted: list[bytes] = []
+
+    def corrupt_after_launch(*args: Any, **kwargs: Any) -> int:
+        code: int = launch(*args, **kwargs)
+        rows = cw.load()
+        del rows["w1"]["codex"]["scratch_root"]
+        cw.save(rows)
+        corrupted.append(cw.REGISTRY.read_bytes())
+        return code
+
+    monkeypatch.setattr(cw, "launch_turn", corrupt_after_launch)
+    with pytest.raises(cb.StaleWorkerError):
+        world.start()
+    assert cw.REGISTRY.read_bytes() == corrupted[0]
+    assert not cw.LEDGER.exists()
+
+
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(missing=st.sets(st.sampled_from(STORED_CODEX_KEYS), min_size=1))
+def test_incomplete_resolved_rows_are_never_accepted(world: World, missing: set[str]) -> None:
+    cx = worker_dict(world)["codex"]
+    for key in missing:
+        del cx[key]
+    original = copy.deepcopy(cx)
+    with pytest.raises(cb.StaleWorkerError):
+        cb.require_stored_codex(cx)
+    assert cx == original
+
+
+def test_backend_sibling_entrypoints_refuse_stale_rows_before_scratch_creation(
+    world: World,
+) -> None:
+    worker = worker_dict(world)
+    del worker["codex"]["scratch_root"]
+    cx = worker["codex"]
+    for operation in (
+        lambda: cb.build_command(worker, True, world.tmp / "result.md"),
+        lambda: cb.permission_overrides(cx),
+        lambda: cb.filesystem_table(cx),
+        lambda: cb.prepare_scratch(cx, world.cwd),
+        lambda: cb.child_env(worker, os.environ, world.root),
+        lambda: cb.preflight(cx, world.root),
+        lambda: cb.startup_check(worker, world.root, os.environ),
+        lambda: cb.reader_interpreter(cx, world.root),
+    ):
+        with pytest.raises(cb.StaleWorkerError):
+            operation()
+    assert not world.calls() and not (world.cwd / ".tmp" / "codex-run").exists()
+
+
+@pytest.mark.parametrize("marker", [cb.SCRATCH_ROOT_MARKER, cb.SCRATCH_WORKER_MARKER])
+def test_failed_scratch_marker_write_does_not_block_the_next_start(
+    world: World, monkeypatch: pytest.MonkeyPatch, marker: str
+) -> None:
+    world.write_config(put(RUNTIME + ["scratch_dir"], ".tmp/retry-owned-scratch"))
+    write = Path.write_text
+
+    def failing_write(path: Path, data: str, *args: Any, **kwargs: Any) -> int:
+        if path.name == marker:
+            write(path, "partial", *args, **kwargs)
+            raise OSError("test-only marker write failure")
+        return write(path, data, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", failing_write)
+        with pytest.raises(OSError):
+            world.start()
+    assert not cw.REGISTRY.exists() and not world.calls()
+    assert world.start() == 0
+
+
+def test_failed_startup_check_does_not_block_the_next_start(world: World) -> None:
+    world.plan(sandbox={"secrets": "other-oserror"})
+    with pytest.raises(SystemExit):
+        world.start()
+    assert not cw.REGISTRY.exists() and not world.execs()
+    world.plan()
+    assert world.start() == 0
+
+
+def test_failed_marker_rollback_never_deletes_a_replacement_directory(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = worker_dict(world)
+    root = Path(worker["codex"]["scratch_root"])
+    write = Path.write_text
+
+    def replacing_write(path: Path, data: str, *args: Any, **kwargs: Any) -> int:
+        if path.name == cb.SCRATCH_ROOT_MARKER:
+            path.parent.rename(path.parent.with_name("moved-owned-root"))
+            path.parent.mkdir()
+            write(path, "foreign", *args, **kwargs)
+            raise OSError("test-only directory replacement")
+        return write(path, data, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", replacing_write)
+        with pytest.raises(OSError) as failed:
+            cb.prepare_scratch(worker["codex"], world.cwd)
+    assert (root / cb.SCRATCH_ROOT_MARKER).read_text(encoding="utf-8") == "foreign"
+    assert any("identity changed" in note for note in failed.value.__notes__)
+
+
 # ---- usage, ledger, cache warning (items 18, 19, 20) ----------------------------------------------------------
 
 
@@ -1275,7 +1655,7 @@ def test_a_failed_turn_without_usage_is_not_charged_to_the_next_turn(
 
 def test_an_aggregate_row_never_raises_the_cache_warning(world: World) -> None:
     usage = {"cache_warn_ratio": 0.5}
-    worker = {"backend": "codex", "model": "m", "effort": "low", "_usage": usage}
+    worker = {**worker_dict(world), "_usage": usage}
     low = {"input_tokens": 100, "cached_input_tokens": 1}
     cw.record_ledger(worker, "c1", 3, 1.0, "ok", low, None, None, "aggregate", 2)
     cw.record_ledger(worker, "c1", 3, 1.0, "ok", low, None, None, "delta")
@@ -1387,7 +1767,7 @@ def test_windows_are_named_by_window_minutes_and_absent_ones_are_not_invented(
     tmp_path: Path,
 ) -> None:
     put_session(tmp_path, ["{broken", session_row(10080, 300, "2026-11-07T10:00:00Z")])
-    snap = us.codex_snapshot(tmp_path, NOW, 60)
+    snap = us.codex_snapshot(tmp_path, NOW, 60, 8)
     assert snap["status"] == "ok" and snap["plan_type"] == "plus"
     assert {w["label"]: w["window_minutes"] for w in snap["windows"]} == {
         "weekly": 10080,
@@ -1396,7 +1776,7 @@ def test_windows_are_named_by_window_minutes_and_absent_ones_are_not_invented(
     assert {w["label"]: w["used_percent"] for w in snap["windows"]} == {"weekly": 11.0, "5h": 22.0}
     assert snap["total_token_usage"]["cached_input_tokens"] == 3
     put_session(tmp_path, [session_row(10080, None, "2026-11-07T10:00:00Z")])
-    only = us.codex_snapshot(tmp_path, NOW, 60)
+    only = us.codex_snapshot(tmp_path, NOW, 60, 8)
     assert [w["label"] for w in only["windows"]] == ["weekly"]  # no 5h window: none invented
     assert (
         us.window_label(90) == "90m"
@@ -1408,12 +1788,12 @@ def test_windows_are_named_by_window_minutes_and_absent_ones_are_not_invented(
 def test_absent_data_is_unknown_and_an_idle_provider_is_not_stale_by_row_age(
     tmp_path: Path,
 ) -> None:
-    assert us.codex_snapshot(tmp_path, NOW, 60)["status"] == "unknown"  # no sessions directory
+    assert us.codex_snapshot(tmp_path, NOW, 60, 8)["status"] == "unknown"  # no sessions directory
     put_session(tmp_path, [json.dumps({"type": "session_meta", "payload": {}})])
-    assert us.codex_snapshot(tmp_path, NOW, 60)["reason"].startswith("no token_count")
+    assert us.codex_snapshot(tmp_path, NOW, 60, 8)["reason"].startswith("no token_count")
     # A row hours old whose windows have not reset yet is still the current usage (a row moves only on a call).
     put_session(tmp_path, [session_row(300, None, "2026-11-07T10:00:00Z")])
-    idle = us.codex_snapshot(tmp_path, NOW + 3 * 3600, 60)
+    idle = us.codex_snapshot(tmp_path, NOW + 3 * 3600, 60, 8)
     assert idle["status"] == "ok" and idle["age_minutes"] > 180
     assert [(w["state"], w["used_percent"]) for w in idle["windows"]] == [("ok", 11.0)]
 
@@ -1422,7 +1802,7 @@ def test_a_window_past_its_reset_counts_as_zero_and_one_without_reset_needs_a_fr
     tmp_path: Path,
 ) -> None:
     put_session(tmp_path, [session_row(300, 10080, "2026-11-07T10:00:00Z", reset=int(NOW) - 10)])
-    reset = us.codex_snapshot(tmp_path, NOW, 60)
+    reset = us.codex_snapshot(tmp_path, NOW, 60, 8)
     assert [(w["state"], w["used_percent"]) for w in reset["windows"]] == [("reset", 0.0)] * 2
     assert us.ledger_usage(reset)["windows"][0]["used_percent"] == 0.0
     undated = {"primary": {"used_percent": 40, "window_minutes": 300}}
@@ -1439,12 +1819,63 @@ def test_the_newest_token_row_wins_across_files_not_the_newest_file(tmp_path: Pa
     stamp = NOW
     os.utime(fresh, (stamp - 300, stamp - 300))  # 10:00:00
     os.utime(old, (stamp - 10, stamp - 10))  # a later append: newer mtime, older token row
-    snap = us.codex_snapshot(tmp_path, NOW, 60)
+    snap = us.codex_snapshot(tmp_path, NOW, 60, 8)
     assert snap["observed_at"].startswith("2026-11-07T10:00:00")
     states = [(w["state"], w["used_percent"]) for w in snap["windows"]]
     assert states == [("ok", 11.0)]  # not the expired row's 0%
     os.utime(old, (stamp - 400, stamp - 400))  # the expired file is older too: same answer
-    assert us.codex_snapshot(tmp_path, NOW, 60)["observed_at"] == snap["observed_at"]
+    assert us.codex_snapshot(tmp_path, NOW, 60, 8)["observed_at"] == snap["observed_at"]
+
+
+@pytest.mark.parametrize("newer_mtime", [90, 120])
+def test_restored_or_coarse_mtime_cannot_hide_the_newest_active_row(
+    tmp_path: Path, newer_mtime: int
+) -> None:
+    # Exact counterexample: B mtime=120/row=100 expired; A mtime=90/row=110 active 40%.
+    expired = session_row(300, None, "1970-01-01T00:01:40Z", reset=115)
+    newer = json.loads(session_row(300, None, "1970-01-01T00:01:50Z", reset=500))
+    newer["payload"]["rate_limits"]["primary"]["used_percent"] = 40
+    b = put_session(tmp_path, [expired], THREAD_B)
+    a = put_session(tmp_path, [json.dumps(newer)], THREAD_A)
+    os.utime(b, (120, 120))
+    os.utime(a, (newer_mtime, newer_mtime))
+    snap = us.codex_snapshot(tmp_path, 125, 60, 8)
+    assert us.parse_time(snap["observed_at"]) == 110
+    assert [(w["state"], w["used_percent"]) for w in snap["windows"]] == [("ok", 40)]
+
+
+def test_session_file_limit_changes_selection_and_is_forwarded_by_all_consumers(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.write_config(put(["usage", "session_file_limit"], 1))
+    latest = put_session(world.home, [session_row(300, None, "2026-11-07T10:00:00Z")], THREAD_A)
+    older = put_session(world.home, [session_row(300, None, "2026-11-07T09:00:00Z")], THREAD_B)
+    os.utime(latest, (NOW - 800, NOW - 800))
+    os.utime(older, (NOW, NOW))
+    one = us.codex_snapshot(world.home, NOW, 60, 1)
+    two = us.codex_snapshot(world.home, NOW, 60, 2)
+    assert one["observed_at"] != two["observed_at"]
+    limits: list[int] = []
+    real_snapshot = us.codex_snapshot
+
+    def snapshot(home: Path, stamp: float, stale: int, limit: int) -> dict[str, Any]:
+        limits.append(limit)
+        return real_snapshot(home, stamp, stale, limit)
+
+    monkeypatch.setattr(us, "codex_snapshot", snapshot)
+    assert world.start() == 0
+    assert limits == [1, 1]  # before and after ledger snapshots
+    monkeypatch.setattr(sys, "argv", ["usage_snapshot.py", "--config", str(world.config)])
+    capsys.readouterr()
+    assert us.main() == 0
+    assert json.loads(capsys.readouterr().out)["codex"]["observed_at"] == one["observed_at"]
+    assert limits == [1, 1, 1]
+
+
+@pytest.mark.parametrize("limit", [None, True, 0, -1, "8"])
+def test_snapshot_refuses_an_invalid_candidate_limit(tmp_path: Path, limit: Any) -> None:
+    with pytest.raises(SystemExit):
+        us.codex_snapshot(tmp_path, NOW, 60, limit)
 
 
 def test_a_file_without_a_token_row_is_skipped_and_an_undated_row_uses_the_file_time(
@@ -1455,7 +1886,7 @@ def test_a_file_without_a_token_row_is_skipped_and_an_undated_row_uses_the_file_
     undated = put_session(tmp_path, [json.dumps({"payload": payload})], THREAD_A)
     os.utime(none, (NOW - 5, NOW - 5))
     os.utime(undated, (NOW - 120, NOW - 120))
-    snap = us.codex_snapshot(tmp_path, NOW, 60)
+    snap = us.codex_snapshot(tmp_path, NOW, 60, 8)
     assert snap["status"] == "ok" and snap["observed_from"].startswith("file mtime")
     assert round(snap["age_minutes"]) == 2
 
@@ -1503,9 +1934,9 @@ def test_the_antigravity_usage_command_failures_are_unknown_never_zero() -> None
         assert us.antigravity_snapshot("agy", 15, runner)["status"] == "unknown"
     # `collect` forwards the configured command and keeps one failing source from stopping the others.
     home = Path("no-codex-home")
-    result = us.collect(home, None, 60, NOW, "agy", 15, returning(0, '{"ok": 1}'))
+    result = us.collect(home, None, 60, 8, NOW, "agy", 15, returning(0, '{"ok": 1}'))
     assert result["antigravity"]["data"] == {"ok": 1} and result["codex"]["status"] == "unknown"
-    broken = us.collect(home, None, 60, NOW, "agy", 15, raising(SystemExit("gone")))
+    broken = us.collect(home, None, 60, 8, NOW, "agy", 15, raising(SystemExit("gone")))
     assert broken["antigravity"]["status"] == "unknown"
     assert "SystemExit" in broken["antigravity"]["reason"]
 
@@ -1517,7 +1948,7 @@ def test_a_failing_provider_reports_unknown_and_does_not_stop_the_snapshot(
         raise SystemExit("no executable found")  # not an Exception subclass
 
     monkeypatch.setattr(us, "codex_snapshot", missing_cli)
-    result = us.collect(tmp_path, None, 60, NOW)
+    result = us.collect(tmp_path, None, 60, 8, NOW)
     assert result["codex"]["status"] == "unknown" and "SystemExit" in result["codex"]["reason"]
     assert result["claude"]["status"] == "unknown" and result["antigravity"]["status"] == "unknown"
     assert result["collected_at"]
@@ -1525,18 +1956,20 @@ def test_a_failing_provider_reports_unknown_and_does_not_stop_the_snapshot(
 
 def test_collect_reports_claude_from_the_pm_file_and_antigravity_unknown(tmp_path: Path) -> None:
     claude = tmp_path / "claude-usage.json"
-    assert us.collect(tmp_path, None, 60, NOW)["claude"]["status"] == "unknown"
-    assert us.collect(tmp_path, claude, 60, NOW)["claude"]["reason"].startswith("file missing")
+    assert us.collect(tmp_path, None, 60, 8, NOW)["claude"]["status"] == "unknown"
+    assert us.collect(tmp_path, claude, 60, 8, NOW)["claude"]["reason"].startswith("file missing")
     claude.write_text("[1]", encoding="utf-8")
-    assert us.collect(tmp_path, claude, 60, NOW)["claude"]["reason"] == "file is not a JSON object"
+    assert (
+        us.collect(tmp_path, claude, 60, 8, NOW)["claude"]["reason"] == "file is not a JSON object"
+    )
     claude.write_text(json.dumps({"five_hour": 12}), encoding="utf-8")
-    fresh = us.collect(tmp_path, claude, 60, claude.stat().st_mtime + 60)
+    fresh = us.collect(tmp_path, claude, 60, 8, claude.stat().st_mtime + 60)
     assert fresh["claude"]["status"] == "ok" and fresh["claude"]["data"] == {"five_hour": 12}
     assert (
-        us.collect(tmp_path, claude, 60, claude.stat().st_mtime + 7200)["claude"]["reason"]
+        us.collect(tmp_path, claude, 60, 8, claude.stat().st_mtime + 7200)["claude"]["reason"]
         == "stale"
     )
-    result = us.collect(tmp_path, claude, 60, NOW)
+    result = us.collect(tmp_path, claude, 60, 8, NOW)
     assert result["antigravity"]["status"] == "unknown" and result["collected_at"].endswith(
         "+00:00"
     )
