@@ -39,6 +39,7 @@ from image_correction.editor_contracts import (
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.image_transfer import IMAGE_TRANSFER_CODES, ImageTransferLog
+from image_correction.language_fields import CountReading
 from image_correction.qwen_client import (
     InlineImageAttachment,
     ManagedQwenClientPool,
@@ -60,6 +61,7 @@ from image_correction.verifier_attestation import (
     verifier_may_attest,
 )
 from image_correction.visual_verifier import (
+    VerificationCountReading,
     VerificationCountSource,
     VerificationPreservationInput,
     VerificationReference,
@@ -461,7 +463,10 @@ class PipelineVisualVerifier:
         escalation_job_id: str | None = None,
         count_source_references: Mapping[str, int] | None = None,
         not_applicable_kinds: frozenset[str] = frozenset(),
+        count_readings: Mapping[str, CountReading] | None = None,
     ) -> None:
+        # T-LANG-MODEL-FIRST G2: the ledger's checked counts; None keeps the word grammar.
+        self._count_readings = count_readings
         if (escalation is None) != (escalation_job_id is None):
             raise ValueError("Claude verification escalation needs exactly one job id")
         # Decisions 457, 537: whether the profile's ``verification.attesting_providers`` lists the
@@ -525,6 +530,7 @@ class PipelineVisualVerifier:
             final_candidate=final_candidate,
             allow_cloud=self._allow_cloud,
             withheld_requirement_ids=withheld_requirement_ids,
+            count_readings=self._count_readings,
         )
         updates: dict[str, Any] = {}
         if pending_requirement_ids:
@@ -730,8 +736,13 @@ def build_visual_verification_request(
     final_candidate: ImagePayload | None = None,
     allow_cloud: bool = False,
     withheld_requirement_ids: tuple[str, ...] = (),
+    count_readings: Mapping[str, CountReading] | None = None,
 ) -> VisualVerificationRequest:
     """Build exact verification inputs without adding planning or transfer permissions.
+
+    ``count_readings`` (T-LANG-MODEL-FIRST G2) are the ledger's checked counts by requirement id
+    (``language_fields.ledger_count_readings``); ``None`` is a ledger without them, which keeps
+    the word grammar until the cutover removes it.
 
     ``final_candidate`` is a deterministic composite final built from ``result``'s raw
     candidate; the verifier then judges that final, whose digest the technical report binds.
@@ -852,7 +863,7 @@ def build_visual_verification_request(
     )
     # I3 and decision 302c: the count binding comes from the bound plan's ids, never from the
     # requirement text; a requirement whose text differs from the plan's stays unbound.
-    bindings = count_bindings(reviewed_plan.plan)
+    bindings = count_bindings(reviewed_plan.plan, count_readings)
     return VisualVerificationRequest(
         request_id=request.request_id,
         original_prompt=context.original_prompt,
@@ -897,12 +908,29 @@ def _count_fields(
     binding = bindings.get(requirement_id)
     if binding is None or plan_texts.get(requirement_id) != text:
         return {}
+    reading = binding.reading
     return {
         "count_text": text,
         "count_entities": binding.entities,
         "count_source": binding.source,
         # Decision 306a: a merged removal's member only.
         **({} if binding.merged_change is None else {"count_merged_change": binding.merged_change}),
+        # T-LANG-MODEL-FIRST G2: the ledger's checked reading, bound by position; a row without
+        # one is read as unverifiable by the verifier, never from its words.
+        **({"count_fields": True} if binding.fields else {}),
+        **(
+            {}
+            if reading is None
+            else {
+                "count_reading": VerificationCountReading(
+                    basis=reading.basis,  # type: ignore[arg-type]  # checked upstream
+                    value=reading.value,
+                    value_high=reading.value_high,
+                    unit=reading.unit,  # type: ignore[arg-type]
+                    digit_bound=reading.digit_bound,
+                )
+            }
+        ),
     }
 
 
@@ -1037,6 +1065,7 @@ def visual_pipeline_verifier_from_settings(
     allow_cloud: bool = False,
     escalation_job_id: str | None = None,
     count_source_references: Mapping[str, int] | None = None,
+    count_readings: Mapping[str, CountReading] | None = None,
 ) -> PipelineVisualVerifier:
     """Compose the one verifier named by ``verification.provider_id``.
 
@@ -1109,6 +1138,7 @@ def visual_pipeline_verifier_from_settings(
             ),
             allow_cloud=allow_cloud,
             count_source_references=count_source_references,
+            count_readings=count_readings,
             not_applicable_kinds=_not_applicable_kinds(resolved),
         )
     if provider_id != PROVIDER_LOCAL:
@@ -1139,6 +1169,7 @@ def visual_pipeline_verifier_from_settings(
         escalation_attests=escalation_attests,
         escalation_job_id=None if escalation is None else escalation_job_id,
         count_source_references=count_source_references,
+        count_readings=count_readings,
         not_applicable_kinds=_not_applicable_kinds(resolved),
     )
 

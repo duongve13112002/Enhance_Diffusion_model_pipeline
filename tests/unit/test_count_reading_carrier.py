@@ -16,15 +16,28 @@ from image_correction.audit_plan import RequirementKind, RequirementStatus
 from image_correction.count_observation import (
     CountBound,
     CountDirection,
+    attested_change,
+    attested_match,
+    attested_total,
     count_check_status,
     digits_contradict,
     observe_count,
     reading_agrees,
     reading_change,
     reading_claim,
+    target_read,
 )
-from image_correction.language_fields import CountReading
+from image_correction.count_removal import _bindings
+from image_correction.visual_composition import _count_fields
+from image_correction.language_fields import CountReading, ledger_count_readings
+from image_correction.requirement_ledger import (
+    LanguageCountRecord,
+    LanguageFieldsRecord,
+    LanguageItemRecord,
+    RequirementLedger,
+)
 from image_correction.visual_verifier import VerificationCountReading, VerificationRequirementInput
+from tests.unit.test_language_fields_runtime import BASE_LEDGER
 
 
 def reading(basis: str = "total", value: int = 3, **extra: object) -> CountReading:
@@ -189,3 +202,140 @@ def test_the_wire_requires_fields_for_a_reading_and_a_count_row() -> None:
         requirement_id="r1", kind=RequirementKind.ENTITY, text="cats", mandatory=True
     )
     assert "count_fields" not in plain.model_dump(mode="json")
+
+
+def _counted_ledger(
+    spans: list[tuple[int, int]], items: list[tuple[int, int, int]]
+) -> RequirementLedger:
+    """BASE_LEDGER with COUNT requirements at ``spans`` and counted items (start, end, value)."""
+
+    template = BASE_LEDGER.requirements[0]
+    requirements = tuple(
+        template.model_copy(
+            update={
+                "id": f"count-{index}",
+                "kind": RequirementKind.COUNT,
+                "source": template.source.model_copy(update={"start": start, "end": end}),
+            }
+        )
+        for index, (start, end) in enumerate(spans)
+    )
+    record = LanguageFieldsRecord(
+        max_quote_characters=64,
+        items=tuple(
+            LanguageItemRecord(
+                item=index,
+                segment=0,
+                status="ok",
+                count=LanguageCountRecord(
+                    basis="total", value=value, unit="single", digit_bound=True, start=a, end=b
+                ),
+            )
+            for index, (a, b, value) in enumerate(items)
+        ),
+        shapes=(),
+    )
+    return BASE_LEDGER.model_copy(update={"requirements": requirements, "language_fields": record})
+
+
+def test_a_reading_binds_to_a_requirement_only_when_exactly_one_item_overlaps_it() -> None:
+    one = _counted_ledger([(10, 20)], [(12, 18, 3), (30, 40, 9)])
+    assert ledger_count_readings(one) == {"count-0": reading(value=3)}
+    two = _counted_ledger([(10, 20)], [(12, 18, 3), (15, 25, 4)])
+    assert ledger_count_readings(two) == {}
+    none = _counted_ledger([(10, 20)], [(20, 25, 3), (0, 10, 4)])
+    assert ledger_count_readings(none) == {}
+
+
+def test_a_reading_is_never_bound_without_a_record_or_a_placed_requirement() -> None:
+    placed = _counted_ledger([(10, 20)], [(12, 18, 3)])
+    assert ledger_count_readings(placed.model_copy(update={"language_fields": None})) == {}
+    unplaced = placed.model_copy(
+        update={
+            "requirements": tuple(
+                item.model_copy(
+                    update={"source": item.source.model_copy(update={"start": None, "end": None})}
+                )
+                for item in placed.requirements
+            )
+        }
+    )
+    assert ledger_count_readings(unplaced) == {}
+    # A counted removal is not a COUNT requirement; position alone binds its reading.
+    entity = placed.model_copy(
+        update={
+            "requirements": tuple(
+                item.model_copy(update={"kind": RequirementKind.ENTITY})
+                for item in placed.requirements
+            )
+        }
+    )
+    assert set(ledger_count_readings(entity)) == {"count-0"}
+
+
+# ---- the edit side: a binding carries the reading, never the words --------------------------------
+
+_REQUIREMENTS = [
+    ("e1", "entity", "cats", ()),
+    ("c1", "count", "thêm hai con mèo", ("e1",)),
+]
+
+
+def test_a_count_binding_reads_its_change_from_the_reading_only() -> None:
+    added = reading("added", 2, digit_bound=False)
+    bound = _bindings(_REQUIREMENTS, [], [], {"c1": added})["c1"]
+    assert bound.fields and bound.reading == added and bound.source
+    # The same words with no bound reading: still a fields binding, never read from the words.
+    unread = _bindings(_REQUIREMENTS, [], [], {})["c1"]
+    assert unread.fields and unread.reading is None and not unread.source
+    # A plain total is no change: no SOURCE count is asked for.
+    total = _bindings(_REQUIREMENTS, [], [], {"c1": reading()})["c1"]
+    assert total.fields and total.reading is not None and not total.source
+
+
+_REMOVAL_REQUIREMENTS = [("a1", "attribute", "retirer une tasse", ())]
+_REMOVAL_REGIONS = [("r1", "count", "cup", 1)]
+_REMOVAL_EDITS = [("remove", ("r1",), ("a1",))]
+
+
+def test_a_counted_removal_binds_when_the_reading_is_that_removal() -> None:
+    removed = _bindings(
+        _REMOVAL_REQUIREMENTS,
+        _REMOVAL_REGIONS,
+        _REMOVAL_EDITS,
+        {"a1": reading("removed", 1, digit_bound=False)},
+    )
+    assert removed["a1"].removed == 1 and removed["a1"].reading is not None
+    for wrong in (reading("added", 1), reading("removed", 2), reading("total", 1)):
+        assert (
+            _bindings(_REMOVAL_REQUIREMENTS, _REMOVAL_REGIONS, _REMOVAL_EDITS, {"a1": wrong}) == {}
+        )
+    assert _bindings(_REMOVAL_REQUIREMENTS, _REMOVAL_REGIONS, _REMOVAL_EDITS, {}) == {}
+
+
+def test_attestation_helpers_use_the_reading_with_fields() -> None:
+    total = reading(value=3)
+    assert attested_total("anything", (), fields=True, reading=total) == 3
+    assert attested_total("anything", (), fields=True, reading=None) is None
+    assert attested_total("anything", (), fields=True, reading=reading("at_least", 3)) is None
+    assert attested_total("anything", (), fields=True, reading=reading(unit="pair")) is None
+    assert target_read("x", "y", fields=True, reading=reading("added", 1))
+    assert target_read("x", "y", fields=True, reading=total)
+    assert not target_read("x", "y", fields=True, reading=reading("ordinal", 1))
+    assert not target_read("x", "y", fields=True, reading=None)
+    observation = observe_count("3 mèo", CountBound.EXACT, 3, 3, fields=True, reading=total)
+    assert attested_match("3 mèo", observation, (), fields=True, reading=total)
+    assert not attested_match("3 mèo", observation, (), fields=True, reading=None)
+    relative = observe_count(
+        "x", CountBound.RELATIVE, 2, 5, source=3, fields=True, reading=reading("added", 2)
+    )
+    assert attested_change("x", relative, (), fields=True, reading=reading("added", 2)) == 2
+    assert attested_change("x", relative, (), fields=True, reading=None) is None
+
+
+def test_the_edit_verification_row_carries_the_checked_reading() -> None:
+    bound = _bindings(_REQUIREMENTS, [], [], {"c1": reading("added", 2)})
+    row = _count_fields(bound, {"c1": "thêm hai con mèo"}, "c1", "thêm hai con mèo")
+    assert row["count_fields"] is True and row["count_reading"].as_reading().value == 2
+    unread = _count_fields(_bindings(_REQUIREMENTS, [], [], {}), {"c1": "x"}, "c1", "x")
+    assert unread["count_fields"] is True and "count_reading" not in unread

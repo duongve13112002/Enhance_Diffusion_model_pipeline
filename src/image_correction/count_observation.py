@@ -621,15 +621,46 @@ def count_check_status(
 
 
 def attested_total(
-    text: str, bound_entities: tuple[str, ...], entity_names: tuple[str, ...] = ()
+    text: str,
+    bound_entities: tuple[str, ...],
+    entity_names: tuple[str, ...] = (),
+    *,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
 ) -> int | None:
-    """The exact total the application reads from a requirement text (I1, I3), else ``None``.
+    """The exact total of a requirement, else ``None`` (I1, I3).
 
-    ``bound_entities`` are the recorded texts of the ledger entities the COUNT item is bound
-    to; the counted noun phrase must be one of them (I3).
+    With ``fields`` it is the model's checked ``reading`` (a total of single things) and no word
+    of ``text`` is read. Otherwise ``bound_entities`` are the recorded texts of the ledger
+    entities the COUNT item is bound to and the counted noun phrase must be one of them (I3).
     """
 
+    if fields:
+        claim = reading_claim(reading)
+        return claim.low if claim is not None and claim.kind is ClaimKind.EXACT else None
     return exact_count_total(text, bound_entities, entity_names)
+
+
+def change_of(
+    text: str,
+    bound_entities: tuple[str, ...],
+    *,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
+) -> int | None:
+    """The signed change: the checked reading's with ``fields``, else the grammar's."""
+
+    return reading_change(reading) if fields else application_change(text, bound_entities)
+
+
+def target_read(
+    text: str, target: str, *, fields: bool = False, reading: FieldCountReading | None = None
+) -> bool:
+    """Whether ``text`` states a change or total of ``target`` (the grammar, or the reading)."""
+
+    if fields:
+        return reading_change(reading) is not None or reading_claim(reading) is not None
+    return reads_target(text, target)
 
 
 def attested_match(
@@ -637,6 +668,9 @@ def attested_match(
     observation: CountObservation | None,
     bound_entities: tuple[str, ...],
     entity_names: tuple[str, ...] = (),
+    *,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
 ) -> bool:
     """The F4 input: the image shows the exact total the application read from ``text`` (I1).
 
@@ -647,7 +681,7 @@ def attested_match(
     only refuse: it must also be a typed exact reading of that number with a match.
     """
 
-    total = attested_total(text, bound_entities, entity_names)
+    total = attested_total(text, bound_entities, entity_names, fields=fields, reading=reading)
     return (
         total is not None
         and observation is not None
@@ -663,16 +697,19 @@ def attested_change(
     observation: CountObservation | None,
     bound_entities: tuple[str, ...],
     merged_change: int | None = None,
+    *,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
 ) -> int | None:
     """The F4 input of a relative edit (decision 302c): the change the image attests, else ``None``.
 
-    The change is the application's reading of ``text`` (``application_change``), or for a
-    merged removal's member the plan's summed ``merged_change`` (decision 306a); the record
-    must be a typed relative reading of it whose candidate count is the SOURCE count plus
-    it. The reply can only refuse.
+    The change is the application's reading of ``text`` (``application_change``, or the checked
+    ``reading`` with ``fields``), or for a merged removal's member the plan's summed
+    ``merged_change`` (decision 306a); the record must be a typed relative reading of it whose
+    candidate count is the SOURCE count plus it. The reply can only refuse.
     """
 
-    change = application_change(text, bound_entities)
+    change = change_of(text, bound_entities, fields=fields, reading=reading)
     effective = effective_change(change, merged_change)
     if (
         effective is None
@@ -704,6 +741,7 @@ __all__ = [
     "attested_change",
     "attested_match",
     "attested_total",
+    "change_of",
     "claim_agrees",
     "compare_count",
     "compare_observation",
@@ -720,5 +758,6 @@ __all__ = [
     "reading_change",
     "reading_claim",
     "reads_target",
+    "target_read",
     "text_numerals",
 ]

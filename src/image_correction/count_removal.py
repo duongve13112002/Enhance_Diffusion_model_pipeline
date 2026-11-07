@@ -64,12 +64,13 @@ from image_correction.count_observation import (
     CountBound,
     CountDirection,
     CountObservation,
-    application_change,
     attested_change,
     attested_total,
+    change_of,
     observe_count,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+from image_correction.language_fields import CountReading
 from image_correction.masking import combine_masks, shares_instance, validate_mask_png
 from image_correction.observation_audit import PLACEMENT_COORDINATE_SCALE, trusted_count
 from image_correction.sam3_contracts import SamCandidate
@@ -194,18 +195,40 @@ def _folded(text: str) -> tuple[str, ...]:
     return tuple(unicodedata.normalize("NFKC", text).casefold().split())
 
 
-def _t2_removed(text: str, sam_text: str, entity_names: tuple[str, ...]) -> int:
-    """T2: the k a removal text of ``sam_text`` reads as, never a total of it; else a refusal."""
+def _t2_removed(
+    text: str,
+    sam_text: str,
+    entity_names: tuple[str, ...],
+    readings: Mapping[str, CountReading] | None,
+    requirement_id: str,
+) -> int:
+    """T2: the k a removal text of ``sam_text`` reads as, never a total of it; else a refusal.
 
-    change = application_change(text, (sam_text,))
+    With ``readings`` (the ledger's checked counts, T-LANG-MODEL-FIRST G2) the change is the
+    reading bound to ``requirement_id``; no reading is a refusal and no word of the text is read.
+    """
+
+    change = change_of(
+        text,
+        (sam_text,),
+        fields=readings is not None,
+        reading=None if readings is None else readings.get(requirement_id),
+    )
     if change is None or change > 0:
         raise CountRemovalError("count_removal_count_untyped")
-    if trusted_count(text, sam_text, entity_names=entity_names) is not None:
+    # A reading is a change by construction (``reading_change``); only the word grammar needs the
+    # check that the text is not also a total.
+    if readings is None and trusted_count(text, sam_text, entity_names=entity_names) is not None:
         raise CountRemovalError("count_removal_count_mismatch")
     return -change
 
 
-def _requested_k(plan: AuditPlan, region_id: str, observed: int) -> tuple[tuple[str, ...], int]:
+def _requested_k(
+    plan: AuditPlan,
+    region_id: str,
+    observed: int,
+    readings: Mapping[str, CountReading] | None = None,
+) -> tuple[tuple[str, ...], int]:
     """T1/T2: the requirement ids (lead first) and the k the application reads, else a refusal."""
 
     regions = [item for item in plan.regions if item.id == region_id]
@@ -247,7 +270,9 @@ def _requested_k(plan: AuditPlan, region_id: str, observed: int) -> tuple[tuple[
         if any(member.kind is RequirementKind.COUNT for member in members if member):
             raise CountRemovalError("count_removal_plan_invalid")
         removed = [
-            _t2_removed(member.text, region.sam_text, entity_names) for member in members if member
+            _t2_removed(member.text, region.sam_text, entity_names, readings, member.id)
+            for member in members
+            if member
         ]
         if any(item < 1 for item in removed) or sum(removed) != k:
             raise CountRemovalError("count_removal_count_mismatch")
@@ -264,13 +289,18 @@ def _requested_k(plan: AuditPlan, region_id: str, observed: int) -> tuple[tuple[
         ):
             raise CountRemovalError("count_removal_count_untyped")
         bound = tuple(entity_texts[item] for item in requirement.depends_on)
-        total = attested_total(text, bound, entity_names)
+        reading = None if readings is None else readings.get(requirement.id)
+        fields = readings is not None
+        total = attested_total(text, bound, entity_names, fields=fields, reading=reading)
         if total is None:
             raise CountRemovalError("count_removal_count_untyped")
-        # The SAM query must be the counted noun phrase itself, so M counts what N counts.
-        if trusted_count(text, region.sam_text, entity_names=entity_names) != total:
+        # The SAM query must be the counted noun phrase itself, so M counts what N counts. A
+        # checked reading is the model's count of that phrase; the word grammar is not consulted.
+        if not fields and trusted_count(text, region.sam_text, entity_names=entity_names) != total:
             raise CountRemovalError("count_removal_count_mismatch")
-        observation = observe_count(text, CountBound.EXACT, total, observed, bound)
+        observation = observe_count(
+            text, CountBound.EXACT, total, observed, bound, fields=fields, reading=reading
+        )
         if not observation.typed:
             raise CountRemovalError("count_removal_count_untyped")
         if observation.direction is not CountDirection.SURPLUS:
@@ -280,7 +310,7 @@ def _requested_k(plan: AuditPlan, region_id: str, observed: int) -> tuple[tuple[
         return ids, k
     # T2: the bound entity is the SAM target of the edit's count region; the change the
     # application reads is the removal count, not a total of the target.
-    if _t2_removed(text, region.sam_text, entity_names) != k:
+    if _t2_removed(text, region.sam_text, entity_names, readings, requirement.id) != k:
         raise CountRemovalError("count_removal_count_mismatch")
     if not k < observed:
         raise CountRemovalError("count_removal_not_surplus")
@@ -306,6 +336,11 @@ class CountBinding:
     # selection names.
     merged_change: int | None = None
     lead: str | None = None
+    # T-LANG-MODEL-FIRST G2: ``fields`` says the ledger carried a checked reading and the count is
+    # read from ``reading`` only (None: no reading bound, unverifiable); without it the word
+    # grammar still reads, until the cutover is finished.
+    fields: bool = False
+    reading: CountReading | None = None
 
 
 # (id, kind, text, depends_on), (id, selection, sam_text, selection_count) and
@@ -316,8 +351,21 @@ _Edit = tuple[str, tuple[str, ...], tuple[str, ...]]
 
 
 def _bindings(
-    requirements: Sequence[_Requirement], regions: Sequence[_Region], edits: Sequence[_Edit]
+    requirements: Sequence[_Requirement],
+    regions: Sequence[_Region],
+    edits: Sequence[_Edit],
+    readings: Mapping[str, CountReading] | None = None,
 ) -> dict[str, CountBinding]:
+    fields = readings is not None
+
+    def change(item_id: str, text: str, entities: tuple[str, ...]) -> int | None:
+        return change_of(
+            text,
+            entities,
+            fields=fields,
+            reading=None if readings is None else readings.get(item_id),
+        )
+
     requirement_by_id = {item[0]: item for item in requirements}
     if len(requirement_by_id) != len(requirements):
         raise ValueError("plan requirement ids repeat")
@@ -333,7 +381,10 @@ def _bindings(
         ):
             entities = tuple(entity_texts[target] for target in depends_on)
             bindings[item_id] = CountBinding(
-                entities, application_change(text, entities) is not None
+                entities,
+                change(item_id, text, entities) is not None,
+                fields=fields,
+                reading=None if readings is None else readings.get(item_id),
             )
     removals: dict[str, list[CountBinding]] = {}
     for region_id, selection, sam_text, k in regions:
@@ -349,19 +400,36 @@ def _bindings(
             for member in members
         ):
             continue
-        changes = [application_change(member[2], (sam_text,)) for member in members if member]
+        changes = [change(member[0], member[2], (sam_text,)) for member in members if member]
         if len(changes) == 1:
             if changes[0] == -k:
-                removals.setdefault(owners[0][2][0], []).append(
-                    CountBinding((sam_text,), True, k, region_id)
+                member_id = owners[0][2][0]
+                removals.setdefault(member_id, []).append(
+                    CountBinding(
+                        (sam_text,),
+                        True,
+                        k,
+                        region_id,
+                        fields=fields,
+                        reading=None if readings is None else readings.get(member_id),
+                    )
                 )
             continue
         # Decision 306a: every member is a removal and their changes sum to -k.
-        removed = [-change for change in changes if change is not None and change < 0]
+        removed = [-value for value in changes if value is not None and value < 0]
         if len(set(owners[0][2])) == len(removed) == len(changes) and sum(removed) == k:
             for member_id in owners[0][2]:
                 removals.setdefault(member_id, []).append(
-                    CountBinding((sam_text,), True, k, region_id, -k, owners[0][2][0])
+                    CountBinding(
+                        (sam_text,),
+                        True,
+                        k,
+                        region_id,
+                        -k,
+                        owners[0][2][0],
+                        fields=fields,
+                        reading=None if readings is None else readings.get(member_id),
+                    )
                 )
     bindings.update(
         (requirement_id, found[0]) for requirement_id, found in removals.items() if len(found) == 1
@@ -369,7 +437,9 @@ def _bindings(
     return bindings
 
 
-def count_bindings(plan: AuditPlan) -> dict[str, CountBinding]:
+def count_bindings(
+    plan: AuditPlan, readings: Mapping[str, CountReading] | None = None
+) -> dict[str, CountBinding]:
     """Per requirement id, the binding of its count reading; an absent id stays unbound.
 
     Bindings come from plan ids only, never from free text (I3). A COUNT item is bound to
@@ -401,6 +471,7 @@ def count_bindings(plan: AuditPlan) -> dict[str, CountBinding]:
             (item.operation.value, tuple(item.region_ids), tuple(item.requirement_ids))
             for item in plan.edits
         ),
+        readings,
     )
 
 
@@ -416,7 +487,9 @@ def _optional(value: object, kind: type) -> Any:
     return value
 
 
-def stored_count_bindings(plan: Any) -> dict[str, CountBinding]:
+def stored_count_bindings(
+    plan: Any, readings: Mapping[str, CountReading] | None = None
+) -> dict[str, CountBinding]:
     """``count_bindings`` of a stored plan dump (F4); raises ``ValueError`` on structural doubt."""
 
     requirements: list[_Requirement] = []
@@ -441,7 +514,7 @@ def stored_count_bindings(plan: Any) -> dict[str, CountBinding]:
         if not isinstance(item["operation"], str):
             raise ValueError("stored edit is malformed")
         edits.append((item["operation"], _ids(item["region_ids"]), _ids(item["requirement_ids"])))
-    return _bindings(requirements, regions, edits)
+    return _bindings(requirements, regions, edits, readings)
 
 
 def stored_removal_source(evidence: Any, requirement_id: str, binding: CountBinding) -> int | None:
@@ -495,7 +568,14 @@ def removal_attested(
         and stored is not None
         and count is not None
         and count.source == stored
-        and attested_change(text, count, binding.entities, binding.merged_change)
+        and attested_change(
+            text,
+            count,
+            binding.entities,
+            binding.merged_change,
+            fields=binding.fields,
+            reading=binding.reading,
+        )
         == -binding.removed
     )
 
@@ -507,11 +587,14 @@ def removal_task(
     *,
     width: int,
     height: int,
+    readings: Mapping[str, CountReading] | None = None,
 ) -> CountRemovalTask:
     """Derive the selection task of a ``count`` region from the plan and its SAM instances.
 
     Pure and deterministic: the authorization and support assembly call it on the same
-    plan and frozen SAM response and must obtain the same ``request_sha256``.
+    plan and frozen SAM response and must obtain the same ``request_sha256``. ``readings`` are
+    the ledger's checked counts by requirement id (T-LANG-MODEL-FIRST G2); they decide only
+    whether a task exists, never its content.
     """
 
     if not isinstance(plan, AuditPlan):
@@ -524,7 +607,7 @@ def removal_task(
     candidate_ids = tuple(item.candidate_id for item in candidates)
     if len(candidate_ids) != len(set(candidate_ids)):
         raise CountRemovalError("count_removal_plan_invalid")
-    member_ids, k = _requested_k(plan, region_id, len(candidates))
+    member_ids, k = _requested_k(plan, region_id, len(candidates), readings)
     requirement_id = member_ids[0]
     region = next(item for item in plan.regions if item.id == region_id)
     members = [item for item in plan.requirements if item.id in member_ids]

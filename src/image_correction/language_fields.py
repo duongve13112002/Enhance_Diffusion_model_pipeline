@@ -760,12 +760,15 @@ def attach_language_record(
 
 
 def ledger_count_readings(ledger: RequirementLedger) -> Mapping[str, CountReading]:
-    """The model's checked count of every COUNT requirement it can be bound to, by requirement id.
+    """The model's checked count of every requirement it can be bound to, by requirement id.
 
     A reading binds to a requirement only through position: exactly one counted planner item whose
-    span overlaps the requirement's own source span. No record (``off`` mode, a legacy ledger), an
-    unplaced requirement, no item or more than one item all give no reading: the count is then
-    unverifiable and is never read from words. ``digit_bound`` is carried as the check computed it.
+    span overlaps the requirement's own source span. The kind is not consulted: a counted removal
+    ("remove two of the cups") is not a COUNT requirement but reads its change the same way, and a
+    consumer reads a reading only where it already holds a count binding. No record (``off`` mode,
+    a legacy ledger), an unplaced requirement, no item or more than one item all give no reading:
+    the count is then unverifiable and is never read from words. ``digit_bound`` is carried as the
+    check computed it.
     """
 
     record = ledger.language_fields
@@ -774,8 +777,6 @@ def ledger_count_readings(ledger: RequirementLedger) -> Mapping[str, CountReadin
     counted = [item.count for item in record.items if item.count is not None]
     found: dict[str, CountReading] = {}
     for requirement in ledger.requirements:
-        if requirement.kind is not RequirementKind.COUNT:
-            continue
         start, end = requirement.source.start, requirement.source.end
         if start is None or end is None:
             continue

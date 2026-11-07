@@ -338,8 +338,15 @@ def _count_row_attested(
     ):
         return False
     bound = tuple(entity_texts[target] for target in requirement.depends_on)
+    # T-LANG-MODEL-FIRST G2: a ledger that carries the checked fields attests only the total its
+    # position-bound reading states; a ledger without them keeps the grammar until the cutover.
     if observation is None or not attested_match(
-        requirement.text, observation, bound, tuple(entity_texts.values())
+        requirement.text,
+        observation,
+        bound,
+        tuple(entity_texts.values()),
+        fields=ledger.language_fields is not None,
+        reading=ledger_count_readings(ledger).get(requirement_id),
     ):
         return False
     return qualification.admits(
