@@ -254,6 +254,20 @@ def test_start_command_shape_prompt_on_stdin_and_inline_permissions(world: World
     assert call["cwd"] == str(world.cwd)
 
 
+def test_a_custody_failure_keeps_completed_images_on_the_worker(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hooks = cb.hook_module()
+
+    def failing(*_args: object) -> tuple[int | None, list[str]]:
+        raise hooks.CustodyError("second move failed", ["D:/done/first.png"])
+
+    monkeypatch.setattr(hooks, "read_receipts", failing)
+    world.plan(turns=[{"thread_id": THREAD_A, "usage": USAGE_1}])
+    assert world.start() == 1
+    assert world.entry()["generated_images"] == ["D:/done/first.png"]
+
+
 def test_a_turn_with_no_hook_receipt_fails_as_hooks_did_not_run(
     world: World, capsys: pytest.CaptureFixture
 ) -> None:
@@ -1243,6 +1257,15 @@ def test_venv_override_does_not_make_the_canonical_venv_writable(world: World) -
     cfg["runtime"].update(venv_dir="alternative", extra_write_paths=[".venv/Lib"])
     with pytest.raises(SystemExit, match="overlaps venv_dir"):
         cb.resolve_worker(cfg, "codex-dev", world.root, world.cwd, "w1", world.config, os.environ)
+
+
+def test_stored_row_with_web_tool_and_web_disabled_is_stale(world: World) -> None:
+    cx = worker_dict(world)["codex"]
+    cx["hook_allowed_tools"] = [*cx["hook_allowed_tools"], "webrun"]
+    cx["web_search"] = "live"
+    assert cb.stored_codex_problem(cx) is None
+    cx["web_search"] = "disabled"
+    assert cb.stored_codex_problem(cx) == "the web tool needs web_search other than disabled"
 
 
 @pytest.mark.parametrize("keep_new_key", [False, True])

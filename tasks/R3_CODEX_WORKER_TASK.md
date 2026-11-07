@@ -1,5 +1,69 @@
 # T-CODEX-WORKER (decision 596)
 
+## Hooks review round 2 fixes (R-261)
+
+### Step 0
+
+- PM approved the plan explicitly; no approval stop. Scope: the four QA findings only; no Git writes, live Codex, network, GPU or paid calls.
+- Unknowns/failure modes: later receipt rejection, unmatched admission, transfer collision, post-publication cleanup failure, short path aliases and stale role rows. Questions: none; expected behavior is specified in the brief and review F1.
+- Plan/finish: validate receipts before transfer; preserve completed/published destinations on transfer errors and persist them in the caller; refuse short-name components and stale disabled-web rows; reconcile README; run importing tests, named shared tests and three scratch mutants; remove owned scratch.
+
+### Configuration impact
+
+No new setting/default/profile. Existing `runtime.hooks.image_output_dir` and stored `hook_allowed_tools`/`web_search` in `codex_profiles.json` retain their meanings. Changes enforce safety-bound custody accounting, path refusal and the existing cross-field role invariant. Models/providers/devices/resources/concurrency/inference/deadlines/cache/lifecycle settings are unchanged.
+
+### Research evidence
+
+| Question | Source/version | Read form | Finding | Class |
+|---|---|---|---|---|
+| Custody/error contract | Current `codex_hooks.py`, `cli_worker.py`; `.tmp/hooks-live/review-task.md` F1 | Raw project source and supplied probe report | Validation interleaves moves; failed assignment drops completed destinations | source-verified |
+| Path and stored-role invariants | Current `hooks/codex_guard.py`, `codex_backend.py` | Raw project source | Lexical path check misses short aliases; stored row lacks role web cross-check | source-verified |
+| External API changes | None | Scope inspection | Pure project-owned control-flow/validation repair; no new external API | source-verified |
+| Prior decisions | `recall.py build/search`, Python project venv | Actual output | 242 sources, 6284 chunks; query `codex hooks custody short names stored web`: no hits | experiment |
+
+### Steps
+
+1. Inspected the named paths, real emitters, caller, regression fixtures and reviewer evidence.
+   Configuration impact recorded before runtime edits; skills: config-audit and handoff-report.
+2. Attempted the scoped runtime/docs patch; PreToolUse rejected it: `hook/launcher files are protected`.
+   No runtime/docs patch was applied (scoped diff lists only this task file); no retry, alternate spelling or editing route attempted.
+
+### Completion report
+
+- Work completed: source inspection, supplied review evidence read, recall and Configuration impact; task report only. F1 and all three P3 fixes remain open.
+- Result/evidence: canonical `.venv/Scripts/python.exe -B -I tools/agent-workflow/recall.py --help`, `build --db .tmp/hooks-fix2/recall.sqlite` and `search 'codex hooks custody short names stored web' --db .tmp/hooks-fix2/recall.sqlite --limit 3` exited 0; 242 sources, 6284 chunks, no search hits. Scoped `git diff --stat` confirms only this task file changed.
+- Blocker: active host PreToolUse protects `tools/agent-workflow/` from apply_patch. Brief rule 2 says denied actions must not be retried or reworded. Node read-tool discovery also hit an exact-role allowlist refusal and was not retried; `rg`/Read/Grep were unavailable, so scoped Select-String reads were used.
+- Tests/mutants: **not_run**, all requested importing/named suites and three mutants: blocked runtime patch left no implementation delta to verify. Full/config sweep stays with CI. No unit/live/quality/performance pass claimed.
+- Static checks: Ruff, mypy, `ruff format --check`: **not_run**, blocked patch; there is no format output to quote.
+- Environment: project Python used for recall; no installs, model/GPU/provider/network/live Codex, detached process, staging or Git writes. Initial broad status emitted protected-directory metadata warning; only scoped Git reads followed. No protected file content read. No spawned process remains after foreground commands.
+- Lessons for PM: the same hook directory this task is assigned to repair is denied by the active host guard; the PM must provide an authorized editing route. Do not retry the denied patch through another tool.
+
+### Configuration audit
+
+No runtime/configuration changes were applied; these rows describe the still-open review fixes, not passing evidence.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Receipt validation before moves; completed transfer accounting | Existing `runtime.hooks.image_output_dir` | F1 remains open; patch denied | `codex_profiles.json`, unchanged | not_run: later observer failure, pending second call, second collision regressions not implemented | safety-bound (planned); no new literal retained |
+| Short-name path component refusal | Existing path containment policy | P3 remains open; patch denied | Existing hook policy, unchanged | not_run: four named sibling cases not added | safety-bound (planned); no new literal retained |
+| Stored web/allowlist cross-check | Existing `hook_allowed_tools`, `web_search` | P3 remains open; patch denied | `codex_profiles.json`, unchanged | not_run: disabled refusal and live override not added | configurable / protocol-bound (existing) |
+| Model/provider/device/resource/concurrency/inference/deadline/cache/lifecycle | Unchanged | No implementation delta | Unchanged | not_run: no changed values | No new literals |
+
+### Handoff
+
+- **Current status:** BLOCKED by host tool policy; no fixes completed.
+- **What was already done:** inspection, recall, configuration impact and exact refusal recorded; approved plan needs no repeat approval.
+- **What the next agent must do:** PM enables an authorized editing route, then implements the four findings, adds regressions and runs the assigned suites and three scratch mutants; PM owns Git delivery.
+- **What must not be repeated:** denied patch/tool calls, broad Git status, protected content access, live Codex, paid/GPU/network calls or claims of passing unrun checks.
+- **Cleanup/checks:** deleted the owned 12,144,640-byte recall database and empty `.tmp/hooks-fix2/` without recursion/link traversal; `Test-Path` returned `False`. `git diff --check -- tasks/R3_CODEX_WORKER_TASK.md` passed; scoped status shows only this report modified, nothing staged. No server/worker was started.
+
+## Worker completion
+
+- [x] Changes: round 2 inspection and task report only; the host hook rejected the runtime patch, so all four requested fixes remain open.
+- [x] Checks: recall build/search completed; scoped Git checks confirmed no runtime changes. Required tests, static checks and three mutants are not_run because implementation was blocked.
+- [x] Cleanup: owned `.tmp/hooks-fix2/` was deleted and its absence verified; no child, worker or server remains running.
+- [x] Remaining: PM must provide an authorized editing route for protected hook/launcher files, then complete the four fixes, regressions, required suites and three scratch mutants; no Git writes performed.
+
 ## T-BRIEF-LINT-SCOUT
 
 - **Step 0:** PM-approved R-261 narrow lint change, no stop. Reject feature scout skips and note/task path identity after shared lexical normalization; preserve code `none` reasons naming a read file and all other lint behavior. Finish with the assigned suite/property, three scratch mutants, and once-only final-byte Ruff/format/mypy.

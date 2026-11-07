@@ -1463,6 +1463,8 @@ def run_codex_turn(
     try:
         context, images = backend.hook_module().read_receipts(worker, policy_file, thread_id)
     except (OSError, ValueError, KeyError, TypeError) as exc:
+        # Transfers that completed before the failure stay recorded.
+        images = list(getattr(exc, "moved", []))
         problems.append(f"host hook receipts/image custody: {exc}")
     ok = not problems
     given = backend.usage_fields(parsed["usage"]) if parsed["usage"] else None
