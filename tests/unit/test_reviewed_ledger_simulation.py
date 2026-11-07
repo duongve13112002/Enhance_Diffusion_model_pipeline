@@ -56,6 +56,7 @@ from image_correction.reviewed_authorizations import (
     runtime_config_sha256,
 )
 from image_correction.reviewed_ledger import (
+    ReviewedAuthority,
     ReviewedLedgerError,
     ReviewedLedgerProposal,
     construct_reviewed_ledger,
@@ -68,9 +69,10 @@ from image_correction.reviewed_plan_lineage import (
     decode_lineage,
     encode_lineage,
 )
-from tests.support.reviewed_fork_profile import affirmative_items
+from tests.support.reviewed_fork_profile import affirmative_items, required_language_fields
 from tests.unit.test_correction_gate import ScriptedAuditor
 from tests.unit.test_correction_runtime import gate_invocation
+from tests.unit.test_language_fields_runtime import Judge, settings_with
 from tests.unit.test_reviewed_fork import (
     QWEN_ALIAS,
     QWEN_MODEL_ID,
@@ -80,10 +82,26 @@ from tests.unit.test_reviewed_fork import (
     _packet,
     _planned_parent,
     _reference_bundle,
-    _refuse_fork,
     _register,
     _write,
 )
+
+# The simulated planner identity the default `_v2` packet names; the committed profiles keep
+# `language_fields.mode: off` (removal-only), so a non-removal fork needs this required profile.
+# The profile validator accepts only configured VLM providers (local, claude, gemini), so the
+# simulation is named as a model served by the `local` provider.
+SIMULATION_IDENTITY = ("local", "gpt-6.1-sol")
+SIMULATION_FIELDS = required_language_fields(authority=[SIMULATION_IDENTITY])
+
+
+def _refuse_fork(h: _Harness, packet: ReviewedForkPacketFile, match: str) -> None:
+    """A refused fork raises before any child job or authorization exists (judge double)."""
+
+    with pytest.raises(OperatorReviewError, match=match):
+        fork_reviewed_child(
+            h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+        )
+    assert h.runtime.store.get_job(packet.child_job_id) is None
 
 
 def _settings() -> RequirementPlannerSettings:
@@ -224,7 +242,7 @@ async def _parent(
         enhanced=enhanced,
         settings=planner,
         policy=request.policy,
-        provider_id="codex-replay",
+        provider_id=SIMULATION_IDENTITY[0],
     )
     incomplete = build_structured_requirement_ledger(original, enhanced, max_atomic_excerpt_units=4)
     incomplete = type(incomplete).model_validate(
@@ -312,8 +330,8 @@ def _v2(
         "reviewed_ledger": proposal,
         "ledger_source": "stronger_model_simulation",
         "plan_source": "stronger_model_simulation",
-        "planner_provider_id": "codex-replay",
-        "planner_model_id": "gpt-6.1-sol",
+        "planner_provider_id": SIMULATION_IDENTITY[0],
+        "planner_model_id": SIMULATION_IDENTITY[1],
     }
     values.update(changes)
     return _packet(h, name, **values)
@@ -424,8 +442,11 @@ def test_quantity_modifiers_and_segments_cannot_be_omitted(text: str, excerpt: s
 
 def test_negation_requires_negative_kind_and_entity_anchor() -> None:
     original = _envelope("not blue")
-    with pytest.raises(ReviewedLedgerError, match="ledger_negation_unbound"):
-        _build(original, [{"segment": 0, "kind": "attribute", "excerpt": "not blue"}])
+    # The lexicon-based `ledger_negation_unbound` refusal left with the cue lexicon (decision 588):
+    # the build reads no word, so a negation typed as an attribute builds and the checked
+    # polarity field plus the second reader decide authority (pinned in the attempt tests).
+    attributed = _build(original, [{"segment": 0, "kind": "attribute", "excerpt": "not blue"}])
+    assert [item.kind.value for item in attributed.requirements] == ["attribute"]
     with pytest.raises(ReviewedLedgerError, match="ledger_negative_anchor_missing"):
         _build(original, [{"segment": 0, "kind": "negative", "excerpt": "not blue"}])
     ledger = _build(
@@ -648,11 +669,15 @@ def test_mismatched_response_cannot_prove_configured_qwen(code: PlannerQwenFailu
 async def test_replacement_survives_registration_and_registry_execution(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, absent: bool
 ) -> None:
-    h, proposal = await _parent(project_tmp, project_root, monkeypatch, absent=absent)
+    h, proposal = await _parent(
+        project_tmp, project_root, monkeypatch, absent=absent, language_fields=SIMULATION_FIELDS
+    )
     try:
         before = _artifact_identity(h, h.parent_id)
         packet = _v2(h, proposal)
-        result = fork_reviewed_child(h.composition, packet, evaluated_at=datetime.now(UTC))
+        result = fork_reviewed_child(
+            h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+        )
         record = next(
             r
             for r in h.runtime.store.artifacts_for_job(result.child_job_id)
@@ -670,7 +695,7 @@ async def test_replacement_survives_registration_and_registry_execution(
         assert lineage.ledger_review.child_ledger_sha256 == h.ledger.sha256
         assert _artifact_identity(h, h.parent_id) == before
         assert not fork_reviewed_child(
-            h.composition, packet, evaluated_at=datetime.now(UTC)
+            h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
         ).created
         assert _register(h, _decision(h, result.child_job_id, "ledger")) == (
             "authorization-ledger",
@@ -745,12 +770,26 @@ async def test_negative_anchor_cannot_authorize_affirmative_edit(
     h, _ = await _parent(project_tmp, project_root, monkeypatch, text="blue")
     try:
         original = _envelope("not blue")
+        # Required profile with the simulation identity listed, so the guard sees the strongest
+        # authority a reviewed child can earn: the negative's anchor must still be removal-only.
+        fields_settings = settings_with(**SIMULATION_FIELDS).model_copy(
+            update={"max_atomic_excerpt_units": _settings().max_atomic_excerpt_units}
+        )
         ledger = _build(
             original,
-            [
-                {"segment": 0, "kind": "negative", "excerpt": "not blue", "depends_on": [1]},
-                {"segment": 0, "kind": "entity", "excerpt": "blue"},
-            ],
+            affirmative_items(
+                [
+                    {
+                        "segment": 0,
+                        "kind": "negative",
+                        "excerpt": "not blue",
+                        "depends_on": [1],
+                        "polarity": "negative",
+                    },
+                    {"segment": 0, "kind": "entity", "excerpt": "blue"},
+                ]
+            ),
+            settings=fields_settings,
         )
         plan = copy.deepcopy(h.plan_payload)
         anchor = next(r for r in ledger.requirements if r.kind.value == "entity")
@@ -767,9 +806,21 @@ async def test_negative_anchor_cannot_authorize_affirmative_edit(
                 original_prompt=original.raw_content, policy=CorrectionPolicy()
             ),
         )
-        with pytest.raises(ReviewedLedgerError, match="ledger_negative_operation_not_allowed"):
+        # Either refusal means no authority: the negative scope stays removal-only.
+        with pytest.raises(
+            ReviewedLedgerError,
+            match=r"ledger_negative_operation_not_allowed|ledger_negation_unsupported",
+        ):
             require_reviewed_negative_operations(
-                ledger, parsed, original=original, settings=_settings()
+                ledger,
+                parsed,
+                original=original,
+                settings=fields_settings,
+                authority=ReviewedAuthority(
+                    produced_by=SIMULATION_IDENTITY,
+                    human_reviewed=False,
+                    second_reader_affirmed=True,
+                ),
             )
     finally:
         await h.runtime.close()
@@ -813,7 +864,9 @@ async def test_parent_proof_refusals_create_zero_children(
 async def test_packet_version_replay_and_plan_reconciliation(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(project_tmp, project_root, monkeypatch)
+    h, proposal = await _parent(
+        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
+    )
     try:
         valid = _v2(h, proposal)
         raw = valid.model_dump(mode="json")
@@ -829,15 +882,19 @@ async def test_packet_version_replay_and_plan_reconciliation(
         plan = cast(dict[str, Any], copy.deepcopy(valid.reviewed_plan))
         plan["requirements"][0]["text"] = "forged"
         _refuse_fork(h, valid.model_copy(update={"reviewed_plan": plan}), "not an authorized edit")
-        result = fork_reviewed_child(h.composition, valid, evaluated_at=datetime.now(UTC))
+        result = fork_reviewed_child(
+            h.composition, valid, evaluated_at=datetime.now(UTC), second_reader=Judge()
+        )
         changed = _proposal(
-            _envelope("red cup"), [{"segment": 0, "kind": "entity", "excerpt": "red cup"}]
+            _envelope("red cup"),
+            affirmative_items([{"segment": 0, "kind": "entity", "excerpt": "red cup"}]),
         )
         with pytest.raises(OperatorReviewError):
             fork_reviewed_child(
                 h.composition,
                 valid.model_copy(update={"reviewed_ledger": changed}),
                 evaluated_at=datetime.now(UTC),
+                second_reader=Judge(),
             )
         child = h.runtime.store.get_job(result.child_job_id)
         assert child is not None and child.state is CorrectionJobState.AWAITING_PLAN_REVIEW
@@ -849,7 +906,9 @@ async def test_packet_version_replay_and_plan_reconciliation(
 async def test_parent_etag_race_is_atomic_before_child_creation(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(project_tmp, project_root, monkeypatch)
+    h, proposal = await _parent(
+        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
+    )
     original = type(h.runtime.store).create_job
     packet = _v2(h, proposal)
 
@@ -871,7 +930,9 @@ async def test_parent_etag_race_is_atomic_before_child_creation(
 async def test_reference_binding_uses_replacement_ledger(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(project_tmp, project_root, monkeypatch)
+    h, proposal = await _parent(
+        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
+    )
     try:
         reference = h.source
         frozen = _reference_bundle(h, reference)
@@ -885,7 +946,9 @@ async def test_reference_binding_uses_replacement_ledger(
                 "reviewed_plan": plan,
             }
         )
-        result = fork_reviewed_child(h.composition, packet, evaluated_at=datetime.now(UTC))
+        result = fork_reviewed_child(
+            h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+        )
         assert result.created
         image_path = _write(h, "reference-image.png", reference)
         _register(
@@ -919,10 +982,12 @@ async def test_reference_binding_uses_replacement_ledger(
 async def test_registry_recomputes_lineage_on_every_resolution(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(project_tmp, project_root, monkeypatch)
+    h, proposal = await _parent(
+        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
+    )
     try:
         result = fork_reviewed_child(
-            h.composition, _v2(h, proposal), evaluated_at=datetime.now(UTC)
+            h.composition, _v2(h, proposal), evaluated_at=datetime.now(UTC), second_reader=Judge()
         )
         _register(h, _decision(h, result.child_job_id, "tamper"))
         record = next(
@@ -1013,7 +1078,9 @@ async def test_registry_recomputes_lineage_on_every_resolution(
 async def test_reviewer_corrected_ledger_is_labelled_as_replay(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(project_tmp, project_root, monkeypatch)
+    h, proposal = await _parent(
+        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
+    )
     try:
         packet = _v2(
             h,
@@ -1023,7 +1090,9 @@ async def test_reviewer_corrected_ledger_is_labelled_as_replay(
             planner_provider_id="human-review",
             planner_model_id="reviewer-1",
         )
-        result = fork_reviewed_child(h.composition, packet, evaluated_at=datetime.now(UTC))
+        result = fork_reviewed_child(
+            h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+        )
         _register(h, _decision(h, result.child_job_id, "corrected"))
         stored = h.composition.registry.resolve("authorization-corrected", actor_id="actor-1")
         assert stored is not None
@@ -1039,7 +1108,9 @@ async def test_reviewer_corrected_ledger_is_labelled_as_replay(
 async def test_child_paths_are_normalized_and_cannot_alias_parent(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(project_tmp, project_root, monkeypatch)
+    h, proposal = await _parent(
+        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
+    )
     try:
         packet = _v2(h, proposal)
         _refuse_fork(
@@ -1060,6 +1131,7 @@ async def test_child_paths_are_normalized_and_cannot_alias_parent(
                 update={"child_output_dir": packet.child_output_dir.replace("/", "\\")}
             ),
             evaluated_at=datetime.now(UTC),
+            second_reader=Judge(),
         )
         assets = h.runtime.load_request_assets(
             result.child_job_id, cloud_editor=False, evaluated_at=datetime.now(UTC)
@@ -1073,10 +1145,14 @@ async def test_child_paths_are_normalized_and_cannot_alias_parent(
 async def test_concurrent_divergent_ledgers_have_one_immutable_winner(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(project_tmp, project_root, monkeypatch)
+    h, proposal = await _parent(
+        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
+    )
     try:
         original, enhanced = request_prompt_envelopes(h.parent_request)
-        other = _proposal(original, [{"segment": 0, "kind": "entity", "excerpt": "red cup"}])
+        other = _proposal(
+            original, affirmative_items([{"segment": 0, "kind": "entity", "excerpt": "red cup"}])
+        )
         planner = h.resolved.settings.requirement_planner
         assert planner is not None
         other_ledger = construct_reviewed_ledger(
@@ -1085,7 +1161,7 @@ async def test_concurrent_divergent_ledgers_have_one_immutable_winner(
             enhanced=enhanced,
             settings=planner,
             policy=h.parent_request.policy,
-            provider_id="codex-replay",
+            provider_id=SIMULATION_IDENTITY[0],
         )
         other_plan = copy.deepcopy(h.plan_payload)
         other_plan["requirements"][0].update(id=other_ledger.requirements[0].id, kind="entity")
@@ -1094,7 +1170,9 @@ async def test_concurrent_divergent_ledgers_have_one_immutable_winner(
         second = first.model_copy(update={"reviewed_ledger": other, "reviewed_plan": other_plan})
 
         def submit(packet: ReviewedForkPacketFile) -> ReviewedForkResult:
-            return fork_reviewed_child(h.composition, packet, evaluated_at=datetime.now(UTC))
+            return fork_reviewed_child(
+                h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+            )
 
         results = await asyncio.gather(
             asyncio.to_thread(submit, first),
@@ -1124,7 +1202,9 @@ async def test_concurrent_divergent_ledgers_have_one_immutable_winner(
 async def test_parent_evidence_append_race_refuses_before_creation(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(project_tmp, project_root, monkeypatch)
+    h, proposal = await _parent(
+        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
+    )
     create = type(h.runtime.store).create_job
 
     def append_before_creation(store: Any, *args: Any, **kwargs: Any) -> Any:
