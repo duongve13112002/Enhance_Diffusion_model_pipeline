@@ -12,6 +12,7 @@ import copy
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -81,6 +82,11 @@ class World:
         (self.root / ".venv" / "bin").mkdir()
         (self.root / ".venv" / "bin" / "python").write_text("", encoding="utf-8")
         self.venv_dir = self.root / ".venv"
+        # Labelled synthetic root: no real root policy or home is modified.
+        for relative in cb.hook_module().TRUST_FILES:
+            dest = self.root / "tools" / "agent-workflow" / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(TOOLS / relative, dest)
         (self.venv_dir / "Scripts").mkdir()
         (self.venv_dir / "Scripts" / "python.exe").write_text("", encoding="utf-8")
         self.msg = tmp_path / "brief.md"
@@ -123,6 +129,11 @@ class World:
                 "venv_dir": ".venv",
                 "check_timeout_seconds": 20,
                 "env_allow": ["FAKE_CODEX_PLAN", "FAKE_ALLOWED"],
+                "disabled_features": sorted(cb.hook_module().DISABLED_FEATURES),
+                "tested_codex_version": "0.167.0",
+                "hooks": json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))[
+                    "runtime"
+                ]["hooks"],
             },
             "roles": {
                 "codex-dev": {
@@ -130,6 +141,7 @@ class World:
                     "effort": "high",
                     "web_search": "disabled",
                     "timeout_minutes": 30,
+                    "hook_allowed_tools": ["Bash", "apply_patch", "view_image"],
                 },
             },
             "usage": {
@@ -417,19 +429,20 @@ def test_the_whole_assembled_argv_is_checked_not_only_a_part(world: World, tmp_p
     for resume in (False, True):
         args = good_args(world, resume, tmp_path)
         mode = "resume" if resume else "exec"
-        assert cb.check_argv(args, mode) == len(args) - (2 if resume else 1)
+        table = next(x[6:] for x in args if x.startswith("hooks="))
+        assert cb.check_argv(args, mode, hooks_table=table) == len(args) - (2 if resume else 1)
         for insert in FORBIDDEN_INSERTS:
             for at in flag_boundaries(args):
                 with pytest.raises(SystemExit, match="refused"):
-                    cb.check_argv([*args[:at], *insert, *args[at:]], mode)
+                    cb.check_argv([*args[:at], *insert, *args[at:]], mode, hooks_table=table)
         with pytest.raises(SystemExit, match="refused"):
-            cb.check_argv([*args, "extra"], mode)  # something after the prompt marker
+            cb.check_argv([*args, "extra"], mode, hooks_table=table)
         for key in (cb.SERVICE_TIER_PIN, cb.FAST_MODE_PIN):
             cut = args.index(key)
             # The tier pin is mandatory: without its `-c key` pair the command is refused.
             without = [*args[: cut - 1], *args[cut + 1 :]]
             with pytest.raises(SystemExit, match="missing required"):
-                cb.check_argv(without, mode)
+                cb.check_argv(without, mode, hooks_table=table)
     with pytest.raises(SystemExit, match="refused"):
         cb.check_argv(good_args(world, False, tmp_path)[:1] + ["resume"], "exec")
 
@@ -488,7 +501,11 @@ def test_a_prefix_that_smuggles_a_flag_cannot_start_a_worker(world: World) -> No
 def test_build_command_never_emits_a_refused_argument(world: World, tmp_path: Path) -> None:
     for resume in (False, True):
         args = good_args(world, resume, tmp_path)
-        cb.check_argv(args, "resume" if resume else "exec")
+        cb.check_argv(
+            args,
+            "resume" if resume else "exec",
+            hooks_table=next(x[6:] for x in args if x.startswith("hooks=")),
+        )
         assert not {"--last", "-s", "--sandbox"} & set(args)
         overrides = [args[i + 1] for i, item in enumerate(args) if item == "-c"]
         assert len(overrides) == len({o.split("=", 1)[0] for o in overrides})  # no key twice

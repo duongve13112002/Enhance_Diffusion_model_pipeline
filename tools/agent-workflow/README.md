@@ -121,7 +121,40 @@ Decision 596 (R-261). `cli_worker.py start --backend codex` runs a Codex CLI ses
 
 **Platform tests.** Reader selection has a module-local seam. Tests never change shared `sys.platform` or `os.name`; Windows liveness uses native host detection and query handles, so a simulated POSIX reader cannot send console control events through `os.kill(pid, 0)`.
 
-**Residual risks.** The sandbox profile and startup check are the only barrier to `.secrets` (an agent that can run any program inherits whatever Codex enforces); live Codex runs, the real Windows sandbox behaviour, the `service_tier="default"` value and the `agy -p /usage` output are `not_run` in this task; the Antigravity usage source stays `unknown` until `usage.antigravity_command` is configured.
+**Residual risks.** Shell programs still inherit Codex's filesystem enforcement. Hooks supplement the sandbox; live dispatch, real Windows sandbox behaviour, `service_tier="default"` and the `agy -p /usage` output remain host checks. Antigravity usage stays `unknown` until `usage.antigravity_command` is configured.
+
+### Codex host hooks (R-261)
+
+Launch **the root checkout's** `cli_worker.py`, with a separate worktree cwd. A worktree launcher is refused. Migrate local profiles to required `runtime.disabled_features`, `runtime.tested_codex_version`, `runtime.hooks` and `roles.<role>.hook_allowed_tools`; old stored rows without a hook table require **retire and restart**. Start/send check `codex --version` before registry mutation. A version mismatch names [codex_hook_probe.py](codex_hook_probe.py), which the PM must pass before changing the configured tested version.
+
+Every exec/resume sends `features.hooks=true`, freshly hashed `hooks` declarations and `features.<name>=false` for the configured list. All committed profiles disable `apps`, `computer_use`, `multi_agent`, `plugins`, `remote_plugin`, `skill_mcp_dependency_install`, `memories`. A validated subset may omit anything except `apps`; duplicates/unknown names, including `image_generation`, refuse. Image generation stays enabled by decision 602. Default-deny role admission applies independently of feature visibility.
+
+`runtime.hooks` requires: `policy_dir`, `guard_config`, `image_output_dir` (root-relative, contained, no links or protected paths); `timeout_seconds`, `max_input_bytes`, `max_patch_bytes`, `max_patch_targets`, `max_task_bytes` (positive budgets); `stop_section`, `stop_labels`. The example gives every value. Hook code, shared helpers, guard config and policy envelopes come from the root, outside all worker write areas. The command contains only quoted host paths, protocol flags and generated identifiers; tool data travels on stdin. Root definition changes alter the declaration hash at launch; mid-turn changes deny. Editing worker copies changes nothing.
+
+[codex_guard.py](hooks/codex_guard.py) returns an exit-zero typed denial for unlisted names, invalid arguments/input and unexpected adapter state. Shell admission uses the existing pure checks with native grammar and worker Git semantics. Patch parsing admits only the checked add/update/delete/move grammar, with every target resolved inside cwd; zero targets, ambiguous Unicode/path forms, escaping links, hard links, `.secrets`, `.git` and hook/launcher targets refuse. Its conservative grammar can refuse a patch Codex itself would parse. Stop asks once per host-launched turn to fill the configured task checklist; `stop_hook_active` and an atomic host marker prevent reset/resume loops. Give `--task-file <worktree task>` and include:
+
+```markdown
+## Worker completion
+- [x] Changes: describe the result
+- [x] Checks: actual checks and not_run
+- [x] Cleanup: owned processes/files accounted for
+- [x] Remaining: explicit remaining work, or none
+```
+
+`status` records the latest observed PostModelRequest `token_usage.input_tokens` in a host receipt log, including cached input once. It is the last response's observed input context, not a context-window estimate or cumulative turn cost. Missing/failed observation stays unknown. The pinned CLI JSON stream omits this field; it also omits image items.
+
+Expected **hook-facing admission**: `codex-dev`/`codex-docs`: `Bash`, `apply_patch`, `view_image`; review/research/scout: `Bash`, `view_image`; `codex-image` adds `image_genimagegen` to the dev list. The latter is the pinned protocol's flattened `image_gen.imagegen` name. Other exact names deny, including collaboration/app/plugin/code-execution wrapper names. Hosted web is a separate unhooked surface governed by each role's `web_search` setting; the PM must inventory the actual effective tools.
+
+Successful image PostToolUse receipts must match the tool-generated exact path for the admitted call and thread. The host moves each exact source into `image_output_dir/<thread>/`, stages beside the destination, flushes, compares size/SHA-256, publishes without overwrite, then deletes that exact source. Windows uses no-replace rename; POSIX uses atomic same-directory link/unlink publication to avoid rename's overwrite semantics. Before publication failure retains the source and removes staging. Source deletion failure after publication names both paths and is **an error, never a reported move**. No `shutil.move`, home glob, transcript/auth edit or assistant-prose authority. The source image is the only home file the custody step operates on.
+
+**Limits:** `write_stdin` may bypass another PreToolUse: initial shell checks and the OS sandbox still apply; there is no claim to inspect subsequent stdin. Hosted web has no hook: role web configuration and feature disables apply. Hook crash/timeout can fail open upstream: bounded work, root/hash/version binding and the OS sandbox reduce risk; only a live denial can establish enforcement. Arbitrary interpreter code and PID ownership are outside the existing accident guard's proof.
+
+**PM host checklist (agent sandbox: not_run).** Run the root venv in the foreground with task-local TEMP/TMP, then:
+
+1. `python -B tools/agent-workflow/codex_hook_probe.py --help`; run it with `--config <local profile> --cwd <worktree> --role codex-dev --report <project .tmp report>`. Expect exact configured version, fresh owned-folder canary denial, DACL `D:AI` (possibly other flags too), direct adapter denial and the expected hook tool list. `D:` without `AI` fails: non-inheriting folders can leave new files protected from Codex deny ACE inheritance. The probe uses only the tracked secrets README as the private-area control, never other private/auth/session files.
+2. On fresh exec **and resume**, obtain actual receipts and prove unknown names, `spawn_agent`, malformed input, oversized patches, zero-target patches, moves outside cwd and metacharacter paths deny with no side effect on owned canaries. Inventory effective tools against the role list above; explicitly check app/computer/plugin/collaboration paths and image role isolation. A direct adapter double alone does not pass this step.
+3. Edit a worker copy of hook/config and prove it cannot affect root execution; edit a root definition and prove fresh trust changes; missing tables/version mismatch must refuse before a turn. Exercise Stop twice/reset flags; observe real context with no estimate.
+4. With separately authorized image budget, verify an actual image receipt and exact-source move across volumes, collision refusal and named deletion errors. Do not touch auth/session files. Recheck canonical venv/Git/secrets denies; wait for every foreground child. Record host evidence before PM publication.
 
 ## Context policy
 

@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Codex host hook contract](R3-codex-hooks.md): pinned event/trust/tool/image/context contracts for workflow launch and admission (R-261). Raw-source research and CPU doubles; live Codex/DACL/Linux qualification remains PM-owned.
+
 This index manages project-relevant research notes. It is a document registry, not an additional model/agent in the inference pipeline. Update it whenever a note is added, revised, superseded or found to be wrong. Read the relevant notes before implementing their affected modules.
 
 All note prose is English. Exact original-language inputs or quotations may remain when required as evidence. A URL is not proof an API has been tested.

@@ -8,6 +8,7 @@ exact-session purge. Nothing here starts a model call by itself; `startup_check`
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -42,6 +43,9 @@ RUNTIME_KEYS = (
     "venv_dir",
     "check_timeout_seconds",
     "env_allow",
+    "disabled_features",
+    "tested_codex_version",
+    "hooks",
 )
 # Variables a Codex child may inherit (compared upper-case): process basics, locations and locale only. Everything
 # else, in particular every credential variable, is dropped; `runtime.env_allow` adds names (never credential-like).
@@ -97,7 +101,7 @@ ENV_ALLOWLIST = frozenset(
 CREDENTIAL_NAME = re.compile(
     r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|ANTHROPIC|OPENAI", re.IGNORECASE
 )
-ROLE_KEYS = ("model", "effort", "web_search", "timeout_minutes")
+ROLE_KEYS = ("model", "effort", "web_search", "timeout_minutes", "hook_allowed_tools")
 USAGE_KEYS = (
     "stale_minutes",
     "session_file_limit",
@@ -153,6 +157,17 @@ EFFORT_NAME = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 def refuse(message: str) -> NoReturn:
     raise SystemExit(message)
+
+
+def hook_module() -> Any:
+    name = "codex_hooks"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, HERE / (name + ".py"))
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
 
 
 def is_placeholder(text: str) -> bool:
@@ -267,6 +282,17 @@ def validate_runtime(entry: object) -> dict[str, Any]:
     if not isinstance(entry, dict):
         refuse(f"{owner}: expected an object")
     _closed(owner, entry, RUNTIME_KEYS)
+    hooks = hook_module()
+    try:
+        disabled = hooks.names(
+            entry["disabled_features"], hooks.DISABLED_FEATURES, "runtime.disabled_features", "apps"
+        )
+        hook_options = hooks.options(entry["hooks"])
+    except ValueError as exc:
+        refuse(str(exc))
+    version = _text(owner, "tested_codex_version", entry["tested_codex_version"])
+    if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is None:
+        refuse("runtime.tested_codex_version must be an exact release version")
     items = validate_command(owner, "codex_command", entry["codex_command"])
     sandbox = entry["windows_sandbox"]
     if sandbox is not None and sandbox not in WINDOWS_SANDBOX:
@@ -301,6 +327,9 @@ def validate_runtime(entry: object) -> dict[str, Any]:
         )
     return {
         "env_allow": allowed,
+        "disabled_features": disabled,
+        "tested_codex_version": version,
+        "hooks": hook_options,
         "codex_command": items,
         "codex_home": validate_codex_home(owner, entry["codex_home"]),
         "windows_sandbox": sandbox,
@@ -328,11 +357,19 @@ def validate_role(role: str, entry: object) -> dict[str, Any]:
     if not isinstance(entry, dict):
         refuse(f"{owner}: expected an object")
     _closed(owner, entry, ROLE_KEYS)
+    hooks = hook_module()
+    try:
+        allowed_tools = hooks.names(entry["hook_allowed_tools"], hooks.TOOLS, "hook_allowed_tools")
+        if hooks.IMAGE_TOOL in allowed_tools and role != "codex-image":
+            raise ValueError("image tool requires the codex-image role")
+    except ValueError as exc:
+        refuse(str(exc))
     web = entry["web_search"]
     if web not in WEB_SEARCH:
         refuse(f"{owner}, field 'web_search': one of {', '.join(WEB_SEARCH)}: {web!r}")
     return {
         "model": validate_model(owner, entry["model"]),
+        "hook_allowed_tools": allowed_tools,
         "effort": validate_effort(owner, entry["effort"]),
         "web_search": web,
         "timeout_minutes": _positive_int(owner, "timeout_minutes", entry["timeout_minutes"]),
@@ -544,27 +581,38 @@ def resolve_worker(
         deny.append(str(path if path.is_absolute() else root / path))
     grants = write_paths(root, deny, runtime["extra_write_paths"], relative=True)
     refuse_venv_writes(venv_dir, [cwd, *grants], root)
+    cx: dict[str, Any] = {
+        "role": role,
+        "config_path": str(CONFIG if config_path is None else config_path),
+        "command": list(runtime["codex_command"]),
+        "home": str(home),
+        "export_home": runtime["codex_home"] is not None,
+        "permission_profile": runtime["permission_profile"],
+        "windows_sandbox": runtime["windows_sandbox"],
+        "deny": list(dict.fromkeys(deny)),
+        "write": grants,
+        "project_root": str(root.resolve()),
+        "web_search": settings["web_search"],
+        "scratch": str(scratch),
+        "scratch_root": str(scratch_root),
+        "scratch_owner": name,
+        "venv_dir": str(venv_dir),
+        "check_timeout_seconds": runtime["check_timeout_seconds"],
+        "env_allow": list(runtime["env_allow"]),
+        "timeout_minutes": settings["timeout_minutes"],
+        "disabled_features": runtime["disabled_features"],
+        "tested_codex_version": runtime["tested_codex_version"],
+        "hooks": runtime["hooks"],
+        "hook_allowed_tools": settings["hook_allowed_tools"],
+        "hook_id": uuid.uuid4().hex,
+    }
+    try:
+        hook_module().image_destination(cx, "validation", "validation.png")
+        cx["hook_table"] = hook_module().declaration(cx, cwd, venv_layout(venv_dir)[1])
+    except (ValueError, OSError) as exc:
+        refuse(f"Codex host hooks: {exc}")
     return (
-        {
-            "role": role,
-            "config_path": str(CONFIG if config_path is None else config_path),
-            "command": list(runtime["codex_command"]),
-            "home": str(home),
-            "export_home": runtime["codex_home"] is not None,
-            "permission_profile": runtime["permission_profile"],
-            "windows_sandbox": runtime["windows_sandbox"],
-            "deny": list(dict.fromkeys(deny)),
-            "write": grants,
-            "project_root": str(root.resolve()),
-            "web_search": settings["web_search"],
-            "scratch": str(scratch),
-            "scratch_root": str(scratch_root),
-            "scratch_owner": name,
-            "venv_dir": str(venv_dir),
-            "check_timeout_seconds": runtime["check_timeout_seconds"],
-            "env_allow": list(runtime["env_allow"]),
-            "timeout_minutes": settings["timeout_minutes"],
-        },
+        cx,
         settings["model"],
         settings["effort"],
     )
@@ -584,6 +632,26 @@ def stored_codex_problem(cx: object) -> str | None:
         return "codex must be an object"
     if "python_dir" in cx:
         return "codex.python_dir is obsolete"
+    if not hook_module().valid_table(cx.get("hook_table")):
+        return "codex.hook_table is missing or incompatible"
+    try:
+        hooks = hook_module()
+        hooks.options(cx.get("hooks"))
+        hooks.names(
+            cx.get("disabled_features"), hooks.DISABLED_FEATURES, "disabled_features", "apps"
+        )
+        hooks.names(cx.get("hook_allowed_tools"), hooks.TOOLS, "hook_allowed_tools")
+        if hooks.IMAGE_TOOL in cx["hook_allowed_tools"] and cx.get("role") != "codex-image":
+            return "image tool requires the codex-image role"
+        if re.fullmatch(r"[0-9a-f]{32}", cx.get("hook_id", "")) is None:
+            return "invalid hook_id"
+        if (
+            not isinstance(cx.get("tested_codex_version"), str)
+            or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", cx["tested_codex_version"]) is None
+        ):
+            return "invalid tested_codex_version"
+    except (TypeError, ValueError):
+        return "incompatible hook/feature settings"
     text_keys = (
         "role",
         "config_path",
@@ -708,7 +776,9 @@ def _deny_only(value: object) -> bool:
     return value == "deny"
 
 
-def check_override(item: str, write_grants: Sequence[str] = ()) -> tuple[str, str]:
+def check_override(
+    item: str, write_grants: Sequence[str] = (), hooks_table: str | None = None
+) -> tuple[str, str]:
     """One `-c key=value` of the allowlist: the key must be known and the value must have its exact safe shape.
     Returns (key, value). Anything else is refused, so no equivalent spelling of a forbidden setting gets through."""
     match = OVERRIDE.match(item)
@@ -722,6 +792,12 @@ def check_override(item: str, write_grants: Sequence[str] = ()) -> tuple[str, st
         ok = item == SERVICE_TIER_PIN
     elif key == "features.fast_mode":
         ok = item == FAST_MODE_PIN
+    elif key == "features.hooks":
+        ok = value == "true"
+    elif key.startswith("features.") and key[9:] in hook_module().DISABLED_FEATURES:
+        ok = value == "false"
+    elif key == "hooks":
+        ok = hooks_table is not None and value == hooks_table
     elif key == "default_permissions":
         ok = word is not None
     elif key == "windows.sandbox":
@@ -753,7 +829,9 @@ def check_override(item: str, write_grants: Sequence[str] = ()) -> tuple[str, st
     return key, value
 
 
-def check_argv(args: Sequence[str], mode: str, write_grants: Sequence[str] = ()) -> int:
+def check_argv(
+    args: Sequence[str], mode: str, write_grants: Sequence[str] = (), hooks_table: str | None = None
+) -> int:
     """Fail-closed grammar of the arguments after the executable. `mode` is `exec`, `resume` or `sandbox`.
 
     Only the flags below are allowed (`-s`, `--sandbox`, `--dangerously-*`, `--full-auto`, `--add-dir`, `--oss`,
@@ -780,7 +858,7 @@ def check_argv(args: Sequence[str], mode: str, write_grants: Sequence[str] = ())
             )
         value = args[index + 1]
         if flag == "-c":
-            key, _ = check_override(value, write_grants)
+            key, _ = check_override(value, write_grants, hooks_table)
             if key in keys:
                 refuse(f"refused arguments: -c {key} is given twice")
             keys[key] = value
@@ -809,6 +887,9 @@ def check_argv(args: Sequence[str], mode: str, write_grants: Sequence[str] = ())
         needed |= {
             "service_tier",
             "features.fast_mode",
+            "features.apps",
+            "features.hooks",
+            "hooks",
             "model_reasoning_effort",
             "web_search",
             "--json",
@@ -830,6 +911,12 @@ def build_command(worker: Mapping[str, Any], resume: bool, result_file: Path) ->
     """`codex exec` (or `exec resume <thread>`) for one turn; the prompt comes on stdin (`-`)."""
     require_worker(worker)
     cx = worker["codex"]
+    hooks = hook_module()
+    try:
+        table = hooks.declaration(cx, Path(worker["cwd"]), venv_layout(Path(cx["venv_dir"]))[1])
+    except (ValueError, OSError) as exc:
+        refuse(f"Codex host hooks: {exc}")
+    hook_value = hooks.toml(table)
     prefix = list(cx["command"])
     check_prefix(prefix)
     args = ["exec"]
@@ -846,11 +933,14 @@ def build_command(worker: Mapping[str, Any], resume: bool, result_file: Path) ->
         f"web_search={toml_string(cx['web_search'])}",
         SERVICE_TIER_PIN,
         FAST_MODE_PIN,
+        *(f"features.{feature}=false" for feature in cx["disabled_features"]),
+        "features.hooks=true",
+        "hooks=" + hook_value,
     ]:
         args += ["-c", item]
     args += ["-o", str(result_file)]
     args += [thread, "-"] if resume else ["-"]
-    check_argv(args, "resume" if resume else "exec", cx["write"])
+    check_argv(args, "resume" if resume else "exec", cx["write"], hook_value)
     return [*prefix, *args]
 
 
