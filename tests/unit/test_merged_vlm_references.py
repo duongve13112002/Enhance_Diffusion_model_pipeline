@@ -453,7 +453,7 @@ FORGERIES = {
     "no route": _mutate_top(route=None),
     "unknown route": _mutate_top(route="gemini"),
     "no render digest": _mutate_top(render_sha256=None),
-    "other contract version": _mutate_top(contract_version="merged-vlm-v2"),
+    "other contract version": _mutate_top(contract_version="merged-vlm-v1"),
     "short digest": _mutate_top(request_sha256="abc"),
     "reason bound of zero": _mutate_top(max_reason_characters=0),
     "extra key": _extra_key,

@@ -45,6 +45,8 @@ from image_correction.requirement_ledger import RequirementLedger
 
 # Protocol-bound: the object text a judge question carries; the number is the only variable part.
 _QUESTION_TEXT: Final = "image number {index}"
+# Protocol-bound closed reason: a stated number that names no attached image.
+IMAGE_INDEX_UNBOUND: Final = "image_reference_index_unbound"
 
 
 class EnhancerImageReference(BaseModel):
@@ -82,7 +84,7 @@ def image_reference_problem(
     if problem is not None:
         return f"image_reference_{problem}"
     if index < 1 or index > attached_images:
-        return "image_reference_index_unbound"
+        return IMAGE_INDEX_UNBOUND
     return None
 
 
@@ -192,6 +194,7 @@ def run_image_reader(
 
 
 __all__ = [
+    "IMAGE_INDEX_UNBOUND",
     "EnhancerImageReference",
     "ImageReading",
     "image_reader_questions",

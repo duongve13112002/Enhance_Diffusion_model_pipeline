@@ -49,6 +49,8 @@ class MergedVlmDouble:
     malformed_kind: MalformedKind = "not_json"
     prompt: str | None = None
     plan: Mapping[str, Any] | None = None
+    # The image numbers the double's prompt states (entries of ``{index, quote}``); none by default.
+    image_references: Sequence[Mapping[str, Any]] = ()
     calls: int = 0
     requests: list[RenderedMergedRequest] = field(default_factory=list)
 
@@ -117,6 +119,7 @@ class MergedVlmDouble:
             for concept_id in request.concept_ids
         ]
         payload["prompt"] = self.prompt if self.prompt is not None else request.original.raw_content
+        payload["image_references"] = [dict(item) for item in self.image_references]
         return payload
 
     def _corrupt(self, payload: dict[str, Any]) -> str:

@@ -429,6 +429,7 @@ IMPLEMENTATION_FILES = (
     "reply_failure_evidence.py",
     "fold_order_check.py",
     "fold_order_types.py",
+    "image_references.py",
     "language_fields.py",
     "requirement_ledger.py",
     "requirement_planner.py",

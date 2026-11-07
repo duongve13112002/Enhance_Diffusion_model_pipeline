@@ -30,10 +30,20 @@ from tests.unit.test_language_fields_image_carrier import _ledger_with
 from tests.unit.test_language_fields_runtime import invocation
 
 JUDGE_ON = ImageReaderSettings(
-    mode="judge", role="audit", require_different_model=False, timeout_seconds=4.5, max_calls=1
+    mode="judge",
+    provider_id="local",
+    role="audit",
+    require_different_model=False,
+    timeout_seconds=4.5,
+    max_calls=1,
 )
 JUDGE_OFF = ImageReaderSettings(
-    mode="off", role="audit", require_different_model=False, timeout_seconds=4.5, max_calls=1
+    mode="off",
+    provider_id="local",
+    role="audit",
+    require_different_model=False,
+    timeout_seconds=4.5,
+    max_calls=1,
 )
 
 
@@ -272,6 +282,7 @@ def test_a_failed_call_is_retried_only_up_to_the_profiles_call_cap(
 ) -> None:
     settings = ImageReaderSettings(
         mode="judge",
+        provider_id="local",
         role="audit",
         require_different_model=False,
         timeout_seconds=1.0,

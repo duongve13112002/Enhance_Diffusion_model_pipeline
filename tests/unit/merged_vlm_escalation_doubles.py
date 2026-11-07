@@ -97,6 +97,7 @@ def reply_for_payload(
         for item in request["concepts"]
     ]
     payload["prompt"] = prompt if prompt is not None else request["prompt"]
+    payload["image_references"] = []
     return json.dumps(payload, ensure_ascii=False)
 
 

@@ -9,7 +9,7 @@ import asyncio
 import hashlib
 import json
 import unicodedata
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -63,6 +63,7 @@ LIMITS = LedgerExtractionLimits(
     min_blocking_uncovered_run_units=1,
     max_uncovered_unit_fraction=0.34,
     max_response_bytes=65536,
+    image_reference_max_quote_characters=64,
 )
 
 
@@ -218,8 +219,17 @@ class Harness:
         )
 
 
-def rewrite(prompt: str) -> str:
-    return json.dumps({"prompt": prompt})
+def rewrite(prompt: str, image_references: Sequence[tuple[int, str]] = ()) -> str:
+    """A labelled enhancer reply double: the rewrite and the image numbers the model states."""
+
+    return json.dumps(
+        {
+            "prompt": prompt,
+            "image_references": [
+                {"index": index, "quote": quote} for index, quote in image_references
+            ],
+        }
+    )
 
 
 # R-188: the configured mode decides; nothing in a request can change it.

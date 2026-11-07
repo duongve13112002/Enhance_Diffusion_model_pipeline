@@ -355,6 +355,7 @@ def settings_with(**fields: Any) -> RequirementPlannerSettings:
 
 JUDGE = {
     "mode": "judge",
+    "provider_id": "local",
     "role": "audit",
     "require_different_model": False,
     "timeout_seconds": 7.5,

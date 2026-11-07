@@ -175,6 +175,7 @@ class MergedCallResult:
             parsed.plan != reply.plan
             or parsed.judgements != reply.judgements
             or parsed.prompt != reply.prompt
+            or parsed.image_references != reply.image_references
             or parsed.sha256 != reply.sha256
         ):
             raise ValueError("the accepted reply differs from its stored text")

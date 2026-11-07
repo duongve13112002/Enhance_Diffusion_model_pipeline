@@ -953,6 +953,7 @@ def test_a_decomposed_excerpt_is_judged_the_same_on_both_routes() -> None:
                     for name in request.concept_ids
                 ],
                 "prompt": request.original.raw_content,
+                "image_references": [],
             },
             ensure_ascii=False,
         )

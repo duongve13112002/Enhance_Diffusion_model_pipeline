@@ -1208,6 +1208,11 @@ class ProductionGenerationStages:
                         merged_structured_only=(
                             True if self._merged is None else self._merged.structured_only
                         ),
+                        merged_image_references=(
+                            None
+                            if not merged_rewrite or plan.merged is None
+                            else plan.merged.candidate_image_references
+                        ),
                     )
             finally:
                 ENHANCEMENT_TIMING_SINK.reset(token)

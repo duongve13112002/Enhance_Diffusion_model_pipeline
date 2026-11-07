@@ -123,8 +123,19 @@ def test_reply_schema_is_projected_per_request() -> None:
     without = project_merged_reply_schema(request(plan_required=False))
     with_plan = project_merged_reply_schema(request(plan_required=True))
 
-    assert list(without["properties"]) == ["contract_version", "concepts", "prompt"]
-    assert list(with_plan["properties"]) == ["contract_version", "plan", "concepts", "prompt"]
+    assert list(without["properties"]) == [
+        "contract_version",
+        "concepts",
+        "prompt",
+        "image_references",
+    ]
+    assert list(with_plan["properties"]) == [
+        "contract_version",
+        "plan",
+        "concepts",
+        "prompt",
+        "image_references",
+    ]
     assert with_plan["required"] == list(with_plan["properties"])
     plan = with_plan["properties"]["plan"]
     assert plan["required"] == ["requirements", "non_visual"]
@@ -246,8 +257,8 @@ def test_wire_level_refusals() -> None:
     req = request(plan_required=False)
     good = json.dumps(reply_for(req))
     duplicate = good.replace(
-        '"contract_version": "merged-vlm-v1"',
-        '"contract_version": "merged-vlm-v1", "contract_version": "merged-vlm-v1"',
+        '"contract_version": "merged-vlm-v2"',
+        '"contract_version": "merged-vlm-v2", "contract_version": "merged-vlm-v2"',
     )
     cases = {
         "duplicate key": (duplicate, "not_json"),
@@ -292,11 +303,46 @@ def test_reason_prompt_and_entry_checks() -> None:
     assert refused(lambda p: p.update(prompt="a\x00b")) == "prompt_invalid"
     assert refused(lambda p: p.update(prompt=["x"])) == "prompt_invalid"
     assert refused(lambda p: p.pop("prompt")) == "reply_keys"
+    assert refused(lambda p: p.pop("image_references")) == "reply_keys"
     assert refused(lambda p: p.update(contract_version=1)) == "contract_version"
     ok = json.loads(json.dumps(base))
     ok["prompt"] = "line one\n\tline two"
     ok["concepts"][0]["reason"] = "x" * 60
     assert validate_merged_payload(ok, req, reply_sha256="0" * 64).prompt == ok["prompt"]
+
+
+def test_the_stated_image_references_are_exact_index_and_quote_entries() -> None:
+    req = request(plan_required=False)
+    base = reply_for(req)
+    assert base["image_references"] == []
+
+    def refused(change: Any) -> str:
+        payload = json.loads(json.dumps(base))
+        change(payload)
+        with pytest.raises(MergedReplyError) as caught:
+            validate_merged_payload(payload, req, reply_sha256="0" * 64)
+        return caught.value.code
+
+    good = {"index": 2, "quote": "ảnh thứ hai"}
+    for bad in (
+        None,
+        {},
+        "x",
+        [None],
+        [{"index": 2}],
+        [{"quote": "q"}],
+        [{**good, "extra": 1}],
+        [{"index": "2", "quote": "q"}],
+        [{"index": True, "quote": "q"}],
+        [{"index": 0, "quote": "q"}],
+        [{"index": 2, "quote": 5}],
+    ):
+        code = refused(lambda p, bad=bad: p.update(image_references=bad))
+        assert code == "image_references_invalid"
+    payload = json.loads(json.dumps(base))
+    payload["image_references"] = [good]
+    reply = validate_merged_payload(payload, req, reply_sha256="0" * 64)
+    assert [(item.index, item.quote) for item in reply.image_references] == [(2, "ảnh thứ hai")]
 
 
 def test_plan_goes_through_the_planner_payload_model() -> None:
@@ -423,6 +469,7 @@ def test_validator_accepts_iff_the_id_set_is_exact(ids: list[str]) -> None:
         "contract_version": MERGED_VLM_CONTRACT_VERSION,
         "concepts": [_entry(item) for item in ids],
         "prompt": "p",
+        "image_references": [],
     }
     exact = sorted(ids) == sorted(IDS)
     try:
@@ -447,6 +494,7 @@ def test_final_equals_wanted_and_not_rule_excluded(
         "contract_version": MERGED_VLM_CONTRACT_VERSION,
         "concepts": [_entry(item, by_id[item]) for item in order],
         "prompt": "p",
+        "image_references": [],
     }
     reply = validate_merged_payload(payload, HYPOTHESIS_REQUEST, reply_sha256="0" * 64)
     rule_excluded = {item for item, flag in zip(IDS, rules, strict=True) if flag}
@@ -469,7 +517,7 @@ JSON_VALUES = st.recursive(
     ),
     max_leaves=8,
 )
-REPLY_KEYS = ("contract_version", "plan", "concepts", "prompt", "note")
+REPLY_KEYS = ("contract_version", "plan", "concepts", "prompt", "image_references", "note")
 
 
 @given(
@@ -706,6 +754,7 @@ def test_ordinary_letters_of_any_language_pass_every_text_check() -> None:
         "contract_version": MERGED_VLM_CONTRACT_VERSION,
         "concepts": [{"concept_id": "ok", "reason": "Không 不要 ñ é", "verdict": "wanted"}],
         "prompt": text,
+        "image_references": [],
     }
     reply = validate_merged_payload(payload, req, reply_sha256="0" * 64)
     assert reply.prompt == text
@@ -736,6 +785,7 @@ def test_the_rule_net_input_must_be_a_set_of_ids() -> None:
             "contract_version": MERGED_VLM_CONTRACT_VERSION,
             "concepts": [_entry("a")],
             "prompt": "p",
+            "image_references": [],
         },
         req,
         reply_sha256="0" * 64,
@@ -818,6 +868,7 @@ def test_any_text_in_a_reply_field_is_accepted_or_refused_with_a_closed_code(
             *(_entry(item) for item in IDS),
         ],
         "prompt": prompt,
+        "image_references": [],
     }
     # Both the escaped and the raw spelling of the text reach the parser.
     for ascii_only in (True, False):

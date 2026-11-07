@@ -33,7 +33,6 @@ import asyncio
 import hashlib
 import json
 import math
-import re
 import time
 import unicodedata
 from collections import Counter
@@ -54,6 +53,11 @@ from .gemini_vlm_settings import (
     GEMINI_ENHANCEMENT_STAGE,
     GEMINI_VLM_RUNTIME_REVISION,
     GEMINI_VLM_STAGE_MODES,
+)
+from .image_references import (
+    IMAGE_INDEX_UNBOUND,
+    EnhancerImageReference,
+    image_references_problem,
 )
 from .language_fields import attach_language_record, refuse_ignored_fields
 from .prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
@@ -101,98 +105,6 @@ _ADDABLE_KINDS: Final = frozenset(
 _BOUND_ADDITIONS: Final = frozenset(
     {RequirementKind.ATTRIBUTE, RequirementKind.RELATION, RequirementKind.EVENT}
 )
-# Protocol-bound number vocabulary of the enhancer-only index-phrase refusal (see
-# ``enhancer_image_indexes``): English cardinals and ordinals, Vietnamese cardinals after
-# "thứ", and CJK numerals after "第".
-_EN_CARDINALS: Final = (
-    "one",
-    "two",
-    "three",
-    "four",
-    "five",
-    "six",
-    "seven",
-    "eight",
-    "nine",
-    "ten",
-    "eleven",
-    "twelve",
-)
-_EN_ORDINALS: Final = (
-    "first",
-    "second",
-    "third",
-    "fourth",
-    "fifth",
-    "sixth",
-    "seventh",
-    "eighth",
-    "ninth",
-    "tenth",
-    "eleventh",
-    "twelfth",
-)
-_VI_CARDINALS: Final = ("một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín", "mười")
-_CJK_NUMERALS: Final = "一二三四五六七八九十"
-_NUMBER_VALUES: Final[dict[str, int]] = {
-    **{word: number for number, word in enumerate(_EN_CARDINALS, start=1)},
-    **{word: number for number, word in enumerate(_EN_ORDINALS, start=1)},
-    **{word: number for number, word in enumerate(_VI_CARDINALS, start=1)},
-    **{char: number for number, char in enumerate(_CJK_NUMERALS, start=1)},
-    "两": 2,
-    "兩": 2,
-}
-
-
-def _words(*groups: Sequence[str]) -> str:
-    return "|".join(sorted({word for group in groups for word in group}, key=len, reverse=True))
-
-
-_LATIN_NOUN: Final = (
-    r"(?:images?|imgs?|pictures?|pics?|photos?|photographs?|references?|hình ảnh|hình|ảnh)"
-)
-_CJK_NOUN: Final = r"(?:图片|圖片|图|圖|照片|画像|写真|사진)"
-_INDEX_PHRASES: Final = (
-    # noun then number: "image two", "image-1", "photo 1", "ảnh 1", "reference #3"
-    re.compile(
-        rf"(?<!\w){_LATIN_NOUN}[\s\-_#:]*(?:no\.?\s*)?"
-        rf"(?P<n>\d{{1,9}}|{_words(_EN_CARDINALS, _EN_ORDINALS)})(?!\w)"
-    ),
-    # ordinal then noun: "the first image", "2nd picture"
-    re.compile(
-        rf"(?<!\w)(?P<n>{_words(_EN_ORDINALS)}|\d{{1,9}}(?=(?:st|nd|rd|th)))(?:st|nd|rd|th)?"
-        rf"[\s\-_]*{_LATIN_NOUN}(?!\w)"
-    ),
-    # Vietnamese ordinal: "ảnh thứ hai", "hình thứ 2"
-    re.compile(
-        rf"(?<!\w)(?:hình ảnh|hình|ảnh)\s+thứ\s+(?P<n>\d{{1,9}}|{_words(_VI_CARDINALS)})(?!\w)"
-    ),
-    # CJK noun then digits: "图1", "照片 2"
-    re.compile(rf"{_CJK_NOUN}\s*(?P<n>\d{{1,9}})"),
-    # CJK ordinal: "第2张图", "第三幅图片"
-    re.compile(rf"第\s*(?P<n>\d{{1,9}}|[{_CJK_NUMERALS}两兩])\s*[张張幅个個枚]?\s*{_CJK_NOUN}"),
-)
-
-
-def enhancer_image_indexes(text: str) -> tuple[int, ...]:
-    """Return the sorted distinct reference indexes ``text`` names, by either grammar.
-
-    The compiler's grammar (``prompt_image_indexes``, shared with correction and left
-    unchanged) knows the digit forms of four English nouns. A generation rewrite is also
-    refused when it phrases a reference differently: ``image two``, ``image-1``,
-    ``photo 1``, ``the first picture``, ``2nd image``, ``ảnh 1``, ``hình thứ hai``,
-    ``图1`` and ``第三张图``. Text is NFKC-normalized (so fullwidth digits count), stripped
-    of format characters and case-folded first. The wider grammar errs toward refusal:
-    a plain prompt that merely contains such a phrase falls back to the plain prompt.
-    """
-    normalized = unicodedata.normalize("NFKC", text)
-    visible = "".join(char for char in normalized if unicodedata.category(char) != "Cf").casefold()
-    indexes = set(prompt_image_indexes(text))
-    for pattern in _INDEX_PHRASES:
-        for match in pattern.finditer(visible):
-            token = match.group("n")
-            indexes.add(int(token) if token.isdigit() else _NUMBER_VALUES[token])
-    return tuple(sorted(indexes))
 
 
 # Protocol-bound request-stage labels recorded by the VLM evidence sink.
@@ -241,6 +153,7 @@ _LOCAL_MODEL_FAILURE_REASONS = frozenset(
         "refused_unexpected_reasoning_output",
         "generator_token_budget_overflow",
         "candidate_image_index_unbound",
+        "candidate_image_reference_invalid",
         "candidate_contains_image_index",
         "candidate_prompt_invalid",
         "candidate_verification_invalid_json",
@@ -316,8 +229,16 @@ def _finite_seconds(value: Any) -> float | None:
 
 
 class EnhancementOutput(BaseModel):
+    """The enhancer's reply: the rewrite and every image number the model says it names.
+
+    ``image_references`` is required in every ``language_fields`` mode (one wire). The code reads
+    no number word: a number is accepted only as the model's own statement with a quote that
+    ``image_references_problem`` checks structurally.
+    """
+
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     prompt: StrictStr
+    image_references: tuple[EnhancerImageReference, ...]
 
 
 class GeneratorPromptBudget(Protocol):
@@ -346,7 +267,10 @@ class LedgerExtractionLimits:
     min_blocking_uncovered_run_units: int
     max_uncovered_unit_fraction: float
     max_response_bytes: int
-    # ``requirement_planner.language_fields.max_quote_characters`` under ``required``, else None.
+    # ``requirement_planner.language_fields.max_quote_characters`` in every mode: the bound of the
+    # quote that backs an image number the rewrite states (``image_references``, one wire).
+    image_reference_max_quote_characters: int
+    # The same bound under ``required`` only, else None.
     # When set, the candidate extraction asks for the language fields (prompt V23) and the
     # candidate ledger carries the same record the planner's ledger does.
     language_fields_max_quote_characters: int | None = None
@@ -355,6 +279,9 @@ class LedgerExtractionLimits:
         bound = self.language_fields_max_quote_characters
         if bound is not None and (type(bound) is not int or bound < 1):
             raise ValueError("language_fields_max_quote_characters must be a positive integer")
+        quote_bound = self.image_reference_max_quote_characters
+        if type(quote_bound) is not int or quote_bound < 1:
+            raise ValueError("image_reference_max_quote_characters must be a positive integer")
 
 
 def original_ledger_refusal(original: str, ledger: RequirementLedger) -> str | None:
@@ -570,15 +497,50 @@ def ledger_added_details(
     return tuple(sorted((_values(candidate) - _values(original)).elements()))
 
 
-def image_index_refusal(text: str, reference_count: int, *, subject: str) -> str | None:
-    """Refuse an image index token in a prompt that the code will tag with its own roster.
+def stated_image_indexes(
+    text: str, references: Sequence[EnhancerImageReference] = ()
+) -> tuple[int, ...]:
+    """The sorted distinct image numbers a text names: the code's own tag styles plus the
+    numbers the model stated (``image_references``). No number word is read here.
+    """
+    return tuple(
+        sorted({*prompt_image_indexes(text), *(reference.index for reference in references)})
+    )
+
+
+def image_index_refusal(
+    text: str,
+    reference_count: int,
+    *,
+    subject: str,
+    references: Sequence[EnhancerImageReference] = (),
+    max_quote_characters: int | None = None,
+) -> str | None:
+    """Refuse an image index in a prompt that the code will tag with its own roster.
 
     The reference roster compiler is the only source of index tokens, so a prompt that
-    already names an index would duplicate or contradict it. ``image_index_unbound`` marks
-    a token that names no supplied reference at all (``reference_count`` is how many
-    exist); ``contains_image_index`` a token that would collide with the roster.
+    already names an index would duplicate or contradict it. The index comes from the
+    compiler's tag styles (``prompt_image_indexes``) and from ``references``, the numbers
+    the model stated for its own rewrite; a caller prompt or an original has no model
+    statement and passes none. Every stated reference is machine-checked first
+    (``image_references_problem``): a claim that fails the check is refused as
+    ``image_reference_invalid`` and recorded as unreliable. ``image_index_unbound`` marks a
+    number that names no supplied reference at all (``reference_count`` is how many exist);
+    ``contains_image_index`` a number that would collide with the roster. A model that states
+    nothing for a prose reference is accepted as stated (a recorded residual).
     """
-    indexes = enhancer_image_indexes(text)
+    if references:
+        if max_quote_characters is None:
+            raise ValueError("stated image references need max_quote_characters")
+        problem = image_references_problem(
+            text,
+            tuple(references),
+            attached_images=reference_count,
+            max_quote_characters=max_quote_characters,
+        )
+        if problem not in (None, IMAGE_INDEX_UNBOUND):
+            return f"{subject}_image_reference_invalid"
+    indexes = stated_image_indexes(text, references)
     if not indexes:
         return None
     if any(index < 1 or index > reference_count for index in indexes):
@@ -604,7 +566,7 @@ def _reference_refusal(
     if len({item.image_id for item in supplied}) != len(supplied):
         return "reference_images_duplicate"
     # The role reads each label, so a label naming an index would teach it a token.
-    if any(enhancer_image_indexes(item.label) for item in sent):
+    if any(prompt_image_indexes(item.label) for item in sent):
         return "reference_label_contains_image_index"
     return None
 
@@ -1021,6 +983,7 @@ class PromptEnhancer:
                 min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,
                 max_uncovered_unit_fraction=planner.max_uncovered_unit_fraction,
                 max_response_bytes=planner.max_response_bytes,
+                image_reference_max_quote_characters=planner.language_fields.max_quote_characters,
                 language_fields_max_quote_characters=(
                     planner.language_fields.max_quote_characters
                     if planner.language_fields.mode == "required"
@@ -1165,6 +1128,7 @@ class PromptEnhancer:
         escalation_job_id: str | None = None,
         merged_candidate: str | None = None,
         merged_structured_only: bool = True,
+        merged_image_references: tuple[EnhancerImageReference, ...] | None = None,
     ) -> EnhancementResult:
         """Resolve the prompt to generate from; a failure is a recorded plain-prompt fallback.
 
@@ -1175,6 +1139,9 @@ class PromptEnhancer:
         structured ledger cannot cover is checked by one planner-style call on this enhancer's
         own lease. The caller decides whether the configured mode admits a merged candidate
         (the pipeline stages do), and no Claude escalation applies (that is the merged role's).
+        ``merged_image_references`` is the list of image numbers the merged reply stated for that
+        candidate (required with ``merged_candidate``, refused otherwise): it is machine-checked
+        like the rewrite's own list.
 
         ``escalation_job_id`` names the job whose Claude escalation budget and failure
         window this call shares with every other role (decision 236). An enhancer with
@@ -1255,6 +1222,8 @@ class PromptEnhancer:
 
         caller_modes = _GENERATION_CALLER_MODES if generation is not None else {"caller_supplied"}
         merged = merged_candidate is not None
+        if merged != (merged_image_references is not None):
+            raise ValueError("merged_image_references go with a merged candidate and only with it")
         if merged:
             if generation is None or supplied is not None:
                 raise ValueError(
@@ -1290,7 +1259,7 @@ class PromptEnhancer:
                     supplied, len(supplied_references), subject="candidate"
                 )
                 if refusal is not None:
-                    lineage["image_index_tokens"] = list(enhancer_image_indexes(supplied))
+                    lineage["image_index_tokens"] = list(stated_image_indexes(supplied))
                     return result(refusal)
             if budget is not None:
                 reason = self._budget_refusal(budget, supplied, generator_identity, generator_limit)
@@ -1320,7 +1289,7 @@ class PromptEnhancer:
                 original, len(supplied_references), subject="original_prompt"
             )
             if refusal is not None:
-                lineage["image_index_tokens"] = list(enhancer_image_indexes(original))
+                lineage["image_index_tokens"] = list(stated_image_indexes(original))
                 return result(refusal)
             sent_references = supplied_references[: generation.max_reference_images]
             refusal = _reference_refusal(supplied_references, sent_references)
@@ -1351,6 +1320,7 @@ class PromptEnhancer:
             "references": sent_references,
             "reference_count": len(supplied_references),
             "compose": compose,
+            "image_references": merged_image_references or (),
         }
         # Decision 236. Lineage top level always describes the attempt whose result is
         # returned (the local one when every attempt failed); ``escalation`` keeps the other.
@@ -1723,6 +1693,7 @@ class PromptEnhancer:
         references: Sequence[InlineImageAttachment],
         reference_count: int,
         compose: Callable[[str], str] | None,
+        image_references: tuple[EnhancerImageReference, ...] = (),
         timing: dict[str, Any] | None = None,
         structured_only: bool = False,
         recheck: dict[str, Any] | None = None,
@@ -1762,12 +1733,24 @@ class PromptEnhancer:
                 EnhancementOutput, raw.content, max_depth=MAX_STORED_JSON_DEPTH
             )
             candidate = output.prompt
+            image_references = output.image_references
             lineage["candidate_prompt_sha256"] = hashlib.sha256(candidate.encode()).hexdigest()
         if generation is not None:
-            # Before any ledger call: the code roster is the only source of index tokens.
-            refusal = image_index_refusal(candidate, reference_count, subject="candidate")
+            # Before any ledger call: the code roster is the only source of index tokens. The
+            # numbers the model stated for this candidate are machine-checked, never read from
+            # words.
+            assert self._limits is not None
+            refusal = image_index_refusal(
+                candidate,
+                reference_count,
+                subject="candidate",
+                references=image_references,
+                max_quote_characters=self._limits.image_reference_max_quote_characters,
+            )
             if refusal is not None:
-                lineage["image_index_tokens"] = list(enhancer_image_indexes(candidate))
+                lineage["image_index_tokens"] = list(
+                    stated_image_indexes(candidate, image_references)
+                )
                 return None, refusal
         refusal = self._budget_refusal(budget, candidate, generator_identity, generator_limit)
         if refusal is not None:

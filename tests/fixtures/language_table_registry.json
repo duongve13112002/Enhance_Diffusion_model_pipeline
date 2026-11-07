@@ -1038,27 +1038,6 @@
    "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
   },
   {
-   "file": "src/image_correction/prompt_enhancement.py",
-   "name": "_EN_CARDINALS",
-   "class": "residual-count",
-   "entries": 12,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
-   "file": "src/image_correction/prompt_enhancement.py",
-   "name": "_EN_ORDINALS",
-   "class": "residual-image-index",
-   "entries": 12,
-   "reason": "Natural-language image noun/deixis/ordinal lexicon (consumer A5/B2); removed in S4."
-  },
-  {
-   "file": "src/image_correction/prompt_enhancement.py",
-   "name": "_VI_CARDINALS",
-   "class": "residual-count",
-   "entries": 10,
-   "reason": "Natural-language numeral/count/unit/ordinal lexicon (consumer A4/A5); removed or moved to configs/languages in S4."
-  },
-  {
    "file": "src/image_correction/prompt_segments.py",
    "name": "DECLARED_KIND_KEYS",
    "class": "protocol-bound",

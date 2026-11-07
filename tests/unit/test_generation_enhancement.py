@@ -38,7 +38,6 @@ from image_correction.prompt_enhancement import (
     REWRITE_STAGE,
     EnhancementResult,
     PromptEnhancer,
-    enhancer_image_indexes,
     image_index_refusal,
     ledger_added_details,
     ledger_additive_mismatch,
@@ -69,9 +68,9 @@ from tests.unit.test_prompt_enhancement_modes import (
 
 ROOT = Path(__file__).resolve().parents[2]
 IDS = {
-    "flux2": "PROMPT_ENHANCER_GEN_FLUX2_V01",
-    "qwen_image": "PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01",
-    "gemini": "PROMPT_ENHANCER_GEN_GEMINI_V01",
+    "flux2": "PROMPT_ENHANCER_GEN_FLUX2_V02",
+    "qwen_image": "PROMPT_ENHANCER_GEN_QWEN_IMAGE_V02",
+    "gemini": "PROMPT_ENHANCER_GEN_GEMINI_V02",
 }
 # The happy-path original has no negation and no count: additions beside either are
 # restricted (see ``_addition_scope_refusal``), so ORIGINAL (with "no hat") is used where
@@ -257,7 +256,7 @@ async def test_each_generator_family_uses_its_own_template(family: str) -> None:
     assert harness.calls[0]["system_text"] == text
     assert result.lineage["enhancer_prompt"] == {
         "prompt_id": IDS[family],
-        "revision": "V01",
+        "revision": "V02",
         "sha256": provenance.sha256,
     }
     assert result.lineage["generator_family"] == family
@@ -277,10 +276,25 @@ def test_templates_differ_and_every_one_forbids_added_counts_negations_and_index
 
 def test_unregistered_or_legacy_template_ids_are_refused() -> None:
     renderer = VlmPromptRenderer(ROOT)
-    for prompt_id in ("PROMPT_ENHANCER_V06", "PROMPT_ENHANCER_GEN_FLUX2_V02", "", "VLM_BASE_V06"):
+    for prompt_id in (
+        "PROMPT_ENHANCER_V07",
+        "PROMPT_ENHANCER_GEN_FLUX2_V01",
+        "PROMPT_ENHANCER_GEN_FLUX2_V03",
+        "",
+        "VLM_BASE_V06",
+    ):
         with pytest.raises(VlmPromptError):
             renderer.generation_enhancer_system(prompt_id)
-    assert renderer.prompt_enhancer_system()[1].prompt_id == "PROMPT_ENHANCER_V06"
+    assert renderer.prompt_enhancer_system()[1].prompt_id == "PROMPT_ENHANCER_V07"
+
+
+def test_every_enhancer_template_asks_for_the_stated_image_references() -> None:
+    renderer = VlmPromptRenderer(ROOT)
+    texts = [renderer.prompt_enhancer_system()[0]] + [
+        renderer.generation_enhancer_system(IDS[family])[0] for family in IDS
+    ]
+    for text in texts:
+        assert "image_references" in text and "index" in text and "quote" in text
 
 
 @pytest.mark.asyncio
@@ -948,8 +962,8 @@ def test_every_enhancement_setting_is_required(field: str) -> None:
             {"prompt_ids": {"flux2": IDS["flux2"], "qwen_image": IDS["qwen_image"]}},
             "every generator",
         ),
-        ({"prompt_ids": IDS | {"sdxl": "PROMPT_ENHANCER_V06"}}, "every generator"),
-        ({"prompt_ids": IDS | {"flux2": "PROMPT_ENHANCER_V06"}}, "not an approved template"),
+        ({"prompt_ids": IDS | {"sdxl": "PROMPT_ENHANCER_V07"}}, "every generator"),
+        ({"prompt_ids": IDS | {"flux2": "PROMPT_ENHANCER_V07"}}, "not an approved template"),
         ({"prompt_ids": IDS | {"flux2": IDS["qwen_image"]}}, "not an approved template"),
         ({"unknown": 1}, "Extra inputs"),
     ],
@@ -1387,113 +1401,32 @@ async def test_the_duplicate_check_covers_every_supplied_reference_not_only_thos
 
 # Attempt 2: reference phrasing beyond the compiler grammar (F5).
 
-COMPILER_BLIND_PHRASES = {
-    "the first image": 1,
-    "as in the second picture": 2,
-    "the 3rd photo": 3,
-    "image two": 2,
-    "image-1": 1,
-    "image_4": 4,
-    "photo 1": 1,
-    "pic 2": 2,
-    "Reference #3": 3,
-    "photo no. 5": 5,
-    "ảnh 1": 1,
-    "hình 2": 2,
-    "hình ảnh thứ ba": 3,
-    "ảnh thứ 2": 2,
-    "图1": 1,
-    "照片 2": 2,
-    "第三张图": 3,
-    "第2张图片": 2,
-    f"image {FULLWIDTH_TWO}": 2,
-    f"ph{ZERO_WIDTH_SPACE}oto 1": 1,
-    unicodedata.normalize("NFD", "ảnh 1"): 1,
-}
-NOT_INDEX_PHRASES = [
-    "a photograph of a fox",
-    "two images of foxes",
-    "a red fox image",
-    "imagery 2",
-    "fox pics",
-    "cảnh 2 người",
-    "the first fox",
-    "a second fox",
-]
-
-
-@pytest.mark.parametrize("phrase", sorted(COMPILER_BLIND_PHRASES))
-def test_reference_phrasing_beyond_the_compiler_grammar_is_an_index(phrase: str) -> None:
-    number = COMPILER_BLIND_PHRASES[phrase]
-    assert enhancer_image_indexes(f"a red fox, {phrase}, twilight") == (number,)
-    assert image_index_refusal(f"fox {phrase}", 9, subject="candidate") == (
-        "candidate_contains_image_index"
-    )
-    assert image_index_refusal(f"fox {phrase}", 0, subject="candidate") == (
-        "candidate_image_index_unbound"
-    )
-
-
-@pytest.mark.parametrize("phrase", NOT_INDEX_PHRASES)
-def test_ordinary_prose_is_not_an_index(phrase: str) -> None:
-    assert enhancer_image_indexes(phrase) == ()
-    assert image_index_refusal(phrase, 3, subject="candidate") is None
-
-
-def test_the_shared_compiler_grammar_that_correction_uses_is_unchanged() -> None:
-    from image_correction.reference_prompt_compiler import prompt_image_indexes
-
-    for phrase in ("the first image", "image two", "photo 1", "ảnh 1", "图1", "image-1"):
-        assert prompt_image_indexes(phrase) == (), phrase
-    assert prompt_image_indexes("image 2, <image3>") == (2, 3)
-    assert enhancer_image_indexes("image 2, <image3>") == (2, 3)
-
-
-@given(
-    st.sampled_from(sorted(COMPILER_BLIND_PHRASES)),
-    WORDS,
-    st.sampled_from(["", " ", "\n"]),
-)
-def test_property_a_blind_phrase_is_refused_wherever_it_sits(
-    phrase: str, word: str, spacer: str
-) -> None:
-    text = f"a {word} fox,{spacer}{phrase}{spacer} in the snow"
-    assert enhancer_image_indexes(text) == (COMPILER_BLIND_PHRASES[phrase],)
-    assert enhancer_image_indexes(f"a {word} fox in the snow") == ()
+# Batch 6: the code reads no number word. The code's own tag styles (above) are the only text
+# grammar; every other phrasing reaches the code only as the model's own ``image_references``
+# statement (the multilingual cases are in ``test_enhancer_image_references.py``).
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "candidate",
-    [
-        "a red fox, twilight, a collar as in the second picture",
-        "a red fox, twilight, collar of ảnh 1",
-        "a red fox, twilight, 图1 collar",
-    ],
-)
-async def test_a_vlm_candidate_with_wider_phrasing_is_refused_before_any_ledger_call(
-    candidate: str,
-) -> None:
-    harness = GenHarness({REWRITE_STAGE: [rewrite(candidate)]})
+async def test_a_stated_reference_refuses_the_candidate_before_any_ledger_call() -> None:
+    candidate = "a red fox, twilight, a collar as in the second picture"
+    reply = rewrite(candidate, [(2, "the second picture")])
+    harness = GenHarness({REWRITE_STAGE: [reply]})
     result = await harness.run(references=(attachment(1), attachment(2)))
     assert result.enhanced_prompt is None
-    assert result.lineage["reason"] in {
-        "candidate_contains_image_index",
-        "candidate_image_index_unbound",
-    }
-    assert result.lineage["image_index_tokens"]
+    assert result.lineage["reason"] == "candidate_contains_image_index"
+    assert result.lineage["image_index_tokens"] == [2]
     assert [call["stage"] for call in harness.calls] == [REWRITE_STAGE]
 
 
 @pytest.mark.asyncio
-async def test_wider_phrasing_in_a_trusted_prompt_a_label_or_the_original_is_refused() -> None:
+async def test_a_label_a_trusted_prompt_and_the_original_are_read_by_tag_styles_only() -> None:
     harness = GenHarness(mode="caller_or_vlm")
-    trusted = await harness.run(supplied="a fox like the first image", references=(attachment(1),))
+    trusted = await harness.run(supplied="a fox like <image1>", references=(attachment(1),))
     assert trusted.lineage["reason"] == "candidate_contains_image_index"
-    label = await harness.run(references=(attachment(1, "REFERENCE:photo 2"),))
+    label = await harness.run(references=(attachment(1, "REFERENCE:photo <image2>"),))
     assert label.lineage["reason"] == "reference_label_contains_image_index"
-    original = "a fox like image two"
-    ledger = trusted_ledger(original, (("entity", "fox"), ("attribute", "a fox like image two")))
+    original = "a fox like image 9"
+    ledger = trusted_ledger(original, (("entity", "fox"), ("attribute", "a fox like image 9")))
     plain = await harness.run(original, ledger=ledger)
     assert plain.lineage["reason"] == "original_prompt_image_index_unbound"
     assert harness.calls == [] and harness.entered == 0
@@ -1556,7 +1489,7 @@ PREMORTEM_TABLE: dict[str, str] = {
     "ATK-ENH-NEG-01": "test_property_negations_are_never_added_dropped_or_swapped",
     "ATK-ENH-NEG-02": "test_an_addition_beside_a_negation_or_a_count_is_refused_by_the_ledger",
     "ATK-ENH-NEG-03": "test_an_addition_beside_a_negation_or_a_count_is_refused_by_the_ledger",
-    "ATK-ENH-ID-01": "test_a_vlm_candidate_with_wider_phrasing_is_refused_before_any_ledger_call",
+    "ATK-ENH-ID-01": "test_a_stated_reference_refuses_the_candidate_before_any_ledger_call",
     "ATK-ENH-ID-02": "test_a_swapped_binding_is_refused_even_when_every_value_is_equal",
     "ATK-ENH-ID-03": "rejected: acceptance is GEN-SELECT-ACCEPT; here the lineage keeps "
     "original_ledger_sha256 and labels additions mandatory=false "

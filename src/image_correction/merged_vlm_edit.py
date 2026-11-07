@@ -379,7 +379,9 @@ class MergedEditPlanner:
             min_span_bytes=self._leak_min_span_bytes,
         ):
             return refused(REFERENCE_TEXT_LEAK)
-        if prompt_image_indexes(text):
+        # A number the model states for its own rewrite refuses it like a tag does: the code owns
+        # the image roles of an edit. No number word is read.
+        if prompt_image_indexes(text) or plan.outcome.image_references:
             return refused(REWRITE_IMAGE_INDEX)
         admitted, reason = check_structured_edit_candidate(
             prompt,

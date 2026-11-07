@@ -110,7 +110,7 @@ def call_args(**updates: Any) -> dict[str, Any]:
         "user_text": '{"prompt": "a red cat"}',
         "response_schema": SCHEMA,
         "image": None,
-        "prompt_revision": "merged_vlm_v01",
+        "prompt_revision": "merged_vlm_v03",
         "job_id": JOB,
         "owner_run_id": "run-1",
         "trigger": "per_request",

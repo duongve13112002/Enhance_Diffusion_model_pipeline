@@ -939,7 +939,9 @@ def test_an_empty_enhancer_prompt_parses_but_never_becomes_a_candidate() -> None
         prompt_budget_refusal,
     )
 
-    output = validate_json_bounded(EnhancementOutput, '{"prompt": ""}', max_depth=8)
+    output = validate_json_bounded(
+        EnhancementOutput, '{"prompt": "", "image_references": []}', max_depth=8
+    )
     assert output.prompt == ""
     # Refusal 1: the generator's own budget reads zero tokens as an unmeasurable prompt.
 

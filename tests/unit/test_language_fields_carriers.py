@@ -199,6 +199,7 @@ def test_the_candidate_limits_refuse_a_bad_quote_bound(bound: Any) -> None:
             min_blocking_uncovered_run_units=1,
             max_uncovered_unit_fraction=0.34,
             max_response_bytes=65_536,
+            image_reference_max_quote_characters=64,
             language_fields_max_quote_characters=bound,
         )
 
@@ -209,6 +210,7 @@ def test_the_candidate_limits_default_to_off() -> None:
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
         max_response_bytes=65_536,
+        image_reference_max_quote_characters=64,
     )
     assert limits.language_fields_max_quote_characters is None
 

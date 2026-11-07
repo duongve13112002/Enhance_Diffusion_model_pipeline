@@ -1,10 +1,10 @@
 # MERGED_VLM_REPAIR_V01
 
-Code-owned template `merged_vlm_repair_v01` in `src/image_correction/merged_vlm_repair.py` (R3-MERGED-VLM batch M4, R-258, R-261; decisions 236, 296b, 315, 130). The text below mirrors the code; `tests/unit/test_merged_vlm_escalation_repair.py` fails when they differ. Evidence records the template id and `MERGED_VLM_REPAIR_TEMPLATE_SHA256` (SHA-256 of `id + NUL + rule block`). `merged_vlm_v01` and its digest are unchanged.
+Code-owned template `merged_vlm_repair_v01` in `src/image_correction/merged_vlm_repair.py` (R3-MERGED-VLM batch M4, R-258, R-261; decisions 236, 296b, 315, 130). The text below mirrors the code; `tests/unit/test_merged_vlm_escalation_repair.py` fails when they differ. Evidence records the template id and `MERGED_VLM_REPAIR_TEMPLATE_SHA256` (SHA-256 of `id + NUL + rule block`). `merged_vlm_v03` and its digest are unchanged.
 
 Used only for the strict repair of an escalated (Claude) merged reply: `claude.escalation.roles.merged_vlm` on, `claude.escalation.triggers.per_request.repair_attempts` 1, and a first Claude reply that was readable but failed the contract (a schema, domain or coverage failure, including a plan that the planner's authority does not trust; never a cut or too-large reply, a provider failure or a deadline). It is a second ledger call of the same job under the same per-job and per-day caps and the same escalation deadline. A local reply is never repaired.
 
-The system text is the system text of the original request (`merged_vlm_v01`, [contract](merged-vlm.md)), then a blank line, then the rule block below.
+The system text is the system text of the original request (`merged_vlm_v03`, [contract](merged-vlm.md)), then a blank line, then the rule block below.
 
 ## Rule block
 

@@ -34,6 +34,7 @@ from image_correction.fold_order_check import (
     run_order_check,
     unsupported_order_check,
 )
+from image_correction.image_references import EnhancerImageReference
 from image_correction.language_fields import attach_language_record
 from image_correction.merged_concept_evidence import (
     CLOUD_MERGED_ROUTES,
@@ -559,6 +560,12 @@ class MergedStepOutcome:
         """The model-written prompt, or None when the call produced no accepted reply."""
 
         return None if self.call.reply is None else self.call.reply.prompt
+
+    @property
+    def image_references(self) -> tuple[EnhancerImageReference, ...]:
+        """The image numbers the model states its ``prompt`` names (empty without a reply)."""
+
+        return () if self.call.reply is None else self.call.reply.image_references
 
 
 class MergedTextSession:

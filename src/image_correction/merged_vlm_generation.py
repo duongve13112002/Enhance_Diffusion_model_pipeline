@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from image_correction.generation_references import GenerationReferenceBundle
+from image_correction.image_references import EnhancerImageReference
 from image_correction.merged_concept_source import RetrievalSummary, RetrievedConcepts
 from image_correction.merged_reference_leak import REFERENCE_TEXT_LEAK, carries_reference_text
 from image_correction.merged_vlm_contract import RetrievedConcept
@@ -71,6 +72,12 @@ class MergedGenerationPlan:
 
         prompt = self.outcome.prompt
         return None if prompt is None or self.leaks_reference_text(prompt) else prompt
+
+    @property
+    def candidate_image_references(self) -> tuple[EnhancerImageReference, ...]:
+        """The image numbers the model states its candidate prompt names (checked later)."""
+
+        return self.outcome.image_references
 
     @property
     def fallback_reason(self) -> str:

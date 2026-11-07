@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast, get_args
 
 from pydantic import ValidationError
 
+from image_correction.image_references import EnhancerImageReference
 from image_correction.language_fields import payload_has_fields
 from image_correction.planner_schema_diagnostics import (
     PlannerSchemaClassification,
@@ -57,12 +58,14 @@ if TYPE_CHECKING:
     from image_correction.config import MergedVlmSettings
 
 # Protocol-bound wire version of request and reply.
-MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v1"
+# T-LANG-MODEL-FIRST batch 6: v2 adds the required ``image_references`` reply field (one wire in
+# every ``language_fields`` mode).
+MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v2"
 # Artifact-bound: the template id and its digest are recorded in evidence.
-MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v01"
+MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v03"
 # T-LANG-MODEL-FIRST: the template of a profile with ``language_fields.mode: required`` (planner
-# prompt V23, wire-v10). ``off`` renders ``merged_vlm_v01`` byte for byte.
-MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v02"
+# prompt V23, wire-v10). ``off`` renders ``merged_vlm_v03`` byte for byte.
+MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v04"
 
 
 def merged_template_id(language_fields: bool) -> str:
@@ -89,6 +92,7 @@ MergedReplyCode = Literal[
     "concept_reason",
     "concept_verdict",
     "prompt_invalid",
+    "image_references_invalid",
 ]
 MergedRequestCode = Literal["request_text"]
 
@@ -154,26 +158,39 @@ _PROMPT_DUTY = (
     "application appends what must stay unchanged. In 'generate' mode describe the whole "
     "image. If no better prompt is possible, return the user's prompt unchanged. "
 )
+_REFERENCES_DUTY = (
+    "List in image_references every place where the prompt you wrote names an attached image "
+    "by its number, in any wording or language: one entry per place, with index (the image "
+    "number, a positive integer) and quote (the exact words of your prompt that state it, "
+    "copied character for character). Return an empty list when your prompt names no image by "
+    "number. "
+)
 # Artifact-bound system texts (the .md file mirrors them; a test compares the bytes).
 _SYSTEM_WITH_PLAN: Final = (
     _COMMON_HEAD
-    + "Do three jobs and answer in this order, as the fields plan, concepts and prompt of one "
-    "JSON object with contract_version 'merged-vlm-v1'. (1) plan: follow the planner rules "
+    + "Do four jobs and answer in this order, as the fields plan, concepts, prompt and "
+    "image_references of one JSON object with contract_version 'merged-vlm-v2'. (1) plan: "
+    "follow the planner rules "
     "below; they describe the plan object only, which has no contract_version or stage field "
     "and whose schema is output_schema.properties.plan. (2) concepts: "
     + _CONCEPT_DUTY
     + "(3) prompt: "
     + _PROMPT_DUTY
+    + "(4) image_references: "
+    + _REFERENCES_DUTY
     + "Answer with the JSON object only."
 )
 _SYSTEM_WITHOUT_PLAN: Final = (
     _COMMON_HEAD
     + "The application already knows the requirements of the prompt, so no plan is requested. "
-    "Do two jobs and answer in this order, as the fields concepts and prompt of one JSON "
-    "object with contract_version 'merged-vlm-v1'. (1) concepts: "
+    "Do three jobs and answer in this order, as the fields concepts, prompt and "
+    "image_references of one JSON object with contract_version 'merged-vlm-v2'. "
+    "(1) concepts: "
     + _CONCEPT_DUTY
     + "(2) prompt: "
     + _PROMPT_DUTY
+    + "(3) image_references: "
+    + _REFERENCES_DUTY
     + "Answer with the JSON object only."
 )
 _PLANNER_RULES_HEAD = "\n\nPlanner rules for the plan field (requirement-planner-wire-v7):\n"
@@ -396,6 +413,9 @@ class MergedReply:
     plan: RequirementPlannerPayload | None
     judgements: tuple[ConceptJudgement, ...]
     prompt: str
+    # The image numbers the model says its ``prompt`` names; checked by the enhancer, never read
+    # from words.
+    image_references: tuple[EnhancerImageReference, ...]
     sha256: str
 
 
@@ -517,6 +537,23 @@ def _plan_schema(request: MergedRequest) -> dict[str, Any]:
     return wire
 
 
+def _image_references_schema() -> dict[str, Any]:
+    """The wire shape of a list of ``EnhancerImageReference``: a number and a quote per entry."""
+
+    return {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["index", "quote"],
+            "properties": {
+                "index": {"type": "integer", "minimum": 1},
+                "quote": {"type": "string", "minLength": 1},
+            },
+        },
+    }
+
+
 def project_merged_reply_schema(request: MergedRequest) -> dict[str, Any]:
     """The reply schema of one request: ``plan`` only when requested; ids and bounds exact.
 
@@ -531,6 +568,7 @@ def project_merged_reply_schema(request: MergedRequest) -> dict[str, Any]:
         properties["plan"] = _plan_schema(request)
     properties["concepts"] = _concepts_schema(request)
     properties["prompt"] = {"type": "string", "minLength": 1}
+    properties["image_references"] = _image_references_schema()
     return {
         "type": "object",
         "additionalProperties": False,
@@ -663,7 +701,7 @@ def validate_merged_payload(
 
     if not isinstance(payload, Mapping):
         raise MergedReplyError("reply_keys")
-    expected = {"contract_version", "concepts", "prompt"}
+    expected = {"contract_version", "concepts", "prompt", "image_references"}
     if not expected <= set(payload) or set(payload) - expected - {"plan"}:
         raise MergedReplyError("reply_keys")
     if request.plan_required and "plan" not in payload:
@@ -685,7 +723,24 @@ def validate_merged_payload(
         or not _text_is_safe(prompt, layout=_LAYOUT_NEWLINE_TAB, invisible=True)
     ):
         raise MergedReplyError("prompt_invalid")
-    return MergedReply(plan=plan, judgements=judgements, prompt=prompt, sha256=reply_sha256)
+    return MergedReply(
+        plan=plan,
+        judgements=judgements,
+        prompt=prompt,
+        image_references=_validate_image_references(payload["image_references"]),
+        sha256=reply_sha256,
+    )
+
+
+def _validate_image_references(value: object) -> tuple[EnhancerImageReference, ...]:
+    """The stated image numbers: a list of exact ``{index, quote}`` entries, else refused."""
+
+    if not isinstance(value, list):
+        raise MergedReplyError("image_references_invalid")
+    try:
+        return tuple(EnhancerImageReference.model_validate(entry) for entry in value)
+    except ValidationError:
+        raise MergedReplyError("image_references_invalid") from None
 
 
 def _validate_plan(plan: object, *, language_fields: bool = False) -> RequirementPlannerPayload:

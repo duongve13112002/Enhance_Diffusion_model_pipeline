@@ -19,6 +19,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from image_correction.image_references import EnhancerImageReference
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_generation import (
     REFERENCE_TEXT_LEAK,
@@ -41,7 +42,7 @@ from tests.unit.merged_vlm_service_doubles import (
     oracle,
     service_for,
 )
-from tests.unit.test_generation_enhancement import GenHarness
+from tests.unit.test_generation_enhancement import GenHarness, attachment
 from tests.unit.test_prompt_enhancement_modes import (
     GENERATOR_LIMIT,
     GeneratorTokenizerDouble,
@@ -70,6 +71,7 @@ def merged(
     budget: Any = None,
     references: tuple[Any, ...] = (),
     ledger: Any = "default",
+    stated: tuple[EnhancerImageReference, ...] = (),
     **settings_updates: Any,
 ) -> tuple[Any, GenHarness]:
     """One merged-candidate check; returns the enhancement result and the scripted harness."""
@@ -94,6 +96,7 @@ def merged(
             generator_family="flux2",
             merged_candidate=candidate,
             merged_structured_only=structured_only,
+            merged_image_references=None if candidate is None else stated,
         )
     )
     return result, harness
@@ -245,9 +248,7 @@ def test_candidate_check_rejects_a_candidate_the_budget_cannot_measure() -> None
     assert result.lineage["reason"] == "generator_token_budget_invalid"
 
 
-@pytest.mark.parametrize(
-    "token", ["<image_1>", "[IMAGE_1]", "image 2", "Picture 3", "the first image", "<image0>"]
-)
+@pytest.mark.parametrize("token", ["<image2>", "image 2", "Picture 3", "<image0>", "reference #1"])
 def test_candidate_check_rejects_image_index_tokens(token: str) -> None:
     candidate = f"entity:fox, attribute:red fox, global:twilight, global:{token}"
 
@@ -257,6 +258,60 @@ def test_candidate_check_rejects_image_index_tokens(token: str) -> None:
     assert result.lineage["reason"].startswith("candidate_")
     assert "image_index" in result.lineage["reason"]
     assert harness.calls == []
+
+
+@pytest.mark.parametrize(
+    ("stated", "count", "reason"),
+    [
+        (
+            EnhancerImageReference(index=1, quote="ảnh thứ nhất"),
+            2,
+            "candidate_contains_image_index",
+        ),
+        (
+            EnhancerImageReference(index=3, quote="ảnh thứ nhất"),
+            2,
+            "candidate_image_index_unbound",
+        ),
+        (
+            EnhancerImageReference(index=1, quote="Bild eins"),
+            2,
+            "candidate_image_reference_invalid",
+        ),
+    ],
+)
+def test_candidate_check_reads_the_numbers_the_merged_reply_stated(
+    stated: EnhancerImageReference, count: int, reason: str
+) -> None:
+    candidate = "entity:fox, attribute:red fox, global:twilight, global:như ảnh thứ nhất"
+    references = tuple(attachment(n) for n in range(1, count + 1))
+
+    result, harness = merged(ORIGINAL_TAGS, candidate, references=references, stated=(stated,))
+
+    assert result.enhanced_prompt is None and result.lineage["reason"] == reason
+    assert harness.calls == []
+
+
+def test_a_merged_candidate_and_its_stated_references_go_together() -> None:
+    harness = GenHarness()
+
+    async def call(**extra: Any) -> Any:
+        return await harness.enhancer.enhance(
+            ORIGINAL_TAGS,
+            ledger=tags_ledger(ORIGINAL_TAGS),
+            budget=GeneratorTokenizerDouble(),
+            generator_identity=GeneratorTokenizerDouble.identity,
+            generator_limit=GENERATOR_LIMIT,
+            request_id="test",
+            generator_family="flux2",
+            original_format=PromptFormat.TAGS,
+            **extra,
+        )
+
+    with pytest.raises(ValueError, match="merged_image_references go with a merged candidate"):
+        _run(call(merged_candidate=ORIGINAL_TAGS))
+    with pytest.raises(ValueError, match="merged_image_references go with a merged candidate"):
+        _run(call(merged_image_references=()))
 
 
 def test_an_original_that_names_an_image_index_never_reaches_the_candidate_check() -> None:
@@ -314,6 +369,7 @@ def test_a_merged_candidate_needs_generation_settings_and_no_caller_prompt() -> 
             generator_family="flux2",
             original_format=PromptFormat.TAGS,
             merged_candidate=ORIGINAL_TAGS,
+            merged_image_references=(),
             **extra,
         )
 
