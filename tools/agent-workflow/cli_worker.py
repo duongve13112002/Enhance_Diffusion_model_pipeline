@@ -10,7 +10,10 @@ Usage (run through the PowerShell tool with run_in_background; --profile <role> 
   python -B cli_worker.py start --name w1 --profile dev-small --model sonnet --effort high --cwd <worktree> --message-file <brief>
   python -B cli_worker.py send  --name w1 --message-file <msg> [--effort xhigh] [--timeout-minutes 240]
   python -B cli_worker.py status
-  python -B cli_worker.py retire --name w1 [--force]
+  python -B cli_worker.py retire --name w1 [--force] [--purge-transcript]
+Codex workers (decision 596; README.md "Codex workers") use the same commands with `--backend codex`:
+  python -B cli_worker.py start --backend codex --profile codex-dev --codex-config <local codex_profiles copy> --name c1 --cwd <worktree> --message-file <brief>
+Model, effort, web mode and timeout come from the validated Codex config; `notify` is not available for them.
 """
 
 from __future__ import annotations
@@ -141,6 +144,26 @@ PROFILES = Path(__file__).resolve().parent / "worker_profiles.json"
 PROFILE_REQUIRED = ("autocompact_window", "ctx_nudge", "cache_ttl")
 PROFILE_OPTIONAL = ("model", "effort")
 CACHE_TTLS = ("5m", "1h")
+BACKENDS = ("claude", "codex")
+# One JSONL row per worker turn (usage_snapshot.append_ledger); same state directory as the registry.
+LEDGER = ROOT / ".tmp" / "pm-state" / "worker-ledger.jsonl"
+# Turn limit of a Claude worker when `--timeout-minutes` is not given (a Codex worker takes its role's value).
+DEFAULT_TIMEOUT_MINUTES = 300
+
+
+def sibling(name: str) -> Any:
+    """Load a module that sits next to this script (codex_backend, usage_snapshot); the script runs without a package."""
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).resolve().parent / f"{name}.py"
+        )
+        if spec is None or spec.loader is None:
+            raise SystemExit(f"cannot load {name}.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module
 
 
 def venv_python() -> str:
@@ -1158,6 +1181,7 @@ def status_rows(include_retired: bool) -> list[dict[str, Any]]:
             continue
         row: dict[str, Any] = {
             "name": name,
+            "backend": w.get("backend", "claude"),
             "model": w.get("model"),
             "effort": w.get("effort"),
             "advisor": w.get("advisor"),
@@ -1207,40 +1231,38 @@ def format_row(row: dict[str, Any]) -> str:
                 f"active {row['log_idle_minutes']} min ago" + live
             )
     return (
-        f"{row['name']}: {row['model']}/{row['effort']}"
+        f"{row['name']}: {'codex:' if row.get('backend') == 'codex' else ''}{row['model']}/{row['effort']}"
         f"{'+advisor:' + row['advisor'] if row.get('advisor') else ''} {row['status']} {idle} ctx={context} "
         f"window={window} turns={row['turns']} task={row['label']}"
         f"{' profile=' + row['profile'] if row.get('profile') else ''}{live}"
     )
 
 
-def run_turn(
+def launch_turn(
     name: str,
     worker: dict[str, Any],
-    message: str,
-    resume: bool,
-    timeout_minutes: int,
-    log_number: int,
+    cmd: list[str],
+    env: dict[str, str],
+    log: Path,
+    timeout_minutes: float,
+    stdin_file: Path | None = None,
 ) -> int:
-    job_dir = JOBS / name
-    job_dir.mkdir(parents=True, exist_ok=True)
-    turn = worker.get("turns", 0) + 1
-    log = job_dir / f"{log_number:03d}.jsonl"
-    result_file = job_dir / f"{log_number:03d}.result.md"
-    cmd = build_command(worker, message, resume)
-    started = time.monotonic()
+    """Run one worker turn's process, its output in `log`; returns the exit code (-9 after a timeout kill).
+
+    The recorded PID and creation time make `send` refuse while the child runs, even if this launcher is killed;
+    a timeout or an interrupted launcher stops the child's whole process tree (sandbox children included)."""
     try:
-        with log.open("w", encoding="utf-8") as out:
+        with log.open("w", encoding="utf-8") as out, contextlib.ExitStack() as stack:
+            stdin = stack.enter_context(stdin_file.open("rb")) if stdin_file else subprocess.DEVNULL
             proc = subprocess.Popen(
                 cmd,
                 cwd=worker["cwd"],
-                env=child_env(worker.get("cache_ttl", "1h"), worker.get("autocompact_window")),
+                env=env,
                 stdout=out,
                 stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
+                stdin=stdin,
                 start_new_session=os.name != "nt",
             )
-            # `send` must refuse while this child runs even if this launcher is killed without its tree.
             created = own_start(proc.pid)
             recorded: dict[str, Any] = {"worker_pid": proc.pid}
             if created is not None:
@@ -1259,9 +1281,236 @@ def run_turn(
                 )  # interrupted launcher: never leave the worker running unsupervised
                 raise
     except BaseException as exc:
-        # A launcher that dies here (missing `claude`, Ctrl-C) must not leave the worker `busy` forever.
+        # A launcher that dies here (missing executable, Ctrl-C) must not leave the worker `busy` forever.
         mark_error(name, f"error {type(exc).__name__}", worker["session_id"])
         raise
+    return rc
+
+
+def claude_token_totals(model_usage: dict[str, Any]) -> dict[str, int | None]:
+    """Ledger counts of a Claude turn from `modelUsage`: input is the whole prompt (uncached + cache reads + writes)."""
+    keys = ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens")
+    sums = dict.fromkeys(keys, 0)
+    seen = False
+    for usage in model_usage.values():
+        for key in keys:
+            value = usage.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                sums[key] += value
+                seen = True
+    if not seen:
+        return dict.fromkeys(
+            ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
+        )
+    return {
+        "input_tokens": sums["inputTokens"]
+        + sums["cacheReadInputTokens"]
+        + sums["cacheCreationInputTokens"],
+        "cached_input_tokens": sums["cacheReadInputTokens"],
+        "cache_write_input_tokens": sums["cacheCreationInputTokens"],
+        "output_tokens": sums["outputTokens"],
+    }
+
+
+def record_ledger(
+    worker: dict[str, Any],
+    name: str,
+    turn: int,
+    seconds: float,
+    result: str,
+    tokens: dict[str, int | None] | None,
+    usage_before: dict[str, Any] | None,
+    usage_after: dict[str, Any] | None,
+    basis: str,
+) -> None:
+    """Append the turn's ledger row and warn on a low cache share from the worker's second turn. A ledger failure
+    never hides the turn: it is printed."""
+    settings = worker.get("_usage")
+    if not settings:
+        return
+    snap = sibling("usage_snapshot")
+    counts = tokens or {}
+    warning = snap.cache_warning(
+        turn,
+        counts.get("input_tokens"),
+        counts.get("cached_input_tokens"),
+        settings["cache_warn_ratio"],
+    )
+    row = {
+        "time": now(),
+        "task": worker.get("label") or None,
+        "worker": name,
+        "backend": worker.get("backend", "claude"),
+        "model": worker.get("model"),
+        "effort": worker.get("effort"),
+        "turn": turn,
+        "seconds": round(seconds, 1),
+        **{
+            key: counts.get(key)
+            for key in (
+                "input_tokens",
+                "cached_input_tokens",
+                "cache_write_input_tokens",
+                "output_tokens",
+            )
+        },
+        "usage_basis": basis,
+        "result": result,
+        "usage_before": usage_before,
+        "usage_after": usage_after,
+        "warnings": [warning] if warning else [],
+    }
+    if warning:
+        print(f"WARNING: {name} turn {turn}: {warning}", file=sys.stderr)
+    try:
+        snap.append_ledger(LEDGER, row)
+    except OSError as exc:
+        print(f"WARNING: ledger row not written ({exc})", file=sys.stderr)
+
+
+def clean_scratch(cx: dict[str, Any], cwd: str) -> list[str]:
+    """Remove the worker's own scratch directory after a turn (Codex cannot delete what it created there). Only a
+    directory strictly inside the worker's checkout, never a link; returns the entries that could not be removed."""
+    scratch = Path(cx["scratch"])
+    checkout = Path(cwd).resolve()
+    failed: list[str] = []
+    if not scratch.is_dir() or is_link(scratch):
+        return failed
+    if scratch.resolve() == checkout or not scratch.resolve().is_relative_to(checkout):
+        return [f"{scratch}: outside the checkout, not removed"]
+    remove_tree_no_follow(scratch, [], failed)
+    return failed
+
+
+def run_codex_turn(
+    name: str,
+    worker: dict[str, Any],
+    message: str,
+    resume: bool,
+    timeout_minutes: float,
+    log_number: int,
+) -> int:
+    """One Codex turn: `codex exec` / `exec resume` with the prompt on stdin, outcome from the `--json` events."""
+    backend, snap = sibling("codex_backend"), sibling("usage_snapshot")
+    cx = worker["codex"]
+    job_dir = JOBS / name
+    job_dir.mkdir(parents=True, exist_ok=True)
+    turn = worker.get("turns", 0) + 1
+    log = job_dir / f"{log_number:03d}.jsonl"
+    result_file = job_dir / f"{log_number:03d}.result.md"
+    prompt_file = job_dir / f"{log_number:03d}.prompt.md"
+    prompt_file.write_text(
+        message, encoding="utf-8"
+    )  # stdin, never argv: byte-stable and unlimited by the command line
+    try:
+        cmd = backend.build_command(worker, resume, result_file)
+        env = backend.child_env(worker, os.environ, ROOT)
+    except (SystemExit, OSError):
+        mark_error(
+            name, "error refused", worker["session_id"]
+        )  # the worker was marked busy: never leave it so
+        raise
+    home, stale = Path(cx["home"]), worker["_usage"]["stale_minutes"]
+    before = snap.ledger_usage(snap.codex_snapshot(home, time.time(), stale))
+    started = time.monotonic()
+    rc = launch_turn(name, worker, cmd, env, log, timeout_minutes, stdin_file=prompt_file)
+    seconds = time.monotonic() - started
+    leftovers = clean_scratch(cx, worker["cwd"])
+    if leftovers:
+        print("WARNING: scratch not fully removed: " + "; ".join(leftovers), file=sys.stderr)
+    parsed = backend.parse_log(log.read_text(encoding="utf-8", errors="replace"))
+    thread_id = worker.get("thread_id") or parsed["thread_id"]
+    problems = []
+    if rc != 0:
+        problems.append(f"exit code {rc}")
+    if not parsed["completed"]:
+        problems.append("no turn.completed event")
+    problems += [f"event: {text}" for text in parsed["fatal"]]
+    if not thread_id:
+        problems.append("no thread id in the event stream (not resumable)")
+    ok = not problems
+    given = backend.usage_fields(parsed["usage"]) if parsed["usage"] else None
+    delta, basis = backend.usage_delta(given, worker.get("codex_usage_total"))
+    text = ""
+    try:
+        text = (
+            result_file.read_text(encoding="utf-8", errors="replace")
+            if result_file.is_file()
+            else ""
+        )
+    except OSError:
+        text = ""
+    if not text.strip():
+        result_file.write_text(
+            parsed["result"]
+            or f"(no agent message; {'; '.join(problems) or 'empty'}; see {log.name})",
+            encoding="utf-8",
+        )
+    after = snap.ledger_usage(snap.codex_snapshot(home, time.time(), stale))
+    with RegistryLock():
+        data = load()
+        w = data.get(name)
+        if not isinstance(w, dict) or w.get("session_id") != worker["session_id"]:
+            print(f"worker {name}: registry entry changed during the turn; result not recorded")
+            print(f"result file: {result_file}")
+            return 0 if ok else 1
+        for key in PROCESS_KEYS:
+            w.pop(key, None)
+        w.pop("current_log", None)
+        w.update(
+            turns=turn,
+            last_used=now(),
+            status="idle" if ok else f"error rc={rc}",
+            context_tokens=None,
+            thread_id=thread_id,
+            minutes_last_turn=round(seconds / 60, 1),
+        )
+        if given is not None:
+            w["codex_usage_total"] = given
+        save(data)
+    record_ledger(
+        {**worker, "thread_id": thread_id},
+        name,
+        turn,
+        seconds,
+        "ok" if ok else "error: " + "; ".join(problems),
+        delta,
+        before,
+        after,
+        basis,
+    )
+    print(
+        f"worker {name} turn {turn} rc={rc} {'ok' if ok else 'ERROR ' + '; '.join(problems)} thread={thread_id}"
+    )
+    print(f"result file: {result_file}")
+    return 0 if ok else 1
+
+
+def run_turn(
+    name: str,
+    worker: dict[str, Any],
+    message: str,
+    resume: bool,
+    timeout_minutes: float,
+    log_number: int,
+) -> int:
+    if worker.get("backend") == "codex":
+        return run_codex_turn(name, worker, message, resume, timeout_minutes, log_number)
+    job_dir = JOBS / name
+    job_dir.mkdir(parents=True, exist_ok=True)
+    turn = worker.get("turns", 0) + 1
+    log = job_dir / f"{log_number:03d}.jsonl"
+    result_file = job_dir / f"{log_number:03d}.result.md"
+    cmd = build_command(worker, message, resume)
+    started = time.monotonic()
+    rc = launch_turn(
+        name,
+        worker,
+        cmd,
+        child_env(worker.get("cache_ttl", "1h"), worker.get("autocompact_window")),
+        log,
+        timeout_minutes,
+    )
     result, context, cost = None, None, None
     model_usage: dict[str, Any] = {}
     first_read = None
@@ -1307,6 +1556,18 @@ def run_turn(
             minutes_last_turn=round((time.monotonic() - started) / 60, 1),
         )
         save(data)
+    # Claude usage windows are a PM-written file, not collected per turn: before/after stay null (documented).
+    record_ledger(
+        worker,
+        name,
+        turn,
+        time.monotonic() - started,
+        "ok" if rc == 0 else f"error rc={rc}",
+        claude_token_totals(model_usage),
+        None,
+        None,
+        "turn",
+    )
     print(f"worker {name} turn {turn} rc={rc} context={context} cost={cost}")
     print(f"result file: {result_file}")
     return 0 if rc == 0 else 1
@@ -1323,6 +1584,11 @@ def notify(name: str, message: str) -> int:
             raise SystemExit(f"worker {name} is not registered")
         if w.get("status") != "busy":
             raise SystemExit(f"worker {name} is {w.get('status')}; use send for an idle worker")
+        if w.get("backend") == "codex":
+            raise SystemExit(
+                f"worker {name} is a Codex worker: Codex has no PostToolUse hook, so nothing can deliver a message "
+                "during a turn; wait for the turn to end and use send"
+            )
         hooks = w.get("hooks") or {}
         if hooks.get("ctx_nudge", "off") == "off" and not hooks.get("loop_window"):
             raise SystemExit(
@@ -1353,10 +1619,21 @@ def main() -> int:
     s = sub.add_parser("start")
     s.add_argument("--name", required=True)
     s.add_argument(
+        "--backend",
+        choices=BACKENDS,
+        default="claude",
+        help="claude (default) or codex (decision 596: role from codex_profiles.json, README.md 'Codex workers')",
+    )
+    s.add_argument(
+        "--codex-config",
+        help="codex backend: a local copy of codex_profiles.json (default: the tracked file, whose placeholders are refused)",
+    )
+    s.add_argument(
         "--profile",
         help=(
             "worker role from worker_profiles.json (normal path, decision 379): supplies the auto-compact window, "
-            "context-nudge thresholds, cache TTL and optionally model and effort; any explicit flag overrides it"
+            "context-nudge thresholds, cache TTL and optionally model and effort; any explicit flag overrides it. "
+            "With --backend codex: a role of codex_profiles.json (model, effort, web search, timeout)"
         ),
     )
     # Required unless the profile supplies them (checked after parsing).
@@ -1366,7 +1643,11 @@ def main() -> int:
     s.add_argument("--message-file", required=True)
     s.add_argument("--lint-waive", help=LINT_WAIVE_HELP)
     s.add_argument("--label", default="")
-    s.add_argument("--timeout-minutes", type=int, default=300)
+    s.add_argument(
+        "--timeout-minutes",
+        type=int,
+        help=f"turn limit; default {DEFAULT_TIMEOUT_MINUTES} (claude) or the codex role's timeout_minutes",
+    )
     # Required so every start is a conscious cost choice: 1h for multi-turn chains or turns
     # with long tool runs, 5m for short one-shot jobs with no follow-up.
     s.add_argument("--cache-ttl", choices=CACHE_TTLS)
@@ -1435,7 +1716,11 @@ def main() -> int:
     m.add_argument("--message-file", required=True)
     m.add_argument("--effort", choices=EFFORTS)
     m.add_argument("--label", default="")
-    m.add_argument("--timeout-minutes", type=int, default=300)
+    m.add_argument(
+        "--timeout-minutes",
+        type=int,
+        help=f"turn limit; default {DEFAULT_TIMEOUT_MINUTES} (claude) or the worker's stored timeout (codex)",
+    )
     m.add_argument("--lint-waive", help=LINT_WAIVE_HELP)
     m.add_argument(
         "--pid-checked",
@@ -1470,8 +1755,14 @@ def main() -> int:
         "the emptied project folder (decision 501); turn logs stay",
     )
     a = ap.parse_args()
+    if a.cmd in ("start", "send") and a.timeout_minutes is not None and a.timeout_minutes <= 0:
+        ap.error("--timeout-minutes must be positive")
+    codex_start: dict[str, Any] | None = None
     if a.cmd == "start":
-        apply_profile(ap, a)
+        if a.backend == "codex":
+            codex_start = codex_start_fields(ap, a)
+        else:
+            apply_profile(ap, a)
 
     if a.cmd == "status":
         rows = status_rows(a.all)
@@ -1511,14 +1802,30 @@ def main() -> int:
             for key in (*PROCESS_KEYS, "current_log"):
                 entry.pop(key, None)
             save(data)
+            failed: list[str] = []
+            if entry.get("backend") == "codex":
+                # Host-side cleanup of the worker's own scratch directory (Codex cannot delete what it created there).
+                failed += clean_scratch(entry["codex"], str(entry["cwd"]))
             if a.purge_transcript:
-                failed: list[str] = []
-                deleted = purge_transcript(str(entry.get("session_id", "")), failed=failed)
-                print("\n".join(f"deleted {p}" for p in deleted) or "no transcript found")
-                if failed:
-                    print("\n".join(f"NOT removed {line}" for line in failed))
-                    print(f"worker {a.name} is retired; {len(failed)} path(s) could not be removed")
-                    return 1
+                if entry.get("backend") == "codex":
+                    thread = entry.get("thread_id")
+                    deleted = (
+                        sibling("codex_backend").purge_session(
+                            Path(entry["codex"]["home"]), thread, failed
+                        )
+                        if thread
+                        else []
+                    )
+                    print(
+                        "\n".join(f"deleted {p}" for p in deleted) or "no Codex session file found"
+                    )
+                else:
+                    deleted = purge_transcript(str(entry.get("session_id", "")), failed=failed)
+                    print("\n".join(f"deleted {p}" for p in deleted) or "no transcript found")
+            if failed:
+                print("\n".join(f"NOT removed {line}" for line in failed))
+                print(f"worker {a.name} is retired; {len(failed)} path(s) could not be removed")
+                return 1
         return 0
 
     if a.cmd == "notify":
@@ -1526,6 +1833,7 @@ def main() -> int:
 
     message = Path(a.message_file).read_text(encoding="utf-8-sig")
     lint_gate(a.cmd, a.name, message, a.lint_waive)
+    usage_settings = turn_usage_settings(a, codex_start)
     with RegistryLock():
         data = load()
         if a.cmd == "start":
@@ -1554,33 +1862,26 @@ def main() -> int:
                     raise SystemExit(
                         f"--git-guard merge needs --cwd inside a worktree under {worktrees}"
                     )
-            data[a.name] = {
-                "session_id": str(uuid.uuid4()),
-                "model": a.model,
-                "effort": a.effort,
-                "cwd": str(cwd),
-                "created": now(),
-                "turns": 0,
-                "cache_ttl": a.cache_ttl,
-                "profile": a.profile,
-                "mcp": a.mcp,
-                "advisor": None if a.advisor == "off" else a.advisor,
-                "hooks": {
-                    "process_guard": a.process_guard == "on",
-                    "ctx_nudge": validate_ctx_nudge(a.ctx_nudge),
-                    "loop_window": max(0, a.loop_warning),
-                    "tool_guard": a.tool_guard == "on",
-                    "git_guard": a.git_guard,
-                    "task_file": task_file,
-                },
-            }
-            window = validate_autocompact_window(a.autocompact_window)
-            nudge = data[a.name]["hooks"]["ctx_nudge"]
-            problem = nudge_window_error(nudge, window)
-            if problem:
-                raise SystemExit(problem)
-            data[a.name]["autocompact_window"] = window
-            venv_python()  # fail at start, not at the first turn, when the interpreter for the hooks is missing
+            if codex_start is not None:
+                # A fresh binding: new registry id, no thread id until the first turn reports one (a retired name
+                # restarted never resumes its predecessor's thread).
+                data[a.name] = {
+                    "backend": "codex",
+                    "session_id": str(uuid.uuid4()),
+                    "thread_id": None,
+                    "model": codex_start["model"],
+                    "effort": codex_start["effort"],
+                    "cwd": str(cwd),
+                    "created": now(),
+                    "turns": 0,
+                    "profile": a.profile,
+                    "timeout_minutes": codex_start["codex"]["timeout_minutes"],
+                    "autocompact_window": None,
+                    "hooks": {"ctx_nudge": "off", "loop_window": 0, "task_file": task_file},
+                    "codex": codex_start["codex"],
+                }
+            else:
+                data[a.name] = claude_entry(a, cwd, task_file)
         else:
             w = data.get(a.name)
             if not w or w["status"] == "retired":
@@ -1600,9 +1901,13 @@ def main() -> int:
                 # The launcher and its child are gone without recording the end of the turn: resumable.
                 print(f"WARNING: {a.name} was busy but its launcher (pid {pid}) is gone; resuming")
             if a.effort:
-                w["effort"] = a.effort
+                w["effort"] = (
+                    sibling("codex_backend").validate_effort("--effort", a.effort)
+                    if w.get("backend") == "codex"
+                    else a.effort
+                )
             ttl_minutes = 60 if w.get("cache_ttl", "1h") == "1h" else 5
-            if w.get("last_used"):
+            if w.get("last_used") and w.get("backend") != "codex":
                 idle_minutes = (
                     dt.datetime.now() - dt.datetime.fromisoformat(w["last_used"])
                 ).total_seconds() / 60
@@ -1630,14 +1935,128 @@ def main() -> int:
         if launcher_created is not None:
             w["launcher_created"] = launcher_created
         save(data)
+    timeout = (
+        a.timeout_minutes
+        if a.timeout_minutes is not None
+        else w.get("timeout_minutes", DEFAULT_TIMEOUT_MINUTES)
+    )
     return run_turn(
         a.name,
-        dict(w),
+        {**w, "_usage": usage_settings},
         message,
         resume=a.cmd == "send",
-        timeout_minutes=a.timeout_minutes,
+        timeout_minutes=timeout,
         log_number=log_number,
     )
+
+
+def claude_entry(a: argparse.Namespace, cwd: Path, task_file: str | None) -> dict[str, Any]:
+    """Registry entry of a new Claude worker (validates the window and nudge, and that the hook interpreter exists)."""
+    entry: dict[str, Any] = {
+        "session_id": str(uuid.uuid4()),
+        "model": a.model,
+        "effort": a.effort,
+        "cwd": str(cwd),
+        "created": now(),
+        "turns": 0,
+        "cache_ttl": a.cache_ttl,
+        "profile": a.profile,
+        "mcp": a.mcp,
+        "advisor": None if a.advisor == "off" else a.advisor,
+        "hooks": {
+            "process_guard": a.process_guard == "on",
+            "ctx_nudge": validate_ctx_nudge(a.ctx_nudge),
+            "loop_window": max(0, a.loop_warning),
+            "tool_guard": a.tool_guard == "on",
+            "git_guard": a.git_guard,
+            "task_file": task_file,
+        },
+    }
+    window = validate_autocompact_window(a.autocompact_window)
+    problem = nudge_window_error(entry["hooks"]["ctx_nudge"], window)
+    if problem:
+        raise SystemExit(problem)
+    entry["autocompact_window"] = window
+    venv_python()  # fail at start, not at the first turn, when the interpreter for the hooks is missing
+    return entry
+
+
+# Start flags that only mean something to a Claude worker (value: the argparse default); a Codex worker refuses them.
+CLAUDE_ONLY_FLAGS = (
+    ("cache_ttl", None),
+    ("ctx_nudge", None),
+    ("autocompact_window", None),
+    ("mcp", "default"),
+    ("advisor", "off"),
+    ("git_guard", "readonly"),
+)
+
+
+def codex_start_fields(ap: argparse.ArgumentParser, a: argparse.Namespace) -> dict[str, Any]:
+    """Validated settings of a new Codex worker (`start --backend codex`): the role of codex_profiles.json, explicit
+    --model/--effort/--timeout-minutes flags on top, resolved to absolute paths. Refuses what a Codex worker cannot honour."""
+    backend = sibling("codex_backend")
+    for attr, default in CLAUDE_ONLY_FLAGS:
+        if getattr(a, attr) != default:
+            ap.error(
+                f"--{attr.replace('_', '-')} applies to claude workers only (Codex has no such mechanism)"
+            )
+    if not a.profile:
+        ap.error("--backend codex needs --profile <role of codex_profiles.json>")
+    config_path = Path(a.codex_config).resolve() if a.codex_config else None
+    cfg = backend.load_codex_config(config_path)
+    cwd = Path(a.cwd).resolve()
+    if not cwd.is_relative_to(ROOT):
+        raise SystemExit("cwd must be inside the project root")
+    given = {"model": a.model, "effort": a.effort, "timeout_minutes": a.timeout_minutes}
+    overrides = {key: value for key, value in given.items() if value is not None}
+    cx, model, effort = backend.resolve_worker(
+        cfg, a.profile, ROOT, cwd, a.name, config_path, os.environ, overrides
+    )
+    return {"codex": cx, "model": model, "effort": effort, "usage": cfg["usage"], "cwd": cwd}
+
+
+def codex_gates(worker: dict[str, Any]) -> None:
+    """Refusals before any registry change or process: files exist, the secrets deny is proven (fail closed)."""
+    backend = sibling("codex_backend")
+    backend.preflight(worker["codex"], ROOT)
+    backend.startup_check(worker, ROOT, backend.child_env(worker, os.environ, ROOT))
+
+
+def turn_usage_settings(
+    a: argparse.Namespace, codex_start: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Ledger settings of this turn, and the Codex gates (run before the registry lock: the check spawns a process).
+
+    A Codex worker's settings come from its own config file and a refusal stops the turn. A Claude worker uses the
+    tracked file's `usage` block; if that is unreadable the ledger is skipped with a warning (Claude turns still run)."""
+    backend = sibling("codex_backend")
+    if a.cmd == "start" and codex_start is not None:
+        codex_gates(
+            {
+                "cwd": str(codex_start["cwd"]),
+                "codex": codex_start["codex"],
+                "model": codex_start["model"],
+                "effort": codex_start["effort"],
+            }
+        )
+        return dict(codex_start["usage"])
+    entry = load().get(a.name) if a.cmd == "send" else None
+    if (
+        isinstance(entry, dict)
+        and entry.get("backend") == "codex"
+        and entry.get("status") != "retired"
+    ):
+        if a.effort:
+            entry = {**entry, "effort": backend.validate_effort("--effort", a.effort)}
+        backend.require_thread(entry)
+        codex_gates(entry)
+        return dict(backend.load_usage_settings(Path(entry["codex"]["config_path"])))
+    try:
+        return dict(backend.load_usage_settings(None))
+    except SystemExit as exc:
+        print(f"WARNING: no ledger for this turn ({exc})", file=sys.stderr)
+        return None
 
 
 if __name__ == "__main__":
