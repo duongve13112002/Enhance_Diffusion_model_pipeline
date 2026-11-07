@@ -787,19 +787,16 @@ async def test_response_free_parent_refuses_before_child_creation(
 async def test_reviewer_corrected_ledger_cannot_name_configured_qwen(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(project_tmp, project_root, monkeypatch)
+    h, proposal = await _parent(
+        project_tmp, project_root, monkeypatch, language_fields=required_language_fields()
+    )
     try:
-        _refuse_fork(
-            h,
-            _v2(
-                h,
-                proposal,
-                ledger_source="reviewer_corrected",
-                plan_source="reviewer_corrected",
-                planner_model_id=QWEN_MODEL_ID,
-            ),
-            "reviewed fork lineage is invalid",
-        )
+        packet = _v2(h, proposal, **{**HUMAN_REVIEWED_PACKET, "planner_model_id": QWEN_MODEL_ID})
+        with pytest.raises(OperatorReviewError, match="reviewed fork lineage is invalid"):
+            fork_reviewed_child(
+                h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+            )
+        assert h.runtime.store.get_job(packet.child_job_id) is None
     finally:
         await h.runtime.close()
 
@@ -833,13 +830,19 @@ async def test_global_requirement_does_not_grant_global_edit_permission(
         project_tmp,
         project_root,
         monkeypatch,
-        requirements=[{"segment": 0, "kind": "global", "excerpt": "red cup"}],
+        requirements=[
+            {"segment": 0, "kind": "global", "excerpt": "red cup", "polarity": "affirmative"}
+        ],
+        language_fields=required_language_fields(),
     )
     try:
         assert not h.parent_request.policy.allow_global_edit
         # A global obligation can participate in a valid reviewed local plan.
         result = fork_reviewed_child(
-            h.composition, _v2(h, proposal), evaluated_at=datetime.now(UTC)
+            h.composition,
+            _v2(h, proposal, **HUMAN_REVIEWED_PACKET),
+            evaluated_at=datetime.now(UTC),
+            second_reader=Judge(),
         )
         _register(h, _decision(h, result.child_job_id, "global-context"))
         assert h.composition.registry.resolve("authorization-global-context", actor_id="actor-1")
@@ -863,11 +866,12 @@ async def test_global_requirement_does_not_grant_global_edit_permission(
                 policy=CorrectionPolicy(allow_global_edit=True),
             ),
         )
-        _refuse_fork(
-            h,
-            _v2(h, proposal, "global-denied", reviewed_plan=plan),
-            "reviewed plan is invalid for the child request",
-        )
+        denied = _v2(h, proposal, "global-denied", reviewed_plan=plan, **HUMAN_REVIEWED_PACKET)
+        with pytest.raises(OperatorReviewError, match="reviewed plan is invalid for the child"):
+            fork_reviewed_child(
+                h.composition, denied, evaluated_at=datetime.now(UTC), second_reader=Judge()
+            )
+        assert h.runtime.store.get_job(denied.child_job_id) is None
     finally:
         await h.runtime.close()
 

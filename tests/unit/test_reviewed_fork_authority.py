@@ -21,7 +21,6 @@ import pytest
 
 import image_correction.correction_review_operator as operator_module
 from image_correction.correction_jobs import CorrectionArtifactKind
-from image_correction.reviewed_authorizations import ReviewedAuthorizationError
 from image_correction.reviewed_plan_lineage import (
     ReviewedLedgerLineage,
     decode_lineage,
@@ -158,9 +157,10 @@ async def test_a_stored_legacy_child_with_a_non_removal_edit_is_refused_on_load(
         review = decode_lineage(_lineage_bytes(h, result.child_job_id)).ledger_review
         assert isinstance(review, ReviewedLedgerLineage) and review.authority_basis is None
         # Registration loads the stored child through the registry's own recomputation, which is
-        # the load path every later resolution repeats; it refuses with the migration message.
+        # the load path every later resolution repeats; it refuses the non-removal edit because
+        # a legacy lineage carries no authority basis.
         with pytest.raises(
-            ReviewedAuthorizationError, match="legacy_bundle_authority_retired: re-review"
+            operator_module.OperatorReviewError, match="negative_operation_not_allowed"
         ):
             _register(h, _decision(h, result.child_job_id, "stored"))
     finally:
