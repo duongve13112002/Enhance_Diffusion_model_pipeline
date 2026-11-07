@@ -477,8 +477,9 @@ def test_a_trusted_planner_ledger_requests_the_hat_and_the_table() -> None:
 
 
 def test_a_hat_the_model_states_removed_stays_out_of_the_requested_keywords() -> None:
-    # G5: the old row relied on the cue ``không`` at extraction; the model's stated polarity
-    # (NEGATIVE) now withholds the removal segment, whatever the accents of the denying word.
+    # G5e: the old row relied on the cue ``không`` at extraction; the model's stated polarity
+    # (NEGATIVE) now withholds the removal item only, whatever the accents of the denying word:
+    # the table of the same clause stays requested.
     items: list[Item] = [("entity", "Cái bàn", []), ("negative", "không có nón", [])]
     original, ledger = _prose("Cái bàn, không có nón.", items)
-    assert _requested(_set(original, ledger)) == []
+    assert _requested(_set(original, ledger)) == ["cái bàn"]

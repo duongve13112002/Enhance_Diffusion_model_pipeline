@@ -100,7 +100,7 @@ from image_correction.knowledge_name_match import compact_name_text, name_key
 from image_correction.language_fields import (
     AuthorityDecision,
     AuthorityScope,
-    ledger_segment_decisions,
+    ledger_requirement_decisions,
     requirement_segments,
 )
 from image_correction.prompt_segments import PromptSegment, PromptSegmentationError, segment_prompt
@@ -281,14 +281,16 @@ def polarity_decisions(
     original: PromptEnvelope,
     planner_settings: RequirementPlannerSettings,
 ) -> Mapping[str, AuthorityDecision]:
-    """What each requirement's segment earns if the second reader affirms it (no word read).
+    """What each requirement earns from its own planner item(s) if the second reader affirms it.
 
-    The rule is ``language_fields.segment_authority``: the profile's mode is ``required``, the
-    ledger carries the checked record, its segment shape is affirmative, one listed planner
-    identity produced it and every requirement is placed in a segment. The reader is assumed to
-    affirm here; the real verdict is the judge's, applied per keyword (``admitted``). A ledger
-    without the record, or a prompt that does not segment, yields no decision, so nothing is
-    admitted and the cause is the closed reason ``negation_scope_unproven``.
+    The unit is the requirement (``language_fields.ledger_requirement_decisions``), not its
+    segment: the profile's mode is ``required``, the ledger carries the checked record, at least
+    one fully checked affirmative item overlaps the requirement's source span, no denied item
+    overlaps it and one listed planner identity produced the reply. No word is read, so a
+    segment that mixes a wanted and a denied entity keeps the wanted one. The reader is assumed
+    to affirm here; the real verdict is the judge's, applied per keyword (``admitted``). A ledger
+    without the record (``off``), or a prompt that does not segment, yields no decision, so
+    nothing is admitted and the cause is the closed reason ``negation_scope_unproven``.
     """
 
     fields = planner_settings.language_fields
@@ -305,18 +307,13 @@ def polarity_decisions(
     except PromptSegmentationError:
         return {}
     placed = requirement_segments(ledger, spans)
-    by_segment = ledger_segment_decisions(
+    return ledger_requirement_decisions(
         ledger,
         mode=fields.mode,
         listed=[(item.provider_id, item.model) for item in fields.authority],
         requirement_segments=placed,
         verdicts={item.id: "affirmed" for item in ledger.requirements},
     )
-    return {
-        identifier: by_segment[segment]
-        for identifier, segment in placed.items()
-        if segment in by_segment
-    }
 
 
 def polarity_ok(decision: AuthorityDecision | None) -> bool:

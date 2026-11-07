@@ -780,6 +780,27 @@ def _image_record(
     )
 
 
+def _item_record(verdict: ItemVerdict, segment_starts: Mapping[int, int]) -> LanguageItemRecord:
+    """One item's stored verdict. The span is kept for every located item (whatever its status),
+    so a refused or negative item can still deny the keyword it covers."""
+
+    base = segment_starts.get(verdict.segment)
+    span = verdict.span
+    bounds = None if span is None or base is None else (base + span[0], base + span[1])
+    return LanguageItemRecord(
+        item=verdict.index,
+        segment=verdict.segment,
+        status=verdict.status.value,
+        reasons=verdict.reasons,
+        count=_count_record(verdict, segment_starts),
+        image_index=_image_record(verdict, segment_starts),
+        plain_noun_phrase=verdict.plain_noun_phrase,
+        polarity=verdict.polarity,  # type: ignore[arg-type]  # checked against the wire enum upstream
+        start=None if bounds is None else bounds[0],
+        end=None if bounds is None else bounds[1],
+    )
+
+
 def ledger_record(
     evaluation: FieldsEvaluation,
     *,
@@ -797,17 +818,7 @@ def ledger_record(
     return LanguageFieldsRecord(
         max_quote_characters=max_quote_characters,
         language=evaluation.language,
-        items=tuple(
-            LanguageItemRecord(
-                item=verdict.index,
-                segment=verdict.segment,
-                status=verdict.status.value,
-                reasons=verdict.reasons,
-                count=_count_record(verdict, starts),
-                image_index=_image_record(verdict, starts),
-            )
-            for verdict in evaluation.items
-        ),
+        items=tuple(_item_record(verdict, starts) for verdict in evaluation.items),
         shapes=tuple(
             LanguageShapeRecord(segment=segment, shape=shape.value)
             for segment, shape in sorted(evaluation.shapes.items())
@@ -977,6 +988,75 @@ def ledger_segment_decisions(
         )
         for shape in record.shapes
     }
+
+
+def _item_is_affirmative(item: LanguageItemRecord) -> bool:
+    return item.status == "ok" and not item.reasons and item.polarity == "affirmative"
+
+
+def ledger_requirement_decisions(
+    ledger: RequirementLedger,
+    *,
+    mode: str,
+    listed: Collection[tuple[str, str]],
+    requirement_segments: Mapping[str, int],
+    verdicts: Mapping[str, str] | None,
+    produced_by: Sequence[tuple[str, str]] | None = None,
+) -> Mapping[str, AuthorityDecision]:
+    """The authority each REQUIREMENT earns from the planner item(s) that cover it (no word read).
+
+    Unlike ``ledger_segment_decisions`` the unit is the requirement, so a segment that mixes a
+    wanted and a denied entity ("a girl in ao dai, no hat") keeps the wanted one. A requirement is
+    affirmative only when at least one stored item overlaps its source span, every overlapping
+    item is a fully checked affirmative one (a negative, mixed, unknown or refused item that
+    overlaps denies it) and no item of its segment is unlocated (an item without a span could
+    deny anything in its segment). The mode, the listed identity and the second reader apply as in
+    ``segment_authority``. A requirement without exact offsets or a single segment, a ledger
+    without the record, or an item record without spans (minted before the carrier) earns nothing.
+    """
+
+    record = ledger.language_fields
+    if record is None:
+        return {}
+    identities = (
+        [(item.provider_id, item.model_id) for item in ledger.planner_attempts]
+        if produced_by is None
+        else list(produced_by)
+    )
+    located = [item for item in record.items if item.start is not None and item.end is not None]
+    unlocated = {item.segment for item in record.items if item.start is None or item.end is None}
+    decisions: dict[str, AuthorityDecision] = {}
+    for requirement in ledger.requirements:
+        start, end = requirement.source.start, requirement.source.end
+        segment = requirement_segments.get(requirement.id)
+        hits = (
+            []
+            if start is None or end is None
+            else [
+                item
+                for item in located
+                if item.start is not None
+                and item.end is not None
+                and item.start < end
+                and start < item.end
+            ]
+        )
+        if segment is None or not hits or segment in unlocated:
+            shape = SegmentShape.UNPROVEN
+        elif all(_item_is_affirmative(item) for item in hits):
+            shape = SegmentShape.AFFIRMATIVE
+        elif any(item.polarity == "negative" for item in hits):
+            shape = SegmentShape.REMOVAL_ONLY
+        else:
+            shape = SegmentShape.REFUSED
+        decisions[requirement.id] = segment_authority(
+            mode=mode,
+            shape=shape,
+            produced_by=identities,
+            listed=listed,
+            reader=reader_verdict(verdicts, (requirement.id,)),
+        )
+    return decisions
 
 
 def requirement_segments(

@@ -209,20 +209,19 @@ def test_attack_uni_02_fullwidth_negator_caught_by_surface_filter() -> None:
 
 def test_attack_uni_03_vietnamese_nfd_normalized_and_negation_enforced() -> None:
     # Decomposed (NFD) Vietnamese: the raw prompt and every excerpt carry combining marks.
-    text = _nfd("Xe máy. Không người lái.")
+    text = _nfd("Xe máy không người lái.")
     assert text != unicodedata.normalize("NFC", text)
     original, ledger = _prose(
         text,
         [
             ("entity", _nfd("Xe máy"), []),
-            ("negative", _nfd("Không người lái"), [2]),
+            ("negative", _nfd("không người lái"), [2]),
             ("entity", _nfd("người lái"), []),
         ],
     )
     keyword_set = _set(original, ledger)
-    # The removal is its own sentence: the motorbike it does not deny stays requested and the
-    # denied driver never is (G5: a removal clause withholds its own segment, not the sentence
-    # before it).
+    # One clause (G5e, per planner item): the motorbike the removal does not cover stays
+    # requested and the denied driver never is.
     assert _queries(keyword_set) == [unicodedata.normalize("NFC", "xe máy")]
     assert _reasons(keyword_set) == [("original", "negated")]
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
@@ -261,12 +260,15 @@ def test_attack_neg_01_double_negation_fails_closed() -> None:
         [("entity", "An office", []), ("negative", "not without computers", [])],
     )
     keyword_set = _set(original, ledger)
-    assert keyword_set.keywords == () and keyword_set.cap_reasons == ("negation_scope_unproven",)
+    # G5e: polarity is read per planner item. The model typed the double negation as its own
+    # NEGATIVE item, which is never a keyword; the office it does not cover stays requested and the
+    # second reader (judge migration file) decides, with no word read here.
+    assert _queries(keyword_set) == ["an office"] and keyword_set.cap_reasons == ()
 
 
 def test_attack_neg_02_prepositional_exclusion_except_bananas_excluded() -> None:
-    # Pre-mortem expected the other fruits admitted; "except" is an unsupported denial of
-    # the reviewed lexicon, so the whole prompt is unproven (stricter) and capped.
+    # G5e: the model types "except bananas" NEGATIVE; the other fruits (items it does not cover)
+    # stay requested and the thing excepted is never a keyword. No lexicon holds "except".
     original, ledger = _prose(
         "A fruit basket with all fruits except bananas.",
         [
@@ -276,7 +278,8 @@ def test_attack_neg_02_prepositional_exclusion_except_bananas_excluded() -> None
         ],
     )
     keyword_set = _set(original, ledger)
-    assert keyword_set.keywords == () and keyword_set.cap_reasons == ("negation_scope_unproven",)
+    assert _queries(keyword_set) == ["a fruit basket", "with all fruits"]
+    assert keyword_set.cap_reasons == ()
 
 
 def test_attack_neg_03_temporal_negation_no_longer_excluded() -> None:
@@ -300,21 +303,23 @@ def test_attack_neg_04_unaccented_vietnamese_negators_caught() -> None:
         [("entity", "phong khach", []), ("negative", "khong co ti vi", [])],
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:ti vi, entity:sofa", "c"))
-    assert keyword_set.requested[0].query == "sofa"
+    # The wanted room of the same clause stays requested (G5e); the denied tv never is.
+    assert _queries(keyword_set, source="original") == ["phong khach"]
+    assert _queries(keyword_set, source="caller_enhanced") == ["sofa"]
     assert all("ti vi" not in query for query in _queries(keyword_set))
 
 
 def test_attack_neg_05_vietnamese_exclusion_tru_excludes_reference() -> None:
-    # G5: no lexicon holds "trừ"; the model states the exclusion (NEGATIVE) and the clause that
-    # holds it is withheld whole and capped.
+    # G5e: no lexicon holds "trừ"; the model states the exclusion (NEGATIVE) and only that item is
+    # withheld: the feast of the same clause stays requested.
     original, ledger = _prose(
         "Bữa tiệc thịnh soạn, trừ rượu.",
         [("entity", "Bữa tiệc thịnh soạn", []), ("negative", "trừ rượu", [])],
     )
     keyword_set = _set(original, ledger)
-    assert keyword_set.requested == ()
-    assert set(_reasons(keyword_set)) == {("original", "negation_scope_unproven")}
-    assert keyword_set.cap_reasons == ("negation_scope_unproven",)
+    assert _queries(keyword_set) == ["bữa tiệc thịnh soạn"]
+    denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
+    assert denied is not None and "trừ rượu" in denied and "Bữa tiệc thịnh soạn" not in denied
 
 
 def test_attack_neg_06_a_privative_suffix_is_no_cue_the_ledger_decides() -> None:
@@ -334,11 +339,11 @@ def test_attack_neg_06_a_privative_suffix_is_no_cue_the_ledger_decides() -> None
 
 
 def test_attack_qty_01_zero_cardinal_excludes_entity() -> None:
-    # G5: the model states the zero count as a removal sentence (NEGATIVE); a zero word inside a
-    # typed entity is the second reader's (judge migration file).
+    # G5e: the model states the zero count as a removal item (NEGATIVE) of the same sentence; a
+    # zero word inside a typed entity is the second reader's (judge migration file).
     original, ledger = _prose(
-        "A park. Zero dogs.",
-        [("entity", "A park", []), ("negative", "Zero dogs", [])],
+        "A park with zero dogs.",
+        [("entity", "A park", []), ("negative", "with zero dogs", [])],
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:dogs, entity:fountain", "c"))
     assert all("dog" not in query for query in _queries(keyword_set))
@@ -622,13 +627,13 @@ def test_n1_a_bystander_in_a_negated_sentence_is_not_denied_to_the_caller() -> N
         ],
     )
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
-    # G5 (fail closed): the planner's polarity record is per segment, so the kitchen of the
-    # same clause is withheld with the removal (it is no longer a bystander of the clause).
-    assert denied is not None and set(denied) == {"A kitchen", "with no microwave", "microwave"}
+    # G5e: polarity is read per planner item, so the kitchen of the same clause is a bystander
+    # again: only the removal item and the entity it covers are denied.
+    assert denied is not None and set(denied) == {"with no microwave", "microwave"}
     caller = _tags("entity:kitchen, entity:microwave oven, entity:toaster", "c")
     keyword_set = _set(original, ledger, caller=caller)
-    assert _queries(keyword_set, source="caller_enhanced") == ["toaster"]
-    assert _queries(keyword_set, source="original") == []
+    assert _queries(keyword_set, source="caller_enhanced") == ["kitchen", "toaster"]
+    assert _queries(keyword_set, source="original") == ["a kitchen"]
 
 
 def test_n1_a_function_word_never_makes_texts_overlap() -> None:
@@ -673,12 +678,13 @@ def test_n1_a_denial_the_planner_mislabelled_as_an_entity_is_left_to_the_second_
         ),
     ],
 )
-def test_n1_a_negative_without_a_dependency_or_short_of_the_end_denies_the_sentence(
+def test_n1_a_negative_without_a_dependency_or_short_of_the_end_denies_only_its_own_item(
     text: str, items: list[Item]
 ) -> None:
+    # G5e: the denial is the model's item, not its sentence; the wanted entity stays a bystander.
     original, ledger = _prose(text, items)
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
-    assert denied is not None and items[0][1] in denied
+    assert denied is not None and items[1][1] in denied and items[0][1] not in denied
 
 
 @pytest.mark.parametrize("original_tags", ["entity:table, negative:dog"])

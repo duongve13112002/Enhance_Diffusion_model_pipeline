@@ -388,15 +388,15 @@ def test_a_trusted_planner_ledger_requests_the_bow_and_withholds_the_removed_one
     assert [unicodedata.normalize("NFC", q) for q in _requested(_set(original, ledger))] == [
         "nơ đỏ"
     ]
-    # The model states the removal (kind NEGATIVE, polarity negative): the segment holds a
-    # removal, so the bow is withheld whatever the spelling of the word that denies it.
+    # The model states the removal (kind NEGATIVE, polarity negative): that item is withheld
+    # whatever the spelling of the word that denies it, and (G5e, per item) the girl of the same
+    # clause stays requested.
     negated: list[Item] = [
         ("entity", "Cô gái", []),
         ("negative", "no nơ", []),
     ]
     original, ledger = _prose("Cô gái, no nơ.", negated)
-    # One segment holds the removal, so no member of it earns a keyword (fail closed).
-    assert _requested(_set(original, ledger)) == []
+    assert _requested(_set(original, ledger)) == ["cô gái"]
 
 
 # --- B: letter spacing (pre-mortem C.4) ------------------------------------------------
@@ -960,7 +960,8 @@ def test_the_platform_unicode_data_version_is_recorded() -> None:
 
 
 def test_a_keyword_set_never_requests_what_the_model_states_removed_in_spaced_letters() -> None:
-    # The spelling is irrelevant: the planner states the removal (NEGATIVE), whatever its letters.
+    # The spelling is irrelevant: the planner states the removal (NEGATIVE), whatever its letters;
+    # only that item is withheld, the girl of the same clause stays requested (G5e).
     items: list[Item] = [("entity", "A girl", []), ("negative", "n o hat", [])]
     original, ledger = _prose("A girl, n o hat.", items)
-    assert _requested(_set(original, ledger)) == []
+    assert _requested(_set(original, ledger)) == ["a girl"]

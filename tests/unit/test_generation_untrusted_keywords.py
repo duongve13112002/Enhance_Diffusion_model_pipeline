@@ -283,7 +283,8 @@ def test_surface_refusal_is_the_gate_without_its_reference_rules() -> None:
     gate = KeywordGate(max_characters=40, scripts=frozenset({"latin"}))
     assert surface_refusal("Một bát phở bò", gate) is None
     assert surface_refusal("two bowls of pho", gate) is None  # no numeral rule
-    assert surface_refusal("no onions", gate) is not None  # the denial rule stays
+    # No denial word is read (G5): the planner item and the second reader decide a denial.
+    assert surface_refusal("no onions", gate) is None
     assert surface_refusal("x" * 41, gate) == "text_too_long"
     assert surface_refusal("pho 湯", gate) is not None
     assert surface_refusal("pho​", gate) == "control_character"

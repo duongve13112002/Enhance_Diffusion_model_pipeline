@@ -116,14 +116,17 @@ def test_a_removal_segment_earns_nothing_and_its_sentence_stays_separate(
     assert denied is not None and any(text in negation for text in denied), language
 
 
-def test_one_segment_that_holds_a_removal_withholds_every_member() -> None:
-    # Fail closed: the segment shape is decided per segment, so an affirmative member beside a
-    # removal in the same sentence earns nothing either (the planner's fields are not split finer).
+def test_a_removal_in_the_same_sentence_withholds_only_the_denied_member() -> None:
+    # Polarity is read per planner item (G5e): the affirmative member beside a removal in one
+    # sentence keeps its authority; only the member the removal covers is withheld. The per-language
+    # matrix is in ``test_generation_polarity_per_item``.
     original, ledger = _prose(
         "A cat, without a hat", [("entity", "A cat", []), ("negative", "without a hat", [])]
     )
     decisions = polarity_decisions(ledger, original, PLANNER)
-    assert decisions and not any(polarity_ok(decision) for decision in decisions.values())
+    by_kind = {item.kind: decisions.get(item.id) for item in ledger.requirements}
+    assert polarity_ok(by_kind[RequirementKind.ENTITY])
+    assert not polarity_ok(by_kind[RequirementKind.NEGATIVE])
 
 
 def test_no_record_means_no_decision_and_every_entity_is_excluded_unproven() -> None:

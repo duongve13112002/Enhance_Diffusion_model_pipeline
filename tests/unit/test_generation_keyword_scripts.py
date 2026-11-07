@@ -17,7 +17,6 @@ from test_generation_retrieval_attacks import _prose
 from image_correction.generation_keyword_gate import (
     CONTROL_CHARACTER,
     KEYWORD_SCRIPTS,
-    NEGATION_CUE,
     NUMERAL,
     SCRIPT_MIXED,
     SCRIPT_UNSUPPORTED,
@@ -96,10 +95,9 @@ def test_two_families_are_mixed(text: str) -> None:
 
 
 def test_a_latin_letter_outside_the_listed_latin_set_stays_unsupported() -> None:
-    # The denial layer refuses such a letter first (its cues are unprovable); the script
-    # layer refuses it on its own as well.
+    # No denial layer reads a word any more (G5): the script layer is the one that refuses it.
     for text in ("\N{LATIN SMALL LETTER ALPHA}pple", "\N{LATIN SMALL LETTER ESH}ip"):
-        assert _refused(text) == NEGATION_CUE
+        assert _refused(text) == SCRIPT_UNSUPPORTED
         assert _script_refusal(text, ALL.scripts) == SCRIPT_UNSUPPORTED
 
 

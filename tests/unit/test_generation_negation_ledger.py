@@ -27,7 +27,6 @@ from image_correction.generation_keyword_gate import (
     denial_cues,
 )
 from image_correction.generation_keywords import (
-    NEGATION_SCOPE_UNPROVEN,
     GenerationKeywordExtraction,
     extract_generation_keywords,
     generation_negative_scope,
@@ -101,9 +100,9 @@ def test_a_bystander_beside_a_bound_negative_is_requested() -> None:
     assert _excluded(extraction, by_id) == [("hat", "negated")]
 
 
-def test_an_entity_beside_a_bound_negative_in_the_same_clause_is_withheld_with_it() -> None:
-    # The polarity record is per segment (fail closed): the model's removal in the clause
-    # withholds the entity of the same clause, with the closed reason, never a word read.
+def test_an_entity_beside_a_bound_negative_in_the_same_clause_is_requested() -> None:
+    # The polarity record is read per planner item (G5e): the removal covers "without a clasp",
+    # so the earrings of the same clause stay requested and the clasp never is; no word is read.
     _, _, extraction, by_id = _extract(
         "Drop earrings without a clasp.",
         [
@@ -112,8 +111,8 @@ def test_an_entity_beside_a_bound_negative_in_the_same_clause_is_withheld_with_i
             ("entity", "a clasp", []),
         ],
     )
-    assert _requested(extraction, by_id) == []
-    assert ("Drop earrings", NEGATION_SCOPE_UNPROVEN) in _excluded(extraction, by_id)
+    assert _requested(extraction, by_id) == ["Drop earrings"]
+    assert ("a clasp", "negated") in _excluded(extraction, by_id)
 
 
 def test_a_typed_negative_wins_over_an_entity_on_the_same_words() -> None:
@@ -127,7 +126,7 @@ def test_a_typed_negative_wins_over_an_entity_on_the_same_words() -> None:
     assert {by_id[item] for item in scope} == {"Drop", "Drop the earrings"}
 
 
-def test_a_negative_short_of_its_segment_end_withholds_the_whole_clause() -> None:
+def test_a_negative_short_of_its_segment_end_denies_only_the_item_it_covers() -> None:
     _, _, extraction, by_id = _extract(
         "A dog, no hat or scarf.",
         [
@@ -137,11 +136,11 @@ def test_a_negative_short_of_its_segment_end_withholds_the_whole_clause() -> Non
             ("entity", "or scarf", []),
         ],
     )
-    # One clause segment: every entity in it stays unproven, the bystander included.
-    assert _requested(extraction, by_id) == []
-    assert {("A dog", NEGATION_SCOPE_UNPROVEN), ("or scarf", NEGATION_SCOPE_UNPROVEN)} <= set(
-        _excluded(extraction, by_id)
-    )
+    # Per planner item (G5e): the removal covers "no hat" only. The dog and the scarf it does not
+    # cover stay requested, and the second reader is the one that can still deny "or scarf" (the
+    # reply's own boundary is the model's; no word is read to widen it). The hat is withheld.
+    assert _requested(extraction, by_id) == ["A dog", "or scarf"]
+    assert ("hat", "negated") in _excluded(extraction, by_id)
 
 
 # (prompt, typed entity, other excerpt): each entity holds a word an old cue table refused. No

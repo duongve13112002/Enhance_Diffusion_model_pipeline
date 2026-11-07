@@ -442,6 +442,7 @@ def fork_gate(planner: Any, judge: Any) -> None:
         request_text=invocation().original_prompt.raw_content,
         parent_job_id="parent-1",
         second_reader=judge,
+        request_allow_cloud=True,
     )
 
 

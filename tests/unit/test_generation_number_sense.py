@@ -254,21 +254,20 @@ def test_atk_239_neg_01_a_negated_count_never_returns_by_its_number() -> None:
 @pytest.mark.parametrize(
     "tags", ["entity:Henry Zero", "entity:zero gravity badge", "entity:Zero Dogs"]
 )
-def test_atk_239_neg_02_a_zero_word_is_a_denial_never_a_sense(tags: str) -> None:
+def test_atk_239_neg_02_a_zero_word_is_never_read_and_never_a_sense(tags: str) -> None:
+    # G5: no word is read as a denial (the planner item and the second reader decide), and the
+    # zero word is no number sense either: the entity is never requested.
     keyword_set = _keyword_set(tags)
-    assert keyword_set.keywords == ()
-    assert [item.reason for item in keyword_set.excluded] in _DENIED
+    assert keyword_set.requested == ()
+    assert _statuses(keyword_set) == [(tags.split(":", 1)[1].lower(), "query_unsupported")]
 
 
 @pytest.mark.parametrize("tags", ["entity:Formula-One-free zone", "entity:Henry VIII-less hall"])
-def test_atk_239_neg_03_a_privative_cue_precedes_every_waiver(tags: str) -> None:
+def test_atk_239_neg_03_a_privative_word_lifts_no_numeral(tags: str) -> None:
+    # G5: a privative suffix is no cue (nothing reads it); the numeral inside stays unwaived.
     keyword_set = _keyword_set(tags)
-    assert keyword_set.keywords == ()
-    assert [item.reason for item in keyword_set.excluded] in _DENIED
-
-
-# The reviewed negative scope (``negated``) or the gate's clause screening excludes them.
-_DENIED = (["negated"], ["negation_scope_unproven"])
+    assert keyword_set.requested == ()
+    assert _statuses(keyword_set) == [(tags.split(":", 1)[1].lower(), "query_unsupported")]
 
 
 # ATK-239 class 3: identity and binding between ledger spans and gate tokens.
@@ -427,7 +426,10 @@ def test_atk_239_trs_03_a_payload_v2_reply_never_waives() -> None:
     original, ledger = _v2("Henry VIII.", [("entity", "Henry VIII")])
     assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
     keyword_set = _set(original, ledger)
-    assert _statuses(keyword_set) == [("henry viii", "query_unsupported")]
+    # G5: a v2 reply carries no polarity record, so nothing is admitted at all (no waiver can
+    # apply, and the cause is the closed reason, never a word read).
+    assert _statuses(keyword_set) == []
+    assert {item.reason for item in keyword_set.excluded} == {"negation_scope_unproven"}
 
 
 def test_atk_239_trs_04_a_count_depending_on_the_entity_refuses_its_waiver() -> None:
@@ -922,8 +924,8 @@ ATTACK_TABLE = {
     "ATK-239-UNI-02": "test_atk_239_uni_02_offsets_are_raw_code_points_and_a_cut_word_is_refused",
     "ATK-239-UNI-03": "test_atk_239_uni_03_an_invisible_character_never_joins_or_hides_a_count",
     "ATK-239-NEG-01": "test_atk_239_neg_01_a_negated_count_never_returns_by_its_number",
-    "ATK-239-NEG-02": "test_atk_239_neg_02_a_zero_word_is_a_denial_never_a_sense",
-    "ATK-239-NEG-03": "test_atk_239_neg_03_a_privative_cue_precedes_every_waiver",
+    "ATK-239-NEG-02": "test_atk_239_neg_02_a_zero_word_is_never_read_and_never_a_sense",
+    "ATK-239-NEG-03": "test_atk_239_neg_03_a_privative_word_lifts_no_numeral",
     "ATK-239-IDN-01": "test_atk_239_idn_01_an_image_noun_index_or_deixis_is_never_waived",
     "ATK-239-IDN-02": "test_atk_239_idn_02_an_ordinal_attribute_or_quantity_attribute_never_merges",
     "ATK-239-IDN-03": "test_atk_239_idn_03_a_classifier_position_beats_any_preceding_noun",

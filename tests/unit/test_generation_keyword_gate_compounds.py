@@ -591,10 +591,11 @@ def test_a_trusted_planner_ledger_requests_a_phrase_and_refuses_the_negated_text
     assert [unicodedata.normalize("NFC", q) for q in _requested(_set(original, ledger))] == [
         "không gian"
     ]
-    # The model states the removal (NEGATIVE): the segment holds it, so nothing is requested.
+    # The model states the removal (NEGATIVE) beside "Gian": only the removal item is withheld
+    # (G5e, per item), the entity of the same clause stays requested.
     separate: list[Item] = [("entity", "Gian", []), ("negative", "không", [])]
     original, ledger = _prose("Gian, không.", separate)
-    assert _requested(_set(original, ledger)) == []
+    assert _requested(_set(original, ledger)) == ["gian"]
 
 
 def test_the_model_states_the_negator_and_the_phrase_stays_requested() -> None:
