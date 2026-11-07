@@ -367,6 +367,8 @@ def validate_role(role: str, entry: object) -> dict[str, Any]:
     web = entry["web_search"]
     if web not in WEB_SEARCH:
         refuse(f"{owner}, field 'web_search': one of {', '.join(WEB_SEARCH)}: {web!r}")
+    if hooks.WEB_TOOL in allowed_tools and web == "disabled":
+        refuse(f"{owner}: the web tool needs web_search other than disabled")
     return {
         "model": validate_model(owner, entry["model"]),
         "hook_allowed_tools": allowed_tools,
