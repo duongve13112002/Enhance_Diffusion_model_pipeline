@@ -64,9 +64,13 @@ if TYPE_CHECKING:
     from image_correction.claude_client import ClaudeStageClient
     from image_correction.gemini_vlm_provider import GeminiVlmProvider
 
+# Protocol-bound: the call kind of an independent reader's judge call (``reader_judges``); it is a
+# counted row of the audit role or stage like every other call of this adapter.
+READER_CALL_KIND: Final = "reader_judgement"
 # Protocol-bound: the call kinds a cloud adapter accepts (the receipt's stage vocabulary).
 AUDIT_CALL_KINDS: Final = frozenset(
     {
+        READER_CALL_KIND,
         STAGE_FULL_AUDIT,
         STAGE_OBSERVATIONS,
         STAGE_EDIT_PROPOSALS,

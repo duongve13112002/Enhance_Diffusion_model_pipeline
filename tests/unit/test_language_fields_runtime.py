@@ -353,8 +353,13 @@ def settings_with(**fields: Any) -> RequirementPlannerSettings:
     return RequirementPlannerSettings.model_validate(raw)
 
 
-JUDGE = {"mode": "judge", "timeout_seconds": 7.5}
-NO_READER = {"mode": "off", "timeout_seconds": 5.0}
+JUDGE = {
+    "mode": "judge",
+    "role": "audit",
+    "require_different_model": False,
+    "timeout_seconds": 7.5,
+}
+NO_READER = {**JUDGE, "mode": "off", "timeout_seconds": 5.0}
 
 
 def stage_decisions(planner: RequirementPlannerSettings, ledger: Any, run: Any) -> Any:
@@ -391,7 +396,7 @@ def test_the_stage_reads_the_judge_verdicts_it_already_asked_for() -> None:
     "fields",
     [
         {"mode": "required", "reviewed_second_reader": NO_READER},
-        {"mode": "off", "reviewed_second_reader": {"mode": "off", "timeout_seconds": 5.0}},
+        {"mode": "off", "reviewed_second_reader": NO_READER},
     ],
 )
 def test_the_stage_asks_nothing_of_a_profile_without_the_judge_reader(
@@ -473,7 +478,7 @@ def test_the_fork_refuses_without_a_full_affirmation(judge: Any, code: str) -> N
     "fields",
     [
         {"mode": "required", "reviewed_second_reader": NO_READER},
-        {"mode": "off", "reviewed_second_reader": {"mode": "off", "timeout_seconds": 5.0}},
+        {"mode": "off", "reviewed_second_reader": NO_READER},
     ],
 )
 def test_the_fork_asks_nothing_when_the_profile_names_no_judge_reader(

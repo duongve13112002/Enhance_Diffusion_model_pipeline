@@ -8,7 +8,7 @@ inside its conditional fallback transport.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
@@ -56,6 +56,7 @@ from image_correction.config import (
     PlacementSemanticGuardSettings,
     RequirementPlannerSettings,
     ResolvedRuntimeSettings,
+    ReviewedSecondReaderSettings,
     project_service_secret_loader,
 )
 from image_correction.contracts import require_supported_cloud_logical_calls
@@ -106,6 +107,13 @@ from image_correction.qwen_client import (
 )
 from image_correction.qwen_requirement_provider import QwenRequirementPlannerProvider
 from image_correction.qwen_service import QwenSupervisorPool
+from image_correction.reader_judges import (
+    ReaderIdentity,
+    planner_identities,
+    reader_identity_record,
+    reader_judge,
+    require_reader_independence,
+)
 from image_correction.reference_judge_providers import gemini_reference_judge_from_settings
 from image_correction.region_replan import RegionReplanHook
 from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID
@@ -149,6 +157,10 @@ class RequirementAuditRuntime:
     # Decision 589, reader 2 of a model-stated image number: the judge of the profile's
     # ``language_fields.image_reader.role``; None unless ``image_reader.mode`` is ``judge``.
     image_reader: NegationJudgeCallable | None = field(repr=False, default=None)
+    # The evidence of each reader (``reader_judges.reader_identity_record``: provider, model, the
+    # relation to the planner chain, ``same_model``); None while that reader is off.
+    second_reader_identity: dict[str, Any] | None = field(repr=False, default=None)
+    image_reader_identity: dict[str, Any] | None = field(repr=False, default=None)
     _managed_clients: ManagedQwenClientPool | None = field(repr=False, default=None)
     _async_managed_clients: AsyncManagedQwenClientPool | None = field(repr=False, default=None)
     _closed: bool = field(init=False, repr=False, default=False)
@@ -535,6 +547,53 @@ def requirement_audit_runtime_from_settings(
         editor_placed=editor_placed,
         count_removal=_count_removal_limits(resolved),
     )
+    language_fields_block = planner_settings.language_fields
+    second_reader: NegationJudgeCallable | None = None
+    image_reader: NegationJudgeCallable | None = None
+    second_reader_identity: dict[str, Any] | None = None
+    image_reader_identity: dict[str, Any] | None = None
+    if (
+        language_fields_block.reviewed_second_reader.mode == "judge"
+        or language_fields_block.image_reader.mode == "judge"
+    ):
+        # Decision 589: the readers' models come from the profile. The planner's identities come
+        # from the same configured chain, so the relation is derived, never assumed.
+        local_identity = ReaderIdentity(PROVIDER_LOCAL, _qwen_descriptor(resolved).model_id)
+        claude_identity = (
+            ReaderIdentity(PROVIDER_CLAUDE, claude_settings.model_id)
+            if claude_settings is not None and claude_settings.enabled
+            else None
+        )
+        gemini_block_settings = settings.gemini_vlm
+        gemini_identity = (
+            ReaderIdentity(PROVIDER_GEMINI, gemini_block_settings.model)
+            if gemini_block_settings is not None and gemini_block_settings.enabled
+            else None
+        )
+        planners = planner_identities(
+            chain, local=local_identity, claude=claude_identity, gemini=gemini_identity
+        )
+        reader_stages = {
+            "audit": ReaderStageClient(
+                audit_provider,
+                audit_model_id if audit_model_id is not None else local_identity.model_id,
+                audit_client_context,
+            )
+        }
+        second_reader, second_reader_identity = reader_from_settings(
+            "reviewed_second_reader",
+            language_fields_block.reviewed_second_reader,
+            stage_clients=reader_stages,
+            planners=planners,
+            profile_allow_cloud=settings.policy.allow_cloud is True,
+        )
+        image_reader, image_reader_identity = reader_from_settings(
+            "image_reader",
+            language_fields_block.image_reader,
+            stage_clients=reader_stages,
+            planners=planners,
+            profile_allow_cloud=settings.policy.allow_cloud is True,
+        )
     return RequirementAuditRuntime(
         coordinator=RequirementAuditCoordinator(
             planner=planner,
@@ -561,46 +620,54 @@ def requirement_audit_runtime_from_settings(
         claude_call_ledger=claude_ledger,
         merged_service=merged_service,
         merged_concept_source=merged_concept_source if merged_on else None,
-        second_reader=(
-            qwen_negation_judge(client_context)
-            if planner_settings.language_fields.mode == "required"
-            and planner_settings.language_fields.reviewed_second_reader.mode == "judge"
-            else None
-        ),
-        image_reader=image_reader_judge(
-            planner_settings.language_fields.image_reader,
-            stage_clients={"audit": (audit_provider, client_context)},
-        ),
+        second_reader=second_reader,
+        image_reader=image_reader,
+        second_reader_identity=second_reader_identity,
+        image_reader_identity=image_reader_identity,
         _managed_clients=managed_clients,
         _async_managed_clients=async_managed_clients,
     )
 
 
-def image_reader_judge(
-    settings: ImageReaderSettings,
-    *,
-    stage_clients: Mapping[str, tuple[str, Callable[[], AbstractContextManager[Any]]]],
-) -> NegationJudgeCallable | None:
-    """The judge of ``language_fields.image_reader.role``, or None when the reader is ``off``.
+@dataclass(frozen=True, slots=True)
+class ReaderStageClient:
+    """One wired VLM stage a reader can read on: its provider id, model id and leased client."""
 
-    ``stage_clients`` maps a VLM stage to its provider id (``profile_provider_id`` values) and the
-    leased inline-completion client of that stage. Only a ``local`` client is verified to answer the
-    judge call (``qwen_negation_judge``); a stage with another provider, or none, is refused here
-    rather than substituted, so a profile never silently reads on another model.
+    provider_id: str
+    model_id: str
+    context: Callable[[], AbstractContextManager[Any]]
+
+
+def reader_from_settings(
+    name: str,
+    settings: ReviewedSecondReaderSettings | ImageReaderSettings,
+    *,
+    stage_clients: Mapping[str, ReaderStageClient],
+    planners: Sequence[ReaderIdentity],
+    profile_allow_cloud: bool,
+) -> tuple[NegationJudgeCallable | None, dict[str, Any] | None]:
+    """The judge and identity record of ``language_fields.<name>``, or ``(None, None)`` when off.
+
+    ``stage_clients`` maps each wired VLM stage to its provider, model and leased client. A role
+    with no wired client is refused here rather than substituted, so a profile never silently reads
+    on another model. The reader's relation to the planner chain is derived from the configured
+    identities (decision 528): ``require_different_model`` refuses a ``same_model`` reader, else the
+    record states it (``same_model`` is always visible in the evidence).
     """
 
     if settings.mode == "off":
-        return None
-    entry = stage_clients.get(settings.role)
-    if entry is None:
-        raise ValueError(f"language_fields.image_reader.role {settings.role} has no wired client")
-    provider, context = entry
-    if provider != PROVIDER_LOCAL:
-        raise ValueError(
-            f"language_fields.image_reader.role {settings.role} runs on provider {provider}; "
-            "only a local judge transport is wired for reader 2"
-        )
-    return qwen_negation_judge(context)
+        return None, None
+    stage = stage_clients.get(settings.role)
+    if stage is None:
+        raise ValueError(f"language_fields.{name}.role {settings.role} has no wired client")
+    identity = ReaderIdentity(stage.provider_id, stage.model_id)
+    relation = require_reader_independence(
+        name, identity, planners, require_different_model=settings.require_different_model
+    )
+    judge = reader_judge(stage.provider_id, stage.context, profile_allow_cloud=profile_allow_cloud)
+    return judge, reader_identity_record(
+        identity, relation, require_different_model=settings.require_different_model
+    )
 
 
 def merged_concept_source_from_settings(

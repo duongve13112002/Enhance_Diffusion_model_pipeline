@@ -33,7 +33,7 @@ from image_correction.reviewed_plan_lineage import (
     ReviewedLedgerLineage,
     reviewed_authority_from_lineage,
 )
-from tests.unit.test_language_fields_runtime import JUDGE, settings_with
+from tests.unit.test_language_fields_runtime import JUDGE, NO_READER, settings_with
 from tests.unit.test_reviewed_ledger_simulation import _attempts, _envelope, _proposal
 
 LISTED = ("local", "gpt-6.1-sol")
@@ -187,7 +187,7 @@ def test_a_listed_simulation_earns_authority_like_a_human_reviewer(
 
 def test_mode_off_grants_nothing_even_with_a_recorded_authority() -> None:
     original, ledger, _ = _build(PROMPTS[1])
-    off = settings_with(mode="off", reviewed_second_reader={"mode": "off", "timeout_seconds": 5.0})
+    off = settings_with(mode="off", reviewed_second_reader=NO_READER)
     off = off.model_copy(update={"max_atomic_excerpt_units": 16})
     assert (
         reviewed_segment_decisions(

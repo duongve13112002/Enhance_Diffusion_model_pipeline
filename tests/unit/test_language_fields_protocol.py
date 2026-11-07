@@ -91,13 +91,33 @@ def planner_raw() -> dict[str, Any]:
     )
 
 
+# A non-default value of every ``reviewed_second_reader`` key.
+SECOND = {
+    "mode": "judge",
+    "role": "prompt_enhancer",
+    "require_different_model": True,
+    "timeout_seconds": 7.5,
+}
+
+
 def block(**overrides: Any) -> dict[str, Any]:
     return {
         "mode": "off",
         "max_quote_characters": 64,
         "authority": [],
-        "reviewed_second_reader": {"mode": "off", "timeout_seconds": 30.0},
-        "image_reader": {"mode": "off", "role": "audit", "timeout_seconds": 30.0, "max_calls": 1},
+        "reviewed_second_reader": {
+            "mode": "off",
+            "role": "audit",
+            "require_different_model": False,
+            "timeout_seconds": 30.0,
+        },
+        "image_reader": {
+            "mode": "off",
+            "role": "audit",
+            "require_different_model": False,
+            "timeout_seconds": 30.0,
+            "max_calls": 1,
+        },
         **overrides,
     }
 
@@ -235,15 +255,15 @@ def test_a_non_default_value_of_each_key_reaches_the_settings() -> None:
     raw["language_fields"] = block(
         mode="required",
         max_quote_characters=17,
-        reviewed_second_reader={"mode": "judge", "timeout_seconds": 7.5},
+        reviewed_second_reader=SECOND,
     )
     settings = RequirementPlannerSettings.model_validate(raw).language_fields
     assert (settings.mode, settings.max_quote_characters) == ("required", 17)
-    assert (
-        settings.reviewed_second_reader.mode,
-        settings.reviewed_second_reader.timeout_seconds,
-    ) == (
+    reader = settings.reviewed_second_reader
+    assert (reader.mode, reader.role, reader.require_different_model, reader.timeout_seconds) == (
         "judge",
+        "prompt_enhancer",
+        True,
         7.5,
     )
 
@@ -276,22 +296,31 @@ def test_a_missing_leaf_is_refused_not_defaulted(key: str) -> None:
         LanguageFieldsSettings.model_validate(leaves)
 
 
-READER = {"mode": "judge", "role": "planner", "timeout_seconds": 4.5, "max_calls": 3}
+READER = {
+    "mode": "judge",
+    "role": "planner",
+    "require_different_model": True,
+    "timeout_seconds": 4.5,
+    "max_calls": 3,
+}
 
 
 def test_a_non_default_value_of_each_image_reader_key_reaches_the_settings() -> None:
     raw = planner_raw()
     raw["language_fields"] = block(mode="required", image_reader=READER)
     reader = RequirementPlannerSettings.model_validate(raw).language_fields.image_reader
-    assert (reader.mode, reader.role, reader.timeout_seconds, reader.max_calls) == (
-        "judge",
-        "planner",
-        4.5,
-        3,
-    )
+    assert (
+        reader.mode,
+        reader.role,
+        reader.require_different_model,
+        reader.timeout_seconds,
+        reader.max_calls,
+    ) == ("judge", "planner", True, 4.5, 3)
 
 
-@pytest.mark.parametrize("key", ["mode", "role", "timeout_seconds", "max_calls"])
+@pytest.mark.parametrize(
+    "key", ["mode", "role", "require_different_model", "timeout_seconds", "max_calls"]
+)
 def test_a_missing_image_reader_key_is_refused_not_defaulted(key: str) -> None:
     reader = {key_: value for key_, value in READER.items() if key_ != key}
     with pytest.raises(ValidationError, match="image_reader must declare every setting"):
@@ -306,6 +335,8 @@ def test_a_missing_image_reader_key_is_refused_not_defaulted(key: str) -> None:
         {"role": "sam"},
         {"role": ""},
         {"role": 3},
+        {"require_different_model": "yes"},
+        {"require_different_model": 1},
         {"timeout_seconds": 0.0},
         {"timeout_seconds": float("inf")},
         {"max_calls": 0},
@@ -335,10 +366,15 @@ def test_an_image_reader_under_mode_off_is_refused_not_kept() -> None:
         block(max_quote_characters=1.5),
         block(extra=1),
         block(reviewed_second_reader={"mode": "judge"}),
-        block(reviewed_second_reader={"mode": "maybe", "timeout_seconds": 1.0}),
-        block(reviewed_second_reader={"mode": "off", "timeout_seconds": 0.0}),
+        block(reviewed_second_reader={**SECOND, "mode": "maybe"}),
+        block(reviewed_second_reader={**SECOND, "mode": "off", "timeout_seconds": 0.0}),
+        block(reviewed_second_reader={**SECOND, "role": "sam"}),
+        block(reviewed_second_reader={**SECOND, "role": 3}),
+        block(reviewed_second_reader={**SECOND, "require_different_model": "yes"}),
+        block(reviewed_second_reader={**SECOND, "require_different_model": 0}),
+        block(reviewed_second_reader={**SECOND, "extra": 1}),
         # ``off`` has nothing to list or read: an ignored value is refused, not kept.
-        block(reviewed_second_reader={"mode": "judge", "timeout_seconds": 5.0}),
+        block(reviewed_second_reader={**SECOND, "timeout_seconds": 5.0}),
         block(authority=[entry()]),
     ],
 )
@@ -364,10 +400,17 @@ def test_a_bad_authority_entry_is_refused(bad: dict[str, Any]) -> None:
     leaves = block(
         mode="required",
         authority=[entry(**bad)],
-        reviewed_second_reader={"mode": "judge", "timeout_seconds": 5.0},
+        reviewed_second_reader=SECOND,
     )
     with pytest.raises(ValidationError):
         LanguageFieldsSettings.model_validate(leaves)
+
+
+@pytest.mark.parametrize("key", ["mode", "role", "require_different_model", "timeout_seconds"])
+def test_a_missing_second_reader_key_is_refused_not_defaulted(key: str) -> None:
+    reader = {key_: value for key_, value in SECOND.items() if key_ != key}
+    with pytest.raises(ValidationError, match="reviewed_second_reader must declare every setting"):
+        LanguageFieldsSettings.model_validate(block(mode="required", reviewed_second_reader=reader))
 
 
 def test_a_repeated_authority_identity_is_refused() -> None:

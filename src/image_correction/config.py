@@ -5177,10 +5177,16 @@ class ReviewedSecondReaderSettings(FrozenConfigModel):
     reviewed fork asks it once about the reviewed ledger's wanted requirements and refuses the
     child unless every one is ``affirmed`` (no judge available is a refusal too). ``off`` asks
     nothing and grants no authority from the fields. The fork call stays inside the existing
-    operator-path budget; ``timeout_seconds`` caps that one call.
+    operator-path budget; ``timeout_seconds`` caps that one call. ``role`` names the VLM stage whose
+    configured provider and model answer (``local``, ``claude`` or ``gemini`` by that stage's
+    provider id, never a name in logic). ``require_different_model`` true refuses the profile at
+    assembly when the reader's provider and model are one of the planner's (decision 528 shape);
+    false allows the same model and the evidence records ``same_model``.
     """
 
     mode: Literal["off", "judge"]
+    role: StrictStr
+    require_different_model: StrictBool
     timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
 
     @model_validator(mode="before")
@@ -5188,6 +5194,15 @@ class ReviewedSecondReaderSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
             raise ValueError("reviewed_second_reader must declare every setting explicitly")
+        return value
+
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, value: str) -> str:
+        if value not in STAGE_TO_ROLE:
+            raise ValueError(
+                f"reviewed_second_reader.role must be one of the VLM stages {sorted(STAGE_TO_ROLE)}"
+            )
         return value
 
 
@@ -5199,10 +5214,12 @@ class ImageReaderSettings(FrozenConfigModel):
     stated number is confirmed. ``role`` names the VLM stage whose configured model and provider
     answer (any ``vlm.roles`` model and the provider id of that stage, never a name in logic);
     ``timeout_seconds`` caps one call and ``max_calls`` caps the calls one request may spend.
+    ``require_different_model`` as in ``ReviewedSecondReaderSettings``.
     """
 
     mode: Literal["off", "judge"]
     role: StrictStr
+    require_different_model: StrictBool
     timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     max_calls: StrictInt = Field(ge=1)
 

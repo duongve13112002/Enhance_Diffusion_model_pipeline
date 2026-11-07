@@ -30,10 +30,13 @@ requirement_planner:
     authority: []
     reviewed_second_reader:
       mode: "off"
+      role: audit
+      require_different_model: false
       timeout_seconds: 30.0
     image_reader:
       mode: "off"
       role: audit
+      require_different_model: false
       timeout_seconds: 30.0
       max_calls: 1
 claude:

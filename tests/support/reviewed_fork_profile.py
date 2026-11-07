@@ -44,9 +44,17 @@ def required_language_fields(
         ],
         "reviewed_second_reader": {
             "mode": "judge" if reader else "off",
+            "role": "audit",
+            "require_different_model": False,
             "timeout_seconds": timeout_seconds,
         },
-        "image_reader": {"mode": "off", "role": "audit", "timeout_seconds": 30.0, "max_calls": 1},
+        "image_reader": {
+            "mode": "off",
+            "role": "audit",
+            "require_different_model": False,
+            "timeout_seconds": 30.0,
+            "max_calls": 1,
+        },
     }
 
 

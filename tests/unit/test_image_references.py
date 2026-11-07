@@ -26,12 +26,15 @@ from image_correction.image_references import (
     run_image_reader,
 )
 from image_correction.language_fields import _digits_problem, _unique_span
-from image_correction.requirement_runtime import image_reader_judge
 from tests.unit.test_language_fields_image_carrier import _ledger_with
 from tests.unit.test_language_fields_runtime import invocation
 
-JUDGE_ON = ImageReaderSettings(mode="judge", role="audit", timeout_seconds=4.5, max_calls=1)
-JUDGE_OFF = ImageReaderSettings(mode="off", role="audit", timeout_seconds=4.5, max_calls=1)
+JUDGE_ON = ImageReaderSettings(
+    mode="judge", role="audit", require_different_model=False, timeout_seconds=4.5, max_calls=1
+)
+JUDGE_OFF = ImageReaderSettings(
+    mode="off", role="audit", require_different_model=False, timeout_seconds=4.5, max_calls=1
+)
 
 
 def check(text: str, index: int, quote: str, *, attached: int = 3) -> str | None:
@@ -268,7 +271,11 @@ def test_a_failed_call_is_retried_only_up_to_the_profiles_call_cap(
     failures: int, max_calls: int, confirmed: int, calls: int
 ) -> None:
     settings = ImageReaderSettings(
-        mode="judge", role="audit", timeout_seconds=1.0, max_calls=max_calls
+        mode="judge",
+        role="audit",
+        require_different_model=False,
+        timeout_seconds=1.0,
+        max_calls=max_calls,
     )
     flaky = Flaky(failures)
     reading = run_image_reader(
@@ -282,24 +289,3 @@ def test_nothing_stated_asks_nothing() -> None:
     bare = _ledger_with([(10, 20)], [])
     reading = run_image_reader(reader, ledger=bare, request_text=request_text(), settings=JUDGE_ON)
     assert (reading.confirmed, reading.unconfirmed, reading.calls, reader.calls) == ({}, (), 0, [])
-
-
-# ---- the role selects the transport -----------------------------------------------------------
-
-
-def contexts(provider: str = "local") -> dict[str, Any]:
-    return {"audit": (provider, lambda: None)}
-
-
-def test_the_judge_of_a_wired_role_is_built_and_off_builds_none() -> None:
-    assert image_reader_judge(JUDGE_OFF, stage_clients=contexts()) is None
-    assert callable(image_reader_judge(JUDGE_ON, stage_clients=contexts()))
-
-
-def test_an_unwired_role_or_a_cloud_provider_is_refused_not_substituted() -> None:
-    other = ImageReaderSettings(mode="judge", role="planner", timeout_seconds=1.0, max_calls=1)
-    with pytest.raises(ValueError, match="has no wired client"):
-        image_reader_judge(other, stage_clients=contexts())
-    for provider in ("claude", "gemini"):
-        with pytest.raises(ValueError, match="only a local judge transport"):
-            image_reader_judge(JUDGE_ON, stage_clients=contexts(provider))

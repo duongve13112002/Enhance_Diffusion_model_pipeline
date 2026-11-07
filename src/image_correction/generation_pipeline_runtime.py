@@ -748,25 +748,18 @@ class ProductionGenerationStages:
         already required by the extraction). Without ``language_fields.mode: required`` and
         ``reviewed_second_reader.mode: judge`` nothing is asked and nothing is admitted: every
         requested keyword is excluded ``negation_scope_unproven`` and the record says
-        ``judge_unavailable``. A caller-enhanced keyword text is not part of the original request,
-        so the call cannot read it and it is excluded the same way.
+        ``judge_unavailable``. A caller-enhanced keyword is read in the same single call: the
+        caller's enhanced prompt rides in the payload beside the request (decision 1 of the
+        G5c brief), so enhanced jobs keep their references.
         """
 
         fields = self._planner_settings.language_fields
         reader = fields.reviewed_second_reader
-        original_only = replace(
-            before,
-            keywords=tuple(
-                item
-                for item in before.keywords
-                if item.source == "original" or item.status != "request"
-            ),
-        )
         if fields.mode != "required" or reader.mode != "judge":
             outcome = JudgeOutcome(None, JUDGE_UNAVAILABLE)
         else:
             outcome = judge_segments(
-                original_only,
+                before,
                 prompt=context.submission.prompt,
                 exposed=frozenset(),
                 verifier=self._reference_verifier,
@@ -774,6 +767,7 @@ class ProductionGenerationStages:
                 timeout_seconds=reader.timeout_seconds,
                 remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
                 cancelled=context.cancelled,
+                caller_prompt=context.submission.enhanced_prompt,
             )
         after = apply_judgement(before, outcome, exposed=frozenset(), unknown_policy="exclude")
         return after, judgement_record(
