@@ -645,6 +645,8 @@ def stored_codex_problem(cx: object) -> str | None:
         hooks.names(cx.get("hook_allowed_tools"), hooks.TOOLS, "hook_allowed_tools")
         if hooks.IMAGE_TOOL in cx["hook_allowed_tools"] and cx.get("role") != "codex-image":
             return "image tool requires the codex-image role"
+        if hooks.WEB_TOOL in cx["hook_allowed_tools"] and cx.get("web_search") == "disabled":
+            return "the web tool needs web_search other than disabled"
         if re.fullmatch(r"[0-9a-f]{32}", cx.get("hook_id", "")) is None:
             return "invalid hook_id"
         if (

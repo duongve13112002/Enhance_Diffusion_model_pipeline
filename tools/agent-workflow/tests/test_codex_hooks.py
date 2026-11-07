@@ -338,6 +338,14 @@ def test_metacharacter_paths_are_refused_with_their_reason(admitted: tuple, path
         invoke(admitted, event(admitted[0], args={"command": patch}))
 
 
+@pytest.mark.parametrize(
+    "path", ["SECRET~1/x", ".SECRE~1/x", "GIT~1/x", "tools/agent~1/x", "TOOLS~1/x", "a~12.txt"]
+)
+def test_short_name_paths_are_refused(admitted: tuple, path: str) -> None:
+    with pytest.raises(ValueError, match="short-name"):
+        guard.target(path, Path(admitted[0]["cwd"]), Path(admitted[2]["root"]))
+
+
 def test_web_tool_needs_the_allowlist_and_web_search(admitted: tuple) -> None:
     worker, _policy, body = admitted
     call = event(worker, args={"query": "x"})
@@ -538,6 +546,55 @@ def test_image_role_exact_receipt_is_moved_to_override_destination(admitted: tup
     assert context is None and len(moved) == 1 and not source.exists()
     assert Path(moved[0]).read_bytes() == b"tiny image fixture"
     assert Path(moved[0]).is_relative_to(Path(body["root"]) / "owned-images")
+
+
+def image_turn(admitted: tuple, calls: list[str], receipted: list[str]) -> list[Path]:
+    worker, path, body = admitted
+    worker["codex"]["hook_allowed_tools"].append(host.IMAGE_TOOL)
+    body["allowed_tools"] = worker["codex"]["hook_allowed_tools"]
+    path.write_text(json.dumps(body), encoding="utf-8")
+    sources = []
+    for call in calls:
+        e = event(worker, host.IMAGE_TOOL, {"prompt": "a square"})
+        e["tool_use_id"] = call
+        assert invoke(admitted, e) == {}
+        source = host.image_path(Path(body["home"]), THREAD_A, call)
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(call.encode())
+        sources.append(source)
+        if call in receipted:
+            text = f"Generated images are saved to {source.parent} as {source} by default."
+            e.update(
+                hook_event_name="PostToolUse", tool_response=[{"type": "input_text", "text": text}]
+            )
+            assert invoke(admitted, e, "PostToolUse") == {}
+    return sources
+
+
+def test_custody_validates_every_receipt_before_the_first_move(admitted: tuple) -> None:
+    worker, path, _body = admitted
+    first, _second = image_turn(admitted, ["call_1", "call_2"], ["call_1"])
+    with pytest.raises(ValueError, match="no successful custody receipt: call_2"):
+        host.read_receipts(worker, path, THREAD_A)
+    assert first.read_bytes() == b"call_1"  # nothing moved
+    with (path.parent / (json.loads(path.read_text())["launch_id"] + ".jsonl")).open("a") as log:
+        log.write(json.dumps({"type": "hook_failure", "event": "Stop", "reason": "x"}) + "\n")
+    with pytest.raises(ValueError, match="host hook failed"):
+        host.read_receipts(worker, path, THREAD_A)
+    assert first.read_bytes() == b"call_1"
+
+
+def test_custody_failure_keeps_the_completed_transfers(admitted: tuple) -> None:
+    worker, path, _body = admitted
+    first, second = image_turn(admitted, ["call_1", "call_2"], ["call_1", "call_2"])
+    blocker = host.image_destination(worker["codex"], THREAD_A, second.name)
+    blocker.parent.mkdir(parents=True, exist_ok=True)
+    blocker.write_bytes(b"unrelated")
+    with pytest.raises(host.CustodyError) as caught:
+        host.read_receipts(worker, path, THREAD_A)
+    assert len(caught.value.moved) == 1 and Path(caught.value.moved[0]).read_bytes() == b"call_1"
+    assert not first.exists() and second.read_bytes() == b"call_2"
+    assert caught.value.moved[0] in str(caught.value)
 
 
 def test_image_prose_foreign_thread_and_unreceipted_call_refuse(admitted: tuple) -> None:

@@ -361,6 +361,7 @@ def read_receipts(
     moved: list[str] = []
     expected: set[str] = set()
     received: set[str] = set()
+    transfers: list[tuple[Path, Path]] = []
     receipt = directory / (body["launch_id"] + ".jsonl")
     if not receipt.exists():
         # PostModelRequest runs on every turn, so no file means no hook ran at all.
@@ -391,16 +392,30 @@ def read_receipts(
                     or item["call_id"] in received
                 ):
                     raise ValueError("image receipt path does not match its call/thread")
-                destination = image_destination(cx, thread or "", source.name)
-                move_image(source, destination)
-                moved.append(str(destination))
+                transfers.append((source, image_destination(cx, thread or "", source.name)))
                 received.add(item["call_id"])
     if expected - received:
         raise ValueError(
             "image admission has no successful custody receipt: "
             + ", ".join(sorted(expected - received))
         )
+    # Every receipt is valid before the first irreversible move.
+    for source, destination in transfers:
+        try:
+            move_image(source, destination)
+        except (OSError, ValueError) as exc:
+            done = ", ".join(moved) or "none"
+            raise CustodyError(f"{exc}; completed transfers: {done}", moved) from exc
+        moved.append(str(destination))
     return context, moved
+
+
+class CustodyError(ValueError):
+    """A transfer failed after earlier ones completed; `moved` names their destinations."""
+
+    def __init__(self, message: str, moved: list[str]) -> None:
+        super().__init__(message)
+        self.moved = list(moved)
 
 
 def image_path(home: Path, session: str, call: str) -> Path:

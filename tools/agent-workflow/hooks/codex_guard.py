@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import unicodedata
 from pathlib import Path, PureWindowsPath
@@ -61,6 +62,9 @@ def target(raw: str, cwd: Path, root: Path) -> Path:
     # Safety-bound: wildcard or expansion spellings of a path are never needed here.
     if any(c in PATH_METACHARACTERS for c in raw):
         raise ValueError("metacharacter in path")
+    # A short 8.3 alias names a folder without its long name, so word checks miss it.
+    if re.search(r"~\d", raw):
+        raise ValueError("short-name path component")
     # Check both spellings: normalizing only one can authorize a different file
     # on filesystems that preserve decomposed Unicode names.
     for spelling in dict.fromkeys((raw, unicodedata.normalize("NFKC", raw))):
