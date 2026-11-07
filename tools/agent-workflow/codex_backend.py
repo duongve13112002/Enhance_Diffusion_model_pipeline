@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tomllib
@@ -411,13 +412,28 @@ def _write_relative(owner: str, value: object) -> str:
     return str(Path(*parts))
 
 
+def refuse_link_components(path: Path) -> None:
+    """Inspect metadata only; never follow a private leaf or an unproved reparse point."""
+    for part in (*reversed(path.parents), path):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            break
+        except OSError as exc:
+            refuse(f"cannot inspect path metadata {part}: {type(exc).__name__}")
+        if stat.S_ISLNK(info.st_mode) or (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            refuse(f"linked path cannot authorize extra_write_paths: {part}")
+
+
 def write_paths(
     root: Path, denied: Sequence[str], entries: Sequence[str], *, relative: bool
 ) -> list[str]:
     """Resolve grants without granting a denied path or an ancestor that would contain it.
 
     Check lexical overlap first so a direct private-path request is refused without resolving that path.
-    Private deny leaf names are never opened: canonicalize their parents; other denies also bind link aliases.
+    Reject linked deny/grant components using metadata, without opening private leaves.
     """
     root = root.resolve()
     denies = [Path(os.path.abspath(path)) for path in denied]
@@ -429,6 +445,10 @@ def write_paths(
         lexical = Path(os.path.abspath(requested))
         if any(lexical.is_relative_to(d) or d.is_relative_to(lexical) for d in denies):
             refuse(f"extra_write_paths overlaps a denied path: {entry!r}")
+        refuse_link_components(lexical)
+        for path in denies:
+            if not any(path != other and path.is_relative_to(other) for other in denies):
+                refuse_link_components(path)
         try:
             resolved = requested.resolve()
         except (OSError, RuntimeError) as exc:
@@ -898,7 +918,7 @@ def prepare_scratch(cx: Mapping[str, Any], cwd: Path) -> Path:
 def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) -> dict[str, str]:
     """Environment of a Codex turn: an allowlist of the ambient one (no credential variable survives), CODEX_HOME
     only when configured (an ambient one is kept so the derived home matches), TEMP/TMP in the checkout, the project
-    interpreter copy first on PATH with the venv's site-packages."""
+    interpreter copy first on PATH and the worker's own src on PYTHONPATH."""
     require_worker(worker)
     cx = worker["codex"]
     allowed = ENV_ALLOWLIST | {n.upper() for n in cx["env_allow"]}
@@ -913,18 +933,8 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) ->
         env[key] = str(tmp)
     if cx["python_dir"]:
         env["PATH"] = cx["python_dir"] + os.pathsep + env.get("PATH", "")
-        packages = site_packages(root)
-        if packages is not None:
-            env["PYTHONPATH"] = str(packages)
+    env["PYTHONPATH"] = (Path(worker["cwd"]) / "src").as_posix()
     return env
-
-
-def site_packages(root: Path) -> Path | None:
-    venv = root / ".venv"
-    windows = venv / "Lib" / "site-packages"
-    if windows.is_dir():
-        return windows
-    return next(iter(sorted((venv / "lib").glob("python*/site-packages"))), None)
 
 
 def interpreter_in(python_dir: Path) -> Path:
@@ -938,8 +948,12 @@ def preflight(cx: Mapping[str, Any], root: Path) -> None:
     first = cx["command"][0]
     if not (Path(first).is_file() or shutil.which(first)):
         refuse(f"codex executable not found: {first!r} (runtime.codex_command)")
-    if READER_PLATFORM == "win32" and site_packages(root) is None:
-        refuse(f"no site-packages under {root / '.venv'}: the interpreter copy has no packages")
+    if READER_PLATFORM == "win32":
+        packages = Path(cx["python_dir"]) / "Lib" / "site-packages"
+        if not packages.is_dir():
+            refuse(
+                f"no site-packages under {cx['python_dir']}; rebuild with setup_codex_python.py --force"
+            )
 
 
 def reader_interpreter(cx: Mapping[str, Any], root: Path) -> Path:

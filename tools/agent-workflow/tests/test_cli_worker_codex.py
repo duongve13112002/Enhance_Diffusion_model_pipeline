@@ -82,6 +82,7 @@ class World:
         (self.root / ".venv" / "bin" / "python").write_text("", encoding="utf-8")
         self.python_dir = self.root / ".tmp" / "codex-python"
         (self.python_dir / "bin").mkdir(parents=True)
+        (self.python_dir / "Lib" / "site-packages").mkdir(parents=True)
         (self.python_dir / "python.exe").write_text("", encoding="utf-8")
         (self.python_dir / "bin" / "python").write_text("", encoding="utf-8")
         self.msg = tmp_path / "brief.md"
@@ -756,6 +757,61 @@ def test_write_validation_never_resolves_a_private_deny_leaf(
     assert cb.write_paths(world.root, [str(private)], ["allowed"], relative=True)
 
 
+@pytest.mark.parametrize("which", ["root", "cwd", "auth", "extra", "parent"])
+def test_linked_deny_metadata_refuses_the_exact_vault_counterexample(
+    world: World, which: str
+) -> None:
+    vault = world.root / "vault"
+    vault.mkdir()
+    if which in {"root", "cwd"}:
+        leaf = (world.root if which == "root" else world.cwd) / ".secrets"
+        (leaf / "README.md").unlink()  # owned dummy, never project secrets
+        leaf.rmdir()
+    else:
+        leaf = world.root / {"auth": "auth.json", "extra": "denied", "parent": "alias"}[which]
+    if not make_link(leaf, vault):
+        pytest.skip("host cannot create owned directory links")
+    deny = leaf / "private" if which == "parent" else leaf
+    if which in {"root", "cwd"}:
+        world.write_config(put(RUNTIME + ["extra_write_paths"], ["vault"]))
+        with pytest.raises(SystemExit, match="linked path"):
+            world.start()
+        assert not world.calls() and not cw.REGISTRY.exists()
+    else:
+        with pytest.raises(SystemExit, match="linked path"):
+            cb.write_paths(world.root, [str(deny)], ["vault"], relative=True)
+    with pytest.raises(SystemExit, match="linked path"):
+        cb.write_paths(world.root, [str(deny)], [str(vault)], relative=False)
+
+
+def test_deny_metadata_failure_refuses_without_reading_contents(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    leaf = world.root / "denied"
+    original = Path.lstat
+
+    def metadata(path: Path) -> os.stat_result:
+        if path == leaf:
+            raise PermissionError("owned metadata denial")
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", metadata)
+    with pytest.raises(SystemExit, match="cannot inspect path metadata"):
+        cb.write_paths(world.root, [str(leaf)], ["allowed"], relative=True)
+
+
+def test_a_file_symlink_deny_is_refused_by_metadata(world: World) -> None:
+    target = world.root / "owned-auth-target"
+    target.write_text("dummy", encoding="utf-8")
+    alias = world.root / "auth.json"
+    try:
+        alias.symlink_to(target)
+    except OSError:
+        pytest.skip("host cannot create owned file symlinks")
+    with pytest.raises(SystemExit, match="linked path"):
+        cb.write_paths(world.root, [str(alias)], [target.name], relative=True)
+
+
 def test_the_usage_command_settings_are_honoured(world: World) -> None:
     def change(cfg: dict[str, Any]) -> None:
         cfg["usage"].update(antigravity_command="C:/tools/agy.cmd", command_timeout_seconds=7)
@@ -804,6 +860,11 @@ def test_committed_profiles_are_refused_until_the_placeholders_are_replaced() ->
 def test_preflight_names_missing_files(world: World) -> None:
     cx = worker_dict(world)["codex"]
     cb.preflight(cx, world.root)
+    (world.python_dir / "Lib" / "site-packages").rmdir()
+    world.monkeypatch.setattr(cb, "READER_PLATFORM", "win32")
+    with pytest.raises(SystemExit, match="rebuild with setup_codex_python"):
+        cb.preflight(cx, world.root)
+    (world.python_dir / "Lib" / "site-packages").mkdir()
     with pytest.raises(SystemExit, match="codex executable not found"):
         cb.preflight({**cx, "command": [str(world.tmp / "no-such-codex")]}, world.root)
     (world.python_dir / "python.exe").unlink()
@@ -839,10 +900,7 @@ def test_child_env_is_an_allowlist_and_exports_the_configured_home(world: World)
     assert scratch.parent == world.cwd / ".tmp" / "codex-run" and scratch.name.startswith("w1-")
     assert env["TEMP"] == env["TMP"] == str(scratch / "tmp")
     assert env["PATH"].split(os.pathsep)[0] == str(world.python_dir)
-    assert env["PYTHONPATH"] in {
-        str(world.root / ".venv" / "Lib" / "site-packages"),
-        str(world.root / ".venv" / "lib" / "python3.12" / "site-packages"),
-    }
+    assert env["PYTHONPATH"] == (world.cwd / "src").as_posix()
 
 
 def test_without_a_configured_home_codex_home_is_not_exported(
@@ -2086,11 +2144,24 @@ def make_base(path: Path) -> Path:
     return path
 
 
-def test_interpreter_copy_reads_the_base_and_skips_site_packages(tmp_path: Path) -> None:
+def make_venv(root: Path) -> Path:
+    venv = root / ".venv"
+    package = venv / "Lib" / "site-packages" / "pkg"
+    (package / "__pycache__").mkdir(parents=True)
+    (package / "__init__.py").write_text("VALUE = 'project package'\n", encoding="utf-8")
+    (package / "__pycache__" / "ignore.pyc").write_bytes(b"cache")
+    return venv
+
+
+def test_interpreter_copy_links_project_packages_and_preserves_source(tmp_path: Path) -> None:
     setup = cw.sibling("setup_codex_python")
     root = tmp_path / "root"
     root.mkdir()
     base = make_base(tmp_path / "base")
+    venv = make_venv(root)
+    source = venv / "Lib" / "site-packages" / "pkg" / "__init__.py"
+    before_bytes = source.read_bytes()
+    info = source.stat()
     before = sorted(p.relative_to(base).as_posix() for p in base.rglob("*"))
     manifest = setup.build(base, root / ".tmp" / "codex-python", root)
     out = root / ".tmp" / "codex-python"
@@ -2101,9 +2172,25 @@ def test_interpreter_copy_reads_the_base_and_skips_site_packages(tmp_path: Path)
     )
     assert (out / "Lib" / "os.py").is_file()
     assert (
-        not (out / "Lib" / "site-packages").exists() and not (out / "Lib" / "__pycache__").exists()
+        not (out / "Lib" / "site-packages" / "pkg" / "__pycache__").exists()
+        and not (out / "Lib" / "__pycache__").exists()
     )
-    assert not (out / "pythonw.exe").exists() and manifest["lib_files"] == 1
+    linked = out / "Lib" / "site-packages" / "pkg" / "__init__.py"
+    assert linked.samefile(source) and linked.read_bytes() == before_bytes
+    assert not (out / "pythonw.exe").exists() and manifest["lib_files"] == 2
+    assert manifest["source_venv"] == str(venv.resolve())
+    assert manifest["linked_files"] == manifest["package_directories"] == 1
+    assert manifest["skipped_pycache_directories"] == 1
+    setup.check(out, venv)
+    setup.build(base, out, root, force=True)
+    assert linked.samefile(source) and source.read_bytes() == before_bytes
+    after = source.stat()
+    assert (after.st_mode, after.st_mtime_ns, getattr(after, "st_file_attributes", 0)) == (
+        info.st_mode,
+        info.st_mtime_ns,
+        getattr(info, "st_file_attributes", 0),
+    )
+    setup.check(out, venv)
     assert (
         sorted(p.relative_to(base).as_posix() for p in base.rglob("*")) == before
     )  # the base is only read
@@ -2114,6 +2201,7 @@ def test_interpreter_copy_refusals(tmp_path: Path) -> None:
     root = tmp_path / "root"
     root.mkdir()
     base = make_base(tmp_path / "base")
+    make_venv(root)
     with pytest.raises(SystemExit, match="inside the project root"):
         setup.build(base, tmp_path / "elsewhere", root)
     with pytest.raises(SystemExit, match="inside the project root"):
@@ -2142,6 +2230,215 @@ def test_interpreter_copy_refusals(tmp_path: Path) -> None:
         setup.build(base, root / "out", root)
     setup.build(base, root / "out", root, force=True)
     assert setup.base_of(make_cfg(tmp_path)) == Path("C:/Base/Python")
+
+
+@pytest.mark.parametrize("change", ["add", "remove", "replace", "modify", "other-venv"])
+def test_python_copy_inventory_detects_staleness(tmp_path: Path, change: str) -> None:
+    setup = cw.sibling("setup_codex_python")
+    root = tmp_path / "root"
+    venv = make_venv(root)
+    out = root / "copy"
+    setup.build(make_base(tmp_path / "base"), out, root)
+    package = venv / "Lib" / "site-packages" / "pkg" / "__init__.py"
+    if change == "add":
+        (package.parent / "new.py").write_text("new", encoding="utf-8")
+    elif change == "remove":
+        package.unlink()
+    elif change == "replace":
+        package.unlink()
+        package.write_text("replacement", encoding="utf-8")
+    elif change == "modify":
+        package.write_text("changed content", encoding="utf-8")
+    else:
+        other = root / "other"
+        venv = make_venv(other)
+    with pytest.raises(SystemExit, match="stale"):
+        setup.check(out, venv)
+
+
+def test_copy_refuses_cross_volume_and_unlinkable_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = cw.sibling("setup_codex_python")
+    root = tmp_path / "root"
+    venv = make_venv(root)
+    base = make_base(tmp_path / "base")
+    packages = venv / "Lib" / "site-packages"
+    original = Path.stat
+
+    def volume(path: Path, **kwargs: Any) -> Any:
+        info = original(path, **kwargs)
+        return (
+            SimpleNamespace(st_dev=info.st_dev + 1, st_mode=info.st_mode)
+            if path == packages and not kwargs
+            else info
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", volume)
+        with pytest.raises(SystemExit, match="same volume"):
+            setup.build(base, root / "copy", root)
+    assert not (root / "copy").exists()
+
+    def denied(*args: Any, **kwargs: Any) -> None:
+        raise OSError("owned link failure")
+
+    monkeypatch.setattr(setup.os, "link", denied)
+    with pytest.raises(SystemExit, match=r"cannot hard-link.*__init__\.py"):
+        setup.build(base, root / "copy", root)
+    assert not (root / "copy" / setup.MANIFEST).exists()
+
+
+@pytest.mark.parametrize(
+    "where", ["source", "source-parent", "out", "out-child", "marker", "base", "config"]
+)
+def test_copy_never_traverses_a_junction_on_build_or_rebuild(tmp_path: Path, where: str) -> None:
+    setup = cw.sibling("setup_codex_python")
+    root = tmp_path / "root"
+    venv = make_venv(root)
+    base = make_base(tmp_path / "base")
+    out = root / "copy"
+    target = tmp_path / "owned-target"
+    target.mkdir()
+    precious = target / "precious"
+    precious.write_bytes(b"unchanged")
+    if where in {"out-child", "marker"}:
+        setup.build(base, out, root)
+        link = out / ("child" if where == "out-child" else setup.OWNER_MARKER)
+        if where == "marker":
+            link.unlink()
+    else:
+        link = {
+            "source": venv / "Lib" / "site-packages" / "linked",
+            "source-parent": venv / "Lib" / "site-packages" / "alias",
+            "out": out,
+            "base": base / "Lib" / "linked",
+            "config": venv / "pyvenv.cfg",
+        }[where]
+    if not make_link(link, target):
+        pytest.skip("host cannot create owned directory links")
+    if where == "source-parent":
+        venv = link / "nested"
+    if where == "config":
+        with pytest.raises(SystemExit, match="link or reparse"):
+            setup.base_of(venv)
+        assert precious.read_bytes() == b"unchanged"
+        return
+    with pytest.raises(SystemExit, match="link or reparse"):
+        setup.build(base, out, root, force=True, venv=venv)
+    assert precious.read_bytes() == b"unchanged"
+
+
+def test_python_copy_custom_source_and_overlap_refusals(tmp_path: Path) -> None:
+    setup = cw.sibling("setup_codex_python")
+    root = tmp_path / "root"
+    venv = make_venv(root / "custom")
+    base = make_base(tmp_path / "base")
+    out = root / "alternate"
+    assert setup.build(base, out, root, venv=venv)["source_venv"] == str(venv.resolve())
+    setup.check(out, venv)
+    with pytest.raises(SystemExit, match="overlap"):
+        setup.build(base, venv / "copy", root, venv=venv)
+    with pytest.raises(SystemExit, match="inside the project"):
+        setup.build(base, root / "copy", root, venv=make_venv(tmp_path / "external"))
+
+
+def test_python_copy_failed_rebuild_removes_completion_before_unlinking_packages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = cw.sibling("setup_codex_python")
+    root = tmp_path / "root"
+    venv = make_venv(root)
+    base = make_base(tmp_path / "base")
+    out = root / "copy"
+    setup.build(base, out, root)
+    original = Path.unlink
+    source = venv / "Lib" / "site-packages" / "pkg" / "__init__.py"
+    before = (
+        source.read_bytes(),
+        source.stat().st_mode,
+        getattr(source.stat(), "st_file_attributes", 0),
+    )
+
+    def denied(path: Path, *args: Any, **kwargs: Any) -> None:
+        if path.name == "__init__.py":
+            raise PermissionError("owned unlink failure")
+        original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", denied)
+        with pytest.raises(PermissionError, match="owned unlink failure"):
+            setup.build(base, out, root, force=True)
+    assert not (out / setup.MANIFEST).exists()
+    assert (
+        source.read_bytes(),
+        source.stat().st_mode,
+        getattr(source.stat(), "st_file_attributes", 0),
+    ) == before
+    setup.build(base, out, root, force=True)
+    setup.check(out, venv)
+
+
+def test_linked_packages_process_pth_and_child_imports_choose_worktree_src(world: World) -> None:
+    setup = cw.sibling("setup_codex_python")
+    venv = world.root / "test-env"
+    packages = venv / "Lib" / "site-packages"
+    (packages / "pth-dir").mkdir(parents=True)
+    (packages / "pth-dir" / "pth_package.py").write_text("VALUE = 42\n", encoding="utf-8")
+    (packages / "prefix_package.py").write_text("VALUE = 11\n", encoding="utf-8")
+    for checkout, value in [(world.root, "root"), (world.cwd, "worktree")]:
+        source = checkout / "src" / "image_correction"
+        source.mkdir(parents=True)
+        (source / "__init__.py").write_text(f"ORIGIN = {value!r}\n", encoding="utf-8")
+    (packages / "editable.pth").write_text(
+        f"pth-dir\n{(world.root / 'src').as_posix()}\nimport os; os.environ['OWNED_PTH'] = 'yes'\n",
+        encoding="utf-8",
+    )
+    out = world.root / "test-copy"
+    setup.build(make_base(world.tmp / "base"), out, world.root, venv=venv)
+    worker = worker_dict(world)
+    env = cb.child_env(worker, os.environ, world.root)
+    assert env["PYTHONPATH"] == (world.cwd / "src").as_posix()
+    script = world.tmp / "fake_site_startup.py"
+    # Fake runtime tree, real site parser: no executable copy or sys.prefix spoofing.
+    script.write_text(
+        "import site, sys, os\nfrom pathlib import Path\n"
+        "site.addsitedir(sys.argv[1])\n"
+        "import prefix_package, pth_package, image_correction\n"
+        "assert prefix_package.VALUE == 11 and pth_package.VALUE == 42\n"
+        "assert Path(prefix_package.__file__).is_relative_to(Path(sys.argv[1]))\n"
+        "assert image_correction.ORIGIN == 'worktree'\n"
+        "assert os.environ['OWNED_PTH'] == 'yes'\n"
+        "if len(sys.argv) == 2:\n"
+        " import subprocess\n"
+        " env = dict(os.environ, PYTHONPATH=str(Path(image_correction.__file__).parents[1]))\n"
+        " command = [sys.executable, '-B', '-X', 'faulthandler', '-S', __file__]\n"
+        " command += [sys.argv[1], 'child']\n"
+        " child = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)\n"
+        " assert child.returncode == 0, child.stderr\n"
+        " assert child.stdout.strip() == 'fake-site-ok'\n"
+        "print('fake-site-ok')\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-X",
+            "faulthandler",
+            "-S",
+            str(script),
+            str(out / "Lib" / "site-packages"),
+        ],
+        cwd=world.cwd,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "fake-site-ok"
 
 
 def test_the_copy_check_timeout_comes_from_the_config_not_a_literal(
