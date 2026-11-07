@@ -397,6 +397,12 @@ _TEST_UI = (
 )
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
+    (
+        "image_references",
+        "T-LANG-MODEL-FIRST B2 (decision 589): reader 2 and the machine checks of a model-stated "
+        "image number; their served consumers (the enhancer gate, the correction-side reference "
+        "authority) are a later batch, so no entry point imports it yet",
+    ),
     ("correction_http_client", _TEST_UI + " (its edit client)"),
     ("test_ui", _TEST_UI),
     ("test_ui.app", _TEST_UI),

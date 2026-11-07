@@ -231,6 +231,7 @@ from .vlm_runtime import (
 from .vlm_selection import (
     DERIVED_ROLE_CONNECTION_CONTEXT,
     LEGACY_VERIFIER_ROLE_MESSAGE,
+    STAGE_TO_ROLE,
     VlmSelectionSettings,
     require_vision_registry_identity,
 )
@@ -5190,6 +5191,38 @@ class ReviewedSecondReaderSettings(FrozenConfigModel):
         return value
 
 
+class ImageReaderSettings(FrozenConfigModel):
+    """The independent second reader of a model-stated image number (decision 589, reader 2).
+
+    ``judge`` asks the existing judge call once per request whether each image number the planner
+    (or enhancer) stated with its quote is what the request says; ``off`` asks nothing and no
+    stated number is confirmed. ``role`` names the VLM stage whose configured model and provider
+    answer (any ``vlm.roles`` model and the provider id of that stage, never a name in logic);
+    ``timeout_seconds`` caps one call and ``max_calls`` caps the calls one request may spend.
+    """
+
+    mode: Literal["off", "judge"]
+    role: StrictStr
+    timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    max_calls: StrictInt = Field(ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("image_reader must declare every setting explicitly")
+        return value
+
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, value: str) -> str:
+        if value not in STAGE_TO_ROLE:
+            raise ValueError(
+                f"image_reader.role must be one of the VLM stages {sorted(STAGE_TO_ROLE)}"
+            )
+        return value
+
+
 class LanguageFieldsSettings(FrozenConfigModel):
     """Model-structured language fields of the planner reply (T-LANG-MODEL-FIRST, 576/577).
 
@@ -5204,6 +5237,7 @@ class LanguageFieldsSettings(FrozenConfigModel):
     max_quote_characters: StrictInt = Field(ge=1)
     authority: tuple[LanguageFieldAuthorityIdentity, ...]
     reviewed_second_reader: ReviewedSecondReaderSettings
+    image_reader: ImageReaderSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -5214,11 +5248,15 @@ class LanguageFieldsSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_mode_consistency(self) -> LanguageFieldsSettings:
-        if self.mode == "off" and (self.authority or self.reviewed_second_reader.mode != "off"):
+        if self.mode == "off" and (
+            self.authority
+            or self.reviewed_second_reader.mode != "off"
+            or self.image_reader.mode != "off"
+        ):
             # An ignored value is never kept (decision 315): ``off`` has no authority to list.
             raise ValueError(
-                "requirement_planner.language_fields.mode off takes no authority list and "
-                "reviewed_second_reader.mode off"
+                "requirement_planner.language_fields.mode off takes no authority list, "
+                "reviewed_second_reader.mode off and image_reader.mode off"
             )
         identities = [(item.provider_id, item.model) for item in self.authority]
         if len(set(identities)) != len(identities):

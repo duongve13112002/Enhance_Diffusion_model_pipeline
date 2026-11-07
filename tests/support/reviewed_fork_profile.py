@@ -46,6 +46,7 @@ def required_language_fields(
             "mode": "judge" if reader else "off",
             "timeout_seconds": timeout_seconds,
         },
+        "image_reader": {"mode": "off", "role": "audit", "timeout_seconds": 30.0, "max_calls": 1},
     }
 
 

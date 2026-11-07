@@ -97,6 +97,7 @@ def block(**overrides: Any) -> dict[str, Any]:
         "max_quote_characters": 64,
         "authority": [],
         "reviewed_second_reader": {"mode": "off", "timeout_seconds": 30.0},
+        "image_reader": {"mode": "off", "role": "audit", "timeout_seconds": 30.0, "max_calls": 1},
         **overrides,
     }
 
@@ -265,13 +266,63 @@ def entry(**overrides: Any) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "key", ["mode", "max_quote_characters", "authority", "reviewed_second_reader"]
+    "key",
+    ["mode", "max_quote_characters", "authority", "reviewed_second_reader", "image_reader"],
 )
 def test_a_missing_leaf_is_refused_not_defaulted(key: str) -> None:
     leaves = block()
     del leaves[key]
     with pytest.raises(ValidationError, match="every setting explicitly"):
         LanguageFieldsSettings.model_validate(leaves)
+
+
+READER = {"mode": "judge", "role": "planner", "timeout_seconds": 4.5, "max_calls": 3}
+
+
+def test_a_non_default_value_of_each_image_reader_key_reaches_the_settings() -> None:
+    raw = planner_raw()
+    raw["language_fields"] = block(mode="required", image_reader=READER)
+    reader = RequirementPlannerSettings.model_validate(raw).language_fields.image_reader
+    assert (reader.mode, reader.role, reader.timeout_seconds, reader.max_calls) == (
+        "judge",
+        "planner",
+        4.5,
+        3,
+    )
+
+
+@pytest.mark.parametrize("key", ["mode", "role", "timeout_seconds", "max_calls"])
+def test_a_missing_image_reader_key_is_refused_not_defaulted(key: str) -> None:
+    reader = {key_: value for key_, value in READER.items() if key_ != key}
+    with pytest.raises(ValidationError, match="image_reader must declare every setting"):
+        LanguageFieldsSettings.model_validate(block(mode="required", image_reader=reader))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"mode": "maybe"},
+        {"mode": True},
+        {"role": "sam"},
+        {"role": ""},
+        {"role": 3},
+        {"timeout_seconds": 0.0},
+        {"timeout_seconds": float("inf")},
+        {"max_calls": 0},
+        {"max_calls": True},
+        {"max_calls": 1.5},
+        {"extra": 1},
+    ],
+)
+def test_an_invalid_image_reader_value_is_refused(bad: dict[str, Any]) -> None:
+    leaves = block(mode="required", image_reader={**READER, **bad})
+    with pytest.raises(ValidationError):
+        LanguageFieldsSettings.model_validate(leaves)
+
+
+def test_an_image_reader_under_mode_off_is_refused_not_kept() -> None:
+    with pytest.raises(ValidationError, match=r"image_reader\.mode off"):
+        LanguageFieldsSettings.model_validate(block(image_reader=READER))
 
 
 @pytest.mark.parametrize(

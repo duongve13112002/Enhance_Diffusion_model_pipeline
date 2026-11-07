@@ -8,7 +8,7 @@ inside its conditional fallback transport.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
@@ -51,6 +51,7 @@ from image_correction.claude_runtime import claude_stage_client_from_settings
 from image_correction.claude_settings import ArmLimits
 from image_correction.concept_retrieval_client import KnowledgeConceptClient
 from image_correction.config import (
+    ImageReaderSettings,
     PlacementPlanningSettings,
     PlacementSemanticGuardSettings,
     RequirementPlannerSettings,
@@ -145,6 +146,9 @@ class RequirementAuditRuntime:
     # leases the profile's configured VLM client, the same one the keyword negation judge leases;
     # None unless ``language_fields.reviewed_second_reader.mode`` is ``judge``.
     second_reader: NegationJudgeCallable | None = field(repr=False, default=None)
+    # Decision 589, reader 2 of a model-stated image number: the judge of the profile's
+    # ``language_fields.image_reader.role``; None unless ``image_reader.mode`` is ``judge``.
+    image_reader: NegationJudgeCallable | None = field(repr=False, default=None)
     _managed_clients: ManagedQwenClientPool | None = field(repr=False, default=None)
     _async_managed_clients: AsyncManagedQwenClientPool | None = field(repr=False, default=None)
     _closed: bool = field(init=False, repr=False, default=False)
@@ -563,9 +567,40 @@ def requirement_audit_runtime_from_settings(
             and planner_settings.language_fields.reviewed_second_reader.mode == "judge"
             else None
         ),
+        image_reader=image_reader_judge(
+            planner_settings.language_fields.image_reader,
+            stage_clients={"audit": (audit_provider, client_context)},
+        ),
         _managed_clients=managed_clients,
         _async_managed_clients=async_managed_clients,
     )
+
+
+def image_reader_judge(
+    settings: ImageReaderSettings,
+    *,
+    stage_clients: Mapping[str, tuple[str, Callable[[], AbstractContextManager[Any]]]],
+) -> NegationJudgeCallable | None:
+    """The judge of ``language_fields.image_reader.role``, or None when the reader is ``off``.
+
+    ``stage_clients`` maps a VLM stage to its provider id (``profile_provider_id`` values) and the
+    leased inline-completion client of that stage. Only a ``local`` client is verified to answer the
+    judge call (``qwen_negation_judge``); a stage with another provider, or none, is refused here
+    rather than substituted, so a profile never silently reads on another model.
+    """
+
+    if settings.mode == "off":
+        return None
+    entry = stage_clients.get(settings.role)
+    if entry is None:
+        raise ValueError(f"language_fields.image_reader.role {settings.role} has no wired client")
+    provider, context = entry
+    if provider != PROVIDER_LOCAL:
+        raise ValueError(
+            f"language_fields.image_reader.role {settings.role} runs on provider {provider}; "
+            "only a local judge transport is wired for reader 2"
+        )
+    return qwen_negation_judge(context)
 
 
 def merged_concept_source_from_settings(
