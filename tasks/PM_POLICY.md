@@ -18,7 +18,7 @@ API vs agent: Haiku/Gemini API = pipeline calls, own budget; agent = CLI/`agy` c
 | 3 | Hard, or tier 2 failed | Opus 5.5, at most 4 |
 | 4 | Only when Opus 5.5 cannot do it (593) | Fable 5.1, at most 2 |
 
-- Codex ended (209); implementers by difficulty per 233 (easy or medium: Haiku 5.5 or Gemini). Escalate only after the attempt budget is used or a blocker is recorded; difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user. Spent attempts count.
+- Codex back (596, 597): Codex first, Claude after Codex retries; else 233 (easy or medium: Haiku 5.5 or Gemini). Escalate only after the attempt budget is used or a blocker is recorded; difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user. Spent attempts count.
 - **Plan gate and fix-round cap (336):** [PM_WORKFLOW_RULES](PM_WORKFLOW_RULES.md); it bounds this ladder.
 - Gemini (134) may implement or review only work that is not high-risk. Haiku 5.5 (171): implementation only, never high-risk, never a reviewer.
 - **Effort and skills:** the lowest effort that can credibly meet the gate; raise on evidence. Each Claude Code task uses a checked-in `.claude/agents/*.md` definition fixing `model` ID, `effort` and `skills` (add a definition, never reuse one with another effort). Preload `config-audit` (runtime changes), `gpu-live-run` (live GPU work), `handoff-report` (every task), review skills (QA).
@@ -77,7 +77,7 @@ Rules: work and read only inside your workspace; no subagents, file explorers or
 
 No Claude implementation; Claude usage is reserved for the PM, subagents only if truly necessary; Fable stays unused. When the PM's quota runs low it writes a full resume point in `tasks/STATUS.md` and stops, never handing the PM role to another model. Running Claude agents finish their current task. Ends when the user says the quota has reset.
 
-Codex ended (209), so its Sol/Codex-rung routing is gone (text: [archive](archive/PM_POLICY-to-20261012.md)). Decision 292c: while Claude is scarce, high-risk work and Gemini-implemented work are reviewed by both Opus 5.5 and Gemini (243 still applies when one is out of quota).
+Old Sol/Codex-rung routing: [archive](archive/PM_POLICY-to-20261012.md). Decision 292c: while Claude is scarce, high-risk work and Gemini-implemented work are reviewed by both Opus 5.5 and Gemini (243 still applies when one is out of quota).
 
 ## Advisory consultation
 

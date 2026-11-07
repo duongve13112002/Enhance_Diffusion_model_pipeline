@@ -66,11 +66,9 @@ Read the Rules digest before every task (section 9). Each line is a prevention r
 
 Archived: 2026-10-16 entries in [entries-20261016](archive/LESSONS_LEARNED-entries-20261016.md); CI-FIX16, CI-FIX17 and CI-FIX18 (full text) in [entries-20261017](archive/LESSONS_LEARNED-entries-20261017.md); D7D8 hash scopes and agy ACL in [entries-20261018](archive/LESSONS_LEARNED-entries-20261018.md).
 
-- **2026-10-18 8 GB window wasted; PM claimed from stale memory** (user: "bạn hay tự quyết định sau đó nó lại fail"):
-  - **Symptom:** 40 jobs, 46 Haiku calls; FLUX got the plain prompt and 0 references in 13/13 despite approved VN references in the store. The PM then denied they existed and overrode the 236 rule ("2B not OK -> Haiku").
-  - **Root cause:** no one-job preflight; memory used instead of the store; outcome-deciding PM defaults were not shown to the user.
-  - **Prevention:**
-    - Before a multi-job or paid run, smoke one job and assert from its record that the references, the enhanced prompt and the verifier route reached the model.
-    - Data facts come from the store or record.
-    - Show outcome-deciding defaults to the user before the run.
-    - Grep user rules first.
+2026-10-18 entry: [entries-20261108](archive/LESSONS_LEARNED-entries-20261108.md).
+
+- **2026-11-08 Detached child in the Codex sandbox**:
+  - **Symptom:** two `python.exe` 0xc0000142 popups on the user's screen; the probe read "child killed".
+  - **Root cause:** the sandbox's first process was a Python parent that started a `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` child and exited at once; the child failed DLL init. Caption PM, 8 runs: 2 of 2 in this shape; none when the parent lingered, used no flags, or ran through PowerShell.
+  - **Prevention:** sandboxed work never uses detached flags, `Start-Process` or `start`; a parent waits for its children; a server stays in one exec session. Before concluding from a failed probe, match its time to the event log.

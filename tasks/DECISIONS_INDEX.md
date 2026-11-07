@@ -6,13 +6,7 @@ Applied rows archived verbatim: 405, 410, 411 [1017](archive/DECISIONS_INDEX-app
 
 Fifty applied or closed rows 354-479 archived verbatim 2026-10-23 (row list: [pointer archive](archive/DECISIONS_INDEX-applied-20261031b.md)): [archive/DECISIONS_INDEX-applied-20261023.md](archive/DECISIONS_INDEX-applied-20261023.md). A valid `applied:` marker names repository files (`decisions_applied.py check`); commits go in the cell text.
 
-Applied rows 482 and 491 archived verbatim; rows 500, 501, 505, 508, 509, 510 condensed here 2026-10-29: [archive/DECISIONS_INDEX-applied-20261029.md](archive/DECISIONS_INDEX-applied-20261029.md).
-
-Applied rows 501, 509, 510, 512, 513 archived verbatim 2026-10-29: [archive/DECISIONS_INDEX-applied-20261029b.md](archive/DECISIONS_INDEX-applied-20261029b.md).
-
-Applied rows 500, 508 archived verbatim 2026-10-29: [archive/DECISIONS_INDEX-applied-20261029c.md](archive/DECISIONS_INDEX-applied-20261029c.md).
-
-Applied rows 518, 519 archived verbatim 2026-10-29: [archive/DECISIONS_INDEX-applied-20261029d.md](archive/DECISIONS_INDEX-applied-20261029d.md).
+Applied rows archived verbatim 2026-10-29: 482, 491 [archive/DECISIONS_INDEX-applied-20261029.md](archive/DECISIONS_INDEX-applied-20261029.md); [b](archive/DECISIONS_INDEX-applied-20261029b.md) 501, 509, 510, 512, 513; [c](archive/DECISIONS_INDEX-applied-20261029c.md) 500, 508; [d](archive/DECISIONS_INDEX-applied-20261029d.md) 518, 519.
 
 Applied rows 505, 520, 521, 522 archived verbatim 2026-10-29: [archive/DECISIONS_INDEX-applied-20261029e.md](archive/DECISIONS_INDEX-applied-20261029e.md).
 
@@ -65,13 +59,13 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 428 | 2026-10-18 | User "1 giữ, 2 A, 3 OK nha": (1) R3-EMBED-LOOPBACK keeps the worker's attack catalogue as its pre-mortem (no separate pre-mortem agent … (condensed) | applied: pending | (1) review routing, (2) window edit rerun, (3) cleanup list |
 | 429 | 2026-10-18 | User "Mình nghĩ C nha 60 ngân sách ok nha" to the PM options (A: Haiku planning + Haiku verification rerun of the 13 generation jobs … (condensed) | applied: pending | window-local overlays, edit-driver task |
 | 431 | 2026-10-18 | User: partial result = "not met"; 236 cloud help covers verification; local 2B first, Haiku only when not good enough. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | Rule only; no document edit confirmed |
-| 437 | 2026-10-21 | User "tối ưu usuage nhưng chất lượng code chuẩn quality product …": one review per feature (two only for high-risk), delta re-review only for P0/P1; batch 2-4 READY branches, one merge test, one QA... (verbatim: archive/DECISIONS_INDEX-condensed-rows-20261030.md) | applied: pending | PM_WORKFLOW_RULES integration steps not yet updated |
+| 437 | 2026-10-21 | One review per feature; batch 2-4 READY branches, one merge test, one QA. [full](archive/DECISIONS_INDEX-condensed-rows-20261030.md) | applied: pending | PM_WORKFLOW_RULES integration steps not yet updated |
 | 444 | 2026-10-22 | User "1. Option A nha / 2. Ok nha nhớ chuẩn bị khi tui quay lại thì gửi tui nha" (q-444): day cap 422 approved; the blind-label set is prepared and sent when the user returns. | applied: pending | blind-label set and report after the run |
 | 445 | 2026-10-22 | User "445. Ok" (q-445 A): keep the route-A cap of 3 calls and the planner order for this run; after the run fetch all pools free and spend calls on the top-scored pools. | applied: pending | after run 439 |
 | 446 | 2026-10-22 | User "446. Ok" (q-446 A): finish the run as approved, then context-aware route A (send the keyword's sentence) with score order, and rerun the jobs that lack references, from the +150. | applied: pending | after run 439 |
 | 448 | 2026-10-22 | User "1 A / 2 cả 3 nha / 3. Bạn nói rõ dc ko nhỉ" (Q1 A): merge route A after run 439; requalify the 3 laptop-runnable reports (FLUX http, served, capacity-one); Qwen HTTP and Gemini reference stay "not requalified" until the Vast/H200 round. | applied: pending | after run 439 |
 | 455 | 2026-10-22 | User "khi popeline hoàn chỉnh thì mình sẽ test hoàn toàn trên vast AI ưu tiên local model hết nha": the complete pipeline is tested on Vast with local models on every stage; the rental needs the user's go (417). | applied: pending | Vast round (408) |
-| 458 | 2026-10-22 | User "Về ocr thì cũng cho trong config nha chọn giữa paddle ocr, ocr model gì đó tui quên, gemini, claude, local vlm nha", then "Đúng rùi nha model ocr tui quên tên là surya đó support giùm nha": the OCR reader is a config choice among `paddleocr_vl`, `surya`, `gemini`, `claude`, local VLM. | applied: pending | R3-VLM-NEUTRAL; only surya, paddleocr_vl, local vlm exist today |
+| 458 | 2026-10-22 | OCR reader is a config choice. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | R3-VLM-NEUTRAL; only surya, paddleocr_vl, local vlm exist today |
 | 463 | 2026-10-22 | User "1. Tui nghĩ vẫn cần test trên cả local và vast nha": the generate+edit flow (460 C) is tested on both the 8 GB laptop and Vast. Whether this also needs a follow-up edit by job id is asked back (PM question pending). | applied: pending | R-261, GPU and Vast rounds |
 | 464 | 2026-10-22 | User "1 A trước B sau nha": measure generate+edit now as two calls (generate, then send that image to edit) on the laptop and on Vast; a follow-up edit by job id is a later, separate task. | applied: pending | R-261, GPU and Vast rounds; later task |
 | 466 | 2026-10-22 | User: "tối ưu tốt việc điều phối agent nha để tiết kiệm usuage á, tuy nhiên code chuẩn production á": cut orchestration waste without lowering review, test or code-quality gates. | applied: pending | PM_POLICY |
@@ -91,9 +85,9 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 493, 494 | 2026-10-23 | Canvas arm labelled; likeness name-list default off. Applied rows archived verbatim: [archive/DECISIONS_INDEX-applied-20261030.md](archive/DECISIONS_INDEX-applied-20261030.md) | feature E1, E3 `b172dbf5` |
 | 495 | 2026-10-23 | User "1 A": one L40S session, 865 min (superseded by 505: 480 min); cut redundant kit time without losing coverage. Full row: [archive](archive/DECISIONS_INDEX-applied-20261029.md). | applied: pending | `r3-vast-prep` batch F |
 | 496 | 2026-10-23 | User "Ok nha": extra sets (26 gen + 13 edit from `extra_cases.txt`) approved and frozen. Full row: [archive](archive/DECISIONS_INDEX-applied-20261029.md). | applied: pending | `r3-vast-prep` batch F |
-| 497 | 2026-10-23 | User "Tui nghĩ vẫn dc nha sao lại cấm user ta vậy": user references are allowed in edits as a job-bound `user_supplied` class (no rights review), sent first to every reference-capable editor (cloud only under `allow_cloud`). Full row: [archive](archive/DECISIONS_INDEX-applied-20261029.md). | applied: pending | feature E1b item 1 |
+| 497 | 2026-10-23 | User references allowed in edits as a job-bound `user_supplied` class. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | feature E1b item 1 |
 | 498 | 2026-10-23 | User "Tui chọn option A nha": rights mechanism kept; committed profiles default to one permissive rights class; restrictive classes stay configurable. Full row: [archive](archive/DECISIONS_INDEX-applied-20261029.md). | applied: pending | knowledge/curator profiles |
-| 499 | 2026-10-23 | User "Ok theo suggest của bạn luôn nha" (1A 2A 3A): `placement_approval: approved_scope`; `allow_partial_result: true` with a "not fully met" label, never a pass; cloud opt-in; curator `send_to_cloud` a profile value. Full row: [archive](archive/DECISIONS_INDEX-applied-20261029.md). | applied: pending | config batch with E2 |
+| 499 | 2026-10-23 | `placement_approval: approved_scope`; `allow_partial_result: true`, labelled, never a pass; cloud opt-in. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | config batch with E2 |
 | 502 | 2026-10-28 | User "B nha": auto placement may pass after an independent post-edit verifier; until then `review_required`. Full row: [archive](archive/DECISIONS_INDEX-applied-20261029.md). | applied: pending | task T-PLACE |
 | 503 | 2026-10-28 | User "OK làm 3 hook đó luôn nha": three print-only PM guards (state check; push blocked without a clean pre-push lint on HEAD; board question needs per-option evidence). Full row: [archive](archive/DECISIONS_INDEX-applied-20261029.md). | applied: pending | task T-GUARD |
 | 504 | 2026-10-28 | User "mỗi pipeline khoảng 10 case": laptop round gen 10 + edit 10, list first, PM reviews each. Full row: [archive](archive/DECISIONS_INDEX-applied-20261029.md). | applied: pending | laptop GPU round |
@@ -121,15 +115,22 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 548 | 2026-10-31 | Widens 501: purge an unused worker's transcript at once; also its `<session_id>/` dir and emptied worktree folder. [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: pending | T-PURGE-LEFTOVERS |
 | 549 | 2026-10-31 | R-267 build: 1A-4A + one Haiku profile locked until the user sets its calls. [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: pending | R3-TEST-UI |
 | 551 | 2026-10-31 | Demo 2: specific schema codes + saved failing response first, then 1 rerun <= 2 calls. [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: pending | T-SCHEMA-DIAG |
-| 573 | 2026-11-06 | Option A: re-verify gen4 with Haiku (<= 2 calls); S11 restated. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | S-GEN4-HAIKU-VERIFY |
-| 574 | 2026-11-06 | "1 A": UI shows planner requirements, owner-only, in memory. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | T-UI-PLAN-VERDICTS |
-| 575 | 2026-11-06 | "2 A": record keeps verdict, reason, new issue. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | T-UI-PLAN-VERDICTS |
-| 572 | 2026-11-06 | Option B: edit11 early after the offline replay; second requal accepted. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | S-DEMO2-REPLAY |
+| 573 | 2026-11-06 | Option A: re-verify gen4 with Haiku (<= 2 calls); S11 restated. | applied: pending | S-GEN4-HAIKU-VERIFY |
+| 574 | 2026-11-06 | "1 A": UI shows planner requirements, owner-only, in memory. | applied: pending | T-UI-PLAN-VERDICTS |
+| 575 | 2026-11-06 | "2 A": record keeps verdict, reason, new issue. | applied: pending | T-UI-PLAN-VERDICTS |
+| 572 | 2026-11-06 | Option B: edit11 early after the offline replay; second requal accepted. | applied: pending | S-DEMO2-REPLAY |
 | 576 | 2026-11-06 | No word list or per-language rule in `src/` (any, mixed language); footer 16, ratchet. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | S-LANG-AUDIT; footer 16 |
 | 577 | 2026-11-06 | "Option A": S-LANG-AUDIT lists -> model fields before requal, UI; proven on a mixed set. | applied: pending | T-LANG-MODEL-FIRST |
-| 578 | 2026-11-06 | Second labeller: Gemini via agy, never GPT-OSS. [full](archive/DECISIONS_INDEX-condensed-rows-20261106.md) | applied: pending | LMF-1 labels |
+| 578 | 2026-11-06 | Second labeller: Gemini via agy, never GPT-OSS. | applied: pending | LMF-1 labels |
 | 579 | 2026-11-06 | "Ok nha" (1A): LMF run 2 narrow miss, 0 false authority -> cut over, unsure -> review, shortfall reported. | applied: pending | LMF |
 | 580 | 2026-11-06 | (2A): run 2 adds a Haiku planner effort-low arm (~40 pool-563 calls); default moves only if quality holds. | applied: pending | LMF |
+| 597 | 2026-11-07 | Codex first; Claude only after Codex retries fail (B8). Claude at threshold: Codex + Gemini only. | applied: pending | ops |
+| 598 | 2026-11-08 | "A": Codex backend up to 2 more fix rounds past the cap (336). | applied: pending | ops |
+| 599 | 2026-11-08 | Haiku pool +1000 calls; after LMF merge + green CI: enhancer ~14, compile probe, edit11 <= 3, gen5 <= 6. L40S still needs a go. | applied: pending | ops |
+| 600 | 2026-11-08 | Read-only base Python grant; Codex runs the real `.venv`; `.secrets` deny, write limits, PM commits stay. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
+| 601 | 2026-11-08 | Codex hooks, then Antigravity parity, applied once the caption PM shares them. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
+| 602 | 2026-11-08 | Codex image tool on: prompt vs model-limit check, failed jobs only, 1 image; never R-261 evidence. | applied: pending | ops |
+| 596 | 2026-11-07 | Codex back (reverses 209): full worker "giống claude code"; `.secrets` blocked, PM commits; effort by task, never cut for quota; `~/.codex` stays (profile exception). | applied: pending | ops |
 | 595 | 2026-11-07 | "B": no usage saving this week; value per token, code quality. | applied: pending | ops |
 | 594 | 2026-11-07 | Docs updated often, none outdated. | applied: pending | ops |
 | 593 | 2026-11-07 | Fable 5.1 iff Opus 5.5 cannot. | applied: pending | ops |

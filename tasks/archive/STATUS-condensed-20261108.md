@@ -1,0 +1,7 @@
+# STATUS rows moved verbatim on 2026-11-08 (budget, decision 263)
+
+| Smoke 517 demo (gen3 rerun, edit-vn-02) | 525, 545, S25; R-261 | Up to 20 Haiku calls (545). FLUX requal 1031 at `6d9f941c`: step 04 PASS; step 05 failed 01:03 (host CPU saturated by the peer's CPU jobs, worker startup timeout; no code cause, `.tmp/requal-prep-1031/DIAG-05.md`); rerun from step 05 when the host is idle | `.tmp/smoke517/chain-requal-1031.ps1` |
+
+- T-PLANNER-DIAG result (option C) and T-GEMINI-EDIT-VLM Step 0 choices (option A, VLM calls only, local VLM selectable by config): approved by the user 2026-10-30 (decisions 535, 534). Language-neutral fix and a remeasure on more than one language (534); the <= 2 Haiku calls run on the FIXED prompt, dedicated ledger capped at 2, counted in 525 (6 -> 4 left); Gemini edit paid smoke approved: at most 5 calls in total, own window capped at 5, after merge and review (536).
+- **T-PLANNER-WF-FIX Step 0 (2026-10-30):** repeated excerpts bind in reply order only for coverage items; a repeated binding endpoint stays `binding_ambiguous` unless unique after word-boundary matching in any case (the exact-case preference was withdrawn in fix round 1, Sonnet F2); profile context sizes unchanged (prompt condensed, repair rule in the repair text, rules stated language-neutrally with no single-language illustration, 534); text carriers keep substring matching.
+- Planner remeasure (V19, 2 Haiku calls; 4 of 525 left; the open question is below): [archive](archive/STATUS-condensed-20261106.md).
