@@ -159,6 +159,7 @@ from .linux_process_ownership import (
 from .local_editor import EditorWorkItem, LocalEditorError
 from .managed_service_server import managed_runtime_environment
 from .paths import ProjectPathError, resolve_project_path
+from .qualification_settings import QualificationCriteria, qualification_from_runtime
 from .qwen21_artifacts import Qwen21PackageError
 from .qwen21_component_mapping import (
     QWEN21_GGUF_KEYMAP,
@@ -209,10 +210,8 @@ _MAX_PROVENANCE_BYTES = 65_536
 # Measurement cadence of the parent-side VRAM/RSS sampler (the FLUX runner uses the
 # same 0.2 s): an evidence-resolution constant, not an operational setting.
 _SAMPLE_SECONDS = 0.2
-_VRAM_RETURN_TOLERANCE_MIB = 64
 # An instruction edit must visibly change the source (mean absolute RGB difference).
 # Evidence floor shared with the FLUX qualification's full-mask edit check.
-_EDIT_MAE_FLOOR = 0.5
 _BASE_CASE_IDS = {"instruction": "qwen-base-instruction", "reference": "qwen-base-reference"}
 _REJECTION_ID = "qwen-base-prompt-too-long"
 SERVICE_IDS = frozenset({"qwen-service-a", "qwen-service-b"})
@@ -220,6 +219,7 @@ HTTP_CALLER_IDS = frozenset({"qwen-http-a", "qwen-http-b"})
 HTTP_REFERENCE_ID = "qwen-http-reference"
 _HTTP_WRONG_ID = "qwen-http-wrong"
 BASE_IMPLEMENTATION_FILES = (
+    "qualification_settings.py",
     "image_generation.py",
     "image_generation_client.py",
     "reference_generation.py",
@@ -247,6 +247,7 @@ BASE_IMPLEMENTATION_FILES = (
     "editor_contracts.py",
 )
 SERVICE_IMPLEMENTATION_FILES = (
+    "qualification_settings.py",
     "flux2_image_backend.py",
     "flux2_operations.py",
     "image_generation.py",
@@ -271,6 +272,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "resources.py",
 )
 HTTP_IMPLEMENTATION_FILES = (
+    "qualification_settings.py",
     "flux2_image_backend.py",
     "flux2_operations.py",
     "owned_service_diagnostics.py",
@@ -834,6 +836,7 @@ class Qwen21ClosureReport(_Model):
 
 
 class Qwen21QualificationReport(_Model):
+    qualification: QualificationCriteria
     condition_size_policy: ConditionSizePolicy | None = None
     schema_version: Literal["0.1"]
     evidence_type: Literal["gpu_live"]
@@ -905,7 +908,7 @@ class Qwen21QualificationReport(_Model):
                 case.source_sha256 != self.source_sha256
                 or (case.width, case.height) != (self.source_width, self.source_height)
                 or (case.name == "reference" and case.reference_sha256s != self.reference_sha256s)
-                or case.mean_absolute_error < _EDIT_MAE_FLOOR
+                or case.mean_absolute_error < self.qualification.edit_region_min_mae
             ):
                 raise ValueError("Qwen case did not demonstrate a bound source edit")
         if (
@@ -916,7 +919,7 @@ class Qwen21QualificationReport(_Model):
             raise ValueError("Qwen reference case did not count its reference frames")
         if (
             self.after_gpu.memory_used_mib
-            > self.baseline_gpu.memory_used_mib + _VRAM_RETURN_TOLERANCE_MIB
+            > self.baseline_gpu.memory_used_mib + self.qualification.vram_return_tolerance_mib
         ):
             raise ValueError("Qwen VRAM did not return near baseline")
         if self.peak_gpu_used_mib < max(case.peak_gpu_used_mib for case in self.cases):
@@ -947,6 +950,7 @@ class Qwen21ServiceCandidate(ServiceCandidateEvidence):
 
 
 class Qwen21ServiceReport(_Model):
+    qualification: QualificationCriteria
     schema_version: Literal["0.1"]
     evidence_type: Literal["gpu_live", "cpu_contract"]
     test: Literal["qwen21_service_concurrency"]
@@ -1041,6 +1045,7 @@ class Qwen21HttpCandidate(_Model):
 
 
 class Qwen21HttpReport(_Model):
+    qualification: QualificationCriteria
     schema_version: Literal["0.1"]
     evidence_type: Literal["http_gpu_live"]
     test: Literal["qwen21_two_http_callers"]
@@ -1131,7 +1136,7 @@ class Qwen21HttpReport(_Model):
             raise ValueError("Qwen HTTP position budgets are inconsistent")
         if (
             self.after_gpu.memory_used_mib
-            > self.baseline_gpu.memory_used_mib + _VRAM_RETURN_TOLERANCE_MIB
+            > self.baseline_gpu.memory_used_mib + self.qualification.vram_return_tolerance_mib
         ):
             raise ValueError("Qwen HTTP VRAM did not return near baseline")
         return self
@@ -1485,11 +1490,33 @@ def _run_live_qualification(
             adapter.close()
         except BaseException as error:
             failure = failure or error
-    after = _await_gpu_return(gpu_id, baseline, process_config)
+    after = _await_gpu_return(
+        gpu_id,
+        baseline,
+        process_config,
+        qualification=qualification_from_runtime(resolved),
+    )
     snapshot = adapter.snapshot()
     reaped = not snapshot.compute_child_alive and snapshot.cleanup_verified
-    if failure is not None or not reaped or not _resources_returned(baseline, after):
-        _write_failure(output / BASE_FAILURE, failure, reaped, _resources_returned(baseline, after))
+    if (
+        failure is not None
+        or not reaped
+        or not _resources_returned(
+            baseline,
+            after,
+            qualification=qualification_from_runtime(resolved),
+        )
+    ):
+        _write_failure(
+            output / BASE_FAILURE,
+            failure,
+            reaped,
+            _resources_returned(
+                baseline,
+                after,
+                qualification=qualification_from_runtime(resolved),
+            ),
+        )
         if failure is not None and not isinstance(failure, Exception):
             raise failure
         raise Qwen21QualificationError("Qwen base qualification failed") from failure
@@ -1543,6 +1570,7 @@ def _run_live_qualification(
             resource_returned=True,
             cloud_called=False,
             credential_loaded=False,
+            qualification=qualification_from_runtime(resolved),
         )
         _write_new_json(output / BASE_REPORT, report.model_dump(mode="json"))
         validate_qwen21_qualification_report(resolved, output / BASE_REPORT)
@@ -1563,6 +1591,8 @@ def validate_qwen21_qualification_report(
     assert paths is not None
     path = _run_file(paths.root, report_path)
     report = _read_model(path, Qwen21QualificationReport)
+    if report.qualification != qualification_from_runtime(resolved):
+        raise Qwen21QualificationError("qualification criteria differ from the configured profile")
     assert local.qwen_image is not None
     if (
         report.condition_size_policy or "runtime_default"
@@ -1718,8 +1748,17 @@ def _run_service_qualification(
     process_config_budget = float(local.worker_shutdown_seconds or 0) + float(
         local.worker_kill_seconds or 0
     )
-    after = _await_gpu_return_seconds(local.gpu_ids[0], baseline, process_config_budget)
-    returned = _resources_returned(baseline, after)
+    after = _await_gpu_return_seconds(
+        local.gpu_ids[0],
+        baseline,
+        process_config_budget,
+        qualification=qualification_from_runtime(resolved),
+    )
+    returned = _resources_returned(
+        baseline,
+        after,
+        qualification=qualification_from_runtime(resolved),
+    )
     if failure is not None or service is None or lifecycle is None or not returned:
         _write_failure(
             output / SERVICE_FAILURE,
@@ -1758,6 +1797,7 @@ def _run_service_qualification(
         batch = completed[0]
         peak_gpu, peak_rss = sampler.peaks()
         report = Qwen21ServiceReport(
+            qualification=qualification_from_runtime(resolved),
             schema_version="0.1",
             evidence_type="gpu_live",
             test="qwen21_service_concurrency",
@@ -1853,6 +1893,11 @@ def validate_qwen21_service_report(
     if path == base_path:
         raise Qwen21QualificationError("Qwen service report is not independent")
     report = _read_model(path, Qwen21ServiceReport)
+    if (
+        report.qualification != qualification_from_runtime(resolved)
+        or report.qualification != base.qualification
+    ):
+        raise Qwen21QualificationError("service qualification criteria differ from the profile")
     if (
         report.base_report_sha256 != _sha256(_read_bounded(base_path))
         or report.base_implementation_sha256 != base.implementation_sha256
@@ -2319,9 +2364,18 @@ def _run_http_qualification(
                         closer.close()
                     except BaseException as error:
                         failure = failure or error
-    after = _await_gpu_return_seconds(gpu_id, baseline, qualification.teardown_timeout_seconds)
+    after = _await_gpu_return_seconds(
+        gpu_id,
+        baseline,
+        qualification.teardown_timeout_seconds,
+        qualification=qualification_from_runtime(resolved),
+    )
     samples.append(after)
-    returned = _resources_returned(baseline, after)
+    returned = _resources_returned(
+        baseline,
+        after,
+        qualification=qualification_from_runtime(resolved),
+    )
     if failure is not None or not reaped or not tree_reaped or not returned:
         reason = str(failure)[:160] if isinstance(failure, Qwen21QualificationError) else None
         _write_exclusive_json(
@@ -2402,6 +2456,9 @@ def _run_http_qualification(
         "teardown_complete": True,
     }
     try:
+        payload["qualification"] = QualificationCriteria.model_validate(
+            getattr(getattr(resolved, "settings", None), "qualification", None)
+        )
         report = Qwen21HttpReport.model_validate(payload)
         _write_exclusive_json(output / HTTP_REPORT, report.model_dump(mode="json"))
         return report
@@ -2437,6 +2494,10 @@ def validate_qwen21_http_report(
             component_key=f"editor_route:{binding.route_id}:http_evidence",
         )
         report = validate_json_bounded(Qwen21HttpReport, raw, max_depth=MAX_STORED_JSON_DEPTH)
+        if report.qualification != qualification_from_runtime(resolved):
+            raise Qwen21QualificationError(
+                "qualification criteria differ from the configured profile"
+            )
         # R2 P4a (D3): evidence of another layout never qualifies this package.
         require_package_identity(
             report.package_identity, configured_package_identity(resolved.project_paths, local)
@@ -3285,16 +3346,38 @@ def _gpu_sample(gpu_id: int) -> GpuSample:
     return GpuSample.model_validate(samples[0])
 
 
-def _await_gpu_return(gpu_id: int, baseline: GpuSample, process: EditorProcessConfig) -> GpuSample:
+def _await_gpu_return(
+    gpu_id: int,
+    baseline: GpuSample,
+    process: EditorProcessConfig,
+    *,
+    qualification: QualificationCriteria,
+) -> GpuSample:
     return _await_gpu_return_seconds(
-        gpu_id, baseline, process.shutdown_seconds + process.kill_seconds
+        gpu_id,
+        baseline,
+        process.shutdown_seconds + process.kill_seconds,
+        qualification=qualification,
     )
 
 
-def _await_gpu_return_seconds(gpu_id: int, baseline: GpuSample, seconds: float) -> GpuSample:
+def _await_gpu_return_seconds(
+    gpu_id: int,
+    baseline: GpuSample,
+    seconds: float,
+    *,
+    qualification: QualificationCriteria,
+) -> GpuSample:
     deadline = time.monotonic() + seconds
     after = _gpu_sample(gpu_id)
-    while not _resources_returned(baseline, after) and time.monotonic() < deadline:
+    while (
+        not _resources_returned(
+            baseline,
+            after,
+            qualification=qualification,
+        )
+        and time.monotonic() < deadline
+    ):
         time.sleep(_SAMPLE_SECONDS)
         after = _gpu_sample(gpu_id)
     return after

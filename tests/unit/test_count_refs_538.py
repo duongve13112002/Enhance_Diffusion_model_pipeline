@@ -43,14 +43,16 @@ from image_correction.requirement_ledger import (
     RequirementPlannerPayload,
     ledger_from_planner_payload,
 )
+from tests.support.generation_polarity import required_planner, stated_ledger
 from tests.unit.auto_reference_doubles import Ref
 from tests.unit.test_generation_pipeline_failures import dated, finished, retrieval_setup
 from tests.unit.test_generation_retrieval import _keyword_set
+from tests.unit.test_reviewed_ledger_simulation import _settings as planner_profile
 
 Item = tuple[str, str, str, list[int] | None]
 
-# A labelled double: the extractors read only ``max_atomic_excerpt_units``.
-PLANNER: Any = SimpleNamespace(max_atomic_excerpt_units=4)
+# Labelled planner authority: extraction requires the checked fields of its listed identity.
+PLANNER = required_planner(planner_profile())
 GATE = KeywordGate(
     max_characters=128,
     scripts=frozenset(["latin", "han", "cyrillic", "greek", "arabic", "hebrew", "devanagari"]),
@@ -106,7 +108,7 @@ def _ledger(raw: str, items: Sequence[Item]) -> tuple[PromptEnvelope, Requiremen
         order_verdicts=None,
     )
     assert is_trusted_generation_ledger(ledger)
-    return envelope, ledger
+    return envelope, stated_ledger(ledger)
 
 
 def _generation(raw: str, items: Sequence[Item], *, max_keywords: int = 8) -> Any:
@@ -408,8 +410,9 @@ def test_the_edit_path_shares_the_rule_and_a_judge_admits_a_foreign_count() -> N
 
 
 def test_the_edit_path_without_a_judge_records_the_cap_instead_of_silence() -> None:
-    # The English-grammar clause proof cannot read Vietnamese: the entity is capped, recorded.
+    # With no independent second reader the entity stays capped, in every language.
     envelope, ledger = _ledger(PHO, PHO_ITEMS)
+    ledger = ledger.model_copy(update={"language_fields": None, "planner_attempts": ()})
     result = extract_reference_keywords(
         ledger, None, original=envelope, planner_settings=PLANNER, max_keywords=8
     )
@@ -420,9 +423,25 @@ def test_the_edit_path_without_a_judge_records_the_cap_instead_of_silence() -> N
 @pytest.mark.asyncio
 async def test_a_job_record_names_the_negated_entity_it_did_not_request(tmp_path: Path) -> None:
     text = "entity:table, entity:zero dogs"
-    (table,) = _keyword_set(text).keywords
+    table = next(item for item in _keyword_set(text).keywords if item.query == "table")
     refs = {table.requirement_id: [Ref("table-1", raw=0.9)]}
     settings_, stages, _ = retrieval_setup(refs, text=text)
+    # This served planner double explicitly denies this fixture's second entity.
+    from image_correction.generation_pipeline import PlanOutcome
+    from tests.unit.test_generation_retrieval import _tags, build_generation_keyword_set
+
+    original, typed = _tags(text)
+    # The served reply types the denial as NEGATIVE over the same source span as its entity.
+    denied = next(item for item in typed.requirements if item.text == "zero dogs")
+    negative = denied.model_copy(update={"id": "negative-dogs", "kind": RequirementKind.NEGATIVE})
+    served = stated_ledger(
+        typed.model_copy(update={"requirements": (*typed.requirements, negative)}),
+        negative_texts={"zero dogs"},
+    )
+    keywords = build_generation_keyword_set(
+        served, original=original, planner_settings=PLANNER, settings=settings_.retrieval
+    )
+    stages.plan_override = PlanOutcome(served, keywords, "local", "planner-double-model")
     service, _, store = dated(tmp_path, settings_, stages)
     job = await finished(service)
     retrieval = job.record["retrieval"]

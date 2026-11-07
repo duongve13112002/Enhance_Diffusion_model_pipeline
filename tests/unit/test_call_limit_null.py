@@ -828,7 +828,7 @@ PINNED_FILES: dict[str, str] = {
         "0bcd0d375798a5130cc4b720d217a653d13fc83aee5536cf52bd0bc617d22bb7"
     ),
     "configs/overlays/claude-haiku-primary-verifier.example.yaml": (
-        "ff9cf0bb32cc769411bc63bc04d78ffe14f617e9c726ff518bf3e7a009a8cf25"
+        "5af18fb8396c1db29f83d3e09e864356d2036ec908c728a98f4d1da6bee76dee"
     ),
     # Route-A tip f0deb25f: comment-only change on the day-cap paragraph (no value moved).
     "configs/overlays/route-a-measurement.example.yaml": (
@@ -838,7 +838,7 @@ PINNED_FILES: dict[str, str] = {
         "7faebaf0e777ba12e7d7e1667248436a04e046fd89b1476bde9d7d4720fa00ae"
     ),
     "configs/overlays/merged-concepts.example.yaml": (
-        "da6d3e99ae56d2c874e529fdb8e2fb6f954a4d0bb7488f6168ea4813b2de93b0"
+        "92ad65f512d69f3b7d7e57864558356714cb5614774966ef9df691d4b88d213a"
     ),
     "configs/evaluation/haiku-arm-jobs.example.json": (
         "ac87de1234710ddf20d520313756ce7d4159ff59d6b23b275192b409e4611158"
@@ -1456,40 +1456,40 @@ STACKS: dict[str, Callable[[], Any]] = {
 # f126379b..., 439 eddc4727..., 451 36a495e3..., claude-escalation 4eab6676..., 439-attest
 # 8886c840..., 451-attest 5038bbe4..., dev 7fa4d7c8..., linux-h200 3a20efa3....
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "dffa0d64a9f8f3659df58e0543001f16cb9a1757be785cbba6d986f74890b4fb",
-    "429": "ad2b1f59168e6b5ea35e4a58585eefbc203f0be29c3c42536e3ca47b8ba13df9",
-    "439": "dc1ec9918bee213679444d42b688cf7642e0193dadba7626d40066da8c67159b",
-    "451": "a1ec74660c562156470fb521097015b3c37916ee29e30320f5664a9d818db73f",
+    "412": "e93c083907f156853ab6786c9f86f95cce59f1c395efe26ff738b62e68755950",
+    "429": "57977e53b28800b76fd1add0232963348033d2ab3551bcea443039c900f1f8d8",
+    "439": "bafeeeab6e75d23cd838b9e8b0c92275e986b36ca8459a04af7404c32dba9f6e",
+    "451": "c53bd40559317268766bf920ac87005c83087b3796d3735e72cd57b2f8bd65c9",
     # Decision 537 (T-GEMINI-EDIT-FIX2) moved this one pin: the decision-236 overlay now writes
     # ``verification.attesting_providers: [local, claude]`` itself (the escalated verdict is
     # Claude's, so a profile that enables the role without listing it is refused at load). Old pin
     # 7bb6770e... before the untrusted ledger, 7c077693... after it; one leaf. Three-way proof:
     # replacing that leaf by ["local"] in the new dump reproduces the old pin exactly
     # (PYTHONHASHSEED unset; .tmp/gemini-edit-vlm/pins.py).
-    "claude-escalation": "6e257008786d4576f5eae5ea26a5a1e329add1c3ef389fa3b0b63a5fcef30545",
+    "claude-escalation": "180b1637f7af29e496991cb70d861996f153859ce52601be575f77d08deff208",
     # New pins, nothing moved: 439 and 451 with the tracked claude-edit-attest overlay applied
     # last. Reverting the one leaf reproduces the 439 and 451 pins above.
-    "439-attest": "827c446eae7f3cf957ba808dd2099b93ad4649ce459363567013700023d03fce",
-    "451-attest": "80fdac454eb139b1e38ff69e20314551c9f32c3dd5c4f22baa7ce40f7acf1f55",
-    "dev": "5143ed1a84f9a6ac2df4fdd053ae3de954badd39e242bef42786eb29319b264b",
+    "439-attest": "33d50c181bcca896110c4cf1df6ed450ead0a9aa06c1464f8079c630bbd9203c",
+    "451-attest": "27c2090765088dad52af880f446f34712a05d7003606715f3b5018cb3e7f481e",
+    "dev": "382f7b540e5fd98ca6efeb3288c7889178eb4688a0c15d5709c85558ae60def9",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
     # (19a488ad... is the r3-merge pin). Proof: the stack dump with
     # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
     # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
     # R3-AUTO-B1: the global_structure and clarification blocks (52800410... is the previous pin).
-    "linux-h200": "56a0312de462b75bf4917021bc54f5ca745edc76846301424526f3ad73b85a77",
+    "linux-h200": "a92738a1c633660d405ccc660582b8d7857f64279fe4b5643bce5e36ec78ed7c",
 }
 PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
-    "412": "c6ff963cf4b46d3d8572fc8cd7cbdb814bae96069643fed900c4f776843adcbc",
-    "429": "58ebc44786ad2f22c5adb8ea869a806962c64d96d16c3a9592827a70ca8adb00",
-    "439": "1cb6eb8a4b62f63ddae23e6ef44ca1cfac6b15c822bb62ef5b6d036c54ab9d30",
-    "451": "cd30fc88a6de7e3000b6e4181e6650838b733a8b4e657fa0cfb480281f36bb53",
-    "claude-escalation": "c2e700b3fc808e9b9ab6ddb23d1fcaf990b2f70fa1a390d2e98400bbee52dbb4",
-    "439-attest": "4b419d3c681005c0a5124547fc7adf0fd51d2be303e4df29db1114745e36d92a",
-    "451-attest": "86a15d6cd698e4d104b0d93f19d97c7b0a98d7d72fd24d9753c31850dadd5b9d",
-    "dev": "da98b3895f0c745c115918e9105d8fdf0d59ffa7f747050b45fac008016e13d4",
-    "linux-h200": "36acea8d8b9630819da08cb6487b5cc657ebc167769cd35659be1a25f92c640b",
+    "412": "11d24f2b7125be3905b84a58a3ba1eeadd6703b4d01aafcd236de68808f55bec",
+    "429": "b506ca21352f5f58936aac987e72c12b3c79dbaa0ab284a97499e436f453fc87",
+    "439": "e7de7e76f5e73134df731e7e2a37510239b381c84034ca08501b61eee6dd7d97",
+    "451": "ef0c6425b3f7c736e439fd7c5ba8885ea571c0073a5c016ba76156291d596bf0",
+    "claude-escalation": "1a884f0910ed0bb3a14e75a4182259166b184c0a18cd289924b4d289a23baa21",
+    "439-attest": "f756e537d6f94727a5f1a2f876e9cf45e1191c5e5101e8def19bb52838b64ad5",
+    "451-attest": "0cb2d0a3c8a558585e4291187bc57779663040ba09aad66127a3e2efae2a2bc1",
+    "dev": "6fc92a1250d14c7032598f2dceb14a65413698218f29bf852253f47b69f618bd",
+    "linux-h200": "63c3f0583045505818585a8bb6f656e851e84872649307491fb6c8fded1fefe4",
 }
 # T-SCHEMA-DIAG (decision 551) added the required leaf
 # ``requirement_planner.schema_failure_capture`` (``enabled: false``, a ``runs/`` directory) to

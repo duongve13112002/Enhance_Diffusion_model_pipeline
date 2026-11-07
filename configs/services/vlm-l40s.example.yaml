@@ -12,6 +12,9 @@ verification:
   protocol: observation_first_v1
   timeout_seconds: 120.0
   independence_scope: trust_all
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_images: 66
 service_profile: vlm
 scaling:
   max_replicas: 1
@@ -38,6 +41,9 @@ model_setup:
   hf_token_file: ./.secrets/huggingface.token
   bootstrap_stale_lock_seconds: 3600.0
   bootstrap_lock_timeout_seconds: 30.0
+  bootstrap_lock_poll_seconds: 0.1
+  bootstrap_max_extracted_bytes: 4294967296
+  release_download_timeout_seconds: 600.0
 vision:
   provider: openai_compatible
   protocol: openai_chat_completions

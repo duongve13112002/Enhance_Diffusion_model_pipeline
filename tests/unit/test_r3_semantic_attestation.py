@@ -82,7 +82,7 @@ from image_correction.reviewed_placement import (
     PLACEMENT_ATTESTATION_MEDIA_TYPE,
     PlacementAttestationRecord,
     PlacementProposal,
-    _english_script,
+    _readable_text,
     attested_decision_id,
     decode_attestation_record,
     displayed_candidate_artifact,
@@ -263,17 +263,17 @@ def test_r3_guard_off_refuses_every_attestation() -> None:
         ("A dog sits on the bench.", True),
         ("A dog \u2014 big and \u201cfriendly\u201d\u2026", True),
         ("Line one.\nLine two.\t", True),
-        ("Un caf\u00e9 sur la table.", False),
-        ("M\u1ed9t con ch\u00f3.", False),
-        ("\uff41 dog", False),
+        ("Un caf\u00e9 sur la table.", True),
+        ("M\u1ed9t con ch\u00f3.", True),
+        ("\uff41 dog", True),
         ("a\u200bdog", False),
-        ("a dog\u00a0here", False),
-        ("\u72ac", False),
+        ("a dog\u00a0here", True),
+        ("\u72ac", True),
         ("a dog\x07", False),
     ],
 )
-def test_r3_english_script_allowlist(text: str, supported: bool) -> None:
-    assert _english_script(text) is supported
+def test_r3_readable_text_allowlist(text: str, supported: bool) -> None:
+    assert _readable_text(text) is supported
 
 
 def test_r3_checklist_covers_every_requirement_once_and_binds_text() -> None:
@@ -1405,25 +1405,25 @@ _PROSE, _JSONF, _XMLF, _TAGSF = (
     ("row", "raw", "prompt_format", "expected"),
     [
         ("prose-english", "A cat on a sofa.", _PROSE, ()),
-        ("prose-direct-cjk", f"A {_CAT} here.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-percent", "A %E7%8C%AB here.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-xml-reference", "A &#x732b; here.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-no-semicolon", "A &#29483 here.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-double-encoded", "A &amp;#x732b; here.", _PROSE, ("prompt_script_unsupported",)),
+        ("prose-direct-cjk", f"A {_CAT} here.", _PROSE, ()),
+        ("prose-percent", "A %E7%8C%AB here.", _PROSE, ()),
+        ("prose-xml-reference", "A &#x732b; here.", _PROSE, ()),
+        ("prose-no-semicolon", "A &#29483 here.", _PROSE, ()),
+        ("prose-double-encoded", "A &amp;#x732b; here.", _PROSE, ()),
         (
             "prose-escaped-entity-escape",
             "A &#92;u732b here.",
             _PROSE,
-            ("prompt_script_unsupported",),
+            (),
         ),
         (
             "prose-python-escape",
             f"A {_BACKSLASH}x41{_BACKSLASH}u732b here.",
             _PROSE,
-            ("prompt_script_unsupported",),
+            (),
         ),
         ("prose-named-escape", f"A {_BACKSLASH}N{{CAT FACE}} here.", _PROSE, None),
-        ("prose-octal-escape", f"A caf{_BACKSLASH}351 here.", _PROSE, None),
+        ("prose-octal-escape", f"A caf{_BACKSLASH}351 here.", _PROSE, ()),
         (
             "json-short-escape",
             '{"scene": "a ' + _BACKSLASH + 'f dog"}',
@@ -1431,7 +1431,7 @@ _PROSE, _JSONF, _XMLF, _TAGSF = (
             ("prompt_script_unsupported",),
         ),
         ("json-newline-escape", '{"scene": "a ' + _BACKSLASH + 'n dog"}', _JSONF, ()),
-        ("prose-html-entity", "A caf&eacute; here.", _PROSE, ("prompt_script_unsupported",)),
+        ("prose-html-entity", "A caf&eacute; here.", _PROSE, ()),
         ("prose-c1-reference", "A &#x92; here.", _PROSE, ("prompt_script_unsupported",)),
         ("prose-lone-surrogate", f"A {_BACKSLASH}ud83d here.", _PROSE, None),
         ("prose-nested-five-deep", "A %2525252541 here.", _PROSE, None),
@@ -1441,13 +1441,13 @@ _PROSE, _JSONF, _XMLF, _TAGSF = (
             "json-value-escape",
             '{"scene": "a ' + _BACKSLASH + 'u732b"}',
             _JSONF,
-            ("prompt_script_unsupported",),
+            (),
         ),
         (
             "json-key-escape",
             '{"' + _BACKSLASH + 'u732b": "a dog"}',
             _JSONF,
-            ("prompt_script_unsupported",),
+            (),
         ),
         ("json-null-key", '{"no cats": null, "scene": "a dog"}', _JSONF, ("json_null",)),
         ("json-empty-object", '{"no cats": {}, "scene": "a dog"}', _JSONF, None),
@@ -1457,12 +1457,12 @@ _PROSE, _JSONF, _XMLF, _TAGSF = (
         ("json-unknown-kind-visible", '{"kind": "bogus", "text": "a cat"}', _JSONF, ()),
         ("xml-english", "<p>a dog</p>", _XMLF, ()),
         ("xml-comment", "<p>a dog<!-- no cats --></p>", _XMLF, ("xml_comment",)),
-        ("xml-text-reference", "<p>a &#x732b;</p>", _XMLF, ("prompt_script_unsupported",)),
+        ("xml-text-reference", "<p>a &#x732b;</p>", _XMLF, ()),
         (
             "xml-attribute-reference",
             '<p note="&#29483;">a dog</p>',
             _XMLF,
-            ("prompt_script_unsupported",),
+            (),
         ),
         ("xml-kind-invalid", '<p kind="bogus">a dog</p>', _XMLF, ("xml_kind_invalid",)),
         ("xml-kind-on-text", '<p kind="negative">a cat</p>', _XMLF, ()),
@@ -1479,23 +1479,23 @@ _PROSE, _JSONF, _XMLF, _TAGSF = (
         ("xml-cdata", "<p>a dog <![CDATA[and a cat]]></p>", _XMLF, ()),
         ("xml-punctuation-text", "<p><a>a dog</a>!!!</p>", _XMLF, ("prompt_text_dropped",)),
         ("tags-declared-kind", "cat, negative: dog, sofa", _TAGSF, ()),
-        ("tags-reference", "cat, &#x732b;, sofa", _TAGSF, ("prompt_script_unsupported",)),
+        ("tags-reference", "cat, &#x732b;, sofa", _TAGSF, ()),
         # R3 attempt 3, I2 (Sol R2-F2): HTML legacy named references without a semicolon
         # decode like any other reference, in every position and nesting.
-        ("prose-legacy-entity", "A caf&eacute scene.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-legacy-nbsp", "A &nbsp dog.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-legacy-uppercase", "A &COPY dog.", _PROSE, ("prompt_script_unsupported",)),
-        ("json-legacy-nbsp", '{"scene":"A &nbsp dog."}', _JSONF, ("prompt_script_unsupported",)),
-        ("xml-legacy-entity", "<p>a dog &eacute</p>", _XMLF, ("prompt_script_unsupported",)),
-        ("prose-legacy-prefix", "A &eacutes dog.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-percent-entity", "A %26eacute dog.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-amp-nested-entity", "A &amp;nbsp; dog.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-numeric-amp-entity", "A &#38;eacute dog.", _PROSE, ("prompt_script_unsupported",)),
+        ("prose-legacy-entity", "A caf&eacute scene.", _PROSE, ()),
+        ("prose-legacy-nbsp", "A &nbsp dog.", _PROSE, ()),
+        ("prose-legacy-uppercase", "A &COPY dog.", _PROSE, ()),
+        ("json-legacy-nbsp", '{"scene":"A &nbsp dog."}', _JSONF, ()),
+        ("xml-legacy-entity", "<p>a dog &eacute</p>", _XMLF, ()),
+        ("prose-legacy-prefix", "A &eacutes dog.", _PROSE, ()),
+        ("prose-percent-entity", "A %26eacute dog.", _PROSE, ()),
+        ("prose-amp-nested-entity", "A &amp;nbsp; dog.", _PROSE, ()),
+        ("prose-numeric-amp-entity", "A &#38;eacute dog.", _PROSE, ()),
         (
             "json-escaped-amp-entity",
             '{"scene": "a dog ' + _BACKSLASH + 'u0026eacute x"}',
             _JSONF,
-            ("prompt_script_unsupported",),
+            (),
         ),
         # Numeric references decode strictly: a C0 control is not dropped as HTML would.
         ("prose-c0-reference", "A &#x1; dog.", _PROSE, ("prompt_script_unsupported",)),
@@ -1553,9 +1553,9 @@ def test_r3_recognition_views_decode_without_normalizing() -> None:
     assert recognition_views("caf&eacute") == ("caf&eacute", "caf" + chr(0xE9))
     assert recognition_views("&#x92;") == ("&#x92;", chr(0x92))
     full_width_a = chr(0xFF41)
-    # No NFKC folding: a full-width or confusable letter is never made safe.
-    assert not recognition_supported(f"{full_width_a} dog")
-    assert not recognition_supported(f"a {chr(0x430)}pple")
+    # Readability preserves these distinct code points; semantic identity is reviewed separately.
+    assert recognition_supported(f"{full_width_a} dog")
+    assert recognition_supported(f"a {chr(0x430)}pple")
 
 
 _RECOGNITION_ALPHABET = st.characters(
@@ -1588,13 +1588,14 @@ def _encoded_forms(character: str) -> dict[str, tuple[str, PromptFormat]]:
 def test_r3_encoding_equivalence_property(character: str) -> None:
     """Direct, escaped, entity, percent, key and name forms agree on support (S2).
 
-    The invariant: a prompt is certifiable only when the character itself passes the
-    English-first allowlist, whichever encoding or structural position carries it.
+    The invariant: decoded text has the same Unicode readability in each encoding;
+    a fallback to a fully displayed opaque prompt preserves that readability.
     """
 
-    expected = _english_script(character)
+    expected = _readable_text(character)
     for form, (raw, prompt_format) in _encoded_forms(character).items():
-        problems = prompt_recognition_problems(_envelope(raw, prompt_format))
+        envelope = _envelope(raw, prompt_format)
+        problems = prompt_recognition_problems(envelope)
         assert (not problems) is expected, (form, hex(ord(character)), problems)
     comment = _envelope(f"<p>a dog<!-- {character} --></p>", _XMLF)
     if comment.parse_status.value == "parsed":
@@ -1632,7 +1633,7 @@ def test_r3_html_entity_names_decode_in_every_carrier(name: str) -> None:
 
     decoded = html.unescape("&" + name)
     assert decoded != "&" + name, name
-    expected = _english_script(decoded)
+    expected = _readable_text(decoded)
     for form, (raw, prompt_format) in _entity_forms(name).items():
         problems = prompt_recognition_problems(_envelope(raw, prompt_format))
         assert (not problems) is expected, (form, name, problems)
@@ -1664,7 +1665,7 @@ def test_r3_supported_text_survives_every_decoder_order(text: str) -> None:
         html.unescape(unquote(text, errors="replace")),
         unquote(html.unescape(text), errors="replace"),
     ):
-        assert _english_script(decoded), (text, decoded)
+        assert _readable_text(decoded), (text, decoded)
 
 
 def test_r3_attestation_refuses_an_uncertified_prompt_and_renders_why(
@@ -1693,13 +1694,8 @@ def test_r3_attestation_refuses_an_uncertified_prompt_and_renders_why(
     "enhanced",
     ["A caf&eacute scene.", "A &nbsp dog.", "A &COPY dog.", '{"scene":"A &nbsp dog."}'],
 )
-def test_r3_semicolonless_entity_prompt_context_is_uncertified(enhanced: str) -> None:
-    """Sol R2-F2 at the proposal boundary: the frozen request's prompt context refuses.
-
-    ``validate_source_attestation`` refuses any proposal with a prompt problem (tracked
-    in ``test_r3_attestation_refuses_an_uncertified_prompt_and_renders_why``), so these
-    rows, which previously reached a full F4 grant, can no longer be attested.
-    """
+def test_r3_semicolonless_readable_entity_prompt_context_decodes(enhanced: str) -> None:
+    """Every decoder view remains visible; readable Unicode no longer refuses by language."""
 
     fixture = placement_fixture("C02")
     assert placement_prompt_problems(fixture.proposal) == ()
@@ -1709,7 +1705,7 @@ def test_r3_semicolonless_entity_prompt_context_is_uncertified(enhanced: str) ->
             for role in ("parent_request", "child_request")
         }
     )
-    assert placement_prompt_problems(proposal) == ("enhanced:prompt_script_unsupported",)
+    assert placement_prompt_problems(proposal) == ()
 
 
 def test_r3_checklist_renders_the_declared_kind_and_decoded_text() -> None:

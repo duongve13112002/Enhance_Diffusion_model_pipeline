@@ -434,7 +434,7 @@ PINNED_OVERLAY_SHA256 = {
     # R3-CONFIG-CLEANUP: re-pinned to the bytes with that line, the only difference.
     "claude-haiku-primary-arm": "0bcd0d375798a5130cc4b720d217a653d13fc83aee5536cf52bd0bc617d22bb7",
     "claude-haiku-primary-verifier": (
-        "ff9cf0bb32cc769411bc63bc04d78ffe14f617e9c726ff518bf3e7a009a8cf25"
+        "5af18fb8396c1db29f83d3e09e864356d2036ec908c728a98f4d1da6bee76dee"
     ),
     "route-a-generation": "7faebaf0e777ba12e7d7e1667248436a04e046fd89b1476bde9d7d4720fa00ae",
     "route-a-generation-context": (
@@ -443,7 +443,7 @@ PINNED_OVERLAY_SHA256 = {
     # Decision 453 raised the day caps of this overlay to 40 (route-A tip f0deb25f); the bytes are
     # the route-A line's, unedited by the rename.
     "route-a-measurement": "55469a19cf8107695f111b05ed10cb90d7c9df8b8f0bb9fe563332c92987b432",
-    "merged-concepts": "da6d3e99ae56d2c874e529fdb8e2fb6f954a4d0bb7488f6168ea4813b2de93b0",
+    "merged-concepts": "92ad65f512d69f3b7d7e57864558356714cb5614774966ef9df691d4b88d213a",
 }
 
 
@@ -468,6 +468,24 @@ def test_the_pinned_overlays_still_spell_claude_api_and_the_loader_resolves_it()
     assert selection is not None and selection.provider_id == "claude"
 
 
+def _verifier_only_source_counter(raw: dict[str, Any]) -> None:
+    """Provider-id fixtures make no SAM source count and authorize no new translator role.
+
+    The current base profile's SAM source reader is coupled to its local verifier. Historical
+    cloud-verifier compositions explicitly choose the unverified relative method instead.
+    Production still refuses an incompatible SAM reader; these fixtures do not relax that gate.
+    """
+
+    block = raw.get("count_verification")
+    if (
+        raw["verification"]["provider_id"] != "local"
+        and block is not None
+        and block["relative_count"].get("source_counter") == "sam"
+    ):
+        block["relative_count"] = {"method": "unverified", "source_counter": None}
+        block["sam"] = None
+
+
 def stack_439(names: tuple[str, ...] | None = None, *, window: str | None = None) -> dict[str, Any]:
     raw = dev_raw()
     for name in names or (
@@ -483,6 +501,7 @@ def stack_439(names: tuple[str, ...] | None = None, *, window: str | None = None
     )
     if window is not None:
         raw["claude"]["escalation"]["primary_vlm_arm"]["authorizing_decision"] = window
+    _verifier_only_source_counter(raw)
     return raw
 
 
@@ -556,26 +575,26 @@ COMPOSITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     "linux-h200+arm412": ("linux-h200", ("merged-concepts", "claude-haiku-primary-arm")),
 }
 PRE_R1_DIGESTS = {
-    "dev+bare": "2baba5bf52870d7eba26508339d6f5bcfd475f3df88e7715ac51fef240ec2bf1",
-    "dev+arm412": "d527c286958a7a7ed4e4da49b3d3ee1a360e07cd4e9265143381b11a3719b170",
-    "dev+base439": "feb804cc82fabdcac6235f401fb7088dfe4df7542463785c24e450be0a27a621",
+    "dev+bare": "f56baa2920a2e7ee2be6e23777b9d6a0d8db7967a271c11976124f855ea69159",
+    "dev+arm412": "cb35e7dae007b293d135f00fa2b7d07c5c2059ab4837d3779132dafb6b4e7747",
+    "dev+base439": "9b251b8a06e65e3c060810dd1c4e7b489fb9845099ad61e06a5517af6d556b97",
     # The two 451 compositions are pinned at the route-A tip f0deb25f (legacy ids), where decision
     # 453 had raised the day caps 30 -> 40; the other six are the R0 digests, equal to that tip.
-    "dev+pc_r1": "f20c506e91deb85051d70b07662202b691c8ca68291ad1111e7d41d8df4f9733",
-    "dev+pc_r2": "914f24b36c08df35ac9209dcaf9b5819fc83fa1b2843e37ba7995f473169f4d7",
-    "dev+local": "3e4f521a52dc8e54b48170ac0258ef820de9185cb8f54a6e4aa6d5998a549bfa",
-    "linux-h200+bare": "98073ea66bb34fdcaf782689fb4348a0577abc3eff9d98889b14dd059a9ccd1b",
-    "linux-h200+arm412": "512caf9ea08336d39a87b1077f5072b6fc4109c4b41a1c18c9d9ec3db7a526dc",
+    "dev+pc_r1": "16e00695904bf1de2b8bdfe24b0e8c7661e16457509917287cfc87dcc8488c5f",
+    "dev+pc_r2": "406994d573fa9c97f8cbcd280b346893ea04148ef900ac5042bfbec0747b67a1",
+    "dev+local": "73d37ce11e8739e4fda46054aa1de97b78f4dcdac847951dba771525380c0ce7",
+    "linux-h200+bare": "f415ddc5f117c8e7ad4cffe2f2635232d35b2be7afbe7cd3048299da13ff2654",
+    "linux-h200+arm412": "60f7b828d3b0e1739c73b7c27e85d1fbdc0794d3ee81f1257bb6215f5f614586",
 }
 POST_R1_DIGESTS = {
-    "dev+bare": "5f6568c4dfae52e2e7f8744440d2fa9673ef91e84ea3c383bda3d5c71bab22c7",
-    "dev+arm412": "c699ccab11fae5e39c3f3c0e30cb26132e90b3bb0d62797f22608099164e7f83",
-    "dev+base439": "638553d23dbc37b7b30618c0388339efb8f829586b044ea42939314b66915926",
-    "dev+pc_r1": "c3350e00b504e547ae2c2e4e75cd5ebdf54be0dc67fdb29eb24ca51e5023a602",
-    "dev+pc_r2": "1a4279c4c94ec72681f4de8dcc78eaa7ec193ebd48fc5e328272d3d6188ce974",
-    "dev+local": "18e4ebf0bfa983868a0f0d9484721a321b9eb16df19148285fd45f9a818f53a0",
-    "linux-h200+bare": "5edea809479c2d9b7cf4a29461f13ac594e7935ba8fb297baf8d7db20f13f865",
-    "linux-h200+arm412": "737ee1cd6cf95aa7b7df083d932f4a84959635d3f0ee82eddf8f51c5615a71c2",
+    "dev+bare": "0f235e345e92d480c7c7d4733699b0c9d1751c7681469fe3243a9ea463eb9182",
+    "dev+arm412": "57a0a96626facec656dbc61dd31a84ac0be23102423f629c1591360c4dc2421a",
+    "dev+base439": "badf5e615ad60fac33b9c9fb3fd225f7bf53957afb1ce142f5dbf8a517c20035",
+    "dev+pc_r1": "cc6152ddc39b2046fed1dc3b91bda43558742765b6f836ec80a44a9e3da9fe3c",
+    "dev+pc_r2": "f889f079ab6b69a2c3fd8782bf834d906ecb5c3b81aa38b9547ea901621efbf0",
+    "dev+local": "3a9cd2195209dc9fdedc3d66218f3e0d4e6781a817067536aca4ebf7364d5af0",
+    "linux-h200+bare": "fb62b96cfee9bb6d36427467bcceb98c8a858ea27d76f86bb79c994a91baffab",
+    "linux-h200+arm412": "25e7bf83aeac9e728f0597b81ad0f4bfe9e76dbb68eaf9960aa5e6950436ae8c",
 }
 # MERGE-VLMN (R3-CONFIG-CLEANUP A1 on top of R1): the digests of the merged tree. Each equals the
 # POST_R1 digest plus the ``claude.escalation.primary_vlm_arm.granted_roles`` leaf and nothing else
@@ -744,56 +763,56 @@ MERGED_DIGESTS = {
     # their own tree, so the eight values below are recomputed on the combined tree with this
     # test's own procedure (dev+bare was 0051bbf9... without the fold leaf and f307d16f... on the
     # fold-risks branch without the hold keys; digest table in tasks/R3_INTEG_1106_TASK.md).
-    "dev+bare": "5148dea9038fd77e691aed3eb83bb799fead539ee482654cc3f9e51453b7cea9",
-    "dev+arm412": "eb6928889f3fa8bc3a1fdbf32a3c73ce5b1250334c535902a5667f2a5dd59255",
-    "dev+base439": "48a981b5b1a658505ee3c9e484c923f63dc047cba29d3359b446baea0cb6413a",
-    "dev+pc_r1": "f5ce3653a1e122cbd46851592528d0402efbed427263ba081a3a17e816976cea",
-    "dev+pc_r2": "0b67c881b1a0734776c0010ca06a8a2446b7c3c0c495c03a4858021e95b38d12",
-    "dev+local": "a17966a9b557fbc10a03aee6ecbdd6828854c74721d098e7638bd0fff08ba22e",
+    "dev+bare": "dfc33b1a9e8c7fa9a82b3a3a39008b84c546013e538def25531c9a43187c1d17",
+    "dev+arm412": "008947d67b85bf5a732e6530cbbfa46a3ae2b05ff1ee9b1b16e421b18e3c82af",
+    "dev+base439": "2c569cb493c80a1ff120d70d0c6d7280547b87934b4bc475909c826a0757d5a7",
+    "dev+pc_r1": "2293769dfc12f4c2c04964d8d5578b027f6f8cda56d94a25a0971946e7814f1f",
+    "dev+pc_r2": "1af62cda313aac7f506a2fe9d850e5d65539019d76d86aefe50864ed694ff5a8",
+    "dev+local": "5266f05675fd21e9d166e664b11290de06965a83605cb2a4c31496100a38667b",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "217d7f769e5c252de1a1ec5d0eb21847bbfa845d8ea5ba1f01b3ce522d58195c",
-    "linux-h200+arm412": "a55cc9ab7b4a4b9a159705a15e2f9dd14b63875859e4f9b266d921825e3c8f35",
+    "linux-h200+bare": "ecaebd05bb1dffe4858e78496b19438342ed31b5732124062ecf448db9236002",
+    "linux-h200+arm412": "1e5511631a8cd4c122d3974c1f52fd09d2748d90faa905af1adf0b336e7a959a",
 }
 # T-FOLD-RISKS (decision 562): the MERGED_DIGESTS before the required ``requirement_planner.
 # edit_fold_check`` leaf, which moved all eight alone; the test deletes the leaf first and the
 # stripped payload reproduces these (the digests of the tree before the fold-risks merge).
 PRE_FOLD_DIGESTS = {
-    "dev+bare": "0051bbf9a0c5cae3151593a6907d30b6f38e69ca8ff3bc0610527fc489e5336c",
-    "dev+arm412": "a0d02bfbaeba0236f404fe70890a7f65f9df3314c2e72e8057904cb55f0373a9",
-    "dev+base439": "5f4cd46a1b9d4d2feb801c63b6fb94fabf14b9eda28e4a7551bba15d886e1b34",
-    "dev+pc_r1": "9fef349fcfff0a8c852a2c672890aac52c56b1214199bd572a242b8fb9733235",
-    "dev+pc_r2": "a90ad253333ee102920b1ccedbe553287719b002611706d8589dfc121bcd89b8",
-    "dev+local": "38d73baf9028bd22c913bf17dd02eace96d2568be1590afffaf593426181aa22",
-    "linux-h200+bare": "d75e61b9d249b401892f1b9be58c98501241b0659f82937c300c7f69585566eb",
-    "linux-h200+arm412": "959669e532213a78bf7b865e7c4c89324b560d123d6b1295dfb0d8d4d65ca4f9",
+    "dev+bare": "d7c47ec2245db5755e513490369ee81d1f4815f87dae482dbeb1107c9a52d39c",
+    "dev+arm412": "5e6e8d7dd9a0c58c32f1a37bf44cf47fd0183ae6471648446ff972b63d26cb39",
+    "dev+base439": "ed7bf5d5d60ce163f3b3b917713a771e03410cd3e24612735eb143180386808a",
+    "dev+pc_r1": "efe637ba585349f29c506f5e6e163c46087909a11bb7b50a6a46e07a3db70905",
+    "dev+pc_r2": "c908e0fd88a507c1a78380e1457af9d8f1bb36ac65f1a278bc96c334147801e9",
+    "dev+local": "35f8a7c8fc14c67c62319a862c3be2543556d92edc73b6424849cc46cfe22e7e",
+    "linux-h200+bare": "5ffa9dc4d7559026da9372e868d6e004948037d87cb40beb396e3e1ac27935f5",
+    "linux-h200+arm412": "c86e513101f14759f2a2ff61febed3f69537b8af60a54db2f43cfef8b35e82e0",
 }
 # Decision 567 (R-267): the MERGED_DIGESTS before the three required
 # ``generation_pipeline.admission.prompt_text_hold_*`` keys, which moved all eight alone; the
 # test deletes the keys first and the stripped payload reproduces these.
 PRE_PROMPT_TEXT_HOLD_DIGESTS = {
-    "dev+bare": "c6a8cefdf56b7b3621a876f484b56ca0063310c7bb1a7cc83735f39465db58e5",
-    "dev+arm412": "1dd9c17206680998f052f3a776027aa8000ecabace8c983f24b09a86d4eeb420",
-    "dev+base439": "e0d24a4860a1eca2e1aa57095674b4e0079580e70aabc6dab20d55920884d330",
-    "dev+pc_r1": "70ba5899db4784b3f2b108d620417a3d38127e92c7ce34b85a8e150a6d6fc39e",
-    "dev+pc_r2": "160d84ec50cfd30af43a59a1712ee5dc48d1966d0ea12211d4ecbae8fbb96089",
-    "dev+local": "c19b36493163b753217f6019cd71440b05438a5f309e688b9542693f4d576ebd",
-    "linux-h200+bare": "117d33e4b58c386485880b376b32de514aafadad8a5ed1b3e90ff643ccc35428",
-    "linux-h200+arm412": "203b4845fd9af25f4490ebe77aec3dfad77a8edf1926140eb1892b662aa45df7",
+    "dev+bare": "48454440424aca85efa4db94542574a673f78ac7f625acdf25a7ddadff195f9c",
+    "dev+arm412": "3ba7396ce467976d8ab0b6a573b4cfeab0975d08bca49c2d17c446f807c7f1d8",
+    "dev+base439": "9ed00feca700d9049fa59f87aa9d6df6dff6208c69389b19c33447d82bb735ec",
+    "dev+pc_r1": "f5b8df82b9a19af2945589907126919d8ab11e18614221937217a28a52bafbd9",
+    "dev+pc_r2": "84b82679d1f42d42715f2ea8830a83104aa0b767c584b3a81c41aeba88290c6d",
+    "dev+local": "5a6714a94ed81379039afa4ab68e3c29935ea83c792ec8bbd1c4abb7acccca97",
+    "linux-h200+bare": "ec3cccc8653ed54a445b2ee2dfefd577504f8b412fec51a47d2e3d822f8fbfd3",
+    "linux-h200+arm412": "fd15039edd7a79d8a410a4b394083c6c6db28bf252e9db0da7bf0a77ce7e4316",
 }
 # The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition; since
 # decision 540 they still carry the per-role inference table (the test reverts it afterwards).
 PRE_UNTRUSTED_DIGESTS = {
-    "dev+bare": "799b097be0afec0e5fa1b541a8eef1cd8a298429d3febe7bae12627c6d6d20be",
-    "dev+arm412": "0eaf518f9d61d5e5b1bb625cb9104550900e89c246ccc62eafa147bde5f1b2d7",
-    "dev+base439": "6213d9e55b4199008cef61fe37760d01f7d470693a676e3bb75177734882169a",
-    "dev+pc_r1": "e162b67ef354d768ca28c296b756b2393d016700f250d6af6639c61abf9d4518",
-    "dev+pc_r2": "e49b688692c7d990e7020ee6ca87fbb72f80f3030a2fdda25232a6b8c69b4295",
-    "dev+local": "dab43398a46b117984cd540b581d4642aa8248d74be0b7d338ec9b4628dbf036",
-    "linux-h200+bare": "da8acb08d65e4dd46b1da879ebc7a08addd44a54578e5675617ddc76ee307daa",
-    "linux-h200+arm412": "12dc880080c6f29e32624520bde6cb7afa943965165f83b57e093b69bdfabb3f",
+    "dev+bare": "ff9df40e549f9999282bf751ac9e80e692485e6b1dbb26ea112cc80c10072e48",
+    "dev+arm412": "1b00b411fb3055be362f7fb307536cad7fde7d0a506282fcdc4cc04180a05ef5",
+    "dev+base439": "979ad86737d3bbc7d64d8853b6b63d45669f22a5ca1daeeaead50a4d4b94a956",
+    "dev+pc_r1": "c6201482f118bd237476ceeced23aa91299da69cccc1096570c4faee308e59cb",
+    "dev+pc_r2": "a0bef1509eacd49c19d5d8853a5be47493ab035d7c9ae3f0fe5e0a71576c46c3",
+    "dev+local": "3151b20e22359a431ae46f5a905e3425e368e06b053766adf100c9193ee0f52c",
+    "linux-h200+bare": "1bab16e0372d0529394859ecff3b05f28a154312fb85eedafb044ea14917114b",
+    "linux-h200+arm412": "a34ea20d3f582bd326a189acf56870f17e27c5ade9947d0a40baa9d43aad422c",
 }
 
 
@@ -846,6 +865,7 @@ def composition(key: str) -> RuntimeSettings:
         raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (
             "qualification"
         )
+    _verifier_only_source_counter(raw)
     return RuntimeSettings.model_validate(raw)
 
 

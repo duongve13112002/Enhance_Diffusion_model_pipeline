@@ -69,6 +69,7 @@ from image_correction.openai_images_editor import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import validate_base_url
+from tests.support.qualification import TEST_QUALIFICATION
 
 FLUX_ROUTE = "flux2-klein-images-edit"
 GLOBAL_ROUTE = "flux2-klein-global-images-edit"
@@ -181,6 +182,7 @@ def _report(
 
     binding, listener = _route(editor, route_id)
     return {
+        "qualification": TEST_QUALIFICATION.model_dump(mode="json"),
         "schema_version": kind.schema_version,
         "test": kind.test,
         "listener_mode": kind.listener_mode,
@@ -236,6 +238,7 @@ def _validate(
         service_id=route_id,
         binding=binding or current_binding,
         listener=listener or current_listener,
+        qualification=TEST_QUALIFICATION,
     )
 
 

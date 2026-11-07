@@ -1386,11 +1386,6 @@ ANCHOR_PATTERN = rf"^[^\"\\\x00-\x1f]{{1,{MAX_ANCHOR_CHARACTERS}}}$"
 # host matches almost exactly; a lower bound would let a model name an unrelated kept
 # object as the host. The applied threshold is the configured
 # ``placement_planning.host_match_min_iou`` (``PlacementLimits.host_match_min_iou``).
-# Safety-bound floor of the configurable ``placement_planning.min_host_contact_fraction``:
-# a footprint with less than a tenth of its area on its host merely grazes it, so no
-# profile may accept that as resting on or in the host. The configured value, not this
-# floor, is the threshold that planning and support assembly apply.
-MIN_HOST_SUPPORT_FRACTION = 0.1
 PlacementRelation = Literal["on", "in", "above", "below", "left of", "right of", "next to"]
 # An object on or in its anchor rests on a host that SAM must find before editing.
 _HOST_RELATIONS = frozenset({"on", "in"})
@@ -1588,10 +1583,7 @@ class PlacementLimits:
             raise ValueError("placement box area bounds are invalid")
         if not _unit_fraction(self.max_occlusion_fraction, low_open=False):
             raise ValueError("placement occlusion fraction is invalid")
-        if not (
-            _unit_fraction(self.min_host_contact_fraction, low_open=True)
-            and self.min_host_contact_fraction >= MIN_HOST_SUPPORT_FRACTION
-        ):
+        if not _unit_fraction(self.min_host_contact_fraction, low_open=True):
             raise ValueError("placement host contact fraction is invalid")
         if not _unit_fraction(self.host_match_min_iou, low_open=True):
             raise ValueError("placement host match IoU is invalid")
@@ -3143,7 +3135,6 @@ __all__ = [
     "MAX_PLACEMENT_GROUPS",
     "MAX_PLAN_KINDS",
     "MAX_SCENE_OBJECTS",
-    "MIN_HOST_SUPPORT_FRACTION",
     "OBSERVATION_AUDIT_OBSERVE_REVISION",
     "OBSERVATION_AUDIT_REVISION",
     "PLACEMENT_COORDINATE_SCALE",

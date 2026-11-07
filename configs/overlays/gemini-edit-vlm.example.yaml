@@ -40,12 +40,20 @@ merged_vlm:
   local_attempts: null  # the Gemini route makes no local call
   local_timeout_seconds: null
   candidate_check: structured_only
+qualification:
+  vram_return_tolerance_mib: 64
+  empty_mask_max_mae: 12.0
+  outside_mask_max_mae: 12.0
+  edit_region_min_mae: 0.5
 verification:
   provider_id: gemini
   model_id: gemini-3.1-flash-lite  # must equal gemini_vlm.model
   protocol: observation_first_v1
   timeout_seconds: 120.0  # at least gemini_vlm.timeout_seconds
   independence_scope: trust_all  # model | provider make a same-model verifier untrusted
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_images: 66
   attesting_providers: [local, gemini]  # Gemini attests an ordinary edit only when listed
 gemini_vlm:
   enabled: false  # flip to true for a paid run, with the user's go (decision 365)

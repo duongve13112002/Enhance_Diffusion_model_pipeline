@@ -2685,6 +2685,8 @@ def _cmd_acquire_flux(args: argparse.Namespace) -> int:
         secret_loader=SecretLoader(resolved.project_paths) if args.use_hf_token else None,
         stale_lock_seconds=setup.bootstrap_stale_lock_seconds,
         lock_timeout_seconds=setup.bootstrap_lock_timeout_seconds,
+        lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
+        max_extracted_bytes=setup.bootstrap_max_extracted_bytes if setup is not None else None,
     )
     print(json.dumps({"status": "ok", "route": args.route_id}))
     return 0
@@ -2755,6 +2757,8 @@ def _cmd_acquire_manifest(args: argparse.Namespace) -> int:
         secret_loader=SecretLoader(resolved.project_paths) if args.use_hf_token else None,
         stale_lock_seconds=setup.bootstrap_stale_lock_seconds,
         lock_timeout_seconds=setup.bootstrap_lock_timeout_seconds,
+        lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
+        max_extracted_bytes=setup.bootstrap_max_extracted_bytes if setup is not None else None,
     ).ensure(manifest)
     print(
         json.dumps(

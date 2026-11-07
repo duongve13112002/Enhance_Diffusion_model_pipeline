@@ -115,6 +115,7 @@ from .private_flux_evaluation import (
     load_flux_route_binding,
 )
 from .process_origin import child_origin_refusal
+from .qualification_settings import qualification_from_runtime
 from .qwen_smoke import _gpu_memory_snapshot
 from .reference_downscale import (
     ReferenceCap,
@@ -154,6 +155,7 @@ _REFERENCE_TRANSPOSES = (
     ("rotate", "ROTATE_180"),
 )
 IMPLEMENTATION_FILES = (
+    "qualification_settings.py",
     "flux2_image_backend.py",
     "flux2_operations.py",
     "owned_service_diagnostics.py",
@@ -1060,6 +1062,7 @@ def run_flux_http_qualification(
 ) -> FluxHttpReport:
     """Run two real multipart callers, plus the reference case, against an owned service."""
 
+    qualification_from_runtime(resolved)
     binding = load_flux_route_binding(resolved, route_id)
     route = resolved.settings.editor.services[route_id]
     local = resolved.settings.editor.local_for_route(route_id)
@@ -1367,7 +1370,14 @@ def run_flux_http_qualification(
     after_gpu = _gpu_sample(gpu_id)
     samples.append(after_gpu)
     return_deadline = time.monotonic() + route.http_qualification.teardown_timeout_seconds
-    while not _resources_returned(baseline, after_gpu) and time.monotonic() < return_deadline:
+    while (
+        not _resources_returned(
+            baseline,
+            after_gpu,
+            qualification=qualification_from_runtime(resolved),
+        )
+        and time.monotonic() < return_deadline
+    ):
         time.sleep(
             bounded_wait(
                 milliseconds_to_seconds(route.http_qualification.readiness_poll_milliseconds)
@@ -1379,7 +1389,11 @@ def run_flux_http_qualification(
         failure is not None
         or not reaped
         or not tree_reaped
-        or not _resources_returned(baseline, after_gpu)
+        or not _resources_returned(
+            baseline,
+            after_gpu,
+            qualification=qualification_from_runtime(resolved),
+        )
     ):
         _write_exclusive(
             output / "http-failure.json",
@@ -1395,7 +1409,11 @@ def run_flux_http_qualification(
                 "error_reason": str(failure)[:160] if isinstance(failure, FluxHttpError) else None,
                 "process_reaped": reaped,
                 "process_tree_reaped": tree_reaped,
-                "resource_returned": _resources_returned(baseline, after_gpu),
+                "resource_returned": _resources_returned(
+                    baseline,
+                    after_gpu,
+                    qualification=qualification_from_runtime(resolved),
+                ),
             },
         )
         raise FluxHttpError("FLUX HTTP qualification failed") from failure

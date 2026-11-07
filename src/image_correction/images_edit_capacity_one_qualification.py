@@ -81,6 +81,7 @@ from .openai_images_editor import (
     ManagedListenerBudget,
     OpenAIImagesEditCapabilityEvidence,
 )
+from .qualification_settings import QualificationCriteria
 
 # The report identity and hash scope live in ``images_edit_served_evidence``, which
 # composition re-checks without importing this driver (R2 WP12-B2d).
@@ -173,6 +174,7 @@ def exercise_capacity_one_endpoint(
     probe: EndpointProbe,
     output: Path,
     *,
+    qualification: QualificationCriteria,
     fetch: Callable[[], dict[str, Any]],
     check_alive: Callable[[], None] = lambda: None,
     case_scope: CaseScope = _no_case_scope,
@@ -209,7 +211,11 @@ def exercise_capacity_one_endpoint(
             references=(),
             fetch=fetch,
         )
-    require_candidate(probe, metrics)
+    require_candidate(
+        probe,
+        metrics,
+        qualification=qualification,
+    )
     case["candidate_check_passed"] = True
     result.service_info_after = fetch()
     return result

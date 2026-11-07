@@ -211,7 +211,7 @@ def test_the_key_is_required_dumped_and_ledger_is_left_out_of_the_digest_identit
 def test_the_negation_judgement_key_is_refused_when_missing() -> None:
     block = reference_block()
     del block["negation_judgement"]
-    with pytest.raises(ValidationError, match="every setting|negation_judgement"):
+    with pytest.raises(ValidationError, match=r"every setting|negation_judgement"):
         CorrectionReferenceSettings.model_validate(block)
     # A dump of a loaded profile carries the key, so it reloads without it being re-added.
     loaded = CorrectionReferenceSettings.model_validate(reference_block())

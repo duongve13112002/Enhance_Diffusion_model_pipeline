@@ -65,7 +65,6 @@ from .editor_concurrency_smoke import run_sdxl_editor_service_concurrency_smoke
 from .endpoint_settings import set_section_url
 from .images_edit_endpoint import IMAGES_EDIT_PATH
 from .images_edit_qualification import (
-    MIN_POLL_MILLISECONDS,
     ImagesEditQualificationError,
     _boundary_transport,
     _checked_json,
@@ -306,7 +305,7 @@ class QualificationSettings(StrictModel):
     seed: StrictInt = Field(ge=0, le=2_147_483_647)
     strength: float = Field(gt=0, lt=1)
     rounds: StrictInt = Field(ge=1)
-    poll_milliseconds: StrictInt = Field(ge=MIN_POLL_MILLISECONDS)
+    poll_milliseconds: StrictInt = Field(gt=0)
 
 
 class JobInput(StrictModel):

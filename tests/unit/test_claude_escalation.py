@@ -1797,6 +1797,9 @@ def qwen_settings() -> VisualVerifierSettings:
         independence_scope="model",
         protocol="full_payload_v06",
         verifier_model_id="qwen-model",
+        max_response_bytes=1048576,
+        max_prompt_bytes=294912,
+        max_images=66,
     )
 
 
@@ -1808,6 +1811,9 @@ def claude_verifier_settings() -> VisualVerifierSettings:
         timeout_seconds=90.0,
         independence_scope="model",
         protocol="full_payload_v06",
+        max_response_bytes=1048576,
+        max_prompt_bytes=294912,
+        max_images=66,
     )
 
 

@@ -202,6 +202,12 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "profile": "tensor-main-gpu",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
@@ -230,6 +236,12 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "device-mismatch",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
@@ -241,6 +253,12 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "profile": "port-collision",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
@@ -596,6 +614,8 @@ def test_config_rejects_component_model_path_outside_project(project_root: Path)
     settings = RuntimeSettings.model_validate(
         {
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "bad-component",
             "segmentation": {
@@ -610,7 +630,13 @@ def test_config_rejects_component_model_path_outside_project(project_root: Path)
 
 def test_config_rejects_download_without_network_permission() -> None:
     with pytest.raises(ValueError):
-        ModelSetupSettings(download_missing=True, allow_network=False)
+        ModelSetupSettings(
+            download_missing=True,
+            allow_network=False,
+            bootstrap_lock_poll_seconds=0.1,
+            bootstrap_max_extracted_bytes=4294967296,
+            release_download_timeout_seconds=600.0,
+        )
 
 
 def test_config_rejects_worker_count_mismatch() -> None:
@@ -643,6 +669,12 @@ def test_model_rejects_unknown_fields() -> None:
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "schema_version": "0.5",
                 "profile": "test",
@@ -682,28 +714,38 @@ def test_resolved_path_maps_are_immutable(project_root: Path) -> None:
     [
         {
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "strict",
             "policy": {"allow_cloud": "yes"},
         },
         {
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "strict",
             "policy": {"allow_global_edit": 1},
         },
         {
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "profile": "strict",
             "execution": {"max_gpu_workers": True},
         },
         {
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "profile": "strict",
             "execution": {"allow_warm_pool": 0},
         },
         {
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "strict",
             "vlm": _profile_payload("configs/dev.yaml")["vlm"],
@@ -711,6 +753,8 @@ def test_resolved_path_maps_are_immutable(project_root: Path) -> None:
         },
         {
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "strict",
             "segmentation": {"allow_tf32": 1},
@@ -1158,6 +1202,8 @@ def test_segmentation_rejects_frame_smaller_than_one_maximum_micro_batch() -> No
     settings = RuntimeSettings.model_validate(
         {
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "sam3-frame-boundary",
             "segmentation": {
@@ -1172,6 +1218,12 @@ def test_segmentation_rejects_frame_smaller_than_one_maximum_micro_batch() -> No
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "sam3-frame-unsafe",
                 "segmentation": {
@@ -1187,6 +1239,12 @@ def test_segmentation_rejects_unsafe_batch_growth_without_lowering_concurrency()
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "sam3-unsafe-batch",
                 "segmentation": {
@@ -1203,6 +1261,12 @@ def test_segmentation_rejects_response_budget_larger_than_its_frame() -> None:
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "sam3-response-frame-conflict",
                 "segmentation": {
@@ -1239,6 +1303,12 @@ def test_external_qwen_profile_rejects_insecure_or_unpinned_local_claims() -> No
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "bad-external",
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
@@ -1306,6 +1376,12 @@ def test_editor_profiles_reject_implicit_operational_defaults(section: str) -> N
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "implicit-editor",
                 "editor": {section: {}},
@@ -1358,6 +1434,12 @@ def test_editor_profiles_reject_unapproved_or_sequential_settings(
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "invalid-editor",
                 "editor": editor,
@@ -1370,6 +1452,12 @@ def test_external_editor_rejects_local_execution_claims() -> None:
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "invalid-external-editor",
                 "editor": {
@@ -1402,6 +1490,12 @@ def test_requirement_planner_rejects_sequential_or_unbounded_settings(
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "invalid-planner",
                 "requirement_planner": planner,
@@ -1635,6 +1729,8 @@ def _segmentation_settings(
     return RuntimeSettings.model_validate(
         {
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "invalid-sam3",
             "segmentation": segmentation,
@@ -1724,6 +1820,12 @@ def test_vision_profile_rejects_invalid_runtime_invariants(
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "invalid-vision",
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
@@ -1736,6 +1838,8 @@ def test_cpu_vision_placement_is_authoritative() -> None:
     settings = RuntimeSettings.model_validate(
         {
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "cpu-qwen",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
@@ -1759,6 +1863,12 @@ def test_cpu_vision_placement_is_authoritative() -> None:
         RuntimeSettings.model_validate(
             {
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "bad-cpu-qwen",
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],

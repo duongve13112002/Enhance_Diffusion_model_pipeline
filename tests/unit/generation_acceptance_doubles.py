@@ -282,6 +282,9 @@ def verifier_settings(**overrides: Any) -> VisualVerifierSettings:
         "timeout_seconds": 30.0,
     }
     values.update(overrides)
+    values.setdefault("max_response_bytes", 1048576)
+    values.setdefault("max_prompt_bytes", 294912)
+    values.setdefault("max_images", 66)
     return VisualVerifierSettings(**values)
 
 

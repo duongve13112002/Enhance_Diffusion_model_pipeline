@@ -30,7 +30,7 @@ MIN_REASON_LENGTH = 40
 # G9b: the 8 profile-model defects and 14 of the 20 the widened scan found outside ``config.py``
 # are cleared (required keys); what stays is the bootstrap tool (3, needs ``model_setup`` keys)
 # and the local-vision verifier (3, needs a vision key), counted and still to clear.
-DEFECT_CEILING = 6
+DEFECT_CEILING = 0
 
 
 @pytest.fixture(scope="module")

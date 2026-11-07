@@ -28,6 +28,7 @@ from tests.config_factories import (
     safetensors_package_identity,
 )
 from tests.support.precision import labelled_owner_marker
+from tests.support.qualification import TEST_QUALIFICATION
 from tests.support.resource_profiles import resource_block
 
 FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
@@ -218,7 +219,10 @@ def _resolved(root: Path, *, source_max_side: int = 64, source_max_pixels: int =
     )
     return SimpleNamespace(
         project_paths=ProjectPaths(root),
-        settings=SimpleNamespace(editor=SimpleNamespace(local=local)),
+        settings=SimpleNamespace(
+            editor=SimpleNamespace(local=local),
+            qualification=TEST_QUALIFICATION,
+        ),
     )
 
 
@@ -306,6 +310,7 @@ def test_flux_launch_scopes_each_transient_child_to_one_pipeline_call(
         prompt="change the editable region",
         backend=backend,
         timeout_seconds=60.0,
+        qualification=TEST_QUALIFICATION,
     )
 
     singleton = smoke._launch_payload(plan, ("empty",))
@@ -456,6 +461,7 @@ def test_flux_report_never_claims_production_or_pixel_exact() -> None:
         process_teardown_complete=True,
         cloud_called=False,
         credential_loaded=False,
+        qualification=TEST_QUALIFICATION,
     )
 
     assert report.production_capability_minted is False
@@ -522,7 +528,10 @@ def test_flux_qualification_requires_bounded_explicit_prompt(prompt: str | None)
     )
     resolved = SimpleNamespace(
         project_paths=SimpleNamespace(),
-        settings=SimpleNamespace(editor=SimpleNamespace(local=local)),
+        settings=SimpleNamespace(
+            editor=SimpleNamespace(local=local),
+            qualification=TEST_QUALIFICATION,
+        ),
     )
 
     with pytest.raises(smoke.Flux2QualificationError, match="requires a prompt"):
@@ -747,8 +756,16 @@ def test_flux_helpers_enforce_geometry_metrics_and_bounded_json(project_tmp: Pat
     assert all(value is not None for value in smoke._difference_metrics(source, candidate, partial))
     with pytest.raises(ValueError, match="geometry"):
         smoke._difference_metrics(source, Image.new("RGB", (32, 32)), full)
-    assert smoke._resources_returned(_sample(), _sample(74))
-    assert not smoke._resources_returned(_sample(), _sample(75))
+    assert smoke._resources_returned(
+        _sample(),
+        _sample(74),
+        qualification=TEST_QUALIFICATION,
+    )
+    assert not smoke._resources_returned(
+        _sample(),
+        _sample(75),
+        qualification=TEST_QUALIFICATION,
+    )
 
     duplicate = project_tmp / "duplicate.json"
     duplicate.write_text('{"a": 1, "a": 2}', encoding="utf-8")
@@ -780,6 +797,7 @@ def test_flux_child_accepts_only_isolated_project_launch_and_writes_generation(
         prompt="change",
         backend=backend,
         timeout_seconds=1.0,
+        qualification=TEST_QUALIFICATION,
     )
     launch = output / "launch.json"
     smoke._write_new_json(launch, smoke._launch_payload(plan, ("batch_a", "batch_b")))
@@ -836,6 +854,7 @@ def test_subprocess_runner_aggregates_synthetic_children_and_closes(
         prompt="change",
         backend=backend,
         timeout_seconds=1.0,
+        qualification=TEST_QUALIFICATION,
     )
     evidence = _valid_evidence(plan)
     generated = {
@@ -886,6 +905,7 @@ def test_flux_runner_failed_atomic_spawn_closes_job_and_log(
         prompt="change",
         backend=_backend(project_tmp),
         timeout_seconds=1.0,
+        qualification=TEST_QUALIFICATION,
     )
     events: list[str] = []
 

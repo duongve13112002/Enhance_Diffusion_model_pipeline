@@ -144,9 +144,7 @@ def request_for(text: str) -> ConceptRetrievalRequest:
     )
 
 
-def item(
-    start: int | None, end: int | None, polarity: str = "affirmative", **changes: Any
-) -> Any:
+def item(start: int | None, end: int | None, polarity: str = "affirmative", **changes: Any) -> Any:
     """One planner item of the checked language-fields record (a labelled double)."""
 
     return SimpleNamespace(

@@ -211,9 +211,7 @@ def test_off_mode_keeps_the_configuration_dump_unchanged() -> None:
     # G9b: the profile dump keeps the declared off block (a dump reloads as written); the
     # evidence projection drops it, so every profile digest stays the same.
     assert loaded.correction.model_dump(mode="json")["references"]["mode"] == "off"
-    identities = [
-        runtime_settings_identity_payload(item) for item in (declared, absent, loaded)
-    ]
+    identities = [runtime_settings_identity_payload(item) for item in (declared, absent, loaded)]
     assert "references" not in identities[0]["correction"]
     assert identities[0] == identities[1] == identities[2]
     # Off values never reach the evidence projection, whatever they are.
@@ -226,9 +224,12 @@ def test_off_mode_keeps_the_configuration_dump_unchanged() -> None:
         mismatch_edit_operation="attribute",
         synthesize_absent_add=True,
     )
-    assert runtime_settings_identity_payload(
-        RuntimeSettings.model_validate(_with_references(other_off))
-    ) == (identities[1])
+    assert (
+        runtime_settings_identity_payload(
+            RuntimeSettings.model_validate(_with_references(other_off))
+        )
+        == (identities[1])
+    )
 
 
 def test_auto_mode_is_dumped_and_keeps_every_non_default_value() -> None:

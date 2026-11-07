@@ -255,6 +255,9 @@ async def test_claude_public_verifier_denies_job_cloud_before_spend(tmp_path: Pa
             verifier_model_id="claude-haiku-5-5",
             verifier_runtime_revision="anthropic-1.12.1",
             protocol="full_payload_v06",
+            max_response_bytes=1048576,
+            max_prompt_bytes=294912,
+            max_images=66,
         ),
         ClaudeVisualVerifierTransport(transport),
     )

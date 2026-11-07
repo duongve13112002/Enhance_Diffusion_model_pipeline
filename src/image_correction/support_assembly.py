@@ -85,7 +85,6 @@ from .object_fit import (
     ObjectFitEvidence,
     fit_object,
 )
-from .observation_audit import MIN_HOST_SUPPORT_FRACTION
 from .reference_multipass import ReferencePass
 from .reference_prompt_compiler import reference_subject
 from .references import EDITOR_INPUT_ROLES, BindingDecision, ReferenceBinding
@@ -590,7 +589,7 @@ def _assemble_support(
     if min_host_contact_fraction is not None and (
         isinstance(min_host_contact_fraction, bool)
         or not isinstance(min_host_contact_fraction, (int, float))
-        or not MIN_HOST_SUPPORT_FRACTION <= min_host_contact_fraction <= 1.0
+        or not 0.0 < min_host_contact_fraction <= 1.0
     ):
         raise ValueError("support assembly host contact fraction is invalid")
     strategy = preservation_strategy

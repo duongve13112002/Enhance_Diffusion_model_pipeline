@@ -426,7 +426,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # combined values are recomputed with this test's own procedure (0051bbf9... dev is the
     # pre-fold combined pin, f307d16f... the fold-risks-only pin; digest table in
     # tasks/R3_INTEG_1106_TASK.md).
-    "configs/dev.yaml": "5148dea9038fd77e691aed3eb83bb799fead539ee482654cc3f9e51453b7cea9",
+    "configs/dev.yaml": "dfc33b1a9e8c7fa9a82b3a3a39008b84c546013e538def25531c9a43187c1d17",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -476,7 +476,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # Decision 540: as dev (58370e75... is the previous digest).
     # T-VLM-GAPS-1B: as dev (c691729c... is the previous digest).
     # T-FOLD-RISKS and T-INTEG-1106: as dev (d75e61b9... pre-fold combined, 0477f16d... fold-only).
-    "configs/linux-h200.yaml": "217d7f769e5c252de1a1ec5d0eb21847bbfa845d8ea5ba1f01b3ce522d58195c",
+    "configs/linux-h200.yaml": "ecaebd05bb1dffe4858e78496b19438342ed31b5732124062ecf448db9236002",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -489,7 +489,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (45a1d69a... is the previous digest).
     "configs/services/correction.example.yaml": (
-        "f6d1da0738e1d6599c81650059b7bc8c7be4557c62ca100f47389621270b5d15"
+        "b39549501d98cf5409db697116be9cbea616fa3bf9cb50bbb6a4a97eb245c288"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the
@@ -509,7 +509,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # 16ee7022... / 757661fa... / 270bac33... / e7ce8574...; tests/support/vl_binding_history.py
     # reverts exactly those values to reproduce the older tables.
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "9eaa72299354210386bf5e28c77c6b6891b98eefc356005aec4a41ed3d66a8f0"
+        "868791bfd8b4fcc1e278e8e7becb882cb890842e5bbb6d5bc182891395c6ad89"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (6e976745... is the
@@ -523,7 +523,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (5fbd5f56... is the previous digest).
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "50eb7be98b049d5d9f53175e9a19717e4ed6f72a44d52e784049ab1912c9b687"
+        "807f7681f090c30529d068a865f4929e00abd330088eca9a0e6bb81044417308"
     ),
     # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (e3bcf5c6... is the
@@ -537,7 +537,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (19c47965... is the previous digest).
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "6cf1cee4c5904920551c31f941fb9e45f6fc7816b69d3b9eea7d2fee41e0dcdc"
+        "fa677e3115a3fd07633a6558c05eaaeb9ae04deb96c9516f62c5aed49716bfd3"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (e2318599... is the pre-change digest).
@@ -552,7 +552,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (aa3433f9... is the previous digest).
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "7ffd43532b171afddcdea456ef135c622ac35e09ad757f0b310c284553b9a7e2"
+        "22ce4a9bc24cd990f6bea09f82497eb0510156d33c539fbb301f8d8a0be08a31"
     ),
     # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (209e4582... is the
@@ -566,7 +566,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (a093483e... is the previous digest).
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "01b436ca7b21d5384e4f497b928f460bab737127a59cbbc8f56e9ee3ecacb928"
+        "60b46199476d7377473b9daec672834888178ee7a24865110f6db41f7da207e0"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (9c16a388... is the pre-change digest).
@@ -581,35 +581,35 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (92cc9863... is the previous digest).
     "configs/r1-white-mug-e2e.example.yaml": (
-        "36f934b4024c11cbdae7b979d25f514bf852af9d64fc066291f2f9fea7ccae62"
+        "130ad164e33b1640c6bcfcf61d59c65bb0f96d9019d4c9e516e6b5f87d2f5502"
     ),
 }
 # T-VLM-GAPS-1A (decision 555 part 1A): the pins before the required ``vlm.enhancement.
 # provider_id`` leaf (``local``), which moved all nine pins above and nothing else. Deleting that
 # leaf from each resolved identity payload reproduces these (the previous EXPECTED_PROFILE_DIGESTS).
 ENHANCEMENT_PROVIDER_PREVIOUS = {
-    "configs/dev.yaml": "8e41519859a792aea354da298bbbaf498784490464bfff921af545950eaec305",
-    "configs/linux-h200.yaml": "8a70712b96e96fb1e61dc96e1594aa0b07dd203403df057ad8245a61536765f8",
+    "configs/dev.yaml": "51da1769f047a44a8db27e50b027ccd1eb104a5a9e8bd9b42ed187c986ea4952",
+    "configs/linux-h200.yaml": "c1bc56bf6ac783250e0d8ad6e335569a5c1cea3b4068e2e0b13e01bc0ed4649b",
     "configs/services/correction.example.yaml": (
-        "faa03923bed862b0a35db60ed0bf48b3ff338bb63adcfe92fcb13301c36d927f"
+        "707c1465d22e70f8dada64f9f8360e36e71cfcae8baacb61dbf06bfa37570fea"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "33119c8d6a953aa810da9f4b5c293508b95a18631af1677b4b3331c7a9e87490"
+        "f579108e84d9ef2971e69491523ac76304731cf78c1a675820380b3817623093"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "d43f271a52f81f79d0f20fd277aaf33addeb589635fab2f9956baf93802b8b63"
+        "a79eea9375c0dcf1bb88a588d3a9e0a4935e0795d42f66ef92f68eee80c39b21"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "b789482ab70745af30b4be556e5cbbd31c566c150b52b8ca9cdfc7b200ccfaaf"
+        "7431f81eba6ff9bb3691b82b42058dc122a3469a0c133e0737efa99e66c0c24b"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "1e3598c8aa5c53da10c4a0e31ff245bdd1417fe67e92dfdb7bdf62c4bf19c3a4"
+        "4c5e9f41e6b50d85a5714403f50541b2af6ed0e81247b60291cd3cae3b07f3be"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "3e53be4132e7f2de2209b42b429fb446b07ef490a3b480c7f25d9dbb88f6f63c"
+        "d7251d600de59ccc8629f67804a5a900a3c7e33ecc9711bdaf6f2fef94505265"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "d7bbacda07c2c9d1b2cf09aed607d457f15ca4bc65a03b901a49d73f2469ab5b"
+        "71e88373dbdca9f2eb33c1e1d1d9b37bcea6ff614e8d5958e9af80d809f6287a"
     ),
 }
 # T-VLM-GAPS-1A fix round 1 (decision 457): the pins before the two required limit leaves
@@ -617,28 +617,28 @@ ENHANCEMENT_PROVIDER_PREVIOUS = {
 # judge_max_calls_per_job`` (both ``null``), which moved all nine pins above and nothing else.
 # Deleting both leaves from each resolved identity payload reproduces these.
 LIMIT_LEAVES_PREVIOUS = {
-    "configs/dev.yaml": ("9ce1b28807e1fd2d7f5611734367884447f59fa909cf04db9bcb513f929461fa"),
-    "configs/linux-h200.yaml": ("153a7e4eab45ef15b6954ea2c5277ae27a7d241e4849868494cc43ae7fe1df83"),
+    "configs/dev.yaml": ("a01c8e4ff7159a87291f8fa2f68638b66b54c255fe7fb63d18d9514aa90bbd24"),
+    "configs/linux-h200.yaml": ("bbf33777b1c606596fbe97dd6592cc074651e1d08b8ed9e40aab1d0b6ec2b982"),
     "configs/services/correction.example.yaml": (
-        "4d314cfd31e9fa34b78789ebb82e69eced53dbd41e8406bcb5fc896596be6e49"
+        "e9ff5e2833a12d051ad56eefef9afa019df1f6cc7e9bc44842599aba80429dbd"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "9c23fea7853fe55e92199f610b1b84924987ae8d45c6e54db33cc8d7c9ae707c"
+        "f82443c47f0ab7d1e751f266c0d3fea882b1f447df220361aa0a77ff4226d4d0"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "6173e602ee41c31fb7f7cead2c09b41a4c49087a6add10852695d23a67539207"
+        "94c975090daa1f442ea1be8a11b8ac09fdf487f941ba71a5ffa1ea3361735372"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "de02efb401d688efe1057107893ea4536725c9e230f056edab1c47aaff8a6ef5"
+        "b56d2fcbd8426a983a4ef29628ecd341866bd3a5711c8854c4922fa44fee802f"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "259b719ca10545e244122555b22400369b9427b636e61008486ddfab943f8477"
+        "0b5ca408afa9298b2be8b853a8de6f49d03ec42b17b6cfd38eaf5f394cfece70"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "99da7fb29c95bd51491b54ee00978e6b71588caf336dd5a8113402af0cdb7a51"
+        "6210c2218a612828e1b304a73e5fc614cf5230dbb49c2b1cb5135df7b6f97ac3"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "dc53cd5603e8785ed226d91fd6490f78d52fa1ca331348947af10eda8a299f21"
+        "88c38d58b9c56c8b060069f43c4bf2c0a53c098a5c6e2052c29a0e12a3a2e5eb"
     ),
 }
 # T-AUDIT-NEUTRAL (decision 555): the pins before the two required ``requirement_planner``
@@ -646,28 +646,28 @@ LIMIT_LEAVES_PREVIOUS = {
 # directory, a byte cap), which moved all nine pins above and nothing else. Deleting both leaves
 # from each resolved identity payload reproduces these (the previous EXPECTED_PROFILE_DIGESTS).
 AUDIT_LEAVES_PREVIOUS = {
-    "configs/dev.yaml": "b6109fa4e646bf6e894d4e7fe2e3799665a2f639e2031a839bce16f011753789",
-    "configs/linux-h200.yaml": "263614404d9f2d04d691cc2f60e6bad70c4913e90f8708381d1b7b751d987f18",
+    "configs/dev.yaml": "4024dd7efe92e92650fd0866cabc4a8ca600a341be28ca008e7e18e7b284549c",
+    "configs/linux-h200.yaml": "994876766dc581f7b50a61e31a44f4156ca0af6803dedb6a79836419fe9e108a",
     "configs/services/correction.example.yaml": (
-        "10ef980c05886bcdaa6148c6bcee33d3cac0cc3310ca402f3d25f3e8324a0ded"
+        "7081898065a7b77936482b4aff4c1c8f611f4ce1ef76accb43c66a91a7744bda"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "316d847fce6dea146ca8439db752078bf5c3244702b725054618bf0ab3ae864a"
+        "30d28978df9b578caac4d13ef9e58fd7b2f1c3593d7d3d284430ba3b951a47d2"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "a74d028714d52139b2e73fc54a51e7c82533f1ec9d78e5fbf8622c584b93ef4f"
+        "01bd90040349cba811e8637eda2ad1a114f33176f52a6e541845eb1934f8f831"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "ff5799728292925028e9a7ae54641fc5b2d7ed0dfe070e98e46b5b7dd584b59d"
+        "93b6484a51bf52534dfc94ab4f07284ddfcbd24fb813894a9155c06cf6f12082"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "2f5f703f3d1a07aafb08645393b4fe591faacac3d085ecddea31b296b3778cbf"
+        "78eb562383a3bf95377059921ee9dbbd24a4e21975602c2a52f0bca9f1d54dec"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "d543c1a01701bbb62271d9de1bdb8b7d53b801d44f42698bdcdd073f8944c6c0"
+        "2de7be09f3d5ba100168053d827c675717b74477c490458cb0ff3a1f41ad3fd9"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "7a127fe7c03152878f4c18f500b4028ad51eba50f78694f0c649c33a6e705155"
+        "efa888a1a05f608f14d49b28be7846000934eaed840912992097cfaf5df4c046"
     ),
 }
 _AUDIT_LEAVES = ("audit_provider_id", "audit_failure_capture")
@@ -678,8 +678,8 @@ _AUDIT_LEAVES = ("audit_provider_id", "audit_failure_capture")
 # the ``sam_concept`` row of ``claude.role_inference``, which moved those two pins and nothing
 # else. Deleting both from each resolved identity payload reproduces these.
 GAPS_1B_PREVIOUS = {
-    "configs/dev.yaml": "d9cc3eac65779f821fa250d9ad373603ef294e029196e999858182c94cf31eb7",
-    "configs/linux-h200.yaml": "c691729c4fbe634d067e91cd0edd4746afe21c8f500ac03f6f4a3771e9f0d75a",
+    "configs/dev.yaml": "60a663ea52983615a32162fd1f951551ed5cc82a13e6cce1592969d082722622",
+    "configs/linux-h200.yaml": "461c7b96c2ad385efd6d1205ee752faabe7b6b01ff0417dd8873259bcbf88b89",
 }
 
 
@@ -772,8 +772,8 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
 # generation pipeline are the only pins it moved. Since decision 540 these still carry the
 # per-role Claude inference table (10eed5ea... and 485334e3... before it).
 UNTRUSTED_BLOCK_PREVIOUS = {
-    "configs/dev.yaml": "e2499940767552364805a88e65bf0f5a4fbbf32a493ff6757009412be53da0a0",
-    "configs/linux-h200.yaml": "8f392a542757de0d5e6a6a186f457c488c03bffac3a0658a8e579a7d8f72a88b",
+    "configs/dev.yaml": "532992e33c1af9d7cfb961b7eb5061d8607887e35be7ed5e1c8cd3d8230b92a7",
+    "configs/linux-h200.yaml": "4350f36722b29998bc6a2d0534e18bc24c435128d4c7368714bcae6cd43eba09",
 }
 
 
@@ -800,28 +800,28 @@ def test_the_untrusted_ledger_block_alone_moved_the_pinned_digest(profile: str) 
 # directory), which moved all nine pins above and nothing else. Deleting it from each resolved
 # identity payload reproduces these (the pins of EXPECTED_PROFILE_DIGESTS before this change).
 CAPTURE_LEAF_PREVIOUS = {
-    "configs/dev.yaml": "4ba2789f075f39b2f3812e93097afe5094871cc922c2c7cb1c334c105e9aeded",
-    "configs/linux-h200.yaml": "a472872b15df3a2c6e0410af3777a695c0683843c06ef59827339942ad20f65c",
+    "configs/dev.yaml": "4e36c214bce185add745af4447ffdee9c40ee269ecbb2a5e4f5d4a584ff4152e",
+    "configs/linux-h200.yaml": "c85eb443d793a1158192877fd214032d7145d5b25d823a4692177c0d06d439b6",
     "configs/services/correction.example.yaml": (
-        "479beab1cdc96c7cdf659183052184c8278f7457fc50a77d95709968c52e8ad1"
+        "0f0ae8f0d5d0c87ee6c6ba9e60bc97b7f468b2c35be8cd7e600150a098f9ff16"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "f4181676030c409cc7ca018e2d320a00b5464d260b0ad2aefa4199e688e03443"
+        "cc9b2ed1be5ceb2f31c7945abf3a08a7423bc834f5ace4b306d651ad0ad5cb17"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "fdc3cc6154a2d16a34b1c145efb3512e80f73e1d7f0fb6d65570e2346eba68e3"
+        "341ccd281952de7b70dd6bfcb24f9533e2ac5f74124a32516b5c9cc7db29bc6e"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "c1935e26c22d5ec4b5051a55da72763886e31c5d08b7e04a8096dee58b5f808c"
+        "ef97d6bd98c3f62767ca2e6efbfed9cfa23d56c909f9dec72bbea2900b62b082"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "843d200eb94d037bbdf668bfc0c06a00d4c4424300963428dbda867232f5bbeb"
+        "faf17f7d368482252571cdb37de091e9f073829221d77f3615a6076133991965"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "80d6cc6a2c2a1e755520c9e9fa37e6529d2f361c4eee8d82ff2be26cd68457a1"
+        "dad683bdd886c2d2fa67b595c2719d83055dfdb2abf208882e02830fedafc3d7"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "1fa66335f719e9a50d47cac7fe703044bd1ef656f0ffc3d7e3c104fc778d4770"
+        "9aa4d4089f78937d957e71704d533b6ea251ccf11bee90fe038aa5d98cadbab1"
     ),
 }
 
@@ -911,8 +911,8 @@ def test_the_gaps_1b_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
 # resolved identity payload reproduces these. T-INTEG-1106: the decision-562 fold leaf was added
 # after these keys, so the test deletes it as well (the combined payload minus both leaves).
 PROMPT_TEXT_HOLD_PREVIOUS = {
-    "configs/dev.yaml": "c6a8cefdf56b7b3621a876f484b56ca0063310c7bb1a7cc83735f39465db58e5",
-    "configs/linux-h200.yaml": "117d33e4b58c386485880b376b32de514aafadad8a5ed1b3e90ff643ccc35428",
+    "configs/dev.yaml": "48454440424aca85efa4db94542574a673f78ac7f625acdf25a7ddadff195f9c",
+    "configs/linux-h200.yaml": "ec3cccc8653ed54a445b2ee2dfefd577504f8b412fec51a47d2e3d822f8fbfd3",
 }
 
 
@@ -931,28 +931,28 @@ def test_the_prompt_text_hold_keys_alone_moved_the_pinned_digest(profile: str) -
 # T-INTEG-1106: recomputed on the combined tree (the fold-risks branch pinned its own tree, where
 # dev was d9cc3eac...); each value equals the pre-fold combined pin.
 FOLD_CHECK_PREVIOUS = {
-    "configs/dev.yaml": "0051bbf9a0c5cae3151593a6907d30b6f38e69ca8ff3bc0610527fc489e5336c",
-    "configs/linux-h200.yaml": "d75e61b9d249b401892f1b9be58c98501241b0659f82937c300c7f69585566eb",
+    "configs/dev.yaml": "d7c47ec2245db5755e513490369ee81d1f4815f87dae482dbeb1107c9a52d39c",
+    "configs/linux-h200.yaml": "5ffa9dc4d7559026da9372e868d6e004948037d87cb40beb396e3e1ac27935f5",
     "configs/services/correction.example.yaml": (
-        "b3a440e4c3be0e37255873233937a584385e9678c3887469a868f52bd4ac18b0"
+        "305fe4ac21d016a363161d01a26eec5204d115c983a086aaecc0cfaf6703f6b1"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "a3383df06c70805be7b9c15b66c05e16e337979ce5fa408892ef3ca5d010930a"
+        "5232b191288577edf535a4bf2360c8d315b0f6155d4efa7d7f543426b1d6a62f"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "31d9e482ca386ac5a0cd1d775ef08b97145686a4f05410d306d7fda531c7fad2"
+        "077a2293dd430e34da999b7b702feac0e3781b02848880b4249a542ae076ff40"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "6a3d0f5eb0d5a5d1ec86d29c0984b664a2e3be8ce2c20d65c0707625cd8c4313"
+        "e876fb79b6663e93587176c47cabef2d6b3dbd7176dc9f1971b5910f1020df57"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "02e32dd486bc72b31adb4089e4e5a0767990e0a51a169902a297be5f6d3da0b4"
+        "c1bf94007ce6f6ffbd1dcda334cfe66fb762125a0e327df03752ba58112c077a"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "024dc2542dc61ba440f3bd451644b6311e5a123da5e93921361a9985ec4e49ea"
+        "6771ebf425716d7ad7f14c06b7ea4a12a9aaf78c6a3a718bba2bd51f172ed3e4"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "9e45fa778699a1221008456d25d4d70997369403494ca80b9ddaa09835962fda"
+        "57f37c3a758089c36ca2b034add8f96a20a962b1b285ef200d7843eda98fa235"
     ),
 }
 

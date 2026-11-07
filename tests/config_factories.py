@@ -82,6 +82,9 @@ def verification_settings(scope: str = "model", **overrides: object) -> dict[str
         "protocol": "observation_first_v1",
         "timeout_seconds": 120.0,
         "independence_scope": scope,
+        "max_response_bytes": 1048576,
+        "max_prompt_bytes": 294912,
+        "max_images": 66,
     }
     block.update(overrides)
     return block
@@ -650,6 +653,9 @@ def make_execution_settings(**kwargs: Any) -> ExecutionSettings:
 def make_runtime_settings(**kwargs: Any) -> RuntimeSettings:
     """Build a full single-host profile that declares ``execution`` like a committed one."""
 
+    from tests.support.qualification import TEST_QUALIFICATION
+
+    kwargs.setdefault("qualification", TEST_QUALIFICATION)
     kwargs.setdefault("execution", make_execution_settings())
     # Test-owned values: the type has no defaults (G9b); a committed profile declares both.
     kwargs.setdefault("scaling", ScalingSettings(max_replicas=1))

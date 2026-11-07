@@ -19,8 +19,6 @@
     "prompt-token-limit": "upper bound is the position limit of the pinned model (QWEN21_ROPE_POSITION_LIMIT), the floor of 64 keeps one instruction sentence; the profile value is free between them",
     "floor": "lower bound, not a ceiling: every profile value above it is accepted (decision 315 forbids ceilings on a deployment value); the floor keeps a degenerate value out",
     "output-truncation": "truncation of an error report to its first ten fields so a hostile document cannot flood a log line",
-    "smoke-threshold": "quality threshold of a smoke-report validator written in source; it belongs in the smoke profile",
-    "quality-threshold": "minimum host-support fraction of the observation audit and the support assembly: a quality threshold chosen in source, to become a profile value (G9b residual; observation_audit.py is held by w-lmf-g7b)",
     "integer-width": "largest value the storage or wire integer type holds (signed or unsigned 32, 53 or 64 bits, SQLite INTEGER); a representation limit, not a choice",
     "unit-constant": "unit conversion factor (bytes per MiB or GiB), not a limit on a chosen value",
     "model-card-limit": "limit published by the model card, the provider documentation or the qualified artifact (reference images, token windows, embedding dimensions, rope positions, inline request bytes); a different value would not run on that artifact",
@@ -303,26 +301,6 @@
         "image_correction/reference_downscale.py": ["FLUX_REFERENCE_MAX_PIXELS=1048576"],
         "image_correction/reference_generation.py": ["REFERENCE_WIRE_MAX_IMAGES=10"],
         "image_correction/vlm_diagnostic.py": ["GEMINI_INLINE_REQUEST_BYTE_LIMIT=20000000"]
-      }
-    },
-    {
-      "class": "defect",
-      "reason": "quality-threshold",
-      "sites": {
-        "image_correction/observation_audit.py": ["MIN_HOST_SUPPORT_FRACTION=0.1"],
-        "image_correction/support_assembly.py": ["MIN_HOST_SUPPORT_FRACTION=0.1"]
-      }
-    },
-    {
-      "class": "defect",
-      "reason": "smoke-threshold",
-      "sites": {
-        "image_correction/cold_start_harness.py": ["_CLOCK_SLACK_SECONDS=0.1"],
-        "image_correction/editor_concurrency_smoke.py": ["_VRAM_RETURN_TOLERANCE_MIB=64"],
-        "image_correction/editor_smoke.py": ["_EDIT_REGION_MIN_MAE=0.5", "_EMPTY_MASK_MAX_MAE=12.0", "_OUTSIDE_MASK_MAX_MAE=12.0", "_VRAM_RETURN_TOLERANCE_MIB=64"],
-        "image_correction/flux2_smoke.py": ["_VRAM_RETURN_TOLERANCE_MIB=64"],
-        "image_correction/images_edit_qualification.py": ["MIN_POLL_MILLISECONDS=50", "_EDIT_REGION_MIN_MAE=0.5", "_OUTSIDE_MASK_MAX_MAE=12.0", "_VRAM_RETURN_TOLERANCE_MIB=64"],
-        "image_correction/qwen21_qualification.py": ["_EDIT_MAE_FLOOR=0.5", "_VRAM_RETURN_TOLERANCE_MIB=64"]
       }
     },
     {
@@ -623,13 +601,6 @@
         "image_correction/wp8_evaluation.py": ["MAX_CLOSURE_FILES=2048", "MAX_RECEIPTS_PER_ROW=8", "MAX_SUPPLEMENT_CASES=16"],
         "image_correction/wp8_live_io.py": ["MAX_TELEMETRY_WORKERS=64"],
         "image_correction/wp8_report.py": ["MAX_REPORT_VERSIONS=999"]
-      }
-    },
-    {
-      "class": "defect",
-      "reason": "smoke-threshold",
-      "sites": {
-        "image_correction/flux2_smoke.py": ["case.inside_mask_mae < 0.5", "case.outside_mask_mae > 12.0", "cases['empty'].mean_absolute_error > 12.0", "cases['full'].mean_absolute_error < 0.5"]
       }
     }
   ]

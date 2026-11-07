@@ -63,7 +63,6 @@ from image_correction.observation_audit import (
     MAX_ADDED_INSTANCES,
     MAX_PLACEMENT_GROUPS,
     MAX_SCENE_OBJECTS,
-    MIN_HOST_SUPPORT_FRACTION,
     PLACEMENT_REVISION,
     EditProposal,
     ObservationVerdict,
@@ -1791,8 +1790,7 @@ def test_one_pixel_graze_of_the_sam_host_routes_to_review_under_dev_settings() -
 
 def test_the_configured_host_contact_is_applied_to_the_sam_host_mask() -> None:
     graze = _mask((2, 3, 3, 4))  # 1 of 9 footprint pixels: 11%
-    # At the safety floor the 11% contact passes; any value above 11% refuses it.
-    assert MIN_HOST_SUPPORT_FRACTION == 0.1
+    # At configured 10% the 11% contact passes; any value above 11% refuses it.
     floor = _assemble(ON_TABLE, MaskTransport.NATIVE_MASK, SamExecutor((graze,)), 0.1)
     assert floor.support_status is SupportStatus.READY
     raised = _assemble(ON_TABLE, MaskTransport.NATIVE_MASK, SamExecutor((graze,)), 0.12)
@@ -1829,12 +1827,18 @@ def test_hosted_placement_with_an_all_host_and_no_frozen_preview_refuses_before_
     assert work.edit_request is None and executor.calls == 0
 
 
-@pytest.mark.parametrize("contact", [0.05, 0.0, 1.5, True, math.nan])
-def test_host_contact_below_the_safety_floor_is_refused(contact: Any) -> None:
+@pytest.mark.parametrize("contact", [0.0, 1.5, True, math.nan])
+def test_host_contact_outside_the_mathematical_domain_is_refused(contact: Any) -> None:
     with pytest.raises(ValueError, match="host contact fraction"):
         _assemble(ON_TABLE, MaskTransport.NATIVE_MASK, SamExecutor(()), contact)
     with pytest.raises(ValueError, match="host contact fraction is invalid"):
         replace(LIMITS, min_host_contact_fraction=contact)
+
+
+def test_host_contact_below_the_old_floor_accepts_the_configured_value() -> None:
+    assert replace(LIMITS, min_host_contact_fraction=0.05).min_host_contact_fraction == 0.05
+    work = _assemble(ON_TABLE, MaskTransport.NATIVE_MASK, SamExecutor(()), 0.05)
+    assert work.support_reason_code == "plural_candidate_approval_incomplete"
 
 
 def test_reviewed_composer_passes_its_configured_host_contact() -> None:

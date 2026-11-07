@@ -132,9 +132,6 @@ from .editor_process import (
     project_editor_python,
 )
 from .editor_smoke import (
-    _EDIT_REGION_MIN_MAE,
-    _OUTSIDE_MASK_MAX_MAE,
-    _VRAM_RETURN_TOLERANCE_MIB,
     _backend_config,
     _process_config,
     _verify_configured_snapshot,
@@ -194,6 +191,7 @@ from .openai_transport_safety import reject_ambient_openai_configuration
 from .outbound_tls import client_verify, resolve_ca_bundle
 from .owned_service_diagnostics import CREDENTIALS_REFUSED, SETUP_REFUSED, startup_failure
 from .process_origin import child_origin_environment
+from .qualification_settings import QualificationCriteria, qualification_from_runtime
 from .qwen_client import validate_base_url
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .r1_cli_manifests import runtime_settings_sha256
@@ -235,7 +233,6 @@ REPORT_TEST = MICRO_BATCH_REPORT_TEST
 IMPLEMENTATION_FILES = MICRO_BATCH_IMPLEMENTATION_FILES
 # Protocol-bound parser limit of this driver's service-info reads.
 MAX_SERVICE_INFO_BYTES = 4 * 1024 * 1024
-MIN_POLL_MILLISECONDS = 50
 MAX_CONCURRENT_ROUNDS = 8
 MAX_SEED = 0x7FFF_FFFF_FFFF_FFFF
 MAX_CPU_SAMPLES = 100_000
@@ -405,6 +402,7 @@ class ReferenceInput:
 class ImagesEditQualificationPlan:
     """A validated live qualification of one route's managed endpoint."""
 
+    qualification: QualificationCriteria
     route_id: str
     binding: OpenAIImagesEditorSettings
     local: LocalEditorSettings
@@ -692,7 +690,7 @@ def plan_images_edit_qualification(
     paths = resolved.project_paths
     if type(concurrent_rounds) is not int or not 1 <= concurrent_rounds <= MAX_CONCURRENT_ROUNDS:
         raise ImagesEditQualificationError("concurrent round count is outside its bound")
-    if type(poll_milliseconds) is not int or poll_milliseconds < MIN_POLL_MILLISECONDS:
+    if type(poll_milliseconds) is not int or poll_milliseconds <= 0:
         raise ImagesEditQualificationError("poll interval is outside its bound")
     if type(seed) is not int or not 0 <= seed <= MAX_SEED:
         raise ImagesEditQualificationError("seed is outside its bound")
@@ -898,6 +896,7 @@ def plan_images_edit_qualification(
         probe=probe,
         references=tuple(reference_inputs),
         security_report=security_report,
+        qualification=qualification_from_runtime(resolved),
     )
 
 
@@ -1139,7 +1138,11 @@ def difference_metrics(
     return {name: round(value, 6) for name, value in result.items()}
 
 
-def require_mask_locality(metrics: Mapping[str, float]) -> None:
+def require_mask_locality(
+    metrics: Mapping[str, float],
+    *,
+    qualification: QualificationCriteria,
+) -> None:
     """Apply the SDXL base qualification's partial-mask bounds to a served edit.
 
     The edit must change the editable box, stay within the outside bound and change the
@@ -1147,21 +1150,25 @@ def require_mask_locality(metrics: Mapping[str, float]) -> None:
     """
 
     if not (
-        metrics["inside_mae"] >= _EDIT_REGION_MIN_MAE
-        and metrics["outside_mae"] <= _OUTSIDE_MASK_MAX_MAE
+        metrics["inside_mae"] >= qualification.edit_region_min_mae
+        and metrics["outside_mae"] <= qualification.outside_mask_max_mae
         and metrics["inside_mae"] > metrics["outside_mae"]
     ):
         raise ImagesEditQualificationError("partial-mask edit is not local to its mask")
 
 
-def require_visible_edit(metrics: Mapping[str, float]) -> None:
+def require_visible_edit(
+    metrics: Mapping[str, float],
+    *,
+    qualification: QualificationCriteria,
+) -> None:
     """Require an instruction-only candidate to differ from its source.
 
     A maskless route has no region to hold a candidate to, so the check is the base
     qualification's edit floor applied to the whole canvas.
     """
 
-    if not metrics["overall_mae"] >= _EDIT_REGION_MIN_MAE:
+    if not metrics["overall_mae"] >= qualification.edit_region_min_mae:
         raise ImagesEditQualificationError("instruction edit did not change the source")
 
 
@@ -1182,23 +1189,42 @@ def candidate_metrics(
 
 
 def require_candidate(
-    probe: EndpointProbe, metrics: Mapping[str, float], *, full_mask: bool = False
+    probe: EndpointProbe,
+    metrics: Mapping[str, float],
+    *,
+    full_mask: bool = False,
+    qualification: QualificationCriteria,
 ) -> None:
     """Apply the check a candidate's route and mask call for; a full mask has no bound."""
 
     if not probe.native_mask:
-        require_visible_edit(metrics)
+        require_visible_edit(
+            metrics,
+            qualification=qualification,
+        )
     elif not full_mask:
-        require_mask_locality(metrics)
+        require_mask_locality(
+            metrics,
+            qualification=qualification,
+        )
 
 
 def check_candidate(
-    probe: EndpointProbe, candidate: bytes, *, full_mask: bool = False
+    probe: EndpointProbe,
+    candidate: bytes,
+    *,
+    full_mask: bool = False,
+    qualification: QualificationCriteria,
 ) -> dict[str, float]:
     """Measure one candidate and apply the check its route and mask call for."""
 
     metrics = candidate_metrics(probe, candidate, full_mask=full_mask)
-    require_candidate(probe, metrics, full_mask=full_mask)
+    require_candidate(
+        probe,
+        metrics,
+        full_mask=full_mask,
+        qualification=qualification,
+    )
     return metrics
 
 
@@ -3051,6 +3077,7 @@ def exercise_images_edit_endpoint(
     check_alive: Callable[[], None] = lambda: None,
     case_scope: CaseScope = _no_case_scope,
     result: ExerciseResult | None = None,
+    qualification: QualificationCriteria,
 ) -> ExerciseResult:
     """Exercise refusals, edits, references, extensions and concurrent rounds.
 
@@ -3149,7 +3176,12 @@ def exercise_images_edit_endpoint(
                 )
                 if name == MIXED_REFERENCE_CASE:
                     case.update(mixed_reference_case_fields(probe, references))
-            require_candidate(probe, metrics, full_mask=name == "full")
+            require_candidate(
+                probe,
+                metrics,
+                full_mask=name == "full",
+                qualification=qualification,
+            )
             case["candidate_check_passed"] = True
     finally:
         client.close()
@@ -3188,7 +3220,11 @@ def exercise_images_edit_endpoint(
             )
         )
         for metrics in metrics_list:
-            require_candidate(probe, metrics)
+            require_candidate(
+                probe,
+                metrics,
+                qualification=qualification,
+            )
     result.service_info_after = fetch()
     return result
 
@@ -3713,7 +3749,10 @@ def _gpu_boards(gpu_ids: tuple[int, ...]) -> list[dict[str, Any]]:
 
 
 def _gpu_returned(
-    baseline: Sequence[Mapping[str, Any]], after: Sequence[Mapping[str, Any]]
+    baseline: Sequence[Mapping[str, Any]],
+    after: Sequence[Mapping[str, Any]],
+    *,
+    qualification: QualificationCriteria,
 ) -> bool:
     before = {item["index"]: item for item in baseline}
     current = {item["index"]: item for item in after}
@@ -3721,7 +3760,7 @@ def _gpu_returned(
         current[index]["name"] == item["name"]
         and current[index]["driver_version"] == item["driver_version"]
         and current[index]["memory_used_mib"]
-        <= item["memory_used_mib"] + _VRAM_RETURN_TOLERANCE_MIB
+        <= item["memory_used_mib"] + qualification.vram_return_tolerance_mib
         for index, item in before.items()
     )
 
@@ -4060,6 +4099,7 @@ def run_images_edit_qualification(
         mode.exercise(
             plan.probe,
             output,
+            qualification=plan.qualification,
             fetch=fetch,
             check_alive=check_alive,
             case_scope=owned_sampler.case,
@@ -4105,10 +4145,21 @@ def run_images_edit_qualification(
     )
     after_gpu = _gpu_boards(plan.gpu_ids)
     return_deadline = time.monotonic() + plan.teardown_timeout_seconds
-    while not _gpu_returned(baseline, after_gpu) and time.monotonic() < return_deadline:
+    while (
+        not _gpu_returned(
+            baseline,
+            after_gpu,
+            qualification=qualification_from_runtime(resolved),
+        )
+        and time.monotonic() < return_deadline
+    ):
         time.sleep(bounded_wait(plan.probe.poll_seconds))
         after_gpu = _gpu_boards(plan.gpu_ids)
-    returned = _gpu_returned(baseline, after_gpu)
+    returned = _gpu_returned(
+        baseline,
+        after_gpu,
+        qualification=qualification_from_runtime(resolved),
+    )
     if (
         failure is not None
         or not (reaped and tree_reaped and endpoint_gone and returned)
@@ -4175,6 +4226,7 @@ def run_images_edit_qualification(
     gap_summary = arrival_gap_summary(exercise.rounds, local.batch_window_milliseconds)
     width, height = plan.probe.width, plan.probe.height
     report = {
+        "qualification": plan.qualification.model_dump(mode="json"),
         "schema_version": (
             mode.schema_version
             if security_report is None

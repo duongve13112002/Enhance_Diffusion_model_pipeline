@@ -31,7 +31,7 @@ MIN_MODULES = 300  # coverage guard: a wrong source root must not pass with noth
 # G9b: the six English stem sites, the SAM smoke cadence and the resume bound are gone from the
 # source; what stays are the smoke thresholds (flux2, editor, qwen21, images-edit qualification,
 # cold start) and MIN_HOST_SUPPORT_FRACTION (held by w-lmf-g7d), counted and to clear.
-DEFECT_CEILING = 19
+DEFECT_CEILING = 0
 
 
 @pytest.fixture(scope="module")

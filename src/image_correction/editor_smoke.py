@@ -66,6 +66,7 @@ from .local_editor import (
 )
 from .paths import ProjectPathError, ProjectPaths, resolve_project_path
 from .process_origin import child_origin_refusal
+from .qualification_settings import QualificationCriteria, qualification_from_runtime
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .resource_envelope import ResourceInventoryProbe
 from .runtime_pins import RuntimePinError, verify_pinned_diffusers
@@ -105,10 +106,6 @@ _FAILURE_REPORT_NAME = "sdxl-editor-qualification-failure.json"
 _CHILD_REPORT_NAME = "sdxl-editor-qualification-child.json"
 _CHILD_FAILURE_REPORT_NAME = "sdxl-editor-qualification-child-failure.json"
 _MAX_REPORT_BYTES = 4 * 1024 * 1024
-_EMPTY_MASK_MAX_MAE = 12.0
-_OUTSIDE_MASK_MAX_MAE = 12.0
-_EDIT_REGION_MIN_MAE = 0.5
-_VRAM_RETURN_TOLERANCE_MIB = 64
 _CASE_NAMES = frozenset({"empty", "full", "partial", "batch_a", "batch_b"})
 # The immutable v4 report predates the policy-only loader split below. Its
 # backend core remains acceptable only while the separately pinned core bytes match.
@@ -214,6 +211,7 @@ class QualificationChildEvidence(_SmokeModel):
 
 
 class ResourceEvidence(_SmokeModel):
+    qualification: QualificationCriteria
     baseline_board_gpu: tuple[GpuBoardSample, ...]
     peak_board_used_mib: tuple[StrictInt, ...]
     after_board_gpu: tuple[GpuBoardSample, ...]
@@ -233,7 +231,8 @@ class ResourceEvidence(_SmokeModel):
                 after[index].name != item.name
                 or after[index].driver_version != item.driver_version
                 or after[index].memory_total_mib != item.memory_total_mib
-                or after[index].memory_used_mib > item.memory_used_mib + _VRAM_RETURN_TOLERANCE_MIB
+                or after[index].memory_used_mib
+                > item.memory_used_mib + self.qualification.vram_return_tolerance_mib
                 for index, item in baseline.items()
             )
         ):
@@ -252,6 +251,7 @@ class ResourceEvidence(_SmokeModel):
 
 
 class SdxlQualificationReport(_SmokeModel):
+    qualification: QualificationCriteria
     precision_owner: dict[str, object]
     schema_version: Literal["0.1"]
     evidence_type: Literal["gpu_live"]
@@ -295,18 +295,20 @@ class SdxlQualificationReport(_SmokeModel):
         )
         if {item.name for item in self.cases} != _CASE_NAMES:
             raise ValueError("qualification report has partial case evidence")
+        if self.resources.qualification != self.qualification:
+            raise ValueError("resource qualification criteria differ from the report")
         by_name = {item.name: item for item in self.cases}
-        if by_name["empty"].mean_absolute_error > _EMPTY_MASK_MAX_MAE:
+        if by_name["empty"].mean_absolute_error > self.qualification.empty_mask_max_mae:
             raise ValueError("empty-mask no-op behavior exceeded its qualification bound")
-        if by_name["full"].mean_absolute_error < _EDIT_REGION_MIN_MAE:
+        if by_name["full"].mean_absolute_error < self.qualification.edit_region_min_mae:
             raise ValueError("full-mask edit behavior was not observable")
         for name in ("partial", "batch_a", "batch_b"):
             item = by_name[name]
             if (
                 item.inside_mask_mae is None
                 or item.outside_mask_mae is None
-                or item.inside_mask_mae < _EDIT_REGION_MIN_MAE
-                or item.outside_mask_mae > _OUTSIDE_MASK_MAX_MAE
+                or item.inside_mask_mae < self.qualification.edit_region_min_mae
+                or item.outside_mask_mae > self.qualification.outside_mask_max_mae
             ):
                 raise ValueError("partial-mask behavior exceeded its qualification bounds")
         if any(
@@ -335,6 +337,7 @@ class QualificationProcessEvidence:
 
 @dataclass(frozen=True, slots=True)
 class SdxlQualificationPlan:
+    qualification: QualificationCriteria
     project_root: Path
     output_directory: Path
     backend: SdxlBackendConfig
@@ -453,17 +456,32 @@ class SubprocessQualificationRunner:
             self.close()
         after = _gpu_board_samples(self.process_config.backend)
         samples.append(after)
-        return_deadline = time.monotonic() + min(
-            10.0,
-            self.process_config.shutdown_seconds + self.process_config.kill_seconds,
+        return_deadline = (
+            time.monotonic()
+            + self.process_config.shutdown_seconds
+            + self.process_config.kill_seconds
         )
-        while not _resources_returned(baseline, after) and time.monotonic() < return_deadline:
+        while (
+            not _resources_returned(
+                baseline,
+                after,
+                qualification=self.plan.qualification,
+            )
+            and time.monotonic() < return_deadline
+        ):
             time.sleep(0.2)
             after = _gpu_board_samples(self.process_config.backend)
             samples.append(after)
         peak = _peak_gpu_used(samples)
         rss_after = _process_rss_bytes(child_pid)
-        returned = _resources_returned(baseline, after) and rss_after is None
+        returned = (
+            _resources_returned(
+                baseline,
+                after,
+                qualification=self.plan.qualification,
+            )
+            and rss_after is None
+        )
         return QualificationProcessEvidence(
             child=fragment,
             baseline_board_gpu=baseline,
@@ -599,6 +617,7 @@ def run_sdxl_editor_live_smoke(
         prompt="Improve local texture and color while preserving all unmasked source pixels.",
         # The one-call child imports, loads and edits: bound it by startup plus inference.
         timeout_seconds=float(local.end_to_end_deadline_seconds),
+        qualification=qualification_from_runtime(resolved),
     )
     runner = runner_factory(plan, process_config)
     process_evidence: QualificationProcessEvidence | None = None
@@ -638,6 +657,7 @@ def run_sdxl_editor_live_smoke(
             config_sha256=_config_sha256(backend),
             allow_tf32=backend.allow_tf32,
             artifact_manifest_sha256=backend.artifact_manifest_sha256,
+            qualification=qualification_from_runtime(resolved),
         )
     except Exception as error:
         _write_new_json(
@@ -703,6 +723,8 @@ def load_sdxl_editor_capabilities(
         else _read_bounded(path)
     )
     report = _validate_json(raw, SdxlQualificationReport)
+    if report.qualification != qualification_from_runtime(resolved):
+        raise EditorLiveSmokeError("qualification criteria differ from the configured profile")
     from .resources import validate_precision_owner
 
     try:
@@ -1241,6 +1263,7 @@ def _build_report(
     config_sha256: str,
     allow_tf32: bool,
     artifact_manifest_sha256: str = SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
+    qualification: QualificationCriteria,
 ) -> SdxlQualificationReport:
     if (
         not execution.process_reaped
@@ -1256,6 +1279,7 @@ def _build_report(
         child_rss_after_bytes=execution.child_rss_after_bytes,
         process_reaped=True,
         resource_returned=True,
+        qualification=qualification,
     )
     batch_call = next(item for item in execution.child.calls if item.batch_size == 2)
     from .resources import validate_precision_owner
@@ -1297,6 +1321,7 @@ def _build_report(
         process_teardown_complete=True,
         cloud_called=False,
         credential_loaded=False,
+        qualification=qualification,
     )
 
 
@@ -1339,6 +1364,10 @@ def _config_sha256(config: SdxlBackendConfig) -> str:
 def _implementation_sha256() -> str:
     local_editor_path = Path(__file__).with_name("local_editor.py")
     material = b"editor_smoke.py\0" + Path(__file__).read_bytes()
+    material += (
+        b"qualification_settings.py\0"
+        + (Path(__file__).parent / "qualification_settings.py").read_bytes()
+    )
     material += b"\0local_editor.py\0" + local_editor_path.read_bytes()
     for name in ("resources.py", "editor_contracts.py"):
         material += b"\0" + name.encode() + b"\0" + Path(__file__).with_name(name).read_bytes()
@@ -1355,7 +1384,10 @@ def _base_implementation_is_current(report_sha256: str) -> bool:
 
 
 def _resources_returned(
-    baseline: Sequence[GpuBoardSample], after: Sequence[GpuBoardSample]
+    baseline: Sequence[GpuBoardSample],
+    after: Sequence[GpuBoardSample],
+    *,
+    qualification: QualificationCriteria,
 ) -> bool:
     before = {item.index: item for item in baseline}
     current = {item.index: item for item in after}
@@ -1363,7 +1395,8 @@ def _resources_returned(
         current[index].name == item.name
         and current[index].driver_version == item.driver_version
         and current[index].memory_total_mib == item.memory_total_mib
-        and current[index].memory_used_mib <= item.memory_used_mib + _VRAM_RETURN_TOLERANCE_MIB
+        and current[index].memory_used_mib
+        <= item.memory_used_mib + qualification.vram_return_tolerance_mib
         for index, item in before.items()
     )
 

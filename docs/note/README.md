@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [LMF completion settings](R3-lmf-completion-settings.md): profile migration, report criteria binding and structural claim inputs; use when updating profiles/evidence. Source and CPU verification status: G9c task evidence; live qualification not run.
+
 This index manages project-relevant research notes. It is a document registry, not an additional model/agent in the inference pipeline. Update it whenever a note is added, revised, superseded or found to be wrong. Read the relevant notes before implementing their affected modules.
 
 All note prose is English. Exact original-language inputs or quotations may remain when required as evidence. A URL is not proof an API has been tested.

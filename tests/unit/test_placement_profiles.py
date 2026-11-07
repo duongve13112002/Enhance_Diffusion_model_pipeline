@@ -20,7 +20,6 @@ from image_correction.config import (
 )
 from image_correction.observation_audit import (
     MAX_PLACEMENT_GROUPS,
-    MIN_HOST_SUPPORT_FRACTION,
     placement_groups,
 )
 from image_correction.requirement_runtime import placement_limits_from_settings
@@ -395,17 +394,15 @@ def test_missing_placement_key_error_names_the_key_and_how_to_disable_it(
     assert "null" in str(caught.value)
 
 
-def test_host_contact_below_the_safety_floor_fails_configuration() -> None:
-    field = PlacementPlanningSettings.model_fields["min_host_contact_fraction"]
-    lower = next(item.ge for item in field.metadata if hasattr(item, "ge"))
-    assert lower == MIN_HOST_SUPPORT_FRACTION
+def test_host_contact_has_no_source_quality_floor() -> None:
     payload = _example_payload()
     payload["placement_planning"]["min_host_contact_fraction"] = 0.05
-    with pytest.raises(ValueError, match=r"greater than or equal to 0\.1"):
-        RuntimeSettings.model_validate(payload)
-    payload["placement_planning"]["min_host_contact_fraction"] = 0.1
     settings = RuntimeSettings.model_validate(payload)
-    assert placement_host_contact_fraction(settings) == 0.1
+    assert placement_host_contact_fraction(settings) == 0.05
+    for invalid in (0.0, -0.1, 1.1, float("nan"), float("inf"), True):
+        payload["placement_planning"]["min_host_contact_fraction"] = invalid
+        with pytest.raises(ValueError):
+            RuntimeSettings.model_validate(payload)
 
 
 def test_host_contact_reaches_support_assembly_only_when_placement_is_enabled() -> None:

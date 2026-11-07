@@ -32,6 +32,11 @@
 # cap is a USD and API-error risk, a smaller one leaves late candidates unverified. The day caps
 # (decision 423: 30 a day per host and per key in the arm overlay) still apply and set the
 # pacing. Any paid run needs the user's per-run go (decision 365).
+qualification:
+  vram_return_tolerance_mib: 64
+  empty_mask_max_mae: 12.0
+  outside_mask_max_mae: 12.0
+  edit_region_min_mae: 0.5
 verification:
   provider_id: claude-api
   model_id: claude-haiku-5-5
@@ -39,6 +44,9 @@ verification:
   protocol: observation_first_v1
   timeout_seconds: 120.0
   independence_scope: trust_all
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_images: 66
 claude:
   escalation:
     # The Qwen-first verification escalation (decision 248) stays off: a second cloud route for

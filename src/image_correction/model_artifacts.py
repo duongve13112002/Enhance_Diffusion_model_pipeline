@@ -639,6 +639,13 @@ def relocate_manifest_for_files(
     return relocate_artifact_manifest(paths, manifest, resolved[0].parent)
 
 
+class OfflineArtifactDownloader:
+    """An explicit offline capability: every acquisition request is refused."""
+
+    def download(self, _request: ArtifactDownloadRequest) -> Path:
+        raise ArtifactDownloadDisabledError("Artifact acquisition is disabled.")
+
+
 class _RejectingArtifactDownloader:
     def download(self, _request: ArtifactDownloadRequest) -> Path:
         raise AssertionError("offline artifact verification must not download")
@@ -949,7 +956,7 @@ class GitHubReleaseDownloader:
     """Download one hash-pinned official release asset without ambient proxies."""
 
     release_tag: str
-    timeout_seconds: float = 600.0
+    timeout_seconds: float
     module_loader: Callable[[], ModuleType] = field(
         default=lambda: importlib.import_module("httpx"),
         repr=False,
@@ -1292,10 +1299,9 @@ class ArtifactBootstrapper:
     # (R2 WP12-A1). ``None`` suffices for verification; acquisition then fails closed
     # before taking the lock.
     stale_lock_seconds: float | None = None
-    # Protocol-bound: the lock poll quantum only trades wake-up latency for polling
-    # cost; the configured wait above is the bound (QA P3-9 classification).
-    lock_poll_seconds: float = 0.1
-    max_extracted_bytes: int = 4 * 1024 * 1024 * 1024
+    # Absence permits offline verification only; acquisition requires explicit setup budgets.
+    lock_poll_seconds: float | None = None
+    max_extracted_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if self.policy.authentication is DownloadAuthentication.TOKEN:
@@ -1303,7 +1309,9 @@ class ArtifactBootstrapper:
                 raise ValueError("authenticated download requires a secret loader")
             if self.secret_loader.paths.root != self.paths.root:
                 raise ValueError("secret loader must use the same project root")
-        timing: list[object] = [self.lock_poll_seconds]
+        timing: list[object] = []
+        if self.lock_poll_seconds is not None:
+            timing.append(self.lock_poll_seconds)
         if self.lock_timeout_seconds is not None:
             timing.append(self.lock_timeout_seconds)
         if self.stale_lock_seconds is not None:
@@ -1315,7 +1323,10 @@ class ArtifactBootstrapper:
         wait = self.lock_timeout_seconds
         if (
             (wait is not None and (wait < 0 or not math.isfinite(wait)))
-            or self.lock_poll_seconds <= 0
+            or (
+                self.lock_poll_seconds is not None
+                and (self.lock_poll_seconds <= 0 or not math.isfinite(self.lock_poll_seconds))
+            )
             or (stale is not None and (stale <= 0 or not math.isfinite(stale)))
         ):
             raise ValueError("bootstrap timing values are invalid")
@@ -1324,7 +1335,9 @@ class ArtifactBootstrapper:
                 "stale_lock_seconds must be at least "
                 f"{InterProcessArtifactLock.MIN_STALE_AFTER_SECONDS} seconds"
             )
-        if type(self.max_extracted_bytes) is not int or self.max_extracted_bytes < 1:
+        if self.max_extracted_bytes is not None and (
+            type(self.max_extracted_bytes) is not int or self.max_extracted_bytes < 1
+        ):
             raise ValueError("max_extracted_bytes must be positive")
 
     def ensure(self, manifest: ArtifactManifest) -> VerifiedArtifactSet:
@@ -1355,6 +1368,10 @@ class ArtifactBootstrapper:
             raise ArtifactBootstrapError("Artifact acquisition requires a configured lock age.")
         if self.lock_timeout_seconds is None:
             raise ArtifactBootstrapError("Artifact acquisition requires a configured lock wait.")
+        if self.lock_poll_seconds is None or self.max_extracted_bytes is None:
+            raise ArtifactBootstrapError(
+                "Artifact acquisition requires configured poll and extraction budgets."
+            )
         lock = InterProcessArtifactLock(
             bootstrap_root / "locks" / f"{manifest.sha256}.lock",
             timeout_seconds=float(self.lock_timeout_seconds),

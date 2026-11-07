@@ -194,6 +194,9 @@ async def test_claude_verifier_uses_existing_strict_full_payload_validator(tmp_p
             verifier_model_id="claude-haiku-5-5",
             verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
             protocol="full_payload_v06",
+            max_response_bytes=1048576,
+            max_prompt_bytes=294912,
+            max_images=66,
         ),
         cloud,
     )
@@ -369,6 +372,9 @@ async def test_public_verifier_exif_acceptance_and_precise_refusal(
             verifier_model_id="claude-haiku-5-5",
             verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
             protocol="full_payload_v06",
+            max_response_bytes=1048576,
+            max_prompt_bytes=294912,
+            max_images=66,
         ),
         cloud,
     )

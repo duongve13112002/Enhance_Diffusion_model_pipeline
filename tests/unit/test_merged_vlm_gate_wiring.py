@@ -43,6 +43,7 @@ from image_correction.requirement_ledger import (
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
 from image_correction.vlm_prompts import ImageManifestEntry
 from tests.config_factories import make_requirement_planner_service
+from tests.support.generation_polarity import stated_ledger
 from tests.support.merged_vlm_double import MergedVlmDouble
 from tests.unit.merged_vlm_service_doubles import (
     FAST,
@@ -59,7 +60,6 @@ from tests.unit.merged_vlm_service_doubles import (
 )
 from tests.unit.test_auto_reference_stage import ScriptedAuditor as StageAuditor
 from tests.unit.test_auto_reference_stage import _gate_invocation as stage_invocation
-from tests.support.generation_polarity import stated_ledger
 from tests.unit.test_auto_reference_stage import _gate_stage, _ServedPlanner
 from tests.unit.test_correction_gate import ScriptedAuditor, UnusedQwenProvider
 

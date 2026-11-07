@@ -44,6 +44,7 @@ from .flux2_smoke import (
 from .image_headers import read_encoded_image_header
 from .paths import resolve_project_path, resolve_project_root
 from .process_origin import child_origin_refusal
+from .qualification_settings import qualification_from_runtime
 from .resources import initialize_owned_torch_precision
 from .sam3_process_ownership import WindowsJob, WindowsOwnedProcess
 
@@ -357,6 +358,7 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
     if not args.confirm_live:
         raise FluxReferenceProbeError("reference probe requires --confirm-live")
     resolved = load_runtime_settings(args.config, args.project_root)
+    qualification_from_runtime(resolved)
     root = resolved.project_paths.root
     if Path(sys.prefix).resolve() != (root / ".venv").resolve() or sys.prefix == sys.base_prefix:
         raise FluxReferenceProbeError("probe requires the project .venv")
@@ -455,10 +457,24 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
             cases.append(_run_case(root, output, case, launch, process, backend, baseline))
             after_case = _gpu_sample(backend)
             deadline = time.monotonic() + process.shutdown_seconds + process.kill_seconds
-            while not _resources_returned(baseline, after_case) and time.monotonic() < deadline:
+            while (
+                not _resources_returned(
+                    baseline,
+                    after_case,
+                    qualification=qualification_from_runtime(resolved),
+                )
+                and time.monotonic() < deadline
+            ):
                 time.sleep(_POLL_SECONDS)
                 after_case = _gpu_sample(backend)
-            if not _resources_returned(baseline, after_case) or not cases[-1]["process_reaped"]:
+            if (
+                not _resources_returned(
+                    baseline,
+                    after_case,
+                    qualification=qualification_from_runtime(resolved),
+                )
+                or not cases[-1]["process_reaped"]
+            ):
                 raise FluxReferenceProbeError("probe resources did not return after a case")
         after = _gpu_sample(backend)
         report = {
@@ -497,7 +513,11 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
             "peak_process_tree_rss_bytes": max(
                 item["peak_process_tree_rss_bytes"] for item in cases
             ),
-            "resource_returned": _resources_returned(baseline, after),
+            "resource_returned": _resources_returned(
+                baseline,
+                after,
+                qualification=qualification_from_runtime(resolved),
+            ),
             "all_children_reaped": all(item["process_reaped"] for item in cases),
             "cloud_called": False,
             "credential_loaded": False,
@@ -517,7 +537,11 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
                     "error_code": getattr(error, "code", "probe_failed"),
                     "completed_cases": [item["case"] for item in cases],
                     "after_gpu": failure_gpu.model_dump(mode="json"),
-                    "resource_returned": _resources_returned(baseline, failure_gpu),
+                    "resource_returned": _resources_returned(
+                        baseline,
+                        failure_gpu,
+                        qualification=qualification_from_runtime(resolved),
+                    ),
                     "production_capability_minted": False,
                 },
             )

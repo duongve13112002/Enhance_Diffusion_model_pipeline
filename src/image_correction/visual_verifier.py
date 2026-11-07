@@ -738,11 +738,11 @@ class VisualVerifierSettings(VerificationModel):
     # Live-call protocol: app-assembled observations, or the model-authored V06 payload.
     protocol: Literal["observation_first_v1", "full_payload_v06"]
     timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
-    max_response_bytes: StrictInt = Field(default=1_048_576, ge=1)
-    max_prompt_bytes: StrictInt = Field(default=294_912, ge=1)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_prompt_bytes: StrictInt = Field(ge=1)
     # No original-byte budget lives here: the bytes that count are the fitted transfer bytes,
     # bounded by the provider client after the transfer fit (``image_transfer``).
-    max_images: StrictInt = Field(default=66, ge=2)
+    max_images: StrictInt = Field(ge=2)
 
     @field_validator("verifier_provider_id", mode="before")
     @classmethod

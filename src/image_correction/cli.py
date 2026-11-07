@@ -106,6 +106,7 @@ from .model_artifacts import (
     DownloadPolicy,
     GitHubReleaseDownloader,
     HuggingFaceHubDownloader,
+    OfflineArtifactDownloader,
     RuntimeArchitecture,
     RuntimeOperatingSystem,
     approved_qwen_manifest,
@@ -782,6 +783,8 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
             secret_loader=SecretLoader(resolved.project_paths) if args.use_hf_token else None,
             stale_lock_seconds=stale_lock_seconds,
             lock_timeout_seconds=lock_timeout_seconds,
+            lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
+            max_extracted_bytes=setup.bootstrap_max_extracted_bytes if setup is not None else None,
         ).ensure(qwen_manifest)
 
         target = _target_platform(resolved)
@@ -811,11 +814,22 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
                 )
             verified_runtime = ArtifactBootstrapper(
                 resolved.project_paths,
-                GitHubReleaseDownloader(vision.runtime_release),
+                (
+                    GitHubReleaseDownloader(
+                        vision.runtime_release,
+                        timeout_seconds=resolved.settings.require_model_setup().release_download_timeout_seconds,
+                    )
+                    if args.download
+                    else OfflineArtifactDownloader()
+                ),
                 policy=DownloadPolicy(enabled=bool(args.download)),
                 target_platform=target,
                 stale_lock_seconds=stale_lock_seconds,
                 lock_timeout_seconds=lock_timeout_seconds,
+                lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
+                max_extracted_bytes=setup.bootstrap_max_extracted_bytes
+                if setup is not None
+                else None,
             ).ensure(runtime_manifest)
             runtime_evidence = {
                 "mode": "release_archive",
@@ -938,6 +952,8 @@ def _sam3_bootstrap(args: argparse.Namespace) -> int:
             lock_timeout_seconds=(
                 setup.bootstrap_lock_timeout_seconds if setup is not None else None
             ),
+            lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
+            max_extracted_bytes=setup.bootstrap_max_extracted_bytes if setup is not None else None,
         ).ensure(manifest)
     except (
         ArtifactBootstrapError,
@@ -1008,6 +1024,8 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
             lock_timeout_seconds=(
                 setup.bootstrap_lock_timeout_seconds if setup is not None else None
             ),
+            lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
+            max_extracted_bytes=setup.bootstrap_max_extracted_bytes if setup is not None else None,
         )
     except (
         ConfigurationError,
@@ -1236,6 +1254,12 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
                     ),
                     stale_lock_seconds=setup.bootstrap_stale_lock_seconds,
                     lock_timeout_seconds=setup.bootstrap_lock_timeout_seconds,
+                    lock_poll_seconds=setup.bootstrap_lock_poll_seconds
+                    if setup is not None
+                    else None,
+                    max_extracted_bytes=setup.bootstrap_max_extracted_bytes
+                    if setup is not None
+                    else None,
                 )
             else:
                 verify_flux2_artifact_bundle(
@@ -1282,6 +1306,12 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
                     token_path=(setup.hf_token_file if args.use_hf_token else None),
                     stale_lock_seconds=setup.bootstrap_stale_lock_seconds,
                     lock_timeout_seconds=setup.bootstrap_lock_timeout_seconds,
+                    lock_poll_seconds=setup.bootstrap_lock_poll_seconds
+                    if setup is not None
+                    else None,
+                    max_extracted_bytes=setup.bootstrap_max_extracted_bytes
+                    if setup is not None
+                    else None,
                 )
             else:
                 verify_sdxl_inpaint_snapshot(

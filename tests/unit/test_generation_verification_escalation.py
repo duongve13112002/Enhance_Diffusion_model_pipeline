@@ -155,6 +155,9 @@ def claude_settings() -> VisualVerifierSettings:
         verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
         protocol="observation_first_v1",
         timeout_seconds=60.0,
+        max_response_bytes=1048576,
+        max_prompt_bytes=294912,
+        max_images=66,
     )
 
 

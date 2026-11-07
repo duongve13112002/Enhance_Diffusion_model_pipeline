@@ -72,6 +72,7 @@ from .editor_contracts import EditorCapabilities
 from .openai_images_editor import OpenAIImagesEditCapabilityEvidence
 from .outbound_tls import client_verify, resolve_ca_bundle
 from .paths import ProjectPaths
+from .qualification_settings import QualificationCriteria, qualification_from_runtime
 from .qwen_client import validate_base_url
 from .safe_artifact_io import read_bounded_project_file
 from .secrets import SecretLoadError
@@ -177,6 +178,7 @@ _GPU_LEASE_CONFIG_KEYS: Final = ("mode", "lease_timeout_seconds", "slot_gpu_ids"
 # other CLI commands, services and routes); ``tests/unit/test_evidence_hash_scopes.py``
 # checks that the list equals that closure.
 MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
+    "qualification_settings.py",
     "flux2_image_backend.py",
     "flux2_operations.py",
     "image_generation.py",
@@ -612,7 +614,12 @@ GLOBAL_EDIT_IMPLEMENTATION_FILES: Final = tuple(
     # The driver parses its own report through the shared depth guard, which the
     # capacity-one files already hash; naming it keeps the scope's static-caller check honest.
     dict.fromkeys(
-        ("flux2_global_edit_qualification.py", "json_depth.py", *CAPACITY_ONE_IMPLEMENTATION_FILES)
+        (
+            "qualification_settings.py",
+            "flux2_global_edit_qualification.py",
+            "json_depth.py",
+            *CAPACITY_ONE_IMPLEMENTATION_FILES,
+        )
     )
 )
 GLOBAL_EDIT_REPORT_KIND: Final = ServedReportKind(
@@ -1100,6 +1107,7 @@ def validate_loopback_external_served_report(
     if evidence.managed_listener_budget != managed_listener_budget(listener):
         raise ServedReportError("its recorded listener budget differs from the evidence")
     return validate_served_report(
+        qualification=qualification_from_runtime(resolved),
         project_paths=resolved.project_paths,
         evidence_path=evidence_path,
         evidence=evidence,
@@ -1113,6 +1121,7 @@ def validate_loopback_external_served_report(
 
 def validate_served_report(
     *,
+    qualification: QualificationCriteria,
     project_paths: ProjectPaths,
     evidence_path: Path,
     evidence: OpenAIImagesEditCapabilityEvidence,
@@ -1148,6 +1157,12 @@ def validate_served_report(
     _require_current_files(report, kind)
     _require_current_runtime(report)
     _require_route_identity(report, editor, service_id, binding, test_mode=test_mode)
+    try:
+        recorded_criteria = QualificationCriteria.model_validate(report.get("qualification"))
+    except ValueError:
+        raise ServedReportError("its qualification criteria are missing or invalid") from None
+    if recorded_criteria != qualification:
+        raise ServedReportError("its qualification criteria differ from the configured profile")
     mixed_required = (
         kind.listener_mode == "micro_batch"
         and kind != GLOBAL_EDIT_REPORT_KIND

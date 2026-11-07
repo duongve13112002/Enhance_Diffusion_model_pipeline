@@ -37,6 +37,7 @@ from image_correction.config import (
 from image_correction.endpoint_settings import set_section_url
 from image_correction.secrets import SecretLoadError
 from image_correction.service_boundary import load_inbound_security, wrap_inbound_app
+from tests.support.qualification import TEST_QUALIFICATION
 
 PROFILES = {
     "vlm": "vlm.example.yaml",
@@ -330,6 +331,9 @@ def test_nullable_hf_token_requires_explicit_path_before_authenticated_bootstrap
         hf_token_file=None,
         bootstrap_stale_lock_seconds=3600.0,
         bootstrap_lock_timeout_seconds=30.0,
+        bootstrap_lock_poll_seconds=0.1,
+        bootstrap_max_extracted_bytes=4294967296,
+        release_download_timeout_seconds=600.0,
     )
     _require_hf_token_path(setup, False)
     with pytest.raises(ConfigurationError, match="token path"):
@@ -514,6 +518,7 @@ def test_served_report_refuses_missing_test_identity(
             binding=object(),  # type: ignore[arg-type]
             listener=resolved.settings.editor.local,
             credential_context=resolved,
+            qualification=TEST_QUALIFICATION,
         )
 
 

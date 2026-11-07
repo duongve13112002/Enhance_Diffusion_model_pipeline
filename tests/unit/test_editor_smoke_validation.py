@@ -25,6 +25,7 @@ from image_correction.editor_smoke import (
     SdxlRuntimeIdentity,
 )
 from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
+from tests.support.qualification import TEST_QUALIFICATION
 
 
 def runtime_payload(**updates: object) -> dict[str, object]:
@@ -209,23 +210,32 @@ def test_resource_helpers_require_matching_topology_and_track_each_device_peak()
     assert smoke._resources_returned(
         baseline,
         (board_sample(index=0, used=101), board_sample(index=1, used=201)),
+        qualification=TEST_QUALIFICATION,
     )
-    assert not smoke._resources_returned(baseline, (board_sample(index=0),))
+    assert not smoke._resources_returned(
+        baseline,
+        (board_sample(index=0),),
+        qualification=TEST_QUALIFICATION,
+    )
     assert not smoke._resources_returned(
         baseline,
         (board_sample(index=0, name="wrong"), board_sample(index=1, used=200)),
+        qualification=TEST_QUALIFICATION,
     )
     assert not smoke._resources_returned(
         baseline,
         (board_sample(index=0, driver="wrong"), board_sample(index=1, used=200)),
+        qualification=TEST_QUALIFICATION,
     )
     assert not smoke._resources_returned(
         baseline,
         (board_sample(index=0, total=1), board_sample(index=1, used=200)),
+        qualification=TEST_QUALIFICATION,
     )
     assert not smoke._resources_returned(
         baseline,
         (board_sample(index=0, used=1_000), board_sample(index=1, used=200)),
+        qualification=TEST_QUALIFICATION,
     )
     samples = (
         (board_sample(index=1, used=2),),
@@ -304,6 +314,7 @@ def test_qualification_child_executes_exact_four_call_contract_without_model(
         masks=masks,
         prompt="Perform the bounded qualification edit.",
         timeout_seconds=10.0,
+        qualification=TEST_QUALIFICATION,
     )
     launch = runs / "launch.json"
     smoke._write_new_json(launch, smoke._launch_payload(plan))

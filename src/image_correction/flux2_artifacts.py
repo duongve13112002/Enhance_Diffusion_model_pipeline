@@ -128,6 +128,8 @@ def bootstrap_flux2_artifact_bundle(
     secret_loader: SecretLoader | None = None,
     stale_lock_seconds: float | None = None,
     lock_timeout_seconds: float | None = None,
+    lock_poll_seconds: float | None = None,
+    max_extracted_bytes: int | None = None,
 ) -> Flux2ArtifactBundle:
     """Acquire only the exact allowlist when an explicit setup command permits it.
 
@@ -164,6 +166,8 @@ def bootstrap_flux2_artifact_bundle(
             secret_loader=secret_loader if use_hf_token else None,
             stale_lock_seconds=stale_lock_seconds,
             lock_timeout_seconds=lock_timeout_seconds,
+            lock_poll_seconds=lock_poll_seconds,
+            max_extracted_bytes=max_extracted_bytes,
         ).ensure(manifest)
         for manifest in manifests
     )

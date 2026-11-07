@@ -25,8 +25,6 @@
     "review-by-default": "an omitted placement approval keeps the human review; omission can only make the service refuse more, never accept more (CLAUDE.md section 10)",
     "request-schema-default": "documented default of a field of the versioned request schema (contracts/DATA_MODEL.md: semantic is the request default; the deployment value is the required profile key policy.preservation_mode and the job records which of the two applied); making the wire field required would refuse every versioned request that omits it",
     "dump-omission-default": "the model dump drops runtime_default so the hashes of stored capability documents stay valid, and an omitted key can only come from such a stored document; a profile never relies on it (the profile route classes refuse a qwen_prompt_contract without the key)",
-    "bootstrap-default": "default of the artifact bootstrap tool (download timeout, lock poll interval, extraction size); no profile key carries it, so adding one is a schema change over every profile (G9b residual, counted)",
-    "live-default": "default the local-vision verifier path really uses because no profile key carries the value (prompt bytes, image count, response bytes); needs a vision profile key (G9b residual, counted)",
     "fail-closed-restrict": "the value is the stricter of the choices (a human reviews a placement, a size change is refused); omission can only make the service refuse more, never accept more (CLAUDE.md section 10: an unverifiable result never passes)"
   },
   "rows": [
@@ -92,9 +90,6 @@
     {"key": "field-default::image_correction/global_edits.py::AutomaticGlobalRegionApproval::approval_source", "class": "protocol-bound", "reason": "record-state", "default": "'automatic'"},
     {"key": "field-default::image_correction/image_references.py::ImageReadingEvidence::version", "class": "protocol-bound", "reason": "wire-constant", "default": "'image-reading-v1'"},
     {"key": "field-default::image_correction/knowledge_production.py::_ProductionState::state", "class": "protocol-bound", "reason": "record-state", "default": "'idle'"},
-    {"key": "field-default::image_correction/model_artifacts.py::GitHubReleaseDownloader::timeout_seconds", "class": "defect", "reason": "bootstrap-default", "default": "600.0"},
-    {"key": "field-default::image_correction/model_artifacts.py::ArtifactBootstrapper::lock_poll_seconds", "class": "defect", "reason": "bootstrap-default", "default": "0.1"},
-    {"key": "field-default::image_correction/model_artifacts.py::ArtifactBootstrapper::max_extracted_bytes", "class": "defect", "reason": "bootstrap-default", "default": "4 * 1024 * 1024 * 1024"},
     {"key": "field-default::image_correction/prompts.py::PromptEnvelope::parser_name", "class": "artifact-bound", "reason": "artifact-identity", "default": "'image_correction.safe_prompt_parser'"},
     {"key": "field-default::image_correction/prompts.py::PromptParseLimits::max_characters", "class": "protocol-bound", "reason": "parser-bound", "default": "65536"},
     {"key": "field-default::image_correction/prompts.py::PromptParseLimits::max_utf8_bytes", "class": "protocol-bound", "reason": "parser-bound", "default": "262144"},
@@ -126,9 +121,6 @@
     {"key": "field-default::image_correction/sprint4_evaluation.py::LunaEvaluationBundle::prompt_revision", "class": "protocol-bound", "reason": "record-state", "default": "'V06'"},
     {"key": "field-default::image_correction/test_ui/runs.py::RunRecord::state", "class": "protocol-bound", "reason": "record-state", "default": "'running'"},
     {"key": "field-default::image_correction/visual_composition.py::_ParsedVisualContext::prompt_revision", "class": "protocol-bound", "reason": "record-state", "default": "'V06'"},
-    {"key": "field-default::image_correction/visual_verifier.py::VisualVerifierSettings::max_response_bytes", "class": "defect", "reason": "live-default", "default": "1048576"},
-    {"key": "field-default::image_correction/visual_verifier.py::VisualVerifierSettings::max_prompt_bytes", "class": "defect", "reason": "live-default", "default": "294912"},
-    {"key": "field-default::image_correction/visual_verifier.py::VisualVerifierSettings::max_images", "class": "defect", "reason": "live-default", "default": "66"},
     {"key": "field-default::image_correction/vlm_prompts.py::PromptBudget::max_system_bytes", "class": "protocol-bound", "reason": "payload-bound", "default": "32768"},
     {"key": "field-default::image_correction/vlm_prompts.py::PromptBudget::max_user_bytes", "class": "protocol-bound", "reason": "payload-bound", "default": "262144"},
     {"key": "field-default::image_correction/vlm_prompts.py::PromptBudget::max_total_bytes", "class": "protocol-bound", "reason": "payload-bound", "default": "294912"}

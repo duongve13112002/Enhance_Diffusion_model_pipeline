@@ -428,30 +428,84 @@ def test_ladder_matches_the_documented_example() -> None:
     ]
 
 
-def test_the_words_style_spells_numbers_from_the_plans_own_table() -> None:
-    # The script holds no number word: any language's spelling is plan data, digits beyond it.
-    table = gen.ClaimForm.model_validate(
-        {**example_document()["claim_forms"]["en"], "number_words": ["nil", "uno", "duo"]}
+def test_word_numerals_are_explicit_case_records_in_any_language() -> None:
+    spec = _spec(
+        numerals="words",
+        claim_kinds=["total"],
+        claim_numerals=[
+            {"value": 2, "quote": "duo"},
+            {"value": 3, "quote": "три"},
+            {"value": 4, "quote": "四"},
+        ],
     )
-    ladder = gen.claim_ladder(_spec(numerals="words", claim_kinds=["total"]), {"en": table}, 2, 3)
-    assert [item.text for item in ladder] == ["duo cups", "3 cups", "4 cups"]
-    digits = gen.claim_ladder(_spec(claim_kinds=["total"]), {"en": table}, 2, 3)
-    assert [item.text for item in digits] == ["2 cups", "3 cups", "4 cups"]
+    ladder = gen.claim_ladder(spec, forms(), 2, 3)
+    assert [item.text for item in ladder] == ["duo cups", "три cups", "四 cups"]
+    assert [item.expected_total for item in ladder] == [2, 3, 4]
 
 
-def test_a_words_case_needs_its_language_to_state_a_number_table() -> None:
-    # The example plan has `numerals: words` cases, so dropping the English table must be refused.
+def test_a_words_case_needs_exact_numeric_records_instead_of_a_dictionary() -> None:
     document = example_document()
-    del document["claim_forms"]["en"]["number_words"]
-    with pytest.raises(ValueError, match="no number_words table"):
+    case = next(
+        image["case"]
+        for cycle in document["cycles"]
+        for image in cycle["images"]
+        if image["case"]["numerals"] == "words"
+    )
+    del case["claim_numerals"]
+    with pytest.raises(ValueError, match="explicit claim_numerals"):
         gen.Plan.model_validate(document)
-
-
-@pytest.mark.parametrize("words", [[], [""], [" one"], ["{n}"], ["a}"]])
-def test_a_number_table_is_refused_when_empty_blank_untrimmed_or_braced(words: list[str]) -> None:
-    form = {**example_document()["claim_forms"]["en"], "number_words": words}
-    with pytest.raises(ValueError):
+    form = {**example_document()["claim_forms"]["en"], "number_words": ["zero", "one"]}
+    with pytest.raises(ValueError, match="Extra inputs"):
         gen.ClaimForm.model_validate(form)
+
+
+@pytest.mark.parametrize("quote", ["", " one", "one ", "{n}", "a}"])
+def test_a_claim_numeral_quote_is_exact_and_not_a_template(quote: str) -> None:
+    with pytest.raises(ValueError):
+        gen.ClaimNumeral(value=2, quote=quote)
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [],
+        [{"value": 9, "quote": "two"}],
+        [{"value": 2, "quote": "two"}, {"value": 3, "quote": "three"}],
+        [
+            {"value": 2, "quote": "two"},
+            {"value": 3, "quote": "three"},
+            {"value": 4, "quote": "four"},
+            {"value": 5, "quote": "five"},
+        ],
+    ],
+)
+def test_claim_numeral_bindings_refuse_missing_wrong_or_unused_records(records: list[Any]) -> None:
+    spec = _spec(numerals="words", claim_kinds=["total"], claim_numerals=records)
+    with pytest.raises(ValueError, match="claim_numerals"):
+        gen.claim_ladder(spec, forms(), 2, 3)
+
+
+@given(index=st.integers(0, 2), delta=st.integers(1, 100))
+def test_property_each_authored_span_binds_its_own_numeric_value(index: int, delta: int) -> None:
+    records = [
+        {"value": value, "quote": quote}
+        for value, quote in zip((2, 3, 4), ("甲", "β", "Ж"), strict=True)
+    ]
+    records[index]["value"] = (2, 3, 4)[index] + delta
+    spec = _spec(numerals="words", claim_kinds=["total"], claim_numerals=records)
+    with pytest.raises(ValueError, match="bind each claim"):
+        gen.claim_ladder(spec, forms(), 2, 3)
+
+
+def _model_numerals(spec: Any, source: int, target: int) -> Any:
+    if spec.numerals != "words":
+        return spec
+    digits = spec.model_copy(update={"numerals": "digits", "claim_numerals": None})
+    records = []
+    for item in gen.claim_ladder(digits, forms(), source, target):
+        value = item.expected_total if item.kind == "total" else abs(item.expected_total - source)
+        records.append(gen.ClaimNumeral(value=value, quote=f"spoken-{value}"))
+    return spec.model_copy(update={"claim_numerals": tuple(records)})
 
 
 def test_ladder_edges() -> None:
@@ -460,7 +514,20 @@ def test_ladder_edges() -> None:
     zero_source = gen.claim_ladder(_spec(), forms(), 0, 4)
     assert all(item.kind == "total" for item in zero_source)
     assert gen.claim_ladder(_spec(claim_kinds=["relative"]), forms(), 0, 4) == ()
-    words = gen.claim_ladder(_spec(numerals="words", claim_kinds=["total"]), forms(), 1, 2)
+    words = gen.claim_ladder(
+        _spec(
+            numerals="words",
+            claim_kinds=["total"],
+            claim_numerals=[
+                {"value": 1, "quote": "one"},
+                {"value": 2, "quote": "two"},
+                {"value": 3, "quote": "three"},
+            ],
+        ),
+        forms(),
+        1,
+        2,
+    )
     assert [item.text for item in words] == ["one cups", "two cups", "three cups"]
     top = gen.claim_ladder(_spec(claim_kinds=["total"]), forms(), 1, 999)
     assert [item.expected_total for item in top] == [998, 999]
@@ -489,7 +556,9 @@ def test_every_ladder_claim_reads_back_as_the_ladder_intends(
         entity=_NOUNS[language],
         numerals="words" if words and language == "en" else "digits",
     )
-    for item in gen.claim_ladder(spec, forms(), source, candidate):
+    for item in gen.claim_ladder(
+        _model_numerals(spec, source, candidate), forms(), source, candidate
+    ):
         assert registered(item, spec.entity, source) == (item.kind, item.expected_total)
         if item.kind == "relative":
             assert item.expected_total != source
@@ -498,7 +567,9 @@ def test_every_ladder_claim_reads_back_as_the_ladder_intends(
 @given(candidate=st.integers(0, 40), source=st.integers(1, 40))
 def test_japanese_ladder_is_relative_only_and_readable(candidate: int, source: int) -> None:
     spec = _spec(language="ja", entity="コップ", claim_kinds=["relative"])
-    for item in gen.claim_ladder(spec, forms(), source, candidate):
+    for item in gen.claim_ladder(
+        _model_numerals(spec, source, candidate), forms(), source, candidate
+    ):
         assert item.kind == "relative"
         assert registered(item, spec.entity, source) == ("relative", item.expected_total)
 
@@ -1884,7 +1955,15 @@ def test_the_ladder_quotes_the_case_entity_for_every_numeral() -> None:
     # No grammar reads a claim, so no singular form is derived: the entity is quoted as registered.
     texts = [item.text for item in gen.claim_ladder(_spec(), forms(), 3, 1)]
     assert texts == ["1 cups", "2 cups", "remove 2 cups", "remove 1 cups"]
-    words = _spec(numerals="words", claim_kinds=["total"])
+    words = _spec(
+        numerals="words",
+        claim_kinds=["total"],
+        claim_numerals=[
+            {"value": 1, "quote": "one"},
+            {"value": 2, "quote": "two"},
+            {"value": 3, "quote": "three"},
+        ],
+    )
     assert [item.text for item in gen.claim_ladder(words, forms(), 1, 2)] == [
         "one cups",
         "two cups",
@@ -1907,7 +1986,9 @@ def test_every_ladder_claim_registers_as_the_ladder_intends(
     source: int, candidate: int, words: bool
 ) -> None:
     spec = _spec(numerals="words" if words else "digits")
-    for item in gen.claim_ladder(spec, forms(), source, candidate):
+    for item in gen.claim_ladder(
+        _model_numerals(spec, source, candidate), forms(), source, candidate
+    ):
         assert registered(item, spec.entity, source) == (item.kind, item.expected_total)
 
 

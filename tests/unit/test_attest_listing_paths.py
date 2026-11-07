@@ -355,6 +355,6 @@ def test_writing_claude_into_the_list_moves_a_stack_by_that_one_leaf_only(
     # 7bb6770e... on the T-GEMINI-EDIT branch, before T-RETRIEVAL-UNTRUSTED joined it.
     # Decision 540 moved it to 58cd75e5... by the per-role inference table and the 16384 cap alone
     # (the same reversal as test_call_limit_null reproduces 7c077693... exactly).
-    previous = "0a915554ad6d4b80637f304f961f900eb92325aa7484edebd618a97a03d6b8c4"
+    previous = "135178b4a4d5c630f52100cd82c66ae6ae315c3dc9a2439bb04c474db69499ac"
     expected = previous if stack is None else pins.RESOLVED_STACK_SHA256[stack]
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == expected

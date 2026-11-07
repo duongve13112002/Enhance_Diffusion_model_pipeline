@@ -99,6 +99,7 @@ from .openai_images_editor import (
     ManagedListenerBudget,
     OpenAIImagesEditCapabilityEvidence,
 )
+from .qualification_settings import QualificationCriteria
 
 # Protocol-bound identities of this driver's report and summary.
 REPORT_SCHEMA_VERSION: Final = GLOBAL_EDIT_REPORT_SCHEMA_VERSION
@@ -248,6 +249,7 @@ def exercise_global_edit_endpoint(
     probe: EndpointProbe,
     output: Path,
     *,
+    qualification: QualificationCriteria,
     fetch: Callable[[], dict[str, Any]],
     check_alive: Callable[[], None] = lambda: None,
     case_scope: CaseScope = _no_case_scope,
@@ -297,7 +299,11 @@ def exercise_global_edit_endpoint(
             references=(),
             fetch=fetch,
         )
-    require_candidate(probe, metrics)
+    require_candidate(
+        probe,
+        metrics,
+        qualification=qualification,
+    )
     case["candidate_check_passed"] = True
     result.service_info_after = fetch()
     return result

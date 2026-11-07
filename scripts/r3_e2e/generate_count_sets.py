@@ -178,19 +178,11 @@ class Defaults(_Model):
 
 
 class ClaimForm(_Model):
-    """One language's claim templates; ``{n}`` is the numeral and ``{noun}`` the case entity.
-
-    ``number_words`` is the plan's own spelling of the numbers 0, 1, 2, ... in this language, for
-    the cases whose ``numerals`` is ``words`` (a value beyond the table is written in digits).
-    The script holds no number word of any language.
-    """
+    """Artifact-authored claim templates; no spelling or grammar is inferred."""
 
     total: StrictStr | None
     add: StrictStr
     remove: StrictStr
-    number_words: Annotated[tuple[StrictStr, ...], Field(min_length=1, max_length=1000)] | None = (
-        None
-    )
 
     @model_validator(mode="after")
     def require_placeholders(self) -> Self:
@@ -200,9 +192,6 @@ class ClaimForm(_Model):
                 continue
             if text.count("{n}") != 1 or text.count("{noun}") != 1 or text != text.strip():
                 raise ValueError(f"form {name} needs exactly one {{n}} and one {{noun}}")
-        for word in self.number_words or ():
-            if not word or word != word.strip() or "{" in word or "}" in word:
-                raise ValueError("number_words entries are trimmed, non-empty and without braces")
         return self
 
 
@@ -211,12 +200,31 @@ Noun = Annotated[
 ]
 
 
+class ClaimNumeral(_Model):
+    """One artifact/model-authored numeric span, bound to this claim's structured value.
+
+    This record is evidence supplied with one case, never a language spelling dictionary.
+    Its semantic correctness needs the labelled-set review; source validates only structure.
+    """
+
+    value: Annotated[StrictInt, Field(ge=1, le=COUNT_VALUE_MAX)]
+    quote: Annotated[StrictStr, Field(min_length=1, max_length=256)]
+
+    @field_validator("quote")
+    @classmethod
+    def require_exact_quote(cls, value: str) -> str:
+        if value != value.strip() or "{" in value or "}" in value:
+            raise ValueError("claim numeral quote must be exact, trimmed and without braces")
+        return value
+
+
 class CaseSpec(_Model):
     """The claims of the case whose CANDIDATE is one image (the SOURCE is the previous image)."""
 
     language: StrictStr
     entity: Noun
     numerals: Literal["digits", "words"]
+    claim_numerals: tuple[ClaimNumeral, ...] | None = None
     claim_kinds: Annotated[tuple[Kind, ...], Field(min_length=1, max_length=2)]
     claims: Annotated[tuple[StrictStr, ...], Field(min_length=1, max_length=16)]
 
@@ -372,14 +380,6 @@ def plan_cases(plan: Plan) -> tuple[CasePlan, ...]:
     )
 
 
-def numeral(value: int, words: Sequence[str] | None) -> str:
-    """The numeral text of a claim: the plan's spelling of ``value`` if it has one, else digits."""
-
-    if words is not None and value < len(words):
-        return words[value]
-    return str(value)
-
-
 @dataclass(frozen=True, slots=True)
 class LadderClaim:
     text: str
@@ -403,12 +403,22 @@ def claim_ladder(
         if 1 <= value <= COUNT_VALUE_MAX
     ]
     claims: list[LadderClaim] = []
+    if spec.numerals == "words" and spec.claim_numerals is None:
+        raise ValueError("a words case requires explicit claim_numerals records")
+    if spec.numerals == "digits" and spec.claim_numerals is not None:
+        raise ValueError("a digits case takes no claim_numerals records")
+    authored = iter(spec.claim_numerals or ())
 
     def render(template: str, value: int) -> str:
         # The claim quotes the case entity as registered (``registered_label``): no singular
         # form is derived, since no grammar reads a claim any more (decisions 576, 577).
-        spelled = form.number_words if spec.numerals == "words" else None
-        return template.replace("{n}", numeral(value, spelled)).replace("{noun}", spec.entity)
+        numeral_text = str(value)
+        if spec.numerals == "words":
+            record = next(authored, None)
+            if record is None or record.value != value:
+                raise ValueError("claim_numerals must bind each claim's structured value in order")
+            numeral_text = record.quote
+        return template.replace("{n}", numeral_text).replace("{noun}", spec.entity)
 
     if "total" in spec.claim_kinds and form.total is not None:
         claims.extend(LadderClaim(render(form.total, value), "total", value) for value in totals)
@@ -420,6 +430,8 @@ def claim_ladder(
             claims.append(
                 LadderClaim(render(template, abs(value - source_count)), "relative", value)
             )
+    if next(authored, None) is not None:
+        raise ValueError("claim_numerals has unused records")
     return tuple(claims)
 
 
@@ -429,8 +441,6 @@ def _validate_case(case: CasePlan, forms: Mapping[str, ClaimForm]) -> None:
         raise ValueError(f"case {case.case_id}: no claim forms for language {spec.language}")
     if "total" in spec.claim_kinds and forms[spec.language].total is None:
         raise ValueError(f"case {case.case_id}: {spec.language} has no total claim form")
-    if spec.numerals == "words" and forms[spec.language].number_words is None:
-        raise ValueError(f"case {case.case_id}: {spec.language} has no number_words table")
     planned = tuple(
         item.text
         for item in claim_ladder(

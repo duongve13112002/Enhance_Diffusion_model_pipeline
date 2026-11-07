@@ -121,30 +121,30 @@ PRE_BLOCK_DIGESTS = {
     # test_auto_reference_off_golden, FOLD_CHECK_PREVIOUS). The two branches pinned their own
     # trees; these are the combined values (dev was 0051bbf9... without the fold leaf and
     # f307d16f... on the fold-risks branch).
-    "configs/dev.yaml": "5148dea9038fd77e691aed3eb83bb799fead539ee482654cc3f9e51453b7cea9",
+    "configs/dev.yaml": "dfc33b1a9e8c7fa9a82b3a3a39008b84c546013e538def25531c9a43187c1d17",
     # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
     # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
-    "configs/linux-h200.yaml": "217d7f769e5c252de1a1ec5d0eb21847bbfa845d8ea5ba1f01b3ce522d58195c",
+    "configs/linux-h200.yaml": "ecaebd05bb1dffe4858e78496b19438342ed31b5732124062ecf448db9236002",
     "configs/services/correction.example.yaml": (
-        "f6d1da0738e1d6599c81650059b7bc8c7be4557c62ca100f47389621270b5d15"
+        "b39549501d98cf5409db697116be9cbea616fa3bf9cb50bbb6a4a97eb245c288"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "9eaa72299354210386bf5e28c77c6b6891b98eefc356005aec4a41ed3d66a8f0"
+        "868791bfd8b4fcc1e278e8e7becb882cb890842e5bbb6d5bc182891395c6ad89"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "50eb7be98b049d5d9f53175e9a19717e4ed6f72a44d52e784049ab1912c9b687"
+        "807f7681f090c30529d068a865f4929e00abd330088eca9a0e6bb81044417308"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "6cf1cee4c5904920551c31f941fb9e45f6fc7816b69d3b9eea7d2fee41e0dcdc"
+        "fa677e3115a3fd07633a6558c05eaaeb9ae04deb96c9516f62c5aed49716bfd3"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "7ffd43532b171afddcdea456ef135c622ac35e09ad757f0b310c284553b9a7e2"
+        "22ce4a9bc24cd990f6bea09f82497eb0510156d33c539fbb301f8d8a0be08a31"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "01b436ca7b21d5384e4f497b928f460bab737127a59cbbc8f56e9ee3ecacb928"
+        "60b46199476d7377473b9daec672834888178ee7a24865110f6db41f7da207e0"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "36f934b4024c11cbdae7b979d25f514bf852af9d64fc066291f2f9fea7ccae62"
+        "130ad164e33b1640c6bcfcf61d59c65bb0f96d9019d4c9e516e6b5f87d2f5502"
     ),
 }
 OFF = {"enabled": False, "factor": None, "per_side_cap_px": None, "keep_aspect": None}

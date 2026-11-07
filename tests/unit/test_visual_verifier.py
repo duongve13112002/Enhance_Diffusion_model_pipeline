@@ -154,6 +154,9 @@ def verifier(
             independence_scope="model",
             protocol="full_payload_v06",
             verifier_model_id="qwen-model",
+            max_response_bytes=1048576,
+            max_prompt_bytes=294912,
+            max_images=66,
         ),
         transport,
     )
@@ -255,6 +258,8 @@ async def test_string_json_is_bounded_and_validated() -> None:
         protocol="full_payload_v06",
         verifier_model_id="qwen-model",
         max_response_bytes=8,
+        max_prompt_bytes=294912,
+        max_images=66,
     )
     with pytest.raises(VisualVerifierError) as error:
         await verifier(RecordingTransport(raw), settings=small).verify_live(request)
@@ -270,6 +275,9 @@ async def test_timeout_is_redacted_and_cancellation_propagates() -> None:
         protocol="full_payload_v06",
         verifier_model_id="qwen-model",
         timeout_seconds=0.01,
+        max_response_bytes=1048576,
+        max_prompt_bytes=294912,
+        max_images=66,
     )
     with pytest.raises(VisualVerifierError) as error:
         await verifier(
@@ -294,6 +302,9 @@ async def test_timeout_is_redacted_and_cancellation_propagates() -> None:
                 independence_scope="model",
                 protocol="full_payload_v06",
                 verifier_model_id="qwen-model",
+                max_response_bytes=1048576,
+                max_prompt_bytes=294912,
+                max_images=66,
             ),
             waiting,
         ).verify_live(request)

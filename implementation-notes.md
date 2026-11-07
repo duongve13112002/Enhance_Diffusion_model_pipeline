@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## LMF completion G9c (2026-11-08)
+
+R-261/R-255: required operational budgets and report-bound qualification criteria replace hidden defaults; structural claim records and Unicode readability replace language-specific admission/spelling. The narrow dictionary/config-table approach was dropped under S27. See [settings and contracts](docs/note/R3-lmf-completion-settings.md) and [G9c evidence](tasks/R3_LANG_MODEL_FIRST_TASK.md). Digest pins remain PM-owned.
+
 ## R3-SEMANTIC-DEFAULT a1 (2026-10-09)
 
 Implemented decisions 187/195/198b with the spec PM corrections and the PM scope answer: reusable M6 region approval only, no automatic plan admission or independence changes. Typed GLOBAL kind/operation represent GL/scene-wide scope; local/unresolved/cyclic dependency chains count as scope bindings; global-only dependencies are allowed. See [source findings and integration contract](docs/note/R3-semantic-default.md) and [audit/checks](tasks/R3_SEMANTIC_DEFAULT_TASK.md). Historical gate/replay bytes preserved through explicit test policies/provider identity. No live/release qualification claimed. G-03/R-058/R-027 follow-up implements decision 153b: complete per-pair object counts, protected identity and layout are required for global automatic pass; missing evidence completes unverified. The same note owns the contract, research limitations and AUTO-MODE integration.

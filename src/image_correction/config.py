@@ -167,6 +167,7 @@ from .preservation_calibration import (
     verify_pre_registration,
 )
 from .preservation_metric import PreservationMetricParameters
+from .qualification_settings import QualificationCriteria
 from .qwen_prompt_contract import (
     QwenPromptContract,
     require_supported_condition_transport,
@@ -1127,6 +1128,9 @@ class ModelSetupSettings(FrozenConfigModel):
     # QA P3-9: how long one acquisition waits for another holder of the same artifact
     # lock before failing closed. Explicit in every profile that declares model_setup.
     bootstrap_lock_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    bootstrap_lock_poll_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    bootstrap_max_extracted_bytes: StrictInt = Field(ge=1)
+    release_download_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def download_requires_network_permission(self) -> ModelSetupSettings:
@@ -9588,10 +9592,11 @@ STANDALONE_OPTIONAL_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
                 "gemini",
                 "generation_pipeline",
                 "text_verification",
+                "qualification",
             }
         ),
         # The editor service hosts the Gemini editor, whose model must be approved.
-        "editor": frozenset({"gemini"}),
+        "editor": frozenset({"gemini", "qualification"}),
     }
 )
 
@@ -9735,12 +9740,8 @@ class PlacementPlanningSettings(FrozenConfigModel):
     max_box_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
     # Largest fraction of a non-protected object that a new footprint may cover.
     max_occlusion_fraction: StrictFloat = Field(ge=0.0, le=1.0)
-    # Smallest fraction of a footprint that must lie on its host for "on" and "in":
-    # planning applies it to the host box Qwen reports, support assembly to the host
-    # mask SAM finds. The lower bound is the safety floor
-    # ``observation_audit.MIN_HOST_SUPPORT_FRACTION`` (a unit test keeps them equal):
-    # less contact only grazes the host.
-    min_host_contact_fraction: StrictFloat = Field(ge=0.1, le=1.0)
+    # Configured minimum contact; its mathematical domain is (0, 1].
+    min_host_contact_fraction: StrictFloat = Field(gt=0.0, le=1.0)
     # R3-EXPLICIT-CONFIG (decision 314; was ``observation_audit.HOST_MATCH_MIN_IOU``,
     # decision 126): smallest IoU between a kept object's reported box and the anchor box
     # for that object to count as the host of an "on" or "in" relation (both boxes come
@@ -9961,6 +9962,9 @@ class VerificationSettings(FrozenConfigModel):
     # an empty list means nobody attests. A COUNT row still attests only through a bound
     # qualification report whatever this list says.
     attesting_providers: tuple[str, ...]
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_prompt_bytes: StrictInt = Field(ge=1)
+    max_images: StrictInt = Field(ge=2)
 
     @field_validator("provider_id", mode="before")
     @classmethod
@@ -11224,6 +11228,7 @@ class RuntimeSettings(FrozenConfigModel):
     paths: PathSettings = PathSettings()
     # Null when the profile acquires no model artifact (bootstrap commands refuse it).
     model_setup: ModelSetupSettings | None = None
+    qualification: QualificationCriteria | None = None
     vision: VisionSettings | None = None
     vlm: VlmSelectionSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     verification: VerificationSettings

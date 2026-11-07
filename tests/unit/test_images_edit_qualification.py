@@ -115,6 +115,7 @@ from image_correction.qwen21_editor import QWEN21_MODEL_ID
 from image_correction.resource_settings import ResourceSettings
 from image_correction.runtime_pins import DIFFUSERS_RUNTIME_LABEL
 from tests.config_factories import copy_gguf_package_manifests, make_editor_service_config
+from tests.support.qualification import TEST_QUALIFICATION
 from tests.support.resource_profiles import resource_block
 
 pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
@@ -370,7 +371,12 @@ def _exercise(
                 calls[0] += 1
                 return info if fetch_hook is None else fetch_hook(calls[0], info)
 
-            result = exercise_images_edit_endpoint(probe, tmp_path, fetch=fetch)
+            result = exercise_images_edit_endpoint(
+                probe,
+                tmp_path,
+                fetch=fetch,
+                qualification=TEST_QUALIFICATION,
+            )
     finally:
         managed.close()
     return result, record
@@ -797,14 +803,38 @@ def test_candidate_checks_follow_the_route_mask() -> None:
     solid = io.BytesIO()
     Image.new("RGB", (WIDTH, HEIGHT), OUTSIDE).save(solid, format="PNG")
     maskless = _probe("http://127.0.0.1:1", mask_encoding="none")
-    assert set(check_candidate(maskless, solid.getvalue())) == {"overall_mae"}
+    assert set(
+        check_candidate(
+            maskless,
+            solid.getvalue(),
+            qualification=TEST_QUALIFICATION,
+        )
+    ) == {"overall_mae"}
     native = _probe("http://127.0.0.1:1")
-    assert check_candidate(native, solid.getvalue())["outside_mae"] == 0.0
-    full = check_candidate(native, solid.getvalue(), full_mask=True)
+    assert (
+        check_candidate(
+            native,
+            solid.getvalue(),
+            qualification=TEST_QUALIFICATION,
+        )["outside_mae"]
+        == 0.0
+    )
+    full = check_candidate(
+        native,
+        solid.getvalue(),
+        full_mask=True,
+        qualification=TEST_QUALIFICATION,
+    )
     assert full["inside_mae"] == full["overall_mae"]
-    require_visible_edit({"overall_mae": 0.5})
+    require_visible_edit(
+        {"overall_mae": 0.5},
+        qualification=TEST_QUALIFICATION,
+    )
     with pytest.raises(ImagesEditQualificationError, match="did not change"):
-        require_visible_edit({"overall_mae": 0.49})
+        require_visible_edit(
+            {"overall_mae": 0.49},
+            qualification=TEST_QUALIFICATION,
+        )
     with Image.open(io.BytesIO(overflow_reference())) as tiny:
         assert (tiny.format, tiny.size) == ("PNG", (16, 16))
 
@@ -822,6 +852,7 @@ def test_exercise_refuses_a_service_that_is_not_fresh(tmp_path: Path) -> None:
                     _probe(base),
                     tmp_path,
                     fetch=lambda: fetch_service_info(f"{base}/v1", 5.0),
+                    qualification=TEST_QUALIFICATION,
                 )
     finally:
         managed.close()
@@ -860,6 +891,7 @@ def test_dead_owned_server_stops_the_exercise(tmp_path: Path) -> None:
                 tmp_path,
                 fetch=lambda: fetch_service_info(f"{base}/v1", 5.0),
                 check_alive=dead,
+                qualification=TEST_QUALIFICATION,
             )
     finally:
         managed.close()
@@ -1005,14 +1037,20 @@ def test_mask_locality_bounds_and_metrics() -> None:
     Image.new("RGB", (WIDTH, HEIGHT), OUTSIDE).save(solid, format="PNG")
     metrics = difference_metrics(source, solid.getvalue(), box)
     assert metrics["outside_mae"] == 0.0 and metrics["inside_mae"] > 50
-    require_mask_locality(metrics)
+    require_mask_locality(
+        metrics,
+        qualification=TEST_QUALIFICATION,
+    )
     for bad in (
         {"inside_mae": 0.1, "outside_mae": 0.0},  # the box did not change
         {"inside_mae": 40.0, "outside_mae": 20.0},  # outside exceeds its bound
         {"inside_mae": 5.0, "outside_mae": 6.0},  # inverted polarity
     ):
         with pytest.raises(ImagesEditQualificationError, match="local"):
-            require_mask_locality(bad)
+            require_mask_locality(
+                bad,
+                qualification=TEST_QUALIFICATION,
+            )
     tiny = io.BytesIO()
     Image.new("RGB", (8, 8)).save(tiny, format="PNG")
     with pytest.raises(ImagesEditQualificationError, match="geometry"):
@@ -1168,6 +1206,7 @@ def _plan(dev: Any, tmp_path: Path, port: int) -> ImagesEditQualificationPlan:
         teardown_timeout_seconds=1.0,
         gpu_ids=(0,),
         probe=_probe(f"http://127.0.0.1:{port}"),
+        qualification=TEST_QUALIFICATION,
     )
 
 
@@ -1737,7 +1776,7 @@ def test_plan_derives_every_bound_from_the_profile(dev, tmp_path: Path) -> None:
     [
         ({"concurrent_rounds": 0}, "round count"),
         ({"concurrent_rounds": 9}, "round count"),
-        ({"poll_milliseconds": 49}, "poll interval"),
+        ({"poll_milliseconds": 0}, "poll interval"),
         ({"seed": -1}, "seed"),
         ({"strength": None}, "strength"),
         ({"strength": 1.5}, "strength"),
@@ -2231,8 +2270,16 @@ def test_sampler_tracks_peaks_and_summarizes_cpu(monkeypatch) -> None:
     assert sampler.samples == 2
     summary = sampler.cpu_summary()
     assert summary["samples"] == len(sampler.cpu_percent)
-    assert driver._gpu_returned([_BOARD], [dict(_BOARD, memory_used_mib=0)])
-    assert not driver._gpu_returned([_BOARD], [dict(_BOARD, name="other")])
+    assert driver._gpu_returned(
+        [_BOARD],
+        [dict(_BOARD, memory_used_mib=0)],
+        qualification=TEST_QUALIFICATION,
+    )
+    assert not driver._gpu_returned(
+        [_BOARD],
+        [dict(_BOARD, name="other")],
+        qualification=TEST_QUALIFICATION,
+    )
     monkeypatch.setattr(driver, "_gpu_memory_snapshot", lambda ids: [])
     with pytest.raises(ImagesEditQualificationError, match="GPU sample"):
         driver._gpu_boards((0,))

@@ -167,12 +167,13 @@ def test_an_invalid_entry_is_refused_not_ignored(entries: dict[str, Any], match:
     refuse(payload, match)
 
 
-def test_the_map_is_bounded() -> None:
-    payload = dumped()
-    add_block(payload)["placement_mode_by_route"] = {
-        f"route-{index}": "boxes" for index in range(65)
-    }
-    refuse(payload, "route ID is invalid")
+def test_the_route_map_has_no_source_size_ceiling() -> None:
+    block = add_block(dumped())
+    block["placement_mode_by_route"].update({f"route-{index}": "boxes" for index in range(65)})
+    configured = AutomaticAddSettings.model_validate(block)
+    assert all(
+        configured.placement_mode_by_route[f"route-{index}"] == "boxes" for index in range(65)
+    )
 
 
 def test_the_block_deadline_is_checked_while_the_entry_is_inert() -> None:

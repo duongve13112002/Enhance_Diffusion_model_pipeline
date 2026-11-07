@@ -70,7 +70,6 @@ _RAW_KEY_KINDS = frozenset({"sam3", "editor"})
 # Protocol-bound: two monotonic clocks in two processes agree to within their tick (the Windows
 # tick is 15.6 ms); the service's figure may exceed the harness's view of the same request by
 # this much without being inconsistent.
-_CLOCK_SLACK_SECONDS = 0.1
 # Protocol-bound: polling cadence of /health and /ready; it bounds no deadline.
 _POLL_SECONDS = 0.05
 # Protocol-bound: the Windows CREATE_NO_WINDOW flag, the only flag the owned launch accepts.
@@ -334,24 +333,25 @@ class RunSettings:
     drain_timeout_seconds: float
     kill_timeout_seconds: float
     gpu_tolerance_mib: int
+    clock_slack_seconds: float
     after_reboot: bool
 
     def __post_init__(self) -> None:
         for name in (
             "pause_seconds",
+            "clock_slack_seconds",
             "startup_timeout_seconds",
             "request_timeout_seconds",
             "drain_timeout_seconds",
             "kill_timeout_seconds",
         ):
             value = getattr(self, name)
-            minimum_ok = value >= 0 if name == "pause_seconds" else value > 0
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                or not minimum_ok
-            ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise HarnessError("setup_refused")
+            minimum_ok = (
+                value >= 0 if name in ("pause_seconds", "clock_slack_seconds") else value > 0
+            )
+            if not math.isfinite(value) or not minimum_ok:
                 raise HarnessError("setup_refused")
         for count, minimum in ((self.cycles, 1), (self.gpu_tolerance_mib, 0)):
             if type(count) is not int or count < minimum:
@@ -520,7 +520,7 @@ def _measure(
         if after["cold_starts_total"] > 1:
             raise HarnessError("measurement_missing")
         client_seconds = answered - requested
-        if not unmeasured and after["seconds_last"] > client_seconds + _CLOCK_SLACK_SECONDS:
+        if not unmeasured and after["seconds_last"] > client_seconds + settings.clock_slack_seconds:
             raise HarnessError("measurement_inconsistent")
         exit_code = _drain(runtime, child, origin, headers, settings)
         clean = True
@@ -951,6 +951,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--drain-timeout-seconds", type=float, required=True)
     parser.add_argument("--kill-timeout-seconds", type=float, required=True)
     parser.add_argument("--gpu-tolerance-mib", type=int, required=True)
+    parser.add_argument("--clock-slack-seconds", type=float, required=True)
     parser.add_argument("--ca-bundle", type=Path, default=None)
     parser.add_argument("--after-reboot", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
@@ -968,6 +969,7 @@ def main(argv: list[str] | None = None) -> int:
             drain_timeout_seconds=args.drain_timeout_seconds,
             kill_timeout_seconds=args.kill_timeout_seconds,
             gpu_tolerance_mib=args.gpu_tolerance_mib,
+            clock_slack_seconds=args.clock_slack_seconds,
             after_reboot=args.after_reboot,
         )
         root = args.project_root.resolve(strict=True)

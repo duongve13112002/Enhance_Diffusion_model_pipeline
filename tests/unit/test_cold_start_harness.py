@@ -63,6 +63,7 @@ def make_settings(**override: Any) -> RunSettings:
         "drain_timeout_seconds": 20.0,
         "kill_timeout_seconds": 10.0,
         "gpu_tolerance_mib": 64,
+        "clock_slack_seconds": 0.1,
         "after_reboot": False,
     }
     values.update(override)
@@ -540,6 +541,7 @@ ALL_FLAGS = {
     "--drain-timeout-seconds": "60",
     "--kill-timeout-seconds": "10",
     "--gpu-tolerance-mib": "64",
+    "--clock-slack-seconds": "0.1",
     "--output": "runs/r.json",
 }
 
@@ -550,6 +552,7 @@ ALL_FLAGS = {
         "--pause-seconds",
         "--cycles",
         "--gpu-tolerance-mib",
+        "--clock-slack-seconds",
         "--startup-timeout-seconds",
         "--request-timeout-seconds",
         "--drain-timeout-seconds",

@@ -584,4 +584,3 @@ def test_property_whole_prompt_never_adds_to_an_accepting_word_window(
     if base.accepted:
         assert mixed.accepted == base.accepted
         assert mixed.vetoed == base.vetoed
-

@@ -83,6 +83,8 @@ from image_correction.sam3_contracts import SamProvenance
 from image_correction.vlm_provider_ids import same_stored_identity
 from image_correction.wait_limits import bounded_offset
 
+from .reviewed_ledger import _view_character_allowed
+
 if TYPE_CHECKING:
     from image_correction.audit_receipt import AuditReceiptView
     from image_correction.correction_jobs import (
@@ -139,10 +141,8 @@ ATTESTATION_MAX_BYTES = 262_144
 MAX_CHECKLIST_CLAUSES = 256
 MAX_STORED_ATTESTATIONS = 64
 MAX_FINAL_INSTANCES = 64
-# Safety-bound English-first script allowlist (decision 148): printable ASCII plus the
-# common typographic quotes, dashes and ellipsis. Any other character is a language or
-# spelling the v1 attestation does not support, so the clause cannot be attested.
-_ENGLISH_EXTRA_CHARACTERS = frozenset("\t\n\r\u2018\u2019\u201c\u201d\u2013\u2014\u2026")
+# Readability uses Unicode categories and checks every decoded view; semantic authority
+# belongs to reviewed/model fields, never a language-specific character allowlist.
 
 
 class _PlacementData(BaseModel):
@@ -1256,9 +1256,11 @@ class PlacementClause:
     recognition_text: str = ""
 
 
-def _english_script(text: str) -> bool:
+def _readable_text(text: str) -> bool:
+    """Accept Unicode text without unreadable control, format or unassigned characters."""
+
     return all(
-        " " <= character <= "~" or character in _ENGLISH_EXTRA_CHARACTERS for character in text
+        character != _REPLACEMENT and _view_character_allowed(character) for character in text
     )
 
 
@@ -1266,7 +1268,7 @@ def _english_script(text: str) -> bool:
 # the prompt may read numeric character references (with or without the closing
 # semicolon), HTML named references (including the legacy names HTML accepts without a
 # semicolon), JSON or Python escapes and percent-encoding, so the recognition view is
-# their bounded fixed point and the English-first allowlist applies to every view.
+# their bounded fixed point and the Unicode readability check applies to every view.
 # Numeric references decode strictly to their exact code point before the HTML decoder
 # runs, so a C0 or C1 control stays visible instead of HTML's windows-1252 remapping
 # or silent drop; an invalid code point or a surrogate decodes to U+FFFD. Any
@@ -1275,7 +1277,8 @@ def _english_script(text: str) -> bool:
 _NUMERIC_REFERENCE = re.compile(r"&#(?:([0-9]+)|[xX]([0-9a-fA-F]+));?")
 _UNCERTIFIED_REFERENCE = re.compile(r"&[0-9A-Za-z#]")
 _ESCAPE_SEQUENCE = re.compile(
-    r"\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|([0-7]{1,3})|([abfnrtv])"
+    r"\\u([dD][89aAbB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})"
+    r"|\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|([0-7]{1,3})|([abfnrtv])"
     r"|N\{[^}]*\})"
 )
 # JSON and C short escapes; each decodes to a control character or allowed whitespace.
@@ -1311,7 +1314,11 @@ def _decode_numeric_reference(match: re.Match[str]) -> str:
 
 
 def _decode_escape(match: re.Match[str]) -> str:
-    short_u, long_u, byte, octal, short = match.groups()
+    high, low, short_u, long_u, byte, octal, short = match.groups()
+    if high is not None:
+        # JSON encodes supplementary Unicode scalars as one UTF-16 surrogate pair.
+        assert low is not None
+        return chr(0x10000 + ((int(high, 16) - 0xD800) << 10) + (int(low, 16) - 0xDC00))
     hexadecimal = short_u or long_u or byte
     if hexadecimal is not None:
         return _code_point(hexadecimal, 16)
@@ -1329,7 +1336,7 @@ def recognition_views(text: str) -> tuple[str, ...] | None:
     The last view is the fixed point of every supported decoder (I2). Each round applies
     every decoder, so mixed or layered encodings (``&#92;u732b``, ``%26eacute``,
     ``&amp;nbsp``) are reached. Decoders only replace ASCII escape sequences, so a
-    character outside the allowlist, once produced, stays in every later view.
+    unreadable character, once produced, stays in every later view.
     """
 
     from urllib.parse import unquote
@@ -1352,7 +1359,7 @@ def _recognition_problem(text: str) -> str | None:
     """Why ``text`` cannot be certified (I2), or ``None`` when every view passes."""
 
     views = recognition_views(text)
-    if views is None or not all(_english_script(view) for view in views):
+    if views is None or not all(_readable_text(view) for view in views):
         return "prompt_script_unsupported"
     if _UNCERTIFIED_REFERENCE.search(views[-1]) is not None:
         return "prompt_reference_uncertified"
@@ -1360,7 +1367,7 @@ def _recognition_problem(text: str) -> str | None:
 
 
 def recognition_supported(text: str) -> bool:
-    """English-first allowlist over the raw text and every decoded view (decision 148)."""
+    """Unicode readability check over the raw text and every decoded view (decision 148)."""
 
     return _recognition_problem(text) is None
 
@@ -1376,7 +1383,7 @@ def prompt_recognition_problems(envelope: Any) -> tuple[str, ...]:
     Fail-closed invariant: every meaningful part of the prompt is either a reviewed
     clause or structure that the checklist renders beside one (a JSON key or XML element
     or attribute name in the clause locator, or a declared kind). The whole raw prompt
-    and every decoded view must pass the English-first allowlist, and the settled view
+    and every decoded view must pass the Unicode readability check, and the settled view
     may hold no reference that no supported decoder certifies. XML comments,
     processing instructions other than a leading XML declaration and document type
     declarations are never rendered, so they refuse; so does an XML ``kind`` attribute

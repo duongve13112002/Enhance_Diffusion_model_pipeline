@@ -281,7 +281,12 @@ def compare(arguments: argparse.Namespace) -> dict[str, Any]:
                 sampler.sample_now()
                 adapter.close()
                 snapshot = adapter.snapshot()
-                after = _await_gpu_return(selected.gpu_ids[0], baseline, process)
+                after = _await_gpu_return(
+                    selected.gpu_ids[0],
+                    baseline,
+                    process,
+                    qualification=resolved.settings.qualification,
+                )
                 after_ports = _listeners()
                 after_board = _board_state(local.resource_probe_timeout_seconds)
                 after_owned = adapter._owned_process_ids()
@@ -315,7 +320,11 @@ def compare(arguments: argparse.Namespace) -> dict[str, Any]:
                     or after_owned
                     or not sampled_pids
                     or min(sampler.peaks()) <= 0
-                    or not _resources_returned(baseline, after)
+                    or not _resources_returned(
+                        baseline,
+                        after,
+                        qualification=resolved.settings.qualification,
+                    )
                     or before_ports != after_ports
                 ):
                     raise RuntimeError("arm teardown or memory/port baseline failed")

@@ -32,6 +32,7 @@ from image_correction.audit_service import (
 from image_correction.observation_audit import EditProposal
 from image_correction.paths import ProjectPaths
 from image_correction.region_replan import RegionHint
+from tests.support.field_readings import fielded_ledger
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.audit_provider_rig import (
     PROVIDERS,
@@ -85,7 +86,7 @@ def cup_invocation(root: Path) -> AuditInvocation:
     return _with(
         cloud_invocation(root),
         prompt=T1_PROMPT,
-        ledger=t1_ledger(),
+        ledger=fielded_ledger(t1_ledger()),
         policy=approved(max_extra_vlm_calls=1),
     )
 

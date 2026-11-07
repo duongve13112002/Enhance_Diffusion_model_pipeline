@@ -355,6 +355,7 @@ def test_automatic_review_rejects_evaluation_only_route_even_with_cloud_policy()
     # native_only isolates the non-production rule from the composite review-evidence rule.
     payload["correction"]["preservation"]["gemini-eval"] = {
         "strategy": "native_only",
+        "mask_dilation_px": 0,
         "inner_feather_px": None,
         "png_compress_level": None,
         "max_feather_pixel_passes": None,

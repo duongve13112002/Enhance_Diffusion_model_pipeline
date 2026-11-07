@@ -21,8 +21,7 @@
     "en": {
       "total": "{n} {noun}",
       "add": "add {n} more {noun}",
-      "remove": "remove {n} {noun}",
-      "number_words": ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"]
+      "remove": "remove {n} {noun}"
     },
     "vi": {
       "total": "{n} {noun}",
@@ -872,6 +871,20 @@
               "three candles",
               "four candles",
               "five candles"
+            ],
+            "claim_numerals": [
+              {
+                "value": 3,
+                "quote": "three"
+              },
+              {
+                "value": 4,
+                "quote": "four"
+              },
+              {
+                "value": 5,
+                "quote": "five"
+              }
             ]
           }
         },
@@ -1004,6 +1017,32 @@
               "add three more eggs",
               "add four more eggs",
               "add five more eggs"
+            ],
+            "claim_numerals": [
+              {
+                "value": 6,
+                "quote": "six"
+              },
+              {
+                "value": 7,
+                "quote": "seven"
+              },
+              {
+                "value": 8,
+                "quote": "eight"
+              },
+              {
+                "value": 3,
+                "quote": "three"
+              },
+              {
+                "value": 4,
+                "quote": "four"
+              },
+              {
+                "value": 5,
+                "quote": "five"
+              }
             ]
           }
         },
@@ -1131,6 +1170,32 @@
               "remove four people",
               "remove three people",
               "remove two people"
+            ],
+            "claim_numerals": [
+              {
+                "value": 1,
+                "quote": "one"
+              },
+              {
+                "value": 2,
+                "quote": "two"
+              },
+              {
+                "value": 3,
+                "quote": "three"
+              },
+              {
+                "value": 4,
+                "quote": "four"
+              },
+              {
+                "value": 3,
+                "quote": "three"
+              },
+              {
+                "value": 2,
+                "quote": "two"
+              }
             ]
           }
         },
@@ -1260,6 +1325,20 @@
               "three cars",
               "four cars",
               "five cars"
+            ],
+            "claim_numerals": [
+              {
+                "value": 3,
+                "quote": "three"
+              },
+              {
+                "value": 4,
+                "quote": "four"
+              },
+              {
+                "value": 5,
+                "quote": "five"
+              }
             ]
           }
         },

@@ -80,6 +80,7 @@ from .editor_smoke import (
 from .image_headers import validate_encoded_image_header
 from .local_editor import SDXL_BACKEND_ID, LocalEditorError, SdxlBackendConfig
 from .paths import ProjectPathError, resolve_project_path
+from .qualification_settings import QualificationCriteria, qualification_from_runtime
 from .resource_envelope import ResourceInventoryProbe
 
 if TYPE_CHECKING:
@@ -88,8 +89,6 @@ if TYPE_CHECKING:
 _REPORT_NAME = "sdxl-editor-service-concurrency.json"
 _FAILURE_REPORT_NAME = "sdxl-editor-service-concurrency-failure.json"
 _MAX_REPORT_BYTES = 4 * 1024 * 1024
-_VRAM_RETURN_TOLERANCE_SECONDS = 10.0
-_VRAM_RETURN_TOLERANCE_MIB = 64
 _HAPPY_REQUEST_IDS = frozenset({"service-concurrency-a", "service-concurrency-b"})
 
 
@@ -184,6 +183,7 @@ class ServiceWorkerCleanupEvidence(_EvidenceModel):
 
 
 class ServiceResourceEvidence(_EvidenceModel):
+    qualification: QualificationCriteria
     baseline_board_gpu: tuple[GpuBoardSample, ...]
     peak_board_used_mib: tuple[StrictInt, ...]
     after_board_gpu: tuple[GpuBoardSample, ...]
@@ -205,7 +205,7 @@ class ServiceResourceEvidence(_EvidenceModel):
             or after[index].driver_version != baseline[index].driver_version
             or after[index].memory_total_mib != baseline[index].memory_total_mib
             or after[index].memory_used_mib
-            > baseline[index].memory_used_mib + _VRAM_RETURN_TOLERANCE_MIB
+            > baseline[index].memory_used_mib + self.qualification.vram_return_tolerance_mib
             for index in ordered_ids
         ) or any(
             peak
@@ -392,6 +392,8 @@ def run_sdxl_editor_service_concurrency_smoke(
         raise EditorServiceConcurrencyError("base report made a circular concurrency claim")
     base_raw = _read_bounded(base_path)
     base_report = _validate_json(base_raw, SdxlQualificationReport)
+    if base_report.qualification != qualification_from_runtime(resolved):
+        raise EditorServiceConcurrencyError("base qualification criteria differ from the profile")
     base_sha256 = _sha256(base_raw)
     configured_snapshot = getattr(local, "model_snapshot_path", None)
     if not isinstance(configured_snapshot, (str, Path)):
@@ -550,8 +552,15 @@ def run_sdxl_editor_service_concurrency_smoke(
         sample_stop.set()
         sampler.join(timeout=2)
         after = board_sampler(backend)
-        deadline = time.monotonic() + _VRAM_RETURN_TOLERANCE_SECONDS
-        while not _resources_returned(baseline, after) and time.monotonic() < deadline:
+        deadline = time.monotonic() + local.worker_shutdown_seconds + local.worker_kill_seconds
+        while (
+            not _resources_returned(
+                baseline,
+                after,
+                qualification=qualification_from_runtime(resolved),
+            )
+            and time.monotonic() < deadline
+        ):
             time.sleep(0.2)
             after = board_sampler(backend)
         board_samples.append(after)
@@ -579,6 +588,7 @@ def run_sdxl_editor_service_concurrency_smoke(
             baseline=baseline,
             samples=board_samples,
             after=after,
+            qualification=qualification_from_runtime(resolved),
         )
         report_path = output / _REPORT_NAME
         _write_new_json(report_path, report.model_dump(mode="json"))
@@ -630,7 +640,9 @@ def load_sdxl_service_concurrency_evidence(
         _validate_json(raw, cast(Any, SdxlServiceConcurrencyReport)),
     )
     if (
-        report.base_report_sha256 != base_report_sha256
+        report.resources.qualification != qualification_from_runtime(resolved)
+        or report.resources.qualification != base_report.qualification
+        or report.base_report_sha256 != base_report_sha256
         or report.base_implementation_sha256 != base_report.implementation_sha256
         or report.service_implementation_sha256 != _service_implementation_sha256()
         or report.base_config_sha256 != _config_sha256(backend)
@@ -867,6 +879,7 @@ def _build_report(
     baseline: tuple[GpuBoardSample, ...],
     samples: Sequence[tuple[GpuBoardSample, ...]],
     after: tuple[GpuBoardSample, ...],
+    qualification: QualificationCriteria,
 ) -> SdxlServiceConcurrencyReport:
     workers = tuple(
         ServiceWorkerCleanupEvidence(
@@ -888,7 +901,14 @@ def _build_report(
         (QualificationCheck.CLEANUP_VERIFIED, lifecycle.get("cleanup_verified") is True),
         (QualificationCheck.SERVICE_CLOSED, service.closed),
         (QualificationCheck.MODEL_RESIDENT, not service.model_resident),
-        (QualificationCheck.RESOURCE_RETURNED, _resources_returned(baseline, after)),
+        (
+            QualificationCheck.RESOURCE_RETURNED,
+            _resources_returned(
+                baseline,
+                after,
+                qualification=qualification,
+            ),
+        ),
         (QualificationCheck.MAX_BATCH_SIZE, scheduler.max_batch_size == 2),
         (QualificationCheck.ADMITTED, scheduler.admitted == 4),
         (QualificationCheck.COMPLETED, scheduler.completed == 3),
@@ -956,6 +976,7 @@ def _build_report(
             model_resident_after=False,
             service_closed=True,
             resource_returned=True,
+            qualification=qualification,
         ),
         cloud_called=False,
         credential_loaded=False,
@@ -964,6 +985,7 @@ def _build_report(
 
 # Artifact-bound: every module whose bytes the service concurrency evidence binds.
 SERVICE_IMPLEMENTATION_FILES = (
+    "qualification_settings.py",
     "flux2_image_backend.py",
     "flux2_operations.py",
     "image_generation.py",

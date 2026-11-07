@@ -40,6 +40,11 @@
 # The byte-pinned legacy windows (decisions 412, 429, 439, 451) never grant it, so a live run
 # needs a NEW authorizing decision, its job manifest and the user's per-run go (decision 365).
 # The numbers below are examples.
+qualification:
+  vram_return_tolerance_mib: 64
+  empty_mask_max_mae: 12.0
+  outside_mask_max_mae: 12.0
+  edit_region_min_mae: 0.5
 verification:
   attesting_providers: [local, claude]
 generation_pipeline:

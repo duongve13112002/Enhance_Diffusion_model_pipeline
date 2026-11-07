@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from count_qualification_doubles import suite_route
+from count_qualification_doubles import fixture_carrier_fields, suite_route
 from test_automatic_add_selection import LIMITS
 from test_automatic_coordinator import automatic_settings
 from test_automatic_mode import disposition
@@ -40,6 +40,7 @@ from image_correction.candidate_coordinator import (
 from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.verification_contracts import FrozenRequirement
+from tests.support.field_readings import fielded_ledger
 
 SERVICE = "route0"
 PLACER_MODEL = "qwen3.5-2b"  # the planner model of the suite's visual report
@@ -53,7 +54,8 @@ def ledger() -> Any:
     minted = make_ledger(
         "add 2 lamps", [("entity", "lamps"), ("count", "2 lamps")], max_excerpt_units=8
     )
-    document = minted.model_dump(mode="json")
+    # The fixture carries the served planner's checked total of two, not a word-reader result.
+    document = fielded_ledger(minted).model_dump(mode="json")
     names = {
         item["id"]: "q0" if item["kind"] == "entity" else "q1" for item in document["requirements"]
     }
@@ -192,7 +194,12 @@ def seed(
 
 def payload_for(plan: dict[str, Any]):
     def build(service_id: str) -> bytes:
-        request = {"reviewed_plan": {"plan": plan}}
+        request = {
+            "reviewed_plan": {"plan": plan},
+            "evidence": fixture_carrier_fields(
+                plan, extra={"2 lamps": ("total", 2, "single", True)}
+            ),
+        }
         return json.dumps({"service": service_id, "support_request": request}).encode()
 
     return build

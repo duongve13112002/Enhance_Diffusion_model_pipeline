@@ -52,6 +52,7 @@ from image_correction.service_boundary import (
     ServiceBoundaryError,
     load_inbound_security,
 )
+from tests.support.qualification import TEST_QUALIFICATION
 
 
 class _CompositionStopError(Exception):
@@ -1470,6 +1471,7 @@ def _served(monkeypatch: pytest.MonkeyPatch, resolved: Any, report: dict) -> Non
         binding=object(),
         listener=resolved.settings.editor.local,
         credential_context=resolved,
+        qualification=TEST_QUALIFICATION,
     )
 
 

@@ -195,6 +195,11 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "image_references.EnhancerImageReference",
+        "model-authored image-index evidence parsed from an enhancer response and bound to "
+        "its exact quote and prompt span; a wire record, not deployment configuration",
+    ),
+    (
         "correction_http_client.CorrectionHttpClientSettings",
         "the R-267 test UI's edit client configuration (decision 542), read only by "
         "scripts/r3_e2e/test_ui_serve.py, not a runtime or served profile; every key is required "
@@ -595,10 +600,6 @@ DERIVATIONS: tuple[Derivation, ...] = (
         ),
     ),
     Derivation(
-        "image_correction.vlm_selection.VlmSelectionSettings.descriptor",
-        "resolves the VLM provider descriptor used by prompt_enhancement and requirement_runtime",
-    ),
-    Derivation(
         "image_correction.config.gpu_sharing_view",
         "the lease placement (dedicated, host_lease or the budgeted gpu-lease/3 ledger) every "
         "resources-based service reads through its derived gpu_sharing view",
@@ -654,6 +655,20 @@ def _mapping(
 
 
 CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
+    *_mapping(
+        "external_openai_services.py",
+        "openai_images_config_from_settings",
+        "The served adapter passes the entire configured qualification record to its bound "
+        "report validator; changing any member refuses old evidence before composing the client.",
+        (
+            "config.RuntimeSettings.qualification",
+            "qualification_settings.QualificationCriteria.vram_return_tolerance_mib",
+            "qualification_settings.QualificationCriteria.empty_mask_max_mae",
+            "qualification_settings.QualificationCriteria.outside_mask_max_mae",
+            "qualification_settings.QualificationCriteria.edit_region_min_mae",
+        ),
+        token="qualification",
+    ),
     *_mapping(
         "vlm_backend.py",
         "attached_pool",

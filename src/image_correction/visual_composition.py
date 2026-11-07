@@ -969,19 +969,21 @@ def visual_verifier_settings_from_runtime(
             verifier_runtime_revision=verified_claude_runtime_revision(),
             protocol=selected_protocol,
             timeout_seconds=selection.timeout_seconds,
-            max_response_bytes=claude.max_response_bytes,
-            max_prompt_bytes=claude.max_prompt_bytes,
-            max_images=claude.max_images,
+            max_response_bytes=selection.max_response_bytes,
+            max_prompt_bytes=selection.max_prompt_bytes,
+            max_images=selection.max_images,
         )
     if selection.provider_id == PROVIDER_LOCAL:
-        vision = settings.require_vision()
+        settings.require_vision()
         return VisualVerifierSettings(
             independence_scope=selection.independence_scope,
             verifier_provider_id=PROVIDER_LOCAL,
             verifier_model_id=selection.model_id,
             protocol=selected_protocol,
             timeout_seconds=selection.timeout_seconds,
-            max_response_bytes=vision.max_response_bytes,
+            max_response_bytes=selection.max_response_bytes,
+            max_prompt_bytes=selection.max_prompt_bytes,
+            max_images=selection.max_images,
         )
     if selection.provider_id == PROVIDER_GEMINI:
         block = settings.gemini_vlm
@@ -998,8 +1000,9 @@ def visual_verifier_settings_from_runtime(
             verifier_model_id=selection.model_id,
             protocol=selected_protocol,
             timeout_seconds=selection.timeout_seconds,
-            max_response_bytes=block.max_response_bytes,
-            max_images=block.images.max_images_per_call,
+            max_response_bytes=selection.max_response_bytes,
+            max_prompt_bytes=selection.max_prompt_bytes,
+            max_images=selection.max_images,
         )
     raise ValueError("verification provider is not allowlisted")
 

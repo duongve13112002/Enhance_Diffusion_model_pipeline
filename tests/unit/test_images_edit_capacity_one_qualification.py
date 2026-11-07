@@ -71,6 +71,7 @@ from image_correction.local_editor import EditorBackendRegistry
 from image_correction.openai_images_editor import managed_listener_budget
 from image_correction.qwen21_editor import QWEN21_MODEL_ID
 from tests.config_factories import make_editor_service_config
+from tests.support.qualification import TEST_QUALIFICATION
 
 CAPACITY_ROUTE = "qwen-image-2048-images-edit"
 pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
@@ -240,7 +241,11 @@ def _exercise(
             result = ExerciseResult()
             try:
                 exercise_capacity_one_endpoint(
-                    _capacity_probe(base), tmp_path, fetch=fetch, result=result
+                    _capacity_probe(base),
+                    tmp_path,
+                    fetch=fetch,
+                    result=result,
+                    qualification=TEST_QUALIFICATION,
                 )
             finally:
                 record["release"].set()
@@ -343,6 +348,7 @@ def test_a_rejection_case_is_kept_when_the_refusal_is_wrong(tmp_path: Path, monk
                     tmp_path,
                     fetch=lambda: fetch_service_info(f"{base}/v1", 5.0),
                     result=result,
+                    qualification=TEST_QUALIFICATION,
                 )
             finally:
                 record["release"].set()

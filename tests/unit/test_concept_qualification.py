@@ -42,7 +42,6 @@ from image_correction.concept_provider_clients import (
     cloud_concept_client_factory,
 )
 from image_correction.config import RuntimeSettings
-from image_correction.count_qualification import concept_plan as _concept_plan
 from image_correction.count_qualification import (
     CLAUDE_CONCEPT_FIELDS,
     CLAUDE_ROUTE_FIELDS,
@@ -64,6 +63,7 @@ from image_correction.count_qualification import (
     verified_route,
     write_report,
 )
+from image_correction.count_qualification import concept_plan as _concept_plan
 from image_correction.generation_reference_verification import ReferenceVerifierError
 from image_correction.immutables import deep_thaw
 from image_correction.paths import ProjectPaths
