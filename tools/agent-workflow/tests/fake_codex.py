@@ -8,12 +8,14 @@ the FAKE_CODEX_PLAN environment variable (passed through `runtime.env_allow`) is
             "silent-fail" | "timeout" | "crash", "control": "ok" | "fail"}; the exit code follows the reader in use
   turns: list of per-call exec behaviours, the last repeats; each: thread_id, usage (cumulative), message, mode
     mode: ok | fail (turn.failed, rc 1) | failed_rc0 | no_completed | retry_error | error_after | leave_scratch | hang
+    no_hook_receipt: true leaves no PostModelRequest receipt, as a turn whose host hooks never ran
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -117,6 +119,15 @@ def main() -> int:
     if mode != "no_thread":
         emit({"type": "thread.started", "thread_id": thread_id})
     emit({"type": "turn.started"})
+    # Test double for the PostModelRequest observer: a real turn leaves this receipt.
+    policy = next((m for a in args if (m := re.search(r"--policy (\S+\.json)", a))), None)
+    if policy and mode != "no_thread" and not turn.get("no_hook_receipt"):
+        path = Path(policy[1])
+        launch = json.loads(path.read_text(encoding="utf-8"))["launch_id"]
+        session = args[-2] if args[:2] == ["exec", "resume"] else thread_id
+        line = {"type": "context", "session_id": session, "input_tokens": None}
+        with (path.parent / (launch + ".jsonl")).open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(line) + "\n")
     if mode == "retry_error":
         emit({"type": "error", "message": "Reconnecting... 1/5"})
     if mode == "leave_scratch":

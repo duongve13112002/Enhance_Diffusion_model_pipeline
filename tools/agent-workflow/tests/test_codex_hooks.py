@@ -139,10 +139,11 @@ def test_command_quote_refuses_expansion_and_operators(bad: str) -> None:
 
 
 def test_command_quote_spaces_and_posix_literals() -> None:
-    assert (
+    # A quoted command never ran on 0.167.0 (measured), so a space path is refused.
+    with pytest.raises(ValueError, match="whitespace"):
         host.command_line(["C:/Program Files/python.exe", "-B", "guard"], True)
-        == '"C:/Program Files/python.exe" "-B" "guard"'
-    )
+    command = host.command_line(["C:/py/python.exe", "-B", "guard"], True)
+    assert command == "C:/py/python.exe -B guard"
     assert host.command_line(["/python space", "-B", "guard"], False) == "'/python space' -B guard"
 
 
@@ -792,7 +793,8 @@ def test_event_failure_reply_and_host_error_contract(
     assert code == (1 if kind == "PostModelRequest" else 0)
     if kind == "PreToolUse":
         assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
-        assert host.read_receipts(worker, policy, THREAD_A) == (None, [])
+        with pytest.raises(ValueError, match="no hook receipt"):
+            host.read_receipts(worker, policy, THREAD_A)
     else:
         if kind in ("Stop", "PostToolUse"):
             assert reply["decision"] == "block" and reply["reason"]

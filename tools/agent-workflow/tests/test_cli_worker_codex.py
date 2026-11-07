@@ -254,6 +254,15 @@ def test_start_command_shape_prompt_on_stdin_and_inline_permissions(world: World
     assert call["cwd"] == str(world.cwd)
 
 
+def test_a_turn_with_no_hook_receipt_fails_as_hooks_did_not_run(
+    world: World, capsys: pytest.CaptureFixture
+) -> None:
+    world.plan(turns=[{"thread_id": THREAD_A, "usage": USAGE_1, "no_hook_receipt": True}])
+    assert world.start() == 1
+    assert world.entry()["status"].startswith("error")
+    assert "no hook receipt" in capsys.readouterr().out
+
+
 def test_resume_uses_the_captured_thread_and_none_of_the_forbidden_flags(world: World) -> None:
     world.plan(
         turns=[{"thread_id": THREAD_A, "usage": USAGE_1}, {"thread_id": THREAD_B, "usage": USAGE_2}]
