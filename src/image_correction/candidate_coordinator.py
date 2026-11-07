@@ -110,6 +110,7 @@ if TYPE_CHECKING:
         CountRouteRow,
     )
     from image_correction.count_source import SourceCounterIdentity
+    from image_correction.language_fields import CountReading as FieldCountReading
     from image_correction.placement_verification import (
         PlacementJudgement,
         PlacementVerificationPolicy,
@@ -1860,6 +1861,7 @@ class CandidateCoordinator:
         from image_correction.audit_plan import RequirementKind
         from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID
         from image_correction.count_observation import attested_total
+        from image_correction.count_reading_carrier import stored_carrier
         from image_correction.count_removal import stored_count_bindings
         from image_correction.count_source import CROSS_CHECK_COUNTERS, stored_count_source
         from image_correction.observation_verify import COUNT_REVISIONS
@@ -1916,7 +1918,17 @@ class CandidateCoordinator:
             plan = raw["support_request"]["reviewed_plan"]["plan"]
             evidence = raw["support_request"].get("evidence")
             facts = payload_edit_facts(plan)
-            bindings = stored_count_bindings(plan)
+            # T-LANG-MODEL-FIRST G2d: the checked readings and language tags come from the
+            # authorization's evidence (digest-bound at mint time), never from the plan, which a
+            # model replied with. Absent fields keep the word grammar until the cutover; fields
+            # that do not match their digest or the plan's ids refuse the count.
+            carrier = stored_carrier(
+                evidence, {item["id"] for item in plan["requirements"] if isinstance(item, dict)}
+            )
+            if carrier is None:
+                return None
+            readings = carrier.by_requirement() if carrier.present else None
+            bindings = stored_count_bindings(plan, readings)
             # Decision 295 F2 and 302c: a T2 counted removal names no total, so only its own
             # bound M - k reading attests it; an unrelated matched COUNT item never does.
             counted = {item["id"] for item in plan["regions"] if item.get("selection") == "count"}
@@ -1974,7 +1986,16 @@ class CandidateCoordinator:
                             return None
                         relatives[item["id"]] = item["text"]
                         continue
-                    if attested_total(item["text"], bound[item["id"]], entities) is None:
+                    if (
+                        attested_total(
+                            item["text"],
+                            bound[item["id"]],
+                            entities,
+                            fields=readings is not None,
+                            reading=None if readings is None else readings.get(item["id"]),
+                        )
+                        is None
+                    ):
                         return None
                     texts[item["id"]] = item["text"]
             source_sha256 = ""
@@ -2032,6 +2053,8 @@ class CandidateCoordinator:
             references=references,
             removals=frozenset(removals),
             removal_texts=removal_texts,
+            readings=readings,
+            languages=carrier.languages,
         )
 
     @staticmethod
@@ -2171,6 +2194,7 @@ class CandidateCoordinator:
                     else plan.removal_texts[key]
                 ),
                 entities=plan.bound[key] if key in plan.bound else plan.bindings[key].entities,
+                languages=plan.languages,
             )
             for check in visual.payload.checks
             if (key := check.requirement_id) in matched
@@ -2257,6 +2281,7 @@ class CandidateCoordinator:
                     observed=first.observed,
                     text=text,
                     entities=plan.bound[key],
+                    languages=plan.languages,
                 )
             )
         return qualification.readings_admitted(admitted)
@@ -4015,6 +4040,10 @@ class _FinalCountPlan:
     references: Mapping[str, int | None]
     removals: frozenset[str]
     removal_texts: Mapping[str, str]
+    # The digest-bound checked readings of the authorization (None: no carrier, word grammar until
+    # the cutover) and the planner's language tags of the prompt they were read from.
+    readings: Mapping[str, FieldCountReading] | None = None
+    languages: tuple[str, ...] = ()
 
 
 def _answered_open_not_applicable(result: CorrectionPipelineResult) -> bool:

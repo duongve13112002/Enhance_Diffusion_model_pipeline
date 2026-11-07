@@ -36,6 +36,7 @@ from .config import ObjectFitSettings, SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
 from .correction_jobs import AutoReferenceUse
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
+from .count_reading_carrier import CountReadingApproval, check_carrier
 from .count_source import CountSourceRecord
 from .deterministic_composite import PreservationStrategy, route_ineligibility
 from .editor_contracts import (
@@ -239,8 +240,16 @@ class SupportAssemblyEvidence:
     # Decision 304 method B: the automatic grant's SAM source counts of relative COUNT
     # requirements, one per requirement; empty keeps the stored bytes unchanged.
     count_sources: tuple[CountSourceRecord, ...] = ()
+    # T-LANG-MODEL-FIRST G2d: the ledger's checked count readings and the planner's language tags,
+    # derived at authorization time and bound by their digest (never carried by the plan, which a
+    # model replies with); empty and omitted keeps every stored byte unchanged.
+    count_readings: tuple[CountReadingApproval, ...] = ()
+    count_languages: tuple[str, ...] = ()
+    count_readings_sha256: str | None = None
 
     def __post_init__(self) -> None:
+        # A digest that does not match, a malformed reading or tag refuses (ValueError subclass).
+        check_carrier(self.count_readings, self.count_languages, self.count_readings_sha256)
         if type(self.count_sources) is not tuple:
             raise ValueError("count source records are invalid")
         sources = tuple(
@@ -1031,8 +1040,20 @@ def _count_selection_problem(
     approval = request.evidence.plural_candidates[region_id].count_selection
     assert approval is not None
     try:
+        # The carried readings were bound to the authorization at mint time (never from the plan);
+        # absent ones keep the word grammar until the cutover.
+        carried = request.evidence.count_readings
         task = removal_task(
-            request.reviewed_plan.plan, region_id, candidates, width=width, height=height
+            request.reviewed_plan.plan,
+            region_id,
+            candidates,
+            width=width,
+            height=height,
+            readings=(
+                {item.requirement_id: item.reading() for item in carried}
+                if carried or request.evidence.count_languages
+                else None
+            ),
         )
         if task.request_sha256 != approval.request_sha256:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "count_selection_request_mismatch")

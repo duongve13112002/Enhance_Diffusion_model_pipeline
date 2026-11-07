@@ -82,6 +82,7 @@ from image_correction.correction_jobs import (
     correction_request_digest,
 )
 from image_correction.correction_pipeline import SupportStatus
+from image_correction.count_reading_carrier import CountReadingApproval
 from image_correction.count_source import CountSourceRecord
 from image_correction.evaluation_replay import (
     PlannerEvidenceSource,
@@ -277,6 +278,8 @@ _EvidenceWire = _dataclass_wire(
     reference_images=dict[RegistryId, _ReferenceImageWire],
     relation_envelopes=tuple[RelationEnvelopeApproval, ...],
     count_sources=tuple[CountSourceRecord, ...],
+    count_readings=tuple[CountReadingApproval, ...],
+    count_readings_sha256=Sha256Digest | None,
 )
 _SupportWire = _dataclass_wire(
     SupportAssemblyRequest,
@@ -330,6 +333,8 @@ def _authorization_index(
 
 
 _REGISTRY_RESOLUTION_KEY = object()
+# Protocol-bound: the evidence keys of the carried count readings (omitted while empty).
+_READING_FIELDS = ("count_readings", "count_languages", "count_readings_sha256")
 
 
 class RegistryResolvedReview:
@@ -2887,6 +2892,12 @@ def _encode_authorization(
     if isinstance(evidence, dict) and not evidence.get("count_sources"):
         # Decision 304: without SAM source counts the payload bytes are unchanged.
         evidence.pop("count_sources", None)
+    if isinstance(evidence, dict) and not (
+        evidence.get("count_readings") or evidence.get("count_languages")
+    ):
+        # T-LANG-MODEL-FIRST G2d: without a carried reading the payload bytes are unchanged.
+        for name in ("count_readings", "count_languages", "count_readings_sha256"):
+            evidence.pop(name, None)
     # R3-A3: the route-attempt field is never stored, so authorization bytes are
     # unchanged by it.
     support.pop("auto_references", None)
@@ -2991,6 +3002,18 @@ def _decode_authorization(
         ):
             # Written only when non-empty, and never by a v1 grant.
             raise ValueError("count source records are invalid")
+        carried = (
+            [name for name in _READING_FIELDS if name in raw_evidence]
+            if isinstance(raw_evidence, dict)
+            else []
+        )
+        if carried and (
+            legacy
+            or not (raw_evidence.get("count_readings") or raw_evidence.get("count_languages"))
+            or not raw_evidence.get("count_readings_sha256")
+        ):
+            # Written only with a reading or a tag and its digest, never by a v1 grant.
+            raise ValueError("count readings are invalid")
         audit_context = validate_json_bounded(
             AuditPlanValidationContext,
             _canonical_json(wire.audit_context),
@@ -3025,7 +3048,12 @@ def _decode_authorization(
                 key: ReferenceImageEvidence(**_wire_values(value))
                 for key, value in evidence_values["reference_images"].items()
             }
-            support_values["evidence"] = SupportAssemblyEvidence(**evidence_values)
+            built = SupportAssemblyEvidence(**evidence_values)
+            if not {item.requirement_id for item in built.count_readings} <= {
+                item.id for item in replay.plan.requirements
+            }:
+                raise ValueError("a count reading names a requirement the plan lacks")
+            support_values["evidence"] = built
         support = SupportAssemblyRequest(**support_values)
         visual_raw = raw["visual_context"]
         if not isinstance(visual_raw, dict):

@@ -119,6 +119,7 @@ from image_correction.correction_runtime import (
     DurableCorrectionRuntime,
     correction_request_sha256,
 )
+from image_correction.count_reading_carrier import carrier_from_ledger
 from image_correction.count_removal import (
     CountRemovalError,
     CountRemovalTask,
@@ -1791,7 +1792,17 @@ def _count_selection_approval(
         raise AutomaticRefusal("G30", AUTOMATIC_SAM_REVIEW_REQUIRED)
     candidates = results[0].candidates
     try:
-        task = removal_task(plan, region_id, candidates, width=width, height=height)
+        # A ledger that carries the checked fields states the removal count; one that does not
+        # keeps the word grammar until the cutover (no reading map is passed).
+        carried = carrier_from_ledger(ledger)
+        task = removal_task(
+            plan,
+            region_id,
+            candidates,
+            width=width,
+            height=height,
+            readings=carried.by_requirement() if carried.present else None,
+        )
         outcome, evidence_sha256 = selector(task, ledger, deadline_seconds)
         if outcome.refusal is not None:
             raise _count_refusal(outcome.refusal)
@@ -2197,6 +2208,9 @@ def register_automatic_plan(
     evidence_digest = hashlib.sha256(
         f"{job_id}\0{record.sha256}\0{config_sha256}".encode()
     ).hexdigest()
+    # T-LANG-MODEL-FIRST G2d: the ledger's checked count readings and language tags travel in the
+    # evidence (bound by a digest), never in the plan, so a later stage needs no ledger.
+    carried = carrier_from_ledger(bundle.ledger)
     evidence = SupportAssemblyEvidence(
         evidence_id=f"auto-evidence-{evidence_digest[:48]}",
         plan_sha256=bundle.audit_plan_sha256,
@@ -2224,6 +2238,9 @@ def register_automatic_plan(
         reference_images={},
         relation_envelopes=(),
         count_sources=count_sources,
+        count_readings=carried.readings,
+        count_languages=carried.languages,
+        count_readings_sha256=carried.digest(),
     )
     authorization_ids: list[str] = []
     service_ids: list[str] = []

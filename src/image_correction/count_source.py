@@ -57,8 +57,8 @@ from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.count_observation import (
     CountBound,
     CountObservation,
-    application_change,
     attested_change,
+    change_of,
     cross_check_attests,
 )
 from image_correction.count_removal import CountBinding, count_bindings
@@ -603,11 +603,15 @@ def relative_attested(
         or binding.merged_change is not None
     ):
         return False
-    change = application_change(text, binding.entities)
+    # A binding that carries a checked reading is read from it; one without keeps the grammar.
+    change = change_of(text, binding.entities, fields=binding.fields, reading=binding.reading)
     return (
         observation.form is CountBound.RELATIVE
         and change is not None
-        and attested_change(text, observation, binding.entities) == change
+        and attested_change(
+            text, observation, binding.entities, fields=binding.fields, reading=binding.reading
+        )
+        == change
         and cross_check_attests(reference, observation.source, observation.observed, change)
     )
 

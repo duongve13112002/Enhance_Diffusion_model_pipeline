@@ -353,7 +353,15 @@ def _count_row_attested(
         provenance,
         (
             CountReading(
-                kind="total", observed=observation.observed, text=requirement.text, entities=bound
+                kind="total",
+                observed=observation.observed,
+                text=requirement.text,
+                entities=bound,
+                languages=(
+                    ()
+                    if ledger.language_fields is None
+                    else (ledger.language_fields.language or ())
+                ),
             ),
         ),
     )
