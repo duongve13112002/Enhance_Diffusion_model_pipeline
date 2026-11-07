@@ -370,6 +370,26 @@ def noun_without_numeral(text: str, *, plain_noun_phrase: bool | None) -> bool:
     )
 
 
+def _normalized(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def quotes_bound(text: str, quotes: tuple[str, ...]) -> bool:
+    """Whether every quote of the counted thing occurs in ``text`` (T-LANG-MODEL-FIRST G2).
+
+    A checked reading binds to a requirement by span only, so what the number counts is bound by
+    quote: ``quotes`` are the planner's own texts of the thing counted (the bound ENTITY texts, or
+    a removal's SAM target), and each must occur verbatim in the requirement text after Unicode
+    normalization (NFKC, casefold, whitespace). No quote, a blank quote or one that is not in the
+    text is an unbound count: it is never attested, whatever the reading says. Structure only:
+    no word list, no translation and no per-language rule.
+    """
+
+    folded = _normalized(text)
+    parts = tuple(_normalized(quote) for quote in quotes)
+    return bool(parts) and all(part and part in folded for part in parts)
+
+
 def digits_contradict(text: str, claim: CountClaim) -> bool:
     """Whether a decimal or Han numeral of ``text`` is not a number of ``claim`` (I2, digits only).
 
@@ -559,14 +579,15 @@ def observe_count(
             requested=requested,
             observed=observed,
             typed=(
-                _typed_by_reading(reading, text, bound, requested)
+                quotes_bound(text, bound_entities)
+                and _typed_by_reading(reading, text, bound, requested)
                 if fields
                 else is_typed(text, bound, requested, bound_entities)
             ),
             direction=direction,
             delta=delta,
         )
-    change = reading_change(reading) if fields else application_change(text, bound_entities)
+    change = change_of(text, bound_entities, fields=fields, reading=reading)
     if merged_change is not None and effective_change(change, merged_change) is None:
         # Not a removal member of this merged change: no change is read at all.
         change, merged_change = None, None
@@ -614,7 +635,7 @@ def count_check_status(
     observed = observation.observed
     if observation.form is CountBound.RELATIVE:
         # Decision 302c: the typed M + change, re-read here so a forged record cannot lift.
-        change = reading_change(reading) if fields else application_change(text, bound_entities)
+        change = change_of(text, bound_entities, fields=fields, reading=reading)
         effective = effective_change(change, merged_change)
         if (
             effective is None
@@ -628,7 +649,11 @@ def count_check_status(
             return RequirementStatus.UNVERIFIABLE
         return answer
     claim = (
-        reading_agrees(reading, text, observation.form, observation.requested)
+        (
+            reading_agrees(reading, text, observation.form, observation.requested)
+            if quotes_bound(text, bound_entities)
+            else None
+        )
         if fields
         else _agreeing_claim(text, observation.form, observation.requested, bound_entities)
     )
@@ -658,7 +683,7 @@ def attested_total(
     """
 
     if fields:
-        claim = reading_claim(reading)
+        claim = reading_claim(reading) if quotes_bound(text, bound_entities) else None
         return claim.low if claim is not None and claim.kind is ClaimKind.EXACT else None
     return exact_count_total(text, bound_entities, entity_names)
 
@@ -670,9 +695,15 @@ def change_of(
     fields: bool = False,
     reading: FieldCountReading | None = None,
 ) -> int | None:
-    """The signed change: the checked reading's with ``fields``, else the grammar's."""
+    """The signed change: the checked reading's with ``fields``, else the grammar's.
 
-    return reading_change(reading) if fields else application_change(text, bound_entities)
+    With ``fields`` the change counts the thing the quotes name only if each quote occurs in
+    ``text`` (``quotes_bound``); otherwise there is no change.
+    """
+
+    if fields:
+        return reading_change(reading) if quotes_bound(text, bound_entities) else None
+    return application_change(text, bound_entities)
 
 
 def target_read(
@@ -681,7 +712,9 @@ def target_read(
     """Whether ``text`` states a change or total of ``target`` (the grammar, or the reading)."""
 
     if fields:
-        return reading_change(reading) is not None or reading_claim(reading) is not None
+        return quotes_bound(text, (target,)) and (
+            reading_change(reading) is not None or reading_claim(reading) is not None
+        )
     return reads_target(text, target)
 
 

@@ -529,11 +529,16 @@ def _preview_double(candidates: Any, region_id: str = COUNT_REGION) -> Any:
     return SimpleNamespace(response=SimpleNamespace(results=(result,)))
 
 
+# A real ledger (no checked fields, so the word grammar keeps reading): the approval derives its
+# count carrier from it.
+LEDGER = t1_ledger()
+
+
 def _approve(selector: Any, *, candidates: Any = None, region_id: str = COUNT_REGION) -> Any:
     candidates = candidates if candidates is not None else sam_candidates(column_masks(3))
     return _count_selection_approval(
         count_plan(t1_ledger(), T1_PROMPT),
-        cast(Any, "ledger"),
+        LEDGER,
         COUNT_REGION,
         _preview_double(candidates, region_id),
         selector,
@@ -552,7 +557,7 @@ def test_operator_binds_the_vlm_selection_to_ids_masks_and_request() -> None:
 
     approval = _approve(selector)
     task, ledger, deadline = seen[0]
-    assert (ledger, deadline, task.selection_count) == ("ledger", 37.5, 1)
+    assert (ledger, deadline, task.selection_count) == (LEDGER, 37.5, 1)
     assert approval.selected_candidate_ids == ("cand-03",)
     assert approval.selected_mask_sha256s == (task.mask_sha256s[2],)
     assert approval.request_sha256 == task.request_sha256

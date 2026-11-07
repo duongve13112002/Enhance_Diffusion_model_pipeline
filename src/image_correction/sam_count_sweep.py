@@ -305,7 +305,13 @@ class Recounter:
         candidate = self.policy_count(candidate_sha, phrases, config)
         source = self.policy_count(source_sha, phrases, config) if relative else None
         status, observation = sam_reading(
-            trial.claim, trial.entity, candidate, relative=relative, source=source
+            trial.claim,
+            trial.entity,
+            candidate,
+            relative=relative,
+            source=source,
+            fields=True,
+            reading=trial.reading,
         )
         attested, false, exact, unverifiable = row_flags(trial, status, observation)
         return TrialScore(

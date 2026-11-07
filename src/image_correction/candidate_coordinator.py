@@ -2484,7 +2484,13 @@ class CandidateCoordinator:
                 max_distance=sam.copy_max_distance,
             )
             status, observation = sam_reading(
-                text, row.entity, candidate, relative=relative, source=source
+                text,
+                row.entity,
+                candidate,
+                relative=relative,
+                source=source,
+                fields=plan.readings is not None,
+                reading=None if plan.readings is None else plan.readings.get(key),
             )
             if status is not RequirementStatus.SATISFIED or observation is None:
                 return None

@@ -68,6 +68,7 @@ from image_correction.count_observation import (
     attested_total,
     change_of,
     observe_count,
+    quotes_bound,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 from image_correction.language_fields import CountReading
@@ -295,8 +296,12 @@ def _requested_k(
         if total is None:
             raise CountRemovalError("count_removal_count_untyped")
         # The SAM query must be the counted noun phrase itself, so M counts what N counts. A
-        # checked reading is the model's count of that phrase; the word grammar is not consulted.
-        if not fields and trusted_count(text, region.sam_text, entity_names=entity_names) != total:
+        # checked reading is the model's count of the phrase the SAM query quotes: the query must
+        # occur in the text (``quotes_bound``), and the word grammar is not consulted.
+        if fields:
+            if not quotes_bound(text, (region.sam_text,)):
+                raise CountRemovalError("count_removal_count_mismatch")
+        elif trusted_count(text, region.sam_text, entity_names=entity_names) != total:
             raise CountRemovalError("count_removal_count_mismatch")
         observation = observe_count(
             text, CountBound.EXACT, total, observed, bound, fields=fields, reading=reading

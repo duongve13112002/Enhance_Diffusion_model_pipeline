@@ -47,11 +47,12 @@ from image_correction.count_observation import (
     CountBound,
     CountDirection,
     CountObservation,
-    application_change,
     attested_total,
+    change_of,
     count_check_status,
     observe_count,
 )
+from image_correction.language_fields import CountReading as FieldCountReading
 from image_correction.sam3_contracts import (
     SAM_THRESHOLDS_VERSION,
     SamProvenance,
@@ -688,6 +689,8 @@ def sam_reading(
     *,
     relative: bool = False,
     source: int | None = None,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
 ) -> tuple[RequirementStatus, CountObservation | None]:
     """The status and observation of one COUNT row read by SAM (design 4).
 
@@ -695,17 +698,21 @@ def sam_reading(
     there is none. A total reads the application's exact total of ``text`` against the
     CANDIDATE count; a relative row the SOURCE count M plus the application's change. A
     clean count equal to what the text needs is SATISFIED (then ``count_check_status``
-    re-checks it), a clean typed mismatch VIOLATED, anything else UNVERIFIABLE.
+    re-checks it), a clean typed mismatch VIOLATED, anything else UNVERIFIABLE. With ``fields``
+    the number is the model's checked ``reading`` and ``entity`` is the quote that binds it to
+    the thing counted (it must occur in ``text``, ``quotes_bound``); no word of ``text`` is read.
     """
 
     entities = (entity,)
     if candidate is None or (relative and source is None):
         return RequirementStatus.UNVERIFIABLE, None
     if not relative:
-        requested = attested_total(text, entities)
-        observation = observe_count(text, CountBound.EXACT, requested, candidate, entities)
+        requested = attested_total(text, entities, fields=fields, reading=reading)
+        observation = observe_count(
+            text, CountBound.EXACT, requested, candidate, entities, fields=fields, reading=reading
+        )
     else:
-        change = application_change(text, entities)
+        change = change_of(text, entities, fields=fields, reading=reading)
         observation = observe_count(
             text,
             CountBound.RELATIVE,
@@ -713,13 +720,22 @@ def sam_reading(
             candidate,
             entities,
             source=source,
+            fields=fields,
+            reading=reading,
         )
     if not observation.typed:
         return RequirementStatus.UNVERIFIABLE, observation
     if observation.direction is not CountDirection.MATCH:
         return RequirementStatus.VIOLATED, observation
     return (
-        count_check_status(RequirementStatus.SATISFIED, text, observation, entities),
+        count_check_status(
+            RequirementStatus.SATISFIED,
+            text,
+            observation,
+            entities,
+            fields=fields,
+            reading=reading,
+        ),
         observation,
     )
 

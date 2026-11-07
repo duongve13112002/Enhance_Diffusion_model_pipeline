@@ -849,7 +849,8 @@ def build_generation_verification_request(
     }
     # T-LANG-MODEL-FIRST G2: a ledger that carries the model's checked fields reads its counts from
     # them (a count with no bound reading is unverifiable); a ledger without them keeps the grammar
-    # until the cutover removes it.
+    # until the cutover removes it. A reading binds by span overlap, so it also overlaps the ENTITY
+    # requirement inside a "3 cats" item: only the COUNT row below carries it.
     from_fields = ledger.language_fields is not None
     readings = ledger_count_readings(ledger)
     requirements = tuple(
@@ -870,7 +871,8 @@ def build_generation_verification_request(
                     unit=reading.unit,  # type: ignore[arg-type]
                     digit_bound=reading.digit_bound,
                 )
-                if (reading := readings.get(requirement_id)) is not None
+                if kind is RequirementKind.COUNT
+                and (reading := readings.get(requirement_id)) is not None
                 else None
             ),
         )

@@ -70,6 +70,7 @@ FIXTURE_READINGS: dict[str, tuple[str, int, str, bool]] = {
     "two apples": ("total", 2, "single", False),
     "2 cups": ("total", 2, "single", True),
     "2 pears": ("total", 2, "single", True),
+    "2 apples on a table": ("total", 2, "single", True),
     "2 dozen apples": ("total", 2, "dozen", True),
     "add two more apples": ("added", 2, "single", False),
     "Remove one of the cups": ("removed", 1, "single", False),

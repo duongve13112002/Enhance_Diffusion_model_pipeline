@@ -465,8 +465,11 @@ async def test_a_row_shape_never_measured_makes_no_call(
         request = {"reviewed_plan": {"plan": t2_plan()}, "evidence": t2_evidence()}
     else:
         table = {"id": "q5", "kind": "entity", "text": "a table", "depends_on": []}
-        plan = count_plan(depends_on=("q5", "q0"), extra_requirements=(table,))
-        result = decodable(counted_result("j", entities=("a table", "apples")))
+        # Both quotes occur in the count text, so the quote binding passes and only the row shape
+        # (two bound entities) is what refuses.
+        text = "2 apples on a table"
+        plan = count_plan(text=text, depends_on=("q5", "q0"), extra_requirements=(table,))
+        result = decodable(counted_result("j", text=text, entities=("a table", "apples")))
         request = {"reviewed_plan": {"plan": plan}}
     store, final = await run_claude(
         project_tmp, f"claude-{shape}", result, double, support_request=request

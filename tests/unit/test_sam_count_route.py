@@ -96,7 +96,6 @@ REPORT = "runs/count/sam.json"
 SIDE = 4
 COC = "cốc"  # Vietnamese "cup", kept verbatim as multilingual fixture text
 TASSES = "tasses"  # French "cups", multilingual fixture text
-SPACED = ("de", "en", "es", "fr", "id", "it", "pt", "ru", "vi")
 
 
 def sam_document(count_set: CountVerifierSet | None = None, **sam: Any) -> dict[str, Any]:
@@ -710,8 +709,9 @@ def test_the_runner_converts_first_then_counts_once_per_image(project_tmp: Path)
     report = run_sam(project_tmp, count_set, sam, concepts, order)
     # The VLM phase ends before SAM starts (one heavy model at a time).
     assert order[:2] == ["vlm_start", "vlm_stop"] and set(order[2:]) == {"sam"}
-    # English words are verbatim; each distinct (entity, language set) converts once.
-    assert concepts.calls == [(TASSES, SPACED)]
+    # English words are verbatim; each distinct (entity, language set) converts once. The set is
+    # the case's registered tag (``fr``), not a reading of the claim.
+    assert concepts.calls == [(TASSES, ("fr",))]
     # One request per image: both candidates and the SOURCE the English changes need.
     assert len(sam.requests) == 3 and {len(item.queries) for item in sam.requests} == {1}
     assert report.passed and report.route["kind"] == "sam"

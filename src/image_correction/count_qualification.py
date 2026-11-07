@@ -17,9 +17,12 @@ another route kind, any differing route field, an escalated or other-revision re
 larger total, an unread or unmeasured language set) never attests.
 
 - The set (``count-verifier-set/1``) is the user's: per case a SOURCE and a CANDIDATE image
-  with their SHA-256 and true counts, the counted entity text, a grammar language and the
-  claims. The application reads every claim with the production readers (``attested_total``,
-  ``application_change``); an unreadable claim refuses the set, and every case probes the
+  with their SHA-256 and true counts, the counted entity text, a language tag and the
+  claims. A ``/3`` set registers each claim's label (kind and expected total) as user data and
+  the entity as a quote of the claim (``ClaimLabel``); a ``/1`` or ``/2`` set is labelled once at
+  load by the legacy readers (``read_claim``) until it is re-registered as ``/3``. Scoring never
+  reads a claim by grammar (the label is the reading). A claim that cannot be labelled refuses
+  the set, and every case probes the
   totals N, N-1 and N+1 of each kind it uses wherever that total is valid. One CANDIDATE
   image belongs to one case (its claims hold every probe of it), so cases count images.
 - The runner makes one live call per claim through the configured verifier and decides
@@ -101,6 +104,7 @@ from image_correction.count_observation import (
     attested_match,
     attested_total,
     expected_total,
+    quotes_bound,
 )
 from image_correction.count_removal import CountBinding
 from image_correction.count_source import SAM_CROSS_CHECK, relative_attested
@@ -118,6 +122,7 @@ from image_correction.gemini_vlm_settings import (
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.language_fields import CountReading as FieldCountReading
 from image_correction.method_comparison import nearest_rank
 from image_correction.observation_verify import (
     COUNT_VERIFY_REVISION,
@@ -173,6 +178,9 @@ from image_correction.vlm_selection import identity_digest
 SET_SCHEMA: Final = "count-verifier-set/1"
 # Protocol-bound: a set with accepted alternative counts (decision 325); a /1 set has none.
 SET_SCHEMA_ALTERNATIVES: Final = "count-verifier-set/2"
+# Protocol-bound: a set whose claims carry their registered label (kind and expected total) as
+# user-registered data, so no reader of any language labels a claim (T-LANG-MODEL-FIRST G2).
+SET_SCHEMA_LABELLED: Final = "count-verifier-set/3"
 REPORT_SCHEMA: Final = "count-verifier-qualification/2"
 # Protocol-bound: the report before route kinds (R3-COUNT-VERIFIER-QUAL), read as route vlm.
 REPORT_SCHEMA_V1: Final = "count-verifier-qualification/1"
@@ -358,6 +366,19 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
+class ClaimLabel(_Model):
+    """One claim of a /3 set with its registered truth (user data, digest-bound).
+
+    ``kind`` says whether the claim states a total or a change against SOURCE, and
+    ``expected_total`` is the total of the CANDIDATE it asks for (for a change, SOURCE plus the
+    change). The claim text must hold the case's entity as a quote (``quotes_bound``).
+    """
+
+    text: ClaimText
+    kind: CountKind
+    expected_total: StrictInt = Field(ge=1, le=COUNT_VALUE_MAX)
+
+
 _LANGUAGE_TAG: Final = re.compile(LANGUAGE_TAG_PATTERN)
 
 
@@ -413,6 +434,21 @@ class Trial:
         return tag_languages((self.language,))
 
     @property
+    def reading(self) -> FieldCountReading:
+        """The registered label as the checked reading the production F4 functions consume.
+
+        A total reads as a total of ``expected_total`` single things; a change as the added or
+        removed amount against SOURCE. It is registered data (or, on a /1 or /2 set, the legacy
+        label read once at load), never a reading of the claim text at scoring time.
+        """
+
+        if self.kind == "total":
+            return FieldCountReading("total", self.expected_total, None, "single", False)
+        change = self.expected_total - self.source_total
+        basis = "added" if change > 0 else "removed"
+        return FieldCountReading(basis, abs(change), None, "single", False)
+
+    @property
     def accepted_sources(self) -> tuple[int, ...]:
         return (self.source_total, *self.source_alternatives)
 
@@ -465,6 +501,23 @@ def read_claim(claim: str, entity: str, source_total: int) -> tuple[CountKind, i
     return "relative", expected
 
 
+def registered_label(label: ClaimLabel, entity: str, source_total: int) -> tuple[CountKind, int]:
+    """The kind and expected total a /3 claim registers, checked structurally, else ``ValueError``.
+
+    No reader decides: the user registered the label. Only structure is checked: the claim holds
+    the case's entity as a quote, and a change needs a SOURCE of at least one and a total other
+    than SOURCE (a claim never names M itself).
+    """
+
+    if not quotes_bound(label.text, (entity,)):
+        raise ValueError(f"claim {label.text!r} does not quote the entity {entity!r}")
+    if label.kind == "relative" and (source_total < 1 or label.expected_total == source_total):
+        raise ValueError(
+            f"relative claim {label.text!r} needs source_count >= 1 and a total other than it"
+        )
+    return label.kind, label.expected_total
+
+
 def _required_totals(kind: CountKind, true_total: int, source_total: int) -> set[int]:
     # N, N-1 and N+1 wherever valid: a total is 1..999; a relative claim never names M itself.
     return {
@@ -486,7 +539,11 @@ class CountCase(_Model):
     candidate_image: ImagePath
     candidate_sha256: Sha256Digest
     candidate_count: StrictInt = Field(ge=0, le=COUNT_VALUE_MAX)
-    claims: Annotated[tuple[ClaimText, ...], Field(min_length=1, max_length=MAX_CLAIMS_PER_CASE)]
+    # A /1 or /2 set carries plain claim texts (labelled by the legacy grammar at load); a /3 set
+    # carries ``ClaimLabel`` objects (labelled by the registered data). The set checks the form.
+    claims: Annotated[
+        tuple[ClaimText | ClaimLabel, ...], Field(min_length=1, max_length=MAX_CLAIMS_PER_CASE)
+    ]
     # Decision 325: counts the user also accepts for an ambiguous image, ascending and without
     # the registered count (which stays the case's count); only a /2 set carries them.
     source_alternatives: AlternativeCounts | None = Field(
@@ -512,11 +569,16 @@ class CountCase(_Model):
 
     @field_validator("claims")
     @classmethod
-    def require_trimmed_unique_claims(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        if any(item != item.strip() or not item for item in value):
+    def require_trimmed_unique_claims(
+        cls, value: tuple[str | ClaimLabel, ...]
+    ) -> tuple[str | ClaimLabel, ...]:
+        texts = [item if isinstance(item, str) else item.text for item in value]
+        if any(item != item.strip() or not item for item in texts):
             raise ValueError("claims must be non-blank without surrounding whitespace")
-        if len(value) != len(set(value)):
+        if len(texts) != len(set(texts)):
             raise ValueError("claims of one case must be unique")
+        if len({isinstance(item, str) for item in value}) != 1:
+            raise ValueError("a case's claims are all texts or all labelled claims")
         return value
 
     @model_validator(mode="after")
@@ -549,9 +611,14 @@ def case_trials(case: CountCase) -> tuple[Trial, ...]:
     """Read every claim of ``case`` and require the N, N-1, N+1 probes of each kind it uses."""
 
     trials: list[Trial] = []
-    for index, claim in enumerate(case.claims):
+    for index, item in enumerate(case.claims):
         try:
-            kind, expected = read_claim(claim, case.entity, case.source_count)
+            if isinstance(item, ClaimLabel):
+                claim = item.text
+                kind, expected = registered_label(item, case.entity, case.source_count)
+            else:
+                claim = item
+                kind, expected = read_claim(claim, case.entity, case.source_count)
         except ValueError as error:
             raise ValueError(f"case {case.case_id}: {error}") from None
         trials.append(
@@ -584,7 +651,7 @@ def case_trials(case: CountCase) -> tuple[Trial, ...]:
 class CountVerifierSet(_Model):
     """The labelled count set the user registers by its digest before any run."""
 
-    schema_version: Literal["count-verifier-set/1", "count-verifier-set/2"]
+    schema_version: Literal["count-verifier-set/1", "count-verifier-set/2", "count-verifier-set/3"]
     set_id: CaseId
     cases: Annotated[
         tuple[CountCase, ...], Field(min_length=1, max_length=MAX_COUNT_QUALIFICATION_CASES)
@@ -599,10 +666,20 @@ class CountVerifierSet(_Model):
         alternatives = any(
             case.source_alternatives or case.candidate_alternatives for case in self.cases
         )
-        if alternatives != (self.schema_version == SET_SCHEMA_ALTERNATIVES):
+        if self.schema_version != SET_SCHEMA_LABELLED and alternatives != (
+            self.schema_version == SET_SCHEMA_ALTERNATIVES
+        ):
             raise ValueError(
                 f"a {SET_SCHEMA_ALTERNATIVES} set carries accepted alternative counts and a "
                 f"{SET_SCHEMA} set none (decision 325)"
+            )
+        labelled = [isinstance(claim, ClaimLabel) for case in self.cases for claim in case.claims]
+        if any(labelled) != (self.schema_version == SET_SCHEMA_LABELLED) or (
+            self.schema_version == SET_SCHEMA_LABELLED and not all(labelled)
+        ):
+            raise ValueError(
+                f"a {SET_SCHEMA_LABELLED} set carries labelled claims only and an earlier set "
+                "plain claim texts only (the label is registered data)"
             )
         digests: dict[str, str] = {}
         spellings: dict[str, str] = {}
@@ -946,10 +1023,14 @@ def row_flags(
     if status is None:
         return False, False, False, False
     entities = (trial.entity,)
+    # The registered label is the reading and the entity is the quote that binds it; no word of
+    # the claim is read by a grammar here.
     if trial.kind == "total":
-        reads = attested_match(trial.claim, count, entities, entities)
+        reads = attested_match(
+            trial.claim, count, entities, entities, fields=True, reading=trial.reading
+        )
     else:
-        binding = CountBinding(entities=entities, source=True)
+        binding = CountBinding(entities=entities, source=True, fields=True, reading=trial.reading)
         reads = any(
             relative_attested(SAM_CROSS_CHECK, trial.claim, count, binding, source)
             for source in trial.accepted_sources
@@ -1303,7 +1384,13 @@ def _sam_reading_consistent(
         max_distance=guard,
     )
     status, count = sam_reading(
-        trial.claim, trial.entity, candidate, relative=relative, source=source
+        trial.claim,
+        trial.entity,
+        candidate,
+        relative=relative,
+        source=source,
+        fields=True,
+        reading=trial.reading,
     )
     return row.outcome == "answered" and (row.status, row.count) == (status, count)
 
@@ -3270,6 +3357,8 @@ async def run_sam_qualification(
             guarded_candidate,
             relative=trial.kind == "relative",
             source=guarded_source,
+            fields=True,
+            reading=trial.reading,
         )
         rows.append(_row(trial, "answered", None, None, status, observation, latency, reading))
     thresholds = thresholds_of(block)
