@@ -28,7 +28,6 @@ from image_correction.count_observation import (
     target_read,
 )
 from image_correction.count_removal import _bindings
-from image_correction.visual_composition import _count_fields
 from image_correction.language_fields import CountReading, ledger_count_readings
 from image_correction.requirement_ledger import (
     LanguageCountRecord,
@@ -36,6 +35,7 @@ from image_correction.requirement_ledger import (
     LanguageItemRecord,
     RequirementLedger,
 )
+from image_correction.visual_composition import _count_fields
 from image_correction.visual_verifier import VerificationCountReading, VerificationRequirementInput
 from tests.unit.test_language_fields_runtime import BASE_LEDGER
 
@@ -50,28 +50,40 @@ def reading(basis: str = "total", value: int = 3, **extra: object) -> CountReadi
     return CountReading(basis=basis, value=value, **fields)  # type: ignore[arg-type]
 
 
+# Each text with the noun quote a planner reports for it: what the number counts is bound by quote.
 _TEXTS = [
-    "Có 3 con mèo",
-    "桌上有3只猫",
-    "Masada 3 kedi var",
-    "На столе 3 кошки",
-    "3 chats et 3 猫",
+    ("Có 3 con mèo", "con mèo"),
+    ("桌上有3只猫", "猫"),
+    ("Masada 3 kedi var", "kedi"),
+    ("На столе 3 кошки", "кошки"),
+    ("3 chats et 3 猫", "猫"),
 ]
 
 
-@pytest.mark.parametrize("text", _TEXTS)
-def test_a_digit_bound_total_is_typed_when_the_reply_agrees(text: str) -> None:
-    observation = observe_count(text, CountBound.EXACT, 3, 3, fields=True, reading=reading())
+@pytest.mark.parametrize(("text", "noun"), _TEXTS)
+def test_a_digit_bound_total_is_typed_when_the_reply_agrees(text: str, noun: str) -> None:
+    counted = reading(noun=noun)
+    observation = observe_count(text, CountBound.EXACT, 3, 3, fields=True, reading=counted)
     assert observation.typed
     status = count_check_status(
-        RequirementStatus.SATISFIED, text, observation, fields=True, reading=reading()
+        RequirementStatus.SATISFIED, text, observation, fields=True, reading=counted
     )
     assert status is RequirementStatus.SATISFIED
 
 
-@pytest.mark.parametrize("text", ["Có ba con mèo", "三只猫", "Üç kedi var", "Три кошки"])
-def test_a_word_bound_total_needs_the_reply_and_stays_unverifiable_without_it(text: str) -> None:
-    word = reading(digit_bound=False)
+@pytest.mark.parametrize(
+    ("text", "noun"),
+    [
+        ("Có ba con mèo", "con mèo"),
+        ("三只猫", "猫"),
+        ("Üç kedi var", "kedi"),
+        ("Три кошки", "кошки"),
+    ],
+)
+def test_a_word_bound_total_needs_the_reply_and_stays_unverifiable_without_it(
+    text: str, noun: str
+) -> None:
+    word = reading(digit_bound=False, noun=noun)
     agreed = observe_count(text, CountBound.EXACT, 3, 3, fields=True, reading=word)
     assert agreed.typed
     disagreed = observe_count(text, CountBound.EXACT, 4, 3, fields=True, reading=word)
@@ -119,7 +131,7 @@ def test_a_digit_in_the_text_that_is_not_the_claim_demotes_whatever_the_script()
 
 
 def test_a_range_never_types_a_single_number() -> None:
-    ranged = reading("range", 2, value_high=4)
+    ranged = reading("range", 2, value_high=4, noun="mèo")
     assert reading_claim(ranged) is not None
     observation = observe_count("2-4 mèo", CountBound.AT_LEAST, 2, 3, fields=True, reading=ranged)
     assert not observation.typed
@@ -133,7 +145,7 @@ def test_a_relative_edit_uses_the_readings_change() -> None:
         5,
         source=3,
         fields=True,
-        reading=reading("added", 2, digit_bound=False),
+        reading=reading("added", 2, digit_bound=False, noun="con mèo"),
     )
     assert observation.change == 2 and observation.typed
     wrong = observe_count(
@@ -143,7 +155,7 @@ def test_a_relative_edit_uses_the_readings_change() -> None:
         5,
         source=3,
         fields=True,
-        reading=reading("removed", 2, digit_bound=False),
+        reading=reading("removed", 2, digit_bound=False, noun="con mèo"),
     )
     assert wrong.change == -2 and wrong.direction is CountDirection.SURPLUS
 
@@ -158,7 +170,7 @@ def test_property_typed_means_the_reply_form_and_number_are_the_readings(
     basis: str, value: int, form: CountBound, requested: int
 ) -> None:
     observation = observe_count(
-        "x", form, requested, requested, fields=True, reading=reading(basis, value)
+        "x", form, requested, requested, fields=True, reading=reading(basis, value, noun="x")
     )
     wanted = {"total": CountBound.EXACT, "at_least": CountBound.AT_LEAST}.get(
         basis, CountBound.AT_MOST
@@ -273,7 +285,7 @@ def test_a_reading_is_never_bound_without_a_record_or_a_placed_requirement() -> 
     assert set(ledger_count_readings(entity)) == {"count-0"}
 
 
-# ---- the edit side: a binding carries the reading, never the words --------------------------------
+# ---- the edit side: a binding carries the reading, never the words -------------------------------
 
 _REQUIREMENTS = [
     ("e1", "entity", "cats", ()),
@@ -282,7 +294,7 @@ _REQUIREMENTS = [
 
 
 def test_a_count_binding_reads_its_change_from_the_reading_only() -> None:
-    added = reading("added", 2, digit_bound=False)
+    added = reading("added", 2, digit_bound=False, noun="con mèo")
     bound = _bindings(_REQUIREMENTS, [], [], {"c1": added})["c1"]
     assert bound.fields and bound.reading == added and bound.source
     # The same words with no bound reading: still a fields binding, never read from the words.
@@ -294,7 +306,7 @@ def test_a_count_binding_reads_its_change_from_the_reading_only() -> None:
 
 
 _REMOVAL_REQUIREMENTS = [("a1", "attribute", "retirer une tasse", ())]
-_REMOVAL_REGIONS = [("r1", "count", "cup", 1)]
+_REMOVAL_REGIONS = [("r1", "count", "cup", 1, ("tasse",))]
 _REMOVAL_EDITS = [("remove", ("r1",), ("a1",))]
 
 
@@ -303,34 +315,55 @@ def test_a_counted_removal_binds_when_the_reading_is_that_removal() -> None:
         _REMOVAL_REQUIREMENTS,
         _REMOVAL_REGIONS,
         _REMOVAL_EDITS,
-        {"a1": reading("removed", 1, digit_bound=False)},
+        {"a1": reading("removed", 1, digit_bound=False, noun="tasse")},
     )
     assert removed["a1"].removed == 1 and removed["a1"].reading is not None
-    for wrong in (reading("added", 1), reading("removed", 2), reading("total", 1)):
+    for wrong in (
+        reading("added", 1, noun="tasse"),
+        reading("removed", 2, noun="tasse"),
+        reading("total", 1, noun="tasse"),
+    ):
         assert (
             _bindings(_REMOVAL_REQUIREMENTS, _REMOVAL_REGIONS, _REMOVAL_EDITS, {"a1": wrong}) == {}
         )
     assert _bindings(_REMOVAL_REQUIREMENTS, _REMOVAL_REGIONS, _REMOVAL_EDITS, {}) == {}
 
 
+@pytest.mark.parametrize("quotes", [None, ("assiette",), ("tasse", "tasse")])
+def test_an_english_removal_target_needs_the_record_of_the_counted_quote(
+    quotes: tuple[str, ...] | None,
+) -> None:
+    # "cup" is the audit reply's English noun: only its record ties it to the planner's "tasse".
+    regions = [("r1", "count", "cup", 1, quotes)]
+    readings = {"a1": reading("removed", 1, digit_bound=False, noun="tasse")}
+    assert _bindings(_REMOVAL_REQUIREMENTS, regions, _REMOVAL_EDITS, readings) == {}
+
+
 def test_attestation_helpers_use_the_reading_with_fields() -> None:
     total = reading(value=3)
-    assert attested_total("anything", (), fields=True, reading=total) == 3
-    assert attested_total("anything", (), fields=True, reading=None) is None
-    assert attested_total("anything", (), fields=True, reading=reading("at_least", 3)) is None
-    assert attested_total("anything", (), fields=True, reading=reading(unit="pair")) is None
-    assert target_read("x", "y", fields=True, reading=reading("added", 1))
-    assert target_read("x", "y", fields=True, reading=total)
-    assert not target_read("x", "y", fields=True, reading=reading("ordinal", 1))
-    assert not target_read("x", "y", fields=True, reading=None)
-    observation = observe_count("3 mèo", CountBound.EXACT, 3, 3, fields=True, reading=total)
-    assert attested_match("3 mèo", observation, (), fields=True, reading=total)
-    assert not attested_match("3 mèo", observation, (), fields=True, reading=None)
-    relative = observe_count(
-        "x", CountBound.RELATIVE, 2, 5, source=3, fields=True, reading=reading("added", 2)
+    bound = ("anything",)
+    assert attested_total("anything", bound, fields=True, reading=total) == 3
+    assert attested_total("anything", (), fields=True, reading=total) is None  # counts nothing
+    assert attested_total("anything", bound, fields=True, reading=None) is None
+    assert attested_total("anything", bound, fields=True, reading=reading("at_least", 3)) is None
+    assert attested_total("anything", bound, fields=True, reading=reading(unit="pair")) is None
+    assert target_read("x", "x", fields=True, reading=reading("added", 1))
+    assert target_read("x", "x", fields=True, reading=total)
+    assert not target_read("x", "y", fields=True, reading=total)
+    assert not target_read("x", "x", fields=True, reading=reading("ordinal", 1))
+    assert not target_read("x", "x", fields=True, reading=None)
+    entities = ("mèo",)
+    observation = observe_count(
+        "3 mèo", CountBound.EXACT, 3, 3, entities, fields=True, reading=total
     )
-    assert attested_change("x", relative, (), fields=True, reading=reading("added", 2)) == 2
-    assert attested_change("x", relative, (), fields=True, reading=None) is None
+    assert attested_match("3 mèo", observation, entities, fields=True, reading=total)
+    assert not attested_match("3 mèo", observation, entities, fields=True, reading=None)
+    added = reading("added", 2)
+    relative = observe_count(
+        "x", CountBound.RELATIVE, 2, 5, ("x",), source=3, fields=True, reading=added
+    )
+    assert attested_change("x", relative, ("x",), fields=True, reading=added) == 2
+    assert attested_change("x", relative, ("x",), fields=True, reading=None) is None
 
 
 def test_the_edit_verification_row_carries_the_checked_reading() -> None:

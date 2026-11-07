@@ -67,8 +67,10 @@ from image_correction.count_observation import (
     attested_change,
     attested_total,
     change_of,
+    counted_quotes,
     observe_count,
     quotes_bound,
+    same_quote,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 from image_correction.language_fields import CountReading
@@ -196,6 +198,45 @@ def _folded(text: str) -> tuple[str, ...]:
     return tuple(unicodedata.normalize("NFKC", text).casefold().split())
 
 
+def concept_recorded(
+    sam_text: str | None,
+    quotes: Sequence[str] | None,
+    members: Sequence[str],
+    readings: Mapping[str, CountReading],
+) -> bool:
+    """Whether the region's English concept renders what each member's reading counts (G2h).
+
+    The concept is bound by provenance, never by spelling across a translation: ``quotes`` are the
+    source words the reply row that wrote ``sam_text`` stated, one per member, and each must be
+    the noun quote of that member's own checked reading. Two model statements about the prompt
+    must agree; a concept with no such record is refused.
+    """
+
+    found = tuple(readings.get(member) for member in members)
+    nouns = tuple(None if item is None else item.noun for item in found)
+    if quotes is None or len(quotes) != len(members) or not sam_text:
+        return False
+    return all(same_quote(noun, quote) for noun, quote in zip(nouns, quotes, strict=True))
+
+
+def _concept_bound(
+    text: str,
+    region_quotes: Sequence[str] | None,
+    sam_text: str | None,
+    members: Sequence[str],
+    readings: Mapping[str, CountReading],
+) -> bool:
+    """The concept's binding at T1 and T2: its record whenever a member's reading has a noun quote.
+
+    A reading with no noun quote (a wire-v10 reply) has no source to compare, so the concept must
+    then be a quote of the requirement itself, which only an English requirement can hold.
+    """
+
+    if any((item := readings.get(member)) is not None and item.noun for member in members):
+        return concept_recorded(sam_text, region_quotes, members, readings)
+    return quotes_bound(text, (sam_text or "",))
+
+
 def _t2_removed(
     text: str,
     sam_text: str,
@@ -265,6 +306,12 @@ def _requested_k(
     if type(observed) is not int or not 1 <= observed <= COUNT_VALUE_MAX:
         raise CountRemovalError("count_removal_not_surplus")
     ids = tuple(owners[0].requirement_ids)
+    if readings is not None and not all(
+        _concept_bound(member.text, region.target_quotes, region.sam_text, ids, readings)
+        for member in members
+        if member
+    ):
+        raise CountRemovalError("count_removal_count_mismatch")
     if len(members) > 1:
         # Decision 306a: a merged removal; every member is a T2 removal of the target, and
         # the region's k is the sum of the k_i the application reads from their texts.
@@ -289,19 +336,17 @@ def _requested_k(
             item not in entity_texts for item in requirement.depends_on
         ):
             raise CountRemovalError("count_removal_count_untyped")
-        bound = tuple(entity_texts[item] for item in requirement.depends_on)
         reading = None if readings is None else readings.get(requirement.id)
+        bound = counted_quotes(
+            reading, tuple(entity_texts[item] for item in requirement.depends_on)
+        )
         fields = readings is not None
         total = attested_total(text, bound, entity_names, fields=fields, reading=reading)
         if total is None:
             raise CountRemovalError("count_removal_count_untyped")
-        # The SAM query must be the counted noun phrase itself, so M counts what N counts. A
-        # checked reading is the model's count of the phrase the SAM query quotes: the query must
-        # occur in the text (``quotes_bound``), and the word grammar is not consulted.
-        if fields:
-            if not quotes_bound(text, (region.sam_text,)):
-                raise CountRemovalError("count_removal_count_mismatch")
-        elif trusted_count(text, region.sam_text, entity_names=entity_names) != total:
+        # The SAM query must be the counted noun phrase itself, so M counts what N counts: with a
+        # checked reading that is ``_concept_bound`` above; the word grammar is not consulted.
+        if not fields and trusted_count(text, region.sam_text, entity_names=entity_names) != total:
             raise CountRemovalError("count_removal_count_mismatch")
         observation = observe_count(
             text, CountBound.EXACT, total, observed, bound, fields=fields, reading=reading
@@ -348,10 +393,10 @@ class CountBinding:
     reading: CountReading | None = None
 
 
-# (id, kind, text, depends_on), (id, selection, sam_text, selection_count) and
+# (id, kind, text, depends_on), (id, selection, sam_text, selection_count, target_quotes) and
 # (operation, region_ids, requirement_ids): the plan facts a binding reads, as wire values.
 _Requirement = tuple[str, str, str, tuple[str, ...]]
-_Region = tuple[str, str | None, str | None, int | None]
+_Region = tuple[str, str | None, str | None, int | None, tuple[str, ...] | None]
 _Edit = tuple[str, tuple[str, ...], tuple[str, ...]]
 
 
@@ -384,15 +429,17 @@ def _bindings(
             and depends_on
             and all(target in entity_texts for target in depends_on)
         ):
-            entities = tuple(entity_texts[target] for target in depends_on)
+            reading = None if readings is None else readings.get(item_id)
+            # What every counter reads: the reading's noun quote, never an ENTITY of another noun.
+            entities = counted_quotes(reading, tuple(entity_texts[target] for target in depends_on))
             bindings[item_id] = CountBinding(
                 entities,
                 change(item_id, text, entities) is not None,
                 fields=fields,
-                reading=None if readings is None else readings.get(item_id),
+                reading=reading,
             )
     removals: dict[str, list[CountBinding]] = {}
-    for region_id, selection, sam_text, k in regions:
+    for region_id, selection, sam_text, k, quotes in regions:
         if selection != RegionSelection.COUNT.value or sam_text is None or k is None:
             continue
         owners = [item for item in edits if region_id in item[1]]
@@ -403,6 +450,12 @@ def _bindings(
             member is None
             or member[1] in {RequirementKind.COUNT.value, RequirementKind.NEGATIVE.value}
             for member in members
+        ):
+            continue
+        if readings is not None and not all(
+            _concept_bound(member[2], quotes, sam_text, owners[0][2], readings)
+            for member in members
+            if member
         ):
             continue
         changes = [change(member[0], member[2], (sam_text,)) for member in members if member]
@@ -469,6 +522,7 @@ def count_bindings(
                 None if item.selection is None else item.selection.value,
                 item.sam_text,
                 item.selection_count,
+                item.target_quotes,
             )
             for item in plan.regions
         ),
@@ -512,6 +566,7 @@ def stored_count_bindings(
                 _optional(item.get("selection"), str),
                 _optional(item.get("sam_text"), str),
                 _optional(item.get("selection_count"), int),
+                None if item.get("target_quotes") is None else _ids(item["target_quotes"]),
             )
         )
     edits: list[_Edit] = []

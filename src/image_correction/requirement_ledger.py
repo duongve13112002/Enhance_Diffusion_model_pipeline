@@ -817,9 +817,14 @@ class LanguageCountRecord(LedgerModel):
     ``digit_bound`` says the quote's digits (read by Unicode numeric value) equal ``value``; a
     word-bound count (False) is typed only when an independent reader agrees. ``start``/``end``
     are the item's span in the original prompt, so a later stage binds the reading to the ledger
-    requirement that covers the same text; the quote itself is not stored.
+    requirement that covers the same text; the number's quote is not stored. ``noun_quote`` is the
+    item's verbatim quote of the thing counted (wire-v11), kept because the edit side holds no
+    ledger: it is what every counter and the translator read. Omitted while None (older replies).
     """
 
+    noun_quote: Annotated[str, Field(min_length=1, max_length=MAX_LEDGER_TEXT)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     basis: CountBasisName
     value: StrictInt = Field(ge=0, le=MAX_FIELD_COUNT_VALUE)
     value_high: StrictInt | None = Field(
@@ -1169,6 +1174,8 @@ class PlannerRequirementItem(LedgerModel):
     count_value_high: _OptionalCountValue = None
     count_unit: CountUnitName | None = Field(default=None, exclude_if=lambda value: value is None)
     count_quote: _OptionalQuote = None
+    # Wire-v11 (prompt V25): the thing the number counts, copied from this item's own excerpt.
+    count_noun_quote: _OptionalQuote = None
     image_index: _OptionalImageIndex = None
     image_index_quote: _OptionalQuote = None
     plain_noun_phrase: StrictBool | None = Field(

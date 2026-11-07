@@ -79,6 +79,8 @@ OBSERVATION_AUDIT_OBSERVE_REVISION: Literal["OBSERVATION_AUDIT_OBSERVE_V02"] = (
 # The edit call revision when it offers ``remove_count`` (F2, decision 295); a call that
 # offers none keeps ``OBSERVATION_AUDIT_V01`` and its bytes.
 COUNT_REMOVAL_EDIT_REVISION: Literal["OBSERVATION_AUDIT_EDIT_V02"] = "OBSERVATION_AUDIT_EDIT_V02"
+# V02 plus ``target_quote`` (G2h): a language-fields ledger only, so other calls keep their bytes.
+COUNT_REMOVAL_QUOTE_REVISION: Literal["OBSERVATION_AUDIT_EDIT_V03"] = "OBSERVATION_AUDIT_EDIT_V03"
 # Protocol-bound wire token: the proposal removes no counted subset.
 NO_REMOVE_COUNT: Literal["none"] = "none"
 # Bounded protocol limits for model-authored free text in this protocol.
@@ -178,6 +180,12 @@ _REMOVE_COUNT_TEXT = (
     'remove when only some of them must go; otherwise "none", including when every '
     "visible one must go."
 )
+# Appended only when a proposal asks ``target_quote`` (G2h, a language-fields ledger): the reply
+# row that writes the English ``target`` also says which source words it renders.
+_TARGET_QUOTE_TEXT = (
+    " target_quote, where it is asked, copies exactly from the requirement the words target "
+    "renders in English, with their modifiers and without any number; never translated."
+)
 # Appended only to a region re-plan (B4b): the user allows edits only inside one area of SOURCE.
 _REGION_HINT_TEXT = (
     " allowed_region is the only area of SOURCE where the user allows any change, given as a"
@@ -208,6 +216,8 @@ class EditProposal:
     instruction: str
     # F2: how many of the visible target instances an existing-object REMOVE removes.
     remove_count: int | None = None
+    # G2h: the requirement's own words this reply row renders as ``target`` (its source quote).
+    target_quote: str | None = None
 
 
 def _key(index: int) -> str:
@@ -299,19 +309,28 @@ def _edit_change_kind(ledger: RequirementLedger, indices: Iterable[int]) -> dict
 def remove_count_offered(ledger: RequirementLedger, index: int, *, count_removal: bool) -> bool:
     """Whether the edit call asks ``remove_count`` for this requirement (F2).
 
-    Only under the configured count removal, only for a non-negative requirement whose
-    numerals the application reads as one number (``application_count``). The reply's
-    number is a cross-check: the authorization re-derives the count it may remove.
+    Only under the configured count removal, only for a non-negative requirement with a number:
+    the ledger's checked reading on a language-fields ledger, so a number word of any language
+    counts, else one the application reads (``application_count``). The reply's number is a
+    cross-check: the authorization re-derives the count it may remove.
     """
 
+    # Deferred: both modules import this one.
     from image_correction.count_observation import application_count
+    from image_correction.language_fields import ledger_count_readings
 
     requirement = ledger.requirements[index]
-    return (
-        count_removal
-        and requirement.kind is not RequirementKind.NEGATIVE
-        and application_count(requirement.text) is not None
-    )
+    if not count_removal or requirement.kind is RequirementKind.NEGATIVE:
+        return False
+    if target_quote_offered(ledger):
+        return requirement.id in ledger_count_readings(ledger)
+    return application_count(requirement.text) is not None
+
+
+def target_quote_offered(ledger: RequirementLedger) -> bool:
+    """Whether a counted removal's row states the source words of its target (G2h)."""
+
+    return ledger.language_fields is not None
 
 
 def edit_schema(
@@ -373,6 +392,12 @@ def edit_schema(
                     {"type": "string", "enum": [NO_REMOVE_COUNT]},
                 ]
             }
+            if target_quote_offered(ledger):
+                properties[_key(index)]["required"].append("target_quote")
+                properties[_key(index)]["properties"]["target_quote"] = {
+                    "type": "string",
+                    "minLength": 1,
+                }
     return {
         "type": "object",
         "additionalProperties": False,
@@ -464,9 +489,14 @@ def render_edit_prompt(
         remove_count_offered(ledger, index, count_removal=count_removal)
         for index in violated_indices
     )
+    offers_quote = offers_count and target_quote_offered(ledger)
     payload = {
         "protocol_revision": (
-            COUNT_REMOVAL_EDIT_REVISION if offers_count else OBSERVATION_AUDIT_REVISION
+            COUNT_REMOVAL_QUOTE_REVISION
+            if offers_quote
+            else COUNT_REMOVAL_EDIT_REVISION
+            if offers_count
+            else OBSERVATION_AUDIT_REVISION
         ),
         "original_prompt": original_prompt,
         "violated_requirements": rows,
@@ -475,6 +505,8 @@ def render_edit_prompt(
         "output_schema": schema,
     }
     system_text = _EDIT_SYSTEM_TEXT + _REMOVE_COUNT_TEXT if offers_count else _EDIT_SYSTEM_TEXT
+    if offers_quote:
+        system_text += _TARGET_QUOTE_TEXT
     if region_hint is not None:
         payload["allowed_region"] = {
             "box_percent_xyxy": list(region_hint.box_percent_xyxy),
@@ -545,8 +577,11 @@ def parse_edit_proposals(
         item = payload[_key(index)]
         offered = remove_count_offered(ledger, index, count_removal=count_removal)
         expected_keys = {"requirement", "instruction", "scope", "target", "operation"}
+        quoted = offered and target_quote_offered(ledger)
         if offered:
             expected_keys.add("remove_count")
+        if quoted:
+            expected_keys.add("target_quote")
         if not isinstance(item, Mapping) or set(item) != expected_keys:
             raise ObservationAuditError("edit proposal shape is invalid")
         if item["requirement"] != _requirement_label(requirement.kind, requirement.text):
@@ -593,6 +628,11 @@ def parse_edit_proposals(
                 item["instruction"], limit=MAX_INSTRUCTION_CHARACTERS, label="instruction"
             ),
             remove_count=remove_count,
+            target_quote=(
+                _text(item["target_quote"], limit=MAX_TARGET_CHARACTERS, label="target_quote")
+                if quoted
+                else None
+            ),
         )
     return proposals
 
@@ -1069,6 +1109,11 @@ def _append_count_removal(
             "purpose": f"{remove_count} of the visible {proposal.target} selected for removal.",
         }
     )
+    # The record of the concept: each member's reply row and the source words it rendered. All or
+    # none: a member without its quote leaves the region with no record, which refuses at use.
+    quotes = tuple(proposals[item].target_quote for item in members)
+    if all(quote is not None for quote in quotes):
+        regions[-1]["target_quotes"] = list(quotes)
     edits.append(
         {
             "id": f"edit_requirement_{index}",

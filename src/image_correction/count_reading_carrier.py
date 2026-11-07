@@ -19,7 +19,7 @@ import json
 import re
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Annotated, Any, Final
 
 from pydantic import (
     BaseModel,
@@ -37,6 +37,7 @@ from image_correction.requirement_ledger import (
     LANGUAGE_TAG_PATTERN,
     MAX_FIELD_COUNT_VALUE,
     MAX_LEDGER_REQUIREMENTS,
+    MAX_LEDGER_TEXT,
     MAX_PAYLOAD_LANGUAGES,
     CountBasisName,
     CountUnitName,
@@ -65,9 +66,21 @@ class CountReadingApproval(BaseModel):
     )
     unit: CountUnitName
     digit_bound: StrictBool
+    # The planner's verbatim quote of the thing counted; left off while None, so the digest of a
+    # carrier minted from an older reply keeps its bytes.
+    noun_quote: Annotated[str, Field(min_length=1, max_length=MAX_LEDGER_TEXT)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     def reading(self) -> CountReading:
-        return CountReading(self.basis, self.value, self.value_high, self.unit, self.digit_bound)
+        return CountReading(
+            self.basis,
+            self.value,
+            self.value_high,
+            self.unit,
+            self.digit_bound,
+            self.noun_quote,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +142,7 @@ def carrier_from_ledger(ledger: RequirementLedger | None) -> CountReadingCarrier
             value_high=reading.value_high,
             unit=reading.unit,  # type: ignore[arg-type]
             digit_bound=reading.digit_bound,
+            noun_quote=reading.noun,
         )
         for key, reading in sorted(found.items())
     )

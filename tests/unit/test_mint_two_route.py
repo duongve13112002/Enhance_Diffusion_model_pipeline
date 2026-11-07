@@ -182,8 +182,10 @@ async def counted_harness(
     automatic_fixture(monkeypatch, chain=chain)
     automatic_resolved = fork_module._planned_parent.__globals__["_resolved"]
 
-    def counted_resolved(root: Path) -> Any:
-        payload = automatic_resolved(root).settings.model_dump(mode="python")
+    def counted_resolved(root: Path, language_fields: dict[str, Any] | None = None) -> Any:
+        payload = automatic_resolved(root, language_fields=language_fields).settings.model_dump(
+            mode="python"
+        )
         payload["correction"]["review"]["automatic_count_removal"] = ON.model_dump()
         return resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
 

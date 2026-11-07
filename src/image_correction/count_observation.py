@@ -58,12 +58,14 @@ from image_correction.add_counts import (
 from image_correction.audit_plan import RequirementStatus
 from image_correction.count_claims import ClaimKind, CountClaim, read_change, read_claim
 from image_correction.count_numerals import mask_foreign_numeral_runs, read_word_numerals
+from image_correction.language_fields import NUMERIC_CATEGORIES
 from image_correction.language_fields import CountReading as FieldCountReading
 from image_correction.observation_audit import (
     english_numeral_reading,
     exact_count_total,
     mask_english_numeral_runs,
 )
+from image_correction.prompt_segments import occurs_as_whole_words
 
 # Protocol-bound wire tokens for "the requirement states no number" and "I cannot count".
 NO_NUMBER: Final = "none"
@@ -102,9 +104,6 @@ EDIT_FORMS: Final[dict[str, CountBound]] = {
     "more or fewer than in SOURCE": CountBound.RELATIVE,
 }
 COMPARABLE_BOUNDS: Final = frozenset({CountBound.EXACT, CountBound.AT_LEAST, CountBound.AT_MOST})
-# Protocol-bound: the Unicode general categories of a numeric character (decimal digit, letter
-# number, other number), not a word or a language.
-_NUMERIC_CATEGORIES: Final = frozenset({"Nd", "Nl", "No"})
 
 
 def compare_count(
@@ -366,7 +365,7 @@ def noun_without_numeral(text: str, *, plain_noun_phrase: bool | None) -> bool:
     return (
         plain_noun_phrase is True
         and bool(text.strip())
-        and not any(unicodedata.category(character) in _NUMERIC_CATEGORIES for character in text)
+        and not any(unicodedata.category(character) in NUMERIC_CATEGORIES for character in text)
     )
 
 
@@ -377,17 +376,43 @@ def _normalized(text: str) -> str:
 def quotes_bound(text: str, quotes: tuple[str, ...]) -> bool:
     """Whether every quote of the counted thing occurs in ``text`` (T-LANG-MODEL-FIRST G2).
 
-    A checked reading binds to a requirement by span only, so what the number counts is bound by
-    quote: ``quotes`` are the planner's own texts of the thing counted (the bound ENTITY texts, or
-    a removal's SAM target), and each must occur verbatim in the requirement text after Unicode
-    normalization (NFKC, casefold, whitespace). No quote, a blank quote or one that is not in the
-    text is an unbound count: it is never attested, whatever the reading says. Structure only:
-    no word list, no translation and no per-language rule.
+    The binding stays on the SOURCE side: ``quotes`` are verbatim texts of the requirement's own
+    language, and each must occur in the requirement text as whole words after Unicode
+    normalization (NFKC, casefold, whitespace), so "cup" does not bind "cupcakes" (the shared
+    word-edge rule of ``prompt_segments``). No quote, a blank quote or one that is not in the text
+    is an unbound count: it is never attested, whatever the reading says. An English SAM concept
+    is never a quote: it is bound by its record (``same_quote``). Structure only: no word list, no
+    translation and no per-language rule.
     """
 
     folded = _normalized(text)
     parts = tuple(_normalized(quote) for quote in quotes)
-    return bool(parts) and all(part and part in folded for part in parts)
+    return bool(parts) and all(part and occurs_as_whole_words(folded, part) for part in parts)
+
+
+def same_quote(first: str | None, second: str | None) -> bool:
+    """Whether two verbatim quotes of the source are one quote (NFKC, casefold, whitespace).
+
+    Two model statements about the prompt agree here or the concept is unbound: never a contains
+    check, so "cups" is not the source of a concept of "red cups".
+    """
+
+    return first is not None and second is not None and _normalized(first) == _normalized(second)
+
+
+def counted_quotes(reading: FieldCountReading | None, entities: tuple[str, ...]) -> tuple[str, ...]:
+    """What a checked reading counts: the planner's noun quote, else the bound ENTITY texts.
+
+    The noun quote is the count item's own verbatim field, so every counter and the translator
+    read that text and an ENTITY of another noun cannot be counted in its place. A reading with no
+    noun quote (a wire-v10 reply) keeps the ENTITY texts, which must then occur in the requirement.
+    """
+
+    return entities if reading is None or reading.noun is None else (reading.noun,)
+
+
+def _counted_bound(text: str, quotes: tuple[str, ...], reading: FieldCountReading | None) -> bool:
+    return quotes_bound(text, counted_quotes(reading, quotes))
 
 
 def digits_contradict(text: str, claim: CountClaim) -> bool:
@@ -579,7 +604,7 @@ def observe_count(
             requested=requested,
             observed=observed,
             typed=(
-                quotes_bound(text, bound_entities)
+                _counted_bound(text, bound_entities, reading)
                 and _typed_by_reading(reading, text, bound, requested)
                 if fields
                 else is_typed(text, bound, requested, bound_entities)
@@ -651,7 +676,7 @@ def count_check_status(
     claim = (
         (
             reading_agrees(reading, text, observation.form, observation.requested)
-            if quotes_bound(text, bound_entities)
+            if _counted_bound(text, bound_entities, reading)
             else None
         )
         if fields
@@ -683,7 +708,7 @@ def attested_total(
     """
 
     if fields:
-        claim = reading_claim(reading) if quotes_bound(text, bound_entities) else None
+        claim = reading_claim(reading) if _counted_bound(text, bound_entities, reading) else None
         return claim.low if claim is not None and claim.kind is ClaimKind.EXACT else None
     return exact_count_total(text, bound_entities, entity_names)
 
@@ -697,12 +722,12 @@ def change_of(
 ) -> int | None:
     """The signed change: the checked reading's with ``fields``, else the grammar's.
 
-    With ``fields`` the change counts the thing the quotes name only if each quote occurs in
-    ``text`` (``quotes_bound``); otherwise there is no change.
+    With ``fields`` the change counts the reading's noun quote (``counted_quotes``), which must
+    occur in ``text``; ``bound_entities`` are then read only for a reading with no noun quote.
     """
 
     if fields:
-        return reading_change(reading) if quotes_bound(text, bound_entities) else None
+        return reading_change(reading) if _counted_bound(text, bound_entities, reading) else None
     return application_change(text, bound_entities)
 
 
@@ -712,7 +737,7 @@ def target_read(
     """Whether ``text`` states a change or total of ``target`` (the grammar, or the reading)."""
 
     if fields:
-        return quotes_bound(text, (target,)) and (
+        return _counted_bound(text, (target,), reading) and (
             reading_change(reading) is not None or reading_claim(reading) is not None
         )
     return reads_target(text, target)

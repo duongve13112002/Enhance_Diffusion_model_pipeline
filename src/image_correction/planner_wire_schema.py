@@ -48,12 +48,18 @@ PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v7"
 # written; the local validator refuses it at its exact path and the field repair (part 5) asks
 # again once. A count of 0 is a valid reading that never attests equality (``count_status``).
 PLANNER_WIRE_SCHEMA_REVISION_V10 = "requirement-planner-wire-v10"
+# v11 (T-LANG-MODEL-FIRST G2h) is v10 plus the optional ``count_noun_quote``: the thing a number
+# counts, as the item's own verbatim quote. The planner call projects it; the merged call stays on
+# v10 until its own revision (a v10 reading has no noun quote and keeps the ENTITY-text binding).
+PLANNER_WIRE_SCHEMA_REVISION_V11 = "requirement-planner-wire-v11"
 
 
-def planner_wire_schema_revision(language_fields: bool) -> str:
+def planner_wire_schema_revision(language_fields: bool, *, count_noun: bool = False) -> str:
     """The wire revision a request with (or without) the language fields is projected under."""
 
-    return PLANNER_WIRE_SCHEMA_REVISION_V10 if language_fields else PLANNER_WIRE_SCHEMA_REVISION
+    if not language_fields:
+        return PLANNER_WIRE_SCHEMA_REVISION
+    return PLANNER_WIRE_SCHEMA_REVISION_V11 if count_noun else PLANNER_WIRE_SCHEMA_REVISION_V10
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -96,7 +102,9 @@ def excerpt_character_pattern(texts: Sequence[str]) -> str:
     return f"^[{escaped}]+$"
 
 
-def _language_field_properties(excerpt: dict[str, Any], *, dependent: bool) -> dict[str, Any]:
+def _language_field_properties(
+    excerpt: dict[str, Any], *, dependent: bool, count_noun: bool = False
+) -> dict[str, Any]:
     """The flat scalar language properties of wire-v10 (no nested union, no new construct).
 
     Quotes reuse the excerpt character pattern (a quote is verbatim segment text); the local
@@ -118,13 +126,19 @@ def _language_field_properties(excerpt: dict[str, Any], *, dependent: bool) -> d
         "image_index": {"type": "integer", "enum": list(range(1, MAX_FIELD_IMAGE_INDEX + 1))},
         "image_index_quote": dict(excerpt),
     }
+    if count_noun:
+        properties["count_noun_quote"] = dict(excerpt)
     if not dependent:
         properties["plain_noun_phrase"] = {"type": "boolean"}
     return properties
 
 
 def project_planner_requirement_item_schema(
-    segment: dict[str, Any], excerpt: dict[str, Any], *, language_fields: bool = False
+    segment: dict[str, Any],
+    excerpt: dict[str, Any],
+    *,
+    language_fields: bool = False,
+    count_noun: bool = False,
 ) -> dict[str, Any]:
     """Project the existing binding-kind invariant into disjoint grammar branches.
 
@@ -133,7 +147,8 @@ def project_planner_requirement_item_schema(
     protocol-compatible "no fields" value, every production caller passes the profile mode). Each
     branch holds 9 optional properties (20 with the two root ones); the provider refuses a schema
     with more than 24 optional parameters counted once per branch (part 5c) and a compiled grammar
-    that is too large (part 5d), which is why the item is not split further.
+    that is too large (part 5d), which is why the item is not split further. ``count_noun`` adds
+    the wire-v11 ``count_noun_quote`` (10 per branch, 21 in all).
     """
 
     branches = []
@@ -174,7 +189,9 @@ def project_planner_requirement_item_schema(
             if language_fields:
                 required.append("requested_edit")
         if language_fields:
-            properties.update(_language_field_properties(excerpt, dependent=dependent))
+            properties.update(
+                _language_field_properties(excerpt, dependent=dependent, count_noun=count_noun)
+            )
             # The polarity is the one field every item owes; the rest follow the item's kind.
             required.append("polarity")
         branches.append(
@@ -195,6 +212,7 @@ def project_requirement_planner_wire_schema(
     excerpt_pattern: str,
     *,
     language_fields: bool = False,
+    count_noun: bool = False,
 ) -> dict[str, Any]:
     """Return the reply schema that admits only the given untyped segment indices.
 
@@ -227,7 +245,7 @@ def project_requirement_planner_wire_schema(
                 "minItems": 1,
                 "maxItems": MAX_LEDGER_REQUIREMENTS,
                 "items": project_planner_requirement_item_schema(
-                    segment, excerpt, language_fields=language_fields
+                    segment, excerpt, language_fields=language_fields, count_noun=count_noun
                 ),
             },
             "non_visual": {

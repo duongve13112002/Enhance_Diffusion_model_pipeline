@@ -38,7 +38,11 @@ from image_correction.add_counts import CountUnreadableError, numeral_values
 from image_correction.audit_plan import RequirementKind
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
-from image_correction.prompt_segments import PromptSegment, segment_prompt
+from image_correction.prompt_segments import (
+    PromptSegment,
+    occurs_as_whole_words,
+    segment_prompt,
+)
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import (
     LanguageCountRecord,
@@ -58,6 +62,8 @@ LANGUAGE_FIELDS_MODES: Final[tuple[str, ...]] = ("off", "required")
 # format and bidi characters, private use, unassigned, surrogates). Same class as the reviewed
 # ledger's view allowlist, stated as categories, not scripts, so every script passes.
 _REFUSED_CATEGORIES: Final = frozenset({"Cc", "Cf", "Co", "Cn", "Cs"})
+# Protocol-bound: the Unicode numeric categories (a digit of any script).
+NUMERIC_CATEGORIES: Final = frozenset({"Nd", "Nl", "No"})
 # Safety-bound: scripts whose letters are confusable with each other inside ONE word.
 _CONFUSABLE_SCRIPTS: Final = frozenset({"LATIN", "CYRILLIC", "GREEK"})
 
@@ -101,6 +107,8 @@ class CountReading:
     unit: str
     # The quote's digits (any decimal script, Han numerals) equal the stated value.
     digit_bound: bool
+    # The item's verbatim quote of the thing counted (wire-v11); ``None`` on an older reply.
+    noun: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,6 +299,7 @@ _FIELD_NAMES: Final = (
     "count_value_high",
     "count_unit",
     "count_quote",
+    "count_noun_quote",
     "image_index",
     "image_index_quote",
     "plain_noun_phrase",
@@ -335,6 +344,32 @@ def _digits_problem(quote: str, expected: Sequence[int]) -> tuple[str | None, bo
     return None, True
 
 
+def _noun_problem(item: PlannerRequirementItem, max_quote: int) -> str | None:
+    """Why the count's noun quote is not whole words of the item's excerpt beside its number.
+
+    Whole words by the shared edge rule (never a word table), one place only, and clear of the
+    number's own quote, so a spelled number cannot pose as the thing counted.
+    """
+
+    noun = item.count_noun_quote
+    if noun is None:
+        return None
+    problem = _quote_shape_problem(noun, max_quote)
+    if problem is not None:
+        return problem
+    located = _unique_span(item.excerpt, noun)
+    if located is None or not occurs_as_whole_words(_fold(item.excerpt), _fold(noun)):
+        return "count_noun_not_in_item"
+    if located == "ambiguous":
+        return "count_noun_ambiguous"
+    if any(unicodedata.category(character) in NUMERIC_CATEGORIES for character in noun):
+        return "count_noun_holds_numeral"
+    number = None if item.count_quote is None else _unique_span(item.excerpt, item.count_quote)
+    if isinstance(number, tuple) and _overlap(number, located):
+        return "count_noun_overlaps_number"
+    return None
+
+
 def _count_problem(
     item: PlannerRequirementItem,
     raw: str,
@@ -344,7 +379,7 @@ def _count_problem(
 ) -> tuple[str | None, CountReading | None]:
     group = (item.count_basis, item.count_value, item.count_unit, item.count_quote)
     if all(part is None for part in group) and item.count_value_high is None:
-        return None, None
+        return ("count_incomplete", None) if item.count_noun_quote is not None else (None, None)
     if any(part is None for part in group):
         return "count_incomplete", None
     assert item.count_basis is not None and item.count_value is not None
@@ -361,6 +396,10 @@ def _count_problem(
     where = _quote_problem(raw, item.count_quote, span, window)
     if where is not None:
         return f"count_quote_{where}", None
+    noun_problem = _noun_problem(item, max_quote)
+    if noun_problem is not None:
+        return noun_problem, None
+    noun = item.count_noun_quote
     expected = [item.count_value] + ([item.count_value_high] if item.count_value_high else [])
     if item.count_basis == "range" and item.count_value_high is not None:
         # One bound may be a word ("two or 3"): digits present must be a sub-sequence of the range.
@@ -372,13 +411,13 @@ def _count_problem(
         if values and not bound:
             return "digits_mismatch", None
         return None, CountReading(
-            item.count_basis, item.count_value, item.count_value_high, item.count_unit, bound
+            item.count_basis, item.count_value, item.count_value_high, item.count_unit, bound, noun
         )
     problem, bound = _digits_problem(item.count_quote, [item.count_value])
     if problem is not None:
         return problem, None
     return None, CountReading(
-        item.count_basis, item.count_value, item.count_value_high, item.count_unit, bound
+        item.count_basis, item.count_value, item.count_value_high, item.count_unit, bound, noun
     )
 
 
@@ -756,6 +795,7 @@ def _count_record(
         value_high=reading.value_high,
         unit=reading.unit,  # type: ignore[arg-type]
         digit_bound=reading.digit_bound,
+        noun_quote=reading.noun,
         start=start + verdict.span[0],
         end=start + verdict.span[1],
     )
@@ -883,7 +923,7 @@ def ledger_count_readings(ledger: RequirementLedger) -> Mapping[str, CountReadin
         if len(hits) == 1:
             hit = hits[0]
             found[requirement.id] = CountReading(
-                hit.basis, hit.value, hit.value_high, hit.unit, hit.digit_bound
+                hit.basis, hit.value, hit.value_high, hit.unit, hit.digit_bound, hit.noun_quote
             )
     return found
 

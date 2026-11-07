@@ -115,12 +115,17 @@ PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V22"
 # language-neutral rule that a reference image named by number or position is not a count, and
 # the depends_on sentence of the field repair text; V23 is retired (no profile pins it).
 PLANNER_PROMPT_REVISION_V24 = "REQUIREMENT_LEDGER_V24"
+# V25 (G2h) = V24 plus the count-noun sentence and wire-v11: the planner call's ``required`` render.
+# The merged call shares the V24 text until its own revision.
+PLANNER_PROMPT_REVISION_V25 = "REQUIREMENT_LEDGER_V25"
 
 
-def planner_prompt_revision(language_fields: bool) -> str:
+def planner_prompt_revision(language_fields: bool, *, count_noun: bool = False) -> str:
     """The prompt revision a request with (or without) the language fields is rendered under."""
 
-    return PLANNER_PROMPT_REVISION_V24 if language_fields else PLANNER_PROMPT_REVISION
+    if not language_fields:
+        return PLANNER_PROMPT_REVISION
+    return PLANNER_PROMPT_REVISION_V25 if count_noun else PLANNER_PROMPT_REVISION_V24
 
 
 # Protocol-bound diagnostic code of a repair that dropped or re-typed a first-reply item.
@@ -1318,6 +1323,7 @@ class RequirementPlannerService:
             include_source_image=self._include_source_image,
             max_atomic_excerpt_units=self._max_atomic_excerpt_units,
             language_fields=self._language_fields_mode == "required",
+            count_noun=self._language_fields_mode == "required",
         )
         try:
             completion = await provider.complete(
@@ -2083,6 +2089,12 @@ _PLANNER_FIELDS_TEXT = (
     "most used first, und when unsure. Omit any field that does not apply; never invent a "
     "quote."
 )
+# Prompt V25 (G2h), only on the planner call: the thing counted as the item's own verbatim words.
+_PLANNER_COUNT_NOUN_TEXT = (
+    " A count requirement also gives count_noun_quote: the thing the number counts, copied "
+    "exactly from this item's excerpt as whole words, in the inflection written there, with its "
+    "modifiers and without the number; never translated."
+)
 _PLANNER_REPAIR_TEXT = (
     " Your previous reply is shown as untrusted data together with the problems the "
     "application found. Return a complete corrected reply for all segments that fixes "
@@ -2211,6 +2223,7 @@ def render_requirement_planner_prompt(
     include_source_image: bool,
     max_atomic_excerpt_units: int,
     language_fields: bool = False,
+    count_noun: bool = False,
 ) -> RenderedPlannerPrompt:
     """Serialize untrusted prompt segments only as JSON data.
 
@@ -2231,6 +2244,7 @@ def render_requirement_planner_prompt(
         schema_field_problems=schema_field_problems,
         max_atomic_excerpt_units=max_atomic_excerpt_units,
         language_fields=language_fields,
+        count_noun=count_noun,
     )
 
 
@@ -2246,6 +2260,7 @@ def render_requirement_planner_prompt_for_envelopes(
     schema_field_problems: tuple[str, ...] = (),
     max_atomic_excerpt_units: int,
     language_fields: bool = False,
+    count_noun: bool = False,
 ) -> RenderedPlannerPrompt:
     """Render the planner prompt for prompt envelopes; the image is optional context."""
 
@@ -2273,20 +2288,23 @@ def render_requirement_planner_prompt_for_envelopes(
         [item.index for item in segments],
         excerpt_character_pattern([item.text for item in segments]),
         language_fields=language_fields,
+        count_noun=language_fields and count_noun,
     )
     system_text = _PLANNER_SYSTEM_TEXT.format(
         max_units=max_atomic_excerpt_units, illustrations=_render_illustrations()
     )
     if language_fields:
         system_text += _PLANNER_FIELDS_TEXT
+        if count_noun:
+            system_text += _PLANNER_COUNT_NOUN_TEXT
     if include_source_image:
         system_text += _PLANNER_IMAGE_TEXT
     if attempt is PlannerAttemptKind.REPAIR:
         system_text += _PLANNER_REPAIR_TEXT
         if schema_field_problems:
             system_text += _PLANNER_FIELD_REPAIR_TEXT
-    schema_revision = planner_wire_schema_revision(language_fields)
-    prompt_revision = planner_prompt_revision(language_fields)
+    schema_revision = planner_wire_schema_revision(language_fields, count_noun=count_noun)
+    prompt_revision = planner_prompt_revision(language_fields, count_noun=count_noun)
     payload: dict[str, Any] = {
         "stage": "requirement_planning",
         "attempt": attempt.value,

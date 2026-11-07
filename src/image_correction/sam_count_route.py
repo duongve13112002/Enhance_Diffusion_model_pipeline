@@ -51,6 +51,7 @@ from image_correction.count_observation import (
     change_of,
     count_check_status,
     observe_count,
+    same_quote,
 )
 from image_correction.language_fields import CountReading as FieldCountReading
 from image_correction.sam3_contracts import (
@@ -699,12 +700,16 @@ def sam_reading(
     CANDIDATE count; a relative row the SOURCE count M plus the application's change. A
     clean count equal to what the text needs is SATISFIED (then ``count_check_status``
     re-checks it), a clean typed mismatch VIOLATED, anything else UNVERIFIABLE. With ``fields``
-    the number is the model's checked ``reading`` and ``entity`` is the quote that binds it to
-    the thing counted (it must occur in ``text``, ``quotes_bound``); no word of ``text`` is read.
+    the number is the model's checked ``reading`` and ``entity`` is the source quote the SAM
+    concept was translated from: it must be the reading's noun quote, or with no noun quote occur
+    in ``text`` (``counted_quotes``); no word of ``text`` is read.
     """
 
     entities = (entity,)
+    noun = None if reading is None else reading.noun
     if candidate is None or (relative and source is None):
+        return RequirementStatus.UNVERIFIABLE, None
+    if fields and noun is not None and not same_quote(noun, entity):
         return RequirementStatus.UNVERIFIABLE, None
     if not relative:
         requested = attested_total(text, entities, fields=fields, reading=reading)

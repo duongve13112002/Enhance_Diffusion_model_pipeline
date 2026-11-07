@@ -421,6 +421,12 @@ def _whole_word(text: str, start: int, end: int) -> bool:
     return not (_cuts_word(text, start) or _cuts_word(text, end))
 
 
+def occurs_as_whole_words(text: str, quote: str) -> bool:
+    """Whether ``quote`` occurs in ``text`` with neither edge cutting a word (the rule above)."""
+
+    return bool(_exact_whole_words(text, quote))
+
+
 def _exact_whole_words(text: str, excerpt: str) -> set[tuple[int, int]]:
     found: set[tuple[int, int]] = set()
     at = text.find(excerpt) if excerpt else -1

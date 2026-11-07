@@ -356,6 +356,12 @@ class RegionProposal(AuditModel):
     selection_count: Annotated[int, Field(strict=True, ge=1, le=COUNT_VALUE_MAX)] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # G2h, a ``count`` selection of a language-fields job: what the English ``sam_text`` renders,
+    # one verbatim source quote per member of the owning edit, in member order, as the reply row
+    # that wrote it stated. Compared with the ledger's noun quote; never a spelling of ``sam_text``.
+    target_quotes: tuple[BoundedText, ...] | None = Field(
+        default=None, max_length=MAX_PLAN_ITEMS, exclude_if=lambda value: value is None
+    )
 
     @field_validator("sam_text", "purpose")
     @classmethod

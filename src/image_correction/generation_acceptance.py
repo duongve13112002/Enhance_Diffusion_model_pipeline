@@ -49,7 +49,7 @@ from image_correction.auto_reference_audit import (
     run_identity_judgement,
 )
 from image_correction.config import GenerationAcceptanceSettings
-from image_correction.count_observation import CountDirection, CountObservation
+from image_correction.count_observation import CountDirection, CountObservation, counted_quotes
 from image_correction.dino_identity_client import (
     DinoIdentityClient,
     DinoIdentityClientError,
@@ -337,16 +337,19 @@ def _count_row_attested(
         target in entity_texts for target in requirement.depends_on
     ):
         return False
-    bound = tuple(entity_texts[target] for target in requirement.depends_on)
     # T-LANG-MODEL-FIRST G2: a ledger that carries the checked fields attests only the total its
     # position-bound reading states; a ledger without them keeps the grammar until the cutover.
+    reading = ledger_count_readings(ledger).get(requirement_id)
+    bound = counted_quotes(
+        reading, tuple(entity_texts[target] for target in requirement.depends_on)
+    )
     if observation is None or not attested_match(
         requirement.text,
         observation,
         bound,
         tuple(entity_texts.values()),
         fields=ledger.language_fields is not None,
-        reading=ledger_count_readings(ledger).get(requirement_id),
+        reading=reading,
     ):
         return False
     return qualification.admits(
@@ -842,17 +845,20 @@ def build_generation_verification_request(
     entity_texts = {
         item.id: item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
     }
-    bound_entities = {
-        item.id: tuple(entity_texts[target] for target in item.depends_on if target in entity_texts)
-        for item in ledger.requirements
-        if item.kind is RequirementKind.COUNT
-    }
     # T-LANG-MODEL-FIRST G2: a ledger that carries the model's checked fields reads its counts from
     # them (a count with no bound reading is unverifiable); a ledger without them keeps the grammar
     # until the cutover removes it. A reading binds by span overlap, so it also overlaps the ENTITY
     # requirement inside a "3 cats" item: only the COUNT row below carries it.
     from_fields = ledger.language_fields is not None
     readings = ledger_count_readings(ledger)
+    bound_entities = {
+        item.id: counted_quotes(
+            readings.get(item.id),
+            tuple(entity_texts[target] for target in item.depends_on if target in entity_texts),
+        )
+        for item in ledger.requirements
+        if item.kind is RequirementKind.COUNT
+    }
     requirements = tuple(
         VerificationRequirementInput(
             requirement_id=requirement_id,
