@@ -719,11 +719,13 @@ requirement_planner:
     reviewed_second_reader:
       mode: "off"  # off | judge
       role: audit  # VLM stage whose configured provider and model are the second reader
+      provider_id: local  # local | claude | gemini: the provider that answers
       require_different_model: false  # true refuses a reader that is a planner model
       timeout_seconds: 30.0
     image_reader:
       mode: "off"  # off | judge
       role: audit  # VLM stage whose configured model and provider read the image number
+      provider_id: local  # local | claude | gemini: the provider that answers
       require_different_model: false  # true refuses a reader that is a planner model
       timeout_seconds: 30.0
       max_calls: 1

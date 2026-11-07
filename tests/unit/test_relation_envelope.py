@@ -1569,8 +1569,16 @@ def test_v2_and_v3_authorization_codec(tmp_path: Path) -> None:
     assert set(wire["support_request"]["evidence"]) == {
         name
         for name in SupportAssemblyEvidence.__dataclass_fields__
-        # Both are omitted when empty so the v2 bytes stay unchanged (decision 304).
-        if name not in {"relation_envelopes", "count_sources"}
+        # Omitted when empty so the v2 bytes stay unchanged (decision 304; the count-reading
+        # carrier fields of G2d follow the same rule).
+        if name
+        not in {
+            "relation_envelopes",
+            "count_sources",
+            "count_readings",
+            "count_languages",
+            "count_readings_sha256",
+        }
     }
     assert decode_reviewed_execution_authorization(encoded) == plain
 

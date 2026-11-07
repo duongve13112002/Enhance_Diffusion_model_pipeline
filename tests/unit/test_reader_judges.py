@@ -129,6 +129,7 @@ def test_the_planner_identities_follow_the_configured_chain() -> None:
 def second_reader(**changes: Any) -> ReviewedSecondReaderSettings:
     values: dict[str, Any] = {
         "mode": "judge",
+        "provider_id": "local",
         "role": "audit",
         "require_different_model": False,
         "timeout_seconds": 3.0,
@@ -144,18 +145,50 @@ def stages(identity: ReaderIdentity, context: Callable[[], Any]) -> dict[str, Re
 def test_an_off_reader_builds_nothing(name: str) -> None:
     settings = second_reader(mode="off")
     assert reader_from_settings(
-        name, settings, stage_clients={}, planners=[LOCAL_2B], profile_allow_cloud=False
+        name,
+        settings,
+        stage_clients={},
+        cloud_clients={},
+        planners=[LOCAL_2B],
+        profile_allow_cloud=False,
     ) == (None, None)
 
 
 def test_a_role_with_no_wired_client_is_refused_not_substituted() -> None:
-    with pytest.raises(ValueError, match="role planner has no wired client"):
+    with pytest.raises(ValueError, match=r"\(local, role planner\) has no wired client"):
         reader_from_settings(
             "reviewed_second_reader",
             second_reader(role="planner"),
             stage_clients=stages(LOCAL_2B, lambda: None),
+            cloud_clients={},
             planners=[LOCAL_2B],
             profile_allow_cloud=False,
+        )
+
+
+@pytest.mark.parametrize("provider", ["claude", "gemini"])
+def test_a_cloud_reader_with_no_provider_client_is_refused_not_substituted(provider: str) -> None:
+    # A local audit stage is wired, but the reader names a cloud provider: no fallback to it.
+    with pytest.raises(ValueError, match=rf"\({provider}, role audit\) has no wired client"):
+        reader_from_settings(
+            "reviewed_second_reader",
+            second_reader(provider_id=provider),
+            stage_clients=stages(LOCAL_2B, lambda: None),
+            cloud_clients={},
+            planners=[LOCAL_2B],
+            profile_allow_cloud=True,
+        )
+
+
+def test_a_cloud_reader_must_name_the_audit_role_not_another_stage() -> None:
+    with pytest.raises(ValueError, match="role must be audit for the cloud provider claude"):
+        reader_from_settings(
+            "reviewed_second_reader",
+            second_reader(provider_id="claude", role="planner"),
+            stage_clients=stages(LOCAL_2B, lambda: None),
+            cloud_clients=stages(CLAUDE, lambda: None),
+            planners=[LOCAL_2B],
+            profile_allow_cloud=True,
         )
 
 
@@ -164,6 +197,7 @@ def test_a_required_different_model_is_refused_when_the_reader_is_the_planner() 
         second_reader(require_different_model=True),
         ImageReaderSettings(
             mode="judge",
+            provider_id="local",
             role="audit",
             require_different_model=True,
             timeout_seconds=1.0,
@@ -175,6 +209,7 @@ def test_a_required_different_model_is_refused_when_the_reader_is_the_planner() 
                 "image_reader" if isinstance(settings, ImageReaderSettings) else "second",
                 settings,
                 stage_clients=stages(LOCAL_2B, lambda: None),
+                cloud_clients={},
                 planners=[LOCAL_2B],
                 profile_allow_cloud=False,
             )
@@ -183,8 +218,9 @@ def test_a_required_different_model_is_refused_when_the_reader_is_the_planner() 
 def test_the_record_of_a_built_reader_names_its_model_and_relation() -> None:
     judge, record = reader_from_settings(
         "reviewed_second_reader",
-        second_reader(require_different_model=True),
-        stage_clients=stages(CLAUDE, lambda: None),
+        second_reader(provider_id="claude", require_different_model=True),
+        stage_clients=stages(LOCAL_2B, lambda: None),
+        cloud_clients={"claude": ReaderStageClient("claude", CLAUDE.model_id, lambda: None)},
         planners=[LOCAL_2B],
         profile_allow_cloud=True,
     )

@@ -5177,14 +5177,19 @@ class ReviewedSecondReaderSettings(FrozenConfigModel):
     reviewed fork asks it once about the reviewed ledger's wanted requirements and refuses the
     child unless every one is ``affirmed`` (no judge available is a refusal too). ``off`` asks
     nothing and grants no authority from the fields. The fork call stays inside the existing
-    operator-path budget; ``timeout_seconds`` caps that one call. ``role`` names the VLM stage whose
-    configured provider and model answer (``local``, ``claude`` or ``gemini`` by that stage's
-    provider id, never a name in logic). ``require_different_model`` true refuses the profile at
-    assembly when the reader's provider and model are one of the planner's (decision 528 shape);
-    false allows the same model and the evidence records ``same_model``.
+    operator-path budget; ``timeout_seconds`` caps that one call. ``provider_id`` (``local``,
+    ``claude`` or ``gemini``) is the provider that answers, independent of the audit provider:
+    ``local`` reads on the VLM stage named by ``role`` (``vlm.roles``); a cloud provider reads
+    through that provider's audit-stage client, counted in its audit ledger window (the call limit
+    is a profile value there), and ``role`` must then be ``audit``. Today a cloud reader needs the
+    same provider as ``requirement_planner.audit_provider_id`` (the profile enables the cloud audit
+    role only then). ``require_different_model`` true refuses the profile at assembly when the
+    reader's provider and model are one of the planner's (decision 528 shape); false allows the same
+    model and the evidence records ``same_model``.
     """
 
     mode: Literal["off", "judge"]
+    provider_id: StrictStr
     role: StrictStr
     require_different_model: StrictBool
     timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
@@ -5195,6 +5200,11 @@ class ReviewedSecondReaderSettings(FrozenConfigModel):
         if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
             raise ValueError("reviewed_second_reader must declare every setting explicitly")
         return value
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def validate_provider_id(cls, value: object) -> str:
+        return profile_provider_id(value, field="reviewed_second_reader.provider_id")
 
     @field_validator("role")
     @classmethod
@@ -5214,10 +5224,11 @@ class ImageReaderSettings(FrozenConfigModel):
     stated number is confirmed. ``role`` names the VLM stage whose configured model and provider
     answer (any ``vlm.roles`` model and the provider id of that stage, never a name in logic);
     ``timeout_seconds`` caps one call and ``max_calls`` caps the calls one request may spend.
-    ``require_different_model`` as in ``ReviewedSecondReaderSettings``.
+    ``provider_id`` and ``require_different_model`` as in ``ReviewedSecondReaderSettings``.
     """
 
     mode: Literal["off", "judge"]
+    provider_id: StrictStr
     role: StrictStr
     require_different_model: StrictBool
     timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
@@ -5229,6 +5240,11 @@ class ImageReaderSettings(FrozenConfigModel):
         if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
             raise ValueError("image_reader must declare every setting explicitly")
         return value
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def validate_provider_id(cls, value: object) -> str:
+        return profile_provider_id(value, field="image_reader.provider_id")
 
     @field_validator("role")
     @classmethod

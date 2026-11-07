@@ -162,9 +162,19 @@ def production(
     settings = pipeline_settings(
         retrieval=retrieval_settings(concept_selection=selection_settings())
     )
+    # The trusted judge asks only under ``language_fields.mode: required`` with a judge reader.
+    fields = PLANNER.language_fields
+    judged = fields.model_copy(
+        update={
+            "mode": "required",
+            "reviewed_second_reader": fields.reviewed_second_reader.model_copy(
+                update={"mode": "judge"}
+            ),
+        }
+    )
     return ProductionGenerationStages(
         settings=settings,
-        planner_settings=PLANNER,
+        planner_settings=PLANNER.model_copy(update={"language_fields": judged}),
         planner=object(),  # type: ignore[arg-type]
         enhancer=None,
         clients=generator_clients,

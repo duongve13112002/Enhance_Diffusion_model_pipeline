@@ -581,16 +581,50 @@ def requirement_audit_runtime_from_settings(
             managed_clients=managed_clients,
             context_injected=qwen_client_context is not None,
         )
-        # The audit stage follows the profile's audit provider (local, claude or gemini).
-        reader_stages["audit"] = ReaderStageClient(
-            audit_provider,
-            audit_model_id if audit_model_id is not None else local_identity.model_id,
-            audit_client_context,
+        if audit_provider == PROVIDER_LOCAL:
+            reader_stages["audit"] = ReaderStageClient(
+                PROVIDER_LOCAL, local_identity.model_id, audit_client_context
+            )
+        # A cloud reader is chosen by its own ``provider_id`` (not by the audit provider) and reads
+        # through that provider's audit-stage client, so it is built only when a reader names it.
+        readers = (
+            language_fields_block.reviewed_second_reader,
+            language_fields_block.image_reader,
         )
+        wanted = {reader.provider_id for reader in readers if reader.mode == "judge"}
+        cloud_readers: dict[str, ReaderStageClient] = {}
+        if PROVIDER_CLAUDE in wanted:
+            if claude_ledger is None or claude_settings is None:
+                raise ValueError("a Claude reader requires the enabled claude block")
+            cloud_readers[PROVIDER_CLAUDE] = ReaderStageClient(
+                PROVIDER_CLAUDE,
+                claude_settings.model_id,
+                audit_client_context
+                if audit_provider == PROVIDER_CLAUDE
+                else claude_audit_context_factory(
+                    resolved,
+                    ledger=claude_ledger,
+                    client_factory=claude_client_factory,
+                    secret_loader=secret_loader,
+                ),
+            )
+        if PROVIDER_GEMINI in wanted:
+            if gemini_block_settings is None:
+                raise ValueError("a Gemini reader requires the enabled gemini_vlm block")
+            cloud_readers[PROVIDER_GEMINI] = ReaderStageClient(
+                PROVIDER_GEMINI,
+                gemini_block_settings.model,
+                audit_client_context
+                if audit_provider == PROVIDER_GEMINI
+                else gemini_audit_context_factory(
+                    resolved, client_factory=gemini_vlm_client_factory, secret_loader=secret_loader
+                ),
+            )
         second_reader, second_reader_identity = reader_from_settings(
             "reviewed_second_reader",
             language_fields_block.reviewed_second_reader,
             stage_clients=reader_stages,
+            cloud_clients=cloud_readers,
             planners=planners,
             profile_allow_cloud=settings.policy.allow_cloud is True,
         )
@@ -598,6 +632,7 @@ def requirement_audit_runtime_from_settings(
             "image_reader",
             language_fields_block.image_reader,
             stage_clients=reader_stages,
+            cloud_clients=cloud_readers,
             planners=planners,
             profile_allow_cloud=settings.policy.allow_cloud is True,
         )
@@ -702,13 +737,16 @@ def reader_from_settings(
     settings: ReviewedSecondReaderSettings | ImageReaderSettings,
     *,
     stage_clients: Mapping[str, ReaderStageClient],
+    cloud_clients: Mapping[str, ReaderStageClient],
     planners: Sequence[ReaderIdentity],
     profile_allow_cloud: bool,
 ) -> tuple[NegationJudgeCallable | None, dict[str, Any] | None]:
     """The judge and identity record of ``language_fields.<name>``, or ``(None, None)`` when off.
 
-    ``stage_clients`` maps each wired VLM stage to its provider, model and leased client. A role
-    with no wired client is refused here rather than substituted, so a profile never silently reads
+    ``provider_id`` ``local`` reads on the VLM stage ``role`` of ``stage_clients`` (provider, model
+    and leased client); a cloud provider reads on its entry of ``cloud_clients`` (the audit-stage
+    client of that provider) and ``role`` must be ``audit``. A provider or role with no wired
+    client is refused here rather than substituted, so a profile never silently reads
     on another model. The reader's relation to the planner chain is derived from the configured
     identities (decision 528): ``require_different_model`` refuses a ``same_model`` reader, else the
     record states it (``same_model`` is always visible in the evidence).
@@ -716,9 +754,20 @@ def reader_from_settings(
 
     if settings.mode == "off":
         return None, None
-    stage = stage_clients.get(settings.role)
+    if settings.provider_id == PROVIDER_LOCAL:
+        stage = stage_clients.get(settings.role)
+    elif settings.role != "audit":
+        raise ValueError(
+            f"language_fields.{name}.role must be audit "
+            f"for the cloud provider {settings.provider_id}"
+        )
+    else:
+        stage = cloud_clients.get(settings.provider_id)
     if stage is None:
-        raise ValueError(f"language_fields.{name}.role {settings.role} has no wired client")
+        raise ValueError(
+            f"language_fields.{name} ({settings.provider_id}, role {settings.role}) "
+            "has no wired client"
+        )
     identity = ReaderIdentity(stage.provider_id, stage.model_id)
     relation = require_reader_independence(
         name, identity, planners, require_different_model=settings.require_different_model

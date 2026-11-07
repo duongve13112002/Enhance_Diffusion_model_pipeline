@@ -1467,11 +1467,13 @@ requirement_planner:
     reviewed_second_reader:
       mode: "off"  # off | judge
       role: audit  # VLM stage whose configured provider and model are the second reader
+      provider_id: local  # local | claude | gemini: the provider that answers
       require_different_model: false  # true refuses a reader that is a planner model
       timeout_seconds: 30.0
     image_reader:
       mode: "off"  # off | judge
       role: audit  # VLM stage whose configured model and provider read the image number
+      provider_id: local  # local | claude | gemini: the provider that answers
       require_different_model: false  # true refuses a reader that is a planner model
       timeout_seconds: 30.0
       max_calls: 1
@@ -2183,9 +2185,9 @@ generation_pipeline:
     ledger_check: additive  # strict (R-187) | additive (R-226: non-mandatory details allowed)
     claude_ledger_recheck: false  # decision 547: true = one Claude candidate-ledger call per job when the local one is untrusted; needs claude.escalation.roles.prompt_enhancement
     prompt_ids:  # one approved template per generator family (prompts/vlm/)
-      flux2: PROMPT_ENHANCER_GEN_FLUX2_V01
-      qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01
-      gemini: PROMPT_ENHANCER_GEN_GEMINI_V01
+      flux2: PROMPT_ENHANCER_GEN_FLUX2_V02
+      qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V02
+      gemini: PROMPT_ENHANCER_GEN_GEMINI_V02
     max_reference_images: 4  # references the enhancer role sees; must fit the role's per-slot context
   # GEN-SELECT-ACCEPT (R-221, R-222): candidate selection and acceptance. The DINO identity
   # metric is report-only and never changes a verdict; dino: null records not_configured.

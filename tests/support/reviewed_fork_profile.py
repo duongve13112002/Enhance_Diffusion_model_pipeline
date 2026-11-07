@@ -44,12 +44,14 @@ def required_language_fields(
         ],
         "reviewed_second_reader": {
             "mode": "judge" if reader else "off",
+            "provider_id": "local",
             "role": "audit",
             "require_different_model": False,
             "timeout_seconds": timeout_seconds,
         },
         "image_reader": {
             "mode": "off",
+            "provider_id": "local",
             "role": "audit",
             "require_different_model": False,
             "timeout_seconds": 30.0,

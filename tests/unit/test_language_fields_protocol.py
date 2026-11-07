@@ -2,7 +2,7 @@
 """T-LANG-MODEL-FIRST S2: wire-v8, prompt V23, merged template v02, profile key and callers.
 
 ``language_fields.mode: off`` is the shipped protocol byte for byte (prompt V22, wire-v7, merged
-template ``merged_vlm_v01``); ``required`` is the only mode that renders the new fields. The profile
+template ``merged_vlm_v03``); ``required`` is the only mode that renders the new fields. The profile
 key is required in every shipped profile, refused when inconsistent, and proven by its report.
 """
 
@@ -94,6 +94,7 @@ def planner_raw() -> dict[str, Any]:
 # A non-default value of every ``reviewed_second_reader`` key.
 SECOND = {
     "mode": "judge",
+    "provider_id": "gemini",
     "role": "prompt_enhancer",
     "require_different_model": True,
     "timeout_seconds": 7.5,
@@ -107,12 +108,14 @@ def block(**overrides: Any) -> dict[str, Any]:
         "authority": [],
         "reviewed_second_reader": {
             "mode": "off",
+            "provider_id": "local",
             "role": "audit",
             "require_different_model": False,
             "timeout_seconds": 30.0,
         },
         "image_reader": {
             "mode": "off",
+            "provider_id": "local",
             "role": "audit",
             "require_different_model": False,
             "timeout_seconds": 30.0,
@@ -199,8 +202,8 @@ def merged(**kwargs: Any) -> Any:
 
 def test_merged_template_is_v01_under_off_and_v02_under_required() -> None:
     off, on = render_merged_request(merged()), render_merged_request(merged(language_fields=True))
-    assert off.prompt_revision == MERGED_VLM_TEMPLATE_ID == "merged_vlm_v01"
-    assert on.prompt_revision == MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v02"
+    assert off.prompt_revision == MERGED_VLM_TEMPLATE_ID == "merged_vlm_v03"
+    assert on.prompt_revision == MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v04"
     assert "requirement-planner-wire-v7" in off.system_text
     assert "requirement-planner-wire-v10" in on.system_text
     assert "negation_quote" in on.system_text and "negation_quote" not in off.system_text
@@ -260,12 +263,13 @@ def test_a_non_default_value_of_each_key_reaches_the_settings() -> None:
     settings = RequirementPlannerSettings.model_validate(raw).language_fields
     assert (settings.mode, settings.max_quote_characters) == ("required", 17)
     reader = settings.reviewed_second_reader
-    assert (reader.mode, reader.role, reader.require_different_model, reader.timeout_seconds) == (
-        "judge",
-        "prompt_enhancer",
-        True,
-        7.5,
-    )
+    assert (
+        reader.mode,
+        reader.provider_id,
+        reader.role,
+        reader.require_different_model,
+        reader.timeout_seconds,
+    ) == ("judge", "gemini", "prompt_enhancer", True, 7.5)
 
 
 def test_a_missing_planner_key_is_refused_not_defaulted() -> None:
@@ -298,6 +302,7 @@ def test_a_missing_leaf_is_refused_not_defaulted(key: str) -> None:
 
 READER = {
     "mode": "judge",
+    "provider_id": "claude",
     "role": "planner",
     "require_different_model": True,
     "timeout_seconds": 4.5,
@@ -311,15 +316,17 @@ def test_a_non_default_value_of_each_image_reader_key_reaches_the_settings() -> 
     reader = RequirementPlannerSettings.model_validate(raw).language_fields.image_reader
     assert (
         reader.mode,
+        reader.provider_id,
         reader.role,
         reader.require_different_model,
         reader.timeout_seconds,
         reader.max_calls,
-    ) == ("judge", "planner", True, 4.5, 3)
+    ) == ("judge", "claude", "planner", True, 4.5, 3)
 
 
 @pytest.mark.parametrize(
-    "key", ["mode", "role", "require_different_model", "timeout_seconds", "max_calls"]
+    "key",
+    ["mode", "provider_id", "role", "require_different_model", "timeout_seconds", "max_calls"],
 )
 def test_a_missing_image_reader_key_is_refused_not_defaulted(key: str) -> None:
     reader = {key_: value for key_, value in READER.items() if key_ != key}
@@ -335,6 +342,9 @@ def test_a_missing_image_reader_key_is_refused_not_defaulted(key: str) -> None:
         {"role": "sam"},
         {"role": ""},
         {"role": 3},
+        {"provider_id": "qwen"},
+        {"provider_id": ""},
+        {"provider_id": 3},
         {"require_different_model": "yes"},
         {"require_different_model": 1},
         {"timeout_seconds": 0.0},
@@ -370,6 +380,8 @@ def test_an_image_reader_under_mode_off_is_refused_not_kept() -> None:
         block(reviewed_second_reader={**SECOND, "mode": "off", "timeout_seconds": 0.0}),
         block(reviewed_second_reader={**SECOND, "role": "sam"}),
         block(reviewed_second_reader={**SECOND, "role": 3}),
+        block(reviewed_second_reader={**SECOND, "provider_id": "qwen"}),
+        block(reviewed_second_reader={**SECOND, "provider_id": None}),
         block(reviewed_second_reader={**SECOND, "require_different_model": "yes"}),
         block(reviewed_second_reader={**SECOND, "require_different_model": 0}),
         block(reviewed_second_reader={**SECOND, "extra": 1}),
@@ -406,7 +418,9 @@ def test_a_bad_authority_entry_is_refused(bad: dict[str, Any]) -> None:
         LanguageFieldsSettings.model_validate(leaves)
 
 
-@pytest.mark.parametrize("key", ["mode", "role", "require_different_model", "timeout_seconds"])
+@pytest.mark.parametrize(
+    "key", ["mode", "provider_id", "role", "require_different_model", "timeout_seconds"]
+)
 def test_a_missing_second_reader_key_is_refused_not_defaulted(key: str) -> None:
     reader = {key_: value for key_, value in SECOND.items() if key_ != key}
     with pytest.raises(ValidationError, match="reviewed_second_reader must declare every setting"):

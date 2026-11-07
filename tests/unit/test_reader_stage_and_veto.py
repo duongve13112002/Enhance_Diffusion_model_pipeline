@@ -353,11 +353,12 @@ def test_a_stage_on_another_connection_has_no_client_and_its_reader_is_refused()
     settings = reader.language_fields.reviewed_second_reader.model_copy(
         update={"mode": "judge", "role": "prompt_enhancer"}
     )
-    with pytest.raises(ValueError, match="role prompt_enhancer has no wired client"):
+    with pytest.raises(ValueError, match="role prompt_enhancer\\) has no wired client"):
         reader_from_settings(
             "reviewed_second_reader",
             settings,
             stage_clients=stages,
+            cloud_clients={},
             planners=[ReaderIdentity("local", "m")],
             profile_allow_cloud=False,
         )

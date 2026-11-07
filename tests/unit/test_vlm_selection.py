@@ -119,9 +119,11 @@ def test_atk04_filename_never_supplies_missing_identity() -> None:
 
 def test_atk05_output_locally_validated_even_if_http_schema_is_ignored() -> None:
     with pytest.raises(ValueError):
-        EnhancementOutput.model_validate({"prompt": "x", "accepted": True})
+        EnhancementOutput.model_validate({"prompt": "x", "image_references": [], "accepted": True})
     with pytest.raises(ValueError):
-        EnhancementOutput.model_validate({"prompt": 3})
+        EnhancementOutput.model_validate({"prompt": 3, "image_references": []})
+    with pytest.raises(ValueError):
+        EnhancementOutput.model_validate({"prompt": "x"})
 
 
 def test_atk06_09_runtime_thinking_and_sampling_allowlists() -> None:
@@ -227,6 +229,7 @@ LIMITS = LedgerExtractionLimits(
     min_blocking_uncovered_run_units=1,
     max_uncovered_unit_fraction=0.34,
     max_response_bytes=65536,
+    image_reference_max_quote_characters=64,
 )
 
 
@@ -253,13 +256,19 @@ async def run_enhancer(
 ) -> tuple[EnhancementResult, list[dict[str, Any]], list[bool]]:
     closed: list[bool] = []
     calls: list[dict[str, Any]] = []
+    # The enhancer wire carries a required, possibly empty ``image_references`` list.
+    wire = (
+        {**output, "image_references": []}
+        if isinstance(output, dict) and "prompt" in output and "image_references" not in output
+        else output
+    )
 
     class ClientDouble:
         async def request_inline_completion(self, **kwargs: Any) -> Any:
             calls.append(kwargs)
             if delay:
                 await asyncio.sleep(delay)
-            return SimpleNamespace(content=json.dumps(output), sha256="e" * 64)
+            return SimpleNamespace(content=json.dumps(wire), sha256="e" * 64)
 
     @asynccontextmanager
     async def context(_shutdown_deadline: float, _work_deadline: float) -> AsyncIterator[Any]:
@@ -459,7 +468,8 @@ async def test_enhancer_cancellation_and_concurrent_admission_are_owned() -> Non
                 overlap.set()
             await release.wait()
             return SimpleNamespace(
-                content=json.dumps({"prompt": kwargs["user_text"]}), sha256="e" * 64
+                content=json.dumps({"prompt": kwargs["user_text"], "image_references": []}),
+                sha256="e" * 64,
             )
 
     @asynccontextmanager
