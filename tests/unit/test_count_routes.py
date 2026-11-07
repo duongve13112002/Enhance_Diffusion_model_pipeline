@@ -628,9 +628,9 @@ def test_every_language_reads_its_own_claims(code: str, entity: str, text: str) 
     assert languages <= set(CLAIM_LANGUAGES)
 
 
-def test_the_word_claims_of_one_language_never_attest_under_another() -> None:
-    # An English-only report admits English word claims and spaced digits, never a word
-    # claim another grammar reads (the signature must equal one the report measured).
+def test_a_reading_of_one_language_never_attests_under_another() -> None:
+    # An English-only report admits a reading tagged English (any region), never a reading
+    # tagged with another language or with no tag: the set must equal one the report measured.
     route = QualifiedCountRoute(
         report_sha256="a" * 64,
         route_sha256="b" * 64,
@@ -640,11 +640,10 @@ def test_the_word_claims_of_one_language_never_attest_under_another() -> None:
         kinds=(QualifiedKind("total", "OBSERVATION_VERIFY_V04", 9),),
         language_sets=ENGLISH_SIGNATURES,
     )
-    for code, entity, text, *_ in _CLAIMS:
-        languages = claim_languages(text, (entity,))
-        assert route.language_admitted(text, (entity,)) is (languages in ENGLISH_SIGNATURES)
-        if "en" not in languages:
-            assert not route.language_admitted(text, (entity,)), (code, text)
+    for code, *_ in _CLAIMS:
+        assert route.language_admitted((code,)) is (code == "en"), code
+    assert route.language_admitted(("en-GB",))
+    assert not route.language_admitted(())
 
 
 _TEXTS = [row[2] for row in _CLAIMS] + [

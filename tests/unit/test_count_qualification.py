@@ -59,7 +59,6 @@ from image_correction.config import (
     resolve_runtime_settings,
 )
 from image_correction.correction_jobs import CorrectionJobState
-from image_correction.count_claims import claim_languages
 from image_correction.count_observation import (
     CountBound,
     CountDirection,
@@ -260,7 +259,8 @@ def test_every_kind_a_case_uses_probes_n_minus_one_n_and_n_plus_one(
         ({"candidate_sha256": UNREGISTERED_SHA256}, "not registered"),
         ({"candidate_sha256": f"{1:064x}"}, "distinct SOURCE and CANDIDATE"),
         ({"candidate_image": "data/count-verifier/sources/en-cups-001.png"}, "distinct"),
-        ({"language": "xx"}, "count grammar languages"),
+        ({"language": "not a tag"}, "well-formed language tag"),
+        ({"language": ""}, "well-formed language tag"),
         ({"entity": " cups"}, "surrounding whitespace"),
         ({"claims": ["2 cups", "2 cups"]}, "unique"),
         ({"candidate_count": 1000}, "less than or equal"),
@@ -886,20 +886,27 @@ def provenance(
     )
 
 
-# Test-only claims of distinct language sets (317(2)): English words, spaced digits (nine
-# grammars), an unspaced digit (all thirteen), German and Vietnamese words, and no reading.
-ADMISSION_CLAIMS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("three cups", ("cups",)),
-    ("3 cups", ("cups",)),
-    ("3 杯子", ("杯子",)),
-    ("drei Tassen", ("Tassen",)),
-    ("ba con mèo", ("con mèo",)),
-    ("some cups", ("cups",)),
+# Test-only planner language tags of distinct language sets (317(2)): English, a regional English
+# tag (same primary subtag), Vietnamese, a script-tagged Chinese, a mixed German-English prompt and
+# a string that is not a tag at all (it names no language and is never admitted).
+ADMISSION_TAGS: tuple[tuple[str, ...], ...] = (
+    ("en",),
+    ("en-GB",),
+    ("vi",),
+    ("zh-Hans",),
+    ("de", "en"),
+    ("not a tag",),
 )
-ADMISSION_SIGNATURES = sorted(
-    {claim_languages(text, entities) for text, entities in ADMISSION_CLAIMS} - {frozenset()},
-    key=sorted,
-)
+# Written out, not computed with the code under test.
+EXPECTED_LANGUAGE_SET: dict[tuple[str, ...], frozenset[str]] = {
+    ("en",): frozenset({"en"}),
+    ("en-GB",): frozenset({"en"}),
+    ("vi",): frozenset({"vi"}),
+    ("zh-Hans",): frozenset({"zh"}),
+    ("de", "en"): frozenset({"de", "en"}),
+    ("not a tag",): frozenset(),
+}
+ADMISSION_SIGNATURES = sorted({*EXPECTED_LANGUAGE_SET.values()} - {frozenset()}, key=sorted)
 
 
 @given(
@@ -913,7 +920,7 @@ ADMISSION_SIGNATURES = sorted(
         st.tuples(
             st.sampled_from(["total", "relative", "removal"]),
             st.one_of(st.none(), st.booleans(), st.integers(-2, 14), st.just(3.0)),
-            st.sampled_from(ADMISSION_CLAIMS),
+            st.sampled_from(ADMISSION_TAGS),
         ),
         max_size=4,
     ),
@@ -923,31 +930,35 @@ ADMISSION_SIGNATURES = sorted(
 # An otherwise admitted call, without and with an escalation (rarely drawn together).
 @example(
     "qwen", "qwen35-2b", KIND_REVISIONS["total"], False, 5, {"total"},
-    [("total", 3, ADMISSION_CLAIMS[0])], "vlm", {ADMISSION_SIGNATURES[0]},
+    [("total", 3, ADMISSION_TAGS[0])], "vlm", {frozenset({"en"})},
 )  # fmt: skip
 @example(
     "qwen", "qwen35-2b", KIND_REVISIONS["total"], True, 5, {"total"},
-    [("total", 3, ADMISSION_CLAIMS[0])], "vlm", {ADMISSION_SIGNATURES[0]},
+    [("total", 3, ADMISSION_TAGS[0])], "vlm", {frozenset({"en"})},
 )  # fmt: skip
 # Only the prompt revision is wrong: a V05 call, and a V06 call read as a total.
 @example(
     "qwen", "qwen35-2b", "OBSERVATION_VERIFY_V05", False, 5, {"total"},
-    [("total", 3, ADMISSION_CLAIMS[0])], "vlm", {ADMISSION_SIGNATURES[0]},
+    [("total", 3, ADMISSION_TAGS[0])], "vlm", {frozenset({"en"})},
 )  # fmt: skip
 @example(
     "qwen", "qwen35-2b", KIND_REVISIONS["relative"], False, 5, {"total"},
-    [("total", 3, ADMISSION_CLAIMS[0])], "vlm", {ADMISSION_SIGNATURES[0]},
+    [("total", 3, ADMISSION_TAGS[0])], "vlm", {frozenset({"en"})},
 )  # fmt: skip
-# ATK-LANG: only the claim's language set is outside the report's (an English-only report
-# never admits a German word claim), and only the route kind is not this build's reader.
+# ATK-LANG: only the reading's language set is outside the report's (an English-only report
+# never admits a Chinese reading), a regional tag of the measured language is admitted, and only
+# the route kind is not this build's reader.
 @example(
     "qwen", "qwen35-2b", KIND_REVISIONS["total"], False, 5, {"total"},
-    [("total", 3, ADMISSION_CLAIMS[3])], "vlm",
-    {claim_languages("three cups", ("cups",)), claim_languages("3 cups", ("cups",))},
+    [("total", 3, ADMISSION_TAGS[3])], "vlm", {frozenset({"en"})},
 )  # fmt: skip
 @example(
     "qwen", "qwen35-2b", KIND_REVISIONS["total"], False, 5, {"total"},
-    [("total", 3, ADMISSION_CLAIMS[0])], "sam", set(ADMISSION_SIGNATURES),
+    [("total", 3, ADMISSION_TAGS[1])], "vlm", {frozenset({"en"})},
+)  # fmt: skip
+@example(
+    "qwen", "qwen35-2b", KIND_REVISIONS["total"], False, 5, {"total"},
+    [("total", 3, ADMISSION_TAGS[0])], "sam", set(ADMISSION_SIGNATURES),
 )  # fmt: skip
 def test_admits_is_exactly_the_qualified_allowlist(
     provider: str,
@@ -956,7 +967,7 @@ def test_admits_is_exactly_the_qualified_allowlist(
     escalated: bool,
     maximum: int,
     qualified: set[CountKind],
-    readings: list[tuple[str, Any, tuple[str, tuple[str, ...]]]],
+    readings: list[tuple[str, Any, tuple[str, ...]]],
     route_kind: CountRouteKind,
     language_sets: set[frozenset[str]],
 ) -> None:
@@ -978,8 +989,8 @@ def test_admits_is_exactly_the_qualified_allowlist(
         call = call.model_copy(update={"escalation": object()})
     # Test-only: drawn kinds and totals include invalid ones the admission must refuse.
     offered = [
-        CountReading(kind, observed, text, entities)  # type: ignore[arg-type]
-        for kind, observed, (text, entities) in readings
+        CountReading(kind, observed, "", (), tags)  # type: ignore[arg-type]
+        for kind, observed, tags in readings
     ]
     expected = (
         bool(readings)
@@ -989,22 +1000,24 @@ def test_admits_is_exactly_the_qualified_allowlist(
             and KIND_REVISIONS[kind] == revision
             and type(observed) is int
             and 1 <= observed <= maximum
-            and claim_languages(text, entities) in language_sets
-            for kind, observed, (text, entities) in readings
+            and EXPECTED_LANGUAGE_SET[tags] in language_sets
+            for kind, observed, tags in readings
         )
     )
     assert route.admits(call, offered) is expected
 
 
-def test_admission_refuses_an_untyped_reading_and_an_unread_claim() -> None:
-    # Pre-mortem ATK-ID: a bare (kind, total) tuple is not a CountReading; a claim the
-    # grammars do not read has no language set and never attests, even with every set.
+def test_admission_refuses_an_untyped_reading_and_an_untagged_reading() -> None:
+    # Pre-mortem ATK-ID: a bare (kind, total) tuple is not a CountReading; a reading with no
+    # language tag, or a string that is no tag, names no language and never attests, even with
+    # every set.
     route = qualified_route("qwen", "qwen35-2b", language_sets=frozenset(ADMISSION_SIGNATURES))
     call = provenance()
-    assert route.admits(call, [CountReading("total", 3, "three cups", ("cups",))])
+    assert route.admits(call, [CountReading("total", 3, "", (), ("en",))])
     assert not route.admits(call, [("total", 3)])  # type: ignore[list-item]
-    assert not route.admits(call, [CountReading("total", 3, "some cups", ("cups",))])
-    assert not route.admits(call, [CountReading("total", 3, "three cups", ())])
+    assert not route.admits(call, [CountReading("total", 3, "", (), ("not a tag",))])
+    assert not route.admits(call, [CountReading("total", 3, "", (), ())])
+    assert not route.admits(call, [CountReading("total", 3, "three cups", ("cups",))])
 
 
 READER_ROUTES: dict[str, dict[str, Any]] = {

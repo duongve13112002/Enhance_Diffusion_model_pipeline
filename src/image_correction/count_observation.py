@@ -43,6 +43,7 @@ member texts, never from a reply.
 
 from __future__ import annotations
 
+import unicodedata
 from enum import StrEnum
 from typing import Final, NamedTuple, Self
 
@@ -101,6 +102,9 @@ EDIT_FORMS: Final[dict[str, CountBound]] = {
     "more or fewer than in SOURCE": CountBound.RELATIVE,
 }
 COMPARABLE_BOUNDS: Final = frozenset({CountBound.EXACT, CountBound.AT_LEAST, CountBound.AT_MOST})
+# Protocol-bound: the Unicode general categories of a numeric character (decimal digit, letter
+# number, other number), not a word or a language.
+_NUMERIC_CATEGORIES: Final = frozenset({"Nd", "Nl", "No"})
 
 
 def compare_count(
@@ -346,6 +350,24 @@ def reading_change(reading: FieldCountReading | None) -> int | None:
 
 def _in_count_range(value: int, low: int) -> bool:
     return type(value) is int and low <= value <= COUNT_VALUE_MAX
+
+
+def noun_without_numeral(text: str, *, plain_noun_phrase: bool | None) -> bool:
+    """Whether ``text`` names a plain noun phrase with no quantity in it (T-LANG-MODEL-FIRST).
+
+    Two independent checks, both required. The planner states ``plain_noun_phrase`` (the phrase
+    holds no quantity, multiplier or comparison, in any language): ``None`` (not stated) or False
+    refuses, so a spelled number is caught only by that field and never by a word table. The text
+    must also carry no character of a Unicode numeric category (Nd, Nl, No), so a digit in any
+    script refuses whatever the planner said; this also refuses a name such as "iPhone 15", the same
+    fail-closed result as before (the count is then unverifiable, never a wrong pass).
+    """
+
+    return (
+        plain_noun_phrase is True
+        and bool(text.strip())
+        and not any(unicodedata.category(character) in _NUMERIC_CATEGORIES for character in text)
+    )
 
 
 def digits_contradict(text: str, claim: CountClaim) -> bool:
@@ -752,6 +774,7 @@ __all__ = [
     "effective_change",
     "expected_total",
     "is_typed",
+    "noun_without_numeral",
     "observe_count",
     "read_numerals",
     "reading_agrees",

@@ -9,9 +9,10 @@ and identity (for ``vlm``: provider, model, runtime, weights, request parameters
 rendered prompt fingerprint) equal the route of a loaded, hash-bound report whose set digest
 and thresholds equal the profile's, whose rows recompute to a passing run-wide verdict, which
 measured the count kind used (``total`` read at V04, ``relative`` at V06), whose qualified
-maximum of that kind covers the attested total, and one of whose trials the claim grammars
-read in exactly the same set of languages as the attested claim (decision 317(2),
-``count_claims.claim_languages``). Anything else (no report, an unreadable or altered report,
+maximum of that kind covers the attested total, and one of whose trials was labelled with
+exactly the same language set as the attested reading (decision 317(2), T-LANG-MODEL-FIRST:
+the planner's language tags compared by primary subtag, no grammar decides a language).
+Anything else (no report, an unreadable or altered report,
 another route kind, any differing route field, an escalated or other-revision reading, a
 larger total, an unread or unmeasured language set) never attests.
 
@@ -52,6 +53,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import struct
 import time
@@ -93,7 +95,6 @@ from image_correction.config import (
     RuntimeSettings,
 )
 from image_correction.contracts import FrozenJsonMapping, ImageSize, Sha256Digest
-from image_correction.count_claims import CLAIM_LANGUAGES, claim_languages
 from image_correction.count_observation import (
     CountObservation,
     application_change,
@@ -125,6 +126,7 @@ from image_correction.observation_verify import (
 )
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.preservation_calibration import clopper_pearson_upper
+from image_correction.requirement_ledger import LANGUAGE_TAG_PATTERN
 from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import SamThresholds
 from image_correction.sam_count_route import (
@@ -356,6 +358,31 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
+_LANGUAGE_TAG: Final = re.compile(LANGUAGE_TAG_PATTERN)
+
+
+def primary_subtag(tag: str) -> str:
+    """The casefolded primary subtag of a BCP 47 tag: its structure, not a language list."""
+
+    return tag.split("-", 1)[0].casefold()
+
+
+def tag_languages(tags: Iterable[str]) -> frozenset[str]:
+    """The language set a list of BCP 47 tags names, by primary subtag.
+
+    A tag comes from the planner or from a labelled case, never from reading a text. No tag, or any
+    tag that is not a well-formed tag, gives the empty set, which lies in no qualification (fail
+    closed); ``en-GB`` and ``en`` name the same language, ``und`` only itself.
+    """
+
+    values = tuple(tags)
+    if not values or not all(
+        isinstance(tag, str) and _LANGUAGE_TAG.fullmatch(tag) for tag in values
+    ):
+        return frozenset()
+    return frozenset(primary_subtag(tag) for tag in values)
+
+
 @dataclass(frozen=True, slots=True)
 class Trial:
     """One labelled probe: a claim the application read, against the case's true counts."""
@@ -378,6 +405,12 @@ class Trial:
     @property
     def ambiguous(self) -> bool:
         return bool(self.source_alternatives or self.candidate_alternatives)
+
+    @property
+    def languages(self) -> frozenset[str]:
+        """The language set the case was labelled with (its tag's primary subtag)."""
+
+        return tag_languages((self.language,))
 
     @property
     def accepted_sources(self) -> tuple[int, ...]:
@@ -465,9 +498,9 @@ class CountCase(_Model):
 
     @field_validator("language")
     @classmethod
-    def require_grammar_language(cls, value: str) -> str:
-        if value not in CLAIM_LANGUAGES:
-            raise ValueError(f"language {value!r} is not one of the count grammar languages")
+    def require_language_tag(cls, value: str) -> str:
+        if not tag_languages((value,)):
+            raise ValueError(f"language {value!r} is not a well-formed language tag")
         return value
 
     @field_validator("entity")
@@ -1266,7 +1299,7 @@ def _sam_reading_consistent(
         phrase=reading.phrase,
         concept_source=reading.concept_source,
         entity=trial.entity,
-        languages=claim_languages(trial.claim, (trial.entity,)),
+        languages=trial.languages,
         max_distance=guard,
     )
     status, count = sam_reading(
@@ -1424,16 +1457,14 @@ def comparable_route(report: CountQualificationReport) -> dict[str, Any]:
 
 
 def report_language_sets(report: CountQualificationReport) -> frozenset[frozenset[str]]:
-    """Decision 317(2): the language sets the claim grammars read in the report's trials.
+    """Decision 317(2): the language sets the report's trials were labelled with.
 
-    Recomputed from the embedded set with ``claim_languages``; an attested claim must read in
-    exactly one of these sets (an unread claim reads in none and never attests).
+    Recomputed from the embedded set (the case's language tag, bound by the set digest); an attested
+    reading must carry exactly one of these sets (no tag gives the empty set and never attests).
     """
 
     return frozenset(
-        languages
-        for trial in report.count_set.trials()
-        if (languages := claim_languages(trial.claim, (trial.entity,)))
+        languages for trial in report.count_set.trials() if (languages := trial.languages)
     )
 
 
@@ -2037,13 +2068,15 @@ class CountReading:
     """One attested COUNT reading offered to ``QualifiedCountRoute.admits``.
 
     ``text`` is the stored requirement text and ``entities`` the recorded texts of the
-    ENTITY items it is bound to; together they give the claim's language set (317(2)).
+    ENTITY items it is bound to. ``languages`` are the planner's language tags of the prompt the
+    requirement came from (317(2)); no tag admits nothing (fail closed).
     """
 
     kind: CountKind
     observed: int | None
     text: str
     entities: tuple[str, ...]
+    languages: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2073,7 +2106,7 @@ class QualifiedCountRoute:
     provider_id: str
     model_id: str
     kinds: tuple[QualifiedKind, ...]
-    # Decision 317(2): the claim-grammar language sets the report's trials read in.
+    # Decision 317(2): the language sets the report's trials were labelled with.
     language_sets: frozenset[frozenset[str]]
     member_readers: tuple[tuple[str, str, str], ...] = ()
     sam: QualifiedSam | None = None
@@ -2125,7 +2158,7 @@ class QualifiedCountRoute:
                 item is None
                 or type(observed) is not int
                 or not 1 <= observed <= item.max_count
-                or not self.language_admitted(reading.text, reading.entities)
+                or not self.language_admitted(reading.languages)
             ):
                 return False
         return True
@@ -2160,15 +2193,15 @@ class QualifiedCountRoute:
                 or provenance.prompt_revision != item.prompt_revision
                 or type(observed) is not int
                 or not 1 <= observed <= item.max_count
-                or not self.language_admitted(reading.text, reading.entities)
+                or not self.language_admitted(reading.languages)
             ):
                 return False
         return True
 
-    def language_admitted(self, text: str, entities: tuple[str, ...]) -> bool:
-        """Decision 317(2): the claim reads in exactly a language set the report measured."""
+    def language_admitted(self, tags: Iterable[str]) -> bool:
+        """Decision 317(2): the reading's language tags name exactly a set the report measured."""
 
-        languages = claim_languages(text, entities)
+        languages = tag_languages(tags)
         return bool(languages) and languages in self.language_sets
 
 
@@ -2886,12 +2919,7 @@ def concept_plan(count_set: CountVerifierSet) -> ConceptPlan:
     """Distinct (ENTITY text, claim language set) keys of ``count_set``, in trial order, and the
     ones the cloud translator would be asked about (the run's own key rule)."""
 
-    keys = tuple(
-        dict.fromkeys(
-            (trial.entity, claim_languages(trial.claim, (trial.entity,)))
-            for trial in count_set.trials()
-        )
-    )
+    keys = tuple(dict.fromkeys((trial.entity, trial.languages) for trial in count_set.trials()))
     return ConceptPlan(
         set_digest(count_set),
         keys,
@@ -3099,11 +3127,7 @@ async def run_sam_qualification(
     guard = copy_guard_distance(route["sam"])
     job_id = concept_job_family(block.set_sha256)
 
-    keys = tuple(
-        dict.fromkeys(
-            (trial.entity, claim_languages(trial.claim, (trial.entity,))) for trial in trials
-        )
-    )
+    keys = tuple(dict.fromkeys((trial.entity, trial.languages) for trial in trials))
     concepts: dict[tuple[str, frozenset[str]], SamConceptRecord] = {}
 
     def concept_of(key: tuple[str, frozenset[str]], client: ConceptClient | None) -> None:
@@ -3148,7 +3172,7 @@ async def run_sam_qualification(
     # SAM phase: the concepts each image needs (candidate always; source for relative).
     needed: dict[str, tuple[str, str, ImageRole, list[str]]] = {}
     for trial in trials:
-        phrase = concepts[(trial.entity, claim_languages(trial.claim, (trial.entity,)))].phrase
+        phrase = concepts[(trial.entity, trial.languages)].phrase
         if phrase is None:
             continue
         case = cases[trial.case_id]
@@ -3196,7 +3220,7 @@ async def run_sam_qualification(
 
     rows: list[TrialRow] = []
     for trial in trials:
-        concept = concepts[(trial.entity, claim_languages(trial.claim, (trial.entity,)))]
+        concept = concepts[(trial.entity, trial.languages)]
         case = cases[trial.case_id]
         if concept.phrase is None:
             reading = _sam_trial_reading(concept, None, None)
@@ -3237,7 +3261,7 @@ async def run_sam_qualification(
             phrase=concept.phrase,
             concept_source=concept.concept_source,
             entity=trial.entity,
-            languages=claim_languages(trial.claim, (trial.entity,)),
+            languages=trial.languages,
             max_distance=guard,
         )
         status, observation = sam_reading(

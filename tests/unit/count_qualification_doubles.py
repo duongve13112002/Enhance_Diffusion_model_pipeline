@@ -19,7 +19,6 @@ from PIL import Image
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.config import RuntimeSettings
-from image_correction.count_claims import claim_languages
 from image_correction.count_observation import (
     CountBound,
     CountDirection,
@@ -56,11 +55,10 @@ from image_correction.visual_verifier import (
 # Test-only digests of the stood-in report and route.
 REPORT_SHA256 = "a" * 64
 ROUTE_SHA256 = "b" * 64
-# Test-only: the claim language sets an English-only qualification reads (a word-form claim
-# reads in English alone; a spaced digit claim in every spaced grammar alike).
-ENGLISH_SIGNATURES: frozenset[frozenset[str]] = frozenset(
-    {claim_languages("three cups", ("cups",)), claim_languages("3 cups", ("cups",))}
-)
+# Test-only: the language sets an English-only qualification measured (the primary subtag of the
+# labelled case tag), and the planner tags of a reading that lies inside it.
+ENGLISH_SIGNATURES: frozenset[frozenset[str]] = frozenset({frozenset({"en"})})
+ENGLISH_TAGS: tuple[str, ...] = ("en",)
 
 
 def png(gray: int, size: tuple[int, int] = (4, 4)) -> bytes:
