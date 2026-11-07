@@ -845,6 +845,12 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         # empty) and read by F4 only for the automatic reviewer of the same job and source
         # (tests/unit/test_relative_count_method.py).
         "count_sources",
+        # T-LANG-MODEL-FIRST G2d: the ledger's checked count readings and planner language tags,
+        # bound by one digest; the codec omits all three while empty so legacy bytes stay
+        # (tests/unit/test_count_reading_carrier.py, test_count_reading_edit_path.py).
+        "count_readings",
+        "count_languages",
+        "count_readings_sha256",
     }
     assert set(ReferenceBinding.model_fields) == set(_REFERENCE_FIELDS)
     assert set(ReviewedVisualContext.model_fields) == {

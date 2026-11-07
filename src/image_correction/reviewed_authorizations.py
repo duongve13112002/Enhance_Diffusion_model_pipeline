@@ -2985,7 +2985,8 @@ def _decode_authorization(
         if wire.schema_version == "reviewed-execution-authorization-v3":
             if not has_relation_field or not relation_field:
                 raise ValueError("a v3 authorization requires relation envelope approvals")
-            for stored in relation_field:
+            # ``relation_field`` is truthy here; a non-list holds no stored envelope to check.
+            for stored in relation_field if isinstance(relation_field, list) else ():
                 if (
                     isinstance(stored, dict)
                     and stored.get("second_reader_ledger_sha256", 0) is None
@@ -3002,15 +3003,12 @@ def _decode_authorization(
         ):
             # Written only when non-empty, and never by a v1 grant.
             raise ValueError("count source records are invalid")
-        carried = (
-            [name for name in _READING_FIELDS if name in raw_evidence]
-            if isinstance(raw_evidence, dict)
-            else []
-        )
+        evidence_fields = raw_evidence if isinstance(raw_evidence, dict) else {}
+        carried = [name for name in _READING_FIELDS if name in evidence_fields]
         if carried and (
             legacy
-            or not (raw_evidence.get("count_readings") or raw_evidence.get("count_languages"))
-            or not raw_evidence.get("count_readings_sha256")
+            or not (evidence_fields.get("count_readings") or evidence_fields.get("count_languages"))
+            or not evidence_fields.get("count_readings_sha256")
         ):
             # Written only with a reading or a tag and its digest, never by a v1 grant.
             raise ValueError("count readings are invalid")

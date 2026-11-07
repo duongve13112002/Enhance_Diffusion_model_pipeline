@@ -672,8 +672,50 @@ def test_a_reading_claim_always_has_a_language(text: str, entities: list[str]) -
 # --- generation COUNT rows (ATK-AUTH-04, decision 317(1)) ------------------------------------
 
 
-def _verdict(gate: GenerationCountGate | None, statuses: dict[str, str] | None = None) -> Any:
+def _fielded(ledger: Any) -> Any:
+    """Test-only: ``ledger`` as minted under ``language_fields: required`` (planner tag ``en``).
+
+    The planner's checked count of the COUNT requirement (a total of 2, quote digit-free) is
+    attached by position, so the qualified route reads the ledger's reading and its tag.
+    """
+
+    from image_correction.requirement_ledger import (
+        LanguageCountRecord,
+        LanguageFieldsRecord,
+        LanguageItemRecord,
+    )
+
+    counted = next(item for item in ledger.requirements if item.kind is RequirementKind.COUNT)
+    item = LanguageItemRecord(
+        item=0,
+        segment=0,
+        status="ok",
+        count=LanguageCountRecord(
+            basis="total",
+            value=2,
+            unit="single",
+            digit_bound=False,
+            # The item spans the numeral only: a wider span would also overlap the ENTITY
+            # requirement inside it, and ``ledger_count_readings`` binds by overlap alone.
+            start=counted.source.start,
+            end=counted.source.start + 3,
+        ),
+    )
+    record = LanguageFieldsRecord(
+        max_quote_characters=64, language=("en",), items=(item,), shapes=()
+    )
+    return ledger.model_copy(update={"language_fields": record})
+
+
+def _verdict(
+    gate: GenerationCountGate | None,
+    statuses: dict[str, str] | None = None,
+    *,
+    fielded: bool = False,
+) -> Any:
     prompt, ledger = count_ledger()
+    if fielded:
+        ledger = _fielded(ledger)
     candidate = generation_candidate()
     report = make_report(ledger, candidate, original_prompt=prompt, statuses=statuses)
     return judge_candidate(
@@ -698,13 +740,16 @@ def _generation_route(report: Any, **changes: Any) -> QualifiedCountRoute:
 
 
 def test_an_attested_generation_count_passes_on_the_qualified_route() -> None:
-    _, report = _verdict(None)
+    _, report = _verdict(None, fielded=True)
     gate = GenerationCountGate(
         "qualified_route", "vlm", _generation_route(report), attesting_providers=("local",)
     )
-    verdict, _ = _verdict(gate)
+    verdict, _ = _verdict(gate, fielded=True)
     assert verdict.passed and verdict.count_basis == "qualified_route"
     assert verdict.count_unattested == 0
+    # A ledger minted without the checked fields carries no planner tag: nothing is admitted.
+    legacy, _ = _verdict(gate)
+    assert not legacy.passed or legacy.count_basis != "qualified_route"
 
 
 @pytest.mark.parametrize(

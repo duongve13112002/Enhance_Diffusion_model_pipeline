@@ -21,7 +21,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from count_qualification_doubles import ENGLISH_SIGNATURES, ScriptedVerifier
+from count_qualification_doubles import (
+    ENGLISH_SIGNATURES,
+    ScriptedVerifier,
+    with_english_request,
+)
 from test_automatic_coordinator import automatic_settings
 from test_candidate_coordinator import _with_job, job_store, queue_candidate, route
 from test_claude_count_attestation import (
@@ -122,7 +126,10 @@ async def run_gemini(project_tmp: Path, job_id: str, reader: ManifestReader) -> 
         job_id,
         SERVICE,
         authorization_payload=lambda service: json.dumps(
-            {"service": service, "support_request": {"reviewed_plan": {"plan": count_plan()}}}
+            {
+                "service": service,
+                "support_request": with_english_request({"reviewed_plan": {"plan": count_plan()}}),
+            }
         ).encode(),
         candidate_review_mode="automatic",
     )

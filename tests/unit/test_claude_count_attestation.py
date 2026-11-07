@@ -24,7 +24,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from count_qualification_doubles import ENGLISH_SIGNATURES, ScriptedVerifier, png, suite_route
+from count_qualification_doubles import (
+    ENGLISH_SIGNATURES,
+    ScriptedVerifier,
+    png,
+    suite_route,
+    with_english_request,
+)
 from test_automatic_coordinator import automatic_settings
 from test_automatic_mode import disposition
 from test_candidate_coordinator import _with_job, job_store, queue_candidate, route
@@ -219,7 +225,9 @@ async def run_claude(
     qualification: QualifiedCountRoute | None = None,
     method: str = "unverified",
 ) -> tuple[Any, Any]:
-    request = support_request or {"reviewed_plan": {"plan": plan or count_plan()}}
+    request = with_english_request(
+        support_request or {"reviewed_plan": {"plan": plan or count_plan()}}
+    )
     store = job_store(project_tmp)
     job = queue_candidate(
         store,

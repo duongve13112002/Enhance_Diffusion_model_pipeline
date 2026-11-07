@@ -804,6 +804,8 @@ CountBasisName = Literal["total", "added", "removed", "at_least", "at_most", "ra
 CountUnitName = Literal["single", "pair", "dozen", "set", "group", "other"]
 FieldStatusName = Literal["ok", "absent", "unknown", "mixed", "refused"]
 SegmentShapeName = Literal["affirmative", "removal_only", "unproven", "refused"]
+# Protocol-bound: the polarity enum of the wire-v8 planner fields (see ``_OptionalQuote`` below).
+PolarityName = Literal["affirmative", "negative", "mixed", "unknown"]
 # Safety-bound: one record never lists more reasons per item than the checker has distinct checks.
 MAX_FIELD_REASONS: Final = 16
 _REASON_CODE: Final = r"^[a-z][a-z0-9_]{0,63}$"
@@ -856,6 +858,18 @@ class LanguageItemRecord(LedgerModel):
     count: LanguageCountRecord | None = Field(default=None, exclude_if=lambda value: value is None)
     # Same rule for the image number: a record minted before this carrier keeps its bytes.
     image_index: LanguageImageRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The model-stated polarity and the item's span in the original prompt, so a keyword is
+    # admitted by the item that covers it, not by its whole segment (T-LANG-MODEL-FIRST G5e).
+    # Omitted while None: a record minted before this carrier keeps its bytes and grants no
+    # per-item authority.
+    polarity: PolarityName | None = Field(default=None, exclude_if=lambda value: value is None)
+    start: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    end: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    # The model's statement that the item's noun phrase holds no spelled number (G2d); the edit
+    # path reads it through ``noun_without_numeral``. Omitted while None, so stored bytes stay.
+    plain_noun_phrase: StrictBool | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -1101,7 +1115,6 @@ PLANNER_PAYLOAD_CONTRACT_VERSION: Literal["3"] = "3"
 # Protocol-bound closed vocabularies of the wire-v8 language fields (T-LANG-MODEL-FIRST). They are
 # the enums the grammar offers the model; the profile chooses whether the fields are asked for
 # (``requirement_planner.language_fields.mode``), never which values exist.
-PolarityName = Literal["affirmative", "negative", "mixed", "unknown"]
 _OptionalQuote = Annotated[
     str | None,
     Field(

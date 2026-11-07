@@ -66,6 +66,9 @@ class CountRouteRow:
     text: str
     entity: str
     source_total: int | None = None
+    # The planner's BCP 47 tags of the prompt the row was read from (digest-bound in the stored
+    # authorization); never derived from ``text``. Empty names no language and admits nothing.
+    languages: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         relative = self.kind == "relative"
@@ -79,6 +82,8 @@ class CountRouteRow:
             or not self.entity
             or relative != (type(self.source_total) is int and self.source_total >= 1)
             or (not relative and self.source_total is not None)
+            or not isinstance(self.languages, tuple)
+            or not all(isinstance(tag, str) for tag in self.languages)
         ):
             raise ValueError("count route row is invalid")
 
@@ -493,15 +498,14 @@ class SamCountRouteReader:
         original_prompt_sha256: str | None = None,
     ) -> CountRouteReadings:
         from image_correction.concept_provider_clients import CloudConceptClient
-        from image_correction.count_claims import claim_languages
-        from image_correction.count_qualification import SAM_FAILED_CALLS
+        from image_correction.count_qualification import SAM_FAILED_CALLS, tag_languages
         from image_correction.sam_count_route import (
             concept_source,
             count_on_image,
             english_concept,
         )
 
-        keys = {row: (row.entity, claim_languages(row.text, (row.entity,))) for row in rows}
+        keys = {row: (row.entity, tag_languages(row.languages)) for row in rows}
         owner = (
             "count-route-concept."
             + hashlib.sha256(

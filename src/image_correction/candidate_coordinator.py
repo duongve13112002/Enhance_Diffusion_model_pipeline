@@ -2077,14 +2077,27 @@ class CandidateCoordinator:
                 if key in plan.texts:
                     if len(plan.bound[key]) != 1:
                         return None
-                    rows.append(CountRouteRow(key, "total", plan.texts[key], plan.bound[key][0]))
+                    rows.append(
+                        CountRouteRow(
+                            key,
+                            "total",
+                            plan.texts[key],
+                            plan.bound[key][0],
+                            languages=plan.languages,
+                        )
+                    )
                 elif key in plan.relatives:
                     reference = plan.references.get(key)
                     if len(plan.bound[key]) != 1 or reference is None:
                         return None
                     rows.append(
                         CountRouteRow(
-                            key, "relative", plan.relatives[key], plan.bound[key][0], reference
+                            key,
+                            "relative",
+                            plan.relatives[key],
+                            plan.bound[key][0],
+                            reference,
+                            languages=plan.languages,
                         )
                     )
         except (ValueError, TypeError, KeyError):
@@ -2166,7 +2179,12 @@ class CandidateCoordinator:
                 ):
                     matched.add(key)
             elif key in texts and attested_match(
-                texts[key], check.count, plan.bound[key], plan.entities
+                texts[key],
+                check.count,
+                plan.bound[key],
+                plan.entities,
+                fields=plan.readings is not None,
+                reading=None if plan.readings is None else plan.readings.get(key),
             ):
                 matched.add(key)
         # Only a call that asked the SOURCE count can carry a relative reading.
@@ -2273,7 +2291,14 @@ class CandidateCoordinator:
                     plan.references.get(key),
                 ):
                     return False
-            elif not attested_match(text, first, plan.bound[key], plan.entities):
+            elif not attested_match(
+                text,
+                first,
+                plan.bound[key],
+                plan.entities,
+                fields=plan.readings is not None,
+                reading=None if plan.readings is None else plan.readings.get(key),
+            ):
                 return False
             admitted.append(
                 CountReading(
@@ -2395,7 +2420,7 @@ class CandidateCoordinator:
         """
 
         from image_correction.audit_plan import RequirementStatus
-        from image_correction.count_claims import claim_languages
+        from image_correction.count_qualification import tag_languages
         from image_correction.count_route_reading import SamRouteReading
         from image_correction.sam_count_route import (
             CLEAN_SAM_COUNTS,
@@ -2417,12 +2442,14 @@ class CandidateCoordinator:
             key = row.requirement_id
             text = self._row_bound(plan, row)
             relative = row.kind == "relative"
-            languages = claim_languages(row.text, (row.entity,))
+            # The planner's tags (digest-bound in the authorization), never a reading of the text.
+            languages = tag_languages(plan.languages)
             converted = concept.concept_source == "vlm_english_v1"
             counted = (reading.candidate, reading.source) if relative else (reading.candidate,)
             if (
                 text is None
                 or key in found
+                or row.languages != plan.languages
                 or reading.identity != sam.identity
                 or concept.job_id != job_id
                 or concept.entity_text != row.entity

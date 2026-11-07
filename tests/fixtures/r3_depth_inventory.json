@@ -912,6 +912,16 @@
     "reason": "Same-object bounded entry point at MAX_STORED_JSON_DEPTH; the caller reads at most the per-document byte cap + 1 first and refuses duplicate keys and non-finite numbers (count-verifier set and qualification report)."
   },
   {
+    "file": "count_reading_carrier.py",
+    "function": "stored_carrier",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(CountReadingApproval, json.dumps(item, allow_nan=False), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "T-LANG-MODEL-FIRST G2d: one stored count reading of the authorization evidence (already inside the bounded authorization read), re-validated at the stored-artifact ceiling MAX_STORED_JSON_DEPTH like every other stored read."
+  },
+  {
     "file": "count_removal.py",
     "function": "stored_removal_source",
     "parser": "validate_json_bounded",

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from count_qualification_doubles import bound_settings
+from count_qualification_doubles import bound_settings, with_english_carrier
 from hypothesis import given
 from hypothesis import strategies as st
 from PIL import Image
@@ -922,12 +922,13 @@ async def run_b(
 ) -> tuple[Any, Any]:
     """The count-attestation run with the relative method and a provenance-bound plan."""
 
+    chosen_plan = plan or count_plan(text=APPLES)
     request = {
         "reviewed_plan": {
-            "plan": plan or count_plan(text=APPLES),
+            "plan": chosen_plan,
             "provenance": {"source_sha256": plan_source or visual_source(result)},
         },
-        "evidence": evidence,
+        "evidence": with_english_carrier(evidence, chosen_plan),
     }
     store = job_store(project_tmp)
     job = queue_candidate(
@@ -1232,11 +1233,13 @@ async def planned_b(project_tmp: Path, project_root: Path, monkeypatch: pytest.M
     inner = fork_module._resolved
     bound: dict[Path, RuntimeSettings] = {}
 
-    def resolved(root: Path) -> Any:
+    def resolved(root: Path, language_fields: dict[str, Any] | None = None) -> Any:
         # R-073: count_verified with a bound report of a labelled double run (no live
         # verifier), written once per root so every resolution shares one config digest.
         if root not in bound:
-            bound[root] = bound_settings(inner(root).settings, root)
+            bound[root] = bound_settings(
+                inner(root, language_fields=language_fields).settings, root
+            )
         return resolve_runtime_settings(bound[root], root)
 
     monkeypatch.setitem(fork_module._planned_parent.__globals__, "_resolved", resolved)

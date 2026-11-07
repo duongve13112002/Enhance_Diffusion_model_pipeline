@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from count_qualification_doubles import bound_settings, suite_route
+from count_qualification_doubles import bound_settings, suite_route, with_english_carrier
 from test_automatic_config import AUTOMATIC_PROFILES, ROOT
 from test_automatic_coordinator import automatic_settings
 from test_automatic_mode import disposition
@@ -96,9 +96,10 @@ def count_plan(
 def payload_for(plan: dict[str, Any], evidence: Any = None):
     """A test-only stored authorization; ``evidence`` stands for ``support_request.evidence``."""
 
-    request: dict[str, Any] = {"reviewed_plan": {"plan": plan}}
-    if evidence is not None:
-        request["evidence"] = evidence
+    request: dict[str, Any] = {
+        "reviewed_plan": {"plan": plan},
+        "evidence": with_english_carrier(evidence, plan),
+    }
 
     def build(service_id: str) -> bytes:
         return json.dumps({"service": service_id, "support_request": request}).encode()

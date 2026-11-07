@@ -61,6 +61,79 @@ ENGLISH_SIGNATURES: frozenset[frozenset[str]] = frozenset({frozenset({"en"})})
 ENGLISH_TAGS: tuple[str, ...] = ("en",)
 
 
+# Test-only registry: the checked reading a planner would have registered for each fixture text of
+# the coordinator tests (basis, value, unit, digit_bound). A text absent here has no reading, which
+# stands for a count the model could not read; nothing reads these words in ``src``.
+FIXTURE_READINGS: dict[str, tuple[str, int, str, bool]] = {
+    "2 apples": ("total", 2, "single", True),
+    "3 apples": ("total", 3, "single", True),
+    "two apples": ("total", 2, "single", False),
+    "2 cups": ("total", 2, "single", True),
+    "2 pears": ("total", 2, "single", True),
+    "2 dozen apples": ("total", 2, "dozen", True),
+    "add two more apples": ("added", 2, "single", False),
+    "Remove one of the cups": ("removed", 1, "single", False),
+    "Remove two of the cups": ("removed", 2, "single", False),
+}
+
+
+def fixture_carrier_fields(
+    plan: Any,
+    tags: tuple[str, ...] = ENGLISH_TAGS,
+    extra: dict[str, tuple[str, int, str, bool]] | None = None,
+) -> dict[str, Any]:
+    """Test-only ``support_request.evidence`` carrier fields for ``plan``'s registered texts.
+
+    Stands for an authorization minted from a ledger whose planner tagged the payload ``en`` and
+    checked one reading per registered text; the carrier is digest-bound exactly as the real one.
+    """
+
+    from image_correction.count_reading_carrier import CountReadingApproval, readings_digest
+
+    table = {**FIXTURE_READINGS, **(extra or {})}
+    approvals = []
+    requirements = plan.get("requirements", []) if isinstance(plan, dict) else []
+    for item in requirements:
+        found = table.get(item.get("text")) if isinstance(item, dict) else None
+        if found is not None:
+            basis, value, unit, digit_bound = found
+            approvals.append(
+                CountReadingApproval(
+                    requirement_id=item["id"],
+                    basis=basis,  # type: ignore[arg-type]
+                    value=value,
+                    unit=unit,  # type: ignore[arg-type]
+                    digit_bound=digit_bound,
+                )
+            )
+    return {
+        "count_readings": [item.model_dump(mode="json") for item in approvals],
+        "count_languages": list(tags),
+        "count_readings_sha256": readings_digest(approvals, tags),
+    }
+
+
+def with_english_carrier(
+    evidence: Any, plan: Any, tags: tuple[str, ...] = ENGLISH_TAGS
+) -> dict[str, Any]:
+    """``evidence`` (a dict or nothing) plus the carrier fields of ``plan`` (tagged ``tags``).
+
+    Carrier fields the caller already put in ``evidence`` win, so a test can store its own.
+    """
+
+    base: dict[str, Any] = dict(evidence) if isinstance(evidence, dict) else {}
+    return {**fixture_carrier_fields(plan, tags), **base}
+
+
+def with_english_request(
+    request: dict[str, Any], tags: tuple[str, ...] = ENGLISH_TAGS
+) -> dict[str, Any]:
+    """``request`` with a carrier in its evidence, derived from its reviewed plan."""
+
+    plan = request.get("reviewed_plan", {}).get("plan")
+    return {**request, "evidence": with_english_carrier(request.get("evidence"), plan, tags)}
+
+
 def png(gray: int, size: tuple[int, int] = (4, 4)) -> bytes:
     stream = io.BytesIO()
     Image.new("L", size, gray).save(stream, format="PNG")

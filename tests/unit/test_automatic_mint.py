@@ -78,8 +78,8 @@ def automatic_fixture(
             automatic_global_pass="completed_unverified_only" if mode == "automatic" else None,
         )
 
-    def resolved(root: Path) -> Any:
-        base = original_resolved(root)
+    def resolved(root: Path, language_fields: dict[str, Any] | None = None) -> Any:
+        base = original_resolved(root, language_fields=language_fields)
         payload = base.settings.model_dump(mode="python")
         review = payload["correction"]["review"]
         review["mode"] = "automatic"

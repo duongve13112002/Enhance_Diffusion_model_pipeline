@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from count_qualification_doubles import ENGLISH_SIGNATURES
+from count_qualification_doubles import ENGLISH_SIGNATURES, with_english_request
 from test_automatic_coordinator import automatic_settings
 from test_candidate_coordinator import _with_job, job_store, queue_candidate, route
 from test_claude_count_attestation import (
@@ -143,8 +143,12 @@ async def run_route(
     count_route: str | None = None,
     support_request: dict[str, Any] | None = None,
     method: str = "unverified",
+    languages: tuple[str, ...] = ("en",),
 ) -> tuple[Any, Any]:
-    """One automatic job with ``reader`` as the configured count route's reader."""
+    """One automatic job with ``reader`` as the configured count route's reader.
+
+    ``languages`` are the planner tags the stored authorization carries (the plan is English).
+    """
 
     store = job_store(project_tmp)
     job = queue_candidate(
@@ -154,7 +158,9 @@ async def run_route(
         authorization_payload=lambda service: json.dumps(
             {
                 "service": service,
-                "support_request": support_request or {"reviewed_plan": {"plan": count_plan()}},
+                "support_request": with_english_request(
+                    support_request or {"reviewed_plan": {"plan": count_plan()}}, languages
+                ),
             }
         ).encode(),
         candidate_review_mode="automatic",
@@ -188,12 +194,11 @@ async def run_route(
 async def test_a_clean_sam_count_of_the_concept_attests_the_total(
     project_tmp: Path, stored_source: dict[str, Any]
 ) -> None:
-    # "2 apples" reads in every spaced grammar: the concept converts, and the English copy
-    # "apples" keeps its non-zero count (a claim that may be English).
+    # The plan is tagged English, so the concept is the entity text itself: no translator call.
     reader, sam, concepts = sam_reader()
     store, final = await run_route(project_tmp, "sam-total", reader, sam_route())
     assert_passed(store, final)
-    assert len(concepts.calls) == 1 and len(sam.requests) == 1
+    assert len(concepts.calls) == 0 and len(sam.requests) == 1
     (request,) = sam.requests
     assert request.image_sha256 == CANDIDATE_SHA256
     assert [query.text for query in request.queries] == ["apples"]
@@ -207,14 +212,14 @@ async def test_a_clean_sam_count_of_the_concept_attests_the_total(
         ("zero", {"candidate": 0}, {}),
         ("over_limit", {"candidate": 40}, {}),
         ("sam_failed", {"fail": True}, {}),
-        ("other_translator", {}, {"sam": QualifiedSam(IDENTITY, "c" * 64, 1)}),
         (
             "other_identity",
             {},
             {"sam": QualifiedSam(replace(IDENTITY, max_count=16), TRANSLATOR, 1)},
         ),
         ("no_sam_identity", {}, {"sam": None}),
-        ("unmeasured_language", {}, {"language_sets": frozenset({frozenset({"en"})})}),
+        # The qualification measured German only; the stored reading's planner tag is English.
+        ("unmeasured_language", {}, {"language_sets": frozenset({frozenset({"de"})})}),
         ("total_max", {}, {"kinds": (QualifiedKind("total", SAM_KIND_REVISIONS["total"], 1),)}),
     ],
 )
@@ -232,24 +237,55 @@ async def test_every_unclean_or_unbound_sam_reading_keeps_g17(
         assert COUNT_ROUTE_CALL_FAILED in reasons(store, final)
 
 
-def _row(entity: str, text: str) -> CountRouteRow:
+FRENCH = {"languages": ("fr",), "language_sets": frozenset({frozenset({"fr"})})}
+
+
+@pytest.mark.asyncio
+async def test_a_converted_concept_attests_only_under_the_qualified_translator(
+    project_tmp: Path, stored_source: dict[str, Any]
+) -> None:
+    # A French-tagged plan converts the concept (the translator is bound), so the control with
+    # the qualified translator attests and the one with another translator keeps G17.
+    for translator, attests in ((TRANSLATOR, True), ("c" * 64, False)):
+        reader, _sam, concepts = sam_reader(phrase="fruit")
+        languages = FRENCH["languages"]
+        qualification = sam_route(
+            sam=QualifiedSam(IDENTITY, translator, 1), language_sets=FRENCH["language_sets"]
+        )
+        store, final = await run_route(
+            project_tmp, f"sam-conv-{attests}", reader, qualification, languages=languages
+        )
+        if attests:
+            assert_passed(store, final)
+            assert len(concepts.calls) == 1
+        else:
+            assert_g17(store, final)
+
+
+def _row(entity: str, text: str, languages: tuple[str, ...] = ("en",)) -> CountRouteRow:
     return CountRouteRow(
-        requirement_id="q1", kind="total", text=text, entity=entity, source_total=None
+        requirement_id="q1",
+        kind="total",
+        text=text,
+        entity=entity,
+        source_total=None,
+        languages=languages,
     )
 
 
 @pytest.mark.parametrize(
-    ("entity", "text", "phrase", "refused"),
+    ("entity", "text", "tag", "phrase", "refused"),
     [
-        ("apples", "2 apples", "apples", None),
-        ("pommes", "2 pommes", "apples", None),
+        ("apples", "2 apples", "en", "apples", None),
+        # The planner tagged this prompt French, so the concept is converted, not copied.
+        ("pommes", "2 pommes", "fr", "apples", None),
         # A French change cannot be English: an untranslated copy is refused before SAM.
-        ("tasses", "supprime 4 tasses", "tassels", "sam_concept_untranslated"),
-        ("huevos", "añade 2 huevos más", "huevos", "sam_concept_untranslated"),
+        ("tasses", "supprime 4 tasses", "fr", "tassels", "sam_concept_untranslated"),
+        ("huevos", "añade 2 huevos más", "es", "huevos", "sam_concept_untranslated"),
     ],
 )
 def test_the_production_reader_applies_the_copy_guard_before_sam(
-    entity: str, text: str, phrase: str, refused: str | None
+    entity: str, text: str, tag: str, phrase: str, refused: str | None
 ) -> None:
     source = image_payload("source", ImageRole.SOURCE, SOURCE_PNG)
     candidate = image_payload("candidate", ImageRole.CANDIDATE, CANDIDATE_PNG)
@@ -272,8 +308,8 @@ def test_the_production_reader_applies_the_copy_guard_before_sam(
         concept_timeout_seconds=30.0,
         copy_max_distance=1,
     )
-    row = _row(entity, text)
-    if "supprime" in text or "añade" in text:
+    row = _row(entity, text, (tag,))
+    if refused is not None:
         row = replace(row, kind="relative", source_total=4)
     readings = asyncio.run(
         reader.read(
@@ -305,7 +341,12 @@ def _french_reading(phrase: str) -> tuple[Any, SamRouteReading]:
 
     text = "supprime 4 tasses"
     row = CountRouteRow(
-        requirement_id="q1", kind="relative", text=text, entity="tasses", source_total=7
+        requirement_id="q1",
+        kind="relative",
+        text=text,
+        entity="tasses",
+        source_total=7,
+        languages=("fr",),
     )
     concept = english_concept(
         job_id="job-1",
@@ -336,6 +377,8 @@ def _french_reading(phrase: str) -> tuple[Any, SamRouteReading]:
         texts={},
         bound={"q1": ("tasses",)},
         references={"q1": 7},
+        readings=None,
+        languages=("fr",),
     )
     reading = SamRouteReading(row, IDENTITY, concept, counted("c" * 64, 3), counted("e" * 64, 7))
     return plan, reading
@@ -399,7 +442,6 @@ async def test_sam_and_claude_agreeing_attest_and_a_disagreement_keeps_g17(
         (3, 2, {}),  # Claude disagrees
         (2, 0, {}),  # SAM sees none
         (2, 2, {"member_readers": (("claude", "claude-api", "claude-other"),)}),
-        (2, 2, {"sam": QualifiedSam(IDENTITY, "c" * 64, 1)}),
         (2, 2, {"agreement_members": ("claude",)}),
     ],
 )
