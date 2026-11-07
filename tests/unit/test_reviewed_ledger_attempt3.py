@@ -100,7 +100,9 @@ def _fields_wide() -> RequirementPlannerSettings:
 # T-LANG-MODEL-FIRST (decision 588): the source reads no word, so non-removal authority comes only
 # from the model's checked fields plus an affirming second reader. ``_guard`` takes the authority
 # a reviewed child recorded; the tests below use these three.
-AFFIRMED = ReviewedAuthority(produced_by=FIELDS_LISTED, human_reviewed=True, second_reader_affirmed=True)
+AFFIRMED = ReviewedAuthority(
+    produced_by=FIELDS_LISTED, human_reviewed=True, second_reader_affirmed=True
+)
 UNAFFIRMED = ReviewedAuthority(
     produced_by=FIELDS_LISTED, human_reviewed=True, second_reader_affirmed=False
 )
@@ -154,9 +156,7 @@ def _fields_ledger(
     original: PromptEnvelope, items: list[dict[str, Any]], *, typed: bool = False
 ) -> RequirementLedger:
     # ``typed`` keeps the items as given (they carry polarity); otherwise affirmative is added.
-    return _build(
-        original, items if typed else affirmative_items(items), settings=_fields_wide()
-    )
+    return _build(original, items if typed else affirmative_items(items), settings=_fields_wide())
 
 
 CUES = ("not", "no", "without", "không", "chưa", "chẳng", "đừng", "不", "没", "无", "非")
@@ -387,7 +387,9 @@ def test_inexact_or_unsupported_decoding_refuses_instead_of_guessing(
         ("<root><item>cup &#1072;</item></root>", PromptFormat.XML, "cup &#1072;"),
     ],
 )
-def test_an_exactly_decoded_foreign_letter_builds(raw: str, fmt: PromptFormat, excerpt: str) -> None:
+def test_an_exactly_decoded_foreign_letter_builds(
+    raw: str, fmt: PromptFormat, excerpt: str
+) -> None:
     # Migrated out of test_inexact_or_unsupported_decoding_refuses_instead_of_guessing: these two
     # decode exactly to a Cyrillic letter, which only the deleted character allowlist refused.
     original = _envelope(raw, fmt)
@@ -550,9 +552,7 @@ def test_structure_names_carry_denial_and_taint_the_segment(key: str, fmt: Promp
     original, ledger = ledger_for("item")
     identifier = _requirement_id(ledger, "logo")
     for operation in EditOperationKind:
-        _guard(
-            ledger, original, identifier, operation, authority=AFFIRMED, settings=_fields_wide()
-        )
+        _guard(ledger, original, identifier, operation, authority=AFFIRMED, settings=_fields_wide())
     original, ledger = ledger_for(key)
     identifier = _requirement_id(ledger, "logo")
     _guard(
@@ -597,9 +597,7 @@ def test_proved_affirmative_segments_keep_full_authority(text: str, fmt: PromptF
     ledger = _fields_ledger(original, [{"segment": 0, "kind": "attribute", "excerpt": excerpt}])
     identifier = ledger.requirements[0].id
     for operation in EditOperationKind:
-        _guard(
-            ledger, original, identifier, operation, authority=AFFIRMED, settings=_fields_wide()
-        )
+        _guard(ledger, original, identifier, operation, authority=AFFIRMED, settings=_fields_wide())
     for operation in NON_REMOVAL:
         with pytest.raises(ReviewedLedgerError, match=NOT_ALLOWED):
             _guard(

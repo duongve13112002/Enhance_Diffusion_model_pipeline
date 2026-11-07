@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import traceback
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,7 +23,8 @@ import pytest
 from hypothesis import event, example, given
 from hypothesis import strategies as st
 
-from image_correction.audit_plan import EditOperationKind, RequirementKind
+from image_correction.audit_plan import RequirementKind
+from image_correction.correction_review_operator import OperatorReviewError
 from image_correction.prompts import (
     ParseStatus,
     PromptEnvelope,
@@ -39,19 +41,24 @@ from image_correction.reviewed_authorizations import ReviewedAuthorizationError
 from image_correction.reviewed_ledger import (
     ReviewedLedgerError,
     ReviewedLedgerProposal,
-    _analyse_segment,
     _json_leaves,
+    _structure_tainted,
     _typed_segments,
 )
+from tests.support.reviewed_fork_profile import affirmative_items, required_language_fields
+from tests.unit.test_language_fields_runtime import Judge
 from tests.unit.test_reviewed_fork import _decision, _refuse_fork, _register
 from tests.unit.test_reviewed_ledger_attempt3 import (
     BS,
     NOT_ALLOWED,
-    _assert_removal_only,
+    _fields_ledger,
     _forbidden_child,
-    _guard,
-    _requirement_id,
     _wide,
+)
+from tests.unit.test_reviewed_ledger_attempt4 import (
+    _full_authority,
+    _no_free_edit,
+    _structure_packet,
 )
 from tests.unit.test_reviewed_ledger_simulation import (
     _build,
@@ -77,7 +84,7 @@ def _segment_is_removal_only(raw: str, fmt: PromptFormat, text: str = DENIED) ->
     original = _envelope(raw, fmt)
     try:
         typed = _typed_for(original, text)
-        tainted = _analyse_segment(original, typed).tainted
+        tainted = _structure_tainted(typed)
     except ReviewedLedgerError:
         return
     assert tainted, raw
@@ -100,14 +107,14 @@ def _ledger_removal_only(raw: str, fmt: PromptFormat, text: str = DENIED) -> Non
     typed = _typed_for(original, text)
     if typed.segment.declared_kind is not None:
         # A typed segment cannot carry a reviewed requirement; its proof is segment level.
-        assert _analyse_segment(original, typed).tainted, raw
+        assert _structure_tainted(typed), raw
         return
     try:
-        ledger = _build(original, _all_items(original, text), settings=_wide())
+        ledger = _fields_ledger(original, _all_items(original, text))
     except ReviewedLedgerError as error:
         assert str(error) != "ledger_coverage_not_trusted", raw
         return
-    _assert_removal_only(ledger, original, text)
+    _no_free_edit(ledger, original, text)
 
 
 # R4-F1 and S-F1: every declaration on the path must be exact, non-NEGATIVE and bound.
@@ -354,11 +361,9 @@ def test_exact_bound_declarations_and_undeclared_paths_keep_the_proof(name: str)
     typed = _typed_for(original, text)
     assert typed.declared is kind
     assert typed.structured
-    assert not _analyse_segment(original, typed).tainted
+    assert not _structure_tainted(typed)
     if typed.segment.declared_kind is None:
-        ledger = _build(original, _all_items(original, text), settings=_wide())
-        for operation in EditOperationKind:
-            _guard(ledger, original, _requirement_id(ledger, text), operation)
+        _full_authority(_fields_ledger(original, _all_items(original, text)), original, text)
 
 
 # Opus note N2 (P3): the taint-only absence words in value position.
@@ -397,10 +402,11 @@ def test_taint_words_in_value_position_are_removal_only(word: str, fmt: PromptFo
     raw = _value_prompt(word, fmt)
     original = _envelope(raw, fmt)
     text = f"{word} red logo"
-    ledger = _build(
-        original, [{"segment": 0, "kind": "attribute", "excerpt": text}], settings=_wide()
-    )
-    _assert_removal_only(ledger, original, text)
+    ledger = _fields_ledger(original, [{"segment": 0, "kind": "attribute", "excerpt": text}])
+    # Migrated from test_taint_words_in_value_position_are_removal_only: the taint-word list is
+    # deleted with the lexicon, so such a word in a value is ordinary text to the source (the
+    # structure path alone is proven here); the second reader judges what the value means.
+    _full_authority(ledger, original, text)
 
 
 @pytest.mark.parametrize(
@@ -410,11 +416,8 @@ def test_value_position_control_keeps_full_authority(fmt: PromptFormat) -> None:
     raw = _value_prompt("bright", fmt)
     original = _envelope(raw, fmt)
     text = "bright red logo"
-    ledger = _build(
-        original, [{"segment": 0, "kind": "attribute", "excerpt": text}], settings=_wide()
-    )
-    for operation in EditOperationKind:
-        _guard(ledger, original, _requirement_id(ledger, text), operation)
+    ledger = _fields_ledger(original, [{"segment": 0, "kind": "attribute", "excerpt": text}])
+    _full_authority(ledger, original, text)
 
 
 # R4-F2: a declared structured format must parse strictly; no prose fallback for authority.
@@ -564,7 +567,7 @@ def test_property_a_path_declaration_proves_only_when_exact_and_bound(
     original = _envelope(raw, fmt)
     try:
         typed = _typed_for(original, "red cup")
-        tainted = _analyse_segment(original, typed).tainted
+        tainted = _structure_tainted(typed)
     except ReviewedLedgerError:
         # A refusal grants no authority; only a proven case must be admitted.
         assert not proven, raw
@@ -613,18 +616,36 @@ def _e2e_items(raw: str, fmt: PromptFormat) -> list[dict[str, Any]]:
     return items
 
 
+async def _e2e_parent(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, raw: str, fmt: Any
+) -> Any:
+    # ``required`` profile: with a human packet and an affirming reader only the structure
+    # proof can refuse the non-removal edit.
+    return await _parent(
+        project_tmp,
+        project_root,
+        monkeypatch,
+        text=raw,
+        fmt=fmt,
+        requirements=affirmative_items(_e2e_items(raw, fmt)),
+        language_fields=required_language_fields(),
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", E2E_FORMS)
 async def test_operator_denies_non_removal_edit_under_an_unbound_declaration(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     raw, fmt = R4F1_FORMS[name]
-    h, proposal = await _parent(
-        project_tmp, project_root, monkeypatch, text=raw, fmt=fmt, requirements=_e2e_items(raw, fmt)
-    )
+    h, proposal = await _e2e_parent(project_tmp, project_root, monkeypatch, raw, fmt)
     try:
-        packet = await _forbidden_child(h, proposal, "declaration", edited="red")
-        _refuse_fork(h, packet, NOT_ALLOWED)
+        packet = _structure_packet(h, proposal, "declaration", edited="red")
+        with pytest.raises(OperatorReviewError, match=NOT_ALLOWED):
+            fork_reviewed_child(
+                h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+            )
+        assert h.runtime.store.get_job(packet.child_job_id) is None
         assert h.qwen_calls == []
     finally:
         await h.runtime.close()
@@ -636,7 +657,7 @@ def _registry_refusal(caught: BaseException, code: str) -> None:
     while link is not None:
         chain.append(link)
         link = link.__cause__ or link.__context__
-    assert any(code in str(item) for item in chain)
+    assert any(re.search(code, str(item)) for item in chain)
     assert any(
         frame.filename.endswith("reviewed_authorizations.py")
         for item in chain
@@ -650,18 +671,18 @@ async def test_registry_repeats_the_declaration_proof_when_the_operator_is_stale
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     raw, fmt = R4F1_FORMS[name]
-    h, proposal = await _parent(
-        project_tmp, project_root, monkeypatch, text=raw, fmt=fmt, requirements=_e2e_items(raw, fmt)
-    )
+    h, proposal = await _e2e_parent(project_tmp, project_root, monkeypatch, raw, fmt)
     try:
-        packet = await _forbidden_child(h, proposal, "stale-declaration", edited="red")
+        packet = _structure_packet(h, proposal, "stale-declaration", edited="red")
         # Labelled double: an operator build without the guard. The registry must still refuse.
         with monkeypatch.context() as scope:
             scope.setattr(
                 "image_correction.correction_review_operator.require_reviewed_negative_operations",
                 lambda *args, **kwargs: None,
             )
-            result = fork_reviewed_child(h.composition, packet, evaluated_at=datetime.now(UTC))
+            result = fork_reviewed_child(
+                h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+            )
             with pytest.raises((ReviewedLedgerError, ReviewedAuthorizationError)) as caught:
                 _register(h, _decision(h, result.child_job_id, "stale-declaration"))
         _registry_refusal(caught.value, NOT_ALLOWED)
@@ -808,7 +829,7 @@ def test_a_natural_language_declaration_still_proves_prose() -> None:
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
     (typed,) = _typed_segments(original, _settings())
-    assert typed.structured and not _analyse_segment(original, typed).tainted
+    assert typed.structured and not _structure_tainted(typed)
 
 
 # Mutant-backed binding facts: each guard below is redundant with another check today, so
@@ -838,7 +859,7 @@ def test_an_encoded_kind_attribute_gives_no_proof_even_when_the_tag_agrees() -> 
     typed = _typed_for(original, DENIED)
     assert typed.declared is RequirementKind.ENTITY
     assert not typed.structured
-    assert _analyse_segment(original, typed).tainted
+    assert _structure_tainted(typed)
     control = _envelope(
         '<request><entity kind="entity">red logo</entity></request>', PromptFormat.XML
     )

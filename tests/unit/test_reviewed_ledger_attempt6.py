@@ -22,15 +22,19 @@ import pytest
 from hypothesis import event, given
 from hypothesis import strategies as st
 
+from image_correction.correction_review_operator import OperatorReviewError
 from image_correction.prompts import ParseStatus, PromptFormat
 from image_correction.reviewed_authorizations import ReviewedAuthorizationError
 from image_correction.reviewed_ledger import (
     ReviewedLedgerError,
-    _analyse_segment,
+    _structure_tainted,
     _typed_segments,
 )
-from tests.unit.test_reviewed_fork import _decision, _refuse_fork, _register
-from tests.unit.test_reviewed_ledger_attempt3 import NOT_ALLOWED, _forbidden_child, _wide
+from tests.support.reviewed_fork_profile import affirmative_items, required_language_fields
+from tests.unit.test_language_fields_runtime import Judge
+from tests.unit.test_reviewed_fork import _decision, _register
+from tests.unit.test_reviewed_ledger_attempt3 import NO_AUTHORITY, _wide
+from tests.unit.test_reviewed_ledger_attempt4 import _structure_packet
 from tests.unit.test_reviewed_ledger_attempt5 import (
     _ledger_removal_only,
     _registry_refusal,
@@ -75,7 +79,7 @@ def _segments_all_unproven(raw: str) -> None:
     original = _envelope(raw, PromptFormat.XML)
     try:
         typed = _typed_segments(original, _wide())
-        verdicts = [_analyse_segment(original, item).tainted for item in typed]
+        verdicts = [_structure_tainted(item) for item in typed]
     except ReviewedLedgerError:
         return
     assert typed
@@ -116,7 +120,7 @@ def test_the_same_text_without_cdata_keeps_its_proof() -> None:
     plain = BODY.format("red logo")
     typed = _typed_for(_envelope(plain, PromptFormat.XML), "red logo")
     assert typed.structured
-    assert not _analyse_segment(_envelope(plain, PromptFormat.XML), typed).tainted
+    assert not _structure_tainted(typed)
 
 
 @given(
@@ -163,7 +167,7 @@ def test_the_closed_xml_declaration_keeps_the_proof(declaration: str) -> None:
     assert original.parse_status is ParseStatus.PARSED
     typed = _typed_for(original, "red logo")
     assert typed.structured
-    assert not _analyse_segment(original, typed).tainted
+    assert not _structure_tainted(typed)
 
 
 @pytest.mark.parametrize("declaration", OPEN_DECLARATIONS)
@@ -201,7 +205,7 @@ def test_property_a_declaration_proves_only_in_the_closed_form(
     original = _envelope(raw, PromptFormat.XML)
     try:
         typed = _typed_for(original, "red logo")
-        tainted = _analyse_segment(original, typed).tainted
+        tainted = _structure_tainted(typed)
     except ReviewedLedgerError:
         event("refused by the parser or the ledger")
         assert not closed, raw
@@ -245,23 +249,37 @@ def _e2e_items(raw: str) -> list[dict[str, Any]]:
     return items
 
 
+async def _e2e_parent(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> Any:
+    # ``required`` profile: with a human packet and an affirming reader only the structure
+    # proof can refuse the non-removal edit.
+    return await _parent(
+        project_tmp,
+        project_root,
+        monkeypatch,
+        text=raw,
+        fmt=PromptFormat.XML,
+        requirements=affirmative_items(_e2e_items(raw)),
+        language_fields=required_language_fields(),
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", sorted(E2E_PROMPTS))
 async def test_operator_denies_non_removal_edit_under_cdata_or_an_open_declaration(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     raw = E2E_PROMPTS[name]
-    h, proposal = await _parent(
-        project_tmp,
-        project_root,
-        monkeypatch,
-        text=raw,
-        fmt=PromptFormat.XML,
-        requirements=_e2e_items(raw),
-    )
+    h, proposal = await _e2e_parent(project_tmp, project_root, monkeypatch, raw)
     try:
-        packet = await _forbidden_child(h, proposal, "markup", edited="red")
-        _refuse_fork(h, packet, NOT_ALLOWED)
+        packet = _structure_packet(h, proposal, "markup", edited="red")
+        # Removal-only, or refused when the structure check cannot read the cut text.
+        with pytest.raises(OperatorReviewError, match=NO_AUTHORITY):
+            fork_reviewed_child(
+                h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+            )
+        assert h.runtime.store.get_job(packet.child_job_id) is None
         assert h.qwen_calls == []
     finally:
         await h.runtime.close()
@@ -273,26 +291,21 @@ async def test_registry_repeats_the_markup_proof_when_the_operator_is_stale(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     raw = E2E_PROMPTS[name]
-    h, proposal = await _parent(
-        project_tmp,
-        project_root,
-        monkeypatch,
-        text=raw,
-        fmt=PromptFormat.XML,
-        requirements=_e2e_items(raw),
-    )
+    h, proposal = await _e2e_parent(project_tmp, project_root, monkeypatch, raw)
     try:
-        packet = await _forbidden_child(h, proposal, "stale-markup", edited="red")
+        packet = _structure_packet(h, proposal, "stale-markup", edited="red")
         # Labelled double: an operator build without the guard. The registry must still refuse.
         with monkeypatch.context() as scope:
             scope.setattr(
                 "image_correction.correction_review_operator.require_reviewed_negative_operations",
                 lambda *args, **kwargs: None,
             )
-            result = fork_reviewed_child(h.composition, packet, evaluated_at=datetime.now(UTC))
+            result = fork_reviewed_child(
+                h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+            )
             with pytest.raises((ReviewedLedgerError, ReviewedAuthorizationError)) as caught:
                 _register(h, _decision(h, result.child_job_id, "stale-markup"))
-        _registry_refusal(caught.value, NOT_ALLOWED)
+        _registry_refusal(caught.value, NO_AUTHORITY)
         assert h.qwen_calls == []
     finally:
         await h.runtime.close()
