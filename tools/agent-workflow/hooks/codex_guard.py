@@ -12,6 +12,8 @@ import unicodedata
 from pathlib import Path, PureWindowsPath
 from typing import Any, BinaryIO
 
+PATH_METACHARACTERS = frozenset('<>"|?*$%`')
+
 
 class AdmissionRefusalError(ValueError):
     """An expected role refusal, distinguishable from a broken adapter."""
@@ -56,6 +58,9 @@ def text(value: object) -> str:
 
 def target(raw: str, cwd: Path, root: Path) -> Path:
     text(raw)
+    # Safety-bound: wildcard or expansion spellings of a path are never needed here.
+    if any(c in PATH_METACHARACTERS for c in raw):
+        raise ValueError("metacharacter in path")
     # Check both spellings: normalizing only one can authorize a different file
     # on filesystems that preserve decomposed Unicode names.
     for spelling in dict.fromkeys((raw, unicodedata.normalize("NFKC", raw))):
@@ -211,9 +216,24 @@ def identity(event: dict[str, Any], policy: dict[str, Any], kind: str) -> None:
 
 
 def admit(event: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return check_tool(event, policy)
+    except AdmissionRefusalError:
+        raise
+    except ValueError as exc:
+        # The worker must see why it was refused, or it retries blind.
+        raise AdmissionRefusalError(str(exc)) from exc
+
+
+def check_tool(event: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
     name, args = event["tool_name"], event["tool_input"]
     if type(name) is not str or name not in policy["allowed_tools"]:
         raise AdmissionRefusalError("tool name not on the exact role allowlist")
+    import codex_hooks as host
+
+    if name == host.WEB_TOOL:
+        # No local side effect; what a role may reach is its web_search setting.
+        return {}
     cwd, root, opts = Path(event["cwd"]), Path(policy["root"]), policy["options"]
     if name == "Bash":
         shape(args, {"command"})

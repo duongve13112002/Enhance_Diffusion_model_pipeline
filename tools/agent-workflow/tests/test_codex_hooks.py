@@ -329,6 +329,35 @@ def test_patch_target_and_move_attack_siblings(admitted: tuple, path: str) -> No
             invoke(admitted, event(worker, args={"command": patch}))
 
 
+@pytest.mark.parametrize(
+    "path", ["a$b.txt", ".secre?s/x.txt", "a*.txt", "a%b.txt", "a`b.txt", "a|b"]
+)
+def test_metacharacter_paths_are_refused_with_their_reason(admitted: tuple, path: str) -> None:
+    patch = f"*** Begin Patch\n*** Add File: {path}\n+ok\n*** End Patch"
+    with pytest.raises(guard.AdmissionRefusalError, match="metacharacter"):
+        invoke(admitted, event(admitted[0], args={"command": patch}))
+
+
+def test_web_tool_needs_the_allowlist_and_web_search(admitted: tuple) -> None:
+    worker, _policy, body = admitted
+    call = event(worker, args={"query": "x"})
+    call["tool_name"] = "webrun"
+    with pytest.raises(guard.AdmissionRefusalError, match="allowlist"):
+        invoke(admitted, call)
+    body["allowed_tools"].append("webrun")
+    assert guard.admit(call, body) == {}
+    role = {
+        "model": "gpt-test",
+        "effort": "high",
+        "web_search": "disabled",
+        "timeout_minutes": 5,
+        "hook_allowed_tools": ["Bash", "webrun"],
+    }
+    with pytest.raises(SystemExit, match="web tool"):
+        cb.validate_role("codex-scout", role)
+    assert cb.validate_role("codex-scout", {**role, "web_search": "live"})["web_search"] == "live"
+
+
 def test_unicode_crlf_and_resolved_link_targets(admitted: tuple, tmp_path: Path) -> None:
     worker, _path, body = admitted
     patch = "*** Begin Patch\r\n*** Add File: e\u0301.txt\r\n+ok\r\n*** End Patch\r\n"

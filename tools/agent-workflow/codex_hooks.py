@@ -32,7 +32,9 @@ DISABLED_FEATURES = frozenset(
     )
 )
 IMAGE_TOOL = "image_genimagegen"
-TOOLS = frozenset(("Bash", "apply_patch", "view_image", IMAGE_TOOL))
+# Measured on 0.167.0: `web__run` reaches PreToolUse under this flattened name.
+WEB_TOOL = "webrun"
+TOOLS = frozenset(("Bash", "apply_patch", "view_image", IMAGE_TOOL, WEB_TOOL))
 EVENTS = {
     "PreToolUse": "pre_tool_use",
     "Stop": "stop",
