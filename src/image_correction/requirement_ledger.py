@@ -800,6 +800,8 @@ MAX_PAYLOAD_LANGUAGES: Final = 8
 # tag is data about the prompt, never a list of languages the code knows. Plain groups, not
 # ``(?:``: the local grammar converter of the pinned llama.cpp does not read a non-capturing group.
 LANGUAGE_TAG_PATTERN: Final = r"^(und|[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3})$"
+CountBasisName = Literal["total", "added", "removed", "at_least", "at_most", "range", "ordinal"]
+CountUnitName = Literal["single", "pair", "dozen", "set", "group", "other"]
 FieldStatusName = Literal["ok", "absent", "unknown", "mixed", "refused"]
 SegmentShapeName = Literal["affirmative", "removal_only", "unproven", "refused"]
 # Safety-bound: one record never lists more reasons per item than the checker has distinct checks.
@@ -807,8 +809,28 @@ MAX_FIELD_REASONS: Final = 16
 _REASON_CODE: Final = r"^[a-z][a-z0-9_]{0,63}$"
 
 
+class LanguageCountRecord(LedgerModel):
+    """A checked count a planner item stated (T-LANG-MODEL-FIRST G2): the model's reading.
+
+    ``digit_bound`` says the quote's digits (read by Unicode numeric value) equal ``value``; a
+    word-bound count (False) is typed only when an independent reader agrees. ``start``/``end``
+    are the item's span in the original prompt, so a later stage binds the reading to the ledger
+    requirement that covers the same text; the quote itself is not stored.
+    """
+
+    basis: CountBasisName
+    value: StrictInt = Field(ge=0, le=MAX_FIELD_COUNT_VALUE)
+    value_high: StrictInt | None = Field(
+        default=None, ge=0, le=MAX_FIELD_COUNT_VALUE, exclude_if=lambda value: value is None
+    )
+    unit: CountUnitName
+    digit_bound: StrictBool
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(ge=0)
+
+
 class LanguageItemRecord(LedgerModel):
-    """The structure verdict of one planner item (index in reply order); no text, no offsets."""
+    """The structure verdict of one planner item (index in reply order); no text, no quotes."""
 
     item: StrictInt = Field(ge=0, le=MAX_LEDGER_REQUIREMENTS)
     segment: StrictInt = Field(ge=0)
@@ -816,6 +838,9 @@ class LanguageItemRecord(LedgerModel):
     reasons: tuple[Annotated[str, Field(pattern=_REASON_CODE)], ...] = Field(
         default=(), max_length=MAX_FIELD_REASONS
     )
+    # Omitted while None, so a ledger minted before the carrier keeps its bytes and carries no
+    # reading (a word-bound count of such a ledger is unverifiable, never read from words).
+    count: LanguageCountRecord | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class LanguageShapeRecord(LedgerModel):
@@ -1060,8 +1085,6 @@ PLANNER_PAYLOAD_CONTRACT_VERSION: Literal["3"] = "3"
 # the enums the grammar offers the model; the profile chooses whether the fields are asked for
 # (``requirement_planner.language_fields.mode``), never which values exist.
 PolarityName = Literal["affirmative", "negative", "mixed", "unknown"]
-CountBasisName = Literal["total", "added", "removed", "at_least", "at_most", "range", "ordinal"]
-CountUnitName = Literal["single", "pair", "dozen", "set", "group", "other"]
 _OptionalQuote = Annotated[
     str | None,
     Field(

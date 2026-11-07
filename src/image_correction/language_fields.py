@@ -41,6 +41,7 @@ from image_correction.paths import ProjectPaths
 from image_correction.prompt_segments import segment_prompt
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import (
+    LanguageCountRecord,
     LanguageFieldsRecord,
     LanguageItemRecord,
     LanguageShapeRecord,
@@ -671,14 +672,46 @@ def verify_authority_entries(
     return tuple(listed)
 
 
-def ledger_record(
-    evaluation: FieldsEvaluation, *, max_quote_characters: int
-) -> LanguageFieldsRecord:
-    """The ledger's compact copy of an evaluation: statuses, reason codes and segment shapes.
+def _count_record(
+    verdict: ItemVerdict, segment_starts: Mapping[int, int]
+) -> LanguageCountRecord | None:
+    """The checked count of an item that is fully ``ok`` and located, else none (fail closed)."""
 
-    No quote, offset or text is stored: a later stage re-reads the prompt, never a carried span.
+    reading = verdict.count
+    start = segment_starts.get(verdict.segment)
+    if (
+        reading is None
+        or verdict.status is not FieldStatus.OK
+        or verdict.reasons
+        or verdict.span is None
+        or start is None
+    ):
+        return None
+    return LanguageCountRecord(
+        basis=reading.basis,  # type: ignore[arg-type]  # checked against the wire enum upstream
+        value=reading.value,
+        value_high=reading.value_high,
+        unit=reading.unit,  # type: ignore[arg-type]
+        digit_bound=reading.digit_bound,
+        start=start + verdict.span[0],
+        end=start + verdict.span[1],
+    )
+
+
+def ledger_record(
+    evaluation: FieldsEvaluation,
+    *,
+    max_quote_characters: int,
+    segment_starts: Mapping[int, int] | None = None,
+) -> LanguageFieldsRecord:
+    """The ledger's compact copy of an evaluation: statuses, reason codes, shapes and counts.
+
+    No quote or text is stored. A checked count keeps its reading and the item's span in the
+    prompt (``segment_starts`` maps a segment index to its start offset), so a later stage binds it
+    to a requirement by position; every other stage re-reads the prompt.
     """
 
+    starts = {} if segment_starts is None else segment_starts
     return LanguageFieldsRecord(
         max_quote_characters=max_quote_characters,
         language=evaluation.language,
@@ -688,6 +721,7 @@ def ledger_record(
                 segment=verdict.segment,
                 status=verdict.status.value,
                 reasons=verdict.reasons,
+                count=_count_record(verdict, starts),
             )
             for verdict in evaluation.items
         ),
@@ -714,10 +748,44 @@ def attach_language_record(
     rule.
     """
 
-    segments = {item.index: item.text for item in segment_prompt(original)}
+    parts = segment_prompt(original)
+    segments = {item.index: item.text for item in parts}
     evaluation = evaluate_fields(payload, segments, max_quote_characters=max_quote_characters)
-    record = ledger_record(evaluation, max_quote_characters=max_quote_characters)
+    record = ledger_record(
+        evaluation,
+        max_quote_characters=max_quote_characters,
+        segment_starts={item.index: item.start for item in parts},
+    )
     return ledger.model_copy(update={"language_fields": record})
+
+
+def ledger_count_readings(ledger: RequirementLedger) -> Mapping[str, CountReading]:
+    """The model's checked count of every COUNT requirement it can be bound to, by requirement id.
+
+    A reading binds to a requirement only through position: exactly one counted planner item whose
+    span overlaps the requirement's own source span. No record (``off`` mode, a legacy ledger), an
+    unplaced requirement, no item or more than one item all give no reading: the count is then
+    unverifiable and is never read from words. ``digit_bound`` is carried as the check computed it.
+    """
+
+    record = ledger.language_fields
+    if record is None:
+        return {}
+    counted = [item.count for item in record.items if item.count is not None]
+    found: dict[str, CountReading] = {}
+    for requirement in ledger.requirements:
+        if requirement.kind is not RequirementKind.COUNT:
+            continue
+        start, end = requirement.source.start, requirement.source.end
+        if start is None or end is None:
+            continue
+        hits = [item for item in counted if item.start < end and start < item.end]
+        if len(hits) == 1:
+            hit = hits[0]
+            found[requirement.id] = CountReading(
+                hit.basis, hit.value, hit.value_high, hit.unit, hit.digit_bound
+            )
+    return found
 
 
 def reader_verdict(

@@ -57,6 +57,7 @@ from image_correction.add_counts import (
 from image_correction.audit_plan import RequirementStatus
 from image_correction.count_claims import ClaimKind, CountClaim, read_change, read_claim
 from image_correction.count_numerals import mask_foreign_numeral_runs, read_word_numerals
+from image_correction.language_fields import CountReading as FieldCountReading
 from image_correction.observation_audit import (
     english_numeral_reading,
     exact_count_total,
@@ -305,6 +306,82 @@ def contradicts_claim(text: str, claim: CountClaim) -> bool:
     return any(value not in claim.numbers() for value in read_numerals(text).values)
 
 
+def reading_claim(reading: FieldCountReading | None) -> CountClaim | None:
+    """The total a checked model reading states, else ``None`` (T-LANG-MODEL-FIRST G2).
+
+    Only a count of single things with a value of at least one reads: a pair, dozen, set, change
+    or position never reads as a total, and the range ends must be ordered and in bounds. No word
+    of the prompt is read: the model stated the form and number, the application checked them.
+    """
+
+    if reading is None or reading.unit != "single" or not _in_count_range(reading.value, 1):
+        return None
+    if reading.basis == "total":
+        return CountClaim(ClaimKind.EXACT, reading.value, reading.value)
+    if reading.basis == "at_least":
+        return CountClaim(ClaimKind.AT_LEAST, reading.value, None)
+    if reading.basis == "at_most":
+        return CountClaim(ClaimKind.AT_MOST, None, reading.value)
+    if (
+        reading.basis == "range"
+        and reading.value_high is not None
+        and _in_count_range(reading.value_high, reading.value)
+    ):
+        return CountClaim(ClaimKind.RANGE, reading.value, reading.value_high)
+    return None
+
+
+def reading_change(reading: FieldCountReading | None) -> int | None:
+    """The signed change a checked model reading states ("two more"), else ``None``."""
+
+    if (
+        reading is None
+        or reading.unit != "single"
+        or reading.basis not in {"added", "removed"}
+        or not _in_count_range(reading.value, 1)
+    ):
+        return None
+    return reading.value if reading.basis == "added" else -reading.value
+
+
+def _in_count_range(value: int, low: int) -> bool:
+    return type(value) is int and low <= value <= COUNT_VALUE_MAX
+
+
+def digits_contradict(text: str, claim: CountClaim) -> bool:
+    """Whether a decimal or Han numeral of ``text`` is not a number of ``claim`` (I2, digits only).
+
+    Digits are read by Unicode numeric value (``add_counts.numeral_values``), never a script list;
+    a numeral that cannot be read contradicts (fail closed). A number written as a word is not
+    read here: it is typed only through the reading and the reply's independent agreement.
+    """
+
+    for start, end in numeral_tokens(text):
+        try:
+            values = numeral_values(text[start:end])
+        except CountUnreadableError:
+            return True
+        if any(value not in claim.numbers() for value in values):
+            return True
+    return False
+
+
+def reading_agrees(
+    reading: FieldCountReading | None, text: str, bound: CountBound, requested: int | None
+) -> CountClaim | None:
+    """The claim of ``reading`` when the reply's form and number are that claim (I1, I2).
+
+    The reply reads the requirement independently of the planner, so it is the second reader: a
+    word-bound count is typed only through this agreement, and a digit-bound count needs it too.
+    A text whose digits disagree with the claim never agrees.
+    """
+
+    claim = reading_claim(reading)
+    if claim is None or not claim_agrees(claim, bound, requested) or digits_contradict(text, claim):
+        return None
+    return claim
+
+
 def _agreeing_claim(
     text: str, bound: CountBound, requested: int | None, bound_entities: tuple[str, ...]
 ) -> CountClaim | None:
@@ -414,6 +491,21 @@ def _typed_relative(
     )
 
 
+def _typed_by_reading(
+    reading: FieldCountReading | None, text: str, bound: CountBound, requested: int | None
+) -> bool:
+    """A number is typed when the checked reading and the reply agree on one comparable total."""
+
+    claim = reading_agrees(reading, text, bound, requested)
+    return (
+        bound in COMPARABLE_BOUNDS
+        and _bounded(requested)
+        and claim is not None
+        and claim.kind is not ClaimKind.RANGE
+        and requested is not None
+    )
+
+
 def observe_count(
     text: str,
     bound: CountBound,
@@ -422,8 +514,15 @@ def observe_count(
     bound_entities: tuple[str, ...] = (),
     source: int | None = None,
     merged_change: int | None = None,
+    *,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
 ) -> CountObservation:
     """Build the record of one reading; the caller has validated the wire values.
+
+    ``fields`` (T-LANG-MODEL-FIRST G2): the count is read from the model's checked ``reading``
+    (``reading_claim``/``reading_change``) and never from the words of ``text``; no reading, no
+    typing. Without ``fields`` the closed text grammar still reads, until G2 is cut over.
 
     ``source`` is the reply's SOURCE count, kept for a relative form only; the change is
     then the application's own reading of ``text`` (``application_change``), never the
@@ -437,11 +536,15 @@ def observe_count(
             form=bound,
             requested=requested,
             observed=observed,
-            typed=is_typed(text, bound, requested, bound_entities),
+            typed=(
+                _typed_by_reading(reading, text, bound, requested)
+                if fields
+                else is_typed(text, bound, requested, bound_entities)
+            ),
             direction=direction,
             delta=delta,
         )
-    change = application_change(text, bound_entities)
+    change = reading_change(reading) if fields else application_change(text, bound_entities)
     if merged_change is not None and effective_change(change, merged_change) is None:
         # Not a removal member of this merged change: no change is read at all.
         change, merged_change = None, None
@@ -467,8 +570,14 @@ def count_check_status(
     observation: CountObservation,
     bound_entities: tuple[str, ...] = (),
     merged_change: int | None = None,
+    *,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
 ) -> RequirementStatus:
     """Combine the answer with the count reading; only ever demotes ``satisfied``.
+
+    With ``fields`` the claim and the change come from the model's checked ``reading`` (the
+    reply's agreement is the second reader); a missing reading is ``unverifiable``.
 
     ``bound_entities`` are the recorded texts of the ledger entities the COUNT item is bound
     to (I3); ``merged_change`` is the plan's summed change of a merged removal (306a). A
@@ -483,7 +592,7 @@ def count_check_status(
     observed = observation.observed
     if observation.form is CountBound.RELATIVE:
         # Decision 302c: the typed M + change, re-read here so a forged record cannot lift.
-        change = application_change(text, bound_entities)
+        change = reading_change(reading) if fields else application_change(text, bound_entities)
         effective = effective_change(change, merged_change)
         if (
             effective is None
@@ -496,7 +605,11 @@ def count_check_status(
         ):
             return RequirementStatus.UNVERIFIABLE
         return answer
-    claim = _agreeing_claim(text, observation.form, observation.requested, bound_entities)
+    claim = (
+        reading_agrees(reading, text, observation.form, observation.requested)
+        if fields
+        else _agreeing_claim(text, observation.form, observation.requested, bound_entities)
+    )
     if (
         observed is None
         or claim is None
@@ -597,11 +710,15 @@ __all__ = [
     "contradicts_claim",
     "count_check_status",
     "cross_check_attests",
+    "digits_contradict",
     "effective_change",
     "expected_total",
     "is_typed",
     "observe_count",
     "read_numerals",
+    "reading_agrees",
+    "reading_change",
+    "reading_claim",
     "reads_target",
     "text_numerals",
 ]

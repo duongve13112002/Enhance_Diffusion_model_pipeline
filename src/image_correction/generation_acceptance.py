@@ -58,6 +58,7 @@ from image_correction.dino_identity_client import (
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
+from image_correction.language_fields import ledger_count_readings
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.requirement_ledger import PlannerEscalationFailureCode, RequirementLedger
 from image_correction.result_gate import FinalResultStatus
@@ -74,6 +75,7 @@ from image_correction.visual_verifier import (
     GenerationVerificationProvenance,
     GenerationVerificationReport,
     GenerationVerificationRequest,
+    VerificationCountReading,
     VerificationReference,
     VerificationRequirementInput,
     VisualVerifierError,
@@ -830,6 +832,11 @@ def build_generation_verification_request(
         for item in ledger.requirements
         if item.kind is RequirementKind.COUNT
     }
+    # T-LANG-MODEL-FIRST G2: a ledger that carries the model's checked fields reads its counts from
+    # them (a count with no bound reading is unverifiable); a ledger without them keeps the grammar
+    # until the cutover removes it.
+    from_fields = ledger.language_fields is not None
+    readings = ledger_count_readings(ledger)
     requirements = tuple(
         VerificationRequirementInput(
             requirement_id=requirement_id,
@@ -839,6 +846,18 @@ def build_generation_verification_request(
             applicable=True,
             count_text=raw_texts[requirement_id] if kind is RequirementKind.COUNT else None,
             count_entities=bound_entities.get(requirement_id, ()),
+            count_fields=from_fields and kind is RequirementKind.COUNT,
+            count_reading=(
+                VerificationCountReading(
+                    basis=reading.basis,  # type: ignore[arg-type]
+                    value=reading.value,
+                    value_high=reading.value_high,
+                    unit=reading.unit,  # type: ignore[arg-type]
+                    digit_bound=reading.digit_bound,
+                )
+                if (reading := readings.get(requirement_id)) is not None
+                else None
+            ),
         )
         for requirement_id, kind, text in _ledger_rows(ledger)
     )

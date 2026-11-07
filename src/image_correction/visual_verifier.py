@@ -43,6 +43,7 @@ from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.image_transfer import IMAGE_TRANSFER_CODES
 from image_correction.immutables import deep_freeze, deep_thaw
+from image_correction.language_fields import CountReading as FieldCountReading
 from image_correction.observation_verify import (
     COUNT_SYSTEM_TEXT,
     GEN_COUNT_SYSTEM_TEXT,
@@ -65,6 +66,11 @@ from image_correction.observation_verify import (
 )
 from image_correction.paths import resolve_project_root
 from image_correction.qwen_client import QwenClientError, parse_single_json_object
+from image_correction.requirement_ledger import (
+    MAX_FIELD_COUNT_VALUE,
+    CountBasisName,
+    CountUnitName,
+)
 from image_correction.structural_verification import STRUCTURAL_SYSTEM_TEXT
 from image_correction.verification_contracts import (
     LEGACY_VISUAL_REVISION,
@@ -164,6 +170,23 @@ def failure_reason(error: BaseException) -> str:
     )
 
 
+class VerificationCountReading(VerificationModel):
+    """The model's checked count of one requirement (``language_fields.CountReading``)."""
+
+    basis: CountBasisName
+    value: StrictInt = Field(ge=0, le=MAX_FIELD_COUNT_VALUE)
+    value_high: StrictInt | None = Field(
+        default=None, ge=0, le=MAX_FIELD_COUNT_VALUE, exclude_if=lambda value: value is None
+    )
+    unit: CountUnitName
+    digit_bound: StrictBool
+
+    def as_reading(self) -> FieldCountReading:
+        return FieldCountReading(
+            self.basis, self.value, self.value_high, self.unit, self.digit_bound
+        )
+
+
 class VerificationRequirementInput(VerificationModel):
     """Frozen requirement text and application-owned acceptance attributes."""
 
@@ -183,6 +206,13 @@ class VerificationRequirementInput(VerificationModel):
     # unverifiable and is left off the wire, so existing request hashes stay.
     count_entities: tuple[Annotated[str, Field(min_length=1, max_length=4_096)], ...] = Field(
         default=(), max_length=512, exclude_if=lambda value: not value
+    )
+    # T-LANG-MODEL-FIRST G2, a count row: ``count_fields`` says the count is read from the model's
+    # checked ``count_reading`` and never from the words of the text; no reading is then an
+    # unverifiable count. Both are off the wire when absent, so existing request hashes stay.
+    count_fields: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    count_reading: VerificationCountReading | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
     # Edit only (decision 302c): the application reads a change from ``count_text``, so the
     # item also reads the SOURCE count and must show SOURCE plus that change. A non-COUNT row
@@ -238,6 +268,10 @@ class VerificationRequirementInput(VerificationModel):
             not self.count_source or self.kind is RequirementKind.COUNT
         ):
             raise ValueError("count_merged_change belongs to a counted removal's SOURCE row")
+        if (self.count_fields or self.count_reading is not None) and not counts:
+            raise ValueError("count_fields and count_reading belong to a count requirement")
+        if self.count_reading is not None and not self.count_fields:
+            raise ValueError("a count_reading needs count_fields")
         return self
 
 
@@ -1401,6 +1435,7 @@ def _validate_observation_output(
             require_global_structure=request.requires_global_structure,
             count_texts=_count_texts(request.requirements),
             count_entities=_count_entities(request.requirements),
+            count_readings=_count_readings(request.requirements),
             count_sources=frozenset(
                 item.requirement_id for item in request.requirements if item.count_source
             ),
@@ -1459,6 +1494,18 @@ def _count_texts(
     }
 
 
+def _count_readings(
+    requirements: Sequence[VerificationRequirementInput],
+) -> dict[str, FieldCountReading | None]:
+    """Per count row read from fields, its checked reading (``None``: no reading, unverifiable)."""
+
+    return {
+        item.requirement_id: None if item.count_reading is None else item.count_reading.as_reading()
+        for item in requirements
+        if item.count_fields
+    }
+
+
 def _count_entities(
     requirements: Sequence[VerificationRequirementInput],
 ) -> dict[str, tuple[str, ...]]:
@@ -1487,6 +1534,7 @@ def _validate_generation_output(
             ),
             count_texts=_count_texts(request.requirements),
             count_entities=_count_entities(request.requirements),
+            count_readings=_count_readings(request.requirements),
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:
