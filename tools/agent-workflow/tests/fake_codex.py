@@ -80,6 +80,9 @@ def sandbox_read(sandbox: dict[str, str], args: list[str]) -> int:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--version"]:
+        print("codex-cli 0.167.0")
+        return 0
     plan = json.loads(Path(os.environ["FAKE_CODEX_PLAN"]).read_text(encoding="utf-8"))
     record = Path(plan["record"])
     record.mkdir(parents=True, exist_ok=True)

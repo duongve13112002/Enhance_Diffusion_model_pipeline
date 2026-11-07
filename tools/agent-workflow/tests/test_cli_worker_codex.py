@@ -12,6 +12,7 @@ import copy
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -80,11 +81,14 @@ class World:
         (self.root / ".venv" / "lib" / "python3.12" / "site-packages").mkdir(parents=True)
         (self.root / ".venv" / "bin").mkdir()
         (self.root / ".venv" / "bin" / "python").write_text("", encoding="utf-8")
-        self.python_dir = self.root / ".tmp" / "codex-python"
-        (self.python_dir / "bin").mkdir(parents=True)
-        (self.python_dir / "Lib" / "site-packages").mkdir(parents=True)
-        (self.python_dir / "python.exe").write_text("", encoding="utf-8")
-        (self.python_dir / "bin" / "python").write_text("", encoding="utf-8")
+        self.venv_dir = self.root / ".venv"
+        # Labelled synthetic root: no real root policy or home is modified.
+        for relative in cb.hook_module().TRUST_FILES:
+            dest = self.root / "tools" / "agent-workflow" / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(TOOLS / relative, dest)
+        (self.venv_dir / "Scripts").mkdir()
+        (self.venv_dir / "Scripts" / "python.exe").write_text("", encoding="utf-8")
         self.msg = tmp_path / "brief.md"
         self.msg.write_text(BRIEF, encoding="utf-8")
         self.config = tmp_path / "codex_profiles.json"
@@ -122,9 +126,14 @@ class World:
                 "extra_deny_paths": [],
                 "extra_write_paths": [],
                 "scratch_dir": ".tmp/codex-run",
-                "python_dir": ".tmp/codex-python",
+                "venv_dir": ".venv",
                 "check_timeout_seconds": 20,
                 "env_allow": ["FAKE_CODEX_PLAN", "FAKE_ALLOWED"],
+                "disabled_features": sorted(cb.hook_module().DISABLED_FEATURES),
+                "tested_codex_version": "0.167.0",
+                "hooks": json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))[
+                    "runtime"
+                ]["hooks"],
             },
             "roles": {
                 "codex-dev": {
@@ -132,6 +141,7 @@ class World:
                     "effort": "high",
                     "web_search": "disabled",
                     "timeout_minutes": 30,
+                    "hook_allowed_tools": ["Bash", "apply_patch", "view_image"],
                 },
             },
             "usage": {
@@ -419,19 +429,20 @@ def test_the_whole_assembled_argv_is_checked_not_only_a_part(world: World, tmp_p
     for resume in (False, True):
         args = good_args(world, resume, tmp_path)
         mode = "resume" if resume else "exec"
-        assert cb.check_argv(args, mode) == len(args) - (2 if resume else 1)
+        table = next(x[6:] for x in args if x.startswith("hooks="))
+        assert cb.check_argv(args, mode, hooks_table=table) == len(args) - (2 if resume else 1)
         for insert in FORBIDDEN_INSERTS:
             for at in flag_boundaries(args):
                 with pytest.raises(SystemExit, match="refused"):
-                    cb.check_argv([*args[:at], *insert, *args[at:]], mode)
+                    cb.check_argv([*args[:at], *insert, *args[at:]], mode, hooks_table=table)
         with pytest.raises(SystemExit, match="refused"):
-            cb.check_argv([*args, "extra"], mode)  # something after the prompt marker
+            cb.check_argv([*args, "extra"], mode, hooks_table=table)
         for key in (cb.SERVICE_TIER_PIN, cb.FAST_MODE_PIN):
             cut = args.index(key)
             # The tier pin is mandatory: without its `-c key` pair the command is refused.
             without = [*args[: cut - 1], *args[cut + 1 :]]
             with pytest.raises(SystemExit, match="missing required"):
-                cb.check_argv(without, mode)
+                cb.check_argv(without, mode, hooks_table=table)
     with pytest.raises(SystemExit, match="refused"):
         cb.check_argv(good_args(world, False, tmp_path)[:1] + ["resume"], "exec")
 
@@ -490,7 +501,11 @@ def test_a_prefix_that_smuggles_a_flag_cannot_start_a_worker(world: World) -> No
 def test_build_command_never_emits_a_refused_argument(world: World, tmp_path: Path) -> None:
     for resume in (False, True):
         args = good_args(world, resume, tmp_path)
-        cb.check_argv(args, "resume" if resume else "exec")
+        cb.check_argv(
+            args,
+            "resume" if resume else "exec",
+            hooks_table=next(x[6:] for x in args if x.startswith("hooks=")),
+        )
         assert not {"--last", "-s", "--sandbox"} & set(args)
         overrides = [args[i + 1] for i, item in enumerate(args) if item == "-c"]
         assert len(overrides) == len({o.split("=", 1)[0] for o in overrides})  # no key twice
@@ -569,7 +584,7 @@ REFUSALS = [
     (put(RUNTIME + ["env_allow"], "PATH"), "list of variable names"),
     (put(RUNTIME + ["scratch_dir"], "/abs/scratch"), "relative path"),
     (put(RUNTIME + ["scratch_dir"], "../out"), "relative path"),
-    (put(RUNTIME + ["python_dir"], "..\\up"), "relative path"),
+    (put(RUNTIME + ["venv_dir"], "..\\up"), "relative path"),
     (put(RUNTIME + ["check_timeout_seconds"], 0), "positive integer"),
     (put(RUNTIME + ["extra_deny_paths"], "x"), "expected a list"),
     (put(["usage", "cache_warn_ratio"], 0), "above 0"),
@@ -812,6 +827,110 @@ def test_a_file_symlink_deny_is_refused_by_metadata(world: World) -> None:
         cb.write_paths(world.root, [str(alias)], [target.name], relative=True)
 
 
+@pytest.mark.parametrize("which", ["root", "cwd", "auth", "extra", "parent"])
+@pytest.mark.parametrize("failure", ["link", "metadata"])
+def test_empty_grants_still_validate_every_deny_at_load_and_emission(
+    world: World, monkeypatch: pytest.MonkeyPatch, which: str, failure: str
+) -> None:
+    leaf = {
+        "root": world.root / ".secrets",
+        "cwd": world.cwd / ".secrets",
+        "auth": world.home / "auth.json",
+        "extra": world.root / "denied",
+        "parent": world.root / "deny-parent",
+    }[which]
+    extra = leaf / "private" if which == "parent" else leaf
+    leaf.parent.mkdir(parents=True, exist_ok=True)
+    world.write_config(put(RUNTIME + ["extra_deny_paths"], [str(extra)]))
+    cfg = cb.load_codex_config(world.config)
+    cx, _, _ = cb.resolve_worker(
+        cfg, "codex-dev", world.root, world.cwd, "w1", world.config, os.environ
+    )
+    assert cx["write"] == []
+    if failure == "link":
+        if which in {"root", "cwd"}:
+            (leaf / "README.md").unlink()  # owned dummy only
+            leaf.rmdir()
+        leaf.parent.mkdir(parents=True, exist_ok=True)
+        vault = world.root / "vault"
+        vault.mkdir()
+        if not make_link(leaf, vault):
+            pytest.skip("host cannot create owned directory links")
+        message = "linked path"
+    else:
+        original = Path.lstat
+
+        def denied(path: Path) -> os.stat_result:
+            if path == leaf:
+                raise PermissionError("owned metadata refusal")
+            return original(path)
+
+        monkeypatch.setattr(Path, "lstat", denied)
+        message = "cannot inspect path metadata"
+    with pytest.raises(SystemExit, match=message):
+        cb.resolve_worker(cfg, "codex-dev", world.root, world.cwd, "w1", world.config, os.environ)
+    with pytest.raises(SystemExit, match=message):
+        cb.filesystem_table(cx)
+    assert not world.calls() and not cw.REGISTRY.exists()
+
+
+@pytest.mark.parametrize(
+    "grant",
+    [
+        ".venv",
+        ".",
+        ".venv/Lib/site-packages",
+        r".venv\Lib\site-packages",
+        ".venv/./Lib",
+    ],
+)
+def test_grants_covering_the_venv_refuse_at_load_and_emission(world: World, grant: str) -> None:
+    cfg = cb.load_codex_config(world.config)
+    cx, _, _ = cb.resolve_worker(
+        cfg, "codex-dev", world.root, world.cwd, "w1", world.config, os.environ
+    )
+    cfg["runtime"]["extra_write_paths"] = [grant]
+    message = "overlaps a denied path" if grant == "." else "overlaps venv_dir"
+    with pytest.raises(SystemExit, match=message):
+        cb.resolve_worker(cfg, "codex-dev", world.root, world.cwd, "w1", world.config, os.environ)
+    cx["write"] = [str((world.root / Path(grant.replace("\\", "/"))).resolve())]
+    with pytest.raises(SystemExit, match=message):
+        cb.filesystem_table(cx)
+    assert not world.calls() and not cw.REGISTRY.exists()
+
+
+@pytest.mark.parametrize("cwd_kind", ["root", "dotdot", "inside-venv", "venv-alias"])
+def test_writable_workspace_must_be_separate_from_the_venv(world: World, cwd_kind: str) -> None:
+    cfg = cb.load_codex_config(world.config)
+    cwd = {
+        "root": world.root,
+        "dotdot": world.cwd / "..",
+        "inside-venv": world.venv_dir / "Lib",
+        "venv-alias": world.cwd,
+    }[cwd_kind]
+    if cwd_kind == "venv-alias":
+        alias = world.root / "venv-alias"
+        if not make_link(alias, world.cwd):
+            pytest.skip("host cannot create owned directory links")
+        cfg["runtime"]["venv_dir"] = "venv-alias"
+    with pytest.raises(SystemExit, match="use a separate worktree"):
+        cb.resolve_worker(cfg, "codex-dev", world.root, cwd, "w1", world.config, os.environ)
+    # Stored rows cannot move into a writable root on send/startup either.
+    worker = worker_dict(world)
+    worker["cwd"] = str(world.root)
+    with pytest.raises(SystemExit, match="overlaps venv_dir"):
+        cb.build_command(worker, False, world.tmp / "result.md")
+    assert not world.calls() and not cw.REGISTRY.exists()
+
+
+@settings(max_examples=20, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(parts=st.lists(st.sampled_from(["Lib", "site-packages", "pkg"]), max_size=4))
+def test_no_descendant_of_the_venv_is_a_writable_area(world: World, parts: list[str]) -> None:
+    with pytest.raises(SystemExit, match="overlaps venv_dir"):
+        cb.refuse_venv_writes(world.venv_dir, [world.venv_dir.joinpath(*parts)], world.root)
+    cb.refuse_venv_writes(world.venv_dir, [world.cwd / "outputs"], world.root)
+
+
 def test_the_usage_command_settings_are_honoured(world: World) -> None:
     def change(cfg: dict[str, Any]) -> None:
         cfg["usage"].update(antigravity_command="C:/tools/agy.cmd", command_timeout_seconds=7)
@@ -821,7 +940,7 @@ def test_the_usage_command_settings_are_honoured(world: World) -> None:
     # A shim is allowed for this command only.
     assert settings_["antigravity_command"] == "C:/tools/agy.cmd"
     assert settings_["command_timeout_seconds"] == 7
-    assert cb.load_check_timeout(world.config) == 20
+    assert cb.load_codex_config(world.config)["runtime"]["check_timeout_seconds"] == 20
 
 
 def test_a_model_override_cannot_be_read_as_a_flag(world: World) -> None:
@@ -860,16 +979,10 @@ def test_committed_profiles_are_refused_until_the_placeholders_are_replaced() ->
 def test_preflight_names_missing_files(world: World) -> None:
     cx = worker_dict(world)["codex"]
     cb.preflight(cx, world.root)
-    (world.python_dir / "Lib" / "site-packages").rmdir()
-    world.monkeypatch.setattr(cb, "READER_PLATFORM", "win32")
-    with pytest.raises(SystemExit, match="rebuild with setup_codex_python"):
-        cb.preflight(cx, world.root)
-    (world.python_dir / "Lib" / "site-packages").mkdir()
     with pytest.raises(SystemExit, match="codex executable not found"):
         cb.preflight({**cx, "command": [str(world.tmp / "no-such-codex")]}, world.root)
-    (world.python_dir / "python.exe").unlink()
-    (world.python_dir / "bin" / "python").unlink()
-    (world.root / ".venv" / "bin" / "python").unlink()
+    (world.venv_dir / "Scripts" / "python.exe").unlink()
+    (world.venv_dir / "bin" / "python").unlink()
     with pytest.raises(cb.ReaderUnavailableError):
         cb.preflight(cx, world.root)
 
@@ -899,7 +1012,7 @@ def test_child_env_is_an_allowlist_and_exports_the_configured_home(world: World)
     scratch = Path(worker_dict(world)["codex"]["scratch"])
     assert scratch.parent == world.cwd / ".tmp" / "codex-run" and scratch.name.startswith("w1-")
     assert env["TEMP"] == env["TMP"] == str(scratch / "tmp")
-    assert env["PATH"].split(os.pathsep)[0] == str(world.python_dir)
+    assert env["PATH"].split(os.pathsep)[0] == str(cb.venv_layout(world.venv_dir)[0])
     assert env["PYTHONPATH"] == (world.cwd / "src").as_posix()
 
 
@@ -945,7 +1058,7 @@ def test_startup_check_probes_through_codex_sandbox_with_the_job_permissions(wor
     read = [read_target(c) for c in first]
     assert read[1:] == [world.root / ".secrets" / "README.md", world.cwd / ".secrets" / "README.md"]
     assert read[0].name == "control.txt"
-    # The reader is the project interpreter copy running the host-written script (isolated, no site import).
+    # The reader is the configured project venv running the host-written script (isolated, no site import).
     command = argv[argv.index("-P") + 2 :]
     assert command[0] == str(cb.reader_interpreter(world.entry()["codex"], world.root))
     assert command[1:3] == ["-I", "-S"]
@@ -964,8 +1077,7 @@ def read_target(call: dict[str, Any]) -> Path:
     return Path(command[4] if command[1:3] == ["-I", "-S"] else command[-1])
 
 
-# POSIX needs no Windows copy, but still runs the typed reader under the project venv.
-NO_COPY = put(RUNTIME + ["python_dir"], None)
+# Both platforms run the typed reader under the configured project venv.
 
 
 @pytest.mark.parametrize(
@@ -991,11 +1103,10 @@ def test_startup_check_fails_closed(world: World, sandbox: dict[str, str], match
 
 
 @pytest.mark.parametrize("mode", ["silent-fail", "other-oserror", "bad-code", "crash"])
-def test_posix_without_a_copy_refuses_untyped_failures_after_a_good_control(
+def test_posix_venv_refuses_untyped_failures_after_a_good_control(
     world: World, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
     monkeypatch.setattr(cb, "READER_PLATFORM", "linux")
-    world.write_config(NO_COPY)
     world.plan(sandbox={"secrets": mode})
     with pytest.raises(SystemExit):
         world.start()
@@ -1017,11 +1128,10 @@ def test_startup_check_accepts_a_denial_by_exit_code_through_the_interpreter(
 
 
 @pytest.mark.parametrize("secrets", ["denied", "denied-missing"])
-def test_posix_without_a_copy_accepts_only_a_typed_denial(
+def test_posix_venv_accepts_only_a_typed_denial(
     world: World, monkeypatch: pytest.MonkeyPatch, secrets: str
 ) -> None:
     monkeypatch.setattr(cb, "READER_PLATFORM", "linux")
-    world.write_config(NO_COPY)
     world.plan(sandbox={"secrets": secrets})
     assert world.start() == 0
     argv = world.sandboxes()[0]["argv"]
@@ -1033,27 +1143,126 @@ def test_missing_typed_reader_is_refused_before_processes_or_registry_changes(
     world: World, monkeypatch: pytest.MonkeyPatch, platform: str
 ) -> None:
     monkeypatch.setattr(cb, "READER_PLATFORM", platform)
-    if platform == "win32":
-        world.write_config(NO_COPY)
-    else:
-        (world.root / ".venv" / "bin" / "python").unlink()
+    cb.venv_layout(world.venv_dir)[1].unlink()
     with pytest.raises(cb.ReaderUnavailableError):
         world.start()
     assert not cw.REGISTRY.exists() and not world.calls()
 
 
-def test_windows_typed_reader_honours_a_non_default_copy_directory(
-    world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("platform", "scripts", "exe"), [("win32", "Scripts", "python.exe"), ("linux", "bin", "python")]
+)
+def test_venv_override_reaches_reader_and_path(
+    world: World, monkeypatch: pytest.MonkeyPatch, platform: str, scripts: str, exe: str
 ) -> None:
-    monkeypatch.setattr(cb, "READER_PLATFORM", "win32")
-    alternate = world.root / ".tmp" / "alternate-python"
-    alternate.mkdir()
-    (alternate / "python.exe").write_text("", encoding="utf-8")
-    world.write_config(put(RUNTIME + ["python_dir"], ".tmp/alternate-python"))
+    monkeypatch.setattr(cb, "READER_PLATFORM", platform)
+    alternate = world.root / ".tmp" / "alternate-venv"
+    (alternate / scripts).mkdir(parents=True)
+    (alternate / scripts / exe).write_text("", encoding="utf-8")
+    world.write_config(put(RUNTIME + ["venv_dir"], ".tmp/alternate-venv"))
     worker = worker_dict(world)
-    interpreter = cb.reader_interpreter(worker["codex"], world.root)
-    assert interpreter == alternate / "python.exe"
-    assert cb.reader_argv(interpreter, alternate / "reader.py", world.msg)[0] == str(interpreter)
+    assert worker["codex"]["venv_dir"] == str(alternate)
+    assert cb.reader_interpreter(worker["codex"], world.root) == alternate / scripts / exe
+    env = cb.child_env(worker, os.environ, world.root)
+    assert env["PATH"].split(os.pathsep)[0] == str(alternate / scripts)
+    assert env["PYTHONPATH"] == (world.cwd / "src").as_posix()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, "", "<venv>", "../outside", "/outside", r"C:\outside", "env:stream", "env. ", "missing"],
+)
+def test_required_venv_dir_refuses_missing_placeholder_or_outside_values(
+    world: World, value: Any
+) -> None:
+    raw = world.config_dict()
+    if value == "missing":
+        del raw["runtime"]["venv_dir"]
+    else:
+        raw["runtime"]["venv_dir"] = value
+    with pytest.raises(SystemExit):
+        cb.validate_runtime(raw["runtime"])
+
+
+@pytest.mark.parametrize("which", ["configured", "canonical"])
+def test_venv_link_cannot_escape_the_project(world: World, which: str) -> None:
+    cfg = cb.load_codex_config(world.config)
+    outside = world.tmp / "outside-venv"
+    outside.mkdir()
+    alias = world.root / "linked-env"
+    if which == "canonical":
+        world.venv_dir.rename(world.root / "old-env")
+        alias = world.venv_dir
+        cfg["runtime"]["venv_dir"] = "old-env"
+    else:
+        cfg["runtime"]["venv_dir"] = alias.name
+    if not make_link(alias, outside):
+        pytest.skip("host cannot create owned directory links")
+    with pytest.raises(SystemExit, match="venv_dir must be strictly inside"):
+        cb.resolve_worker(cfg, "codex-dev", world.root, world.cwd, "w1", world.config, os.environ)
+    assert not world.calls()
+
+
+@pytest.mark.parametrize("area", ["grant", "cwd"])
+def test_venv_protection_cannot_be_bypassed_by_a_link(world: World, area: str) -> None:
+    cfg = cb.load_codex_config(world.config)
+    cx = worker_dict(world)["codex"]
+    alias = world.root / "write-alias"
+    target = world.venv_dir if area == "grant" else world.root
+    if not make_link(alias, target):
+        pytest.skip("host cannot create owned directory links")
+    if area == "grant":
+        cfg["runtime"]["extra_write_paths"] = [alias.name]
+        cwd = world.cwd
+        message = "linked path"
+        cx["write"] = [str(alias)]
+        with pytest.raises(SystemExit, match=message):
+            cb.filesystem_table(cx)
+    else:
+        cwd, message = alias, "linked path"
+        worker = worker_dict(world)
+        worker["cwd"] = str(alias)
+        with pytest.raises(SystemExit, match="overlaps venv_dir"):
+            cb.build_command(worker, False, world.msg)
+    with pytest.raises(SystemExit, match=message):
+        cb.resolve_worker(cfg, "codex-dev", world.root, cwd, "w1", world.config, os.environ)
+    assert not world.calls()
+
+
+def test_venv_override_does_not_make_the_canonical_venv_writable(world: World) -> None:
+    cfg = cb.load_codex_config(world.config)
+    cfg["runtime"].update(venv_dir="alternative", extra_write_paths=[".venv/Lib"])
+    with pytest.raises(SystemExit, match="overlaps venv_dir"):
+        cb.resolve_worker(cfg, "codex-dev", world.root, world.cwd, "w1", world.config, os.environ)
+
+
+@pytest.mark.parametrize("keep_new_key", [False, True])
+def test_stored_python_dir_row_requires_retire_and_restart(
+    world: World, keep_new_key: bool
+) -> None:
+    worker = worker_dict(world)
+    cx = worker["codex"]
+    cx["python_dir"] = str(world.root / "obsolete")
+    if not keep_new_key:
+        del cx["venv_dir"]
+    for operation in (
+        lambda: cb.preflight(cx, world.root),
+        lambda: cb.child_env(worker, os.environ, world.root),
+        lambda: cb.build_command(worker, False, world.msg),
+        lambda: cb.startup_check(worker, world.root, os.environ),
+    ):
+        with pytest.raises(cb.StaleWorkerError, match="retire and restart"):
+            operation()
+    assert not world.calls() and not (world.cwd / ".tmp").exists()
+
+
+def test_venv_startup_failure_names_the_user_owned_read_only_grant(world: World) -> None:
+    world.plan(sandbox={"control": "fail"})
+    with pytest.raises(SystemExit, match="control read failed") as error:
+        world.start()
+    assert "read-only grant" in str(error.value) and "the user" in str(error.value)
+    assert "never an agent" in str(error.value)
+    assert not cw.REGISTRY.exists() and not world.execs()
 
 
 @pytest.mark.skipif(not cw.NATIVE_WINDOWS, reason="native Windows signal-zero safety")
@@ -1071,7 +1280,6 @@ def test_simulated_posix_reader_never_reaches_os_kill_on_windows(
 
     monkeypatch.setattr(cw, "os", NoSignalOs())
     monkeypatch.setattr(cb, "READER_PLATFORM", "linux")
-    world.write_config(NO_COPY)
     assert world.start() == 0
     assert sys.platform == original_platform
 
@@ -1435,7 +1643,7 @@ STORED_CODEX_KEYS = (
     "scratch",
     "scratch_root",
     "scratch_owner",
-    "python_dir",
+    "venv_dir",
     "check_timeout_seconds",
     "env_allow",
     "timeout_minutes",
@@ -2123,364 +2331,11 @@ def test_status_shows_the_backend(world: World, capsys: pytest.CaptureFixture[st
     assert "w1: codex:test-model/high idle" in capsys.readouterr().out
 
 
-# ---- interpreter copy (setup_codex_python.py) -----------------------------------------------------------------
-
-
-def make_base(path: Path) -> Path:
-    (path / "Lib" / "site-packages" / "pkg").mkdir(parents=True)
-    (path / "Lib" / "__pycache__").mkdir()
-    (path / "DLLs").mkdir()
-    for rel in (
-        "python.exe",
-        "python312.dll",
-        "vcruntime140.dll",
-        "Lib/os.py",
-        "Lib/site-packages/pkg/m.py",
-        "Lib/__pycache__/os.pyc",
-        "DLLs/a.pyd",
-        "pythonw.exe",
-    ):
-        (path / rel).write_text(rel, encoding="utf-8")
-    return path
-
-
-def make_venv(root: Path) -> Path:
-    venv = root / ".venv"
-    package = venv / "Lib" / "site-packages" / "pkg"
-    (package / "__pycache__").mkdir(parents=True)
-    (package / "__init__.py").write_text("VALUE = 'project package'\n", encoding="utf-8")
-    (package / "__pycache__" / "ignore.pyc").write_bytes(b"cache")
-    return venv
-
-
-def test_interpreter_copy_links_project_packages_and_preserves_source(tmp_path: Path) -> None:
-    setup = cw.sibling("setup_codex_python")
-    root = tmp_path / "root"
-    root.mkdir()
-    base = make_base(tmp_path / "base")
-    venv = make_venv(root)
-    source = venv / "Lib" / "site-packages" / "pkg" / "__init__.py"
-    before_bytes = source.read_bytes()
-    info = source.stat()
-    before = sorted(p.relative_to(base).as_posix() for p in base.rglob("*"))
-    manifest = setup.build(base, root / ".tmp" / "codex-python", root)
-    out = root / ".tmp" / "codex-python"
-    assert (
-        (out / "python.exe").is_file()
-        and (out / "python312.dll").is_file()
-        and (out / "DLLs" / "a.pyd").is_file()
-    )
-    assert (out / "Lib" / "os.py").is_file()
-    assert (
-        not (out / "Lib" / "site-packages" / "pkg" / "__pycache__").exists()
-        and not (out / "Lib" / "__pycache__").exists()
-    )
-    linked = out / "Lib" / "site-packages" / "pkg" / "__init__.py"
-    assert linked.samefile(source) and linked.read_bytes() == before_bytes
-    assert not (out / "pythonw.exe").exists() and manifest["lib_files"] == 2
-    assert manifest["source_venv"] == str(venv.resolve())
-    assert manifest["linked_files"] == manifest["package_directories"] == 1
-    assert manifest["skipped_pycache_directories"] == 1
-    setup.check(out, venv)
-    setup.build(base, out, root, force=True)
-    assert linked.samefile(source) and source.read_bytes() == before_bytes
-    after = source.stat()
-    assert (after.st_mode, after.st_mtime_ns, getattr(after, "st_file_attributes", 0)) == (
-        info.st_mode,
-        info.st_mtime_ns,
-        getattr(info, "st_file_attributes", 0),
-    )
-    setup.check(out, venv)
-    assert (
-        sorted(p.relative_to(base).as_posix() for p in base.rglob("*")) == before
-    )  # the base is only read
-
-
-def test_interpreter_copy_refusals(tmp_path: Path) -> None:
-    setup = cw.sibling("setup_codex_python")
-    root = tmp_path / "root"
-    root.mkdir()
-    base = make_base(tmp_path / "base")
-    make_venv(root)
-    with pytest.raises(SystemExit, match="inside the project root"):
-        setup.build(base, tmp_path / "elsewhere", root)
-    with pytest.raises(SystemExit, match="inside the project root"):
-        setup.build(base, root, root)
-    with pytest.raises(SystemExit, match="not a Windows CPython"):
-        setup.build(tmp_path / "no-python", root / "out", root)
-    unknown = root / "out"
-    unknown.mkdir()
-    (unknown / "precious.txt").write_text("keep", encoding="utf-8")
-    with pytest.raises(SystemExit, match="not created by this tool"):
-        setup.build(base, unknown, root, force=True)
-    # A generic manifest.json is not ownership proof (P1 sibling of the live review), nor is a foreign marker.
-    (unknown / setup.MANIFEST).write_text("{}", encoding="utf-8")
-    with pytest.raises(SystemExit, match="not created by this tool"):
-        setup.build(base, unknown, root, force=True)
-    (unknown / setup.OWNER_MARKER).write_text("something else", encoding="utf-8")
-    with pytest.raises(SystemExit, match="not created by this tool"):
-        setup.build(base, unknown, root, force=True)
-    assert (unknown / "precious.txt").is_file() and (unknown / setup.MANIFEST).is_file()
-    for leftover in unknown.iterdir():
-        leftover.unlink()
-    unknown.rmdir()
-    setup.build(base, root / "out", root)
-    assert (root / "out" / setup.OWNER_MARKER).read_text(encoding="utf-8") == setup.OWNER_TOKEN
-    with pytest.raises(SystemExit, match="--force"):
-        setup.build(base, root / "out", root)
-    setup.build(base, root / "out", root, force=True)
-    assert setup.base_of(make_cfg(tmp_path)) == Path("C:/Base/Python")
-
-
-@pytest.mark.parametrize("change", ["add", "remove", "replace", "modify", "other-venv"])
-def test_python_copy_inventory_detects_staleness(tmp_path: Path, change: str) -> None:
-    setup = cw.sibling("setup_codex_python")
-    root = tmp_path / "root"
-    venv = make_venv(root)
-    out = root / "copy"
-    setup.build(make_base(tmp_path / "base"), out, root)
-    package = venv / "Lib" / "site-packages" / "pkg" / "__init__.py"
-    if change == "add":
-        (package.parent / "new.py").write_text("new", encoding="utf-8")
-    elif change == "remove":
-        package.unlink()
-    elif change == "replace":
-        package.unlink()
-        package.write_text("replacement", encoding="utf-8")
-    elif change == "modify":
-        package.write_text("changed content", encoding="utf-8")
-    else:
-        other = root / "other"
-        venv = make_venv(other)
-    with pytest.raises(SystemExit, match="stale"):
-        setup.check(out, venv)
-
-
-def test_copy_refuses_cross_volume_and_unlinkable_files(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    setup = cw.sibling("setup_codex_python")
-    root = tmp_path / "root"
-    venv = make_venv(root)
-    base = make_base(tmp_path / "base")
-    packages = venv / "Lib" / "site-packages"
-    original = Path.stat
-
-    def volume(path: Path, **kwargs: Any) -> Any:
-        info = original(path, **kwargs)
-        return (
-            SimpleNamespace(st_dev=info.st_dev + 1, st_mode=info.st_mode)
-            if path == packages and not kwargs
-            else info
-        )
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "stat", volume)
-        with pytest.raises(SystemExit, match="same volume"):
-            setup.build(base, root / "copy", root)
-    assert not (root / "copy").exists()
-
-    def denied(*args: Any, **kwargs: Any) -> None:
-        raise OSError("owned link failure")
-
-    monkeypatch.setattr(setup.os, "link", denied)
-    with pytest.raises(SystemExit, match=r"cannot hard-link.*__init__\.py"):
-        setup.build(base, root / "copy", root)
-    assert not (root / "copy" / setup.MANIFEST).exists()
-
-
-@pytest.mark.parametrize(
-    "where", ["source", "source-parent", "out", "out-child", "marker", "base", "config"]
-)
-def test_copy_never_traverses_a_junction_on_build_or_rebuild(tmp_path: Path, where: str) -> None:
-    setup = cw.sibling("setup_codex_python")
-    root = tmp_path / "root"
-    venv = make_venv(root)
-    base = make_base(tmp_path / "base")
-    out = root / "copy"
-    target = tmp_path / "owned-target"
-    target.mkdir()
-    precious = target / "precious"
-    precious.write_bytes(b"unchanged")
-    if where in {"out-child", "marker"}:
-        setup.build(base, out, root)
-        link = out / ("child" if where == "out-child" else setup.OWNER_MARKER)
-        if where == "marker":
-            link.unlink()
-    else:
-        link = {
-            "source": venv / "Lib" / "site-packages" / "linked",
-            "source-parent": venv / "Lib" / "site-packages" / "alias",
-            "out": out,
-            "base": base / "Lib" / "linked",
-            "config": venv / "pyvenv.cfg",
-        }[where]
-    if not make_link(link, target):
-        pytest.skip("host cannot create owned directory links")
-    if where == "source-parent":
-        venv = link / "nested"
-    if where == "config":
-        with pytest.raises(SystemExit, match="link or reparse"):
-            setup.base_of(venv)
-        assert precious.read_bytes() == b"unchanged"
-        return
-    with pytest.raises(SystemExit, match="link or reparse"):
-        setup.build(base, out, root, force=True, venv=venv)
-    assert precious.read_bytes() == b"unchanged"
-
-
-def test_python_copy_custom_source_and_overlap_refusals(tmp_path: Path) -> None:
-    setup = cw.sibling("setup_codex_python")
-    root = tmp_path / "root"
-    venv = make_venv(root / "custom")
-    base = make_base(tmp_path / "base")
-    out = root / "alternate"
-    assert setup.build(base, out, root, venv=venv)["source_venv"] == str(venv.resolve())
-    setup.check(out, venv)
-    with pytest.raises(SystemExit, match="overlap"):
-        setup.build(base, venv / "copy", root, venv=venv)
-    with pytest.raises(SystemExit, match="inside the project"):
-        setup.build(base, root / "copy", root, venv=make_venv(tmp_path / "external"))
-
-
-def test_python_copy_failed_rebuild_removes_completion_before_unlinking_packages(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    setup = cw.sibling("setup_codex_python")
-    root = tmp_path / "root"
-    venv = make_venv(root)
-    base = make_base(tmp_path / "base")
-    out = root / "copy"
-    setup.build(base, out, root)
-    original = Path.unlink
-    source = venv / "Lib" / "site-packages" / "pkg" / "__init__.py"
-    before = (
-        source.read_bytes(),
-        source.stat().st_mode,
-        getattr(source.stat(), "st_file_attributes", 0),
-    )
-
-    def denied(path: Path, *args: Any, **kwargs: Any) -> None:
-        if path.name == "__init__.py":
-            raise PermissionError("owned unlink failure")
-        original(path, *args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "unlink", denied)
-        with pytest.raises(PermissionError, match="owned unlink failure"):
-            setup.build(base, out, root, force=True)
-    assert not (out / setup.MANIFEST).exists()
-    assert (
-        source.read_bytes(),
-        source.stat().st_mode,
-        getattr(source.stat(), "st_file_attributes", 0),
-    ) == before
-    setup.build(base, out, root, force=True)
-    setup.check(out, venv)
-
-
-def test_linked_packages_process_pth_and_child_imports_choose_worktree_src(world: World) -> None:
-    setup = cw.sibling("setup_codex_python")
-    venv = world.root / "test-env"
-    packages = venv / "Lib" / "site-packages"
-    (packages / "pth-dir").mkdir(parents=True)
-    (packages / "pth-dir" / "pth_package.py").write_text("VALUE = 42\n", encoding="utf-8")
-    (packages / "prefix_package.py").write_text("VALUE = 11\n", encoding="utf-8")
-    for checkout, value in [(world.root, "root"), (world.cwd, "worktree")]:
-        source = checkout / "src" / "image_correction"
-        source.mkdir(parents=True)
-        (source / "__init__.py").write_text(f"ORIGIN = {value!r}\n", encoding="utf-8")
-    (packages / "editable.pth").write_text(
-        f"pth-dir\n{(world.root / 'src').as_posix()}\nimport os; os.environ['OWNED_PTH'] = 'yes'\n",
-        encoding="utf-8",
-    )
-    out = world.root / "test-copy"
-    setup.build(make_base(world.tmp / "base"), out, world.root, venv=venv)
-    worker = worker_dict(world)
-    env = cb.child_env(worker, os.environ, world.root)
-    assert env["PYTHONPATH"] == (world.cwd / "src").as_posix()
-    script = world.tmp / "fake_site_startup.py"
-    # Fake runtime tree, real site parser: no executable copy or sys.prefix spoofing.
-    script.write_text(
-        "import site, sys, os\nfrom pathlib import Path\n"
-        "site.addsitedir(sys.argv[1])\n"
-        "import prefix_package, pth_package, image_correction\n"
-        "assert prefix_package.VALUE == 11 and pth_package.VALUE == 42\n"
-        "assert Path(prefix_package.__file__).is_relative_to(Path(sys.argv[1]))\n"
-        "assert image_correction.ORIGIN == 'worktree'\n"
-        "assert os.environ['OWNED_PTH'] == 'yes'\n"
-        "if len(sys.argv) == 2:\n"
-        " import subprocess\n"
-        " env = dict(os.environ, PYTHONPATH=str(Path(image_correction.__file__).parents[1]))\n"
-        " command = [sys.executable, '-B', '-X', 'faulthandler', '-S', __file__]\n"
-        " command += [sys.argv[1], 'child']\n"
-        " child = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)\n"
-        " assert child.returncode == 0, child.stderr\n"
-        " assert child.stdout.strip() == 'fake-site-ok'\n"
-        "print('fake-site-ok')\n",
-        encoding="utf-8",
-    )
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-B",
-            "-X",
-            "faulthandler",
-            "-S",
-            str(script),
-            str(out / "Lib" / "site-packages"),
-        ],
-        cwd=world.cwd,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "fake-site-ok"
-
-
-def test_the_copy_check_timeout_comes_from_the_config_not_a_literal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    setup = cw.sibling("setup_codex_python")
-    seen: list[Any] = []
-
-    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        seen.append(kwargs["timeout"])
-        return subprocess.CompletedProcess(argv, 0, str(tmp_path) + "\n", "")
-
-    monkeypatch.setattr(setup.subprocess, "run", run)
-    assert setup.verify(tmp_path, 17) == str(tmp_path)
-    assert seen == [17]
-    # The tracked profile's value, read without a filled-in runtime.
-    assert cb.load_check_timeout() == 60
-    raw = json.loads(cb.CONFIG.read_text(encoding="utf-8"))
-    bad = tmp_path / "profiles.json"
-    for broken in (0, "x", None):
-        raw["runtime"]["check_timeout_seconds"] = broken
-        bad.write_text(json.dumps(raw), encoding="utf-8")
-        with pytest.raises(SystemExit, match="positive integer"):
-            cb.load_check_timeout(bad)
-    del raw["runtime"]["check_timeout_seconds"]
-    bad.write_text(json.dumps(raw), encoding="utf-8")
-    with pytest.raises(SystemExit, match="missing field"):
-        cb.load_check_timeout(bad)
-
-
-def make_cfg(tmp_path: Path) -> Path:
-    venv = tmp_path / "venv"
-    venv.mkdir()
-    (venv / "pyvenv.cfg").write_text("home = C:/Base/Python\nversion = 3.12\n", encoding="utf-8")
-    return venv
-
-
 def test_the_readme_records_the_live_facts_and_the_new_rules() -> None:
     text = (TOOLS / "README.md").read_text(encoding="utf-8")
     for needed in (
         "status.showUntrackedFiles=no",  # live fact 1: git status hits the protected .secrets
-        "standard-library",  # live fact 2: stdlib read denied, a Python copy is needed
+        "standard-library",  # the user owns the base interpreter read grant
         "never reads error text",
         cb.SERVICE_TIER_PIN,
         "features.fast_mode=false",

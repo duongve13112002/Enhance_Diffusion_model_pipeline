@@ -1431,9 +1431,10 @@ def run_codex_turn(
         message, encoding="utf-8"
     )  # stdin, never argv: byte-stable and unlimited by the command line
     try:
+        policy_file = backend.hook_module().prepare(worker)
         cmd = backend.build_command(worker, resume, result_file)
         env = backend.child_env(worker, os.environ, ROOT)
-    except (SystemExit, OSError):
+    except (SystemExit, OSError, ValueError):
         mark_error(
             name, "error refused", worker["session_id"]
         )  # the worker was marked busy: never leave it so
@@ -1457,6 +1458,12 @@ def run_codex_turn(
     problems += [f"event: {text}" for text in parsed["fatal"]]
     if not thread_id:
         problems.append("no thread id in the event stream (not resumable)")
+    context = None
+    images: list[str] = []
+    try:
+        context, images = backend.hook_module().read_receipts(worker, policy_file, thread_id)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        problems.append(f"host hook receipts/image custody: {exc}")
     ok = not problems
     given = backend.usage_fields(parsed["usage"]) if parsed["usage"] else None
     gap = worker.get("codex_usage_gap", 0)
@@ -1493,7 +1500,8 @@ def run_codex_turn(
             turns=turn,
             last_used=now(),
             status="idle" if ok else f"error rc={rc}",
-            context_tokens=None,
+            context_tokens=context,
+            generated_images=images,
             thread_id=thread_id,
             minutes_last_turn=round(seconds / 60, 1),
         )
@@ -2069,7 +2077,12 @@ def codex_gates(worker: dict[str, Any]) -> None:
     backend = sibling("codex_backend")
     backend.require_worker(worker)
     backend.preflight(worker["codex"], ROOT)
-    backend.startup_check(worker, ROOT, backend.child_env(worker, os.environ, ROOT))
+    env = backend.child_env(worker, os.environ, ROOT)
+    try:
+        backend.hook_module().check_version(worker["codex"], env)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    backend.startup_check(worker, ROOT, env)
 
 
 def turn_usage_settings(
