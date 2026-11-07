@@ -154,6 +154,7 @@ from image_correction.evaluation_replay import (
 from image_correction.image_headers import read_encoded_image_header, require_single_frame_image
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.masking import combine_masks, intersect_masks, validate_mask_png
+from image_correction.reader_judges import bound_reader_request_policy
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
 from image_correction.reference_pipeline import BoundReferenceContext, ReferencePipelineError
@@ -903,6 +904,7 @@ def _live_reader_stamp(
         request_text=original.raw_content,
         parent_job_id=job_id,
         second_reader=second_reader if second_reader is not None else composition.second_reader,
+        request_allow_cloud=request.policy.allow_cloud is True,
     )
     return bundle.ledger.sha256 if affirmed else None
 
@@ -2315,8 +2317,12 @@ def require_reviewed_second_reader(
     request_text: str,
     parent_job_id: str,
     second_reader: NegationJudgeCallable | None,
+    request_allow_cloud: bool,
 ) -> bool:
     """Refuse a reviewed child whose wanted requirements no second reader affirmed.
+
+    ``request_allow_cloud`` is the request's own cloud permission: ``False`` withdraws a cloud
+    reader for this call (it can never grant what the profile forbids).
 
     T-LANG-MODEL-FIRST: under ``language_fields.mode: required`` with
     ``reviewed_second_reader.mode: judge`` the operator's reviewed typing is one reader and the
@@ -2335,13 +2341,15 @@ def require_reviewed_second_reader(
         return False
     if second_reader is None:
         raise OperatorReviewError("reviewed_second_reader_unavailable")
-    if not run_reviewed_second_reader(
-        second_reader,
-        ledger=ledger,
-        request_text=request_text,
-        timeout_seconds=fields.reviewed_second_reader.timeout_seconds,
-        owner_run_id=f"{parent_job_id}.reviewed-second-reader"[:256],
-    ):
+    with bound_reader_request_policy(request_allow_cloud):
+        affirmed = run_reviewed_second_reader(
+            second_reader,
+            ledger=ledger,
+            request_text=request_text,
+            timeout_seconds=fields.reviewed_second_reader.timeout_seconds,
+            owner_run_id=f"{parent_job_id}.reviewed-second-reader"[:256],
+        )
+    if not affirmed:
         raise OperatorReviewError("reviewed_second_reader_not_affirmed")
     return True
 
@@ -2473,6 +2481,7 @@ def fork_reviewed_child(
             request_text=original.raw_content,
             parent_job_id=packet.parent_job_id,
             second_reader=second_reader if second_reader is not None else composition.second_reader,
+            request_allow_cloud=parent.assets.request.policy.allow_cloud is True,
         )
         required = planner.language_fields.mode == "required"
         ledger_review = ledger_review.model_copy(

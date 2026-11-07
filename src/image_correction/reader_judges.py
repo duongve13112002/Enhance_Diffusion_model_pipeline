@@ -22,7 +22,7 @@ refused at assembly when the reader's provider and model are one of the planner'
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -35,6 +35,11 @@ from image_correction.auto_reference_negation_judge import (
     NegationJudgeReply,
     qwen_negation_judge,
 )
+from image_correction.generation_reference_verification import (
+    ReferenceVerifierError,
+    ReferenceVerifyCallable,
+    VerifierReply,
+)
 from image_correction.qwen_client import OwnedRawResponse, QwenClientError
 from image_correction.verification_contracts import VerificationRelation, verification_relation
 from image_correction.vlm_prompts import RenderedVlmPrompt
@@ -44,6 +49,7 @@ from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, 
 READER_CLOUD_NOT_ALLOWED: Final = "reader_cloud_not_allowed"
 READER_REQUEST_UNBOUND: Final = "reader_request_unbound"
 READER_REPLY_MISSING: Final = "reader_reply_missing"
+READER_IMAGES_UNSUPPORTED: Final = "reader_images_unsupported"
 _SHA256: Final = re.compile(r"^[0-9a-f]{64}$")
 
 # The request's own cloud veto: ``None`` is "not stated" (the profile policy decides), ``False``
@@ -224,6 +230,61 @@ def _cloud_negation_judge(
     return judge
 
 
+def reader_as_verifier(
+    judge: NegationJudgeCallable | None, *, request_sha256: str
+) -> ReferenceVerifyCallable | None:
+    """The reader's judge behind the ``ReferenceVerifyCallable`` shape of the generation judge.
+
+    The trusted generation judge (``judge_segments``) speaks the verifier shape and pins the
+    request digest by pattern only; a cloud reader needs the one value (the pinned job's digest,
+    which ``judge_segments`` has already checked against the prompt), so the adapter pins it in a
+    copy of the reply schema. Text only: an image is refused, never dropped. ``None`` in, ``None``
+    out (no reader configured: the judge reports it unavailable).
+    """
+
+    if judge is None:
+        return None
+    if _SHA256.fullmatch(request_sha256) is None:
+        raise ValueError("a reader request digest must be a lowercase sha256")
+
+    def verify(
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[Any],
+        owner_run_id: str,
+        response_schema: Mapping[str, Any],
+        timeout_seconds: float,
+    ) -> VerifierReply:
+        if images:
+            raise ReferenceVerifierError(READER_IMAGES_UNSUPPORTED)
+        properties = response_schema.get("properties")
+        if not isinstance(properties, Mapping) or "request_sha256" not in properties:
+            raise ReferenceVerifierError(READER_REQUEST_UNBOUND)
+        pinned = {
+            **response_schema,
+            "properties": {
+                **properties,
+                "request_sha256": {"type": "string", "enum": [request_sha256]},
+            },
+        }
+        try:
+            reply = judge(
+                system_text=system_text,
+                user_text=user_text,
+                owner_run_id=owner_run_id,
+                response_schema=pinned,
+                timeout_seconds=timeout_seconds,
+            )
+        except NegationJudgeError as error:
+            raise ReferenceVerifierError(
+                error.code, [item.sha256 for item in error.replies][-1:]
+            ) from None
+        return VerifierReply(content=reply.content, sha256=reply.sha256, model=reply.model)
+
+    return verify
+
+
 def reader_identity_record(
     reader: ReaderIdentity, relation: VerificationRelation, *, require_different_model: bool
 ) -> dict[str, Any]:
@@ -242,11 +303,13 @@ def reader_identity_record(
 __all__ = [
     "READER_CALL_KIND",
     "READER_CLOUD_NOT_ALLOWED",
+    "READER_IMAGES_UNSUPPORTED",
     "READER_REQUEST_ALLOW_CLOUD",
     "READER_REQUEST_UNBOUND",
     "ReaderIdentity",
     "bound_reader_request_policy",
     "planner_identities",
+    "reader_as_verifier",
     "reader_identity_record",
     "reader_judge",
     "reader_relation",

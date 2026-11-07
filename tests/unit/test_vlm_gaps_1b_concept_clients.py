@@ -456,7 +456,12 @@ def read(reader: Any, **changes: Any) -> Any:
     source = image_payload("source", ImageRole.SOURCE, SOURCE_PNG)
     candidate = image_payload("candidate", ImageRole.CANDIDATE, CANDIDATE_PNG)
     row = CountRouteRow(
-        requirement_id="q1", kind="total", text="3 tasses", entity="tasses", source_total=None
+        requirement_id="q1",
+        kind="total",
+        text="3 tasses",
+        entity="tasses",
+        source_total=None,
+        languages=("fr",),
     )
     arguments: dict[str, Any] = {
         "job_id": "job-1",

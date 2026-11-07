@@ -22,6 +22,7 @@ import image_correction.correction_review_operator as operator_module
 from image_correction.audit_plan import AuditPlan, EditOperationKind, RequirementKind
 from image_correction.config import RequirementPlannerSettings
 from image_correction.correction_review_operator import OperatorReviewError
+from image_correction.reader_judges import READER_REQUEST_ALLOW_CLOUD
 from image_correction.requirement_ledger import (
     LOCAL_PLANNER_PROVIDER_ID,
     RequirementLedger,
@@ -250,6 +251,7 @@ def _stamp(
     monkeypatch: pytest.MonkeyPatch,
     *,
     stored: ReviewedAuthority | None = None,
+    allow_cloud: bool = True,
 ) -> str | None:
     original, ledger, _ = _live(case, planner)
     # Labelled doubles: the bundle only supplies its ledger, and the request parse is replaced by
@@ -259,7 +261,7 @@ def _stamp(
         cast(Any, SimpleNamespace(second_reader=None)),
         planner,
         cast(Any, SimpleNamespace(ledger=ledger)),
-        cast(Any, object()),
+        cast(Any, SimpleNamespace(policy=SimpleNamespace(allow_cloud=allow_cloud))),
         stored,
         job_id="job-1",
         second_reader=judge,
@@ -306,6 +308,22 @@ def test_a_profile_with_no_reader_stamps_nothing_and_the_gate_refuses(
         _gate(case, planner, ())
 
 
+@pytest.mark.parametrize("allow_cloud", [True, False])
+def test_the_applications_reader_call_binds_the_requests_cloud_permission(
+    allow_cloud: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[bool | None] = []
+
+    class Spy(Judge):
+        def __call__(self, **kwargs: Any) -> Any:
+            seen.append(READER_REQUEST_ALLOW_CLOUD.get())
+            return super().__call__(**kwargs)
+
+    _stamp(CASES[0], _settings(), Spy(), monkeypatch, allow_cloud=allow_cloud)
+    assert seen == [allow_cloud]
+    assert READER_REQUEST_ALLOW_CLOUD.get() is None
+
+
 def test_a_reviewed_child_asks_no_second_reader_here(monkeypatch: pytest.MonkeyPatch) -> None:
     judge = Judge("negated")
     stored = ReviewedAuthority(produced_by=LISTED, human_reviewed=True, second_reader_affirmed=True)
@@ -324,7 +342,7 @@ def test_the_composition_reader_is_the_fallback_when_none_is_passed(
         cast(Any, SimpleNamespace(second_reader=judge)),
         planner,
         cast(Any, SimpleNamespace(ledger=ledger)),
-        cast(Any, object()),
+        cast(Any, SimpleNamespace(policy=SimpleNamespace(allow_cloud=True))),
         None,
         job_id="job-1",
         second_reader=None,

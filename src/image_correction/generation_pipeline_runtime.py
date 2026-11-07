@@ -44,6 +44,7 @@ from pydantic import ValidationError
 
 from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
+from image_correction.auto_reference_negation_judge import NegationJudgeCallable
 from image_correction.call_limits import admits
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_settings import CLAUDE_MODEL_MEMORY_ROLE
@@ -192,6 +193,7 @@ from image_correction.prompt_enhancement import (
     prompt_budget_refusal,
 )
 from image_correction.qwen_client import InlineImageAttachment
+from image_correction.reader_judges import bound_reader_request_policy, reader_as_verifier
 from image_correction.reference_generation import ReferenceGenerationClient
 from image_correction.requirement_ledger import (
     PlannerAttemptOutcome,
@@ -348,8 +350,12 @@ class ProductionGenerationStages:
         verifier_source: GenerationVerifierSource | None = None,
         concept_stage: ConceptSelectionStage | None = None,
         model_memory: ModelMemoryStage | None = None,
+        second_reader: NegationJudgeCallable | None = None,
     ) -> None:
         self._settings = settings
+        # The profile's ``language_fields.reviewed_second_reader`` judge (provider by its role, the
+        # reader factory); None unless the reader mode is ``judge``.
+        self._second_reader = second_reader
         # T-E2f: the optional model-memory confirmers (None unless the profile has the pass on).
         self._model_memory = model_memory
         # R3-ROUTE-A-W2: the experimental concept pick (None unless the profile carries
@@ -743,8 +749,10 @@ class ProductionGenerationStages:
     ) -> tuple[GenerationKeywordSet, dict[str, Any]]:
         """The second reader of a trusted job's requested keywords (T-LANG-MODEL-FIRST G5).
 
-        One call through the profile's reference-verifier VLM reads the whole request and answers
-        per keyword; a keyword stays requested only on ``affirmed`` (the planner's polarity was
+        One call through the profile's second reader (``reviewed_second_reader.role``, built by the
+        reader factory, so its provider, model and independence check are the reader's own) reads
+        the whole request and answers per keyword; the request's ``allow_cloud: false`` withdraws a
+        cloud reader; a keyword stays requested only on ``affirmed`` (the planner's polarity was
         already required by the extraction). Without ``language_fields.mode: required`` and
         ``reviewed_second_reader.mode: judge`` nothing is asked and nothing is admitted: every
         requested keyword is excluded ``negation_scope_unproven`` and the record says
@@ -758,17 +766,20 @@ class ProductionGenerationStages:
         if fields.mode != "required" or reader.mode != "judge":
             outcome = JudgeOutcome(None, JUDGE_UNAVAILABLE)
         else:
-            outcome = judge_segments(
-                before,
-                prompt=context.submission.prompt,
-                exposed=frozenset(),
-                verifier=self._reference_verifier,
-                owner_run_id=context.job_id,
-                timeout_seconds=reader.timeout_seconds,
-                remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
-                cancelled=context.cancelled,
-                caller_prompt=context.submission.enhanced_prompt,
-            )
+            with bound_reader_request_policy(context.submission.allow_cloud is True):
+                outcome = judge_segments(
+                    before,
+                    prompt=context.submission.prompt,
+                    exposed=frozenset(),
+                    verifier=reader_as_verifier(
+                        self._second_reader, request_sha256=before.original_prompt_sha256
+                    ),
+                    owner_run_id=context.job_id,
+                    timeout_seconds=reader.timeout_seconds,
+                    remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
+                    cancelled=context.cancelled,
+                    caller_prompt=context.submission.enhanced_prompt,
+                )
         after = apply_judgement(before, outcome, exposed=frozenset(), unknown_policy="exclude")
         return after, judgement_record(
             before, after, outcome, policy="exclude", ledger_mode=TRUSTED_JUDGE_MODE
@@ -1721,6 +1732,7 @@ def build_production_stages(
         reference_admission=reference_admission,
         count_gate=generation_count_gate(resolved),
         concept_stage=concept_stage,
+        second_reader=getattr(requirement_runtime, "second_reader", None),
         model_memory=model_memory_stage_from_settings(
             resolved,
             stage_contexts={"verification": verification_context, "audit": audit_context},

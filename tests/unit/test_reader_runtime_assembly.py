@@ -107,6 +107,24 @@ def test_a_cloud_audit_provider_makes_the_reader_a_different_provider(tmp_path: 
         runtime.close()
 
 
+@pytest.mark.parametrize("role", ["base", "planner", "prompt_enhancer", "concept_cards"])
+def test_a_reader_role_other_than_audit_is_wired_with_its_stage_model_while_audit_is_claude(
+    tmp_path: Path, role: str
+) -> None:
+    # Decision 589: the reader's role is its own choice; the audit provider (Claude here) is not
+    # forced on it. The stage's model id is its descriptor's, the provider is the stage's (local).
+    runtime, loader, factory = runtime_for(
+        tmp_path, second={"role": role}, image={"role": role}, claude_audit=True
+    )
+    try:
+        for record in (runtime.second_reader_identity, runtime.image_reader_identity):
+            assert record is not None
+            assert (record["provider_id"], record["relation"]) == ("local", "same_model")
+        assert loader.calls == 0 and not factory.calls
+    finally:
+        runtime.close()
+
+
 def test_an_off_reader_has_no_judge_and_no_identity(tmp_path: Path) -> None:
     runtime, _, _ = runtime_for(tmp_path, image={"mode": "off"})
     try:

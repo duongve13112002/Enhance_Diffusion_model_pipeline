@@ -18,7 +18,7 @@ from contextlib import (
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, cast
 
 from image_correction.audit_plan import AuditPlan
 from image_correction.audit_provider_clients import gemini_audit_context_factory
@@ -128,6 +128,8 @@ from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_prompts import VlmPromptRenderer
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_runtime import VlmStageRole
+from image_correction.vlm_selection import STAGE_TO_ROLE
 
 ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
 AsyncClientContextFactory = Callable[
@@ -573,13 +575,18 @@ def requirement_audit_runtime_from_settings(
         planners = planner_identities(
             chain, local=local_identity, claude=claude_identity, gemini=gemini_identity
         )
-        reader_stages = {
-            "audit": ReaderStageClient(
-                audit_provider,
-                audit_model_id if audit_model_id is not None else local_identity.model_id,
-                audit_client_context,
-            )
-        }
+        reader_stages = reader_stage_clients(
+            resolved,
+            planner_context=client_context,
+            managed_clients=managed_clients,
+            context_injected=qwen_client_context is not None,
+        )
+        # The audit stage follows the profile's audit provider (local, claude or gemini).
+        reader_stages["audit"] = ReaderStageClient(
+            audit_provider,
+            audit_model_id if audit_model_id is not None else local_identity.model_id,
+            audit_client_context,
+        )
         second_reader, second_reader_identity = reader_from_settings(
             "reviewed_second_reader",
             language_fields_block.reviewed_second_reader,
@@ -636,6 +643,58 @@ class ReaderStageClient:
     provider_id: str
     model_id: str
     context: Callable[[], AbstractContextManager[Any]]
+
+
+def reader_stage_clients(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    planner_context: Callable[[], AbstractContextManager[Any]],
+    managed_clients: ManagedQwenClientPool | None,
+    context_injected: bool,
+) -> dict[str, ReaderStageClient]:
+    """One local client per VLM stage the profile selects and this assembly can lease.
+
+    The model id is the stage's own descriptor (``vlm.roles`` -> ``vlm.providers``). A managed or
+    injected client serves the planner's connection only, so a stage on another connection has no
+    client here and is left out (a reader that names it is refused, never read on the planner's
+    model). An external deployment resolves each stage's own connection per call. The audit stage
+    is added by the caller because its provider can be a cloud one.
+    """
+
+    selected = resolved.settings.vlm
+    if selected is None:
+        return {}
+    stages: dict[str, ReaderStageClient] = {}
+    planner_connection = selected.descriptor("planner").connection
+    shared_connection = managed_clients is not None or context_injected
+    for stage, role in STAGE_TO_ROLE.items():
+        provider = getattr(selected.roles, role)
+        if provider is None:
+            continue
+        descriptor = selected.providers[provider]
+        if shared_connection:
+            if descriptor.connection != planner_connection:
+                continue
+            context = (
+                managed_clients.lease_factory(cast(VlmStageRole, stage))
+                if managed_clients is not None
+                else planner_context
+            )
+        else:
+            context = _external_stage_context_factory(resolved, cast(VlmStageRole, stage))
+        stages[stage] = ReaderStageClient(PROVIDER_LOCAL, descriptor.model_id, context)
+    return stages
+
+
+def _external_stage_context_factory(
+    resolved: ResolvedRuntimeSettings, stage: VlmStageRole
+) -> ClientContextFactory:
+    @contextmanager
+    def context() -> Iterator[QwenClient]:
+        with qwen_client_from_settings(resolved, stage=stage) as client:
+            yield client
+
+    return context
 
 
 def reader_from_settings(

@@ -41,6 +41,7 @@ from image_correction.generation_pipeline_runtime import (
     ProductionGenerationStages,
     concept_selection_stage_from_settings,
 )
+from tests.support.generation_polarity import JudgeDouble
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.partial_off import without_partial_results
 from tests.unit.claude_fixtures import ROOT, paths
@@ -60,6 +61,7 @@ from tests.unit.test_generation_pipeline_runtime import (
     real_verifier,
     word_budget_factory,
 )
+from tests.unit.test_generation_polarity_admission import as_reader
 from tests.unit.test_generation_retrieval import (
     _client,
     _keyword_set,
@@ -173,6 +175,8 @@ def production(
         prompt_budgets=word_budget_factory(settings),
         merged=merged,
         concept_stage=stage,
+        # Labelled double: the profile's second reader affirms every requested keyword.
+        second_reader=as_reader(JudgeDouble(lambda _text: "affirmed")),
     )
 
 
