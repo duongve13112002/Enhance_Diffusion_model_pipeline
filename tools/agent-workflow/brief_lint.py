@@ -30,19 +30,26 @@ line in any case or a `Kind:` header outside a fence):
 - root-cause (decision 568): a non-review brief whose `[NEW TASK ...]` tag names a fix carries `Root cause:` and
   `Class sweep:` header lines (at least 20 characters each), so no fix goes out before its root cause and the audit
   of every sibling site.
-- approach-note (decision 582): a feature or code brief carries an `Approach note:` header line, at least 20
-  characters, naming a project-relative path or `none: <reason>` (the approach scout comes before the code). A `none`
-  reason names the file the PM read to skip the scout (user 2026-11-07, routing reminder).
+
+Approach-note provenance (decision 582; the approach scout comes before the code):
+- a feature brief requires an `Approach note:` path; `none` is refused even when it names a file read;
+- a code brief may instead use `none: <reason>` naming the file the PM read to skip the scout;
+- a note path must differ from `Task file:` after the same lexical path normalization on both values (slashes,
+  dot components and case for Windows paths); the scout's output is separate from the task record;
+- the existing minimum of 20 characters and read-file pattern remain unchanged. This rule compares header values;
+  it does not read note files or introduce a vocabulary of reasons.
 """
 
 from __future__ import annotations
 
 import argparse
 import bisect
+import ntpath
+import os
 import re
 import sys
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
 
 FOOTER_HEADING = "# Agent brief footer"
@@ -335,6 +342,17 @@ def _line_of(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
 
+def _same_approach_task_path(approach: str, task: str) -> bool:
+    # Explicit Windows path syntax selects its lexical rules on either host;
+    # otherwise native path rules preserve POSIX case sensitivity.
+    paths = (approach, task)
+    windows = any(PureWindowsPath(path).drive or "\\" in path for path in paths)
+    normalizer = ntpath if windows else os.path
+    normalized_approach: str = normalizer.normcase(normalizer.normpath(approach))
+    normalized_task: str = normalizer.normcase(normalizer.normpath(task))
+    return normalized_approach == normalized_task
+
+
 def _base_url_findings(body: str) -> list[Finding]:
     """Mistake #27: the variable is never "empty"; a brief that names it says `unset`."""
     findings: list[Finding] = []
@@ -461,13 +479,17 @@ def _brief_findings(
             )
             findings.append(Finding("root-cause", 1, message))
     approach = header.get("approach note", (0, ""))[1]
+    task_file = header.get("task file", (0, ""))[1]
+    skipped_scout = _APPROACH_NONE.match(approach) is not None
     if kind in APPROACH_KINDS and (
         len(approach) < _APPROACH_MIN_CHARS
-        or (_APPROACH_NONE.match(approach) and not _APPROACH_READ_FILE.search(approach))
+        or (skipped_scout and (kind == "feature" or not _APPROACH_READ_FILE.search(approach)))
+        or (not skipped_scout and task_file and _same_approach_task_path(approach, task_file))
     ):
         message = (
-            "a feature or code brief states `Approach note:` (a project-relative path or `none: <reason>` naming "
-            f"the file read, at least {_APPROACH_MIN_CHARS} characters): the approach scout comes before the code "
+            "a feature brief needs an `Approach note:` path distinct from `Task file:`; a code brief may instead "
+            "use `none: <reason>` naming the file read. "
+            f"The value is at least {_APPROACH_MIN_CHARS} characters: the approach scout comes before the code "
             "(decision 582)"
         )
         findings.append(Finding("approach-note", 1, message))

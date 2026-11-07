@@ -1,5 +1,64 @@
 # T-CODEX-WORKER (decision 596)
 
+## T-BRIEF-LINT-SCOUT
+
+- **Step 0:** PM-approved R-261 narrow lint change, no stop. Reject feature scout skips and note/task path identity after shared lexical normalization; preserve code `none` reasons naming a read file and all other lint behavior. Finish with the assigned suite/property, three scratch mutants, and once-only final-byte Ruff/format/mypy.
+- **Configuration impact:** no deployment/model/provider/device/resource/lifecycle setting changes. Brief kind and note/task fields are existing protocol inputs; their required separation is the approved safety invariant. No new threshold, path default, schema/profile key or word list. Existing 20-character layout rule and read-file pattern stay unchanged.
+
+### Research evidence
+
+| Question | Primary evidence inspected | Result |
+|---|---|---|
+| Current scout skip and header contract | `brief_lint.py:205-209,263-277,463-477`; `test_brief_lint.py:39-120`; caller `cli_worker.lint_gate` | Feature/code share the current skip check; header values already lose backticks/padding. Apply only the two approved refusals; no new note-file I/O or reason vocabulary. |
+| Portable lexical path identity | Installed Python 3.12.10, base `Lib/ntpath.py:50-78,527-558`, `Lib/posixpath.py:52-54` (canonical venv's pyvenv.cfg identifies the base library) | normpath collapses separators/dot components; Windows normcase folds case and slashes, POSIX preserves case. Normalize both inputs with the same flavor; explicit Windows syntax is handled on either host. No filesystem resolution/read for comparison. |
+| Prior decisions | Canonical recall build and search `approach note feature scout task file normalization`, task-local DB | Build succeeded (242 indexed); no matching decision. Read config-audit/handoff-report skills, platform rules and lessons digest. Memory quick search found no relevant entry. |
+
+### Steps
+
+1. Inspected current rule, callers, fixtures and installed path-library semantics; scoped the change to feature/code full briefs.
+   Implemented shared lexical identity, feature skip refusal and the module docstring section; missing/short notes and code reasons still use their original rules.
+2. Added exact feature-none/task-identity refusals and independent Windows-spelling property; covered unchanged passing cases and rule scope.
+   Sibling forms: none/NONE/None:, exact path, mixed slashes, case, drive, UNC, dot/repeated separators, parent segments and backtick headers; distinct directories with the same basename still pass.
+3. Ran the assigned suite and three changed-line mutants on copied sources; addressed mypy's dynamic-module Any inference with explicit string annotations.
+   Re-ran the assigned suite and only the affected case-normalization mutant, then ran Ruff/format/mypy once on final bytes. No runtime/test edits after those final checks.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Mandatory feature scout | Existing brief Kind/Approach note headers, no deployment key | Feature none-form always refused; existing minimum length/missing-field refusal retained | Existing APPROACH fixture points to docs/note/R3-approach.md; no profile changes | Existing feature/code note and missing-note tests; `test_a_distinct_note_path_passes_even_with_the_same_basename`; `test_a_feature_cannot_skip_the_scout_even_with_a_read_file` | Protocol-bound header/kind/none vocabulary; safety-bound scout requirement |
+| Code skip exception | Existing code Approach note text | Original read-file pattern and minimum untouched, no reason vocabulary added | Existing `none: one-line fix, read brief_lint.py` fixture retained | `test_code_still_allows_a_reason_naming_the_task_file_read`; original vague/short reason refusals | Protocol-bound parser/layout limits; no configurable value or hidden default introduced |
+| Scout/task separation | Existing Approach note and Task file header values | Both values use the same lexical normalizer; Windows syntax/native Windows folds case, POSIX native paths preserve case; no new filesystem access | Drive, UNC, project-relative and independently spelled header fixtures | Task-record refusal matrix and spelling property; distinct-note override and native-case/scope/feedback passing tests | Protocol-bound path syntax; safety-bound record separation; test-only fixture paths |
+
+### Completion report
+
+- **Work completed:** `brief_lint.py` adds the docstring section, shared path comparison and only the two requested refusals. `test_brief_lint.py` adds refusal/passing/property/scope regressions. No changes to hooks fix 1, profiles, other lint rules, threshold/read-file pattern, note-file existence checks, or reason vocabularies.
+- **Fixture audit:** no pre-existing brief/fixture became invalid: APPROACH and the `brief`/`fix_brief` helpers already use a distinct scout note; the sole existing justified none fixture is code. No fixture values were changed. Existing `test_a_feature_or_code_brief_with_an_approach_note_passes` received formatting only. New fixture WINDOWS_TASK_SPELLINGS generates independent slash/case variants of the same Windows task path; no natural-language reason list.
+- **Result and evidence (unit):** canonical Python 3.12.10/prefix and worktree image_correction origin asserted first. Every test command used canonical Python `-B .tmp/brief-lint-scout/checks.py <label> <selection>`; runner invokes absolute canonical `test_slot.py -- <canonical-python> -B -X faulthandler -m pytest -q -n 2 -o pythonpath=<worktree>/src -o cache_dir=<worktree>/.tmp/brief-lint-scout/pytestcache --basetemp=<worktree>/.tmp/brief-lint-scout/<label>`. PYTHONPATH is worktree src with forward slashes, user-site/bytecode disabled, TEMP/TMP/Hypothesis storage task-local, ANTHROPIC_BASE_URL removed.
+
+| Label | Exact selection appended to the runner | Actual result |
+|---|---|---|
+| regression | `tools/agent-workflow/tests/test_brief_lint.py -rs` | 134 passed in 2.50s, including the derandomized property |
+| mutants | `.tmp/brief-lint-scout/test_mutants.py` | 3 passed in 2.42s: all three mutants killed by tracked regressions |
+| final | `tools/agent-workflow/tests/test_brief_lint.py .tmp/brief-lint-scout/test_mutants.py -k 'not test_changed_line_mutant_is_killed or task-case' -rs` | 135 passed in 3.03s: all 134 assigned cases on final bytes plus affected normalization mutant; no skips |
+
+- **Mutants:** M1 removed the feature restriction on a justified none; M2 disabled note/task comparison; M3 removed task-side case normalization. Each caused a tracked assertion failure, not a crash/import error. Scratch snapshot included src/tests/prompts/configs/contracts/scripts/tasks plus workflow; no links/private trees copied. M3 alone was repeated after its target line received the typing correction; M1/M2 targets unchanged, redundant replays not_run.
+- **Static checks:** pre-final mypy reported one no-any-return from the selected path module; fixed by annotating both normalized strings. After that correction, once on final bytes: `python -B -m ruff check tools/agent-workflow/brief_lint.py tools/agent-workflow/tests/test_brief_lint.py` → `All checks passed!`; matching `ruff format --check` → exact output **`2 files already formatted`**; `python -B -m mypy --follow-imports=silent --cache-dir .tmp/brief-lint-scout/mypy tools/agent-workflow/brief_lint.py` → `Success: no issues found in 1 source file` (unused external-module override note). No final-source edit followed. Earlier Ruff/format passed before the typing change; no failed check is hidden.
+- **not_run:** broad configs sweep/digest-pin/product suites — tooling-only module not imported by them, PM explicitly scoped this task to test_brief_lint.py. Live Codex, paid/provider/network/GPU work and Linux execution — out of scope; Windows syntax is tested portably without changing sys.platform/os.name. No server or detached child started.
+- **Self-review:** checked both new refusal branches, symmetric normalization, independent path spellings, preserved code reasons, other kinds/feedback, pre-existing fixture expectations, no new file I/O/default/reason vocabulary, test/mutant source isolation and scoped Git diff. Dropped the memory-only scout reminder in favor of the approved lint rule; no broader mechanism added. No new unresolved defect.
+
+### Handoff
+
+- **Current status:** REVIEWING — implementation, scoped tests, three mutants and final-byte static checks complete; uncommitted for PM.
+- **What was already done:** both new refusals, preserved code exception, docstring, passing/property/sibling tests, fixture inventory, audit and installed-source evidence.
+- **What the next agent must do:** review the three-file scoped diff and PM records it; keep Gemini's hooks-fix review separate.
+- **What must not be repeated:** hooks edits/review work, prior scratch cleanup, in-place mutants, broad suites, live/paid/GPU calls or any worker Git mutation.
+
+### Final integrity and cleanup
+
+- `.tmp/brief-lint-scout/report.json` records SHA-256 for the final module/tests, all test/static results and successful cleanup. Retained only the small cited logs and runner/mutant recipe; removed 10,909 scratch files and unlinked two reparse points without traversal. No refusal/retry, no earlier-task scratch touched.
+- All three foreground limiter commands exited zero; all owned children finished, no service/background worker was started. Final scoped status contains only this task file, brief_lint.py and test_brief_lint.py modified, none staged; scoped `git diff --check` passed. PM owns commit/push.
+
 ## T-CODEX-HOOKS fix 1
 
 - **Step 0:** PM-approved R-261 fix of F1-F4 at reviewed `fe3a7565`, no stop. Inspect all four event failure paths, every probe success assertion and guard text decoding; fix protocol-specific failures, bounded Stop error continuation, probe negative/positive controls, BOM and emitter/parser contracts. No new deployment setting or live call.
