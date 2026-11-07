@@ -114,60 +114,11 @@
    "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
   },
   {
-   "file": "src/image_correction/concept_decision.py",
-   "name": "__all__",
-   "class": "non-language",
-   "entries": 8,
-   "reason": "Export list or display label; no user-language matching."
-  },
-  {
    "file": "src/image_correction/concept_mentions.py",
    "name": "_UNSPACED_NAME_PREFIXES",
    "class": "safety-bound",
    "entries": 11,
    "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
-  },
-  {
-   "file": "src/image_correction/concept_mentions.py",
-   "name": "_VIETNAMESE_MARKED_CUES",
-   "class": "residual-negation",
-   "entries": 12,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/concept_mentions.py",
-   "name": "_NOT_CUE_PAIRS",
-   "class": "residual-negation",
-   "entries": 35,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/concept_mentions.py",
-   "name": "_CONTRAST_WORDS",
-   "class": "residual-negation",
-   "entries": 21,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/concept_mentions.py",
-   "name": "__all__",
-   "class": "non-language",
-   "entries": 8,
-   "reason": "Export list or display label; no user-language matching."
-  },
-  {
-   "file": "src/image_correction/concept_pool_stack.py",
-   "name": "__all__",
-   "class": "non-language",
-   "entries": 10,
-   "reason": "Export list or display label; no user-language matching."
-  },
-  {
-   "file": "src/image_correction/concept_retrieval_stack.py",
-   "name": "__all__",
-   "class": "non-language",
-   "entries": 8,
-   "reason": "Export list or display label; no user-language matching."
   },
   {
    "file": "src/image_correction/concept_selection_schema.py",
@@ -572,7 +523,7 @@
    "file": "src/image_correction/gemini_vlm_settings.py",
    "name": "GEMINI_VLM_STAGE_MODE_SETS",
    "class": "protocol-bound",
-   "entries": 10,
+   "entries": 12,
    "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
   },
   {
@@ -847,62 +798,6 @@
    "class": "non-language",
    "entries": 11,
    "reason": "Export list or display label; no user-language matching."
-  },
-  {
-   "file": "src/image_correction/negation_checks.py",
-   "name": "CueKind",
-   "class": "protocol-bound",
-   "entries": 8,
-   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
-  },
-  {
-   "file": "src/image_correction/negation_checks.py",
-   "name": "_UNMARKED_SLANG",
-   "class": "residual-negation",
-   "entries": 11,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/negation_checks.py",
-   "name": "NEVER_CLEARED",
-   "class": "residual-negation",
-   "entries": 23,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/negation_checks.py",
-   "name": "POSITIVE_READINGS",
-   "class": "residual-negation",
-   "entries": 46,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/negation_checks.py",
-   "name": "_REPLACEMENT_RUNS",
-   "class": "residual-negation",
-   "entries": 32,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/negation_checks.py",
-   "name": "_REPLACEMENT_GAPPED",
-   "class": "residual-negation",
-   "entries": 20,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/negation_checks.py",
-   "name": "_REMOVAL_RUNS",
-   "class": "residual-negation",
-   "entries": 8,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
-  },
-  {
-   "file": "src/image_correction/negation_checks.py",
-   "name": "_MARKED_REMOVAL",
-   "class": "residual-negation",
-   "entries": 13,
-   "reason": "Natural-language negation/denial/removal lexicon read from user or model text (consumer G1-G4); removed in S4 (decisions 576/577)."
   },
   {
    "file": "src/image_correction/number_words.py",

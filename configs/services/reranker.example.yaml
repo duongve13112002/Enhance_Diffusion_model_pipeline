@@ -26,7 +26,8 @@ reranker:
     allow_download: false
     attention_implementation: sdpa
     max_batch_pairs: 16
-    # 50 plain + 10 flagged + 5 whole-prompt + 10 restored = 75 (user decision 387).
+    # 50 plain + 5 whole-prompt + 10 restored = 65 (user decision 387; the negation-blind
+    # route has no flagged group). The cap keeps its value.
     max_documents_per_request: 80
     max_query_characters: 2000
     max_document_characters: 8192

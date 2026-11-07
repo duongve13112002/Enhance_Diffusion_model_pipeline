@@ -23,10 +23,13 @@ Fail-closed rules (decision 407, M2 survival rule):
 * a concept without a source span of the original prompt (``whole_only``, ``restored_only``) is
   unbound in an edit and its reference drops;
 * ``edit_inputs`` binds a concept to the requirements whose source excerpt contains one of its
-  mention texts (both through ``normalize_query``); a failed negation check puts the concept in
-  the rule net as ``structural_failed``;
+  mention texts (both through ``normalize_query``);
 * ``generation_inputs`` binds a concept to the records of the frozen bundle whose reference asset
-  the catalogue lists for it; an asset of several concepts is ambiguous and drops (M2).
+  the catalogue lists for it; an asset of several concepts is ambiguous and drops (M2);
+* both flows take the checked ledger: the route is negation-blind, so ``concept_authority`` puts
+  a concept the ledger contradicts in the rule net (``ledger_negative`` for a concept with a
+  mention span over a non-affirmative item, ``structural_failed`` for a spanless concept without
+  a fully affirmative record), and the merged call's own verdict is still required.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from pydantic import ValidationError
 
+from image_correction.concept_authority import STRUCTURAL_FAILED, ConceptMention, concept_rule_net
 from image_correction.concept_mentions import normalize_query
 from image_correction.concept_retrieval_client import (
     IDENTITY_UNBOUND,
@@ -69,7 +73,6 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 # Protocol-bound rule reason (merged concept evidence vocabulary) of a failed negation check.
-STRUCTURAL_FAILED: Final = "structural_failed"
 # Protocol-bound failure codes of this module, beside the client's and the route's codes.
 RESPONSE_REFUSED: Final = "response_refused"
 REQUEST_REFUSED: Final = "request_refused"
@@ -89,13 +92,15 @@ class RetrievedConceptEvidence(RetrievedConcept):
     """
 
     origin: str
-    check: str
     rank: int
     rerank_probability: float
     raw_cosine: float
     mention_spans: tuple[tuple[int, int], ...]
     mention_texts: tuple[str, ...]
     asset_ids: tuple[str, ...]
+    # True when the spans are also offsets of the raw original prompt (normalisation changed
+    # nothing), the frame of the ledger's item spans; else the spans cannot be bound to an item.
+    frame_exact: bool = True
 
     def __post_init__(self) -> None:
         # Explicit parent call: ``slots=True`` rebuilds the class, which breaks zero-argument super.
@@ -112,7 +117,6 @@ class RetrievalSummary:
     failure: str | None
     identity: Mapping[str, str] | None
     sent: int
-    withheld: int
     seconds: float
 
     def record(self) -> dict[str, object]:
@@ -123,7 +127,6 @@ class RetrievalSummary:
             "failure": self.failure,
             "identity": None if self.identity is None else dict(self.identity),
             "sent": self.sent,
-            "withheld": self.withheld,
             "seconds": round(self.seconds, 6),
         }
 
@@ -148,7 +151,7 @@ class RetrievedConcepts(tuple[RetrievedConcept, ...]):
 
 
 class KnowledgeConceptSource:
-    """``MergedConceptSource`` over the knowledge service's ``concept-retrieval-v1`` route."""
+    """``MergedConceptSource`` over the knowledge service's ``concept-retrieval-v2`` route."""
 
     def __init__(
         self,
@@ -237,7 +240,6 @@ class KnowledgeConceptSource:
             item.id: normalize_query(item.source.excerpt).text for item in ledger.requirements
         }
         targets: dict[str, tuple[str, ...]] = {}
-        rule_net: dict[str, str] = {}
         for concept in concepts:
             evidence = _evidence(concept)
             if evidence is None:
@@ -248,15 +250,18 @@ class KnowledgeConceptSource:
                 for requirement_id, excerpt in excerpts.items()
                 if any(text and text in excerpt for text in evidence.mention_texts)
             )
-            if evidence.check == "failed":
-                rule_net[concept.concept_id] = STRUCTURAL_FAILED
-        return ConceptInputs(binding=ConceptBinding(targets), rule_net=rule_net)
+        return ConceptInputs(
+            binding=ConceptBinding(targets), rule_net=_ledger_rule_net(ledger, concepts)
+        )
 
     def generation_inputs(
-        self, *, bundle: GenerationReferenceBundle, concepts: Sequence[RetrievedConcept]
+        self,
+        *,
+        bundle: GenerationReferenceBundle,
+        concepts: Sequence[RetrievedConcept],
+        ledger: RequirementLedger,
     ) -> ConceptInputs:
         targets: dict[str, tuple[str, ...]] = {}
-        rule_net: dict[str, str] = {}
         for concept in concepts:
             evidence = _evidence(concept)
             if evidence is None:
@@ -268,9 +273,28 @@ class KnowledgeConceptSource:
                 if reference.reference_asset_id in owned:
                     records |= reference_record_ids(bundle.allocations, reference)
             targets[concept.concept_id] = tuple(sorted(records))
-            if evidence.check == "failed":
-                rule_net[concept.concept_id] = STRUCTURAL_FAILED
-        return ConceptInputs(binding=ConceptBinding(targets), rule_net=rule_net)
+        return ConceptInputs(
+            binding=ConceptBinding(targets), rule_net=_ledger_rule_net(ledger, concepts)
+        )
+
+
+def _ledger_rule_net(
+    ledger: RequirementLedger, concepts: Sequence[RetrievedConcept]
+) -> dict[str, str]:
+    """The concepts the checked ledger does not allow (``concept_authority``, G5g).
+
+    A concept that is not a ``RetrievedConceptEvidence`` carries no mention evidence at all, so it
+    is read as a spanless one: it needs a record whose items are all affirmative."""
+
+    mentions: dict[str, ConceptMention] = {}
+    for concept in concepts:
+        evidence = _evidence(concept)
+        mentions[concept.concept_id] = (
+            ConceptMention((), False)
+            if evidence is None
+            else ConceptMention(evidence.mention_spans, evidence.frame_exact)
+        )
+    return concept_rule_net(ledger, mentions)
 
 
 class _RefusedError(ValueError):
@@ -284,9 +308,7 @@ def _evidence(concept: RetrievedConcept) -> RetrievedConceptEvidence | None:
 def _none(failure: str) -> RetrievedConcepts:
     return RetrievedConcepts(
         (),
-        RetrievalSummary(
-            status="failed", failure=failure, identity=None, sent=0, withheld=0, seconds=0.0
-        ),
+        RetrievalSummary(status="failed", failure=failure, identity=None, sent=0, seconds=0.0),
     )
 
 
@@ -305,14 +327,14 @@ def rehydrate(
                 failure=failure,
                 identity=identity,
                 sent=0,
-                withheld=0,
                 seconds=response.seconds,
             ),
         )
     if len(response.concepts) > limits.max_concepts_per_call:
         raise _RefusedError("more concepts than merged_vlm.max_concepts_per_call")
     normalized = normalize_query(request.text).text
-    built = tuple(_hydrate(item, normalized) for item in response.concepts)
+    exact = normalized == request.text
+    built = tuple(_hydrate(item, normalized, exact) for item in response.concepts)
     assert response.identity is not None
     return RetrievedConcepts(
         built,
@@ -321,7 +343,6 @@ def rehydrate(
             failure=None,
             identity=response.identity.model_dump(),
             sent=len(built),
-            withheld=len(response.withheld),
             seconds=response.seconds,
         ),
     )
@@ -334,7 +355,9 @@ def _check_label(item: ConceptEvidenceWire) -> None:
         raise _RefusedError("a concept name is not in the catalogue's canonical form")
 
 
-def _hydrate(item: ConceptEvidenceWire, normalized: str) -> RetrievedConceptEvidence:
+def _hydrate(
+    item: ConceptEvidenceWire, normalized: str, frame_exact: bool
+) -> RetrievedConceptEvidence:
     _check_label(item)
     spans: list[tuple[int, int]] = []
     texts: list[str] = []
@@ -352,13 +375,13 @@ def _hydrate(item: ConceptEvidenceWire, normalized: str) -> RetrievedConceptEvid
             name=item.name,
             description=item.description,
             origin=item.origin,
-            check=item.check,
             rank=item.rank,
             rerank_probability=item.rerank_probability,
             raw_cosine=item.raw_cosine,
             mention_spans=tuple(spans),
             mention_texts=tuple(texts),
             asset_ids=item.asset_ids,
+            frame_exact=frame_exact,
         )
     except (ValueError, MergedRequestError):
         raise _RefusedError("a concept entry is not a valid retrieved concept") from None

@@ -5,7 +5,7 @@
 # these keys to an untracked copy of configs/dev.yaml (8 GB). Committed profiles keep
 # merged_vlm.mode off until the M5 gate, so nothing here runs unless an operator applies it.
 #
-# The concept source calls the knowledge service's concept-retrieval-v1 route (see
+# The concept source calls the knowledge service's concept-retrieval-v2 route (see
 # configs/overlays/concept-retrieval.example.yaml) with a scoped service key; a failed call
 # yields no concepts, so every reference of the job drops and the job is capped (never a pass,
 # never a cloud fallback). The retrieval deadline counts with the merged stage budget against

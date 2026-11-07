@@ -27,19 +27,15 @@ from image_correction.concept_pool_stack import (
     RerankerTimeoutError,
     RestorerTimeoutError,
     assemble_pool,
-    eligible_order,
     final_scores,
     order_pool,
-    origin_checks,
     restore_prompt,
     score_pairs,
     score_pool,
-    validate_added_check,
 )
 from image_correction.concept_window_scoring import WindowScorer
 from image_correction.concept_window_stage import (
     WindowBest,
-    WindowSettings,
     fused_group_top,
     stage_rankings,
 )
@@ -51,18 +47,10 @@ GOLDEN = json.loads(
 )
 
 
-def _checks_for(
-    text: str, status: str | None, restored: str | None, windows: Any, policy: Any, assignment: Any
-) -> dict[str, str]:
-    return origin_checks(text, status, restored, windows, policy, assignment)
-
-
 def _assemble_for(pool_row: Any, sizes: Any, pool_size: int) -> tuple[list[str], dict[str, str]]:
     groups = {
         origin: [item["concept_id"] for item in pool_row[field]]
-        for origin, field in zip(
-            ADDED_ORIGINS, ("flagged_top", "whole_top", "restored_top"), strict=True
-        )
+        for origin, field in zip(ADDED_ORIGINS, ("whole_top", "restored_top"), strict=True)
     }
     plain = [item["concept_id"] for item in pool_row["top"]]
     return assemble_pool(plain, groups, pool_size=pool_size, sizes=sizes)
@@ -120,28 +108,17 @@ def src_api() -> parity.Api:
         window_settings=concept_window_stage.WindowSettings,
         plan_windows=concept_window_stage.plan_windows,
         lexical_texts=concept_window_stage.lexical_texts,
-        flagged_lexical_texts=concept_window_stage.flagged_lexical_texts,
         window_texts=concept_window_stage.window_texts,
         best_empty=concept_window_stage.WindowBest.empty,
         best_of=concept_window_stage.WindowBest.of,
         stage_rankings=concept_window_stage.stage_rankings,
         whole_prompt_ranking=concept_window_stage.whole_prompt_ranking,
         accept=concept_window_stage.accept,
-        checks=_checks_for,
         assemble=_assemble_for,
         order=concept_pool_stack.order_pool,
-        eligible=concept_pool_stack.eligible_order,
         scores=concept_pool_stack.final_scores,
-        admitted=concept_pool_stack.admitted,
         rerank=_rerank_src,
     )
-
-
-def _scripts_checks(
-    text: str, status: str | None, restored: str | None, windows: Any, policy: Any, assignment: Any
-) -> dict[str, str]:
-    row = None if status is None else {"status": status, "restored_text": restored}
-    return rerank_pool.negation_checks(text, row, windows, policy, assignment)
 
 
 def _scripts_assemble(
@@ -149,7 +126,6 @@ def _scripts_assemble(
 ) -> tuple[list[str], dict[str, str]]:
     profile = SimpleNamespace(
         pool_size=pool_size,
-        flagged_pool_size=sizes["flagged_only"],
         whole_prompt_pool_size=sizes["whole_only"],
         restored_pool_size=sizes["restored_only"],
     )
@@ -183,7 +159,6 @@ def _scripts_rows(backend: Any, works: Any) -> tuple[list[dict[str, Any]], dict[
                 list(w["pool"]),
                 dict(w["origins"]),
                 list(w["documents"]),
-                w["checks"],
                 w["restored_text"],
             )
         )
@@ -218,19 +193,15 @@ def scripts_api() -> parity.Api:
         window_settings=window_stage.WindowSettings,
         plan_windows=window_stage.plan_windows,
         lexical_texts=window_stage.lexical_texts,
-        flagged_lexical_texts=window_stage.flagged_lexical_texts,
         window_texts=window_stage.window_texts,
         best_empty=window_stage.WindowBest.empty,
         best_of=window_stage.WindowBest.of,
         stage_rankings=window_stage.stage_rankings,
         whole_prompt_ranking=window_stage.whole_prompt_ranking,
         accept=window_stage.accept,
-        checks=_scripts_checks,
         assemble=_scripts_assemble,
         order=rerank_pool._order,
-        eligible=rerank_pool._eligible,
         scores=rerank_pool._scores,
-        admitted=rerank_pool._admitted,
         rerank=_scripts_rerank,
     )
 
@@ -258,13 +229,11 @@ def test_scripts_hold_no_copy_of_the_moved_code() -> None:
     moved = vars(rerank_pool)
     assert moved["ADDED_ORIGINS"] is concept_pool_stack.ADDED_ORIGINS
     assert rerank_pool._order is concept_pool_stack.order_pool
-    assert rerank_pool._eligible is concept_pool_stack.eligible_order
     assert rerank_pool._scores is concept_pool_stack.final_scores
-    assert rerank_pool._admitted is concept_pool_stack.admitted
     assert moved["RESTORED_PROMPT_SCORING"] is concept_pool_stack.RESTORED_PROMPT_SCORING
     assert vars(restore_prompts)["restore_prompt"] is concept_pool_stack.restore_prompt
     for module, names in (
-        (rerank_pool, ("negation_checks", "_assemble", "_row", "_rerank")),
+        (rerank_pool, ("_assemble", "_row", "_rerank")),
         (restore_prompts, ("_restore",)),
     ):
         for name in names:
@@ -333,27 +302,8 @@ def test_a_slow_or_miscounted_model_call_raises_its_own_error() -> None:
         asyncio.run(restore_prompt(_Slow(), "q", timeout=0.01))
 
 
-def test_a_restored_outcome_without_its_text_and_a_wrong_check_assignment_are_refused() -> None:
-    windows = WindowSettings(3, 3, 64, True, "phrase_v1", "keep_flagged")
-    assignment = dict.fromkeys(ADDED_ORIGINS, "none")
-    with pytest.raises(ValueError, match="needs its text"):
-        origin_checks("phở bò", "restored", None, windows, "exclude", assignment)
-    assert origin_checks("phở bò", None, None, windows, "exclude", assignment) == dict.fromkeys(
-        ADDED_ORIGINS, "not_run"
-    )
-    with pytest.raises(ValueError, match="must be one of"):
-        validate_added_check("whole_only", "other")
-    with pytest.raises(ValueError, match="may not take structural_check_v1"):
-        validate_added_check("flagged_only", "structural_check_v1")
-    assert validate_added_check("whole_only", "structural_check_v1") == "structural_check_v1"
-
-
-def test_an_unadmitted_added_candidate_keeps_its_slot_and_is_never_gold() -> None:
-    origins = {"a": "plain", "b": "flagged_only", "c": "whole_only"}
-    checks = {"flagged_only": "failed", "whole_only": "passed"}
-    assert eligible_order(["b", "c", "a"], origins, [], checks) == [
-        concept_pool_stack.INELIGIBLE,
-        "c",
-        "a",
-    ]
-    assert eligible_order(["b", "c", "a"], origins, ["b"], checks)[0] == "b"
+def test_the_added_origins_are_exactly_the_two_negation_blind_ones() -> None:
+    assert concept_pool_stack.ADDED_ORIGINS == ("whole_only", "restored_only")
+    assert not hasattr(concept_pool_stack, "origin_checks")
+    assert not hasattr(concept_pool_stack, "validate_added_check")
+    assert not hasattr(concept_pool_stack, "eligible_order")

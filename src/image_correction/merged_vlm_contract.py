@@ -49,6 +49,7 @@ from image_correction.requirement_ledger import (
     untyped_planner_segments,
 )
 from image_correction.requirement_planner import (
+    _PLANNER_COUNT_NOUN_TEXT,
     _PLANNER_FIELDS_TEXT,
     PlannerImage,
     render_requirement_planner_prompt_for_envelopes,
@@ -64,8 +65,9 @@ MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v2"
 # Artifact-bound: the template id and its digest are recorded in evidence.
 MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v03"
 # T-LANG-MODEL-FIRST: the template of a profile with ``language_fields.mode: required`` (planner
-# prompt V23, wire-v10). ``off`` renders ``merged_vlm_v03`` byte for byte.
-MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v04"
+# prompt V25, wire-v11: the plan also states ``count_noun_quote``, G2i). ``off`` renders
+# ``merged_vlm_v03`` byte for byte.
+MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v05"
 
 
 def merged_template_id(language_fields: bool) -> str:
@@ -198,7 +200,8 @@ _PLANNER_RULES_HEAD = "\n\nPlanner rules for the plan field (requirement-planner
 
 def _planner_rules_head(language_fields: bool) -> str:
     return _PLANNER_RULES_HEAD.replace(
-        "requirement-planner-wire-v7", planner_wire_schema_revision(language_fields)
+        "requirement-planner-wire-v7",
+        planner_wire_schema_revision(language_fields, count_noun=language_fields),
     )
 
 
@@ -210,7 +213,8 @@ MERGED_VLM_TEMPLATE_SHA256: Final = hashlib.sha256(
 MERGED_VLM_TEMPLATE_SHA256_V2: Final = hashlib.sha256(
     (
         f"{MERGED_VLM_TEMPLATE_ID_V2}\0{_SYSTEM_WITH_PLAN}\0{_SYSTEM_WITHOUT_PLAN}\0"
-        f"{planner_wire_schema_revision(True)}\0{_PLANNER_FIELDS_TEXT}"
+        f"{planner_wire_schema_revision(True, count_noun=True)}\0{_PLANNER_FIELDS_TEXT}"
+        f"\0{_PLANNER_COUNT_NOUN_TEXT}"
     ).encode()
 ).hexdigest()
 
@@ -530,6 +534,7 @@ def _plan_schema(request: MergedRequest) -> dict[str, Any]:
         [item.index for item in request.plan_segments],
         excerpt_character_pattern([item.text for item in request.plan_segments]),
         language_fields=request.language_fields,
+        count_noun=request.language_fields,
     )
     for key in _PLAN_WIRE_ONLY_KEYS:
         del wire["properties"][key]
@@ -605,9 +610,10 @@ def render_merged_request(request: MergedRequest) -> RenderedMergedRequest:
 
 def _render(request: MergedRequest) -> RenderedMergedRequest:
     schema = project_merged_reply_schema(request)
-    revision = MERGED_VLM_CONTRACT_VERSION + (
-        f"+{planner_wire_schema_revision(request.language_fields)}" if request.plan_required else ""
+    plan_wire = planner_wire_schema_revision(
+        request.language_fields, count_noun=request.language_fields
     )
+    revision = MERGED_VLM_CONTRACT_VERSION + (f"+{plan_wire}" if request.plan_required else "")
     schema_sha256 = hashlib.sha256(f"{revision}\n{_canonical(schema)}".encode()).hexdigest()
     system_text = _SYSTEM_WITHOUT_PLAN
     payload: dict[str, Any] = {
@@ -636,6 +642,7 @@ def _render(request: MergedRequest) -> RenderedMergedRequest:
             previous_content=None,
             max_atomic_excerpt_units=request.max_atomic_excerpt_units,
             language_fields=request.language_fields,
+            count_noun=request.language_fields,
         )
         system_text = (
             _SYSTEM_WITH_PLAN

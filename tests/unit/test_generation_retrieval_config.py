@@ -842,15 +842,14 @@ def test_every_untrusted_ledger_field_flows_through_with_non_default_values() ->
         ({"negation_judge": {"timeout_seconds": 5, "unknown_policy": "guess"}}, "Input should be"),
         ({"negation_judge": {"timeout_seconds": 5}}, "must declare every setting"),
         ({"negation_judge": {"unknown_policy": "exclude"}}, "must declare every setting"),
+        # The retired cue-table keys are refused as unknown keys (decisions 576, 577).
         (
-            {
-                "windows": {
-                    **UNTRUSTED_LEDGER["windows"],
-                    "negation_scope": "clause",
-                    "unaccented_cue_spans": "keep_flagged",
-                }
-            },
-            "needs phrase_v1",
+            {"windows": {**UNTRUSTED_LEDGER["windows"], "negation_scope": "phrase_v1"}},
+            "Extra inputs",
+        ),
+        (
+            {"windows": {**UNTRUSTED_LEDGER["windows"], "uncovered_script_negation": "exclude"}},
+            "Extra inputs",
         ),
         ({"unexpected": 1}, "Extra inputs"),
     ],

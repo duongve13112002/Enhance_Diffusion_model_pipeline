@@ -326,7 +326,11 @@ async def test_a_claude_call_past_the_enhancer_window_keeps_the_refusal(tmp_path
 async def test_a_merged_candidate_is_not_rechecked(tmp_path: Path) -> None:
     controller, _, factory = controller_for(tmp_path)
     local = untrusted_local()
-    result = await run(build_enhancer(controller, local), merged_candidate=EQUIVALENT)
+    result = await run(
+        build_enhancer(controller, local),
+        merged_candidate=EQUIVALENT,
+        merged_image_references=(),
+    )
     assert result.lineage["claude_ledger_recheck"] == {
         "status": "not_applicable",
         "reason": "merged_candidate",

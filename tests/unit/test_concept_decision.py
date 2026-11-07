@@ -8,7 +8,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -19,8 +19,6 @@ from image_correction.concept_decision import (
     CONCEPT_LIMIT_EXCEEDED,
     CONTAINED_MENTION_VETOED,
     DENSE_COSINE_BELOW_FLOOR,
-    NEGATION_CHECK_NOT_PASSED,
-    NEGATION_CHECKS,
     NO_CANDIDATES,
     NO_MENTIONS,
     RERANK_PROBABILITY_BELOW_FLOOR,
@@ -28,7 +26,6 @@ from image_correction.concept_decision import (
     SCORE_MISSING,
     AbstentionPolicy,
     ConceptDecision,
-    NegationCheck,
     ScoredCandidate,
     ScoreIdentity,
     WindowEvidence,
@@ -39,7 +36,6 @@ from image_correction.concept_decision import (
     window_evidence,
 )
 from image_correction.concept_mentions import (
-    MentionPlan,
     MentionWindow,
     normalize_query,
     word_windows,
@@ -65,9 +61,8 @@ def _window(
     end: int,
     *candidates: ScoredCandidate,
     kind: str = "words",
-    check: NegationCheck = "not_required",
 ) -> WindowEvidence:
-    return WindowEvidence(start, end, kind, candidates, check)  # type: ignore[arg-type]
+    return WindowEvidence(start, end, kind, candidates)  # type: ignore[arg-type]
 
 
 def _decide(*windows: WindowEvidence, policy: AbstentionPolicy = POLICY) -> ConceptDecision:
@@ -184,8 +179,7 @@ def windows(draw: st.DrawFn) -> WindowEvidence:
     ids = draw(st.lists(st.sampled_from(_IDS), unique=True, max_size=4))
     candidates = tuple(ScoredCandidate(i, draw(cosines), draw(probabilities)) for i in ids)
     kind = draw(st.sampled_from(("words", "words", "characters", "whole")))
-    check = "not_required" if kind == "whole" else draw(st.sampled_from(NEGATION_CHECKS))
-    return WindowEvidence(start, end, kind, candidates, check)
+    return WindowEvidence(start, end, kind, candidates)
 
 
 policies = st.builds(
@@ -226,17 +220,12 @@ def test_every_accepted_concept_passes_every_gate(
     assert (decision.no_concept_reason is None) == bool(decision.accepted)
     assert len(decision.accepted) <= policy.max_concepts_per_prompt
     assert len({concept.concept_id for concept in decision.accepted}) == len(decision.accepted)
-    # Rule 6: an ambiguous window never claims; it accepts only after a passed check.
-    words = [
-        window
-        for window in evidence
-        if window.kind != "whole" and window.negation_check == "not_required"
-    ]
+    words = [window for window in evidence if window.kind != "whole"]
     word_claims = any(_oracle_claims(word, policy) for word in words)
 
     def qualifies(window: WindowEvidence, concept_id: str, probability: float) -> bool:
         found = _oracle_top(window)
-        if found is None or window.negation_check not in ("not_required", "passed"):
+        if found is None:
             return False
         top, margin = found
         gates = (
@@ -454,22 +443,10 @@ def test_invalid_policies_are_refused(overrides: dict[str, object]) -> None:
         lambda: ScoredCandidate("", 0.9, 0.9),
         lambda: ScoredCandidate("a", 1.1, 0.9),
         lambda: ScoredCandidate("a", 0.9, math.nan),
-        lambda: WindowEvidence(3, 3, "words", (), "not_required"),
-        lambda: WindowEvidence(-1, 3, "words", (), "not_required"),
-        lambda: WindowEvidence(0, 3, "sentence", (), "not_required"),  # type: ignore[arg-type]
-        lambda: WindowEvidence(
-            0, 3, "words", (_candidate("a", 0.9), _candidate("a", 0.8)), "not_required"
-        ),
-        lambda: WindowEvidence(0, 3, "words", (), "skipped"),  # type: ignore[arg-type]
-        lambda: window_evidence(_unaccented_plan().ambiguous_windows[0], (), negation_check=None),
-        lambda: window_evidence(
-            _unaccented_plan().ambiguous_windows[0],
-            (),
-            negation_check="not_required",  # type: ignore[arg-type]
-        ),
-        lambda: window_evidence(
-            _unaccented_plan("a dress without sleeves").windows[0], (), negation_check="not_run"
-        ),
+        lambda: WindowEvidence(3, 3, "words", ()),
+        lambda: WindowEvidence(-1, 3, "words", ()),
+        lambda: WindowEvidence(0, 3, "sentence", ()),  # type: ignore[arg-type]
+        lambda: WindowEvidence(0, 3, "words", (_candidate("a", 0.9), _candidate("a", 0.8))),
     ],
 )
 def test_invalid_evidence_is_refused(build: object) -> None:
@@ -479,86 +456,47 @@ def test_invalid_evidence_is_refused(build: object) -> None:
 
 def test_window_evidence_refuses_a_bare_span() -> None:
     with pytest.raises(TypeError):
-        window_evidence((0, 3), (), negation_check=None)  # type: ignore[arg-type]
+        window_evidence((0, 3), ())  # type: ignore[arg-type]
 
 
-# Rule 6: a real negation written without accents ("khong co non la" = "no conical hat").
-
-_UNACCENTED_NEGATION = "khong co non la"
+# The decision is negation-blind (decisions 576, 577): authority comes after the merged call.
 
 
-def _unaccented_plan(prompt: str = _UNACCENTED_NEGATION) -> MentionPlan:
-    return word_windows(
+@pytest.mark.parametrize(
+    "prompt",
+    ["khong co non la", "no conical hat", "没有斗笠", "ไม่มี non la", "sin sombrero non la"],
+)
+def test_a_negated_mention_is_recognised_like_any_other_in_any_language(prompt: str) -> None:
+    """No window is cut, flagged or checked for a negation: the decision reads scores only."""
+
+    plan = word_windows(
         normalize_query(prompt),
         max_words=4,
         max_unspaced_characters=6,
         max_windows=256,
         include_whole_prompt=True,
-        uncovered_script_negation="keep_flagged",
-        negation_scope="phrase_v1",
-        unaccented_cue_spans="keep_flagged",
     )
-
-
-def _hat_evidence(
-    plan: MentionPlan, check: Literal["not_run", "passed", "failed"]
-) -> list[WindowEvidence]:
-    # Every window, plain or flagged, scores "non_la" high: only the gate may stop it.
+    assert plan.windows
     best = (_candidate("non_la", 0.98, 0.95), _candidate("pho_bo", 0.01, 0.2))
-    plain = [window_evidence(window, best, negation_check=None) for window in plan.windows]
-    flagged = [
-        window_evidence(window, best, negation_check=check) for window in plan.ambiguous_windows
-    ]
-    return plain + flagged
+    decision = _decide(*(window_evidence(window, best) for window in plan.windows))
+    assert _accepted(decision) == ["non_la"]
 
 
-def test_unaccented_negation_yields_only_flagged_windows() -> None:
-    plan = _unaccented_plan()
-    assert plan.windows == ()
-    assert plan.ambiguous_windows
-    assert all(window.negation_ambiguous for window in plan.ambiguous_windows)
-    assert any(window.text == "non la" for window in plan.ambiguous_windows)
-
-
-@pytest.mark.parametrize("check", ["not_run", "failed"])
-def test_flagged_mention_without_a_passed_check_is_never_accepted(
-    check: Literal["not_run", "failed"],
-) -> None:
-    decision = _decide(*_hat_evidence(_unaccented_plan(), check))
-    assert decision.accepted == ()
-    assert decision.no_concept_reason == NEGATION_CHECK_NOT_PASSED
-
-
-def test_flagged_mention_with_a_passed_check_is_accepted() -> None:
-    assert _accepted(_decide(*_hat_evidence(_unaccented_plan(), "passed"))) == ["non_la"]
-
-
-def test_flagged_windows_never_silence_or_veto_plain_evidence() -> None:
-    # A flagged window neither claims (so the whole prompt is still read) nor vetoes.
-    whole = _window(0, 15, _candidate("pho_bo", 0.9), kind="whole")
-    flagged = _window(0, 15, _candidate("non_la", 0.98), check="not_run")
-    assert _accepted(_decide(whole, flagged)) == ["pho_bo"]
-    inner = _window(9, 15, _candidate("ao_dai", 0.97))
-    outer = _window(0, 15, _candidate("non_la", 0.98), _candidate("ao_dai", 0.1), check="not_run")
-    assert _accepted(_decide(inner, outer)) == ["ao_dai"]
-
-
-@given(st.lists(windows(), max_size=6), policies)
-def test_flagged_windows_never_change_the_plain_decision(
-    evidence: list[WindowEvidence], policy: AbstentionPolicy
-) -> None:
-    # Flagged spans may only add candidates: without a passed check, adding them changes no
-    # accepted concept and no veto of the plain windows.
-    plain = [window for window in evidence if not window.ambiguous]
-    unchecked = [
-        dataclasses.replace(window, negation_check="not_run")
-        for window in evidence
-        if window.ambiguous
-    ]
-    base = decide_concepts(plain, policy, reranker_available=True)
-    mixed = decide_concepts(plain + unchecked, policy, reranker_available=True)
-    assert mixed.accepted == base.accepted
-    assert mixed.vetoed == base.vetoed
+def test_window_evidence_carries_no_negation_field() -> None:
+    assert {field.name for field in dataclasses.fields(WindowEvidence)} == {
+        "start",
+        "end",
+        "kind",
+        "candidates",
+    }
+    assert {field.name for field in dataclasses.fields(MentionWindow)} == {
+        "start",
+        "end",
+        "text",
+        "folded",
+        "kind",
+        "units",
+    }
 
 
 def test_decision_refuses_a_policy_of_the_wrong_type() -> None:
@@ -632,13 +570,7 @@ def test_invalid_identities_are_refused(overrides: dict[str, object]) -> None:
         dataclasses.replace(IDENTITY, **overrides)  # type: ignore[arg-type]
 
 
-# R3-CONCEPT-SRC-FIX F4: the whole prompt is a fallback; F5: every flag of a window needs a check.
-
-
-def test_accepted_flagged_window_hides_the_whole_prompt_fallback() -> None:
-    flagged = _window(9, 15, _candidate("non_la", 0.95), check="passed")
-    whole = _window(0, 15, _candidate("ao_dai", 0.9), kind="whole")
-    assert _accepted(_decide(flagged, whole)) == ["non_la"]
+# R3-CONCEPT-SRC-FIX F4: the whole prompt is a fallback.
 
 
 @given(st.lists(windows(), max_size=6), policies)
@@ -653,60 +585,3 @@ def test_property_whole_prompt_never_adds_to_an_accepting_word_window(
         assert mixed.accepted == base.accepted
         assert mixed.vetoed == base.vetoed
 
-
-_FLAGS = st.sampled_from(((False, False), (True, False), (False, True), (True, True)))
-
-
-@given(
-    _FLAGS,
-    st.sampled_from(("words", "characters", "whole")),
-    st.sampled_from((None, "not_run", "passed", "failed")),
-)
-def test_property_a_flagged_mention_window_accepts_only_with_a_passed_check(
-    flags: tuple[bool, bool], kind: str, check: str | None
-) -> None:
-    ambiguous, unverifiable = flags
-    window = MentionWindow(
-        0,
-        6,
-        "non la",
-        "non la",
-        kind,
-        2,
-        unverifiable,
-        ambiguous,
-    )
-    flagged = ambiguous or unverifiable
-    candidates = (_candidate("non_la", 0.95),)
-    if flagged != (check is not None):
-        with pytest.raises(ValueError):
-            window_evidence(window, candidates, negation_check=check)
-        return
-    evidence = window_evidence(window, candidates, negation_check=check)
-    assert bool(_decide(evidence).accepted) == (not flagged or check == "passed")
-
-
-def test_unverifiable_script_window_is_never_accepted_without_a_passed_check() -> None:
-    plan = word_windows(
-        normalize_query("ao dai ชุดไทย"),
-        max_words=4,
-        max_unspaced_characters=6,
-        max_windows=256,
-        include_whole_prompt=True,
-        uncovered_script_negation="keep_flagged",
-        negation_scope="phrase_v1",
-        unaccented_cue_spans="exclude",
-    )
-    flagged = [window for window in plan.windows if window.negation_unverifiable]
-    assert {window.kind for window in flagged} >= {"words", "whole"}
-    candidates = (_candidate("non_la", 0.95),)
-    for window in flagged:
-        with pytest.raises(ValueError):
-            window_evidence(window, candidates, negation_check=None)
-        for check in ("not_run", "failed"):
-            evidence = window_evidence(window, candidates, negation_check=check)
-            decision = _decide(evidence)
-            assert decision.accepted == ()
-            assert decision.no_concept_reason == NEGATION_CHECK_NOT_PASSED
-        passed = window_evidence(window, candidates, negation_check="passed")
-        assert _accepted(_decide(passed)) == ["non_la"]

@@ -347,23 +347,19 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     ),
     (
         "concept_retrieval_contracts.ConceptRetrievalRequest",
-        "per-request wire record of the concept-retrieval-v1 route, not profile settings",
+        "per-request wire record of the concept-retrieval-v2 route, not profile settings",
     ),
     (
         "concept_retrieval_contracts.ConceptRetrievalResponse",
-        "per-request wire record of the concept-retrieval-v1 answer, not profile settings",
+        "per-request wire record of the concept-retrieval-v2 answer, not profile settings",
     ),
     (
         "concept_retrieval_contracts.ConceptEvidenceWire",
-        "wire record of one retrieved concept inside the concept-retrieval-v1 answer",
+        "wire record of one retrieved concept inside the concept-retrieval-v2 answer",
     ),
     (
         "concept_retrieval_contracts.ConceptRetrievalIdentity",
-        "wire record of the snapshot and model identity inside the concept-retrieval-v1 answer",
-    ),
-    (
-        "concept_retrieval_contracts.WithheldWire",
-        "wire record of one withheld candidate inside the concept-retrieval-v1 answer",
+        "wire record of the snapshot and model identity inside the concept-retrieval-v2 answer",
     ),
     (
         "evaluation case manifests (tests/evaluation, runs/)",
@@ -397,12 +393,6 @@ _TEST_UI = (
 )
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
-    (
-        "image_references",
-        "T-LANG-MODEL-FIRST B2 (decision 589): reader 2 and the machine checks of a model-stated "
-        "image number; their served consumers (the enhancer gate, the correction-side reference "
-        "authority) are a later batch, so no entry point imports it yet",
-    ),
     ("correction_http_client", _TEST_UI + " (its edit client)"),
     ("test_ui", _TEST_UI),
     ("test_ui.app", _TEST_UI),
@@ -738,7 +728,21 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
                 "reference_verify_primary",
                 "model_memory_confirm",
                 "sam_concept",
+                "reader",
             )
+        ),
+    ),
+    *_mapping(
+        "claude_settings.py",
+        "ClaudeRoleSettings.allows",
+        (
+            "decision 589: the role switch is read by role name (getattr(self, role)) by "
+            "ClaudeStageClient before any reservation and by the audit and reader context "
+            "factories; the audit and the reader roles have no other runtime read"
+        ),
+        (
+            "claude_settings.ClaudeRoleSettings.audit",
+            "claude_settings.ClaudeRoleSettings.reader",
         ),
     ),
     *_mapping(
@@ -761,6 +765,7 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         (
             "claude_settings.ClaudeRoleLimits.audit",
             "claude_settings.ClaudeRoleLimits.planner",
+            "claude_settings.ClaudeRoleLimits.reader",
             "claude_settings.ClaudeRoleLimits.verification",
         ),
     ),

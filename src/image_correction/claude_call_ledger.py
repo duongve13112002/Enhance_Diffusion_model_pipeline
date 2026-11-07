@@ -440,6 +440,11 @@ class ClaudeCallLedger:
                 "sqlite_accepted_risk",
             }
         )
+        if value["role_limits"]["reader"] == 0:
+            # No reader window: the hash is the one a ledger opened before the reader role holds,
+            # so an existing window keeps opening. A reader window (any other value) is hashed, so
+            # such a profile refuses a ledger that never had it and needs a fresh path.
+            del value["role_limits"]["reader"]
         return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
     @contextmanager

@@ -408,6 +408,31 @@ def record_sha256(record: BaseModel) -> str:
     return hashlib.sha256(_canonical(record.model_dump(mode="json"))).hexdigest()
 
 
+def verbatim_concept(*, job_id: str, entity: str, languages: frozenset[str]) -> SamConceptRecord:
+    """The concept record of a claim read in exactly English: the ENTITY text itself, no call.
+
+    The one implementation of the verbatim branch (``english_concept`` calls it); a claim of any
+    other language set has no verbatim concept and is refused here.
+    """
+
+    if concept_source(languages) != "verbatim_en":
+        raise ValueError("only a claim read in exactly English has a verbatim concept")
+    phrase = concept_phrase(entity)
+    return SamConceptRecord(
+        schema_version=SAM_CONCEPT_SCHEMA,
+        job_id=job_id,
+        entity_text=entity,
+        languages=tuple(sorted(languages)),
+        concept_source="verbatim_en",
+        phrase=phrase,
+        refusal=None if phrase is not None else "sam_concept_phrase_refused",
+        prompt_revision=None,
+        prompt_sha256=None,
+        vlm_identity_sha256=None,
+        response_sha256=None,
+    )
+
+
 def english_concept(
     *,
     job_id: str,
@@ -431,6 +456,8 @@ def english_concept(
     from image_correction.qwen_client import QwenClientError
 
     source = concept_source(languages)
+    if source == "verbatim_en":
+        return verbatim_concept(job_id=job_id, entity=entity, languages=languages)
     common: dict[str, Any] = {
         "schema_version": SAM_CONCEPT_SCHEMA,
         "job_id": job_id,
@@ -438,17 +465,6 @@ def english_concept(
         "languages": tuple(sorted(languages)),
         "concept_source": source,
     }
-    if source == "verbatim_en":
-        phrase = concept_phrase(entity)
-        return SamConceptRecord(
-            **common,
-            phrase=phrase,
-            refusal=None if phrase is not None else "sam_concept_phrase_refused",
-            prompt_revision=None,
-            prompt_sha256=None,
-            vlm_identity_sha256=None,
-            response_sha256=None,
-        )
     call: dict[str, Any] = {
         "prompt_revision": SAM_CONCEPT_REVISION,
         "prompt_sha256": concept_prompt_sha256(),
@@ -812,4 +828,5 @@ __all__ = [
     "response_sha256",
     "sam_count",
     "sam_reading",
+    "verbatim_concept",
 ]

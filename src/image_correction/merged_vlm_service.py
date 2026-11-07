@@ -189,7 +189,11 @@ class MergedConceptSource(Protocol):
     ) -> ConceptInputs: ...
 
     def generation_inputs(
-        self, *, bundle: GenerationReferenceBundle, concepts: Sequence[RetrievedConcept]
+        self,
+        *,
+        bundle: GenerationReferenceBundle,
+        concepts: Sequence[RetrievedConcept],
+        ledger: RequirementLedger,
     ) -> ConceptInputs: ...
 
 

@@ -325,7 +325,11 @@ class ConceptSourceDouble:
         return ConceptInputs(ConceptBinding(dict(self.edit_binding(ledger))), dict(self.rule_net))
 
     def generation_inputs(
-        self, *, bundle: GenerationReferenceBundle, concepts: Sequence[RetrievedConcept]
+        self,
+        *,
+        bundle: GenerationReferenceBundle,
+        concepts: Sequence[RetrievedConcept],
+        ledger: RequirementLedger,
     ) -> ConceptInputs:
         return ConceptInputs(
             ConceptBinding(dict(self.generation_binding(bundle))), dict(self.rule_net)
@@ -337,7 +341,6 @@ SUMMARY = RetrievalSummary(
     failure=None,
     identity={"snapshot_id": "snap-1"},
     sent=1,
-    withheld=2,
     seconds=0.5,
 )
 
@@ -347,7 +350,6 @@ UNBOUND = RetrievalSummary(
     failure="identity_unbound",
     identity=None,
     sent=0,
-    withheld=0,
     seconds=0.0,
 )
 

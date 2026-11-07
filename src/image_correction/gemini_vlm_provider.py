@@ -375,6 +375,12 @@ class GeminiVlmProvider:
         )
 
     @property
+    def stage(self) -> str:
+        """The Gemini window stage this provider's calls are booked under."""
+
+        return self._stage
+
+    @property
     def job_mode(self) -> str:
         """The manifest job mode of a single-mode stage (``edit`` for the edit stages).
 

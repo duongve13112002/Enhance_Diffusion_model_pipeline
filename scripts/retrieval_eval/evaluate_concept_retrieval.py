@@ -51,16 +51,12 @@ from typing import TYPE_CHECKING, Any
 
 from image_correction.concept_window_stage import (
     LEXICAL_INPUTS,
-    NEGATION_POLICIES,
-    NEGATION_SCOPES,
     STAGES,
-    UNACCENTED_CUE_POLICIES,
     LexicalInput,
     WindowBest,
     WindowSettings,
     accept,
     check_channel_weights,
-    flagged_lexical_texts,
     fused_group_top,
     lexical_texts,
     plan_windows,
@@ -199,19 +195,13 @@ def _window_settings(arguments: argparse.Namespace) -> WindowSettings | None:
         arguments.window_max_unspaced_characters,
         arguments.max_windows_per_prompt,
         arguments.include_whole_prompt,
-        arguments.negation_scope,
-        arguments.unaccented_cue_spans,
     )
     if all(value is None for value in values):
         return None
     if any(value is None for value in values):
         raise EvaluationError(
-            "--window-max-words, --window-max-unspaced-characters, --max-windows-per-prompt, "
-            "--include-whole-prompt, --negation-scope and --unaccented-cue-spans go together"
-        )
-    if arguments.unaccented_cue_spans == "keep_flagged" and arguments.negation_scope != "phrase_v1":
-        raise EvaluationError(
-            "--unaccented-cue-spans keep_flagged needs --negation-scope phrase_v1"
+            "--window-max-words, --window-max-unspaced-characters, --max-windows-per-prompt "
+            "and --include-whole-prompt go together"
         )
     return WindowSettings(*values)
 
@@ -1092,14 +1082,14 @@ async def _score_windows(
     deadline_seconds: float,
     lexical_input: LexicalInput,
     restored_plans: Mapping[str, Any],
-) -> list[tuple[Query, WindowBest, WindowBest, WindowBest | None, dict[str, float], float]]:
-    """Bulk scores per query: plain, rule-6 flagged and restored-prompt windows apart, plus
-    the whole prompt's cosines; each sampled text is also scored by production and compared."""
+) -> list[tuple[Query, WindowBest, WindowBest | None, dict[str, float], float]]:
+    """Bulk scores per query: plain and restored-prompt windows apart, plus the whole
+    prompt's cosines; each sampled text is also scored by production and compared."""
 
     from .vectors import read_vector
 
     sampled = check.sample(
-        [w.text for plan in plans.values() for w in plan.windows + plan.ambiguous_windows]
+        [w.text for plan in plans.values() for w in plan.windows]
         + [w.text for plan in restored_plans.values() for w in plan.windows]
     )
 
@@ -1133,10 +1123,6 @@ async def _score_windows(
         best, checking = await best_of(
             [window.text for window in plan.windows], lexical_texts(plan, lexical_input)
         )
-        flagged, flagged_checking = await best_of(
-            [window.text for window in plan.ambiguous_windows],
-            flagged_lexical_texts(plan, lexical_input),
-        )
         restored: WindowBest | None = None
         restored_checking = 0.0
         restored_plan = restored_plans.get(query.query_id)
@@ -1148,8 +1134,8 @@ async def _score_windows(
         whole_vector = read_vector(scoring.vectors_root, scoring.query_identity, query.text)
         whole = scorer.whole_cosines(whole_vector)
         # The latency covers the bulk scoring only, not the production comparison.
-        latency = time.perf_counter() - started - checking - flagged_checking - restored_checking
-        scored.append((query, best, flagged, restored, whole, latency))
+        latency = time.perf_counter() - started - checking - restored_checking
+        scored.append((query, best, restored, whole, latency))
     if sampled:
         raise EvaluationError("some sampled window texts were never checked against production")
     return scored
@@ -1177,10 +1163,7 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
     if acceptance.query_identity != asdict(scoring.query_identity):
         raise EvaluationError("the acceptance profile was fitted with another query identity")
     floors = acceptance.floors.model_dump()
-    plans = {
-        query.query_id: plan_windows(query.text, windows, arguments.uncovered_script_negation)
-        for query in scoring.queries
-    }
+    plans = {query.query_id: plan_windows(query.text, windows) for query in scoring.queries}
     restorations: dict[str, dict[str, Any]] = {}
     restorations_report_sha: str | None = None
     restorer = _consumer_restorer(arguments, scoring.root)
@@ -1197,13 +1180,11 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
         )
     # Lever (c): a restored prompt is planned like a prompt; only its plain windows are read.
     restored_plans = {
-        query_id: plan_windows(row["restored_text"], windows, arguments.uncovered_script_negation)
+        query_id: plan_windows(row["restored_text"], windows)
         for query_id, row in restorations.items()
         if row["status"] == "restored"
     }
-    all_texts = {
-        window.text for plan in plans.values() for window in plan.windows + plan.ambiguous_windows
-    }
+    all_texts = {window.text for plan in plans.values() for window in plan.windows}
     all_texts |= {window.text for plan in restored_plans.values() for window in plan.windows}
     all_texts |= {query.text for query in scoring.queries}
     # Every vector must be cached before the snapshot exists (the read is discarded).
@@ -1228,8 +1209,7 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
     keep = max(scoring.ks)
 
     def added_top(extra: WindowBest) -> list[dict[str, Any]]:
-        # Rule 6 and lever (c): candidates of windows kept apart, never merged into the
-        # plain stages.
+        # Lever (c): candidates of windows kept apart, never merged into the plain stages.
         return fused_group_top(
             extra,
             per_channel_limit=arguments.per_channel_limit,
@@ -1238,7 +1218,7 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
             keep=keep,
         )
 
-    for query, best, flagged, restored, whole, latency in scored:
+    for query, best, restored, whole, latency in scored:
         plan = plans[query.query_id]
         rankings = stage_rankings(
             best,
@@ -1246,7 +1226,6 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
             rrf_k=arguments.rrf_k,
             channel_weights=weights,
         )
-        flagged_top = added_top(flagged)
         restored_top = [] if restored is None else added_top(restored)
         whole_top = [
             {"concept_id": concept, "whole_cosine": whole[concept]}
@@ -1282,10 +1261,6 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
             ]
             row["windows"] = len(plan.windows)
             row["mention_refusal"] = plan.refusal
-            row["excluded_spans"] = [span.reason for span in plan.excluded]
-            row["flagged_windows"] = len(plan.ambiguous_windows)
-            row["ambiguous_spans"] = [span.reason for span in plan.ambiguous]
-            row["flagged_top"] = flagged_top
             row["whole_top"] = whole_top
             # None: the restorations run did not select this query (or none was given).
             row["restoration"] = None if restoration is None else restoration["status"]
@@ -1317,9 +1292,6 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
             "window_max_unspaced_characters": windows.max_unspaced_characters,
             "max_windows_per_prompt": windows.max_windows,
             "include_whole_prompt": windows.include_whole_prompt,
-            "negation_scope": windows.negation_scope,
-            "unaccented_cue_spans": windows.unaccented_cue_spans,
-            "uncovered_script_negation": arguments.uncovered_script_negation,
             "per_channel_limit": arguments.per_channel_limit,
             "fusion_algorithm": "rrf_v1",
             "rrf_k": arguments.rrf_k,
@@ -1340,19 +1312,6 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
         "unique_texts": len({w.text for plan in plans.values() for w in plan.windows}),
         "mention_refusals": dict(
             sorted(Counter(plan.refusal for plan in plans.values() if plan.refusal).items())
-        ),
-        "excluded_spans": dict(
-            sorted(
-                Counter(span.reason for plan in plans.values() for span in plan.excluded).items()
-            )
-        ),
-        "flagged_unique_texts": len(
-            {w.text for plan in plans.values() for w in plan.ambiguous_windows}
-        ),
-        "ambiguous_spans": dict(
-            sorted(
-                Counter(span.reason for plan in plans.values() for span in plan.ambiguous).items()
-            )
         ),
     }
     report["description_overlap_flagged"] = _overlap_flagged(
@@ -1470,11 +1429,6 @@ def _window_arguments(parser: argparse.ArgumentParser, *, required: bool) -> Non
     parser.add_argument("--window-max-unspaced-characters", type=_positive_int, required=required)
     parser.add_argument("--max-windows-per-prompt", type=_positive_int, required=required)
     parser.add_argument("--include-whole-prompt", type=_boolean, required=required)
-    parser.add_argument("--negation-scope", choices=NEGATION_SCOPES, required=required)
-    # Rule 6 of ``concept_mentions``: keep_flagged scores ambiguous unaccented-cue scopes apart.
-    parser.add_argument(
-        "--unaccented-cue-spans", choices=UNACCENTED_CUE_POLICIES, required=required
-    )
 
 
 def _scoring_arguments(parser: argparse.ArgumentParser) -> None:
@@ -1552,7 +1506,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _scoring_arguments(windows)
     _window_arguments(windows, required=True)
-    windows.add_argument("--uncovered-script-negation", choices=NEGATION_POLICIES, required=True)
     windows.add_argument("--per-channel-limit", type=_positive_int, required=True)
     windows.add_argument("--rrf-k", type=_positive_int, required=True)
     # A weight of 0 switches its channel off; at least one must be positive.

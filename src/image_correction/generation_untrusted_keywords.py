@@ -4,13 +4,13 @@ User flow: the planner (2B or Haiku) failed to give a COMPLETE, TRUSTED ledger, 
 references of the prompt's concepts are still wanted ("references 0 = pipeline bug", S25). The
 job stays ``unverified``: this module only decides WHICH prompt text is searched, never a pass.
 
-1. Segments: the ``word_windows_v1`` plan of the raw prompt (``concept_mentions``) removes the
-   scopes the denial-cue tables prove negated and refuses a prompt over ``windows.max_windows``.
-   Each kept segment (a maximal span between those scopes) is one keyword whose query is the
-   segment text, so the hybrid retriever (BM25 and dense) reads the user's own words.
-2. Surface rules: ``generation_keyword_gate.surface_refusal`` (denial cue, control character,
-   compatibility form, length, one admitted script). No numeral, image-noun or deixis rule: those
-   are proven from a trusted ledger, which is absent here.
+1. Segments: the ``word_windows_v1`` plan of the raw prompt (``concept_mentions``) refuses a
+   prompt over ``windows.max_windows``. Each clause segment is one keyword whose query is the
+   segment text, so the hybrid retriever (BM25 and dense) reads the user's own words. No word
+   list cuts a negated scope (decisions 576, 577).
+2. Surface rules: ``generation_keyword_gate.surface_refusal`` (control character, compatibility
+   form, length, one admitted script). No numeral, image-noun or deixis rule: those are proven
+   from a trusted ledger, which is absent here.
 3. Roster subject: the segment's words minus any number word or digit, so the roster never
    states a count nobody proved; the result must pass ``generation_subject_is_safe``, else the
    keyword is ``query_unsupported`` (capped, never sent).
@@ -18,16 +18,14 @@ job stays ``unverified``: this module only decides WHICH prompt text is searched
    ``unknown`` per segment. Only ``affirmed`` is requested; ``negated`` always excludes; an
    ``unknown`` verdict, a failed call or an invalid reply follows ``unknown_policy`` (``exclude``
    retrieves nothing and caps ``negation_scope_unproven``). This is the model-based line for
-   every script the cue tables do not cover (S27); it adds no language rule. A segment in a
-   sentence that holds a cue-excluded span is negation-exposed (it may continue the negated
-   list: "no scallions, onions, or lime"): the judge is told so, and for it ``unknown`` or a
-   failed call excludes under every policy.
+   every script (S27); it adds no language rule. Every segment is negation-exposed (it may
+   continue a negated list: "no scallions, onions, or lime"): the judge is told so, and for
+   every segment ``unknown`` or a failed call excludes under every policy.
 
 Fail-closed invariant (an allowlist): a segment is requested only when ALL hold: the untrusted
-path is ``on``; the prompt is within the window limit; the segment lies outside every cue-proven
-negated scope; it passes the surface rules and the subject cleaning; and, under ``exclude``, one
-strictly valid, digest-bound judge reply affirmed it. The module is never imported by
-``config.py`` (evidence hash scopes).
+path is ``on``; the prompt is within the window limit; it passes the surface rules and the
+subject cleaning; and one strictly valid, digest-bound judge reply affirmed it. The module is
+never imported by ``config.py`` (evidence hash scopes).
 """
 
 from __future__ import annotations
@@ -39,13 +37,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
-from image_correction.concept_mentions import (
-    NEGATION_UNVERIFIABLE_SCRIPT,
-    WINDOW_LIMIT_EXCEEDED,
-    MentionPlan,
-    normalize_query,
-    word_windows,
-)
+from image_correction.concept_mentions import WINDOW_LIMIT_EXCEEDED, normalize_query, word_windows
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import GenerationRetrievalSettings
 from image_correction.generation_keyword_gate import (
@@ -74,7 +66,6 @@ LEDGER_MODE: Final = "untrusted_prompt_segments"
 # (job.json ``retrieval.keyword_judge.ledger_mode``).
 TRUSTED_JUDGE_MODE: Final = "trusted_keyword_judge"
 # Protocol-bound reason codes of the excluded and refusal records.
-NEGATED_SCOPE_EXCLUDED_REASON: Final = "negated_scope_excluded"
 NEGATED_BY_JUDGE: Final = "negated_by_judge"
 NEGATION_SCOPE_UNPROVEN: Final = "negation_scope_unproven"
 DUPLICATE_SEGMENT: Final = "duplicate_segment"
@@ -117,11 +108,6 @@ JUDGE_VERDICTS: Final = ("affirmed", "negated", "unknown")
 # Protocol-bound: the marks a roster-subject word may hold besides letters (hyphen, apostrophe,
 # right single quotation mark).
 _WORD_JOINERS: Final = "-'" + chr(0x2019)
-# Protocol-bound: the punctuation that ends a sentence (not a word list); every segment of a
-# sentence holding a negation cue shares that cue's list, so it is negation-exposed.
-_SENTENCE_ENDS: Final = frozenset(".!?\n") | frozenset(
-    chr(code) for code in (0x2028, 0x2029, 0x3002, 0xFF01, 0xFF1F, 0x2026)
-)
 # Safety-bound: a judge reply larger than this is invalid, never parsed.
 _MAX_REPLY_BYTES: Final = 262_144
 
@@ -137,7 +123,7 @@ class UntrustedRetrievalPlan:
 
     keyword_set: GenerationKeywordSet
     refusal: str | None = None
-    # Keyword ids of segments in a sentence that holds a negation cue (module rule 4).
+    # Keyword ids the judge must affirm under every unknown policy: every segment (rule 4).
     exposed: frozenset[str] = frozenset()
 
 
@@ -170,12 +156,8 @@ def build_untrusted_plan(
         max_unspaced_characters=windows.max_unspaced_characters,
         max_windows=windows.max_windows,
         include_whole_prompt=windows.include_whole_prompt,
-        uncovered_script_negation=windows.uncovered_script_negation,
-        negation_scope=windows.negation_scope,
-        unaccented_cue_spans=windows.unaccented_cue_spans,
     )
-    excluded = _excluded_spans(plan)
-    exposed_sentences = {_sentence(plan.query.text, span.start) for span in plan.excluded}
+    excluded: list[GenerationExcludedRecord] = []
     gate = keyword_gate(settings)
     keywords: list[GenerationKeyword] = []
     exposed: set[str] = set()
@@ -209,8 +191,9 @@ def build_untrusted_plan(
         seen.add(key)
         if status == "request":
             requested += 1
-        if _sentence(plan.query.text, start) in exposed_sentences:
-            exposed.add(f"G{len(keywords) + 1}")
+        # No word list reads a negation (decisions 576, 577): every segment is exposed to the
+        # judge, which must affirm it under every unknown policy.
+        exposed.add(f"G{len(keywords) + 1}")
         keywords.append(
             GenerationKeyword(
                 keyword_id=f"G{len(keywords) + 1}",
@@ -236,33 +219,6 @@ def build_untrusted_plan(
     )
     refusal = PROMPT_WINDOW_LIMIT if plan.refusal == WINDOW_LIMIT_EXCEEDED else None
     return UntrustedRetrievalPlan(keyword_set, refusal, frozenset(exposed))
-
-
-def _sentence(text: str, position: int) -> int:
-    """The index of the sentence holding ``position``: the sentence ends before it, counted."""
-
-    return sum(1 for character in text[:position] if character in _SENTENCE_ENDS)
-
-
-def _excluded_spans(plan: MentionPlan) -> list[GenerationExcludedRecord]:
-    """One record per cue-proven negated scope or unverifiable clause the plan left out."""
-
-    records: list[GenerationExcludedRecord] = []
-    for span in plan.excluded:
-        # A clause in a script the cue tables cannot read is unproven (capped), not negated.
-        reason = (
-            NEGATION_SCOPE_UNPROVEN
-            if span.reason == NEGATION_UNVERIFIABLE_SCRIPT
-            else NEGATED_SCOPE_EXCLUDED_REASON
-        )
-        records.append(
-            GenerationExcludedRecord(
-                source="original",
-                ledger_requirement_id=f"span-{span.start}-{span.end}",
-                reason=reason,
-            )
-        )
-    return records
 
 
 def _subject(query: str) -> str | None:

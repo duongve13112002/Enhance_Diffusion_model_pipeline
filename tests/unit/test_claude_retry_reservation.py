@@ -190,14 +190,14 @@ def test_an_evaluation_reservation_weighs_attempts_against_its_caps(
         )
 
     # The total cap alone refuses: another role's calls fill it.
-    limits = {"planner": 3, "audit": 3, "verification": 3}
+    limits = {"planner": 3, "audit": 3, "verification": 3, "reader": 0}
     total = ledger_at(project_tmp, Clock(at(10)), max_successful_calls=3, role_limits=limits)
     evaluate(total, "e1", "planner", 2)
     with pytest.raises(ClaudeBudgetExhaustedError):
         evaluate(total, "e2", "audit", 2)
     evaluate(total, "e3", "audit", 1)
     # The role cap alone refuses: the total has room.
-    wide = {"planner": 3, "audit": 6, "verification": 6}
+    wide = {"planner": 3, "audit": 6, "verification": 6, "reader": 0}
     role = ledger_at(project_tmp / "role", Clock(at(10)), max_successful_calls=6, role_limits=wide)
     evaluate(role, "p1", "planner", 2)
     with pytest.raises(ClaudeBudgetExhaustedError):

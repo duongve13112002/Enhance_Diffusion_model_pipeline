@@ -9,6 +9,10 @@ values) are recorded in the output, not hidden here. Run with the project ``.ven
 
     python tests/fixtures/lmf1/list_baseline.py <project_root> <output.json>
 
+Historical (G5g): the script runs only at head c0a6e701. Later heads delete the lists it calls
+(``negation_checks``, the cue-table window keys, ``enhancer_image_indexes``), so it is not
+runnable there; ``baseline_c0a6e701.json`` is the frozen evidence it wrote and stays as is.
+
 The count bound-entity is the last space-separated token of the count text (the whole text minus
 the quote for unspaced scripts): a stated heuristic, because the baseline has no ledger.
 """

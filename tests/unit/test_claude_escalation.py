@@ -785,7 +785,7 @@ def test_call_counts_have_no_source_ceiling() -> None:
     raw["ledger"].update(
         max_successful_calls=500,
         max_api_errors=90,
-        role_limits={"planner": 500, "audit": 400, "verification": 300},
+        role_limits={"planner": 500, "audit": 400, "verification": 300, "reader": 0},
     )
     configured = ClaudeSettings.model_validate(raw)
     assert configured.escalation.budget.max_calls_per_job == 40

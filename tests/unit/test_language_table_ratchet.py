@@ -21,9 +21,11 @@ REGISTRY = ROOT / "tests" / "fixtures" / "language_table_registry.json"
 # The ceilings: the counts at the end of S2 (c0a6e701 plus this task). They may only be LOWERED,
 # in the change that deletes the lists (S4); a raise is refused below and needs the user.
 # G1 (reviewed authority) deleted 4 lists / 72 entries: 93 -> 89, 2060 -> 1988.
-# B6 (the enhancer states its image references) deleted 3 lists / 34 entries: 89 -> 86, 1988 -> 1954.
-MAX_LANGUAGE_LISTS = 86
-MAX_LANGUAGE_ENTRIES = 1954
+# B6 (the enhancer states its image references) deleted 3 lists / 34 entries:
+# 89 -> 86, 1988 -> 1954.
+# G5g (negation-blind concept route) deleted 10 lists / 221 entries: 86 -> 76, 1954 -> 1733.
+MAX_LANGUAGE_LISTS = 76
+MAX_LANGUAGE_ENTRIES = 1733
 JUSTIFIED = {"protocol-bound", "artifact-bound", "safety-bound", "non-language"}
 RESIDUAL_PREFIX = "residual-"
 

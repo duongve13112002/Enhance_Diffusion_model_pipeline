@@ -322,6 +322,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "count_numerals.py",
     "language_tables.py",
     "count_observation.py",
+    # G2d: the checked count readings the edit path carries in its evidence.
+    "count_reading_carrier.py",
     # R3-COUNT-REMOVE: the automatic REMOVE-k selection task and binding (decision 295 F2).
     "count_removal.py",
     # R3-METHOD-METRICS: the relative COUNT SAM source count and cross-check (decision 304).
@@ -367,6 +369,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "merged_vlm_service.py",
     # R3-CONCEPT-WIRING: the product concept source and the retrieval stack the gate and the
     # merged edit step import.
+    "concept_authority.py",
     "concept_catalog.py",
     "concept_model_pool.py",
     "concept_pool_binding.py",
@@ -386,7 +389,6 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "diacritics_restoration.py",
     "diacritics_restorer_backend.py",
     "merged_concept_source.py",
-    "negation_checks.py",
     "pool_member_resources.py",
     "qwen_reranker_artifacts.py",
     "qwen_reranker_backend.py",

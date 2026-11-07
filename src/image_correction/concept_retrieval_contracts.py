@@ -1,17 +1,16 @@
-"""Wire contract ``concept-retrieval-v1`` of the knowledge service's concept route (C2).
+"""Wire contract ``concept-retrieval-v2`` of the knowledge service's concept route (C2).
 
-The route turns one original prompt into the retrieved concepts the merged VLM judges. The
-response models the whole evidence of each concept (origin, negation-check verdict, rank,
-reranker score, raw cosine, mention spans and the catalogue's asset ids) and the identity of
-everything that produced it (catalogue, embedder, reranker, restorer and profile digests), so the
-client can bind a record to the exact retrieval. Vectors never travel.
+The route turns one original prompt into the retrieved concepts the merged VLM judges. It is
+negation-blind (decisions 576, 577): it reads no cue and states no polarity, so a negated concept
+may be retrieved; the client decides after the merged call, from the model's verdict and the
+checked ledger (``merged_concept_source``). The response models the whole evidence of each concept
+(origin, rank, reranker score, raw cosine, mention spans and the catalogue's asset ids) and the
+identity of everything that produced it (catalogue, embedder, reranker, restorer and profile
+digests), so the client can bind a record to the exact retrieval. Vectors never travel.
 
 Every model is strict and refuses unknown fields. The cross-field rules below are the invariants
-the client re-checks, so a lying or buggy peer cannot make a concept look bound or checked:
+the client re-checks, so a lying or buggy peer cannot make a concept look bound:
 
-* an added candidate (``flagged_only``, ``whole_only``, ``restored_only``) carries a check of its
-  own origin and is sent only when that check ``passed`` or ``failed`` (a ``not_run`` candidate is
-  withheld and appears only in ``withheld``); a plain candidate needs no check;
 * a candidate without a source span (``whole_only``, ``restored_only``) has no mention spans, so
   it stays unbound (decision 407 Q4);
 * a failed retrieval returns no concepts and names its closed failure code.
@@ -38,7 +37,7 @@ from image_correction.concept_pool_stack import ADDED_ORIGINS, PLAIN
 from image_correction.references import MAX_CONCEPT_DESCRIPTION_CHARACTERS
 
 # Protocol-bound wire version of request and response.
-CONCEPT_RETRIEVAL_CONTRACT_VERSION: Final = "concept-retrieval-v1"
+CONCEPT_RETRIEVAL_CONTRACT_VERSION: Final = "concept-retrieval-v2"
 # Protocol-bound: the original prompt envelope holds at most this many characters; the profile's
 # own ``max_prompt_characters`` refuses earlier.
 MAX_WIRE_TEXT_CHARACTERS: Final = 65_536
@@ -52,11 +51,10 @@ _CONCEPT_ID = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 _ASSET_ID = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 _SHA256 = r"^[0-9a-f]{64}$"
 
-Origin = Literal["plain", "flagged_only", "whole_only", "restored_only"]
-SentCheck = Literal["passed", "failed", "not_required"]
+Origin = Literal["plain", "whole_only", "restored_only"]
 ORIGINS: Final[tuple[str, ...]] = (PLAIN, *ADDED_ORIGINS)
 # Protocol-bound: the origins whose candidates have a window of the original prompt.
-SPAN_ORIGINS: Final = frozenset({PLAIN, "flagged_only"})
+SPAN_ORIGINS: Final = frozenset({PLAIN})
 
 # Protocol-bound closed failure codes of a retrieval that produced no concepts.
 RETRIEVAL_FAILURES: Final[tuple[str, ...]] = (
@@ -92,7 +90,7 @@ class WireModel(BaseModel):
 
 
 class ConceptRetrievalRequest(WireModel):
-    contract_version: Literal["concept-retrieval-v1"]
+    contract_version: Literal["concept-retrieval-v2"]
     job_id: Annotated[StrictStr, Field(pattern=_JOB_ID)]
     text: Annotated[StrictStr, Field(min_length=1, max_length=MAX_WIRE_TEXT_CHARACTERS)]
 
@@ -135,7 +133,6 @@ class ConceptEvidenceWire(WireModel):
     name: Annotated[StrictStr, Field(min_length=1, max_length=MAX_WIRE_NAME_CHARACTERS)]
     description: Annotated[StrictStr, Field(max_length=MAX_CONCEPT_DESCRIPTION_CHARACTERS)]
     origin: Origin
-    check: SentCheck
     rank: Annotated[StrictInt, Field(ge=1)]
     rerank_probability: StrictFloat
     raw_cosine: Annotated[StrictFloat, Field(ge=-1.0, le=1.0)]
@@ -149,20 +146,11 @@ class ConceptEvidenceWire(WireModel):
     def check_evidence(self) -> Self:
         if not (math.isfinite(self.rerank_probability) and math.isfinite(self.raw_cosine)):
             raise ValueError("scores must be finite")
-        if (self.origin == PLAIN) != (self.check == "not_required"):
-            raise ValueError("only a plain candidate needs no check")
         if self.origin not in SPAN_ORIGINS and self.mention_spans:
             raise ValueError("a candidate without a source window has no mention span")
         if len(set(self.asset_ids)) != len(self.asset_ids):
             raise ValueError("asset ids must be unique")
         return self
-
-
-class WithheldWire(WireModel):
-    """A candidate whose negation check did not run: traced, never sent."""
-
-    concept_id: Annotated[StrictStr, Field(pattern=_CONCEPT_ID)]
-    origin: Literal["flagged_only", "whole_only", "restored_only"]
 
 
 class ConceptRetrievalIdentity(WireModel):
@@ -175,14 +163,13 @@ class ConceptRetrievalIdentity(WireModel):
 
 
 class ConceptRetrievalResponse(WireModel):
-    contract_version: Literal["concept-retrieval-v1"]
+    contract_version: Literal["concept-retrieval-v2"]
     job_id: Annotated[StrictStr, Field(pattern=_JOB_ID)]
     request_sha256: Annotated[StrictStr, Field(pattern=_SHA256)]
     status: Literal["ok", "failed"]
     failure: RetrievalFailure | None
     identity: ConceptRetrievalIdentity | None
     concepts: Annotated[tuple[ConceptEvidenceWire, ...], Field(max_length=256)]
-    withheld: Annotated[tuple[WithheldWire, ...], Field(max_length=256)]
     seconds: StrictFloat
 
     @model_validator(mode="after")
@@ -194,7 +181,7 @@ class ConceptRetrievalResponse(WireModel):
         if self.status == "ok":
             if self.identity is None:
                 raise ValueError("an ok response binds its identity")
-        elif self.concepts or self.withheld:
+        elif self.concepts:
             raise ValueError("a failed retrieval returns no concepts")
         ids = [item.concept_id for item in self.concepts]
         if len(set(ids)) != len(ids):
@@ -202,8 +189,6 @@ class ConceptRetrievalResponse(WireModel):
         ranks = [item.rank for item in self.concepts]
         if ranks != sorted(set(ranks)):
             raise ValueError("concepts are listed in strictly increasing rank")
-        if {item.concept_id for item in self.withheld} & set(ids):
-            raise ValueError("a withheld candidate is not also sent")
         return self
 
 
@@ -227,7 +212,6 @@ def failed_response(
             "failure": failure,
             "identity": None if identity is None else identity.model_dump(mode="python"),
             "concepts": (),
-            "withheld": (),
             "seconds": seconds,
         }
     )
@@ -259,7 +243,6 @@ __all__ = [
     "ConceptRetrievalRequest",
     "ConceptRetrievalResponse",
     "MentionSpanWire",
-    "WithheldWire",
     "canonical_response_bytes",
     "failed_response",
     "request_sha256",

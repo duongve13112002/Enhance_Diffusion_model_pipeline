@@ -275,6 +275,30 @@ def test_edit_rewrite_refuses_zero_width_bidi_tag_and_image_index_tokens(
     assert reply not in outcome.model_dump_json()
 
 
+@pytest.mark.parametrize(
+    "stated",
+    [
+        [{"index": 1, "quote": "entity"}],
+        [{"index": 2, "quote": "cat"}],
+        [{"index": 7, "quote": "không có trong văn bản"}],
+    ],
+)
+def test_a_rewrite_whose_reply_states_an_image_number_is_refused_in_any_wording(
+    tmp_path: Path, stated: list[dict[str, object]]
+) -> None:
+    # The reply equals the original, so only the model's own statement can refuse it; the quote
+    # is not judged here (a stated reference refuses like a tag does, in any language).
+    script = oracle({"cat_c": "wanted"}, prompt=ORIGINAL, image_references=stated)
+    gate, _ = gate_for(TransportDouble(default=script))
+
+    outcome = asyncio.run(gate.run(_invocation(tmp_path, ORIGINAL, PromptFormat.TAGS)))
+
+    evidence = outcome.merged_edit_rewrite
+    assert evidence is not None and evidence.status == NOT_ADMITTED
+    assert evidence.reason == REWRITE_IMAGE_INDEX
+    assert outcome.review_bundle is not None and outcome.review_bundle.edit_rewrite is None
+
+
 def test_a_tag_block_reply_never_becomes_a_prompt_at_all(tmp_path: Path) -> None:
     # The merged service's own envelope refuses it first: no prompt is produced, none is bound.
     outcome = run_gate(tmp_path, "entity:cat\U000e0041")

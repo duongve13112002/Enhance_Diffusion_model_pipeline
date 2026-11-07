@@ -15,7 +15,9 @@ call judged):
 * a merged row of the SAME concept decides (``wanted`` keeps; ``excluded`` and ``unclear`` drop);
 * a merged row of ANOTHER concept that also owns the record makes it ``ambiguous`` (dropped and
   capped);
-* with no merged row for the concept, the pick is the concept verdict for its own references.
+* with no merged row for the concept, the pick is the concept verdict for its own references;
+  the caller binds a pick only after the ledger's checked record proved its requirement positive
+  (``concept_authority.proven_positive_requirements``), so no pick is bound without a model reading.
 
 With no route-A row the functions here equal the merged rule exactly (``route_a=()`` is the old
 code path), so a job without route A keeps its bytes and digest.

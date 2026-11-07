@@ -1,4 +1,4 @@
-"""R3-CONCEPT-WIRING C2: the strict ``concept-retrieval-v1`` wire models and their invariants."""
+"""R3-CONCEPT-WIRING C2: the strict ``concept-retrieval-v2`` wire models and their invariants."""
 
 from __future__ import annotations
 
@@ -40,7 +40,6 @@ def evidence(**changes: Any) -> dict[str, Any]:
         "name": "pho",
         "description": "noodle soup",
         "origin": "plain",
-        "check": "not_required",
         "rank": 1,
         "rerank_probability": 0.9,
         "raw_cosine": 0.5,
@@ -59,7 +58,6 @@ def response(**changes: Any) -> dict[str, Any]:
         "failure": None,
         "identity": IDENTITY,
         "concepts": [evidence()],
-        "withheld": [],
         "seconds": 0.5,
     }
     return {**base, **changes}
@@ -67,7 +65,7 @@ def response(**changes: Any) -> dict[str, Any]:
 
 def request() -> ConceptRetrievalRequest:
     return ConceptRetrievalRequest(
-        contract_version="concept-retrieval-v1", job_id="job-1", text="bun bo hue"
+        contract_version="concept-retrieval-v2", job_id="job-1", text="bun bo hue"
     )
 
 
@@ -81,7 +79,7 @@ def test_a_well_formed_response_validates_and_round_trips_canonically() -> None:
 @pytest.mark.parametrize("model", [ConceptRetrievalRequest, ConceptRetrievalIdentity])
 def test_models_refuse_unknown_fields(model: Any) -> None:
     payload = (
-        {"contract_version": "concept-retrieval-v1", "job_id": "j", "text": "t"}
+        {"contract_version": "concept-retrieval-v2", "job_id": "j", "text": "t"}
         if model is ConceptRetrievalRequest
         else dict(IDENTITY)
     )
@@ -93,16 +91,15 @@ def test_a_response_refuses_unknown_fields_and_another_version() -> None:
     with pytest.raises(ValidationError):
         ConceptRetrievalResponse.model_validate(response(extra=1))
     with pytest.raises(ValidationError):
-        ConceptRetrievalResponse.model_validate(response(contract_version="concept-retrieval-v2"))
+        ConceptRetrievalResponse.model_validate(response(contract_version="concept-retrieval-v1"))
 
 
 @pytest.mark.parametrize(
     "changes",
     [
-        {"origin": "plain", "check": "passed"},
-        {"origin": "flagged_only", "check": "not_required"},
-        {"origin": "whole_only", "check": "passed"},
-        {"origin": "restored_only", "check": "failed"},
+        {"origin": "flagged_only"},
+        {"origin": "unknown"},
+        {"check": "passed"},
         {"rerank_probability": float("nan")},
         {"raw_cosine": 1.5},
         {"raw_cosine": float("inf")},
@@ -124,18 +121,17 @@ def test_an_evidence_entry_that_breaks_an_invariant_is_refused(changes: dict[str
 def test_an_origin_without_a_source_window_carries_no_span(origin: str) -> None:
     with pytest.raises(ValidationError):
         ConceptEvidenceWire.model_validate(
-            evidence(origin=origin, check="passed", mention_spans=[{"start": 0, "end": 2}])
+            evidence(origin=origin, mention_spans=[{"start": 0, "end": 2}])
         )
-    spanless = ConceptEvidenceWire.model_validate(
-        evidence(origin=origin, check="passed", mention_spans=[])
-    )
+    spanless = ConceptEvidenceWire.model_validate(evidence(origin=origin, mention_spans=[]))
     assert spanless.mention_spans == ()
 
 
-def test_a_flagged_candidate_keeps_its_spans_and_its_check() -> None:
-    flagged = ConceptEvidenceWire.model_validate(evidence(origin="flagged_only", check="failed"))
-    assert flagged.check == "failed"
-    assert flagged.mention_spans == (MentionSpanWire(start=0, end=3),)
+def test_a_plain_candidate_keeps_its_spans_and_carries_no_check_verdict() -> None:
+    plain = ConceptEvidenceWire.model_validate(evidence())
+    assert plain.mention_spans == (MentionSpanWire(start=0, end=3),)
+    assert "check" not in ConceptEvidenceWire.model_fields
+    assert "withheld" not in ConceptRetrievalResponse.model_fields
 
 
 @pytest.mark.parametrize(
@@ -149,8 +145,7 @@ def test_a_flagged_candidate_keeps_its_spans_and_its_check() -> None:
         {"concepts": [evidence(), evidence()]},
         {"concepts": [evidence(), evidence(concept_id="c-2", rank=1)]},
         {"concepts": [evidence(rank=2), evidence(concept_id="c-2", rank=1)]},
-        {"withheld": [{"concept_id": "c-1", "origin": "flagged_only"}]},
-        {"withheld": [{"concept_id": "c-9", "origin": "plain"}]},
+        {"withheld": []},
         {"request_sha256": "A" * 64},
         {"job_id": "bad job"},
     ],
@@ -206,11 +201,11 @@ def test_property_a_span_is_valid_exactly_when_it_is_non_empty(start: int, end: 
 
 def test_the_request_refuses_an_empty_text_a_bad_job_and_an_oversized_text() -> None:
     for payload in (
-        {"contract_version": "concept-retrieval-v1", "job_id": "j", "text": ""},
-        {"contract_version": "concept-retrieval-v1", "job_id": "a b", "text": "t"},
-        {"contract_version": "concept-retrieval-v1", "job_id": "j", "text": "x" * 65_537},
+        {"contract_version": "concept-retrieval-v2", "job_id": "j", "text": ""},
+        {"contract_version": "concept-retrieval-v2", "job_id": "a b", "text": "t"},
+        {"contract_version": "concept-retrieval-v2", "job_id": "j", "text": "x" * 65_537},
         {"contract_version": "concept-retrieval-v0", "job_id": "j", "text": "t"},
-        {"contract_version": "concept-retrieval-v1", "job_id": "j", "text": 7},
+        {"contract_version": "concept-retrieval-v2", "job_id": "j", "text": 7},
     ):
         with pytest.raises(ValidationError):
             ConceptRetrievalRequest.model_validate(payload)

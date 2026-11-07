@@ -29,6 +29,7 @@ def runtime_for(
     second: dict[str, Any] | None = None,
     image: dict[str, Any] | None = None,
     claude_audit: bool = False,
+    grant_reader: bool = True,
 ) -> tuple[RequirementAuditRuntime, DummySecretLoader, FakeFactory]:
     paths(tmp_path)
     shutil.copytree(ROOT / "prompts", tmp_path / "prompts")
@@ -40,6 +41,14 @@ def runtime_for(
         raw["claude"]["enabled"] = True
         raw["claude"]["roles"]["audit"]["enabled"] = True
         raw["requirement_planner"]["audit_provider_id"] = "claude"
+    if grant_reader and "claude" in (
+        (second or {}).get("provider_id"),
+        (image or {}).get("provider_id"),
+    ):
+        # Decision 589: a Claude reader has its own role and window, whatever the audit provider is.
+        raw["claude"]["enabled"] = True
+        raw["claude"]["roles"]["reader"]["enabled"] = True
+        raw["claude"]["ledger"]["role_limits"]["reader"] = 6
     fields = raw["requirement_planner"]["language_fields"]
     fields["mode"] = "required"
     fields["reviewed_second_reader"].update({"mode": "judge", **(second or {})})
@@ -85,21 +94,14 @@ def test_require_different_model_refuses_a_reader_that_is_the_planner(
         runtime_for(tmp_path, **({"second": changes} if name == "second" else {"image": changes}))
 
 
-def test_a_claude_reader_without_the_enabled_claude_block_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="requires the enabled claude block"):
-        runtime_for(tmp_path, second={"provider_id": "claude"})
+def test_a_claude_reader_without_its_role_is_refused_at_load(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"claude\.roles\.reader\.enabled exactly when"):
+        runtime_for(tmp_path, second={"provider_id": "claude"}, grant_reader=False)
 
 
-def test_a_gemini_reader_without_the_enabled_gemini_block_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="requires the enabled gemini_vlm block"):
+def test_a_gemini_reader_without_its_stage_is_refused_at_load(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"gemini_vlm\.stages lists reader exactly when"):
         runtime_for(tmp_path, image={"provider_id": "gemini"})
-
-
-def test_a_cloud_reader_on_another_role_than_audit_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="role must be audit for the cloud provider claude"):
-        runtime_for(
-            tmp_path, second={"provider_id": "claude", "role": "planner"}, claude_audit=True
-        )
 
 
 def test_a_local_reader_stays_local_when_the_audit_provider_is_claude(tmp_path: Path) -> None:
@@ -112,14 +114,18 @@ def test_a_local_reader_stays_local_when_the_audit_provider_is_claude(tmp_path: 
         runtime.close()
 
 
-def test_a_claude_reader_shares_the_claude_audit_client_when_the_audit_is_claude(
-    tmp_path: Path,
+@pytest.mark.parametrize("role", ["audit", "planner"])
+@pytest.mark.parametrize("claude_audit", [False, True])
+def test_a_claude_reader_runs_on_its_own_role_whatever_the_stage_role_and_the_audit_provider_are(
+    tmp_path: Path, role: str, claude_audit: bool
 ) -> None:
+    # Decision 589: the cloud reader books the Claude ``reader`` role; ``role`` names nothing it
+    # uses and the audit provider (local or Claude) does not matter.
     runtime, loader, factory = runtime_for(
         tmp_path,
-        second={"provider_id": "claude", "require_different_model": True},
-        image={"provider_id": "claude", "require_different_model": True},
-        claude_audit=True,
+        second={"provider_id": "claude", "require_different_model": True, "role": role},
+        image={"provider_id": "claude", "require_different_model": True, "role": role},
+        claude_audit=claude_audit,
     )
     try:
         for record in (runtime.second_reader_identity, runtime.image_reader_identity):

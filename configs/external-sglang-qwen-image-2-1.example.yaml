@@ -1089,9 +1089,6 @@ generation_pipeline:
         max_unspaced_characters: 6
         max_windows: 256  # a prompt over it searches nothing and caps retrieval_unavailable
         include_whole_prompt: false
-        negation_scope: phrase_v1  # clause | phrase_v1
-        unaccented_cue_spans: exclude  # exclude | keep_flagged (keep_flagged needs phrase_v1)
-        uncovered_script_negation: keep_flagged  # exclude | keep_flagged: the judge reads unread scripts
       negation_judge:
         timeout_seconds: 60  # one VLM call inside deadlines.retrieval_seconds
         unknown_policy: exclude  # exclude | retrieve_unverified (unknown or failed call)

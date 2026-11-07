@@ -105,6 +105,7 @@ from .gemini_vlm_settings import (
     GEMINI_COUNT_STAGE,
     GEMINI_ENHANCEMENT_STAGE,
     GEMINI_MODEL_MEMORY_STAGE,
+    GEMINI_READER_STAGE,
     GEMINI_REFERENCE_JUDGE_STAGE,
     GEMINI_REFERENCE_VERIFY_STAGE,
     GEMINI_SAM_CONCEPT_STAGE,
@@ -5180,12 +5181,12 @@ class ReviewedSecondReaderSettings(FrozenConfigModel):
     operator-path budget; ``timeout_seconds`` caps that one call. ``provider_id`` (``local``,
     ``claude`` or ``gemini``) is the provider that answers, independent of the audit provider:
     ``local`` reads on the VLM stage named by ``role`` (``vlm.roles``); a cloud provider reads
-    through that provider's audit-stage client, counted in its audit ledger window (the call limit
-    is a profile value there), and ``role`` must then be ``audit``. Today a cloud reader needs the
-    same provider as ``requirement_planner.audit_provider_id`` (the profile enables the cloud audit
-    role only then). ``require_different_model`` true refuses the profile at assembly when the
-    reader's provider and model are one of the planner's (decision 528 shape); false allows the same
-    model and the evidence records ``same_model``.
+    through a client of that provider's own ``reader`` role (``claude.roles.reader``) or stage
+    (``gemini_vlm.stages`` lists ``reader``), counted in a ledger window of its own (decision 589;
+    the call limit is a profile value there) and whatever the audit provider is; ``role`` then
+    names nothing the reader uses. ``require_different_model`` true refuses the profile at
+    assembly when the reader's provider and model are one of the planner's (decision 528 shape);
+    false allows the same model and the evidence records ``same_model``.
     """
 
     mode: Literal["off", "judge"]
@@ -6699,23 +6700,17 @@ class KnowledgeAutoBundleSettings(FrozenConfigModel):
 # Protocol-bound vocabularies of the concept-retrieval stack (R3-CONCEPT-WIRING). Config cannot
 # import the stack modules (their imports reach this module), so a unit test compares each
 # literal with the stack's own ``get_args`` and refuses drift.
-ConceptNegationScope = Literal["clause", "phrase_v1"]
-ConceptCueSpans = Literal["exclude", "keep_flagged"]
 ConceptLexicalInput = Literal["windows", "prompt_and_segments"]
 ConceptRestoredScoring = Literal["max_of_original_and_restored", "original_only"]
-ConceptAddedCheck = Literal["structural_check_v1", "restored_check_v1", "none"]
 
 
 class ConceptWindowSettings(FrozenConfigModel):
-    """The mention windows of one prompt (``word_windows`` limits and negation policies)."""
+    """The mention windows of one prompt (``word_windows`` limits; the route is negation-blind)."""
 
     max_words: StrictInt = Field(ge=1)
     max_unspaced_characters: StrictInt = Field(ge=1)
     max_windows: StrictInt = Field(ge=1)
     include_whole_prompt: StrictBool
-    negation_scope: ConceptNegationScope
-    unaccented_cue_spans: ConceptCueSpans
-    uncovered_script_negation: ConceptCueSpans
 
 
 class ConceptChannelSettings(FrozenConfigModel):
@@ -6735,36 +6730,18 @@ class ConceptChannelSettings(FrozenConfigModel):
 
 
 class ConceptPoolSettings(FrozenConfigModel):
-    """The reranked pool: the fused top, the added groups, their checks and the prompt scoring."""
+    """The reranked pool: the fused top, the added groups and the prompt scoring."""
 
     fused_pool_size: StrictInt = Field(ge=1)
-    flagged_pool_size: StrictInt = Field(ge=0)
     whole_prompt_pool_size: StrictInt = Field(ge=0)
     restored_pool_size: StrictInt = Field(ge=0)
     restored_prompt_scoring: ConceptRestoredScoring
-    flagged_check: ConceptAddedCheck
-    whole_check: ConceptAddedCheck
-    restored_check: ConceptAddedCheck
-
-    @model_validator(mode="after")
-    def validate_checks(self) -> Self:
-        # Safety-bound: ``structural_check_v1`` reads the original prompt only, so it cannot
-        # attest candidates that sit inside a negation scope of that prompt.
-        for name in ("flagged_check", "restored_check"):
-            if getattr(self, name) == "structural_check_v1":
-                raise ValueError(f"{name} may not be structural_check_v1")
-        return self
 
     @property
     def documents(self) -> int:
         """The most documents one reranker call can carry."""
 
-        return (
-            self.fused_pool_size
-            + self.flagged_pool_size
-            + self.whole_prompt_pool_size
-            + self.restored_pool_size
-        )
+        return self.fused_pool_size + self.whole_prompt_pool_size + self.restored_pool_size
 
 
 # protocol-bound: the prompt text a concept request may carry on the versioned concept wire
@@ -9044,12 +9021,12 @@ class GenerationUntrustedRetrievalSettings(FrozenConfigModel):
     """Approved-reference retrieval while the planner ledger is untrusted (decisions 531, 532).
 
     ``on`` retrieves with the hybrid retriever from the raw prompt when the ledger is not COMPLETE
-    and TRUSTED: ``windows`` cut the prompt into the segments that survive the denial-cue scopes
-    (the ``word_windows_v1`` plan, with its own ``max_windows`` limit; a prompt over it retrieves
-    nothing), each segment is one keyword (at most ``max_keywords``) and ``negation_judge`` must
-    affirm it. The job stays ``unverified``: the ledger cap remains, acceptance never passes it,
-    no enhancement and no route-A pick run. ``off`` keeps the skip. Inert while
-    ``generation_pipeline.retrieval.mode`` is ``off``.
+    and TRUSTED: ``windows`` cut the prompt into its clause segments (the ``word_windows_v1``
+    plan, with its own ``max_windows`` limit; a prompt over it retrieves nothing), each segment
+    is one keyword (at most ``max_keywords``) and ``negation_judge`` must affirm it (no word list
+    reads a negation: every segment is exposed to the judge). The job stays ``unverified``: the
+    ledger cap remains, acceptance never passes it, no enhancement and no route-A pick run.
+    ``off`` keeps the skip. Inert while ``generation_pipeline.retrieval.mode`` is ``off``.
     """
 
     mode: Literal["off", "on"]
@@ -9063,16 +9040,6 @@ class GenerationUntrustedRetrievalSettings(FrozenConfigModel):
         if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
             raise ValueError("generation untrusted_ledger must declare every setting")
         return value
-
-    @model_validator(mode="after")
-    def validate_windows(self) -> Self:
-        # The cue-flagged rule-6 windows are defined on phrase scopes only (``word_windows``).
-        if (
-            self.windows.unaccented_cue_spans == "keep_flagged"
-            and self.windows.negation_scope != "phrase_v1"
-        ):
-            raise ValueError("generation untrusted_ledger keep_flagged needs phrase_v1 scope")
-        return self
 
 
 class GenerationRetrievalSettings(FrozenConfigModel):
@@ -11120,7 +11087,7 @@ class SignalsSettings(FrozenConfigModel):
 
 
 class MergedConceptClientSettings(FrozenConfigModel):
-    """R3-CONCEPT-WIRING: the client of the knowledge service's ``concept-retrieval-v1`` route.
+    """R3-CONCEPT-WIRING: the client of the knowledge service's ``concept-retrieval-v2`` route.
 
     The merged VLM step reaches concept retrieval only through this versioned HTTP route,
     authenticated by a scoped service key (a direct ``.secrets`` child). ``retrieval_seconds`` is
@@ -12674,6 +12641,58 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "gemini_vlm.window.max_window_calls cannot hold one audit of the configured "
                 f"protocol ({minimum} calls)"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_cloud_readers(self) -> RuntimeSettings:
+        """Decision 589: a cloud reader runs on its provider's own ``reader`` role or stage.
+
+        ``claude.roles.reader`` is on exactly when an enabled reader of ``language_fields`` names
+        ``claude`` and ``gemini_vlm.stages`` lists ``reader`` exactly when one names ``gemini``
+        (a granted window must be used, a used reader must have its window); neither depends on
+        the audit provider. A cloud reader needs the cloud policy and its window must hold one
+        request's calls (the reviewed fork asks once, the image reader up to ``max_calls``).
+        """
+
+        planner = self.requirement_planner
+        fields = None if planner is None else planner.language_fields
+        calls: dict[str, int] = {}
+        if fields is not None:
+            for reader, per_request in (
+                (fields.reviewed_second_reader, 1),
+                (fields.image_reader, fields.image_reader.max_calls),
+            ):
+                if reader.mode == "judge":
+                    calls[reader.provider_id] = calls.get(reader.provider_id, 0) + per_request
+        claude = self.claude
+        claude_role = claude is not None and claude.roles.reader.enabled
+        if claude_role != (PROVIDER_CLAUDE in calls):
+            raise ValueError(
+                "claude.roles.reader.enabled exactly when a language_fields reader names claude"
+            )
+        self._require_gemini_stage_listed_exactly(
+            GEMINI_READER_STAGE,
+            used=PROVIDER_GEMINI in calls,
+            subject="a language_fields reader",
+        )
+        if claude_role:
+            assert claude is not None
+            if self.policy.allow_cloud is not True:
+                raise ValueError("a claude language_fields reader requires policy.allow_cloud")
+            needed = calls[PROVIDER_CLAUDE] * claude.attempts_per_call
+            # An enabled role already implies ``claude.enabled`` (ClaudeSettings refuses otherwise).
+            if not fits_within(needed, claude.ledger.role_limits.reader):
+                raise ValueError(
+                    "claude.ledger.role_limits.reader cannot hold one request of the claude "
+                    f"language_fields readers ({needed} calls with sdk_max_retries)"
+                )
+        if PROVIDER_GEMINI in calls:
+            self._require_gemini_window(
+                GEMINI_READER_STAGE,
+                subject="a gemini language_fields reader",
+                images=0,
+                job_cap=calls[PROVIDER_GEMINI],
             )
         return self
 
@@ -14806,6 +14825,15 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
     planner = settings.requirement_planner
     if planner is not None and planner.language_fields.mode == "off":
         payload["requirement_planner"].pop("language_fields", None)
+    # Decision 589: a profile with no Claude reader window (``role_limits.reader`` 0) is the
+    # profile it was before the role existed, so the role's three rows are omitted and every
+    # pre-existing identity digest stays put; an enabled reader is part of the identity.
+    claude = settings.claude
+    if claude is not None and not claude.roles.reader.enabled:
+        block = payload["claude"]
+        block["roles"].pop("reader", None)
+        block["ledger"]["role_limits"].pop("reader", None)
+        block["role_inference"].pop("reader", None)
     return payload
 
 

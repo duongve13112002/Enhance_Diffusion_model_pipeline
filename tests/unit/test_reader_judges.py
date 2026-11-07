@@ -19,12 +19,14 @@ import pytest
 
 from image_correction.audit_provider_clients import (
     GEMINI_AUDIT_CALL_PREFIX,
+    GEMINI_READER_CALL_PREFIX,
     gemini_audit_client_context,
 )
 from image_correction.auto_reference_negation_judge import NegationJudgeError
 from image_correction.config import ImageReaderSettings, ReviewedSecondReaderSettings
 from image_correction.image_references import run_image_reader
 from image_correction.paths import ProjectPaths
+from image_correction.qwen_client import QwenClientError
 from image_correction.reader_judges import (
     ReaderIdentity,
     bound_reader_request_policy,
@@ -35,7 +37,7 @@ from image_correction.reader_judges import (
     require_reader_independence,
 )
 from image_correction.requirement_runtime import ReaderStageClient, reader_from_settings
-from tests.unit.audit_provider_rig import audit_ledger_row_count, claude_audit
+from tests.unit.audit_provider_rig import audit_ledger_row_count, claude_audit, reader_settings
 from tests.unit.gemini_edit_rig import Responder, make_edit_rig
 from tests.unit.test_gemini_vlm_provider import response as gemini_response
 from tests.unit.test_image_references import JUDGE_ON, ledger_two, request_text
@@ -180,16 +182,18 @@ def test_a_cloud_reader_with_no_provider_client_is_refused_not_substituted(provi
         )
 
 
-def test_a_cloud_reader_must_name_the_audit_role_not_another_stage() -> None:
-    with pytest.raises(ValueError, match="role must be audit for the cloud provider claude"):
-        reader_from_settings(
-            "reviewed_second_reader",
-            second_reader(provider_id="claude", role="planner"),
-            stage_clients=stages(LOCAL_2B, lambda: None),
-            cloud_clients=stages(CLAUDE, lambda: None),
-            planners=[LOCAL_2B],
-            profile_allow_cloud=True,
-        )
+def test_a_cloud_reader_does_not_depend_on_the_local_stage_role() -> None:
+    # Decision 589: the cloud reader has its own role or stage, so ``role`` (a local VLM stage)
+    # need not be ``audit`` and a missing local stage of that name is no refusal.
+    judge, record = reader_from_settings(
+        "reviewed_second_reader",
+        second_reader(provider_id="claude", role="planner"),
+        stage_clients={},
+        cloud_clients={"claude": ReaderStageClient("claude", CLAUDE.model_id, lambda: None)},
+        planners=[LOCAL_2B],
+        profile_allow_cloud=True,
+    )
+    assert callable(judge) and record is not None
 
 
 def test_a_required_different_model_is_refused_when_the_reader_is_the_planner() -> None:
@@ -271,43 +275,108 @@ def test_the_local_provider_reads_through_the_leased_client() -> None:
     assert client.calls[0]["images"] == ()
 
 
-def test_the_claude_provider_reads_through_the_audit_client_and_spends_one_ledger_row(
+def claude_reader(root: Path, *, limit: int = 5) -> Any:
+    """The real Claude client of the ``reader`` role over a scripted SDK double."""
+
+    return claude_audit(root, [affirm_all()], configured=reader_settings(limit), role="reader")
+
+
+def test_the_claude_provider_reads_through_the_reader_role_and_spends_one_reader_row(
     tmp_path: Path,
 ) -> None:
-    audit = claude_audit(tmp_path / "claude", [affirm_all()])
+    audit = claude_reader(tmp_path / "claude")
     judge = reader_judge("claude", audit.client_context, profile_allow_cloud=True)
     reading = run_image_reader(
         judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
     )
     assert (len(reading.confirmed), reading.calls) == (2, 1)
-    assert (len(audit.sdk_calls()), audit_ledger_row_count(audit)) == (1, 1)
+    # One row, in the reader's own window: the audit role counted nothing.
+    assert len(audit.sdk_calls()) == 1
+    assert audit.ledger_rows() == [("reader", "succeeded")]
+    assert audit_ledger_row_count(audit) == 0
 
 
-def gemini_reader(root: Path, text: str) -> tuple[Any, Callable[[], Any]]:
+def test_the_claude_reader_window_is_a_profile_value_and_refuses_past_it(tmp_path: Path) -> None:
+    audit = claude_reader(tmp_path / "claude", limit=1)
+    judge = reader_judge("claude", audit.client_context, profile_allow_cloud=True)
+    first = run_image_reader(
+        judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
+    )
+    assert len(first.confirmed) == 2
+    second = run_image_reader(
+        judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
+    )
+    # The window is spent: the second read is refused before any SDK call, nothing is confirmed.
+    assert second.confirmed == {} and second.failure is not None
+    assert (len(audit.sdk_calls()), len(audit.ledger_rows())) == (1, 1)
+
+
+def test_an_audit_client_refuses_the_reader_call_and_a_reader_client_refuses_an_audit_call(
+    tmp_path: Path,
+) -> None:
+    # The audit role never books a reader call: no window is shared.
+    audit = claude_audit(tmp_path / "audit", [affirm_all()], configured=reader_settings())
+    judge = reader_judge("claude", audit.client_context, profile_allow_cloud=True)
+    reading = run_image_reader(
+        judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
+    )
+    assert reading.confirmed == {} and audit.sdk_calls() == [] and audit.ledger_rows() == []
+    # The reader role books only the reader call kind.
+    reader = claude_reader(tmp_path / "reader")
+    with reader.client_context() as client, pytest.raises(QwenClientError) as caught:
+        client.request_validated(
+            prompt=None,  # type: ignore[arg-type]
+            images=(),
+            owner_run_id="run",
+            validator=lambda payload: payload,
+            expected_schema={},
+            call_kind="observation_audit",
+            allow_cloud=True,
+        )
+    assert caught.value.code == "audit_call_kind_invalid"
+    assert reader.sdk_calls() == []
+
+
+def gemini_reader(
+    root: Path, text: str, *, stage: str = "reader", mode: str = "edit"
+) -> tuple[Any, Callable[[], Any]]:
     digest = hashlib.sha256(request_text().encode("utf-8")).hexdigest()
     rig = make_edit_rig(
         root,
         Responder(lambda _kwargs: gemini_response(text)),
         jobs=1,
         digests=(digest,),
-        stages=["audit"],
-        stage_limits={"audit": 20},
+        mode=mode,
+        stages=[stage],
+        stage_limits={stage: 20},
     )
-    provider = rig.provider("audit", GEMINI_AUDIT_CALL_PREFIX)
+    prefix = GEMINI_READER_CALL_PREFIX if stage == "reader" else GEMINI_AUDIT_CALL_PREFIX
+    provider = rig.provider(stage, prefix)
     paths = ProjectPaths(root)
     return rig, lambda: gemini_audit_client_context(paths, provider)
 
 
-def test_the_gemini_provider_reads_through_the_audit_client_and_spends_one_ledger_row(
-    tmp_path: Path,
+@pytest.mark.parametrize("mode", ["edit", "generate"])
+def test_the_gemini_provider_reads_through_the_reader_stage_in_either_job_mode(
+    tmp_path: Path, mode: str
 ) -> None:
-    rig, context = gemini_reader(tmp_path / "gemini", affirm_all())
+    rig, context = gemini_reader(tmp_path / "gemini", affirm_all(), mode=mode)
     judge = reader_judge("gemini", context, profile_allow_cloud=True)
     reading = run_image_reader(
         judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
     )
     assert (len(reading.confirmed), reading.calls) == (2, 1)
-    assert (len(rig.calls), len(rig.rows())) == (1, 1)
+    # One row, booked under the reader's own stage (never the audit's).
+    assert (len(rig.calls), rig.stages()) == (1, ["reader"])
+
+
+def test_a_gemini_audit_stage_never_books_a_reader_call(tmp_path: Path) -> None:
+    rig, context = gemini_reader(tmp_path / "gemini", affirm_all(), stage="audit")
+    judge = reader_judge("gemini", context, profile_allow_cloud=True)
+    reading = run_image_reader(
+        judge, ledger=ledger_two(), request_text=request_text(), settings=JUDGE_ON
+    )
+    assert reading.confirmed == {} and (len(rig.calls), len(rig.rows())) == (0, 0)
 
 
 # ---- the cloud admission: nothing is sent unless the policy allows it -------------------------
@@ -322,10 +391,10 @@ def refusal(judge: Any) -> str:
 
 
 def test_a_profile_that_forbids_the_cloud_sends_nothing(tmp_path: Path) -> None:
-    audit = claude_audit(tmp_path / "claude", [affirm_all()])
+    audit = claude_reader(tmp_path / "claude")
     judge = reader_judge("claude", audit.client_context, profile_allow_cloud=False)
     assert refusal(judge) == "vlm_reader_cloud_not_allowed"
-    assert (len(audit.sdk_calls()), audit_ledger_row_count(audit)) == (0, 0)
+    assert (len(audit.sdk_calls()), len(audit.ledger_rows())) == (0, 0)
 
 
 def test_a_request_that_forbids_the_cloud_sends_nothing(tmp_path: Path) -> None:
@@ -355,7 +424,7 @@ def test_a_request_that_forbids_the_cloud_sends_nothing(tmp_path: Path) -> None:
 def test_a_schema_that_pins_no_request_digest_sends_nothing(
     tmp_path: Path, schema: dict[str, Any]
 ) -> None:
-    audit = claude_audit(tmp_path / "claude", [affirm_all()])
+    audit = claude_reader(tmp_path / "claude")
     judge = reader_judge("claude", audit.client_context, profile_allow_cloud=True)
     with pytest.raises(NegationJudgeError) as caught:
         judge(
@@ -378,10 +447,10 @@ def test_a_job_the_gemini_window_does_not_pin_is_refused_and_counts_no_call(
         Responder(lambda _kwargs: gemini_response(affirm_all())),
         jobs=1,
         digests=(other,),
-        stages=["audit"],
-        stage_limits={"audit": 20},
+        stages=["reader"],
+        stage_limits={"reader": 20},
     )
-    provider = rig.provider("audit", GEMINI_AUDIT_CALL_PREFIX)
+    provider = rig.provider("reader", GEMINI_READER_CALL_PREFIX)
     paths = ProjectPaths(tmp_path / "gemini")
     judge = reader_judge(
         "gemini", lambda: gemini_audit_client_context(paths, provider), profile_allow_cloud=True

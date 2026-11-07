@@ -100,7 +100,7 @@ EXAMPLE = itertools.count()
 BAD = (0, -1, True, 1.5, "3", [])
 UNLIMITED_LEDGER: dict[str, Any] = {
     "max_successful_calls": None,
-    "role_limits": {"planner": None, "audit": None, "verification": None},
+    "role_limits": {"planner": None, "audit": None, "verification": None, "reader": 0},
     # Unsettled reservations count toward the API-error stop; this test only reserves.
     "max_api_errors": 1000,
 }
@@ -112,6 +112,7 @@ LIMIT_ROWS: dict[str, int] = {
     "ledger.role_limits.planner": 7,
     "ledger.role_limits.audit": 8,
     "ledger.role_limits.verification": 9,
+    "ledger.role_limits.reader": 10,
     "escalation.budget.max_calls_per_job": 2,
     "escalation.budget.max_calls_per_key_per_day": 30,
     "escalation.budget.max_calls_per_day": 25,
@@ -122,9 +123,16 @@ def raw_profile() -> dict[str, Any]:
     return escalation_raw()
 
 
+READER_ROW = "ledger.role_limits.reader"
+
+
 def with_limit(key: str, value: Any) -> dict[str, Any]:
     raw = raw_profile()
     set_leaf(raw, key, value)
+    if key == READER_ROW:
+        # Decision 589: ``0`` is the only value of a role that is off, so any other reader window
+        # is a profile with the reader role on.
+        raw["roles"]["reader"]["enabled"] = not (type(value) is int and value == 0)
     return raw
 
 
@@ -153,6 +161,8 @@ def test_a_call_limit_is_the_profiles_value(key: str) -> None:
 @pytest.mark.parametrize("key", sorted(LIMIT_ROWS))
 @pytest.mark.parametrize("bad", BAD, ids=repr)
 def test_an_invalid_call_limit_is_refused(key: str, bad: Any) -> None:
+    if key == READER_ROW and type(bad) is int and bad == 0:
+        pytest.skip("0 is the documented no-reader-window value, not an invalid limit")
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(with_limit(key, bad))
 
@@ -174,6 +184,7 @@ def unlimited_profile() -> dict[str, Any]:
     raw = raw_profile()
     raw["ledger"]["max_successful_calls"] = None
     raw["ledger"]["role_limits"] = dict.fromkeys(raw["ledger"]["role_limits"])
+    raw["roles"]["reader"]["enabled"] = True  # an unlimited reader window is a reader window
     raw["escalation"]["budget"].update(
         max_calls_per_job=None, max_calls_per_key_per_day=None, max_calls_per_day=None
     )
@@ -472,7 +483,7 @@ def test_a_finite_lifetime_ledger_refuses_past_its_number_and_records_it(
     store = ledger_at(
         project_tmp,
         max_successful_calls=2,
-        role_limits={"planner": 2, "audit": 1, "verification": 1},
+        role_limits={"planner": 2, "audit": 1, "verification": 1, "reader": 0},
     )
     reserve_evaluation(store, "eval-0")
     reserve_evaluation(store, "eval-1")
@@ -490,7 +501,7 @@ def test_a_role_limit_refuses_its_own_role_only_while_the_total_has_room(
     store = ledger_at(
         project_tmp,
         max_successful_calls=5,
-        role_limits={"planner": 1, "audit": 2, "verification": 2},
+        role_limits={"planner": 1, "audit": 2, "verification": 2, "reader": 0},
     )
     reserve_evaluation(store, "eval-0", "planner")
 
@@ -949,7 +960,7 @@ def test_the_key_tables_name_every_call_limit_field_of_the_source() -> None:
                     and node.annotation.id in {"CallLimit", "CallLimitOrZero"}
                 ):
                     annotated.add(node.target.id)
-    role_fields = {"planner", "audit", "verification"}  # children of role_limits
+    role_fields = {"planner", "audit", "verification", "reader"}  # children of role_limits
 
     assert role_fields <= annotated
     assert annotated - role_fields == set(CALL_LIMIT_KEYS)

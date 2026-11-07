@@ -1,4 +1,4 @@
-"""Async client of the knowledge service's ``concept-retrieval-v1`` route (C2).
+"""Async client of the knowledge service's ``concept-retrieval-v2`` route (C2).
 
 The client speaks only the versioned HTTP contract (no shared filesystem, no model). One call:
 ``POST /knowledge-v1/concept-retrieval`` with the scoped service key as a Bearer value, a single

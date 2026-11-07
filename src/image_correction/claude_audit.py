@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from typing import Literal
 
 from image_correction.audit_provider_clients import ClaudeAuditClient, claude_audit_client_context
 from image_correction.claude_call_ledger import ClaudeCallLedger
@@ -27,16 +28,19 @@ def claude_audit_context_factory(
     ledger: ClaudeCallLedger,
     client_factory: ClaudeClientFactory | None = None,
     secret_loader: SecretLoader | None = None,
+    role: Literal["audit", "reader"] = "audit",
 ) -> Callable[[], AbstractContextManager[ClaudeAuditClient]]:
-    """A factory of one fresh audit client per audit, on a role-``audit`` Claude stage client.
+    """A factory of one fresh client per audit (or per reader call), on a Claude stage client.
 
-    Nothing is read or sent here; the profile must enable ``claude``, the cloud policy and the
-    ``audit`` role (the stage client refuses the role otherwise, before any reservation).
+    ``role`` is the ledger role every call books under: ``audit`` for the audit stage, ``reader``
+    for the independent reader (decision 589; its own window, never the audit's). Nothing is read
+    or sent here; the profile must enable ``claude``, the cloud policy and that role (the stage
+    client refuses the role otherwise, before any reservation).
     """
 
     claude = resolved.settings.claude
-    if claude is None or not claude.enabled or not claude.roles.audit.enabled:
-        raise ValueError("the profile does not enable the Claude audit role")
+    if claude is None or not claude.enabled or not claude.roles.allows(role):
+        raise ValueError(f"the profile does not enable the Claude {role} role")
     stage_client = claude_stage_client_from_settings(
         resolved,
         ledger=ledger,
@@ -46,7 +50,7 @@ def claude_audit_context_factory(
         secret_loader=secret_loader,
     )
     paths = resolved.project_paths
-    return lambda: claude_audit_client_context(paths, stage_client)
+    return lambda: claude_audit_client_context(paths, stage_client, role)
 
 
 __all__ = ["claude_audit_context_factory"]

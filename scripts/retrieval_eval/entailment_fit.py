@@ -10,7 +10,7 @@ At the floor (or, when the fit is refused, at its candidate floor, labelled not
 admissible) the report gives: accepted recall per gold row (all, clean, messy and per
 slice; messy = the profile's ``messy_slices``), the false concepts with their rows, the
 accepted forbidden concepts, the abstain rate and the (d) ``not_run`` reasons, next to the
-run's accept-eligible recall. The rerank report and its rows are bound by sha256.
+run's reranked recall. The rerank report and its rows are bound by sha256.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ def _decisions(row: Mapping[str, Any], floor: float) -> list[str]:
 
 
 def _measure(rows: Sequence[Mapping[str, Any]], floor: float, ks: Sequence[int]) -> dict[str, Any]:
-    """Acceptance at ``floor`` over ``rows``, with the accept-eligible recall beside it."""
+    """Acceptance at ``floor`` over ``rows``, with the reranked recall beside it."""
 
     gold_rows = [row for row in rows if row["gold"]]
     recalls: list[float] = []
@@ -79,10 +79,9 @@ def _measure(rows: Sequence[Mapping[str, Any]], floor: float, ks: Sequence[int])
                     }
                 )
                 forbidden += concept in row["forbid"]
-    eligible = {
+    reranked = {
         str(k): (
-            sum(row["accept_eligible_metrics"]["recall_at"][str(k)] for row in gold_rows)
-            / len(gold_rows)
+            sum(row["reranked_metrics"]["recall_at"][str(k)] for row in gold_rows) / len(gold_rows)
             if gold_rows
             else None
         )
@@ -92,7 +91,7 @@ def _measure(rows: Sequence[Mapping[str, Any]], floor: float, ks: Sequence[int])
         "rows": len(rows),
         "gold_rows": len(gold_rows),
         "accepted_recall": sum(recalls) / len(recalls) if recalls else None,
-        "accept_eligible_recall_at": eligible,
+        "reranked_recall_at": reranked,
         "false_concepts": len(false),
         "forbidden_accepted": forbidden,
         "abstain_rate": abstained / len(rows) if rows else None,

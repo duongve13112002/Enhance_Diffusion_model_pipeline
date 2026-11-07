@@ -2,7 +2,7 @@
 
 F6 was not reproduced as a defect (linear memory and time); this test pins the invariant that
 a plan over the window limit is refused before any window is built (decisions 130, 385).
-F1-F3 and the shared cue table are out of scope (decision 406: the VLM judges negation).
+The shared cue table is gone: the window plan is negation-blind (decisions 576, 577).
 """
 
 from __future__ import annotations
@@ -25,8 +25,5 @@ def test_refused_plan_never_builds_windows(monkeypatch: pytest.MonkeyPatch) -> N
         max_unspaced_characters=4,
         max_windows=400,
         include_whole_prompt=True,
-        uncovered_script_negation="exclude",
-        negation_scope="phrase_v1",
-        unaccented_cue_spans="keep_flagged",
     )
     assert plan.refusal == mentions.WINDOW_LIMIT_EXCEEDED

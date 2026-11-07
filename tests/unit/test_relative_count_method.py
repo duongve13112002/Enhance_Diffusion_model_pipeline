@@ -48,6 +48,7 @@ from image_correction.count_observation import (
     cross_check_attests,
     observe_count,
 )
+from image_correction.count_reading_carrier import CountReadingCarrier
 from image_correction.count_removal import CountBinding
 from image_correction.count_source import (
     COUNT_SOURCE_SCHEMA,
@@ -78,6 +79,7 @@ from image_correction.sam3_contracts import (
     SamQueryResult,
     SamResponse,
 )
+from image_correction.sam_count_route import verbatim_concept
 from image_correction.support_assembly import SupportAssemblyEvidence
 from image_correction.visual_composition import _count_fields
 from image_correction.visual_verifier import (
@@ -111,8 +113,15 @@ APPLES = "add two more apples"
 CPU_SAM = SamProvenance.model_validate(SAM.model_dump() | {"device": "cpu", "dtype": "float32"})
 
 
+EN = frozenset({"en"})
+
+
 def record(**changes: Any) -> CountSourceRecord:
-    """A test-only stored SAM source count (counted, M = 3) of requirement q1."""
+    """A test-only stored SAM source count (counted, M = 3) of requirement q1.
+
+    It holds the verbatim English concept of its entity text (the claim is read in English)
+    unless the test passes its own ``concept`` (``None``: a record without one).
+    """
 
     values: dict[str, Any] = {
         "schema_version": COUNT_SOURCE_SCHEMA,
@@ -126,8 +135,12 @@ def record(**changes: Any) -> CountSourceRecord:
         "count": 3,
         "reused": False,
         "elapsed_seconds": 0.5,
-    }
-    return CountSourceRecord.model_validate(values | changes)
+    } | changes
+    if "concept" not in changes:
+        values["concept"] = verbatim_concept(
+            job_id=values["job_id"], entity=values["entity_text"], languages=EN
+        )
+    return CountSourceRecord.model_validate(values)
 
 
 # --- configuration (decision 304) ------------------------------------------------------------
@@ -504,6 +517,7 @@ def count(
         "max_plural_candidates": 4,
         "timeout_seconds": 30.0,
         "deadline_monotonic": clock.now + 60.0,
+        "languages": EN,
         "monotonic": clock,
     }
     return run_count_sources(**(values | changes))
@@ -753,7 +767,7 @@ def test_property_a_record_is_reused_only_for_its_whole_key(
         and all(stored[key] == asked[key] for key in ("job_id", "source_sha256", "requirement_id"))
         and folded(stored["entity_text"]) == folded(asked["entity_text"])
     )
-    assert reusable(earlier, provenance=provenance, **asked) is expected
+    assert reusable(earlier, provenance=provenance, languages=EN, **asked) is expected
 
 
 # --- F1: the verification lift ----------------------------------------------------------------
@@ -897,6 +911,7 @@ def stored_evidence(*records: CountSourceRecord, **changes: Any) -> dict[str, An
         "reviewed_by": AUTOMATIC_REVIEWER_ID,
         "source_sha256": records[0].source_sha256 if records else SOURCE,
         "count_sources": [item.model_dump(mode="json") for item in records],
+        "count_languages": ["en"],
     }
     return evidence | changes
 
@@ -1151,7 +1166,7 @@ def test_references_come_only_from_bound_counted_records_under_method_b() -> Non
     ((requirement_id, entity),) = plan_relative_targets(plan)
     assert entity == "cups"
     good = record(requirement_id=requirement_id)
-    kwargs = {"job_id": "job-1", "source_sha256": SOURCE, "plan": plan}
+    kwargs = {"job_id": "job-1", "source_sha256": SOURCE, "plan": plan, "languages": ["en"]}
     assert count_source_references(SAM_CROSS_CHECK, (good,), **kwargs) == {requirement_id: 3}
     assert count_source_references(UNVERIFIED, (good,), **kwargs) == {}
     for doubt in (
@@ -1176,7 +1191,7 @@ def test_a_vlm_or_claude_reference_reads_only_its_own_counter_identity() -> None
 
     plan = real_plan()
     ((requirement_id, entity),) = plan_relative_targets(plan)
-    kwargs = {"job_id": "job-1", "source_sha256": SOURCE, "plan": plan}
+    kwargs = {"job_id": "job-1", "source_sha256": SOURCE, "plan": plan, "languages": ["en"]}
     for method, identity in ((VLM_CROSS_CHECK, VLM), (CLAUDE_CROSS_CHECK, CLAUDE)):
         good = counter_record((requirement_id, entity), identity=identity, source_sha256=SOURCE)
         assert count_source_references(method, (good,), **kwargs, counter=identity) == {
@@ -1266,12 +1281,21 @@ def _mint(h: Any, sam: Any) -> Any:
     )
 
 
+def _claim_read_in(monkeypatch: pytest.MonkeyPatch, tags: tuple[str, ...]) -> None:
+    # Labelled: the harness ledger carries no language record (``language_fields`` off), so the
+    # planner's tags of the claim are supplied as the real carrier type.
+    monkeypatch.setattr(
+        operator_module, "carrier_from_ledger", lambda _ledger: CountReadingCarrier((), tags)
+    )
+
+
 @pytest.mark.asyncio
 async def test_method_b_stores_one_sam_count_in_the_hash_bound_grant(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h = await planned_b(project_tmp, project_root, monkeypatch)
     _inject_target(monkeypatch)
+    _claim_read_in(monkeypatch, ("en",))
     sam = SamDouble(count=1)
     try:
         result = _mint(h, sam)
@@ -1314,9 +1338,40 @@ async def test_method_b_stores_one_sam_count_in_the_hash_bound_grant(
             routes=(ROUTE,),
             sam_executor=sam,
             evaluated_at=datetime.now(UTC),
+            languages=EN,
         )
         assert [(entry.reused, entry.count) for entry in reused] == [(True, 1)]
         assert sam.calls == 2
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tags", [("vi",), ("ru",), ("zh",), ("vi", "en"), ()])
+async def test_method_b_never_asks_sam_in_a_claims_own_language(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, tags: tuple[str, ...]
+) -> None:
+    # G2i: a claim the planner's tags do not read as exactly English gets no SAM source query;
+    # the grant stores the refusal, and the form stays unverifiable (the job goes to review).
+    h = await planned_b(project_tmp, project_root, monkeypatch)
+    _inject_target(monkeypatch)
+    _claim_read_in(monkeypatch, tags)
+    sam = SamDouble(count=1)
+    try:
+        result = _mint(h, sam)
+        # The SAM preview only: no source-count request was made.
+        assert sam.calls == 1
+        stored = h.composition.registry.resolve(result.authorization_ids[0], actor_id="actor-1")
+        evidence = stored.support_request.evidence
+        assert evidence is not None
+        (item,) = evidence.count_sources
+        assert (item.status, item.count, item.concept, item.sam_response_sha256) == (
+            "concept_refused",
+            None,
+            None,
+            None,
+        )
+        assert evidence.count_languages == tags
     finally:
         await h.runtime.close()
 
@@ -1370,6 +1425,7 @@ async def test_a_vlm_source_counter_stores_its_record_and_f1_reads_only_its_iden
             "routes": (ROUTE,),
             "sam_executor": sam,
             "evaluated_at": datetime.now(UTC),
+            "languages": EN,
         }
         assert operator_module._relative_count_sources(h.composition, job, **common) == ()
         # Decision 305.3: the same counter reuses the stored record with no call.
@@ -1437,6 +1493,7 @@ def test_a_count_without_validated_settings_is_refused_before_any_call() -> None
             routes=(ROUTE,),
             sam_executor=sam,
             evaluated_at=datetime.now(UTC),
+            languages=EN,
         )
     assert sam.calls == 0
 

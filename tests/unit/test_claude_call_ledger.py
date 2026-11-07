@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -20,7 +21,13 @@ from image_correction.claude_call_ledger import (
     read_ledger_state_counts,
 )
 from image_correction.sqlite_driver import SqliteDriver, SqliteSetupError
-from tests.unit.claude_fixtures import evaluation_usd_budget, paths, reserve_evaluation, settings
+from tests.unit.claude_fixtures import (
+    evaluation_usd_budget,
+    paths,
+    profile,
+    reserve_evaluation,
+    settings,
+)
 
 
 def ledger(root: Path, *, limit: int = 3, errors: int = 20) -> ClaudeCallLedger:
@@ -28,7 +35,7 @@ def ledger(root: Path, *, limit: int = 3, errors: int = 20) -> ClaudeCallLedger:
     configured.update(
         max_successful_calls=limit,
         max_api_errors=errors,
-        role_limits={"planner": limit, "audit": limit, "verification": limit},
+        role_limits={"planner": limit, "audit": limit, "verification": limit, "reader": 0},
     )
     return ClaudeCallLedger(paths(root), settings(ledger=configured).ledger)
 
@@ -122,7 +129,8 @@ def test_global_budget_shared_across_roles_and_role_limit_independent(tmp_path: 
         reserve(store, "planner")
     configured = settings().ledger.model_dump()
     configured.update(
-        max_successful_calls=3, role_limits={"planner": 1, "audit": 3, "verification": 3}
+        max_successful_calls=3,
+        role_limits={"planner": 1, "audit": 3, "verification": 3, "reader": 0},
     )
     other = ClaudeCallLedger(paths(tmp_path / "role-only"), settings(ledger=configured).ledger)
     item = reserve(other, "p")
@@ -138,6 +146,77 @@ def test_budget_changes_cannot_reset_history(tmp_path: Path) -> None:
     reserve(store, "one")
     with pytest.raises(ClaudeLedgerError):
         ledger(tmp_path, limit=3)
+
+
+# The budget hash of the limits below, computed from the code BEFORE the ``reader`` role existed
+# (the head the role was added on): a ledger opened then must keep opening unchanged.
+HASH_BEFORE_THE_READER_ROLE = "cb99b3a45551c9ae01987fe795ccdf0f394558401d85273ad3a9659d29f52eb4"
+
+
+def reader_ledger(root: Path, *, reader: int, total: int = 7) -> ClaudeCallLedger:
+    """A ledger whose reader window is ``reader`` (``0``: none); the role switch follows it."""
+
+    configured = settings().ledger.model_dump()
+    configured.update(
+        max_successful_calls=total,
+        max_api_errors=9,
+        role_limits={"planner": 5, "audit": 4, "verification": 3, "reader": reader},
+    )
+    roles = profile()["roles"]
+    roles["reader"] = {"enabled": reader != 0}
+    return ClaudeCallLedger(paths(root), settings(ledger=configured, roles=roles).ledger)
+
+
+def stored_budget_hash(store: ClaudeCallLedger) -> str:
+    import sqlite3
+
+    with closing(sqlite3.connect(store._path)) as connection:
+        row = connection.execute(
+            "SELECT value FROM claude_ledger_meta WHERE key='budget_sha256'"
+        ).fetchone()
+    return str(row[0])
+
+
+def test_a_ledger_without_a_reader_window_keeps_its_hash_byte_for_byte(tmp_path: Path) -> None:
+    store = reader_ledger(tmp_path, reader=0)
+    assert store._budget_hash() == HASH_BEFORE_THE_READER_ROLE
+    assert stored_budget_hash(store) == HASH_BEFORE_THE_READER_ROLE
+    # Reopening the same file with the same profile is the existing-window case: it opens.
+    assert reader_ledger(tmp_path, reader=0)._budget_hash() == HASH_BEFORE_THE_READER_ROLE
+
+
+def test_a_reader_window_is_hashed_and_an_old_ledger_path_refuses_it(tmp_path: Path) -> None:
+    old = reader_ledger(tmp_path / "old", reader=0)
+    reserve(old, "before")
+    with pytest.raises(ClaudeLedgerError):
+        reader_ledger(tmp_path / "old", reader=2)
+    fresh = reader_ledger(tmp_path / "fresh", reader=2)
+    assert fresh._budget_hash() != HASH_BEFORE_THE_READER_ROLE
+    assert stored_budget_hash(fresh) == fresh._budget_hash()
+    # A different reader window is a different budget, so it cannot reset a spent one either.
+    with pytest.raises(ClaudeLedgerError):
+        reader_ledger(tmp_path / "fresh", reader=3)
+
+
+def test_the_reader_window_counts_only_reader_calls(tmp_path: Path) -> None:
+    store = reader_ledger(tmp_path, reader=2)
+    for index in range(2):
+        item = reserve(store, f"reader-{index}", "reader")
+        store.dispatch(item)
+        store.settle(item, "succeeded")
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(store, "reader-over", "reader")
+    # The audit window is its own: two reader calls took none of it.
+    audit = reserve(store, "audit-after", "audit")
+    store.dispatch(audit)
+    store.settle(audit, "succeeded")
+    assert store.counts()["successful"] == 3
+
+
+def test_a_ledger_without_a_reader_window_admits_no_reader_call(tmp_path: Path) -> None:
+    store = reader_ledger(tmp_path, reader=0)
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(store, "reader-none", "reader")
 
 
 @given(
@@ -223,6 +302,11 @@ def test_driver_switch_preserves_pre_selection_budget_hash_and_history(tmp_path:
             "sqlite_accepted_risk",
         }
     }
+    # The pre-selection shape has no reader window (decision 589: 0 is "no window").
+    assert raw["role_limits"]["reader"] == 0
+    legacy["role_limits"] = {
+        role: limit for role, limit in raw["role_limits"].items() if role != "reader"
+    }
     expected = hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest()
     assert store._budget_hash() == expected
     raw.update(
@@ -271,7 +355,8 @@ def test_child_exit_after_dispatch_claim_is_durably_charged(
     store = ledger(tmp_path, limit=1)
     configured = settings().ledger.model_dump()
     configured.update(
-        max_successful_calls=1, role_limits={"planner": 1, "audit": 1, "verification": 1}
+        max_successful_calls=1,
+        role_limits={"planner": 1, "audit": 1, "verification": 1, "reader": 0},
     )
     script = """
 import faulthandler, hashlib, json, os, sys

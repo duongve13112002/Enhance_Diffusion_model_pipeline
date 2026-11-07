@@ -56,9 +56,6 @@ def block(**changes: Any) -> dict[str, Any]:
             "max_unspaced_characters": 6,
             "max_windows": 256,
             "include_whole_prompt": True,
-            "negation_scope": "phrase_v1",
-            "unaccented_cue_spans": "keep_flagged",
-            "uncovered_script_negation": "keep_flagged",
         },
         "channels": {
             "lexical_input": "prompt_and_segments",
@@ -69,15 +66,11 @@ def block(**changes: Any) -> dict[str, Any]:
         },
         "pool": {
             "fused_pool_size": 2,
-            "flagged_pool_size": 2,
             "whole_prompt_pool_size": 2,
             "restored_pool_size": 0,
             "restored_prompt_scoring": "original_only",
-            "flagged_check": "none",
-            "whole_check": "none",
-            "restored_check": "none",
         },
-        "sent_concepts": 5,
+        "sent_concepts": 4,
         "model_pool_profile": "configs/services/concept-models.dev-8gb.example.yaml",
         "catalogue_directory": ".cache/concept-catalogue",
         "max_prompt_characters": 400,
@@ -180,7 +173,7 @@ class Harness:
 
 
 def request(text: str = "a bowl of pho and rice", job: str = "job-1") -> ConceptRetrievalRequest:
-    return ConceptRetrievalRequest(contract_version="concept-retrieval-v1", job_id=job, text=text)
+    return ConceptRetrievalRequest(contract_version="concept-retrieval-v2", job_id=job, text=text)
 
 
 def run_with(project_tmp: Path, body: Any, **changes: Any) -> Any:
@@ -370,7 +363,7 @@ def test_a_prompt_over_the_profile_bound_is_refused_before_any_work(project_tmp:
 def test_an_unmentioned_prompt_is_a_closed_no_mentions_answer(project_tmp: Path) -> None:
     async def body(harness: Harness) -> Any:
         await harness.ready()
-        return await harness.service.retrieve(request("pho bo and bun cha"))
+        return await harness.service.retrieve(request("..."))
 
     answer = run_with(project_tmp, body)
     assert (answer.status, answer.failure) == ("failed", "no_mentions")
@@ -692,25 +685,16 @@ def test_the_profile_block_converts_to_the_stack_settings_field_by_field() -> No
         pool={
             **block()["pool"],
             "fused_pool_size": 7,
-            "flagged_pool_size": 3,
             "whole_prompt_pool_size": 4,
             "restored_pool_size": 5,
             "restored_prompt_scoring": "max_of_original_and_restored",
-            "flagged_check": "restored_check_v1",
-            "whole_check": "structural_check_v1",
-            "restored_check": "restored_check_v1",
         },
     )
     built = stack_settings(changed, reranker_timeout_seconds=1.5, restorer_timeout_seconds=2.5)
     assert (built.windows.max_words, built.windows.include_whole_prompt) == (3, False)
     assert (built.rrf_k, dict(built.channel_weights)) == (61, {"dense": 2.0, "lexical": 0.25})
     assert built.fused_pool_size == 7
-    assert dict(built.pool_sizes) == {"flagged_only": 3, "whole_only": 4, "restored_only": 5}
-    assert dict(built.added_candidate_checks) == {
-        "flagged_only": "restored_check_v1",
-        "whole_only": "structural_check_v1",
-        "restored_only": "restored_check_v1",
-    }
+    assert dict(built.pool_sizes) == {"whole_only": 4, "restored_only": 5}
     assert built.restored_prompt_scoring == "max_of_original_and_restored"
     assert (
         built.sent_concepts,
@@ -728,7 +712,7 @@ def test_the_profile_digest_binds_every_value_and_the_extra_identities() -> None
     base = concept_block()
     digest = profile_digest(base, "pool", "a", "b")
     assert digest == profile_digest(concept_block(), "pool", "a", "b")
-    assert digest != profile_digest(concept_block(sent_concepts=4), "pool", "a", "b")
+    assert digest != profile_digest(concept_block(sent_concepts=3), "pool", "a", "b")
     assert digest != profile_digest(base, "pool-2", "a", "b")
     assert digest != profile_digest(base, "pool", "a")
 

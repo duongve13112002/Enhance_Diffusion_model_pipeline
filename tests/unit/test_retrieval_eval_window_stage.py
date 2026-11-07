@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,14 +14,10 @@ from scripts.retrieval_eval.window_stage import (
     FUSED,
     LEXICAL,
     LEXICAL_INPUTS,
-    NEGATION_POLICIES,
-    NEGATION_SCOPES,
-    UNACCENTED_CUE_POLICIES,
     WindowBest,
     WindowSettings,
     accept,
     check_channel_weights,
-    flagged_lexical_texts,
     lexical_texts,
     plan_windows,
     stage_rankings,
@@ -34,10 +29,7 @@ SETTINGS = WindowSettings(
     max_unspaced_characters=2,
     max_windows=64,
     include_whole_prompt=True,
-    negation_scope="phrase_v1",
-    unaccented_cue_spans="exclude",
 )
-FLAGGED = replace(SETTINGS, unaccented_cue_spans="keep_flagged")
 WEIGHTS = {DENSE: 1.0, LEXICAL: 1.0}
 
 
@@ -47,33 +39,23 @@ def scored(concept: str, cosine: float, lexical: float = 0.0) -> Any:
     )
 
 
-def test_negation_policies_are_the_two_profile_values() -> None:
-    assert NEGATION_POLICIES == ("exclude", "keep_flagged")
-
-
-def test_window_texts_cover_both_negation_policies() -> None:
+def test_window_texts_cover_every_clause_of_every_script() -> None:
     thai = "ผ้าไหม"
     texts = window_texts(["phở bò, " + thai], SETTINGS)
-    # The Thai clause has no cue table: only keep_flagged plans its windows.
-    assert not any(
-        thai in window.text for window in plan_windows(thai, SETTINGS, "exclude").windows
-    )
     assert {"phở", "bò", "phở bò"} <= texts
     assert any(text and set(text) <= set(thai) for text in texts)
-    # A negated phrase yields no window under either policy.
-    assert not window_texts(["không có phở bò"], SETTINGS)
 
 
-def test_window_texts_follow_the_negation_scope_setting() -> None:
-    prompt = ["phở gà, không có phở bò"]
-    assert window_texts(prompt, SETTINGS) >= {"phở gà", "phở", "gà"}
-    clause = replace(SETTINGS, negation_scope="clause")
-    assert window_texts(["Nón lá trên bàn"], SETTINGS) >= {"Nón lá"}
-    # R3-GATE-ACCENT: marked "Nón"/"bàn" are no cues; the unmarked spelling is (clause scope
-    # drops the whole clause, phrase_v1 only the cue words).
-    assert window_texts(["Nón lá trên bàn"], clause)
-    assert not window_texts(["Non la tren ban"], clause)
-    assert NEGATION_SCOPES == ("clause", "phrase_v1")
+def test_a_negated_phrase_is_windowed_like_any_other_in_every_language() -> None:
+    """The plan is negation-blind (decisions 576, 577): nothing is cut for a negation."""
+
+    for prompt, expected in (
+        ("phở gà, không có phở bò", {"phở gà", "phở bò", "không có"}),
+        ("pho ga, khong co non la", {"pho ga", "non la", "khong co"}),
+        ("a cat without a hat", {"a cat", "without a", "a hat"}),
+        ("没有斗笠", {"没有", "斗笠"}),
+    ):
+        assert expected <= window_texts([prompt], SETTINGS), prompt
 
 
 def test_window_best_keeps_the_maximum_and_only_lexical_matches() -> None:
@@ -134,12 +116,16 @@ def test_channel_weights_are_refused(weights: dict[str, Any]) -> None:
 
 
 def test_lexical_texts_read_windows_or_the_prompt_and_its_segments() -> None:
-    plan = plan_windows("phở gà nóng, không có phở bò", SETTINGS, "exclude")
+    plan = plan_windows("phở gà nóng, không có phở bò", SETTINGS)
     windows = lexical_texts(plan, "windows")
     assert windows == list(dict.fromkeys(window.text for window in plan.windows))
-    # A negation removed the whole-prompt window: only the kept segment remains.
-    assert lexical_texts(plan, "prompt_and_segments") == ["phở gà nóng"]
-    whole = plan_windows("phở gà nóng hổi", SETTINGS, "exclude")
+    # The whole prompt and every clause are read, whatever the clause says.
+    assert lexical_texts(plan, "prompt_and_segments") == [
+        "phở gà nóng, không có phở bò",
+        "phở gà nóng",
+        "không có phở bò",
+    ]
+    whole = plan_windows("phở gà nóng hổi", SETTINGS)
     # The whole prompt is also the only segment; it is scored once.
     assert lexical_texts(whole, "prompt_and_segments") == ["phở gà nóng hổi"]
     assert LEXICAL_INPUTS == ("windows", "prompt_and_segments")
@@ -147,37 +133,10 @@ def test_lexical_texts_read_windows_or_the_prompt_and_its_segments() -> None:
         lexical_texts(plan, "segments")  # type: ignore[arg-type]
 
 
-def test_flagged_windows_follow_the_cue_span_setting() -> None:
-    assert UNACCENTED_CUE_POLICIES == ("exclude", "keep_flagged")
-    prompt = "pho ga nong, khong co non la"
-    plain, flagged = (
-        plan_windows(prompt, SETTINGS, "exclude"),
-        plan_windows(prompt, FLAGGED, "exclude"),
-    )
-    # The flagged setting only adds: the plain plan is unchanged.
-    assert (flagged.windows, flagged.excluded, flagged.segments) == (
-        plain.windows,
-        plain.excluded,
-        plain.segments,
-    )
-    assert plain.ambiguous_windows == () and flagged_lexical_texts(plain, "windows") == []
-    assert flagged_lexical_texts(plain, "prompt_and_segments") == []
-    assert "non la" in flagged_lexical_texts(flagged, "windows")
-    # "ga" (also a gate cue) removes "pho ga nong" in the plain plan; rule 6 re-reads both.
-    assert plain.windows == ()
-    assert flagged_lexical_texts(flagged, "prompt_and_segments") == [
-        "pho ga nong",
-        "khong co non la",
-    ]
-    assert "non la" not in window_texts([prompt], SETTINGS)
-    assert {"non la", "pho ga"} <= window_texts([prompt], FLAGGED)
-    # A plan whose flagged windows overflow the limit keeps no flagged lexical text.
-    tight = plan_windows(prompt, replace(FLAGGED, max_windows=6), "exclude")
-    assert (
-        tight.ambiguous_windows == () and flagged_lexical_texts(tight, "prompt_and_segments") == []
-    )
-    with pytest.raises(ValueError):
-        flagged_lexical_texts(flagged, "segments")  # type: ignore[arg-type]
+def test_the_window_stage_names_no_negation_policy() -> None:
+    import scripts.retrieval_eval.window_stage as stage
+
+    assert not any("negation" in name.lower() or "flagged" in name for name in vars(stage))
 
 
 def test_accept_takes_the_first_concept_at_or_above_the_floor() -> None:

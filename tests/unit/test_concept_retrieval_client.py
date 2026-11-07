@@ -43,7 +43,7 @@ def settings(**changes: Any) -> MergedConceptClientSettings:
 
 
 def request(job: str = "job-1", text: str = "no onion please") -> ConceptRetrievalRequest:
-    return ConceptRetrievalRequest(contract_version="concept-retrieval-v1", job_id=job, text=text)
+    return ConceptRetrievalRequest(contract_version="concept-retrieval-v2", job_id=job, text=text)
 
 
 def answer_for(item: ConceptRetrievalRequest, **changes: Any) -> dict[str, Any]:
@@ -55,7 +55,6 @@ def answer_for(item: ConceptRetrievalRequest, **changes: Any) -> dict[str, Any]:
         "failure": "no_mentions",
         "identity": None,
         "concepts": [],
-        "withheld": [],
         "seconds": 0.1,
     }
     return {**base, **changes}
@@ -241,7 +240,7 @@ def reply(content: bytes) -> Handler:
     [
         b"not json",
         b"[]",
-        b'{"contract_version": "concept-retrieval-v1"}',
+        b'{"contract_version": "concept-retrieval-v2"}',
         b'{"job_id": "a", "job_id": "a"}',
         b'{"seconds": NaN}',
         b'{"seconds": Infinity}',
@@ -320,7 +319,7 @@ def test_a_missing_identity_key_is_unbound_and_another_defect_stays_invalid() ->
 
 def test_another_contract_version_is_named() -> None:
     item = request()
-    body = json.dumps({**answer_for(item), "contract_version": "concept-retrieval-v2"})
+    body = json.dumps({**answer_for(item), "contract_version": "concept-retrieval-v1"})
     assert code_of(client_for(reply(body.encode())), item) == "contract_version_unsupported"
 
 

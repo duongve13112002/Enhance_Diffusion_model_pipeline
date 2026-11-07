@@ -2177,9 +2177,6 @@ generation_pipeline:
         max_unspaced_characters: 6
         max_windows: 256  # a prompt over it searches nothing and caps retrieval_unavailable
         include_whole_prompt: false
-        negation_scope: phrase_v1  # clause | phrase_v1
-        unaccented_cue_spans: exclude  # exclude | keep_flagged (keep_flagged needs phrase_v1)
-        uncovered_script_negation: keep_flagged  # exclude | keep_flagged: the judge reads unread scripts
       negation_judge:
         timeout_seconds: 60  # one VLM call inside deadlines.retrieval_seconds
         unknown_policy: exclude  # exclude | retrieve_unverified (unknown or failed call)
@@ -2628,6 +2625,7 @@ claude:
     reference_verify_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     model_memory_confirm: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     sam_concept: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    reader: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
   # Decision 540: stored thinking summaries (runs/<evidence_directory>/claude-<token>.thinking.json);
   # on exactly when a row above says summarized. The cap is on the stored text only.
   thinking_evidence:
@@ -2661,6 +2659,8 @@ claude:
       planner: 60
       audit: 60
       verification: 60
+      # Decision 589: the cloud reader's own window; 0 = none (roles.reader off).
+      reader: 0
   roles:
     planner_primary:
       enabled: false
@@ -2671,6 +2671,8 @@ claude:
     audit:
       enabled: false
     verification:
+      enabled: false
+    reader:
       enabled: false
   evidence_directory: ./runs/claude-provider/evidence
   # Decision 236: Claude Haiku 5.5 escalation when the local VLM fails. Decisions 293-296:

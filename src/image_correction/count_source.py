@@ -70,6 +70,7 @@ from image_correction.sam3_contracts import (
     SamResponse,
     SamWorkItem,
 )
+from image_correction.sam_count_route import SamConceptRecord, concept_source, verbatim_concept
 
 if TYPE_CHECKING:
     from image_correction.config import CountVerificationSettings
@@ -173,6 +174,9 @@ CountSourceStatus = Literal[
     "counter_refused",
     # No client, or no time left before the call.
     "counter_unavailable",
+    # A SAM count that was never asked: the claim has no English concept (G2i), so SAM never
+    # receives the source-language text. The job goes to review.
+    "concept_refused",
 ]
 # Statuses that hold a SAM response (its digest and the configured provenance).
 _ANSWERED: Final = frozenset(
@@ -228,6 +232,10 @@ class CountSourceRecord(BaseModel):
     counter_response_sha256: Sha256Digest | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # A SAM count only (G2i): the English concept record whose phrase is the text SAM was asked,
+    # bound to this entity text. A record without it never lifts a row; a refused concept is kept
+    # beside the ``concept_refused`` status.
+    concept: SamConceptRecord | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_outcome(self) -> Self:
@@ -235,6 +243,14 @@ class CountSourceRecord(BaseModel):
             raise ValueError("count source entity text must not be blank")
         if not math.isfinite(self.elapsed_seconds):
             raise ValueError("count source timing must be finite")
+        held = self.concept
+        if held is not None and (
+            self.counter is not None
+            or held.job_id != self.job_id
+            or held.entity_text != self.entity_text
+            or (held.phrase is None) != (self.status == "concept_refused")
+        ):
+            raise ValueError("a source concept belongs to the SAM count of its own entity text")
         if self.counter is not None:
             if (
                 self.status not in _COUNTER_STATUSES
@@ -317,14 +333,16 @@ def reusable(
     entity_text: str,
     provenance: SamProvenance | None,
     counter: SourceCounterIdentity | None = None,
+    languages: frozenset[str] | None = None,
 ) -> bool:
     """Whether an earlier record answers this exact count (decision 305.3).
 
     Every key part must be equal: the job, the source digest, the requirement id, the
     folded entity text and the counter: the full pinned SAM provenance (repository,
     revision, runtime, device, precision) for SAM (``counter`` is ``None``), else the vlm
-    or claude counter's kind and identity digest. Only an answered count is reused; a
-    failure is asked again.
+    or claude counter's kind and identity digest. A SAM record also holds its English concept
+    for the claim's ``languages`` (``concept_held``; no languages never reuses one). Only an
+    answered count is reused; a failure is asked again.
     """
 
     return (
@@ -334,6 +352,28 @@ def reusable(
         and record.requirement_id == requirement_id
         and folded(record.entity_text) == folded(entity_text)
         and _same_counter(record, provenance, counter)
+        and (counter is not None or (languages is not None and concept_held(record, languages)))
+    )
+
+
+def concept_held(record: CountSourceRecord, languages: frozenset[str]) -> bool:
+    """Whether a SAM count record names the English concept SAM was asked (G2i).
+
+    The concept must be the verbatim record of a claim read in exactly English (no converted
+    concept is serveable here: the source counter has no configured translator), for this
+    record's own job and entity text, and carry an accepted phrase. ``languages`` are the
+    planner's tags of the claim, never read from the text.
+    """
+
+    held = record.concept
+    return (
+        held is not None
+        and held.phrase is not None
+        and held.concept_source == "verbatim_en"
+        and concept_source(languages) == "verbatim_en"
+        and held.languages == tuple(sorted(languages))
+        and held.job_id == record.job_id
+        and held.entity_text == record.entity_text
     )
 
 
@@ -365,6 +405,7 @@ def _record(
     provenance: SamProvenance | None = None,
     response_sha256: str | None = None,
     count: int | None = None,
+    concept: SamConceptRecord | None = None,
 ) -> CountSourceRecord:
     return CountSourceRecord(
         schema_version=COUNT_SOURCE_SCHEMA,
@@ -378,6 +419,7 @@ def _record(
         count=count,
         reused=False,
         elapsed_seconds=max(0.0, float(elapsed)),
+        concept=concept,
     )
 
 
@@ -406,15 +448,19 @@ def run_count_sources(
     max_plural_candidates: int,
     timeout_seconds: float,
     deadline_monotonic: float | None,
+    languages: frozenset[str],
     prior: Iterable[CountSourceRecord] = (),
     monotonic: Callable[[], float] = time.monotonic,
 ) -> tuple[CountSourceRecord, ...]:
     """Count each target's entity once with SAM, or reuse an equal earlier record.
 
-    One batched request (``selection: all``, the configured cap plus one, so one extra
-    detection proves an over-cap) serves every target that no earlier record answers.
-    Every failure becomes a record whose status names it and whose count is absent, so the
-    form stays unverifiable; nothing here raises for a SAM outcome.
+    SAM takes English only (G2i): the query text is the phrase of the entity's English concept
+    record (``verbatim_concept``, a claim the planner's tags ``languages`` read in exactly English);
+    a claim of any other language set is a ``concept_refused`` record and is never sent, so the
+    form stays unverifiable and the job goes to review. One batched request (``selection: all``,
+    the configured cap plus one, so one extra detection proves an over-cap) serves every other
+    target that no earlier record answers. Every failure becomes a record whose status names it
+    and whose count is absent; nothing here raises for a SAM outcome.
     """
 
     if not targets:
@@ -436,6 +482,7 @@ def run_count_sources(
                 requirement_id=target[0],
                 entity_text=target[1],
                 provenance=expected_provenance,
+                languages=languages,
             )
         ]
         # Two different earlier answers for one key are doubt, not a choice: ask again.
@@ -462,6 +509,7 @@ def run_count_sources(
                 max_plural_candidates=max_plural_candidates,
                 timeout_seconds=timeout_seconds,
                 deadline_monotonic=deadline_monotonic,
+                languages=languages,
                 monotonic=monotonic,
             )
         )
@@ -483,9 +531,81 @@ def _segment(
     max_plural_candidates: int,
     timeout_seconds: float,
     deadline_monotonic: float | None,
+    languages: frozenset[str],
     monotonic: Callable[[], float],
 ) -> tuple[CountSourceRecord, ...]:
     started = monotonic()
+    # The English concept of each entity: a claim read in exactly English is its own concept; any
+    # other claim has none here, and is refused without a query (the source-language text never
+    # reaches SAM).
+    concepts: dict[str, SamConceptRecord] = {}
+    if concept_source(languages) == "verbatim_en":
+        for _, entity in targets:
+            if entity not in concepts:
+                concepts[entity] = verbatim_concept(
+                    job_id=job_id, entity=entity, languages=languages
+                )
+    sendable = tuple(
+        target
+        for target in targets
+        if (concepts.get(target[1]) is not None and concepts[target[1]].phrase is not None)
+    )
+    refused = {
+        target[0]: _record(
+            job_id=job_id,
+            source_sha256=source_sha256,
+            target=target,
+            status="concept_refused",
+            elapsed=monotonic() - started,
+            concept=concepts.get(target[1]),
+        )
+        for target in targets
+        if target not in sendable
+    }
+    if not sendable:
+        return tuple(refused[target[0]] for target in targets)
+    asked = _count_concepts(
+        sendable,
+        concepts,
+        job_id=job_id,
+        request_digest=request_digest,
+        source_image_id=source_image_id,
+        source_sha256=source_sha256,
+        source_bytes=source_bytes,
+        width=width,
+        height=height,
+        expected_provenance=expected_provenance,
+        executor=executor,
+        max_plural_candidates=max_plural_candidates,
+        timeout_seconds=timeout_seconds,
+        deadline_monotonic=deadline_monotonic,
+        monotonic=monotonic,
+        started=started,
+    )
+    answered = {item.requirement_id: item for item in asked} | refused
+    return tuple(answered[target[0]] for target in targets)
+
+
+def _count_concepts(
+    targets: tuple[tuple[str, str], ...],
+    concepts: Mapping[str, SamConceptRecord],
+    *,
+    job_id: str,
+    request_digest: str,
+    source_image_id: str,
+    source_sha256: str,
+    source_bytes: bytes,
+    width: int,
+    height: int,
+    expected_provenance: SamProvenance | None,
+    executor: SamSupportExecutor | None,
+    max_plural_candidates: int,
+    timeout_seconds: float,
+    deadline_monotonic: float | None,
+    monotonic: Callable[[], float],
+    started: float,
+) -> tuple[CountSourceRecord, ...]:
+    """One SAM request over the English phrase of each target (every target has a phrase)."""
 
     def every(
         status: CountSourceStatus, digest: str | None = None
@@ -499,6 +619,7 @@ def _segment(
                 status=status,
                 elapsed=elapsed,
                 response_sha256=digest,
+                concept=concepts[target[1]],
             )
             for target in targets
         )
@@ -511,6 +632,13 @@ def _segment(
     if type(max_plural_candidates) is not int or max_plural_candidates < 1:
         raise ValueError("the SAM plural candidate cap is invalid")
     cap = min(max_plural_candidates + 1, _SAM_QUERY_CANDIDATE_MAX)
+
+    def english_phrase(entity: str) -> str:
+        phrase = concepts[entity].phrase
+        if phrase is None:
+            raise ValueError("a SAM query is built only from an accepted English concept")
+        return phrase
+
     request = SamRequest(
         request_id=f"count-source-{request_digest[:24]}",
         image_id=source_image_id,
@@ -520,7 +648,7 @@ def _segment(
         queries=tuple(
             SamQuery(
                 query_id=f"count-source-{index}",
-                text=entity,
+                text=english_phrase(entity),
                 selection="all",
                 max_candidates=cap,
             )
@@ -577,6 +705,7 @@ def _segment(
                 provenance=expected_provenance,
                 response_sha256=digest,
                 count=count,
+                concept=concepts[target[1]],
             )
         )
     return tuple(records)
@@ -624,10 +753,16 @@ def _bound_record(
     requirement_id: str,
     binding: CountBinding,
     counter: SourceCounterIdentity | None,
+    languages: frozenset[str],
 ) -> bool:
     if counter is None:
-        # SAM: an answered record of the pinned provenance, naming no other counter.
-        held = record.counter is None and record.sam_provenance is not None
+        # SAM: an answered record of the pinned provenance, naming no other counter, whose query
+        # text was the English concept of this entity (G2i).
+        held = (
+            record.counter is None
+            and record.sam_provenance is not None
+            and concept_held(record, languages)
+        )
     else:
         held = _same_counter(record, None, counter)
     return (
@@ -652,6 +787,7 @@ def _bound_count(
     requirement_id: str,
     binding: CountBinding,
     counter: SourceCounterIdentity | None,
+    languages: frozenset[str],
 ) -> int | None:
     named = [item for item in records if item.requirement_id == requirement_id]
     # One record per requirement; a second one is doubt, never a choice.
@@ -662,6 +798,7 @@ def _bound_count(
         requirement_id=requirement_id,
         binding=binding,
         counter=counter,
+        languages=languages,
     ):
         return None
     return named[0].count
@@ -686,17 +823,20 @@ def count_source_references(
     job_id: str,
     source_sha256: str,
     plan: AuditPlan,
+    languages: Iterable[str],
     counter: SourceCounterIdentity | None = None,
 ) -> dict[str, int]:
     """Per relative COUNT requirement id, the bound source count M the F1 lift may compare.
 
     Empty unless ``method_admits(method, counter)``. Each value is a ``counted`` record of
     this job and source, of exactly that counter, bound to the requirement's one entity
-    (``_bound_record``).
+    (``_bound_record``). ``languages`` are the planner's tags the evidence carries (a SAM record
+    must hold the English concept of exactly those).
     """
 
     if not method_admits(method, counter):
         return {}
+    claim = _claim_languages(languages)
     stored = tuple(records)
     bindings = count_bindings(plan)
     references: dict[str, int] = {}
@@ -708,10 +848,19 @@ def count_source_references(
             requirement_id=requirement_id,
             binding=bindings[requirement_id],
             counter=counter,
+            languages=claim,
         )
         if count is not None:
             references[requirement_id] = count
     return references
+
+
+def _claim_languages(tags: Iterable[str]) -> frozenset[str]:
+    """The language set of the planner's tags (``tag_languages``); no tag gives the empty set."""
+
+    from image_correction.count_qualification import tag_languages
+
+    return tag_languages(tags)
 
 
 def request_count_source_references(
@@ -735,6 +884,7 @@ def request_count_source_references(
         job_id=support.job_id,
         source_sha256=support.reviewed_plan.provenance.source_sha256,
         plan=support.reviewed_plan.plan,
+        languages=support.evidence.count_languages,
         counter=counter,
     )
 
@@ -792,6 +942,9 @@ def stored_count_source(
         or evidence.get("source_sha256") != source_sha256
     ):
         return None
+    tags = evidence.get("count_languages", [])
+    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+        return None
     return _bound_count(
         records,
         job_id=job_id,
@@ -799,6 +952,7 @@ def stored_count_source(
         requirement_id=requirement_id,
         binding=binding,
         counter=counter,
+        languages=_claim_languages(tags),
     )
 
 
@@ -816,6 +970,7 @@ __all__ = [
     "CountSourceStatus",
     "SourceCounterIdentity",
     "SourceCounterKind",
+    "concept_held",
     "count_source_references",
     "folded",
     "method_admits",

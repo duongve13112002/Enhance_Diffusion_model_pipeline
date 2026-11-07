@@ -245,22 +245,19 @@ WINDOW_ARGUMENTS = (
     "64",
     "--include-whole-prompt",
     "true",
-    "--negation-scope",
-    "phrase_v1",
-    "--unaccented-cue-spans",
-    "exclude",
 )
-KEEP_FLAGGED = ("--unaccented-cue-spans", "keep_flagged")
-# Rule 6 of ``concept_mentions``: a real negation typed without accents ("không đội nón lá").
+# Test-only: a negation typed without accents; the window route reads it like any prompt.
 UNACCENTED_NEGATION = query_row(
     "q8", "khong doi non la", forbid=("non_la",), slice_name="negatives"
 )
-# A plain clause beside the unaccented negation: its plain and flagged pools overlap.
+# Test-only: a plain clause beside the unaccented negation.
 MIXED_NEGATION = query_row(
     "q9", "a cat on a sofa, khong doi non la", forbid=("non_la",), slice_name="negatives"
 )
-# Test-only: a gold query whose one mention sits in a negation scope, so its pool is empty.
-EMPTY_POOL_GOLD = query_row("q10", "không có phở bò", gold=("pho_bo",), slice_name="negation")
+# Test-only: a gold query over the 64-window limit, so its plan is refused and its pool is empty.
+EMPTY_POOL_GOLD = query_row(
+    "q10", " ".join(["phở bò"] * 40), gold=("pho_bo",), slice_name="negation"
+)
 
 
 def _with_restorer_profile(space: dict[str, Any], extra: Sequence[str]) -> list[str]:
@@ -429,7 +426,6 @@ def _evaluate_windows(
     space: dict[str, Any],
     run_id: str,
     *overrides: str,
-    policy: str = "exclude",
     sides: Sequence[str] = ("--no-split",),
 ) -> int:
     # ``overrides`` come last: argparse keeps the last value of a repeated option.
@@ -441,8 +437,6 @@ def _evaluate_windows(
         run_id,
         *sides,
         *WINDOW_ARGUMENTS,
-        "--uncovered-script-negation",
-        policy,
         "--per-channel-limit",
         "4",
         "--rrf-k",
@@ -477,7 +471,7 @@ def test_embed_with_window_arguments_adds_every_window_text(
     assert _embed(workspace, *WINDOW_ARGUMENTS[:2]) == 2
 
 
-def test_evaluate_windows_scores_stages_and_never_reads_a_negated_clause(
+def test_evaluate_windows_scores_every_clause_and_reads_no_negation(
     workspace: dict[str, Any],
 ) -> None:
     assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
@@ -489,24 +483,29 @@ def test_evaluate_windows_scores_stages_and_never_reads_a_negated_clause(
     rows = {(row["query_id"], row["stage"]): row for row in map(json.loads, lines.splitlines())}
     assert len(rows) == 7 * len(STAGES)
     assert set(report["stages"]) == set(STAGES)
+    negation_fields = {"excluded_spans", "flagged_top", "flagged_windows", "ambiguous_spans"}
+    assert not any(negation_fields & set(row) for row in rows.values())
     for stage in STAGES:
-        # q6 negates its only clause: no window, so nothing is accepted (whole prompt: forbid hit).
-        assert rows[("q6", stage)]["outcome"] == cli.ABSTAINED
-        assert rows[("q6", stage)]["mention_refusal"] == "no_mentions"
-        assert rows[("q6", stage)]["excluded_spans"] == ["negated_scope_excluded"]
-        # q5 keeps "chỉ có phở bò" and drops "không có phở gà".
-        assert rows[("q5", stage)]["excluded_spans"] == ["negated_scope_excluded"]
+        # The route is negation-blind (decisions 576, 577): the negated "nón lá" of q6 is
+        # windowed and retrieved like any concept; a later model verdict drops it.
+        assert rows[("q6", stage)]["mention_refusal"] is None
+        assert rows[("q6", stage)]["accepted"] == "non_la"
+        assert rows[("q6", stage)]["outcome"] == cli.FORBID_HIT
+        # q5 keeps both clauses; "phở bò" still ranks first.
+        assert rows[("q5", stage)]["windows"] > 0
         assert rows[("q1", stage)]["accepted"] == "pho_bo"
-        # q4 "Nón lá trên bàn": "Nón"/"bàn" are no cues under phrase_v1 (rule D1).
-        assert rows[("q4", stage)]["excluded_spans"] == []
-    assert rows[("q5", "dense")]["outcome"] == cli.CORRECT
+    # Four words: 4 + 3 windows, plus the whole prompt.
+    assert rows[("q6", "dense")]["windows"] == 8
     # Six words: 6 + 5 windows, plus the whole prompt.
     assert rows[("q1", "dense")]["windows"] == 12
-    assert report["stages"]["dense"]["all"]["forbid_hit"]["count"] == 0
-    assert report["windows"]["mention_refusals"] == {"no_mentions": 1}
-    assert report["windows"]["excluded_spans"] == {"negated_scope_excluded": 2}
-    assert report["settings"]["negation_scope"] == "phrase_v1"
-    assert report["settings"]["uncovered_script_negation"] == "exclude"
+    assert report["stages"]["dense"]["all"]["forbid_hit"]["count"] >= 1
+    assert report["windows"]["mention_refusals"] == {}
+    assert not {"excluded_spans", "flagged_unique_texts", "ambiguous_spans"} & set(
+        report["windows"]
+    )
+    assert not any(
+        "negation" in key or "flagged" in key or "unaccented" in key for key in report["settings"]
+    )
     assert report["settings"]["rrf_channel_weights"] == {"dense": 1.0, "lexical": 1.0}
     # Every unique window text agreed with the production scorer.
     check = report["production_check"]
@@ -519,40 +518,22 @@ def test_evaluate_windows_applies_non_default_stage_settings(
     workspace: dict[str, Any],
 ) -> None:
     assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
-    overrides = (
-        *("--per-channel-limit", "1", "--rrf-k", "7", "--rrf-lexical-weight", "0.5"),
-        *("--negation-scope", "clause"),
-    )
-    assert _evaluate_windows(workspace, "w4", *overrides, policy="keep_flagged") == 0
+    overrides = ("--per-channel-limit", "1", "--rrf-k", "7", "--rrf-lexical-weight", "0.5")
+    assert _evaluate_windows(workspace, "w4", *overrides) == 0
     report, _ = _report(workspace, "w4")
     lines = (store_root(workspace["root"]) / "reports" / "w4" / cli.PER_QUERY_NAME).read_text(
         "utf-8"
     )
     rows = [json.loads(line) for line in lines.splitlines()]
     settings = report["settings"]
-    assert settings["uncovered_script_negation"] == "keep_flagged"
-    # The clause scope reads the gate's cues: since R3-GATE-ACCENT the marked "Nón"/"bàn" of q4
-    # are no cues, so only q6 ("không" negates its only clause) has no mention.
-    assert settings["negation_scope"] == "clause"
-    assert report["windows"]["mention_refusals"] == {"no_mentions": 1}
-    assert {row["query_id"] for row in rows if row["mention_refusal"]} == {"q6"}
+    # Every prompt has a window plan: no prompt is refused for a negation.
+    assert report["windows"]["mention_refusals"] == {}
+    assert not any(row["mention_refusal"] for row in rows)
     assert (settings["per_channel_limit"], settings["rrf_k"]) == (1, 7)
     assert settings["rrf_channel_weights"] == {"dense": 1.0, "lexical": 0.5}
     # One concept per channel: dense ranks one, fusion at most one from each channel.
     assert max(len(row["top"]) for row in rows if row["stage"] == "dense") == 1
     assert max(len(row["top"]) for row in rows if row["stage"] == "fused") <= 2
-
-
-def _flagged_space(space: dict[str, Any]) -> dict[str, Any]:
-    """The fixture queries plus the two unaccented negations, imported as set ``s2``."""
-
-    out = space["root"] / "gemini" / "queries-s2"
-    for name, rows in QUERIES.items():
-        extra = [UNACCENTED_NEGATION, MIXED_NEGATION] if name == "negatives.jsonl" else []
-        write_jsonl(out / name, [*rows, *extra])
-    arguments = ["import-queries", *space["common"], "--base", str(space["base"])]
-    assert cli.main([*arguments, "--gemini-out", str(out), "--set-id", "s2"]) == 0
-    return {**space, "queries": store_root(space["root"]) / "queries" / "s2"}
 
 
 def _window_rows(space: dict[str, Any], run_id: str) -> dict[tuple[str, str], dict[str, Any]]:
@@ -561,49 +542,46 @@ def _window_rows(space: dict[str, Any], run_id: str) -> dict[tuple[str, str], di
     return {(row["query_id"], row["stage"]): row for row in rows}
 
 
-def test_flagged_cue_spans_only_add_candidates_apart_from_the_plain_stages(
+def test_an_unaccented_negation_is_windowed_like_any_other_prompt(
     workspace: dict[str, Any],
 ) -> None:
-    space = _flagged_space(workspace)
+    out = workspace["root"] / "gemini" / "queries-s2"
+    for name, rows in QUERIES.items():
+        extra = [UNACCENTED_NEGATION, MIXED_NEGATION] if name == "negatives.jsonl" else []
+        write_jsonl(out / name, [*rows, *extra])
+    arguments = ["import-queries", *workspace["common"], "--base", str(workspace["base"])]
+    assert cli.main([*arguments, "--gemini-out", str(out), "--set-id", "s2"]) == 0
+    space = {**workspace, "queries": store_root(workspace["root"]) / "queries" / "s2"}
     assert _embed(space, *WINDOW_ARGUMENTS) == 0
-    # The flagged window texts are not cached yet: refused before any output.
-    assert _evaluate_windows(space, "f0", *KEEP_FLAGGED) == 2
-    assert not (store_root(space["root"]) / "reports" / "f0").exists()
-    assert _embed(space, *WINDOW_ARGUMENTS, *KEEP_FLAGGED) == 0
     assert _evaluate_windows(space, "f1") == 0
-    assert _evaluate_windows(space, "f2", *KEEP_FLAGGED) == 0
-    plain, flagged = _window_rows(space, "f1"), _window_rows(space, "f2")
-    assert plain.keys() == flagged.keys()
-    for key, row in plain.items():
-        for field in ("top", "accepted", "outcome", "windows", "excluded_spans"):
-            assert flagged[key][field] == row[field], (key, field)
-        assert (row["flagged_top"], row["flagged_windows"], row["ambiguous_spans"]) == ([], 0, [])
+    rows = _window_rows(space, "f1")
     for stage in STAGES:
-        row = flagged[("q8", stage)]
-        # No plain mention survives; the flagged windows still find the negated concept.
-        assert row["mention_refusal"] == "no_mentions" and row["outcome"] == cli.ABSTAINED
-        assert row["flagged_windows"] > 0
-        assert row["ambiguous_spans"] == ["ambiguous_unaccented_cue"]
-        assert "non_la" in [item["concept_id"] for item in row["flagged_top"]]
-        # Accented negations ("không có phở gà") stay plain exclusions.
-        assert flagged[("q5", stage)]["flagged_top"] == []
-        # q9 keeps its plain clause beside the flagged negation.
-        assert flagged[("q9", stage)]["windows"] > 0 and flagged[("q9", stage)]["flagged_top"]
-    report, _ = _report(space, "f2")
-    assert report["settings"]["unaccented_cue_spans"] == "keep_flagged"
-    assert report["windows"]["flagged_unique_texts"] > 0
-    assert report["windows"]["ambiguous_spans"] == {"ambiguous_unaccented_cue": 2}
-    check = report["production_check"]
-    assert check["texts"] > report["windows"]["unique_texts"]
-    assert check["max_raw_cosine_difference"] <= check["tolerance"]
-    assert _report(space, "f1")[0]["settings"]["unaccented_cue_spans"] == "exclude"
+        for query_id in ("q8", "q9"):
+            row = rows[(query_id, stage)]
+            # No cue is read, so no prompt loses a window to a negation and none is refused.
+            assert row["mention_refusal"] is None and row["windows"] > 0
+            assert "non_la" in [item["concept_id"] for item in row["top"]]
+    report, _ = _report(space, "f1")
+    assert report["windows"]["mention_refusals"] == {}
 
 
-def test_flagged_cue_spans_need_the_phrase_scope(workspace: dict[str, Any]) -> None:
-    clause = ("--negation-scope", "clause", *KEEP_FLAGGED)
-    assert _embed(workspace, *WINDOW_ARGUMENTS, *clause) == 2
+@pytest.mark.parametrize(
+    "retired",
+    [
+        ["--negation-scope", "phrase_v1"],
+        ["--unaccented-cue-spans", "exclude"],
+        ["--uncovered-script-negation", "exclude"],
+    ],
+)
+def test_the_retired_negation_arguments_are_refused(
+    workspace: dict[str, Any], retired: list[str]
+) -> None:
+    # The window route holds no negation policy (decisions 576, 577): the old flags are unknown.
+    with pytest.raises(SystemExit):
+        _embed(workspace, *WINDOW_ARGUMENTS, *retired)
     assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
-    assert _evaluate_windows(workspace, "f3", *clause) == 2
+    with pytest.raises(SystemExit):
+        _evaluate_windows(workspace, "f3", *retired)
     assert not (store_root(workspace["root"]) / "reports" / "f3").exists()
 
 
@@ -616,10 +594,7 @@ def test_flagged_cue_spans_need_the_phrase_scope(workspace: dict[str, Any]) -> N
         ["--rrf-dense-weight", "nan"],
         ["--rrf-lexical-weight", "inf"],
         ["--lexical-input", "segments"],
-        ["--uncovered-script-negation", "drop"],
         ["--include-whole-prompt", "yes"],
-        ["--negation-scope", "sentence"],
-        ["--unaccented-cue-spans", "include"],
         ["--max-windows-per-prompt", "0"],
         ["--production-check-every", "0"],
     ],
@@ -638,8 +613,8 @@ def test_evaluate_windows_requires_the_lexical_input_and_acceptance_profile(
 ) -> None:
     assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
     profile = str(_acceptance_profile(workspace))
-    stage: tuple[str, ...] = ("--uncovered-script-negation", "exclude", "--per-channel-limit", "4")
-    stage += ("--rrf-k", "60", "--rrf-dense-weight", "1", "--rrf-lexical-weight", "1")
+    stage: tuple[str, ...] = ("--per-channel-limit", "4", "--rrf-k", "60")
+    stage += ("--rrf-dense-weight", "1", "--rrf-lexical-weight", "1")
     stage += ("--production-check-every", "1")
     for given in (("--lexical-input", "windows"), ("--acceptance-profile", profile)):
         with pytest.raises(SystemExit):
@@ -764,17 +739,45 @@ def _fit_floors(space: dict[str, Any], run_id: str, acceptance_id: str, *extra: 
     )
 
 
+def _split_run(space: dict[str, Any], run_id: str) -> Path:
+    """Split the space's queries (fit side 0.99) and run evaluate-windows on the split."""
+
+    assert _embed(space, *WINDOW_ARGUMENTS) == 0
+    arguments = ["split", *space["common"], "--base", str(space["base"])]
+    arguments += ["--queries", str(space["queries"]), "--seed", "7"]
+    assert cli.main([*arguments, "--fit-fraction", "0.99", "--split-id", "p1"]) == 0
+    split = store_root(space["root"]) / "splits" / "p1" / cli.SPLIT_NAME
+    assert _evaluate_windows(space, run_id, sides=("--split", str(split))) == 0
+    return split
+
+
+def test_a_negated_concept_at_gold_cosine_leaves_no_fittable_floor(
+    workspace: dict[str, Any],
+) -> None:
+    # The route is negation-blind, so the negated "nón lá" of q6 scores a cosine of 1.0, the
+    # same as a gold hit: no floor separates them and the fit is refused (exit 2). Telling a
+    # negated concept apart is the merged call's and the ledger's job, not the floor's.
+    _split_run(workspace, "s0")
+    assert _fit_floors(workspace, "s0", "a0") == 2
+    assert not (store_root(workspace["root"]) / "acceptance" / "a0").exists()
+
+
 def test_fit_floors_writes_a_bound_profile_that_evaluate_windows_accepts(
     workspace: dict[str, Any],
 ) -> None:
-    assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
+    # A query set without the negated-concept row and with one more forbid-free negative, so
+    # the negatives are separable and numerous enough to bound the false-accept rate.
+    out = workspace["root"] / "gemini" / "queries-s5"
+    extra = {"negatives.jsonl": [query_row("q12", "a dog in a park", slice_name="negatives")]}
+    for name, rows in QUERIES.items():
+        kept = [row for row in rows if row["query_id"] != "q6"]
+        write_jsonl(out / name, [*kept, *extra.get(name, [])])
+    arguments = ["import-queries", *workspace["common"], "--base", str(workspace["base"])]
+    assert cli.main([*arguments, "--gemini-out", str(out), "--set-id", "s5"]) == 0
+    space = {**workspace, "queries": store_root(workspace["root"]) / "queries" / "s5"}
     root = workspace["root"]
-    arguments = ["split", *workspace["common"], "--base", str(workspace["base"])]
-    arguments += ["--queries", str(workspace["queries"]), "--seed", "7"]
-    assert cli.main([*arguments, "--fit-fraction", "0.99", "--split-id", "p1"]) == 0
-    split = store_root(root) / "splits" / "p1" / cli.SPLIT_NAME
-    assert _evaluate_windows(workspace, "s1", sides=("--split", str(split))) == 0
-    assert _fit_floors(workspace, "s1", "a1") == 0
+    _split_run(space, "s1")
+    assert _fit_floors(space, "s1", "a1") == 0
     written = store_root(root) / "acceptance" / "a1" / cli.ACCEPTANCE_NAME
     profile = yaml.safe_load(written.read_text(encoding="utf-8"))
     run_dir = store_root(root) / "reports" / "s1"
@@ -787,8 +790,8 @@ def test_fit_floors_writes_a_bound_profile_that_evaluate_windows_accepts(
     assert (fit["placement"], fit["bootstrap_samples"], fit["bootstrap_seed"]) == (0.6, 50, 3)
     assert profile["floors"] == {stage: fit["stages"][stage]["floor"] for stage in STAGES}
     # The fitted profile drives a new run; an acceptance id is never reused.
-    assert _evaluate_windows(workspace, "s2", "--acceptance-profile", str(written)) == 0
-    assert _fit_floors(workspace, "s1", "a1") == 2
+    assert _evaluate_windows(space, "s2", "--acceptance-profile", str(written)) == 0
+    assert _fit_floors(space, "s1", "a1") == 2
 
 
 def test_fit_floors_refuses_runs_without_a_split_or_stages(
@@ -1230,14 +1233,6 @@ def _reranker_profile(space: dict[str, Any], *, gpu: bool = False, **service: An
     return "configs/services/reranker.yaml"
 
 
-# Decision 386 routing, the values every committed profile carries (batch 6 A fix 1, F1).
-TODAY_CHECKS = {
-    "flagged_only": "restored_check_v1",
-    "whole_only": "structural_check_v1",
-    "restored_only": "restored_check_v1",
-}
-
-
 # Batch 6 part B: the (d) keys every committed profile carries (test values below).
 ENTAILMENT_INSTRUCTION = "Judge whether the prompt asks for the concept in the image"
 FLOOR_FIT = {
@@ -1314,11 +1309,9 @@ def _rerank_profile(space: dict[str, Any], pool_report: dict[str, Any], **change
         "reranker_profile": _reranker_profile(space),
         "pool_stage": "fused",
         "pool_size": 3,
-        "flagged_pool_size": 0,
         "whole_prompt_pool_size": 0,
         "restored_pool_size": 0,
         "restored_prompt_scoring": "original_only",
-        "added_candidate_checks": dict(TODAY_CHECKS),
         "entailment_instruction": ENTAILMENT_INSTRUCTION,
         "entailment_top_k": 2,
         "entailment_prompt_scoring": "original_only",
@@ -1550,10 +1543,12 @@ def test_rerank_pool_refuses_a_wrong_score_count_or_a_slow_request(
         ({"pool_size": 0}, "pool_size"),
         ({"pool_size": 4}, "keeps fewer candidates"),  # the pool run kept its top 3
         ({"pool_size": 2}, "k exceeds pool_size"),  # --k 3
-        ({"flagged_pool_size": -1}, "flagged_pool_size"),
-        ({"flagged_pool_size": 1.0}, "flagged_pool_size"),
-        ({"flagged_pool_size": None}, "flagged_pool_size"),
-        ({"flagged_pool_size": 1}, "keep_flagged cue spans"),  # the pool run used exclude
+        ({"whole_prompt_pool_size": -1}, "whole_prompt_pool_size"),
+        ({"restored_pool_size": 1.0}, "restored_pool_size"),
+        ({"restored_pool_size": None}, "restored_pool_size"),
+        # The retired negation keys are unknown to the profile now (decisions 576, 577).
+        ({"flagged_pool_size": 0}, "flagged_pool_size"),
+        ({"added_candidate_checks": {"whole_only": "none"}}, "added_candidate_checks"),
         ({"pool_embedder": {"family": "o", "model": "m", "revision": "r"}}, "another embedder"),
         ({"query_chunk_size": 0}, "query_chunk_size"),
         ({"cool_down_seconds": float("nan")}, "cool_down_seconds"),
@@ -1617,76 +1612,27 @@ def test_rerank_pool_refuses_inputs_outside_its_bounds_before_loading(
     assert cli.main(_rerank_arguments(workspace, "r10", "--pool-run-id", "w2")) == 2
 
 
-def test_rerank_pool_appends_flagged_candidates_and_never_counts_them_accepted(
-    workspace: dict[str, Any],
-) -> None:
-    space = _flagged_space(workspace)
-    pool_report = _pool_run(space, "w1", *KEEP_FLAGGED)
-    _rerank_profile(space, pool_report, flagged_pool_size=2)
-    backend = FakeReranker()
-    _rerank(space, "r11", backend, "--side", "all")
-    report, rows = _report(space, "r11")
-    fused = {q: row for (q, stage), row in _window_rows(space, "w1").items() if stage == "fused"}
-    overlaps = 0
-    for query_id, row in rows.items():
-        plain = [item["concept_id"] for item in fused[query_id]["top"][:3]]
-        flagged = [item["concept_id"] for item in fused[query_id]["flagged_top"][:2]]
-        added = [concept for concept in flagged if concept not in plain]
-        # Flagged candidates only add: the plain pool keeps its order and comes first.
-        assert row["pool_order"] == plain + added and row["flagged_only"] == added
-        # No restorations run: (a2) has nothing to read, so a flagged candidate is not_run.
-        assert row["negation_checks"] == ({"flagged_only": "not_run"} if added else {})
-        assert row["top1_flagged_only"] == any(c in added for c in row["reranked_order"][:1])
-        overlaps += len(flagged) - len(added)
-    # q9 mixes a plain clause with the negation: a flagged concept already pooled adds nothing.
-    assert overlaps and rows["q9"]["pool_order"][:3] == [
-        item["concept_id"] for item in fused["q9"]["top"][:3]
-    ]
-    # q8 has no plain mention: its pool is flagged-only, and the reversed pool puts one first.
-    q8 = rows["q8"]
-    assert q8["flagged_only"] == q8["pool_order"] and "non_la" in q8["pool_order"]
-    assert q8["top1_flagged_only"] and q8["forbid"] == ["non_la"]
-    flagged_summary = report["sections"]["all"]["flagged_only"]
-    assert flagged_summary["top1"] == sum(row["top1_flagged_only"] for row in rows.values())
-    assert flagged_summary["top1_without_gold"] >= 1
-    assert flagged_summary["queries_with_candidates"] >= 1
-    forbidden = report["sections"]["all"]["forbidden_top1"]
-    assert forbidden["queries"] == sum(1 for row in rows.values() if row["forbid"])
-    assert report["settings"]["flagged_pool_size"] == 2
-    assert report["settings"]["added_candidate_checks"] == TODAY_CHECKS
-    added = report["sections"]["all"]["added"]["flagged_only"]
-    assert added["checks"] == {"not_run": flagged_summary["queries_with_candidates"]}
-    assert added["top1_accept_eligible"] == 0
-    # Flagged candidates count against the per-request document cap and the run's kept top.
-    _reranker_profile(space, max_documents_per_request=4)
-    with pytest.raises(cli.EvaluationError, match="max_documents_per_request"):
-        _rerank(space, "r12", FakeReranker(), "--side", "all")
-    _reranker_profile(space)
-    _rerank_profile(space, pool_report, flagged_pool_size=4)
-    with pytest.raises(cli.EvaluationError, match="fewer flagged candidates"):
-        _rerank(space, "r12", FakeReranker(), "--side", "all")
-
-
-def test_rerank_pool_refuses_a_profile_without_the_flagged_pool_size(
-    workspace: dict[str, Any],
+@pytest.mark.parametrize("retired", ["flagged_pool_size", "added_candidate_checks"])
+def test_rerank_pool_refuses_a_profile_that_still_carries_a_retired_key(
+    workspace: dict[str, Any], retired: str
 ) -> None:
     path = _rerank_profile(workspace, _pool_run(workspace))
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    del data["rerank_eval"]["flagged_pool_size"]
+    data["rerank_eval"][retired] = 0 if retired == "flagged_pool_size" else {}
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
-    with pytest.raises(cli.EvaluationError, match="flagged_pool_size"):
+    with pytest.raises(cli.EvaluationError, match=retired):
         _rerank(workspace, "r13", FakeReranker())
+    assert not (store_root(workspace["root"]) / "reports" / "r13").exists()
 
 
 def test_the_committed_rerank_profile_names_the_gemma_pool_and_the_reranker() -> None:
     profile, path = rerank_pool.load_rerank_eval_profile(REPOSITORY, RERANK_EXAMPLE)
     assert path == RERANK_EXAMPLE.resolve()
     assert (profile.pool_stage, profile.pool_size, profile.query_chunk_size) == ("fused", 50, 200)
-    assert profile.flagged_pool_size == 10
-    # Levers (b), (c) and decision 387 (user-accepted values).
+    # Levers (b), (c) and decision 387 (user-accepted values); no flagged group.
     assert (profile.whole_prompt_pool_size, profile.restored_pool_size) == (5, 10)
     assert profile.restored_prompt_scoring == "max_of_original_and_restored"
-    assert profile.added_candidate_checks.model_dump() == TODAY_CHECKS
+    assert not {"flagged_pool_size", "added_candidate_checks"} & set(type(profile).model_fields)
     # Batch 6 part B (PM-approved defaults): (d) and the 8 GB on-demand pool.
     assert profile.entailment_top_k == 5
     assert profile.entailment_prompt_scoring == "max_of_original_and_restored"
@@ -1703,7 +1649,7 @@ def test_the_committed_rerank_profile_names_the_gemma_pool_and_the_reranker() ->
     assert profile.pool_embedder.family == "embeddinggemma2"
     reranker = load_reranker_profile(REPOSITORY, REPOSITORY / profile.reranker_profile)
     assert reranker.service.max_documents_per_request == 80
-    assert profile.documents_per_query == 75 <= reranker.service.max_documents_per_request
+    assert profile.documents_per_query == 65 <= reranker.service.max_documents_per_request
 
 
 # Lever (c): restore-prompts, restored windows, and levers (b)/(c) in rerank-pool.
@@ -2088,12 +2034,11 @@ def test_load_restorations_binds_the_saved_rows_by_digest(workspace: dict[str, A
 
 
 def _restored_pool_run(space: dict[str, Any], run_id: str = "w1") -> dict[str, Any]:
-    """A keep_flagged evaluate-windows run that reads restorations run ``rs1``."""
+    """An evaluate-windows run that reads restorations run ``rs1``."""
 
     _restore(space, "rs1", FakeRestorer())
-    window = (*WINDOW_ARGUMENTS, *KEEP_FLAGGED)
-    assert _embed(space, *window, "--restorations", "rs1") == 0
-    restored = (*KEEP_FLAGGED, "--restorations", "rs1")
+    assert _embed(space, *WINDOW_ARGUMENTS, "--restorations", "rs1") == 0
+    restored = ("--restorations", "rs1")
     assert _evaluate_windows(space, run_id, *restored, sides=("--split", str(space["split"]))) == 0
     return _report(space, run_id)[0]
 
@@ -2103,20 +2048,19 @@ def test_restored_windows_and_the_whole_prompt_only_add_candidates(
 ) -> None:
     space = _restored_space(workspace)
     _restore(space, "rs1", FakeRestorer())
-    window = (*WINDOW_ARGUMENTS, *KEEP_FLAGGED)
     sides = ("--split", str(space["split"]))
-    assert _embed(space, *window) == 0
+    assert _embed(space, *WINDOW_ARGUMENTS) == 0
     capsys.readouterr()
     # The restored windows are not cached yet: refused before any output.
-    assert _evaluate_windows(space, "v0", *KEEP_FLAGGED, "--restorations", "rs1", sides=sides) == 2
+    assert _evaluate_windows(space, "v0", "--restorations", "rs1", sides=sides) == 2
     assert "no cached query vector for a text" in capsys.readouterr().err
     assert not (store_root(space["root"]) / "reports" / "v0").exists()
-    assert _embed(space, *window, "--restorations", "rs1") == 0
-    assert _evaluate_windows(space, "v1", *KEEP_FLAGGED, sides=sides) == 0
-    assert _evaluate_windows(space, "v2", *KEEP_FLAGGED, "--restorations", "rs1", sides=sides) == 0
+    assert _embed(space, *WINDOW_ARGUMENTS, "--restorations", "rs1") == 0
+    assert _evaluate_windows(space, "v1", sides=sides) == 0
+    assert _evaluate_windows(space, "v2", "--restorations", "rs1", sides=sides) == 0
     plain, restored = _window_rows(space, "v1"), _window_rows(space, "v2")
     assert plain.keys() == restored.keys()
-    fields = ("top", "accepted", "outcome", "windows", "excluded_spans", "flagged_top")
+    fields = ("top", "accepted", "outcome", "windows")
     for key, row in plain.items():
         for field in (*fields, "whole_top"):
             assert restored[key][field] == row[field], (key, field)
@@ -2125,9 +2069,10 @@ def test_restored_windows_and_the_whole_prompt_only_add_candidates(
         q11 = restored[("q11", stage)]
         assert q11["restoration"] == "restored"
         assert q11["restored_top"][0]["concept_id"] == "pho_bo"
-        # The restored negation "không đội nón lá" leaves no plain window for nón lá.
+        # The restored prompt is windowed like any other: the negated "nón lá" is retrieved.
         q8 = restored[("q8", stage)]
-        assert q8["restoration"] == "restored" and q8["restored_top"] == []
+        assert q8["restoration"] == "restored"
+        assert q8["restored_top"][0]["concept_id"] == "non_la"
         assert restored[("q1", stage)]["restoration"] == "not_eligible"
         assert restored[("q7", stage)]["restored_top"] == []  # integrity failed
         whole = restored[("q1", stage)]["whole_top"]
@@ -2156,7 +2101,7 @@ def test_a_restorations_run_needs_the_consumers_restorer_profile(
 ) -> None:
     space = _restored_space(workspace)
     _restore(space, "rs1", FakeRestorer())
-    window = (*WINDOW_ARGUMENTS, *KEEP_FLAGGED, "--restorations", "rs1")
+    window = (*WINDOW_ARGUMENTS, "--restorations", "rs1")
     base = ["embed", *space["common"], "--profile", str(space["profile"])]
     base += ["--base", str(space["base"]), "--queries", str(space["queries"])]
     base += ["--vectors-root", str(space["vectors"])]
@@ -2169,13 +2114,13 @@ def test_a_restorations_run_needs_the_consumers_restorer_profile(
     other = _restorer_profile(space, identity={**committed["identity"], "num_beams": 3})
     assert cli.main([*base, *window, "--restorer-profile", other]) == 2
     assert "comes from another restorer" in capsys.readouterr().err
-    assert _embed(space, *WINDOW_ARGUMENTS, *KEEP_FLAGGED, "--restorations", "rs1") == 0
+    assert _embed(space, *WINDOW_ARGUMENTS, "--restorations", "rs1") == 0
     sides = ("--split", str(space["split"]))
-    assert _evaluate_windows(space, "v3", *KEEP_FLAGGED, "--restorations", "rs1", sides=sides) == 0
+    assert _evaluate_windows(space, "v3", "--restorations", "rs1", sides=sides) == 0
     capsys.readouterr()
     other = _restorer_profile(space, identity={**committed["identity"], "num_beams": 3})
     refused = ("--restorations", "rs1", "--restorer-profile", other)
-    assert _evaluate_windows(space, "v4", *KEEP_FLAGGED, *refused, sides=sides) == 2
+    assert _evaluate_windows(space, "v4", *refused, sides=sides) == 2
     assert "comes from another restorer" in capsys.readouterr().err
     assert not (store_root(space["root"]) / "reports" / "v4").exists()
 
@@ -2294,10 +2239,11 @@ def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restor
 ) -> None:
     space = _restored_space(workspace)
     pool_report = _restored_pool_run(space)
+    # Sizes of 3 (the kept top): the fixture has four concepts, so a group can add the one
+    # concept a query's plain pool of three lacks.
     changes = {
-        "flagged_pool_size": 2,
-        "whole_prompt_pool_size": 2,
-        "restored_pool_size": 2,
+        "whole_prompt_pool_size": 3,
+        "restored_pool_size": 3,
         "restored_prompt_scoring": "max_of_original_and_restored",
     }
     _rerank_profile(space, pool_report, **changes)
@@ -2305,23 +2251,15 @@ def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restor
     report, rows = _rerank_restored(space, "x1", backend)
     fused = {q: row for (q, stage), row in _window_rows(space, "w1").items() if stage == "fused"}
     _, restorations = _restorations(space, "rs1")
-    prompts = {
-        row["query_id"]: row["text"]
-        for path in sorted(space["queries"].glob("*.jsonl"))
-        for row in map(json.loads, path.read_text("utf-8").splitlines())
-    }
-    windows, policy = rerank_pool._pool_window_settings(pool_report)
-    seen: set[str] = set()
     added_any = dict.fromkeys(rerank_pool.ADDED_ORIGINS, 0)
     for query_id, row in rows.items():
         source = fused[query_id]
         expected = [item["concept_id"] for item in source["top"][:3]]
         for origin, field in (
-            ("flagged_only", "flagged_top"),
             ("whole_only", "whole_top"),
             ("restored_only", "restored_top"),
         ):
-            group = [c["concept_id"] for c in source[field][:2] if c["concept_id"] not in expected]
+            group = [c["concept_id"] for c in source[field][:3] if c["concept_id"] not in expected]
             assert row[origin] == group, (query_id, origin)
             added_any[origin] += len(group)
             expected += group
@@ -2337,40 +2275,19 @@ def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restor
                 )
         elif expected:
             assert row["scores"] == {c: row["scores_original"][c] for c in row["reranked_order"]}
-        # Each origin that added a candidate carries its own check, on the pool run's plans.
-        checks = rerank_pool.negation_checks(
-            prompts[query_id], restorations.get(query_id), windows, policy, TODAY_CHECKS
-        )
-        assert row["negation_checks"] == {o: checks[o] for o in rerank_pool.ADDED_ORIGINS if row[o]}
-        seen.update(f"{o}:{value}" for o, value in row["negation_checks"].items())
-        if row["gold"]:
-            ineligible = {
-                c
-                for c in row["pool_order"]
-                if row["origins"][c] != "plain"
-                and row["negation_checks"][row["origins"][c]] != "passed"
-            }
-            order = [
-                c if c not in ineligible or c in row["optional"] else "\x00ineligible"
-                for c in row["reranked_order"]
-            ]
-            assert row["accept_eligible_metrics"] == rank_metrics(
-                order, row["gold"], row["optional"], [1, 3]
-            )
-    # Four fixture concepts: the flagged and whole groups already add the one missing concept.
-    assert added_any["flagged_only"] and added_any["whole_only"], added_any
-    # The fixture adds candidates only to negated prompts: both checks fail there. A clean
-    # restoration (q11, "phở bò nóng hổi") passes (a2) and an unaccented prompt fails (a1).
-    assert seen == {"flagged_only:failed", "whole_only:failed"}
-    q11 = rerank_pool.negation_checks(
-        prompts["q11"], restorations["q11"], windows, policy, TODAY_CHECKS
-    )
-    assert q11 == {"flagged_only": "passed", "whole_only": "failed", "restored_only": "passed"}
+        # No candidate is held back or credited by a negation check: the route has none, and
+        # a row carries no check or accept-eligible field (decisions 576, 577).
+        assert not {"negation_checks", "accept_eligible_metrics", "flagged_only"} & set(row)
+    # Four fixture concepts: the whole-prompt group of three adds the concept a plain pool of
+    # three lacks. The plain pools already hold every restored top concept, so the non-empty
+    # restored add is pinned on _assemble directly below.
+    assert added_any["whole_only"], added_any
     scored_on_restored = sum(1 for row in rows.values() if row["restored_scored"])
     assert report["run"]["queries_scored_on_restored_prompt"] == scored_on_restored > 0
     section = report["sections"]["all"]
     assert set(section["added"]) == set(rerank_pool.ADDED_ORIGINS)
-    assert "original" in section["forbidden_top1"] and "accept_eligible" in section
+    assert "original" in section["forbidden_top1"] and "accept_eligible" not in section
+    assert not any("negation" in key or "flagged" in key for key in report["settings"])
     assert report["settings"]["restored_prompt_scoring"] == "max_of_original_and_restored"
     assert report["inputs"]["restorations_run_id"] == "rs1"
     # original_only: the restored prompt is never scored, the restored windows still add.
@@ -2390,31 +2307,27 @@ def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restor
     ]
     for row in rows2.values():
         assert row["reranked_order"] == row["reranked_original_order"]
-    # The restored group alone (the fixture's plain pools already hold every restored top
-    # concept, so the non-empty restored add is pinned on _assemble directly below).
-    alone = {**changes, "flagged_pool_size": 0, "whole_prompt_pool_size": 0}
+    # The restored group alone.
+    alone = {**changes, "whole_prompt_pool_size": 0}
     _rerank_profile(space, pool_report, **alone)
     _, rows3 = _rerank_restored(space, "x3", PromptAwareReranker())
     for query_id, row in rows3.items():
         plain = [item["concept_id"] for item in fused[query_id]["top"][:3]]
-        restored_top = [item["concept_id"] for item in fused[query_id]["restored_top"][:2]]
-        assert not row["flagged_only"] and not row["whole_only"]
+        restored_top = [item["concept_id"] for item in fused[query_id]["restored_top"][:3]]
+        assert not row["whole_only"]
         assert row["restored_only"] == [c for c in restored_top if c not in plain]
         assert row["pool_order"] == plain + row["restored_only"]
 
 
 def test_assemble_appends_each_added_group_after_the_plain_pool() -> None:
-    profile = SimpleNamespace(
-        pool_size=2, flagged_pool_size=1, whole_prompt_pool_size=2, restored_pool_size=2
-    )
+    profile = SimpleNamespace(pool_size=2, whole_prompt_pool_size=2, restored_pool_size=2)
     pool_row = {
         "top": [{"concept_id": c} for c in ("a", "b", "c")],
-        "flagged_top": [{"concept_id": c} for c in ("b", "c")],
         "whole_top": [{"concept_id": c} for c in ("c", "d", "e")],
         "restored_top": [{"concept_id": c} for c in ("d", "f", "g")],
     }
     pool, origins = rerank_pool._assemble(pool_row, profile)
-    # flagged: its first 1 is "b" (already plain); whole: "c", "d"; restored: "d" seen, "f".
+    # whole: "c", "d"; restored: "d" seen, "f".
     assert pool == ["a", "b", "c", "d", "f"]
     assert origins == {
         "a": "plain",
@@ -2425,29 +2338,13 @@ def test_assemble_appends_each_added_group_after_the_plain_pool() -> None:
     }
 
 
-def test_the_checks_refuse_a_pool_run_without_its_window_settings() -> None:
-    # A pool run that predates a setting cannot be re-planned: refused, never defaulted.
-    settings = {
-        "window_max_words": 4,
-        "window_max_unspaced_characters": 4,
-        "max_windows_per_prompt": 200,
-        "include_whole_prompt": True,
-        "negation_scope": "phrase_v1",
-        "unaccented_cue_spans": "keep_flagged",
-        "uncovered_script_negation": "exclude",
-    }
-    windows, policy = rerank_pool._pool_window_settings({"settings": settings})
-    assert windows.max_windows == 200 and policy == "exclude"
-    for key in settings:
-        partial = {k: v for k, v in settings.items() if k != key}
-        with pytest.raises(cli.EvaluationError, match=f"reports no window setting '{key}'"):
-            rerank_pool._pool_window_settings({"settings": partial})
+def test_the_rerank_module_holds_no_negation_check() -> None:
+    # The pool is read as it is: no check re-plans a prompt or withholds a candidate.
+    assert not any("negation" in name.lower() for name in vars(rerank_pool))
+    assert not hasattr(rerank_pool, "_pool_window_settings")
 
 
-_ALL_NOT_RUN = dict.fromkeys(rerank_pool.ADDED_ORIGINS, "not_run")
-
-
-def _direct_row(origin: str, checks: dict[str, str], forbid: tuple[str, ...] = ()) -> Any:
+def _direct_row(origin: str, forbid: tuple[str, ...] = ()) -> Any:
     # A direct row: the reranker puts the added gold "g" (of ``origin``) first.
     pool_row = {
         "query_id": "z1",
@@ -2463,62 +2360,58 @@ def _direct_row(origin: str, checks: dict[str, str], forbid: tuple[str, ...] = (
         "forbid": list(forbid),
     }
     item = rerank_pool._Work(
-        pool_row, "t", None, ["a", "b", "g"], {"a": "plain", "b": "plain", "g": origin}, [], checks
+        pool_row, "t", None, ["a", "b", "g"], {"a": "plain", "b": "plain", "g": origin}, []
     )
     result = RerankBackendResult((0.1, 0.2, 0.9), (1, 1, 1), (False, False, False))
     return rerank_pool._row(item, result, None, (0.5, None), [1, 3])
 
 
 @pytest.mark.parametrize("origin", rerank_pool.ADDED_ORIGINS)
-@pytest.mark.parametrize("check", ["failed", "not_run"])
-def test_an_added_gold_is_never_credited_without_a_passed_check(origin: str, check: str) -> None:
-    row = _direct_row(origin, {**_ALL_NOT_RUN, origin: check})
+def test_an_added_gold_is_reported_with_its_origin_and_never_with_a_check(origin: str) -> None:
+    row = _direct_row(origin)
     assert row["reranked_order"][0] == "g" and row["reranked_metrics"]["recall_at"]["1"] == 1.0
-    assert row["accept_eligible_metrics"]["recall_at"] == {"1": 0.0, "3": 0.0}
     assert row["top1_origin"] == origin and row["gold_origin"] == {"g": origin}
-    assert row["negation_checks"] == {origin: check} and row["latency_seconds"] == 0.5
+    assert row["latency_seconds"] == 0.5 and row[origin] == ["g"]
+    assert not {"negation_checks", "accept_eligible_metrics"} & set(row)
 
 
 @pytest.mark.parametrize("origin", rerank_pool.ADDED_ORIGINS)
-def test_each_added_origin_uses_its_own_check(origin: str) -> None:
-    # Pre-mortem B4: one origin's passed check never admits another origin's candidate.
-    own = _direct_row(origin, {**_ALL_NOT_RUN, origin: "passed"})
-    assert own["accept_eligible_metrics"]["recall_at"] == {"1": 1.0, "3": 1.0}
-    others = {o: ("failed" if o == origin else "passed") for o in rerank_pool.ADDED_ORIGINS}
-    other = _direct_row(origin, others)
-    assert other["accept_eligible_metrics"]["recall_at"] == {"1": 0.0, "3": 0.0}
-    # A forbidden added top-1 counts as an accept-eligible forbidden only on its own pass.
-    rows = [_direct_row(origin, {**_ALL_NOT_RUN, origin: "passed"}, ("g",)), other]
+def test_a_forbidden_added_top1_is_counted_once_per_origin(origin: str) -> None:
+    rows = [_direct_row(origin, ("g",)), _direct_row(origin)]
     section = rerank_pool._summary(rows, [1, 3])
-    assert section["forbidden_top1"]["accept_eligible"] == 1
-    assert section["added"][origin]["top1_accept_eligible"] == 1
-    assert section["added"][origin]["top1_accept_eligible_forbidden"] == 1
-    assert section["added"][origin]["checks"] == {"failed": 1, "passed": 1}
+    assert section["forbidden_top1"] == {"queries": 1, "reranked": 1, "pool": 0, "original": 1}
+    assert section["added"][origin] == {
+        "queries_with_candidates": 2,
+        "gold_only_via": 2,
+        "top1": 2,
+        "top1_gold": 2,
+        "top1_forbidden": 1,
+        "top1_without_gold": 0,
+    }
+    assert "accept_eligible" not in section["forbidden_top1"]
 
 
 _CONCEPTS = st.lists(st.sampled_from("abcdefgh"), min_size=1, max_size=8, unique=True)
 
 
 @hypothesis.given(_CONCEPTS, st.data())
-def test_property_added_candidates_never_change_the_plain_pool_or_get_credit(
+def test_property_added_candidates_never_change_the_plain_pool(
     plain: list[str], data: st.DataObject
 ) -> None:
     others = [c for c in "abcdefghij" if c not in plain]
     groups = {
         field: data.draw(st.lists(st.sampled_from("abcdefghij"), max_size=4, unique=True))
-        for field in ("flagged_top", "whole_top", "restored_top")
+        for field in ("whole_top", "restored_top")
     }
-    sizes = {key: data.draw(st.integers(0, 4)) for key in ("f", "w", "r")}
+    sizes = {key: data.draw(st.integers(0, 4)) for key in ("w", "r")}
     profile = rerank_pool.RerankEvalProfile.model_validate(
         {
             "reranker_profile": "configs/x.yaml",
             "pool_stage": "fused",
             "pool_size": len(plain),
-            "flagged_pool_size": sizes["f"],
             "whole_prompt_pool_size": sizes["w"],
             "restored_pool_size": sizes["r"],
             "restored_prompt_scoring": "original_only",
-            "added_candidate_checks": TODAY_CHECKS,
             "entailment_instruction": ENTAILMENT_INSTRUCTION,
             "entailment_top_k": 1,
             "entailment_prompt_scoring": "original_only",
@@ -2542,10 +2435,6 @@ def test_property_added_candidates_never_change_the_plain_pool_or_get_credit(
     scores = data.draw(
         st.lists(st.floats(0, 1, allow_nan=False), min_size=len(pool), max_size=len(pool))
     )
-    checks = {
-        origin: data.draw(st.sampled_from(["passed", "failed", "not_run"]))
-        for origin in rerank_pool.ADDED_ORIGINS
-    }
     item = rerank_pool._Work(
         {
             "query_id": "p",
@@ -2565,22 +2454,17 @@ def test_property_added_candidates_never_change_the_plain_pool_or_get_credit(
         pool,
         origins,
         [],
-        checks,
     )
     result = RerankBackendResult(tuple(scores), (1,) * len(pool), (False,) * len(pool))
     row = rerank_pool._row(item, result, None, (0.1, None), [1, 3])
-    eligible = row["accept_eligible_metrics"]["recall_at"]
-    full = row["reranked_metrics"]["recall_at"]
-    # Credit only for plain gold or gold whose own origin's check passed.
-    plain_gold = [
-        g
-        for g in gold
-        if origins.get(g) == "plain" or (g in origins and checks[origins[g]] == "passed")
-    ]
+    # One metric family: every pooled gold counts, whichever group added it.
+    assert "accept_eligible_metrics" not in row and "negation_checks" not in row
+    assert row["gold_in_pool"] == any(g in origins for g in gold)
     for k in ("1", "3"):
-        assert eligible[k] <= full[k]
         top = row["reranked_order"][: int(k)]
-        assert eligible[k] == sum(1 for g in plain_gold if g in top) / len(gold)
+        assert row["reranked_metrics"]["recall_at"][k] == sum(1 for g in gold if g in top) / len(
+            gold
+        )
 
 
 @pytest.mark.parametrize(
@@ -2626,44 +2510,6 @@ def test_rerank_pool_refuses_a_profile_without_an_added_pool_key(
         _rerank(workspace, "r21", FakeReranker())
 
 
-# F1 (decision 315): which check may attest an added origin is a required profile value.
-def test_rerank_pool_refuses_a_profile_without_the_added_candidate_checks(
-    workspace: dict[str, Any],
-) -> None:
-    path = _rerank_profile(workspace, _pool_run(workspace))
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    del data["rerank_eval"]["added_candidate_checks"]
-    path.write_text(yaml.safe_dump(data), encoding="utf-8")
-    with pytest.raises(cli.EvaluationError, match="added_candidate_checks"):
-        _rerank(workspace, "r23", FakeReranker())
-
-
-@pytest.mark.parametrize(
-    ("checks", "message"),
-    [
-        ({"flagged_only": "restored_check_v1", "whole_only": "none"}, "restored_only"),
-        ({**TODAY_CHECKS, "whole_only": "structural_check_v2"}, "must be one of"),
-        ({**TODAY_CHECKS, "restored_only": "Restored_Check_V1"}, "must be one of"),
-        ({**TODAY_CHECKS, "restored_only": None}, "restored_only"),
-        ({**TODAY_CHECKS, "other_only": "none"}, "other_only"),
-        # Safety-bound: the structural check reads the original prompt only, so it cannot
-        # attest an origin that sits inside a negation scope.
-        ({**TODAY_CHECKS, "flagged_only": "structural_check_v1"}, "flagged_only"),
-        ({**TODAY_CHECKS, "restored_only": "structural_check_v1"}, "restored_only"),
-        (None, "added_candidate_checks"),
-        ("none", "added_candidate_checks"),
-    ],
-)
-def test_rerank_pool_refuses_invalid_added_candidate_checks(
-    workspace: dict[str, Any], checks: Any, message: str
-) -> None:
-    _rerank_profile(workspace, _pool_run(workspace), added_candidate_checks=checks)
-    backend = FakeReranker()
-    with pytest.raises(cli.EvaluationError, match=message):
-        _rerank(workspace, "r24", backend)
-    assert not backend.calls
-
-
 def test_rerank_pool_reads_the_restorations_under_the_pool_runs_restorer_identity(
     workspace: dict[str, Any],
 ) -> None:
@@ -2685,71 +2531,20 @@ def test_rerank_pool_reads_the_restorations_under_the_pool_runs_restorer_identit
     assert _rerank_restored(space, "i3", FakeReranker())
 
 
-def test_the_added_candidate_checks_are_overridable_and_none_credits_nothing(
-    workspace: dict[str, Any],
-) -> None:
-    space = _restored_space(workspace)
-    pool_report = _restored_pool_run(space)
-    sizes = {"flagged_pool_size": 2, "whole_prompt_pool_size": 2, "restored_pool_size": 2}
-    scoring = {"restored_prompt_scoring": "max_of_original_and_restored"}
-    withheld = dict.fromkeys(rerank_pool.ADDED_ORIGINS, "none")
-    _rerank_profile(space, pool_report, **sizes, **scoring, added_candidate_checks=withheld)
-    report, rows = _rerank_restored(space, "n1", PromptAwareReranker())
-    assert report["settings"]["added_candidate_checks"] == withheld
-    assert {value for row in rows.values() for value in row["negation_checks"].values()} == {
-        "not_run"
-    }
-    for row in rows.values():
-        if row["gold"]:
-            ineligible = [
-                c if row["origins"][c] == "plain" else "\x00ineligible"
-                for c in row["reranked_order"]
-            ]
-            assert row["accept_eligible_metrics"] == rank_metrics(
-                ineligible, row["gold"], row["optional"], [1, 3]
-            )
-    for origin in rerank_pool.ADDED_ORIGINS:
-        assert report["sections"]["all"]["added"][origin]["top1_accept_eligible"] == 0
-    # The routing follows the profile: another valid name changes the origin's check.
-    prompts = {
-        row["query_id"]: row["text"]
-        for path in sorted(space["queries"].glob("*.jsonl"))
-        for row in map(json.loads, path.read_text("utf-8").splitlines())
-    }
-    _, restorations = _restorations(space, "rs1")
-    windows, policy = rerank_pool._pool_window_settings(pool_report)
-
-    def checks_of(assignment: dict[str, str]) -> dict[str, str]:
-        return rerank_pool.negation_checks(
-            prompts["q11"], restorations["q11"], windows, policy, assignment
-        )
-
-    assert checks_of(TODAY_CHECKS) == {
-        "flagged_only": "passed",
-        "whole_only": "failed",
-        "restored_only": "passed",
-    }
-    assert checks_of({**TODAY_CHECKS, "whole_only": "restored_check_v1"})["whole_only"] == "passed"
-    assert checks_of({**TODAY_CHECKS, "restored_only": "none"})["restored_only"] == "not_run"
-    assert checks_of({**TODAY_CHECKS, "flagged_only": "none"})["flagged_only"] == "not_run"
-    assert checks_of({**TODAY_CHECKS, "whole_only": "none"})["whole_only"] == "not_run"
-
-
 def test_the_added_pools_count_against_the_document_cap(workspace: dict[str, Any]) -> None:
     space = _restored_space(workspace)
     pool_report = _restored_pool_run(space)
     _rerank_profile(
         space,
         pool_report,
-        flagged_pool_size=1,
         whole_prompt_pool_size=1,
         restored_pool_size=1,
         restored_prompt_scoring="original_only",
     )
-    _reranker_profile(space, max_documents_per_request=5)  # 3 + 1 + 1 + 1 = 6 > 5
+    _reranker_profile(space, max_documents_per_request=4)  # 3 + 1 + 1 = 5 > 4
     with pytest.raises(cli.EvaluationError, match="max_documents_per_request"):
         _rerank(space, "r22", FakeReranker(), "--side", "all")
-    _reranker_profile(space, max_documents_per_request=6)
+    _reranker_profile(space, max_documents_per_request=5)
     _rerank(space, "r22", FakeReranker(), "--side", "all")
 
 
@@ -2854,7 +2649,6 @@ def _entail_work(
     origins: dict[str, str],
     restored: str | None = None,
     documents: dict[str, str] | None = None,
-    checks: dict[str, str] | None = None,
 ) -> Any:
     pool = list(origins)
     pool_row = {
@@ -2878,7 +2672,6 @@ def _entail_work(
         pool,
         dict(origins),
         [texts[c] for c in pool],
-        checks or dict.fromkeys(rerank_pool.ADDED_ORIGINS, "passed"),
         restored,
     )
 
@@ -2974,22 +2767,21 @@ def test_entailment_truncated_pair_is_not_run_through_the_pass() -> None:
     assert row["entailment"]["b"]["score"] == 0.4
 
 
-def test_entailment_skips_unadmitted_candidates_and_judges_restored_only_on_the_original() -> None:
-    origins = {"a": "plain", "w": "whole_only", "r": "restored_only", "f": "flagged_only"}
-    checks = {"whole_only": "failed", "restored_only": "passed", "flagged_only": "passed"}
+def test_entailment_scores_every_pooled_slot_and_judges_restored_only_on_the_original() -> None:
+    origins = {"a": "plain", "w": "whole_only", "r": "restored_only"}
     script = {
         ("pho bo", "card a"): (0.2, False),
+        ("pho bo", "card w"): (0.1, False),
         ("pho bo", "card r"): (0.3, False),
-        ("pho bo", "card f"): (0.1, False),
         ("phở bò", "card a"): (0.9, False),
-        ("phở bò", "card f"): (0.8, False),
+        ("phở bò", "card w"): (0.8, False),
     }
     backend = ScriptedReranker(script)
-    item = _entail_work("pho bo", origins=origins, restored="phở bò", checks=checks)
+    item = _entail_work("pho bo", origins=origins, restored="phở bò")
     row = _run_entail(backend, item, scoring="max_of_original_and_restored")
-    # "w" failed its check: it keeps its slot but is never scored.
-    assert row["entailment_slots"] == ["a", "r", "f"]
-    assert row["entailment"]["a"]["score"] == 0.9 and row["entailment"]["f"]["score"] == 0.8
+    # The route is negation-blind: no candidate is withheld, each pooled slot is scored.
+    assert row["entailment_slots"] == ["a", "w", "r"]
+    assert row["entailment"]["a"]["score"] == 0.9 and row["entailment"]["w"]["score"] == 0.8
     # restored_only: the restored prompt is not asked for it, and never counts.
     assert row["entailment"]["r"] == {
         "status": "scored",
@@ -2998,15 +2790,15 @@ def test_entailment_skips_unadmitted_candidates_and_judges_restored_only_on_the_
         "score_original": 0.3,
         "score_restored": None,
     }
-    assert ("phở bò", ("card a", "card f"), ENTAILMENT_INSTRUCTION) in backend.entail_calls
+    assert ("phở bò", ("card a", "card w"), ENTAILMENT_INSTRUCTION) in backend.entail_calls
     # original_only: the restored prompt is never read by (d).
     plain = ScriptedReranker(script)
     row2 = _run_entail(plain, item, scoring="original_only")
     assert {query for query, _, _ in plain.entail_calls} == {"pho bo"}
     assert row2["entailment"]["a"]["score"] == 0.2
-    # top_k 2: "f" sits in slot 4, so it is never scored.
+    # top_k 2: "r" sits in slot 3, so it is never scored.
     row3 = _run_entail(ScriptedReranker(script), item, top_k=2)
-    assert row3["entailment_slots"] == ["a"]
+    assert row3["entailment_slots"] == ["a", "w"]
 
 
 @pytest.mark.parametrize(

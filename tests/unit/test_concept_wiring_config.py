@@ -144,7 +144,7 @@ def test_the_knowledge_overlay_validates_on_the_knowledge_service_profile() -> N
     assert settings.knowledge is not None
     concept = settings.knowledge.concept_retrieval
     assert concept is not None
-    assert concept.sent_concepts == 5 and concept.pool.documents == 75
+    assert concept.sent_concepts == 5 and concept.pool.documents == 65
     assert concept.retrieval_seconds < settings.knowledge.api.request_timeout_seconds
     holders = [
         name
@@ -176,22 +176,15 @@ OVERRIDES: dict[str, tuple[Any, ...]] = {
     "windows.max_unspaced_characters": ("windows", "max_unspaced_characters", 5),
     "windows.max_windows": ("windows", "max_windows", 64),
     "windows.include_whole_prompt": ("windows", "include_whole_prompt", False),
-    "windows.negation_scope": ("windows", "negation_scope", "clause"),
-    "windows.unaccented_cue_spans": ("windows", "unaccented_cue_spans", "exclude"),
-    "windows.uncovered_script_negation": ("windows", "uncovered_script_negation", "exclude"),
     "channels.lexical_input": ("channels", "lexical_input", "windows"),
     "channels.per_channel_limit": ("channels", "per_channel_limit", 25),
     "channels.rrf_k": ("channels", "rrf_k", 30),
     "channels.dense_weight": ("channels", "dense_weight", 0.75),
     "channels.lexical_weight": ("channels", "lexical_weight", 0.25),
     "pool.fused_pool_size": ("pool", "fused_pool_size", 40),
-    "pool.flagged_pool_size": ("pool", "flagged_pool_size", 5),
     "pool.whole_prompt_pool_size": ("pool", "whole_prompt_pool_size", 2),
     "pool.restored_pool_size": ("pool", "restored_pool_size", 7),
     "pool.restored_prompt_scoring": ("pool", "restored_prompt_scoring", "original_only"),
-    "pool.flagged_check": ("pool", "flagged_check", "none"),
-    "pool.whole_check": ("pool", "whole_check", "restored_check_v1"),
-    "pool.restored_check": ("pool", "restored_check", "none"),
 }
 # The stack-bound keys reach ``StackSettings`` unchanged.
 STACK_READERS: dict[str, Callable[[Any], Any]] = {
@@ -199,22 +192,15 @@ STACK_READERS: dict[str, Callable[[Any], Any]] = {
     "windows.max_unspaced_characters": lambda stack: stack.windows.max_unspaced_characters,
     "windows.max_windows": lambda stack: stack.windows.max_windows,
     "windows.include_whole_prompt": lambda stack: stack.windows.include_whole_prompt,
-    "windows.negation_scope": lambda stack: stack.windows.negation_scope,
-    "windows.unaccented_cue_spans": lambda stack: stack.windows.unaccented_cue_spans,
-    "windows.uncovered_script_negation": lambda stack: stack.uncovered_script_negation,
     "channels.lexical_input": lambda stack: stack.lexical_input,
     "channels.per_channel_limit": lambda stack: stack.per_channel_limit,
     "channels.rrf_k": lambda stack: stack.rrf_k,
     "channels.dense_weight": lambda stack: stack.channel_weights["dense"],
     "channels.lexical_weight": lambda stack: stack.channel_weights["lexical"],
     "pool.fused_pool_size": lambda stack: stack.fused_pool_size,
-    "pool.flagged_pool_size": lambda stack: stack.pool_sizes["flagged_only"],
     "pool.whole_prompt_pool_size": lambda stack: stack.pool_sizes["whole_only"],
     "pool.restored_pool_size": lambda stack: stack.pool_sizes["restored_only"],
     "pool.restored_prompt_scoring": lambda stack: stack.restored_prompt_scoring,
-    "pool.flagged_check": lambda stack: stack.added_candidate_checks["flagged_only"],
-    "pool.whole_check": lambda stack: stack.added_candidate_checks["whole_only"],
-    "pool.restored_check": lambda stack: stack.added_candidate_checks["restored_only"],
 }
 TOP_OVERRIDES: dict[str, Any] = {
     "sent_concepts": 3,
@@ -237,15 +223,14 @@ def _with(section: str, key: str, value: Any) -> dict[str, Any]:
 def test_the_overlay_block_is_the_a0_fit() -> None:
     settings = KnowledgeConceptRetrievalSettings.model_validate(_concept_block())
 
-    assert settings.windows.max_words == 4 and settings.windows.negation_scope == "phrase_v1"
+    assert settings.windows.max_words == 4 and settings.windows.include_whole_prompt is True
     assert settings.channels.rrf_k == 60 and settings.channels.dense_weight == 1.0
     assert settings.channels.lexical_weight == 0.5
     assert (
         settings.pool.fused_pool_size,
-        settings.pool.flagged_pool_size,
         settings.pool.whole_prompt_pool_size,
         settings.pool.restored_pool_size,
-    ) == (50, 10, 5, 10)
+    ) == (50, 5, 10)
     assert settings.sent_concepts == 5
 
 
@@ -324,9 +309,6 @@ INVALID_NESTED: list[tuple[str, str, Any]] = [
     ("windows", "max_unspaced_characters", 0),
     ("windows", "max_windows", 0),
     ("windows", "include_whole_prompt", "yes"),
-    ("windows", "negation_scope", "sentence"),
-    ("windows", "unaccented_cue_spans", "drop"),
-    ("windows", "uncovered_script_negation", "keep"),
     ("channels", "lexical_input", "dense"),
     ("channels", "per_channel_limit", 0),
     ("channels", "rrf_k", 0),
@@ -334,14 +316,9 @@ INVALID_NESTED: list[tuple[str, str, Any]] = [
     ("channels", "dense_weight", float("nan")),
     ("channels", "lexical_weight", float("inf")),
     ("pool", "fused_pool_size", 0),
-    ("pool", "flagged_pool_size", -1),
     ("pool", "whole_prompt_pool_size", -1),
     ("pool", "restored_pool_size", -1),
     ("pool", "restored_prompt_scoring", "restored_only"),
-    ("pool", "flagged_check", "bogus"),
-    # Safety-bound: the structural check reads the original prompt only.
-    ("pool", "flagged_check", "structural_check_v1"),
-    ("pool", "restored_check", "structural_check_v1"),
 ]
 
 
@@ -362,7 +339,7 @@ def test_both_channel_weights_zero_is_refused() -> None:
 INVALID_TOP: list[tuple[str, Any]] = [
     ("sent_concepts", 0),
     ("sent_concepts", True),
-    ("sent_concepts", 76),
+    ("sent_concepts", 66),
     ("sent_concepts", 5.0),
     ("model_pool_profile", ""),
     ("model_pool_profile", "/abs/pool.yaml"),
@@ -398,9 +375,9 @@ def test_an_unknown_key_is_refused() -> None:
 
 
 def test_sent_concepts_may_equal_the_pool() -> None:
-    block = {**_concept_block(), "sent_concepts": 75}
+    block = {**_concept_block(), "sent_concepts": 65}
 
-    assert KnowledgeConceptRetrievalSettings.model_validate(block).sent_concepts == 75
+    assert KnowledgeConceptRetrievalSettings.model_validate(block).sent_concepts == 65
 
 
 # Route block: cross-field rules.
@@ -774,36 +751,31 @@ def test_the_h200_overlays_are_fragments_that_agree_on_the_scope_and_key() -> No
 
 
 def test_the_config_vocabularies_equal_the_stack_vocabularies() -> None:
-    assert set(get_args(config.ConceptNegationScope)) == set(
-        get_args(concept_mentions.NegationScope)
-    )
-    assert set(get_args(config.ConceptCueSpans)) == set(
-        get_args(concept_mentions.UnaccentedCueSpans)
-    )
-    assert set(get_args(config.ConceptCueSpans)) == set(
-        get_args(concept_mentions.UncoveredScriptNegation)
-    )
     assert set(get_args(config.ConceptLexicalInput)) == set(concept_window_stage.LEXICAL_INPUTS)
     assert set(get_args(config.ConceptRestoredScoring)) == set(
         concept_pool_stack.RESTORED_PROMPT_SCORING
     )
-    assert set(get_args(config.ConceptAddedCheck)) == set(concept_pool_stack.CHECK_NAMES)
 
 
-def test_the_config_refuses_the_structural_check_exactly_where_the_stack_does() -> None:
-    origins = {
-        "flagged_check": "flagged_only",
-        "whole_check": "whole_only",
-        "restored_check": "restored_only",
-    }
-    for name, origin in origins.items():
-        block = _with("pool", name, "structural_check_v1")
-        stack_refuses = origin not in concept_pool_stack.STRUCTURAL_ORIGINS
-        if stack_refuses:
-            with pytest.raises(ValidationError):
-                KnowledgeConceptRetrievalSettings.model_validate(block)
-            with pytest.raises(ValueError):
-                concept_pool_stack.validate_added_check(origin, "structural_check_v1")
-        else:
-            KnowledgeConceptRetrievalSettings.model_validate(block)
-            assert concept_pool_stack.validate_added_check(origin, "structural_check_v1")
+# Keys that left with the negation-blind route (decisions 576, 577): the loader refuses them.
+RETIRED_KEYS = [
+    ("windows", "negation_scope", "phrase_v1"),
+    ("windows", "unaccented_cue_spans", "keep_flagged"),
+    ("windows", "uncovered_script_negation", "keep_flagged"),
+    ("pool", "flagged_pool_size", 10),
+    ("pool", "flagged_check", "none"),
+    ("pool", "whole_check", "none"),
+    ("pool", "restored_check", "none"),
+]
+
+
+@pytest.mark.parametrize(("section", "key", "value"), RETIRED_KEYS)
+def test_a_retired_negation_key_is_refused_not_ignored(section: str, key: str, value: Any) -> None:
+    with pytest.raises(ValidationError):
+        KnowledgeConceptRetrievalSettings.model_validate(_with(section, key, value))
+
+
+def test_the_stack_reads_no_negation_vocabulary() -> None:
+    assert not hasattr(concept_mentions, "NegationScope")
+    assert not hasattr(concept_pool_stack, "CHECK_NAMES")
+    assert not hasattr(concept_window_stage, "flagged_lexical_texts")

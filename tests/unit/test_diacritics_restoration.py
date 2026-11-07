@@ -1,4 +1,4 @@
-"""CPU-only tests for the diacritics restorer (lever (c)) and the structural check (a1).
+"""CPU-only tests for the diacritics restorer (lever (c)).
 
 Labelled doubles only: a word tokenizer and a scripted seq2seq model stand in for the
 pinned snapshot. No weights are loaded; the live GPU run is the evaluation (step 24).
@@ -6,7 +6,6 @@ pinned snapshot. No weights are loaded; the live GPU run is the evaluation (step
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import json
 import unicodedata
@@ -22,7 +21,6 @@ from hypothesis import strategies as st
 
 import image_correction.diacritics_restoration as restoration
 import image_correction.diacritics_restorer_backend as backend_module
-from image_correction.concept_mentions import normalize_query, word_windows
 from image_correction.diacritics_restoration import (
     RestorerArtifactError,
     RestorerSettings,
@@ -43,7 +41,6 @@ from image_correction.model_artifacts import (
     load_artifact_manifest,
     relocate_artifact_manifest,
 )
-from image_correction.negation_checks import structural_check
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
 from tests.support.pool_member_profiles import set_vram_budget, to_cpu
@@ -683,83 +680,10 @@ async def test_close_releases_the_device_then_host_memory() -> None:
     assert backend._executor._shutdown
 
 
-# (a1) structural check: fail-closed; the catalogue tests are in test_negation_checks.py.
+# The structural check (a1) and the cue tables behind it left with the negation-blind route
+# (decisions 576, 577): the restorer only adds candidates, and the merged call plus the
+# requirement ledger decide authority.
 
 
-def _plan(text: str, *, flagged: bool = True) -> Any:
-    return word_windows(
-        normalize_query(text),
-        max_words=4,
-        max_unspaced_characters=4,
-        max_windows=200,
-        include_whole_prompt=True,
-        uncovered_script_negation="exclude",
-        negation_scope="phrase_v1",
-        unaccented_cue_spans="keep_flagged" if flagged else "exclude",
-    )
-
-
-@pytest.mark.parametrize(
-    ("text", "check"),
-    [
-        ("phở bò Hà Nội", "passed"),
-        ("a cat on a sofa", "passed"),
-        ("không có phở bò", "failed"),
-        ("a cat, không có nón lá", "failed"),
-        ("khong co non la", "failed"),  # unaccented negation without restoration
-        ("a cat without a hat", "failed"),
-        ("ภาพแมว", "failed"),  # an uncovered script cannot be proven negation-free
-        ("   ", "failed"),  # nothing to read
-    ],
-)
-def test_structural_check_passes_only_a_prompt_without_any_negation_span(
-    text: str, check: str
-) -> None:
-    for flagged in (True, False):
-        assert structural_check(_plan(text, flagged=flagged)) == check
-
-
-@given(
-    st.lists(
-        st.sampled_from(["phở", "bò", "nón", "lá", "a", "cat", "hat"]), min_size=1, max_size=4
-    ),
-    st.sampled_from(["không", "khong", "no", "without", "chưa", "không có", "chẳng"]),
-    st.lists(st.sampled_from(["phở", "bò", "nón", "lá", "hat"]), min_size=1, max_size=3),
-)
-def test_property_a_negated_prompt_never_passes_the_structural_check(
-    before: list[str], cue: str, after: list[str]
-) -> None:
-    text = " ".join([*before, cue, *after])
-    assert structural_check(_plan(text)) == "failed"
-
-
-@pytest.mark.parametrize("field", ["excluded", "ambiguous", "ambiguous_windows", "flags"])
-def test_each_structural_signal_fails_the_check_on_its_own(field: str) -> None:
-    # The planner sets ambiguous_windows only with ambiguous spans, but the check takes any
-    # MentionPlan: every signal must fail it alone (fail-closed, mutant M5 of step 25).
-    clean = _plan("phở bò Hà Nội")
-    negated = _plan("khong co non la")
-    assert negated.ambiguous_windows and negated.excluded
-    window = clean.windows[0]
-    changes: dict[str, Any] = {
-        "excluded": {"excluded": negated.excluded},
-        "ambiguous": {"ambiguous": negated.ambiguous},
-        "ambiguous_windows": {"ambiguous_windows": negated.ambiguous_windows},
-        "flags": {
-            "windows": (dataclasses.replace(window, negation_unverifiable=True),),
-        },
-    }[field]
-    assert structural_check(clean) == "passed"
-    assert structural_check(dataclasses.replace(clean, **changes)) == "failed"
-    ambiguous = dataclasses.replace(window, negation_ambiguous=True)
-    assert structural_check(dataclasses.replace(clean, windows=(ambiguous,))) == "failed"
-    assert structural_check(dataclasses.replace(clean, refusal="refused")) == "failed"
-    with pytest.raises(TypeError):
-        structural_check("phở bò")  # type: ignore[arg-type]
-
-
-def test_the_closed_gap_an_unaccented_negator_in_a_marked_prompt_fails() -> None:
-    # Pre-mortem U2 (found by the property above, step 24): rule D2 reads an ASCII "chang"
-    # in a marked prompt as a syllable; (a1) now fails a cue the planner lifted. The class
-    # tests are in test_negation_checks.py.
-    assert structural_check(_plan("phở chang phở")) == "failed"
+def test_the_restorer_module_names_no_negation_check() -> None:
+    assert not hasattr(restoration, "structural_check")

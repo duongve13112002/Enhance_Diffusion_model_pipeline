@@ -18,6 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from image_correction.concept_authority import proven_positive_requirements
 from image_correction.generation_references import GenerationReferenceBundle
 from image_correction.image_references import EnhancerImageReference
 from image_correction.merged_concept_source import RetrievalSummary, RetrievedConcepts
@@ -205,16 +206,26 @@ class MergedGenerationStep:
         """Drop the references whose concept is not kept; a failed call drops every one.
 
         ``route_a`` are the experimental route-A picks (R3-ROUTE-A-W2), bound as explicit rows;
-        None keeps the merged survival rule exactly.
+        None keeps the merged survival rule exactly. A pick is bound only when the ledger's checked
+        record proves its requirement positive (``proven_positive_requirements``); an unproven
+        pick is not bound, so its references fall to the merged rule and, with no merged verdict,
+        are dropped (fail-closed: no model said the prompt asks for it).
         """
 
-        inputs = self._concepts.generation_inputs(bundle=bundle, concepts=plan.concepts)
+        ledger = plan.outcome.ledger
+        inputs = self._concepts.generation_inputs(
+            bundle=bundle, concepts=plan.concepts, ledger=ledger
+        )
+        proven = proven_positive_requirements(ledger)
+        bound_picks = (
+            None if route_a is None else [pick for pick in route_a if pick.requirement_id in proven]
+        )
         return apply_concepts_to_bundle(
             bundle,
             plan.outcome.call,
             rule_net=inputs.rule_net,
             binding=inputs.binding,
-            route_a=route_a,
+            route_a=bound_picks or None,
         )
 
 

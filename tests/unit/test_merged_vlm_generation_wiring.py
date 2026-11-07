@@ -285,7 +285,10 @@ def _retrieve(
 
     monkeypatch.setattr(runtime_module, "retrieve_generation_references", fake)
     plan = _run(built.plan(context(PAIR)))
-    plan = dataclasses.replace(plan, keyword_set=SimpleNamespace(ledger_sha256=plan.ledger.sha256))
+    # ``requested=()``: the trusted keyword judge (second reader) runs only for a requested keyword.
+    plan = dataclasses.replace(
+        plan, keyword_set=SimpleNamespace(ledger_sha256=plan.ledger.sha256, requested=())
+    )
     outcome = built.retrieve(
         context(PAIR), plan, now=NOW, horizon=NOW, generator_max_reference_images=4
     )
@@ -328,7 +331,10 @@ def test_a_resumed_plan_without_merged_state_leaves_the_bundle_unchanged(
         ),
     )
     plan = PlanOutcome(
-        retrieved()[2], SimpleNamespace(ledger_sha256="0" * 64), "qwen", "qwen-planner"
+        retrieved()[2],
+        SimpleNamespace(ledger_sha256="0" * 64, requested=()),
+        "qwen",
+        "qwen-planner",
     )
 
     outcome = built.retrieve(

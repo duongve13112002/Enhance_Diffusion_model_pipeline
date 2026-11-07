@@ -25,7 +25,13 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.call_limits import CALL_LIMIT_STORAGE_BOUND, CallLimit, admits, fits_within
+from image_correction.call_limits import (
+    CALL_LIMIT_STORAGE_BOUND,
+    CallLimit,
+    CallLimitOrZero,
+    admits,
+    fits_within,
+)
 from image_correction.image_transfer import ImageTransferSettings
 from image_correction.job_manifest import reject_constant, reject_duplicate_keys
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
@@ -38,8 +44,10 @@ CLAUDE_RUNTIME_REVISION = "anthropic-1.12.1"
 # Protocol-bound canonical provider lineage, shared by every Claude role/model.
 CLAUDE_PROVIDER_ID = PROVIDER_CLAUDE
 # Evaluation roles (decision 189): lifetime budgets bound into the ledger budget hash.
-ClaudeRole = Literal["planner", "audit", "verification"]
-CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification")
+# ``reader`` is the independent language reader of a cloud provider (decision 589): its own role,
+# so its calls are a window of their own and never share the audit's.
+ClaudeRole = Literal["planner", "audit", "verification", "reader"]
+CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification", "reader")
 # Escalation (decision 236). The admitted models are the profile's ``claude.approved_model_ids``
 # (decision 316(3)), each with a USD price row. Every call count, error stop and the rolling
 # window length are the user's configured values (decisions 312c, 314(1), R-254), not source
@@ -88,6 +96,7 @@ ClaudeCallRole = Literal[
     "reference_verify_primary",
     "model_memory_confirm",
     "sam_concept",
+    "reader",
 ]
 # Every role a Claude call can carry; ``claude.role_inference`` has exactly one row per entry
 # (decision 540), so a role added here is refused in every profile until its row is written.
@@ -317,6 +326,9 @@ class ClaudeRoleSettings(ClaudeConfigModel):
     planner_fallback: ClaudeRoleSwitch
     audit: ClaudeRoleSwitch
     verification: ClaudeRoleSwitch
+    # The cloud reader of ``language_fields`` (decision 589): on exactly when a configured reader
+    # names ``claude``; independent of the audit provider.
+    reader: ClaudeRoleSwitch
 
     @model_validator(mode="after")
     def one_planner_position(self) -> Self:
@@ -337,6 +349,11 @@ class ClaudeRoleLimits(ClaudeConfigModel):
     planner: CallLimit
     audit: CallLimit
     verification: CallLimit
+    # The reader's own window (decision 589). ``0`` is the documented "no reader window" value
+    # and only that: ``claude.roles.reader`` is on exactly when this is not ``0``. A window of
+    # ``0`` stays out of the ledger budget hash, so a ledger opened before the reader existed
+    # keeps its hash; a non-zero window is a new hash and needs a fresh ledger path.
+    reader: CallLimitOrZero
 
 
 class ClaudeLedgerSettings(ClaudeConfigModel):
@@ -839,6 +856,7 @@ class ClaudeRoleInferenceTable(ClaudeConfigModel):
     reference_verify_primary: ClaudeRoleInference
     model_memory_confirm: ClaudeRoleInference
     sam_concept: ClaudeRoleInference
+    reader: ClaudeRoleInference
 
     def for_role(self, role: ClaudeCallRole) -> ClaudeRoleInference:
         if role not in CLAUDE_CALL_ROLES:
@@ -1011,6 +1029,12 @@ class ClaudeSettings(ClaudeConfigModel):
             and escalation.model_id not in escalation.budget.usd.prices_usd_per_mtok
         ):
             raise ValueError("Claude escalation model has no USD price row")
+        if self.roles.reader.enabled != (self.ledger.role_limits.reader != 0):
+            # A granted role needs a window and a window needs its role: ``0`` is the only value
+            # of a role that is off, and a reader window of ``0`` calls could never admit one.
+            raise ValueError(
+                "claude.roles.reader.enabled exactly when claude.ledger.role_limits.reader is not 0"
+            )
         active = any(self.roles.allows(role) for role in CLAUDE_ROLES) or escalation.enabled
         if active and not self.enabled:
             raise ValueError("Claude roles require claude.enabled")

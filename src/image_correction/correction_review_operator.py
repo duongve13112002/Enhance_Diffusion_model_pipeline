@@ -119,6 +119,7 @@ from image_correction.correction_runtime import (
     DurableCorrectionRuntime,
     correction_request_sha256,
 )
+from image_correction.count_qualification import tag_languages
 from image_correction.count_reading_carrier import carrier_from_ledger
 from image_correction.count_removal import (
     CountRemovalError,
@@ -309,8 +310,13 @@ def _relative_count_sources(
     source_image: SourceImage | None = None,
     allow_cloud: bool = False,
     original_prompt_sha256: str | None = None,
+    languages: frozenset[str],
 ) -> tuple[CountSourceRecord, ...]:
     """Decisions 304, 317(3) method B: the source count of each relative COUNT.
+
+    ``languages`` are the planner's tags of the claim (the ledger's carried tags, never read from
+    text): the SAM counter asks SAM only the English concept of a claim read in exactly English
+    and refuses every other claim (``concept_refused``, G2i).
 
     The configured counter reads it: SAM (one batched request), or the vlm, claude or gemini
     counter (one single-image call per target, ``count_source_counter``; the gemini counter is
@@ -376,6 +382,7 @@ def _relative_count_sources(
         max_plural_candidates=sam_counter.max_count,
         timeout_seconds=sam_counter.timeout_seconds,
         deadline_monotonic=time.monotonic() + remaining,
+        languages=languages,
         prior=prior,
     )
 
@@ -2149,6 +2156,9 @@ def register_automatic_plan(
                 height=request.source_size.height,
                 min_overlap=correction.support_preview.same_instance_min_overlap,
             )
+    # T-LANG-MODEL-FIRST G2d: the ledger's checked count readings and language tags travel in the
+    # evidence (bound by a digest), never in the plan, so a later stage needs no ledger.
+    carried = carrier_from_ledger(bundle.ledger)
     count_sources: tuple[CountSourceRecord, ...] = ()
     if (
         not resumed
@@ -2183,6 +2193,7 @@ def register_automatic_plan(
             ),
             allow_cloud=request.policy.allow_cloud is True,
             original_prompt_sha256=bundle.original_prompt_sha256,
+            languages=tag_languages(carried.languages),
         )
     approved_global: frozenset[str] = frozenset()
     if not resumed and any(item.kind is RegionKind.GLOBAL for item in plan_regions):
@@ -2210,9 +2221,6 @@ def register_automatic_plan(
     evidence_digest = hashlib.sha256(
         f"{job_id}\0{record.sha256}\0{config_sha256}".encode()
     ).hexdigest()
-    # T-LANG-MODEL-FIRST G2d: the ledger's checked count readings and language tags travel in the
-    # evidence (bound by a digest), never in the plan, so a later stage needs no ledger.
-    carried = carrier_from_ledger(bundle.ledger)
     evidence = SupportAssemblyEvidence(
         evidence_id=f"auto-evidence-{evidence_digest[:48]}",
         plan_sha256=bundle.audit_plan_sha256,

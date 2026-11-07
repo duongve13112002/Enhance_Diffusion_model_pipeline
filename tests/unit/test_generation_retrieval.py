@@ -156,9 +156,6 @@ UNTRUSTED_LEDGER: dict[str, Any] = {
         "max_unspaced_characters": 6,
         "max_windows": 256,
         "include_whole_prompt": False,
-        "negation_scope": "phrase_v1",
-        "unaccented_cue_spans": "exclude",
-        "uncovered_script_negation": "keep_flagged",
     },
     "negation_judge": {"timeout_seconds": 20, "unknown_policy": "exclude"},
 }

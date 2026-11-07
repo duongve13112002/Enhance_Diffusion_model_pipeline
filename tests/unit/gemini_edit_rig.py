@@ -62,10 +62,13 @@ def edit_changes(**changes: Any) -> dict[str, Any]:
 
 
 def edit_manifest(
-    changes: dict[str, Any], jobs: int, digests: tuple[str, ...] | None = None
+    changes: dict[str, Any],
+    jobs: int,
+    digests: tuple[str, ...] | None = None,
+    mode: str = EDIT_MODE,
 ) -> tuple[GeminiVlmSettings, GeminiJobManifest]:
     names = digests if digests is not None else tuple(edit_digest(index) for index in range(jobs))
-    registered = [(EDIT_MODE, name) for name in names]
+    registered = [(mode, name) for name in names]
     settings, data = bound(with_changes(changes), registered)
     return settings, parse_gemini_job_manifest(data, settings)
 
@@ -160,10 +163,11 @@ def make_edit_rig(
     jobs: int = 8,
     digests: tuple[str, ...] | None = None,
     key: str | None = DUMMY_KEY,
+    mode: str = EDIT_MODE,
     **changes: Any,
 ) -> EditRig:
     all_changes = edit_changes(**changes)
-    settings, manifest = edit_manifest(all_changes, jobs, digests)
+    settings, manifest = edit_manifest(all_changes, jobs, digests, mode)
     root.mkdir(parents=True, exist_ok=True)
     if key is not None:
         write_key(root, key + "\n")

@@ -7,12 +7,12 @@ or ``gemini``; a provider id from the profile, never a name in logic) and states
 relates to the planner:
 
 * ``local`` leases the stage's inline-completion client (``qwen_negation_judge``).
-* ``claude`` and ``gemini`` go through the audit-stage client of that provider
+* ``claude`` and ``gemini`` go through the ``reader`` client of that provider
   (``request_validated`` with the reader call kind), so every call is one counted row of the
-  provider's own ledger window (Claude role ``audit``, Gemini stage ``audit``) and follows the
-  admission rule of that stage: the request digest must be the pinned job's, and a request that
-  forbids the cloud sends nothing. There is no repair, no retry here and no fallback to another
-  provider.
+  provider's own ledger window (Claude role ``reader``, Gemini stage ``reader``; never the
+  audit's) and follows the admission rule of that stage: the request digest must be the pinned
+  job's, and a request that forbids the cloud sends nothing. There is no repair, no retry here and
+  no fallback to another provider.
 
 ``reader_relation`` is the decision-528 shape: the reader may be the planner's own model (the
 relation is then recorded as ``same_model``); a profile that sets ``require_different_model`` is
@@ -147,7 +147,7 @@ def reader_judge(
     *,
     profile_allow_cloud: bool,
 ) -> NegationJudgeCallable:
-    """The judge of one provider's stage client; an unknown provider is refused, never mapped."""
+    """The judge of one provider's reader client; an unknown provider is refused, never mapped."""
 
     if provider_id == PROVIDER_LOCAL:
         return qwen_negation_judge(client_context)

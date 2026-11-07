@@ -411,6 +411,7 @@ def fake_runtime(**changes: Any) -> SimpleNamespace:
         planner_fallback=_switch(False),
         audit=_switch(False),
         verification=_switch(False),
+        reader=_switch(False),
     )
     escalation_roles = SimpleNamespace(
         **{
@@ -457,6 +458,10 @@ def test_each_always_on_surface_is_derived_without_a_cloud_request() -> None:
     settings = fake_runtime()
     settings.claude.roles.audit.enabled = True
     assert runtime_paid_providers(settings, cloud_requested=False) == {"claude"}
+    # Decision 589: the cloud reader is a paid surface of its own, whatever the audit provider is.
+    reader = fake_runtime()
+    reader.claude.roles.reader.enabled = True
+    assert runtime_paid_providers(reader, cloud_requested=False) == {"claude"}
     arm = fake_runtime()
     arm.claude.escalation.primary_vlm_arm.declared = True
     assert runtime_paid_providers(arm, cloud_requested=False) == {"claude"}

@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 from uuid import uuid4
 
 from PIL import Image
@@ -44,7 +44,7 @@ from image_correction.audit_reply_failure import (
     classify_audit_reply_error,
 )
 from image_correction.concept_selection_schema import REPLY_PROVIDER_CODES
-from image_correction.gemini_vlm_settings import GEMINI_AUDIT_STAGE
+from image_correction.gemini_vlm_settings import GEMINI_AUDIT_STAGE, GEMINI_READER_STAGE
 from image_correction.image_transfer import MAX_SOURCE_READ_BYTES
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
@@ -64,13 +64,12 @@ if TYPE_CHECKING:
     from image_correction.claude_client import ClaudeStageClient
     from image_correction.gemini_vlm_provider import GeminiVlmProvider
 
-# Protocol-bound: the call kind of an independent reader's judge call (``reader_judges``); it is a
-# counted row of the audit role or stage like every other call of this adapter.
+# Protocol-bound: the call kind of an independent reader's judge call (``reader_judges``); it is
+# a counted row of the provider's own ``reader`` role or stage (decision 589), never of the audit's.
 READER_CALL_KIND: Final = "reader_judgement"
-# Protocol-bound: the call kinds a cloud adapter accepts (the receipt's stage vocabulary).
+# Protocol-bound: the call kinds of the audit adapter (the receipt's stage vocabulary).
 AUDIT_CALL_KINDS: Final = frozenset(
     {
-        READER_CALL_KIND,
         STAGE_FULL_AUDIT,
         STAGE_OBSERVATIONS,
         STAGE_EDIT_PROPOSALS,
@@ -78,8 +77,18 @@ AUDIT_CALL_KINDS: Final = frozenset(
         STAGE_COUNT_SELECTION,
     }
 )
-# Protocol-bound: the Gemini ledger call-id prefix of the audit stage (``[A-Za-z0-9._-]{1,64}``).
+# Protocol-bound: the ledger role (Claude) or stage (Gemini) an adapter books under, and the call
+# kinds it accepts: the audit adapter never books a reader call and the reader adapter never books
+# an audit call, so each window counts only its own.
+AUDIT_ROLE: Final = "audit"
+READER_ROLE: Final = "reader"
+_KINDS_BY_ROLE: Final[Mapping[str, frozenset[str]]] = {
+    AUDIT_ROLE: AUDIT_CALL_KINDS,
+    READER_ROLE: frozenset({READER_CALL_KIND}),
+}
+# Protocol-bound: the Gemini ledger call-id prefixes (``[A-Za-z0-9._-]{1,64}``).
 GEMINI_AUDIT_CALL_PREFIX: Final = "gemini-audit"
+GEMINI_READER_CALL_PREFIX: Final = "gemini-reader"
 # Protocol-bound: the escalation codes meaning "the ledger refused before reserving".
 _BUDGET_REFUSALS: Final = frozenset(
     {
@@ -164,9 +173,12 @@ class _CloudAuditClient:
 
     provider_id: str
 
-    def __init__(self, paths: ProjectPaths, model_id: str) -> None:
+    def __init__(self, paths: ProjectPaths, model_id: str, role: str) -> None:
+        if role not in _KINDS_BY_ROLE:
+            raise ValueError("a cloud audit client books the audit or the reader role")
         self._paths = paths
         self._model_id = model_id
+        self._role = role
         self._lock = Lock()
         self._closed = False
         self._active: tuple[asyncio.AbstractEventLoop, asyncio.Task[Any]] | None = None
@@ -219,7 +231,7 @@ class _CloudAuditClient:
 
         if allow_cloud is not True:
             raise _error("audit_cloud_not_allowed")
-        if call_kind not in AUDIT_CALL_KINDS:
+        if call_kind not in _KINDS_BY_ROLE[self._role]:
             raise _error("audit_call_kind_invalid")
         loaded = self._load_images(images)
         holder = _Holder()
@@ -450,13 +462,20 @@ def _budget_or(error: PlannerProviderError, default: str) -> str:
 
 
 class ClaudeAuditClient(_CloudAuditClient):
-    """Claude role ``audit`` behind the seam; the call is counted in the Claude ledger."""
+    """Claude role ``audit`` (or ``reader``) behind the seam; the call is counted in the Claude
+    ledger under that role."""
 
     provider_id = PROVIDER_CLAUDE
 
-    def __init__(self, paths: ProjectPaths, stage_client: ClaudeStageClient) -> None:
-        super().__init__(paths, stage_client.settings.model_id)
+    def __init__(
+        self,
+        paths: ProjectPaths,
+        stage_client: ClaudeStageClient,
+        role: Literal["audit", "reader"] = "audit",
+    ) -> None:
+        super().__init__(paths, stage_client.settings.model_id, role)
         self._stage = stage_client
+        self._booked: Literal["audit", "reader"] = role
 
     def _check_image(self, data: bytes) -> None:
         from image_correction.claude_capabilities import (
@@ -492,7 +511,7 @@ class ClaudeAuditClient(_CloudAuditClient):
 
         try:
             request = ClaudeStageRequest(
-                "audit",
+                self._booked,
                 call_id,
                 _claude_revision(prompt_revision),
                 prompt.system_text,
@@ -548,12 +567,13 @@ def _claude_revision(revision: str) -> str:
 
 
 class GeminiAuditClient(_CloudAuditClient):
-    """Gemini stage ``audit`` behind the seam; the call is counted in the Gemini window ledger."""
+    """Gemini stage ``audit`` (or ``reader``) behind the seam; the call is counted in the Gemini
+    window ledger under the provider's own stage."""
 
     provider_id = PROVIDER_GEMINI
 
     def __init__(self, paths: ProjectPaths, provider: GeminiVlmProvider) -> None:
-        super().__init__(paths, provider.model_id)
+        super().__init__(paths, provider.model_id, provider.stage)
         self._provider = provider
 
     async def _call(
@@ -580,9 +600,16 @@ class GeminiAuditClient(_CloudAuditClient):
 
         if original_prompt_sha256 is None:
             raise _error("audit_job_not_admitted")
-        refusal = self._provider.admission_refusal(
-            allow_cloud=allow_cloud, original_prompt_sha256=original_prompt_sha256
-        )
+        # A stage with two job modes (the reader) is admitted under the mode the pinned manifest
+        # registers this prompt for; a single-mode stage has one candidate. Nothing is guessed: a
+        # prompt registered under none of the stage's modes is refused.
+        refusal: str | None = None
+        for mode in sorted(self._provider.job_modes):
+            refusal = self._provider.admission_refusal(
+                allow_cloud=allow_cloud, original_prompt_sha256=original_prompt_sha256, mode=mode
+            )
+            if refusal is None:
+                break
         if refusal is not None:
             raise _error("audit_job_not_admitted")
         loop = asyncio.get_running_loop()
@@ -629,9 +656,11 @@ class GeminiAuditClient(_CloudAuditClient):
 
 @contextmanager
 def claude_audit_client_context(
-    paths: ProjectPaths, stage_client: ClaudeStageClient
+    paths: ProjectPaths,
+    stage_client: ClaudeStageClient,
+    role: Literal["audit", "reader"] = "audit",
 ) -> Iterator[ClaudeAuditClient]:
-    client = ClaudeAuditClient(paths, stage_client)
+    client = ClaudeAuditClient(paths, stage_client, role)
     try:
         yield client
     finally:
@@ -662,18 +691,57 @@ def gemini_audit_context_factory(
     refused by ``gemini_provider_from_settings``; there is no other route to fall back to.
     """
 
+    return _gemini_stage_context_factory(
+        resolved,
+        stage=GEMINI_AUDIT_STAGE,
+        call_prefix=GEMINI_AUDIT_CALL_PREFIX,
+        client_factory=client_factory,
+        secret_loader=secret_loader,
+    )
+
+
+def gemini_reader_context_factory(
+    resolved: Any,
+    *,
+    client_factory: Any = None,
+    secret_loader: Any = None,
+) -> Callable[[], AbstractContextManager[GeminiAuditClient]]:
+    """A factory of one fresh reader client per call on the profile's Gemini ``reader`` stage.
+
+    The same composition as the audit factory on the stage of its own (decision 589): its calls,
+    limit and receipts are never the audit's, and a profile that does not list the stage is
+    refused rather than read on the audit's window.
+    """
+
+    return _gemini_stage_context_factory(
+        resolved,
+        stage=GEMINI_READER_STAGE,
+        call_prefix=GEMINI_READER_CALL_PREFIX,
+        client_factory=client_factory,
+        secret_loader=secret_loader,
+    )
+
+
+def _gemini_stage_context_factory(
+    resolved: Any,
+    *,
+    stage: str,
+    call_prefix: str,
+    client_factory: Any,
+    secret_loader: Any,
+) -> Callable[[], AbstractContextManager[GeminiAuditClient]]:
     # Lazy: the module imports ``google-genai``; a missing SDK is a setup refusal, not an
     # ImportError at import of this module.
     from image_correction.gemini_vlm_provider import gemini_provider_from_settings
 
     block = resolved.settings.gemini_vlm
-    if block is None or not block.enabled or GEMINI_AUDIT_STAGE not in block.stages:
-        raise ValueError("the profile does not enable the Gemini audit stage")
+    if block is None or not block.enabled or stage not in block.stages:
+        raise ValueError(f"the profile does not enable the Gemini {stage} stage")
     provider = gemini_provider_from_settings(
         resolved,
-        stage=GEMINI_AUDIT_STAGE,
+        stage=stage,
         model_id=block.model,
-        call_prefix=GEMINI_AUDIT_CALL_PREFIX,
+        call_prefix=call_prefix,
         client_factory=client_factory,
         secret_loader=secret_loader,
     )
@@ -684,9 +752,11 @@ def gemini_audit_context_factory(
 __all__ = [
     "AUDIT_CALL_KINDS",
     "GEMINI_AUDIT_CALL_PREFIX",
+    "GEMINI_READER_CALL_PREFIX",
     "ClaudeAuditClient",
     "GeminiAuditClient",
     "claude_audit_client_context",
     "gemini_audit_client_context",
     "gemini_audit_context_factory",
+    "gemini_reader_context_factory",
 ]

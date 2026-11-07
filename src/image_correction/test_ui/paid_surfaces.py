@@ -45,7 +45,14 @@ def _providers(settings: Any, cloud_requested: bool) -> frozenset[str]:
     if _on(claude):
         roles = claude.roles
         escalation = claude.escalation
-        switches = (roles.planner_primary, roles.planner_fallback, roles.audit, roles.verification)
+        # The cloud reader (decision 589) is a paid surface of its own, whatever the audit is.
+        switches = (
+            roles.planner_primary,
+            roles.planner_fallback,
+            roles.audit,
+            roles.verification,
+            roles.reader,
+        )
         if any(item.enabled is True for item in switches):
             found.add(PROVIDER_CLAUDE)
         if escalation.primary_vlm_arm.declared is True:

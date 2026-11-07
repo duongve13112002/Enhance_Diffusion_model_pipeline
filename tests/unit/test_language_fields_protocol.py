@@ -203,9 +203,10 @@ def merged(**kwargs: Any) -> Any:
 def test_merged_template_is_v01_under_off_and_v02_under_required() -> None:
     off, on = render_merged_request(merged()), render_merged_request(merged(language_fields=True))
     assert off.prompt_revision == MERGED_VLM_TEMPLATE_ID == "merged_vlm_v03"
-    assert on.prompt_revision == MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v04"
+    assert on.prompt_revision == MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v05"
     assert "requirement-planner-wire-v7" in off.system_text
-    assert "requirement-planner-wire-v10" in on.system_text
+    assert "requirement-planner-wire-v11" in on.system_text
+    assert "count_noun_quote" in on.system_text and "count_noun_quote" not in off.system_text
     assert "negation_quote" in on.system_text and "negation_quote" not in off.system_text
     assert off == render_merged_request(merged(language_fields=False))
     assert off.sha256 != on.sha256

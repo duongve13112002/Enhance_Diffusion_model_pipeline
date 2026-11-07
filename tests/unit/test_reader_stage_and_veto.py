@@ -25,7 +25,7 @@ import pytest
 import yaml
 
 from image_correction.audit_provider_clients import (
-    GEMINI_AUDIT_CALL_PREFIX,
+    GEMINI_READER_CALL_PREFIX,
     gemini_audit_client_context,
 )
 from image_correction.auto_reference_negation_judge import NegationJudgeError, NegationJudgeReply
@@ -49,7 +49,7 @@ from image_correction.requirement_runtime import (
     reader_stage_clients,
 )
 from tests.support.generation_polarity import JudgeDouble
-from tests.unit.audit_provider_rig import audit_ledger_row_count, claude_audit
+from tests.unit.audit_provider_rig import claude_audit, reader_settings
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.gemini_edit_rig import Responder, make_edit_rig
 from tests.unit.test_gemini_vlm_provider import response as gemini_response
@@ -181,10 +181,10 @@ def gemini_context(root: Path, digest: str, text: str) -> tuple[Any, Callable[[]
         Responder(lambda _kwargs: gemini_response(text)),
         jobs=1,
         digests=(digest,),
-        stages=["audit"],
-        stage_limits={"audit": 20},
+        stages=["reader"],
+        stage_limits={"reader": 20},
     )
-    provider = rig.provider("audit", GEMINI_AUDIT_CALL_PREFIX)
+    provider = rig.provider("reader", GEMINI_READER_CALL_PREFIX)
     paths = ProjectPaths(root)
     return rig, lambda: gemini_audit_client_context(paths, provider)
 
@@ -247,18 +247,18 @@ def test_a_profile_that_forbids_the_cloud_withdraws_the_reader_whatever_the_requ
 def test_a_claude_reader_is_one_ledger_row_and_the_request_veto_withdraws_it(
     tmp_path: Path,
 ) -> None:
-    audit = claude_audit(tmp_path / "claude", ["{}"])
+    audit = claude_audit(tmp_path / "claude", ["{}"], configured=reader_settings(), role="reader")
     reader = reader_judge("claude", audit.client_context, profile_allow_cloud=True)
     runtime, context, keywords = trusted_with(reader, allow_cloud=False)
     assert run_trusted(runtime, context, keywords)["judge"]["failure"] == (
         "vlm_reader_cloud_not_allowed"
     )
-    assert (len(audit.sdk_calls()), audit_ledger_row_count(audit)) == (0, 0)
+    assert (len(audit.sdk_calls()), len(audit.ledger_rows())) == (0, 0)
     # The veto only withdraws: an allowed request makes the one counted call (the reply is not a
     # judgement, so the trusted judge keeps nothing).
     runtime, context, keywords = trusted_with(reader, allow_cloud=True)
     assert run_trusted(runtime, context, keywords)["judge"]["failure"] == "judge_reply_invalid"
-    assert (len(audit.sdk_calls()), audit_ledger_row_count(audit)) == (1, 1)
+    assert (len(audit.sdk_calls()), [role for role, _ in audit.ledger_rows()]) == (1, ["reader"])
 
 
 # ---- the reviewed fork binds the request veto --------------------------------------------------

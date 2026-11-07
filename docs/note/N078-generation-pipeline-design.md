@@ -194,7 +194,7 @@ Changes:
 | `...retrieval.pre_check` | `off`/`reference_audit_text` | off | off | enum | configurable |
 | `...retrieval.untrusted_ledger.mode` (decisions 531, 532) | `off`/`on` | on | on | required in every profile; inert while `retrieval.mode` is `off` | configurable |
 | `...untrusted_ledger.max_keywords` | int | 4 | 4 | >= 1, <= `retrieval.max_keywords` | configurable |
-| `...untrusted_ledger.windows.*` (`max_words`, `max_unspaced_characters`, `max_windows`, `include_whole_prompt`, `negation_scope`, `unaccented_cue_spans`, `uncovered_script_negation`) | the `word_windows_v1` settings | 4, 6, 256, false, `phrase_v1`, exclude, keep_flagged | same | `keep_flagged` needs `phrase_v1`; a prompt over `max_windows` retrieves nothing (cap `retrieval_unavailable`) | configurable |
+| `...untrusted_ledger.windows.*` (`max_words`, `max_unspaced_characters`, `max_windows`, `include_whole_prompt`) | the `word_windows_v1` settings (G5g: the three cue-table keys `negation_scope`, `unaccented_cue_spans`, `uncovered_script_negation` are retired, decisions 576, 577) | 4, 6, 256, false | same | a prompt over `max_windows` retrieves nothing (cap `retrieval_unavailable`) | configurable |
 | `...untrusted_ledger.negation_judge.timeout_seconds` | int | 60 | 60 | >= 1, < `deadlines.retrieval_seconds` while `on` | configurable |
 | `...untrusted_ledger.negation_judge.unknown_policy` | `exclude`/`retrieve_unverified` | exclude | exclude | enum | configurable |
 | `knowledge.auto_bundle.principals.<id>` | map (key ref, scopes) | correction_retrieval, generation_retrieval | same | known ids; credential ref under `.secrets/` | configurable |
@@ -218,7 +218,7 @@ Every new field also updates `tests/config_factories.py` (lesson) and gets an ov
 | Condition | Behaviour | Outcome cap | Evidence field |
 | --- | --- | --- | --- |
 | Planner ledger untrusted / incomplete | no enhancement, no route-A pick. With `untrusted_ledger.mode: on` (decisions 531, 532; S25 "references 0 = pipeline bug") retrieval still runs from the raw prompt: `word_windows_v1` segments minus cue-proven negated scopes, one text-only negation-judge call, approved references sent, roster appended by code. With `off`: plain text generation | capped `ledger_untrusted` (always, job stays `unverified`); `retrieval_unavailable` if the prompt is over `windows.max_windows` | planner failure cause; `retrieval.untrusted` (ledger mode, segments, judge digest) |
-| Negation scope unproven for a keyword | keyword excluded (the untrusted path: judge `unknown`, failure or timeout under `unknown_policy: exclude`, and always for a negation-exposed segment, i.e. one in a sentence that holds a cue-excluded span; a judge `negated` verdict excludes without a cap) | capped | `negation_scope_unproven` |
+| Negation scope unproven for a keyword | keyword excluded (the untrusted path: judge `unknown`, failure or timeout under `unknown_policy: exclude`, and always for a segment, because every segment is negation-exposed (G5g: no cue table marks a clause); a judge `negated` verdict excludes without a cap) | capped | `negation_scope_unproven` |
 | Ledger has no entity | plain generation | not capped | `no_keywords` |
 | No match above threshold (all keywords) | text-only generation ("ko thì vẫn generate") | not capped | `no_match_above_threshold` |
 | Partial no match | those keywords omitted | not capped | per keyword |

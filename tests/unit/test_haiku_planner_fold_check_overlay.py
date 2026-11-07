@@ -112,7 +112,7 @@ def test_a_non_default_window_reaches_the_ledger() -> None:
     raw["claude"]["ledger"].update(
         path="./runs/claude-provider/call-ledger-other-window.sqlite3",
         max_successful_calls=24,
-        role_limits={"planner": 24, "audit": 24, "verification": 24},
+        role_limits={"planner": 24, "audit": 24, "verification": 24, "reader": 0},
     )
     ledger = settings(raw).claude.ledger  # type: ignore[union-attr]
     assert ledger.path.endswith("call-ledger-other-window.sqlite3")
