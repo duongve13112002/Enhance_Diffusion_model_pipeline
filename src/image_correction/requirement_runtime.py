@@ -29,7 +29,10 @@ from image_correction.auto_reference_client import (
     AutoReferenceKnowledgeClient,
     knowledge_bearer_authorization,
 )
-from image_correction.auto_reference_negation_judge import qwen_negation_judge
+from image_correction.auto_reference_negation_judge import (
+    NegationJudgeCallable,
+    qwen_negation_judge,
+)
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.auto_reference_synthesis import qwen_placement_transport
 from image_correction.call_limits import ledger_ceiling
@@ -138,6 +141,10 @@ class RequirementAuditRuntime:
     # so both use one planner-stage lease and one concept source.
     merged_service: MergedVlmService | None = field(repr=False, default=None)
     merged_concept_source: MergedConceptSource | None = field(repr=False, default=None)
+    # T-LANG-MODEL-FIRST: the operator paths' second reader (reviewed fork, relation envelope). It
+    # leases the profile's configured VLM client, the same one the keyword negation judge leases;
+    # None unless ``language_fields.reviewed_second_reader.mode`` is ``judge``.
+    second_reader: NegationJudgeCallable | None = field(repr=False, default=None)
     _managed_clients: ManagedQwenClientPool | None = field(repr=False, default=None)
     _async_managed_clients: AsyncManagedQwenClientPool | None = field(repr=False, default=None)
     _closed: bool = field(init=False, repr=False, default=False)
@@ -550,6 +557,12 @@ def requirement_audit_runtime_from_settings(
         claude_call_ledger=claude_ledger,
         merged_service=merged_service,
         merged_concept_source=merged_concept_source if merged_on else None,
+        second_reader=(
+            qwen_negation_judge(client_context)
+            if planner_settings.language_fields.mode == "required"
+            and planner_settings.language_fields.reviewed_second_reader.mode == "judge"
+            else None
+        ),
         _managed_clients=managed_clients,
         _async_managed_clients=async_managed_clients,
     )

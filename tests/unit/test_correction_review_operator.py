@@ -133,10 +133,14 @@ def test_run_cleanup_preserves_the_primary_failure(
         assert primary.__notes__ == ["Test run cleanup failed: OSError"]
 
 
-def _resolved(project_root: Path):
+def _resolved(project_root: Path, *, language_fields: dict[str, Any] | None = None):
     payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
         mode="python"
     )
+    if language_fields is not None:
+        # T-LANG-MODEL-FIRST: a labelled override of the planner's language-field profile (the
+        # committed profiles keep ``off``); see ``tests/support/reviewed_fork_profile.py``.
+        payload["requirement_planner"]["language_fields"] = language_fields
     payload["correction"]["service"]["support_timeout_seconds"] = 320.0
     # Decision 301d: the 20 s longer support stage comes out of the batched chain's passes
     # (2 passes x 2 windows x 5 s), so the dev candidate deadline still fits.

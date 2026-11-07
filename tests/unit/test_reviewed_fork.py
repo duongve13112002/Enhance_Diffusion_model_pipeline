@@ -212,6 +212,7 @@ async def _planned_parent(
     *,
     mode: str = "qwen",
     user_mask: bytes | None = None,
+    language_fields: dict[str, Any] | None = None,
 ) -> _Harness:
     root = project_tmp / "fork-project"
     root.mkdir()
@@ -222,7 +223,7 @@ async def _planned_parent(
         assert sys.prefix != sys.base_prefix
 
     monkeypatch.setattr(cli_module, "_require_project_environment", require_test_environment)
-    resolved = _resolved(root)
+    resolved = _resolved(root, language_fields=language_fields)
     config_hash = runtime_config_sha256(resolved)
     source = png_bytes()
     run_root = f"runs/fork-tests/{project_tmp.name}"

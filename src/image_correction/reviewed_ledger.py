@@ -1039,9 +1039,44 @@ class ReviewedAuthority:
     the fork's judge call affirmed every wanted requirement (``run_reviewed_second_reader``).
     """
 
-    produced_by: tuple[str, str]
+    produced_by: tuple[str, str] | None
     human_reviewed: bool
     second_reader_affirmed: bool
+
+    def __post_init__(self) -> None:
+        if self.human_reviewed and self.produced_by is None:
+            raise ValueError("a human-reviewed authority names who typed the proposal")
+
+    @classmethod
+    def live(cls, *, second_reader_affirmed: bool) -> ReviewedAuthority:
+        """A planner-made ledger: its own attempts name the producer, no person typed it.
+
+        ``produced_by`` stays None so the ledger's recorded planner attempts are the identity
+        that must be listed in ``language_fields.authority``.
+        """
+
+        return cls(
+            produced_by=None, human_reviewed=False, second_reader_affirmed=second_reader_affirmed
+        )
+
+
+def relation_reader_authority(
+    ledger: RequirementLedger,
+    stored: ReviewedAuthority | None,
+    stamps: Sequence[str | None],
+) -> ReviewedAuthority | None:
+    """The authority a relation envelope gate may use.
+
+    A reviewed child keeps the authority its lineage recorded. A planner-made ledger earns one
+    only from verdict stamps (the second reader's answer bound to this exact ledger digest); one
+    missing or differently bound stamp, or no stamp at all, is no authority (removal-only).
+    """
+
+    if stored is not None:
+        return stored
+    if stamps and all(item == ledger.sha256 for item in stamps):
+        return ReviewedAuthority.live(second_reader_affirmed=True)
+    return None
 
 
 def reviewed_segment_decisions(
@@ -1061,7 +1096,7 @@ def reviewed_segment_decisions(
     if fields.mode == "off" or ledger.language_fields is None or authority is None:
         return None
     listed = [(item.provider_id, item.model) for item in fields.authority]
-    if authority.human_reviewed:
+    if authority.human_reviewed and authority.produced_by is not None:
         listed.append(authority.produced_by)
     verdicts = (
         {
@@ -1079,7 +1114,7 @@ def reviewed_segment_decisions(
         listed=listed,
         requirement_segments=requirement_segments(ledger, spans),
         verdicts=verdicts,
-        produced_by=[authority.produced_by],
+        produced_by=None if authority.produced_by is None else [authority.produced_by],
     )
 
 

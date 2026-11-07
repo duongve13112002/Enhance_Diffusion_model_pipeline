@@ -2190,6 +2190,7 @@ class ReviewedExecutionRegistry:
         """Recompute the relation negative gates from stored evidence on every load."""
         from image_correction.reviewed_ledger import (
             ReviewedLedgerError,
+            relation_reader_authority,
             request_prompt_envelopes,
             require_affirmative_relation_group,
         )
@@ -2206,8 +2207,16 @@ class ReviewedExecutionRegistry:
             # Stored prompt evidence that no longer verifies refuses here too.
             original, _ = request_prompt_envelopes(binding["request"])
             stored = binding.get("ledger_lineage")
-            authority = reviewed_authority_from_lineage(
+            lineage_authority = reviewed_authority_from_lineage(
                 None if stored is None else stored.ledger_review
+            )
+            # A planner-made ledger has no lineage authority: only the second reader's verdict the
+            # application stamped on the approval (bound to this ledger's digest) counts, and a
+            # stored approval without one stays removal-only.
+            authority = relation_reader_authority(
+                binding["ledger"],
+                lineage_authority,
+                tuple(item.second_reader_ledger_sha256 for item in evidence.relation_envelopes),
             )
             for approval in evidence.relation_envelopes:
                 require_affirmative_relation_group(

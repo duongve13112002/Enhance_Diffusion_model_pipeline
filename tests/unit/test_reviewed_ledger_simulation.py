@@ -68,6 +68,7 @@ from image_correction.reviewed_plan_lineage import (
     decode_lineage,
     encode_lineage,
 )
+from tests.support.reviewed_fork_profile import affirmative_items
 from tests.unit.test_correction_gate import ScriptedAuditor
 from tests.unit.test_correction_runtime import gate_invocation
 from tests.unit.test_reviewed_fork import (
@@ -98,8 +99,11 @@ def fork_reviewed_child(
     packet: ReviewedForkPacketFile,
     *,
     evaluated_at: datetime,
+    second_reader: Any = None,
 ) -> ReviewedForkResult:
-    result = _fork_reviewed_child(composition, packet, evaluated_at=evaluated_at)
+    result = _fork_reviewed_child(
+        composition, packet, evaluated_at=evaluated_at, second_reader=second_reader
+    )
     assert isinstance(result, ReviewedForkResult)
     return result
 
@@ -175,9 +179,16 @@ async def _parent(
     requirements: object | None = None,
     terminal_coverage: bool = False,
     fmt: PromptFormat = PromptFormat.NATURAL_LANGUAGE,
+    language_fields: dict[str, Any] | None = None,
 ) -> tuple[_Harness, ReviewedLedgerProposal]:
-    """New test-owned durable failure, never rewritten historical/live evidence."""
-    h = await _planned_parent(project_tmp, project_root, monkeypatch, mode="fail")
+    """New test-owned durable failure, never rewritten historical/live evidence.
+
+    ``language_fields`` (see ``tests/support/reviewed_fork_profile.py``) turns the structure check
+    on; the default requirement then carries the checked polarity field.
+    """
+    h = await _planned_parent(
+        project_tmp, project_root, monkeypatch, mode="fail", language_fields=language_fields
+    )
     original = _envelope(text, fmt)
     payload = h.parent_request.model_dump(mode="python")
     payload.update(
@@ -194,9 +205,14 @@ async def _parent(
     )
     request = CorrectionRequestV06.model_validate(payload)
     original, enhanced = request_prompt_envelopes(request)
+    default_items = [{"segment": 0, "kind": "attribute", "excerpt": text}]
     proposed = _proposal(
         original,
-        [{"segment": 0, "kind": "attribute", "excerpt": text}]
+        (
+            affirmative_items(default_items)
+            if language_fields is not None and language_fields["mode"] == "required"
+            else default_items
+        )
         if requirements is None
         else requirements,
     )

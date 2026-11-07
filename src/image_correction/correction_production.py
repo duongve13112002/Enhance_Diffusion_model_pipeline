@@ -147,6 +147,7 @@ from image_correction.wait_limits import bounded_int32, bounded_wait
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
 if TYPE_CHECKING:
+    from image_correction.auto_reference_negation_judge import NegationJudgeCallable
     from image_correction.correction_review_operator import CountSelector
     from image_correction.count_route_reading import CountRouteReader
     from image_correction.count_source_counter import SourceCounter
@@ -198,6 +199,9 @@ class CorrectionProductionComposition:
         default_factory=dict
     )
     qwen_budget_routes: dict[str, _QwenRouteBudget] = field(default_factory=dict)
+    # The operator paths' second reader (T-LANG-MODEL-FIRST): the profile's configured VLM through
+    # the existing negation judge; None when ``reviewed_second_reader.mode`` is ``off``.
+    second_reader: NegationJudgeCallable | None = field(default=None, repr=False)
 
     def register_reviewed_authorization(
         self,
@@ -617,6 +621,7 @@ def correction_production_from_settings(
         route_capability_ids=capability_ids,
         flux_budget_routes=flux_budget_routes,
         qwen_budget_routes=qwen_budget_routes,
+        second_reader=requirement_runtime.second_reader,
     )
     return composition
 

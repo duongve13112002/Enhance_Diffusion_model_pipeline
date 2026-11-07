@@ -180,6 +180,7 @@ from image_correction.reviewed_ledger import (
     ReviewedLedgerError,
     ReviewedLedgerProposal,
     construct_reviewed_ledger,
+    relation_reader_authority,
     request_prompt_envelopes,
     require_affirmative_relation_group,
     require_qwen_failure_proof,
@@ -753,6 +754,9 @@ class _SupportDecisionFile(_OperatorFileModel):
     def require_plural_region_ownership(self) -> Self:
         if any(key != value.region_id for key, value in self.plural_candidates.items()):
             raise ValueError("plural approval region binding is invalid")
+        if any(item.second_reader_ledger_sha256 is not None for item in self.relation_envelopes):
+            # The verdict is the application's own record, never a person's claim.
+            raise ValueError("a relation approval cannot carry a second reader verdict")
         return self
 
 
@@ -865,6 +869,41 @@ def _stored_reviewed_authority(
         return None
     lineage = decode_lineage(composition.runtime.store.read_artifact(record.artifact_id))
     return reviewed_authority_from_lineage(lineage.ledger_review)
+
+
+def _live_reader_stamp(
+    composition: CorrectionProductionComposition,
+    planner: object,
+    bundle: CorrectionReviewBundle,
+    request: CorrectionRequest | CorrectionRequestV06,
+    stored: ReviewedAuthority | None,
+    *,
+    job_id: str,
+    second_reader: NegationJudgeCallable | None,
+) -> str | None:
+    """The ledger digest the configured second reader affirmed for a planner-made ledger.
+
+    A reviewed child already carries its lineage's authority, so no call is made for it. For a
+    planner-made ledger the profile's reader (``reviewed_second_reader``) is asked once; a
+    reader that is configured but missing or does not affirm every wanted requirement refuses
+    (``require_reviewed_second_reader``), and a profile with no reader returns None (the gate
+    then keeps every segment removal-only).
+    """
+
+    if stored is not None:
+        return None
+    try:
+        original, _ = request_prompt_envelopes(request)
+    except ValueError as error:
+        raise OperatorReviewError("relation envelope refused: prompt evidence invalid") from error
+    affirmed = require_reviewed_second_reader(
+        planner,
+        bundle.ledger,
+        request_text=original.raw_content,
+        parent_job_id=job_id,
+        second_reader=second_reader if second_reader is not None else composition.second_reader,
+    )
+    return bundle.ledger.sha256 if affirmed else None
 
 
 def _require_affirmative_relation_groups(
@@ -995,12 +1034,15 @@ def propose_relation_envelope(
     packet: RelationEnvelopeProposalRequestFile,
     *,
     evaluated_at: datetime,
+    second_reader: NegationJudgeCallable | None = None,
 ) -> RelationEnvelopeProposal:
     """Recompute the hull, exclusions and overlaps from frozen evidence; no SAM call.
 
     Every mechanical gate that approval later repeats runs here too, so a refused
     proposal never reaches a reviewer as approvable. The job, store and ETag are not
-    changed, and the report is review material only.
+    changed, and the report is review material only. On a planner-made ledger the negative
+    gate needs the configured second reader (one call; ``second_reader`` or the
+    composition's); nothing is stamped here.
     """
     resolved = composition.resolved
     if not isinstance(resolved, ResolvedRuntimeSettings) or resolved.settings.correction is None:
@@ -1050,12 +1092,22 @@ def propose_relation_envelope(
     ):
         raise OperatorReviewError("relation proposal differs from the durable request")
     settings = resolved.settings
+    stored_authority = _stored_reviewed_authority(composition, packet.job_id)
+    proposal_stamp = _live_reader_stamp(
+        composition,
+        settings.requirement_planner,
+        bundle,
+        request,
+        stored_authority,
+        job_id=packet.job_id,
+        second_reader=second_reader,
+    )
     _require_affirmative_relation_groups(
         bundle,
         request,
         settings.requirement_planner,
         (packet.selection,),
-        _stored_reviewed_authority(composition, packet.job_id),
+        relation_reader_authority(bundle.ledger, stored_authority, (proposal_stamp,)),
     )
     # Same planner identity derivation as the support preview; the replay is local
     # review data and is never stored or registered.
@@ -1524,12 +1576,36 @@ def register_human_reviewed_plan(
     ):
         # F2 (decision 295): a counted removal is bound only by the automatic VLM selection.
         raise OperatorReviewError("counted removal selection is automatic only")
+    stored_authority = _stored_reviewed_authority(composition, decision.job_id)
+    if evidence.relation_envelopes:
+        # The application asks the configured second reader and records its verdict on every
+        # approval, bound to this ledger; a person's file never carries one.
+        stamp = _live_reader_stamp(
+            composition,
+            settings.requirement_planner,
+            bundle,
+            request,
+            stored_authority,
+            job_id=decision.job_id,
+            second_reader=None,
+        )
+        evidence = replace(
+            evidence,
+            relation_envelopes=tuple(
+                item.model_copy(update={"second_reader_ledger_sha256": stamp})
+                for item in evidence.relation_envelopes
+            ),
+        )
     _require_affirmative_relation_groups(
         bundle,
         request,
         settings.requirement_planner,
         evidence.relation_envelopes,
-        _stored_reviewed_authority(composition, decision.job_id),
+        relation_reader_authority(
+            bundle.ledger,
+            stored_authority,
+            tuple(item.second_reader_ledger_sha256 for item in evidence.relation_envelopes),
+        ),
     )
     provenance = ReviewedPlanProvenance(
         replay_id=decision.authorization_id,
@@ -2379,7 +2455,7 @@ def fork_reviewed_child(
             ledger,
             request_text=original.raw_content,
             parent_job_id=packet.parent_job_id,
-            second_reader=second_reader,
+            second_reader=second_reader if second_reader is not None else composition.second_reader,
         )
         required = planner.language_fields.mode == "required"
         ledger_review = ledger_review.model_copy(

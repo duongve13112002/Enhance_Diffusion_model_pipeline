@@ -47,6 +47,8 @@ from image_correction.reviewed_ledger import (
 )
 from image_correction.reviewed_plan_lineage import decode_lineage
 from tests.config_factories import make_requirement_planner_service
+from tests.support.reviewed_fork_profile import HUMAN_REVIEWED_PACKET, required_language_fields
+from tests.unit.test_language_fields_runtime import Judge
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 from tests.unit.test_reviewed_fork import (
     QWEN_MODEL_ID,
@@ -387,12 +389,22 @@ async def test_terminal_coverage_survives_operator_registry_and_authority(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
     attempts = _terminal_attempts(shape)
+    # The edit is not a removal, so the child needs the two-reader authority: a ``required``
+    # profile, a person as first reader and a labelled judge double as the second.
     h, proposal = await _parent(
-        project_tmp, project_root, monkeypatch, attempts=attempts, terminal_coverage=True
+        project_tmp,
+        project_root,
+        monkeypatch,
+        attempts=attempts,
+        terminal_coverage=True,
+        language_fields=required_language_fields(),
     )
     try:
         result = fork_reviewed_child(
-            h.composition, _v2(h, proposal), evaluated_at=datetime.now(UTC)
+            h.composition,
+            _v2(h, proposal, **HUMAN_REVIEWED_PACKET),
+            evaluated_at=datetime.now(UTC),
+            second_reader=Judge(),
         )
         record = next(
             item

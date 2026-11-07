@@ -271,6 +271,11 @@ class RelationEnvelopeApproval(RelationEnvelopeSelection):
     certifier_id: RegistryId
     native_resolution_reviewed: StrictBool
     unqueried_objects_absent_confirmed: StrictBool
+    # T-LANG-MODEL-FIRST: the digest of the ledger the configured second reader affirmed when the
+    # application registered this approval. Written only by the application (a person's file
+    # cannot carry it); absent means no second reader answered, so a planner-made ledger earns no
+    # non-removal authority for this group.
+    second_reader_ledger_sha256: Sha256Digest | None = None
 
     @model_validator(mode="after")
     def require_native_review(self) -> RelationEnvelopeApproval:
