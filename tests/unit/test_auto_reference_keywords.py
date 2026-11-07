@@ -107,22 +107,67 @@ def test_enhanced_prompt_never_creates_a_keyword_d6() -> None:
         "entity:nothing",
     ],
 )
-def test_a_negated_entity_never_yields_a_keyword_neg_01(tag: str) -> None:
+def test_a_denied_entity_without_a_typed_negative_never_yields_a_keyword_neg_01(tag: str) -> None:
+    # Migrated by G1 (decision 576): the reviewed ledger no longer reads denial words, so a tag
+    # whose words deny the thing but that no model typed NEGATIVE is not "negated"; the clause
+    # check (T4, retained until G4a) leaves it unproven. It still never yields a keyword and
+    # the job is capped; the other keyword is kept.
     original, ledger = _tags(f"entity:cat, {tag}")
     result = _extract(original, ledger)
     assert result.failure is None
     assert [item.query for item in result.candidates] == ["cat"]
-    assert [item.reason for item in result.excluded] == ["negated"]
+    assert [item.reason for item in result.excluded] == ["negation_scope_unproven"]
 
 
+# Retired by G1, named: ``test_unsupported_denial_refuses_every_keyword_neg_06`` pinned the word
+# lexicon's "unsupported denial" refusal of the whole job (lacking, except, cannot). Its cases
+# moved into the list above (they exclude their keyword and cap the job); a whole-job refusal
+# now comes only from a refused field shape (``test_reviewed_ledger_authority``).
 @pytest.mark.parametrize(
     "tag", ["entity:lacking hat", "entity:hat except brim", "entity:cannot dog"]
 )
-def test_unsupported_denial_refuses_every_keyword_neg_06(tag: str) -> None:
+def test_a_denial_form_without_a_typed_negative_excludes_only_its_keyword_neg_06(
+    tag: str,
+) -> None:
     original, ledger = _tags(f"entity:cat, {tag}")
     result = _extract(original, ledger)
-    assert result.failure == "negation_scope_unproven"
-    assert result.candidates == () and result.excluded == ()
+    assert [item.query for item in result.candidates] == ["cat"]
+    assert [item.reason for item in result.excluded] == ["negation_scope_unproven"]
+
+
+_TYPED_NEGATIVES = [
+    ("Cat. No dog.", "dog", "No dog"),
+    ("Mèo. Không có chó.", "chó", "Không có chó"),
+    ("猫。没有狗。", "狗", "没有狗"),
+    ("Kedi. Köpek olmadan.", "Köpek", "Köpek olmadan"),
+    ("Кошка. Без собаки.", "собаки", "Без собаки"),
+    ("Cat. 犬 ist nicht erwünscht.", "犬", "犬 ist nicht erwünscht"),
+]
+
+
+@pytest.mark.parametrize(("prompt", "noun", "denial"), _TYPED_NEGATIVES)
+def test_a_model_typed_negative_excludes_its_target_in_any_language_neg_01(
+    prompt: str, noun: str, denial: str
+) -> None:
+    # Same intent on model fields (labelled double: a reviewed proposal types the NEGATIVE):
+    # the typed requirement and its target are never a keyword, whatever the language.
+    original = _envelope(prompt)
+    first = prompt.split(".")[0].split("。")[0]
+    ledger = _build(
+        original,
+        [
+            {"segment": 0, "kind": "entity", "excerpt": first},
+            {"segment": 1, "kind": "negative", "excerpt": denial, "depends_on": [2]},
+            {"segment": 1, "kind": "entity", "excerpt": noun},
+        ],
+    )
+    result = _extract(original, ledger)
+    target = next(item.id for item in ledger.requirements if item.text == noun)
+    assert {item.requirement_id: item.reason for item in result.excluded}[target] == "negated"
+    assert all(noun.lower() not in item.query for item in result.candidates)
+    # The clause check (T4, a word-based residual until G4a) proves only some languages, so the
+    # affirmative keyword may be excluded as unproven; it is never requested wrongly.
+    assert {item.reason for item in result.excluded} <= {"negated", "negation_scope_unproven"}
 
 
 def test_negative_requirement_taints_its_target_and_segment_neg_01() -> None:
@@ -202,9 +247,12 @@ def test_a_zero_count_yields_no_keyword(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_mixed_script_query_is_recorded_unsupported(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The reviewed recognition view already refuses this prompt as a whole (fail closed).
+    # A Latin-and-Cyrillic query is never requested: the clause check leaves it unproven and
+    # only that keyword is excluded (fail closed; migrated by G1, no script allowlist remains).
     original, ledger = _tags("entity:cat, entity:red шляпа")
-    assert _extract(original, ledger).failure == "negation_scope_unproven"
+    result = _extract(original, ledger)
+    assert [item.query for item in result.candidates] == ["cat"]
+    assert [item.reason for item in result.excluded] == ["negation_scope_unproven"]
     # Past that view, a query the knowledge contract would refuse is recorded, not sent.
     original, ledger = _tags("entity:cat, entity:hat")
     monkeypatch.setattr(
@@ -240,7 +288,7 @@ def test_untrusted_ledger_offsets_make_the_scope_unproven(monkeypatch: pytest.Mo
     def refuse(*_args: object, **_kwargs: object) -> frozenset[str]:
         raise ReviewedLedgerError("ledger_source_offsets_missing")
 
-    monkeypatch.setattr(keywords_module, "reviewed_negative_scope", refuse)
+    monkeypatch.setattr(keywords_module, "structural_negative_scope", refuse)
     result = _extract(original, ledger)
     assert result.failure == "negation_scope_unproven" and result.candidates == ()
     assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
@@ -310,9 +358,12 @@ def test_an_unproven_clause_excludes_only_its_keyword_and_caps_t4(tag: str) -> N
     )
 
 
-def test_a_cue_the_reviewed_ledger_already_knows_fails_the_whole_job_closed_t4() -> None:
-    # "sans" is also an English denial cue, so the reviewed-ledger recognizer refuses the
-    # unbound denial before any clause check runs: the job, not one keyword, is capped.
+# Retired by G1, named: the whole-job test "a cue the reviewed ledger already knows" (t4)
+# pinned that the reviewed ledger's word lexicon refused "chapeau sans plumes" for the whole
+# job. That lexicon is deleted; the same text now behaves like the other denial forms above (its
+# keyword is excluded as unproven and the job is capped), and the failure-closed whole-job
+# path stays pinned by ``test_untrusted_ledger_offsets_make_the_scope_unproven``.
+def test_a_french_denial_form_is_excluded_as_unproven_and_caps_the_job_t4() -> None:
     from image_correction.auto_reference_evidence import (
         CAP_REASON_NEGATION_SCOPE,
         cap_reasons_for,
@@ -320,9 +371,9 @@ def test_a_cue_the_reviewed_ledger_already_knows_fails_the_whole_job_closed_t4()
 
     original, ledger = _tags("entity:cat, entity:chapeau sans plumes")
     result = _extract(original, ledger)
-    assert (result.candidates, result.excluded) == ((), ())
-    assert result.failure == "negation_scope_unproven"
-    assert cap_reasons_for((), retrieval_failure=result.failure, excluded=()) == (
+    assert [item.query for item in result.candidates] == ["cat"]
+    assert [item.reason for item in result.excluded] == ["negation_scope_unproven"]
+    assert cap_reasons_for((), retrieval_failure=None, excluded=result.excluded) == (
         CAP_REASON_NEGATION_SCOPE,
     )
 

@@ -8,7 +8,6 @@ or deixis, is NFKC-stable, within its bound, and uses exactly one admitted scrip
 
 from __future__ import annotations
 
-import re
 import unicodedata
 
 import pytest
@@ -45,13 +44,9 @@ from image_correction.generation_keyword_gate import (
     keyword_refusal,
     skeleton_text,
 )
+from image_correction.generation_keywords import ledger_negative_scope
 from image_correction.knowledge_auto_bundles import AutoBundleError, normalize_ingress_text
-from image_correction.reviewed_ledger import (
-    _ABSENCE_TAINT,
-    _NEGATION_MARKERS,
-    _UNSUPPORTED_DENIAL,
-)
-from image_correction.reviewed_ledger import _fold as reviewed_fold
+from tests.unit.test_reviewed_ledger_simulation import _build, _envelope
 
 LATIN = KeywordGate(max_characters=128, scripts=frozenset({"latin"}))
 BOTH = KeywordGate(max_characters=128, scripts=frozenset({"latin", "han"}))
@@ -303,55 +298,43 @@ def test_the_roster_subject_gate(subject: object, expected: str | None) -> None:
     assert generation_subject_is_safe(subject) is (expected is None)
 
 
-# Alignment with the reviewed-ledger lexicon: every whole-word cue it recognizes is a cue
-# here. Its glued privative forms ("sugarfree", "sleeveless") are suffix rules that decision
-# 282g removed from generation prose, where the planner's typing decides; a tags, JSON or
-# XML prompt still unions the reviewed scope (``generation_negative_scope``).
+# Retired by G1 (decision 576), named: ``test_every_reviewed_lexicon_cue_is_a_gate_cue``,
+# ``test_reviewed_multi_character_cues_are_gate_cues`` and
+# ``test_a_word_the_reviewed_lexicon_matches_is_always_a_gate_cue_property`` compared the gate's
+# cue tables with the reviewed ledger's word lexicon, which no longer exists. The gate's own cue
+# tables stay until G5 and keep every test below. The same intent on model fields: whatever
+# word a prompt uses to deny a thing, a requirement the model typed NEGATIVE keeps the thing it
+# denies out of the keyword scope. Labelled double: the typed ledger is a reviewed proposal.
 
-_REVIEWED_SAMPLES = " ".join(
-    (
-        "no not without never none nor neither don't isnt arent wasnt werent dont doesnt",
-        "didnt wont cant couldnt shouldnt wouldnt havent hasnt hadnt mustnt neednt aint",
-        "không khong chẳng chưa đừng chớ chả lack lacking absent absence except excluding",
-        "avoid prohibited forbidden omit omitted deny denied cannot unable non sans instead",
-        "rather minus devoid missing ban banned bans banning nil thiếu vắng nothing nobody",
-        "nowhere zero negative negatives negation neg exclusion exclusions unwanted undesired",
-        "remove removes removed removing removal free less",
+_TYPED_DENIALS = [
+    ("Hat. No dog.", "dog", "No dog"),
+    ("Mũ. Không có chó.", "chó", "Không có chó"),
+    ("帽子。没有狗。", "狗", "没有狗"),
+    ("Şapka. Köpek olmadan.", "Köpek", "Köpek olmadan"),
+    ("Шляпа. Без собаки.", "собаки", "Без собаки"),
+    ("Hat. 犬 is not wanted.", "犬", "犬 is not wanted"),
+]
+
+
+@pytest.mark.parametrize(("prompt", "noun", "denial"), _TYPED_DENIALS)
+def test_a_typed_negative_keeps_what_it_denies_out_of_the_keyword_scope(
+    prompt: str, noun: str, denial: str
+) -> None:
+    original = _envelope(prompt)
+    ledger = _build(
+        original,
+        [
+            {"segment": 0, "kind": "entity", "excerpt": prompt.split(".")[0].split("。")[0]},
+            {"segment": 1, "kind": "negative", "excerpt": denial, "depends_on": [2]},
+            {"segment": 1, "kind": "entity", "excerpt": noun},
+        ],
     )
-).split()
-_REVIEWED_PATTERNS = (_NEGATION_MARKERS, _UNSUPPORTED_DENIAL, _ABSENCE_TAINT)
+    scope = ledger_negative_scope(ledger, original=original)
+    ids = {item.text: item.id for item in ledger.requirements}
+    assert ids[noun] in scope
+    assert ids[prompt.split(".")[0].split("。")[0]] not in scope
 
 
-@pytest.mark.parametrize("word", _REVIEWED_SAMPLES)
-def test_every_reviewed_lexicon_cue_is_a_gate_cue(word: str) -> None:
-    view = reviewed_fold(word)
-    assert any(pattern.search(view) for pattern in _REVIEWED_PATTERNS), word
-    assert denial_cue_spans(word), word
-    assert denial_refusal(f"red {word} car") is not None
-
-
-@pytest.mark.parametrize("text", ["没有", "不", "无", "缺", "除", "w/o", "w/out", "free of"])
-def test_reviewed_multi_character_cues_are_gate_cues(text: str) -> None:
-    assert denial_cue_spans(text), text
-
-
-_LETTERS = st.text(alphabet=st.sampled_from("abcdefghiklmnorstuwy'"), min_size=1, max_size=12)
-
-
-@given(_LETTERS)
-def test_a_word_the_reviewed_lexicon_matches_is_always_a_gate_cue_property(word: str) -> None:
-    if re.fullmatch(r"[a-z]+(?:'[a-z]+)?", word) is None:
-        return
-    view = reviewed_fold(word)
-    # Decision 282g (review F-4) leaves the reviewed lexicon's stem rules ("lackluster") and
-    # glued privative forms ("sleeveless") to the ledger: those match as listed words only.
-    if _REVIEWED_STEM.fullmatch(view) or re.fullmatch(r"[a-z']+(?:free|less)", view):
-        assert bool(denial_cue_spans(word)) == (view.replace("'", "") in _LISTED_WORDS), word
-    elif any(pattern.fullmatch(view) for pattern in _REVIEWED_PATTERNS):
-        assert denial_cue_spans(word), word
-
-
-_REVIEWED_STEM = re.compile(r"(?:lack|absen|except|exclud|avoid|prohibit|forbid|omit)[a-z']*")
 # Every ASCII word cue of the gate (contractions are matched without the apostrophe too).
 _LISTED_WORDS = _ENGLISH_NEGATION | _LIFTABLE_CUES | _ZERO_WORDS | _FOREIGN_PLAIN
 _FOREIGN_REASON = "core negator, privative or exceptive word of a covered language"

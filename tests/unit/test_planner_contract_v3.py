@@ -47,7 +47,7 @@ from image_correction.requirement_planner import (
     render_requirement_planner_prompt,
 )
 from image_correction.requirement_reconciliation import reconcile_qwen_observations
-from image_correction.reviewed_ledger import reviewed_negative_scope
+from image_correction.reviewed_ledger import ReviewedAuthority, reviewed_negative_scope
 from tests.config_factories import make_requirement_planner_service
 from tests.unit.claude_fixtures import FakeClient, client, message, profile, settings
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
@@ -364,8 +364,36 @@ def test_participant_over_binding_routes_more_to_review_and_authorizes_nothing()
 def test_negation_rows_never_reach_trusted(text: str, items: list[Item]) -> None:
     result = build(text, items)
     assert not is_trusted(result)
-    scope = reviewed_negative_scope(result, original=env(text), settings=planner_settings())
-    # The segment holds a denial cue, so every requirement keeps removal-only authority.
+    # Migrated by G1 (decision 576): the old assertion read a denial cue in the words. The scope
+    # now comes from model fields: a ledger with no checked fields (no record) and a reader
+    # that affirms nothing keeps every requirement removal-only, with or without a reader.
+    for authority in (None, ReviewedAuthority.live(second_reader_affirmed=True)):
+        scope = reviewed_negative_scope(
+            result, original=env(text), settings=planner_settings(), authority=authority
+        )
+        assert {item.id for item in result.requirements} <= scope
+
+
+@pytest.mark.parametrize(
+    ("text", "entity"),
+    [
+        ("Một khu vườn đầy nắng không có cỏ dại.", "Một khu vườn đầy nắng"),
+        ("晴れた庭に雑草はない。", "晴れた庭"),
+        ("Güneşli bir bahçe, yabani ot olmadan.", "Güneşli bir bahçe"),
+        ("Солнечный сад без сорняков.", "Солнечный сад"),
+        ("Un jardin ensoleillé 没有 weeds.", "Un jardin ensoleillé"),
+    ],
+)
+def test_a_denial_in_any_language_without_checked_fields_stays_removal_only(
+    text: str, entity: str
+) -> None:
+    # Same intent as the NEG rows above in other languages and a mixed-language sentence: no
+    # word list decides, so a segment without a model record is never granted add or change
+    # authority, whatever language it is written in.
+    result = build(text, [(entity, "entity", None)])
+    scope = reviewed_negative_scope(
+        result, original=env(text), settings=planner_settings(), authority=None
+    )
     assert {item.id for item in result.requirements} <= scope
 
 
@@ -383,9 +411,11 @@ def test_neg_01_negation_absorbed_into_an_attribute_keeps_removal_only_authority
         ("on it", "attribute", [0]),
     ]
     result = build(text, items)
-    scope = reviewed_negative_scope(result, original=env(text), settings=planner_settings())
-    # Atomic coverage may accept the wording, but the raw denial cue taints the whole
-    # segment: nothing in it can carry add or change authority.
+    scope = reviewed_negative_scope(
+        result, original=env(text), settings=planner_settings(), authority=None
+    )
+    # Atomic coverage may accept the wording, but a segment with no checked model fields
+    # (migrated by G1: no cue word is read) carries no add or change authority.
     assert {item.id for item in result.requirements} <= scope
 
 
