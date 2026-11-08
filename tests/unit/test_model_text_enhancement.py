@@ -103,6 +103,36 @@ async def test_empty_writer_declaration_is_not_proof_and_no_ledger_call_follows(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("structured", [False, True])
+@pytest.mark.parametrize("candidate", ["fox", "a synthetic subject"])
+@pytest.mark.parametrize(
+    "corrupt", [lambda text: text[:-1], lambda text: text.replace('"absent"', '"unknown"')]
+)
+async def test_failed_reading_refuses_every_enhancement_acceptance_path(
+    structured, candidate, corrupt
+):
+    scripted = ScriptedReader(corrupt=corrupt)
+    with job():
+        answer, lineage = await call(enhancer(reader(scripted)), candidate, structured=structured)
+    assert answer[0] is None
+    assert not lineage["verified"]
+    assert "model_text_reading" not in lineage
+    assert len(scripted.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("control", ["\u200b", "\u200c", "\u2060", "\ufeff"])
+async def test_invisible_candidate_refuses_before_reader_or_ledger_call(control):
+    scripted = ScriptedReader()
+    with job():
+        answer, lineage = await call(enhancer(reader(scripted)), f"image{control}2", structured=True)
+    assert answer[0] is None
+    assert not lineage["verified"]
+    assert "model_text_reading" not in lineage
+    assert not scripted.calls
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mutation", [None, "text", "roster", "writer", "request", "receipt"])
 async def test_enhancement_replay_recomputes_receipt_bindings_without_a_call(mutation):
     scripted = ScriptedReader()

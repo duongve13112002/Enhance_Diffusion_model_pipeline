@@ -1907,6 +1907,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "b3_cluster_smoke.LauncherSettings.startup_seconds",
             "b3_cluster_smoke.LauncherSettings.vlm_private_port_base",
             "b3_cluster_smoke.ProbeSettings.deadline_seconds",
+            "b3_cluster_smoke.ProbeSettings.fill",
             "b3_cluster_smoke.ProbeSettings.height",
             "b3_cluster_smoke.ProbeSettings.prompt",
             "b3_cluster_smoke.ProbeSettings.request_count",

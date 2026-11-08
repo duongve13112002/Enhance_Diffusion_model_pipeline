@@ -41,6 +41,7 @@
   "job_count": 2,
   "jobs": [],
   "sam_probe": {
+    "fill": [128, 128, 128],
     "request_count": 1,
     "width": 512,
     "height": 512,
@@ -48,6 +49,7 @@
     "prompt": "object"
   },
   "editor_probe": {
+    "fill": [128, 128, 128],
     "request_count": 1,
     "width": 512,
     "height": 512,

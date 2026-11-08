@@ -177,6 +177,7 @@ def settings(root: Path) -> driver.LauncherSettings:
         lease_timeout_seconds=0.01,
         service_lease_timeout_seconds=None,
         sam_probe={
+            "fill": (128, 128, 128),
             "request_count": 1,
             "width": 64,
             "height": 64,
@@ -184,6 +185,7 @@ def settings(root: Path) -> driver.LauncherSettings:
             "prompt": "object",
         },
         editor_probe={
+            "fill": (128, 128, 128),
             "request_count": 1,
             "width": 64,
             "height": 64,
@@ -2404,6 +2406,7 @@ def test_embedding_abort_does_not_wait_for_probe(
         ("height", 96),
         ("deadline_seconds", 25.0),
         ("prompt", "A blue sphere"),
+        ("fill", (7, 19, 31)),
     ],
 )
 def test_probe_setting_override_applied(
@@ -2442,6 +2445,7 @@ def test_probe_setting_override_applied(
         source = parts["image"] if name == "sam3" else parts["image[]"]
         with Image.open(io.BytesIO(source)) as image:
             assert image.size == (probe.width, probe.height)
+            assert image.getextrema() == tuple((channel, channel) for channel in probe.fill)
         if name == "sam3":
             metadata = json.loads(parts["metadata"])
             assert metadata["timeout_seconds"] == probe.deadline_seconds
@@ -2492,6 +2496,14 @@ def test_editor_probe_quality_override_applied(
         ("deadline_seconds", 0.0),
         ("deadline_seconds", float("inf")),
         ("prompt", ""),
+        ("fill", (-1, 0, 0)),
+        ("fill", (256, 0, 0)),
+        ("fill", (True, 0, 0)),
+        ("fill", ("1", 0, 0)),
+        ("fill", (1.0, 0, 0)),
+        ("fill", (0, 0)),
+        ("fill", (0, 0, 0, 0)),
+        ("fill", None),
     ],
 )
 def test_probe_setting_invalid_refused(settings: Any, service: Any, field: Any, value: Any) -> None:
@@ -2499,6 +2511,42 @@ def test_probe_setting_invalid_refused(settings: Any, service: Any, field: Any, 
     raw[service][field] = value
     with pytest.raises(ValidationError):
         driver.LauncherSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("service", ["sam_probe", "editor_probe"])
+def test_probe_fill_is_required(settings: Any, service: str) -> None:
+    raw = settings.model_dump()
+    del raw[service]["fill"]
+    with pytest.raises(ValidationError, match="fill"):
+        driver.LauncherSettings.model_validate(raw)
+
+
+@given(
+    fill=st.tuples(*(st.integers(min_value=0, max_value=255) for _ in range(3))),
+    component=st.integers(min_value=0, max_value=2),
+    invalid=st.one_of(st.integers(max_value=-1), st.integers(min_value=256)),
+    editor=st.booleans(),
+)
+def test_probe_fill_accepts_rgb8_and_refuses_any_outside_channel(
+    fill: tuple[int, int, int], component: int, invalid: int, editor: bool
+) -> None:
+    raw = {
+        "request_count": 1,
+        "width": 64,
+        "height": 64,
+        "deadline_seconds": 1.0,
+        "prompt": "test fixture",
+        "fill": fill,
+    }
+    model = driver.ProbeSettings
+    if editor:
+        raw.update(seed=7, strength=0.7)
+        model = driver.EditorProbeSettings
+    assert model.model_validate(raw).fill == fill
+    changed = list(fill)
+    changed[component] = invalid
+    with pytest.raises(ValidationError, match="RGB8"):
+        model.model_validate(raw | {"fill": changed})
 
 
 def test_planning_pause_observes_only_actual_service_requests(root: Any, settings: Any) -> None:

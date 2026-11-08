@@ -523,6 +523,11 @@ def test_explicit_settings_have_one_source_and_missing_settings_refuse(tmp_path)
     bare = ReviewedExecutionRegistry(
         stored.store, config_sha256=stored.authorization.config_sha256, now=lambda: NOW
     )
+    with pytest.raises(AutoReferenceRevokedError, match="stale or unregistered"):
+        bare.auto_reference_material(stored.authorization)
+    # Bind the fixture's reader policy to isolate the separate missing-lease guard.
+    assert stored.registry._resolved is not None
+    bare._resolved = stored.registry._resolved
     material = bare.auto_reference_material(stored.authorization)
     with pytest.raises(AutoReferenceRevokedError, match="explicit lease settings"):
         bare.auto_reference_use(stored.authorization, material)

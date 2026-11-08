@@ -319,6 +319,14 @@ class ProbeSettings(StrictModel):
     height: StrictInt = Field(ge=64, multiple_of=8)
     deadline_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     prompt: str = Field(min_length=1, max_length=512, repr=False)
+    fill: tuple[StrictInt, StrictInt, StrictInt]
+
+    @model_validator(mode="after")
+    def valid_rgb8_fill(self) -> ProbeSettings:
+        # RGB8 channel domain, not a deployment or quality ceiling.
+        if any(not 0 <= component <= 255 for component in self.fill):
+            raise ValueError("probe fill must contain RGB8 components")
+        return self
 
 
 class EditorProbeSettings(ProbeSettings):
@@ -2265,12 +2273,10 @@ def run_service_probe(
 ) -> None:
     if abort.is_set():
         raise concurrent.futures.CancelledError
-    from .qualification_settings import qualification_from_runtime
-
     source = uniform_png(
         probe.width,
         probe.height,
-        fill=qualification_from_runtime(overlay.resolved).fixture_plan.uniform_probe_fill,
+        fill=probe.fill,
     )
     parts: list[tuple[str, str | None, str | None, bytes]]
     if service == "sam3":

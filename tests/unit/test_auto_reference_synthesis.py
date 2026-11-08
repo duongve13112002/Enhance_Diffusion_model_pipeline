@@ -856,7 +856,9 @@ def test_plan_text_naming_an_image_refuses_every_reference_edit_i3(
     plan = AuditPlan.validate_payload(payload, context=CONTEXT)
     keywords = [_keyword("K1", BENCH_ID, "mismatch"), _keyword("K2", CAT_ID, "mismatch")]
     result = _decide(keywords, plan=plan, unsafe_texts=(purpose or instruction,))
-    assert _outcomes(result) == [("text_only", "prompt_names_image", None)] * 2
+    assert _outcomes(result) == [
+        ("text_only", "prompt_names_image", "model_text_reader_unbound")
+    ] * 2
     assert result.plan is plan and result.synthesis is None
     assert cap_reasons_for(result.outcomes, retrieval_failure=None, excluded=()) == (
         "auto_reference_prompt_names_image",
@@ -865,16 +867,17 @@ def test_plan_text_naming_an_image_refuses_every_reference_edit_i3(
 
 # T3 at the plan level: any doubt in an editor-bound text keeps every reference out.
 
-_SAFE_WORDS = ("make", "the", "setting", "a", "green", "park", "with", "trees", "bright")
-_UNSAFE_WORDS = ("2", "two", "image", "photo", "second", "left", "ii", "二", "picture")
+_PLAIN_WORDS = ("make", "the", "setting", "a", "green", "park", "with", "trees", "bright")
+_REFERENCE_LIKE_WORDS = ("2", "two", "image", "photo", "second", "left", "ii", "二", "picture")
 
 
 @given(
-    words=st.lists(st.sampled_from(_SAFE_WORDS + _UNSAFE_WORDS), min_size=1, max_size=8),
+    words=st.lists(st.sampled_from(_PLAIN_WORDS + _REFERENCE_LIKE_WORDS), min_size=1, max_size=8),
     casing=st.sampled_from(("lower", "title", "upper")),
+    reader_mentions_reference=st.booleans(),
 )
 def test_a_planner_text_with_any_doubt_keeps_every_reference_out_property(
-    words: list[str], casing: str
+    words: list[str], casing: str, reader_mentions_reference: bool
 ) -> None:
     sentence = " ".join(words) + "."
     instruction = {
@@ -886,12 +889,20 @@ def test_a_planner_text_with_any_doubt_keeps_every_reference_out_property(
         (SAT, WRONG, SAT, ABSENT),
         {1: EditProposal("whole_image", "", EditOperationKind.GLOBAL, instruction)},
     )
-    result = _decide([_keyword("K1", BENCH_ID, "mismatch")], plan=plan)
-    if free_text_is_safe(instruction):
+    # Shape never supplies the semantic answer: the explicit reader label controls it.
+    assert free_text_is_safe(instruction)
+    result = _decide(
+        [_keyword("K1", BENCH_ID, "mismatch")],
+        plan=plan,
+        unsafe_texts=(instruction,) if reader_mentions_reference else (),
+    )
+    if not reader_mentions_reference:
         assert _outcomes(result)[0][:2] == ("reference_edit", "synthesized_edit")
         assert verify_auto_plan(_evidence(result), result.plan) == canonical_plan_sha256(plan)
     else:
-        assert _outcomes(result) == [("text_only", "prompt_names_image", None)]
+        assert _outcomes(result) == [
+            ("text_only", "prompt_names_image", "model_text_reader_unbound")
+        ]
         assert result.plan is plan and result.synthesis is None
 
 

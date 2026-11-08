@@ -39,6 +39,17 @@ def test_zero_attachment_user_text_still_gets_the_whole_text_question():
 
 
 @pytest.mark.parametrize(
+    "corrupt", [lambda text: text[:-1], lambda text: text.replace('"absent"', '"unknown"')]
+)
+def test_failed_user_reading_cannot_be_reported_as_clean(corrupt):
+    scripted = ScriptedReader(corrupt=corrupt)
+    result = read_user(scripted, "a synthetic subject")
+    assert result.review is not None
+    assert result.failure is not None
+    assert result.calls == 1
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "as in the second picture",

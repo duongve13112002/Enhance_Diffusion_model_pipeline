@@ -7,6 +7,7 @@ import threading
 import unicodedata
 from contextlib import contextmanager
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from hypothesis import given
@@ -195,6 +196,7 @@ async def test_concurrent_fields_share_one_cap_and_a_failed_batch_revokes_all_re
         "مثل الصورة الثانية",
         "ภาพที่สอง",
         "use all images except the last one",
+        "ikinci resimdeki như 第二張圖, sans la dernière الصورة",
     ],
 )
 def test_words_ranges_exceptions_and_empty_writer_declaration_require_reader_clearance(text):
@@ -258,6 +260,47 @@ def test_quoted_rendered_label_can_be_absent_as_decided_by_reader():
         json.loads(double.calls[0]["user_text"])["fields"][0]["text"]
         == 'print "image 2" on the door'
     )
+
+
+def test_quoted_reference_is_not_stripped_or_treated_as_a_rendered_label():
+    text = 'use the subject from "image 2"'
+    scripted = ScriptedReader(
+        [
+            {
+                "field_id": "F1",
+                "presence": "present",
+                "outside_roster": False,
+                "indexes": [
+                    {"index": 1, "verdict": "absent"},
+                    {"index": 2, "verdict": "affirmed"},
+                ],
+            }
+        ]
+    )
+    with job(), pytest.raises(ModelTextReadingError, match="mismatch"):
+        reader(scripted).read([field(text)], ROSTER)
+    assert json.loads(scripted.calls[0]["user_text"])["fields"][0]["text"] == text
+
+
+@pytest.mark.parametrize("change", ["order", "paths", "texts"])
+def test_receipt_cannot_be_transposed_between_two_fields(change):
+    configured = reader(ScriptedReader())
+    fields = [
+        field("first", path="requirements[0].text"),
+        field("second", path="edits[0].subject"),
+    ]
+    with job():
+        receipt = configured.read(fields, ROSTER)
+    assert replay(receipt, fields, ROSTER, configured)
+    if change == "order":
+        changed = list(reversed(fields))
+    else:
+        key = "path" if change == "paths" else "text"
+        changed = [
+            replace(item, **{key: getattr(other, key)})
+            for item, other in zip(fields, reversed(fields), strict=True)
+        ]
+    assert not replay(receipt, changed, ROSTER, configured)
 
 
 def test_zero_attachments_still_asks_whole_text_presence():
@@ -408,6 +451,42 @@ def test_oversized_payload_refuses_without_truncation_or_call():
     with job(), pytest.raises(ModelTextReadingError, match="payload_oversized"):
         configured.read([field("x" * 3000)], ())
     assert not double.calls
+
+
+def test_oversized_response_refuses_without_parsing_a_truncated_prefix():
+    scripted = ScriptedReader(corrupt=lambda text: text + " " * 65536)
+    with job() as session, pytest.raises(ModelTextReadingError, match="reply_oversized"):
+        reader(scripted).read([field()], ())
+    assert session.failure == "model_text_reader_reply_oversized"
+    assert len(scripted.calls) == 1
+
+
+@pytest.mark.parametrize("deadline", ["batch", "job"])
+def test_post_reply_deadline_revokes_earlier_fields_without_another_call(monkeypatch, deadline):
+    import image_correction.model_text_reader as module
+
+    clock = {"now": 100.0, "remaining": 8.0}
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    scripted = ScriptedReader()
+
+    def expires(**kwargs):
+        reply = scripted(**kwargs)
+        if len(scripted.calls) == 2:
+            if deadline == "batch":
+                clock["now"] = 104.0
+            else:
+                clock["remaining"] = 0.0
+        return reply
+
+    configured = reader(expires)
+    with job(remaining=lambda: clock["remaining"]) as session:
+        configured.read([field(path="earlier")], ())
+        with pytest.raises(ModelTextReadingError, match="deadline"):
+            configured.read([field(path="later"), field(path="last")], ())
+        assert session.failure == "model_text_reader_deadline"
+        with pytest.raises(ModelTextReadingError):
+            require_model_text_promotions_active()
+    assert len(scripted.calls) == 2
 
 
 def test_cancel_after_reply_and_exhausted_deadline_grant_no_partial_authority():
