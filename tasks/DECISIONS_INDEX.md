@@ -135,11 +135,12 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 606 | 2026-11-08 | New agy flow replaces the old one once all checks pass. | applied: pending | ops |
 | 607 | 2026-11-08 | "1 ok": editor evidence requalified once in the GPU round (SDXL, FLUX laptop; Qwen L40S). | applied: pending | GPU round |
 | 611 | 2026-11-08 | "98% bỏ nha cứ dùng cho đến hết": no stop at 98%; use Claude until the limit; note kept current. | applied: pending | ops |
+| 612 | 2026-11-08 | "để anti và codex có quyền như claude code", "cả antigravity": Codex and agy workers get Claude-worker rights in their worktree, incl. its tools/agent-workflow copy; review roles patch; root hooks, .secrets, .git stay denied. | applied: pending | ops |
 | 610 | 2026-11-08 | "96% thì mới lo": Claude as needed; from 96% weekly prefer Codex/Gemini (was 90/95%, 597). | applied: pending | ops |
-| 609 | 2026-11-08 | "A+B nha còn D làm cho xong": LMF-CAPS reviewed once after 5a; a second Codex worker runs the independent LMF queue (reader 2, scripts, gates) in parallel; agy parity is finished, not stopped. | applied: pending | LMF |
+| 609 | 2026-11-08 | LMF-CAPS one review; parallel LMF queue; agy parity finished. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | LMF |
 | 608 | 2026-11-08 | "Ok": ACL option A, root and `.tmp` keep their flags; worktree reset only; agy parity keeps both reviews. | applied: pending | ops |
 | 602 | 2026-11-08 | Codex image tool on: prompt vs model-limit check, failed jobs only, 1 image; never R-261 evidence. | applied: pending | ops |
-| 596 | 2026-11-07 | Codex back (reverses 209): full worker "giống claude code"; `.secrets` blocked, PM commits; effort by task, never cut for quota; `~/.codex` stays (profile exception). | applied: pending | ops |
+| 596 | 2026-11-07 | Codex back as full worker. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 595 | 2026-11-07 | "B": no usage saving this week; value per token, code quality. | applied: pending | ops |
 | 594 | 2026-11-07 | Docs updated often, none outdated. | applied: pending | ops |
 | 593 | 2026-11-07 | Fable 5.1 iff Opus 5.5 cannot. | applied: pending | ops |
