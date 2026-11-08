@@ -38,6 +38,34 @@ def close(handle):
         raise OSError("fixture CloseHandle failed")
 
 
+def reap_handles(handles, kernel, *, closer=close, seconds=3, clock=time.monotonic):
+    """Record termination races, wait independently, and close the entire handle set."""
+    deadline, rows = clock() + seconds, []
+    for handle in handles:
+        row = {"handle": int(handle)}
+        rows.append(row)
+        try:
+            if kernel.WaitForSingleObject(handle, 0) != 0:
+                row["terminate_result"] = int(kernel.TerminateProcess(handle, 1))
+                row["terminate_last_error"] = int(kernel.GetLastError())
+        except BaseException as exc:
+            row["terminate_exception"] = type(exc).__name__
+        try:
+            row["wait_result"] = int(
+                kernel.WaitForSingleObject(
+                    handle, max(0, min(0xFFFFFFFE, int((deadline - clock()) * 1000)))
+                )
+            )
+        except BaseException as exc:
+            row["wait_exception"] = type(exc).__name__
+        finally:
+            try:
+                closer(handle)
+            except BaseException as exc:
+                row["close_exception"] = type(exc).__name__
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)

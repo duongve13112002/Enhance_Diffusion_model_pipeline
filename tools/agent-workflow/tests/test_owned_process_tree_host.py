@@ -39,8 +39,8 @@ class LauncherJob(Group):
     def active(self):
         return super().active() + sum(child["owned"] and child["alive"] for child in self.children)
 
-    def terminate(self):
-        super().terminate()
+    def terminate(self, deadline=None):
+        super().terminate(deadline)
         for child in self.children:
             if child["owned"]:
                 child["alive"] = False
@@ -82,6 +82,7 @@ def test_launcher_two_level_children_are_owned_before_first_instruction(tmp_path
             {},
             lambda *a: before_resume.append(list(w.group.children)) or 123.0,
             popen=w.popen,
+            cleanup_timeout_seconds=3,
         )
         assert before_resume == [[]], "native interpreter already existed before assignment"
         assert w.proc.options["creationflags"] & 4
@@ -267,10 +268,21 @@ def test_primary_thread_failures_are_explicit_and_close_handles(field, value):
 
 
 @pytest.mark.parametrize("delivery", [True, False])
-def test_completion_notification_is_never_the_exit_proof(delivery):
+def test_completion_notification_is_never_the_exit_proof(delivery, monkeypatch):
     kernel = KernelDouble([])
     kernel.delivery = delivery
     job = tree.WindowsJob(kernel)
+
+    def wake(timeout):
+        kernel.GetQueuedCompletionStatus(
+            job.port,
+            ctypes.byref(tree.DWORD()),
+            ctypes.byref(tree.SIZE_T()),
+            ctypes.byref(tree.HANDLE()),
+            0,
+        )
+
+    monkeypatch.setattr(job.changed, "wait", wake)
     try:
         job.drain(__import__("time").monotonic() + 2)
         assert kernel.members == 0
@@ -370,7 +382,7 @@ def test_helper_result_waits_for_stop_barrier_even_after_venv_parent_exits(monke
 
 @pytest.mark.parametrize("kind", ["worker", "helper"])
 def test_unverified_codex_or_native_helper_retains_worktree_lease(acl_world, monkeypatch, kind):
-    root, wt, cfg, calls, run = acl_world
+    root, wt, cfg, _calls, _run = acl_world
     if kind == "helper":
         owner = object.__new__(tree.CommandOwner)  # Labelled ownership-only double.
         owner.worker, owner.empty = {"cwd": str(root)}, False
@@ -383,20 +395,23 @@ def test_unverified_codex_or_native_helper_retains_worktree_lease(acl_world, mon
         assert tree.pending_for(wt)
         assert not tree.pending_for(root.parent / "unrelated")
         with pytest.raises(cw.sibling("worktree_acl").TreeUnverifiedError, match="lease retained"):
-            cw.execute_leased_command(None, SimpleNamespace(cmd="start", cwd=str(wt)),
-                                      {"codex": {"acl": cfg}}, None)
+            cw.execute_leased_command(
+                None, SimpleNamespace(cmd="start", cwd=str(wt)), {"codex": {"acl": cfg}}, None
+            )
         assert list((root / cfg["lease_dir"]).glob("*.lock"))
     finally:
         tree.PENDING.pop("synthetic-failed-stop")
 
 
 def test_retirement_refuses_a_held_native_turn_lease(acl_world, monkeypatch):
-    root, wt, cfg, calls, run = acl_world
+    root, wt, cfg, _calls, _run = acl_world
     entry = {"backend": "codex", "codex": {"acl": cfg}, "cwd": str(wt), "session_id": "unit-retire"}
     monkeypatch.setattr(cw, "ROOT", root)
     monkeypatch.setattr(cw, "RegistryLock", contextlib.nullcontext)
     monkeypatch.setattr(cw, "load", lambda: {"worker": entry})
-    monkeypatch.setattr(cb, "stored_codex_problem", lambda *a: None)  # Binding-only resolved shape double.
+    monkeypatch.setattr(
+        cb, "stored_codex_problem", lambda *a: None
+    )  # Binding-only resolved shape double.
     acl = cw.sibling("worktree_acl")
     with acl.lease(root, wt, cfg) as receipt:
         with pytest.raises(SystemExit, match="lease is held"):
@@ -405,11 +420,13 @@ def test_retirement_refuses_a_held_native_turn_lease(acl_world, monkeypatch):
 
 
 def test_retirement_holds_exclusive_lease_through_cleanup(acl_world, monkeypatch):
-    root, wt, cfg, calls, run = acl_world
+    root, wt, cfg, _calls, _run = acl_world
     entry = {"backend": "codex", "codex": {"acl": cfg}, "cwd": str(wt), "session_id": "unit-retire"}
     monkeypatch.setattr(cw, "ROOT", root)
     monkeypatch.setattr(cw, "load", lambda: {"worker": entry})
-    monkeypatch.setattr(cb, "stored_codex_problem", lambda *a: None)  # Binding-only resolved shape double.
+    monkeypatch.setattr(
+        cb, "stored_codex_problem", lambda *a: None
+    )  # Binding-only resolved shape double.
     acl = cw.sibling("worktree_acl")
 
     def cleanup(*args):
@@ -418,19 +435,24 @@ def test_retirement_holds_exclusive_lease_through_cleanup(acl_world, monkeypatch
         return 0
 
     monkeypatch.setattr(cw, "worker_command", cleanup)
-    assert cw.leased_worker_command(None, SimpleNamespace(cmd="retire", name="worker"), None, None) == 0
+    assert (
+        cw.leased_worker_command(None, SimpleNamespace(cmd="retire", name="worker"), None, None)
+        == 0
+    )
     assert not list((root / cfg["lease_dir"]).glob("*.lock"))
 
 
 def test_retirement_refuses_replaced_registry_binding(acl_world, monkeypatch):
-    root, wt, cfg, calls, run = acl_world
+    root, wt, cfg, _calls, _run = acl_world
     entry = {"backend": "codex", "codex": {"acl": cfg}, "cwd": str(wt), "session_id": "original"}
     replacement = {**entry, "session_id": "replacement"}
     reads = iter([{"worker": entry}, {"worker": entry}, {"worker": replacement}])
     monkeypatch.setattr(cw, "ROOT", root)
     monkeypatch.setattr(cw, "RegistryLock", contextlib.nullcontext)
     monkeypatch.setattr(cw, "load", lambda: next(reads))
-    monkeypatch.setattr(cb, "stored_codex_problem", lambda *a: None)  # Binding-only resolved shape double.
+    monkeypatch.setattr(
+        cb, "stored_codex_problem", lambda *a: None
+    )  # Binding-only resolved shape double.
     with pytest.raises(SystemExit, match="binding changed before retirement"):
         cw.leased_worker_command(None, SimpleNamespace(cmd="retire", name="worker"), None, None)
     assert "status" not in replacement

@@ -1,6 +1,6 @@
 # Research Note Index and Manager
 
-- [Agy full-worker candidate](R3-agy-parity.md): role rights (612), writer-boundary authority (614), SID validation (615), Windows suspended job ownership and qualification v4 (R-261); Linux unsupported. Usage: PM qualification/migration. CPU contracts cover policy and containment; host timeout qualification exposed a race/fallback, whose fix awaits the updated PM probe and launcher-chain regression.
+- [Agy full-worker candidate](R3-agy-parity.md): role rights (612), writer-boundary authority (614), SID validation (615), Windows member-handle exit barrier and locked retirement (R-261); Linux unsupported. Usage: PM qualification/migration. CPU contracts cover policy/lifecycle; v7 requires fresh host qualification. Abrupt death before separate job assignment remains a scheduled creation-time-association residual.
 
 - [Codex host hook contract](R3-codex-hooks.md): pinned event/trust/tool/image/context contracts for workflow launch and admission (R-261). Raw-source research and CPU doubles; live Codex/DACL/Linux qualification remains PM-owned.
 

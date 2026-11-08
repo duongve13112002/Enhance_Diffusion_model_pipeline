@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
-from fake_launcher_tree import close, identity, retain
+from fake_launcher_tree import identity, reap_handles, retain
 from test_owned_process_tree import tree
 
 
@@ -46,6 +46,7 @@ def test_native_launcher_two_levels_all_exit_before_job_release(tmp_path):
             ],
             {"stdin": subprocess.DEVNULL},
             lambda *args: None,
+            cleanup_timeout_seconds=3,
         )
         deadline = time.monotonic() + 10
         while len(list(records.glob("*.json"))) < 6 and time.monotonic() < deadline:
@@ -69,10 +70,11 @@ def test_native_launcher_two_levels_all_exit_before_job_release(tmp_path):
             if controller.group is not None and not controller.empty:
                 controller.finish(3, None, False)
         finally:
-            for handle in handles:
-                try:
-                    if kernel.WaitForSingleObject(handle, 0) != 0:
-                        assert kernel.TerminateProcess(handle, 1)
-                        assert kernel.WaitForSingleObject(handle, 3000) == 0
-                finally:
-                    close(handle)
+            primary_failure = sys.exc_info()[0] is not None
+            diagnostics = reap_handles(handles, kernel)
+            (tmp_path / "native-cleanup.json").write_text(json.dumps(diagnostics), encoding="utf8")
+            if not primary_failure:
+                assert all(
+                    row.get("wait_result") == 0 and "close_exception" not in row
+                    for row in diagnostics
+                ), diagnostics

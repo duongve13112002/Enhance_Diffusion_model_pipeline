@@ -2,7 +2,7 @@
 
 ## T-AGY-PARITY candidate (2026-11-08, R-261)
 
-Host timeout qualification exposed assignment after native venv startup and Codex's refused-taskkill parent-only fallback. Windows workers/helpers now start suspended, join an owned job before resume, and require zero accounting on stop; native admission stays unchanged. Existing budgets bound teardown. The [candidate contract](docs/note/R3-agy-parity.md) documents the behavior; task evidence owns the host JSON, launcher regressions, mutants and pending PM requalification.
+Host qualification exposed the native startup race, Codex's refused-taskkill fallback and accounting preceding process-handle signaling. V7 requires retained PID/creation-bound member signals and complete lifetime accounting under one cleanup deadline; missing witnesses refuse and retain authority. Assignment immediately follows creation, exceptions clean up locally, and unleased retirement revalidates its full selected snapshot under lock. Native admission is unchanged. The [candidate contract](docs/note/R3-agy-parity.md) documents verification limits and the separately scheduled creation-time-association residual; task evidence owns the regressions, mutants and pending PM host qualification.
 
 Decision 615 closes the extra-writer denylist and malformed descriptor-identity findings with one shared canonical validator, a positive extra-shape gate and post-alias owner/effective-Allow validation; ignored ACEs and worker precedence stay unchanged. Contract/verification limits: [candidate note](docs/note/R3-agy-parity.md); full command/audit/mutant evidence: [round-4 task](tasks/R3_AGY_PARITY_TASK.md#decision-615-round-4-r-261). No privilege, policy key, identity discovery or native API added.
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import datetime as dt
 import importlib.util
 import json
@@ -1413,6 +1414,7 @@ def launch_windows_process(
                     },
                     on_spawn,
                     popen=subprocess.Popen,
+                    cleanup_timeout_seconds=cleanup_seconds,
                 )
                 rc = tree.proc.wait(timeout=timeout_minutes * 60)
                 natural = True
@@ -1505,6 +1507,7 @@ def launch_agy_process(
                     {"cwd": worker["cwd"], "env": env, "stdout": out, "stderr": errors},
                     on_spawn,
                     popen=subprocess.Popen,
+                    cleanup_timeout_seconds=runtime["shutdown_timeout_seconds"],
                 )
                 rc = tree.proc.wait(timeout=timeout_minutes * 60)
                 natural_exit = True
@@ -2236,6 +2239,8 @@ def leased_worker_command(
             # retirement path, which explicitly skips scratch/session cleanup.
             native = sibling("codex_backend").stored_codex_problem(selected.get("codex")) is None
     if not native:
+        if a.cmd == "retire":
+            return worker_command(ap, a, codex_start, agy_start, None, (copy.deepcopy(selected),))
         return worker_command(ap, a, codex_start, agy_start)
     acl = sibling("worktree_acl")
     try:
@@ -2291,19 +2296,13 @@ def execute_leased_command(
                 lease_session,
             )
         try:
-            if (
-                lease_root is not None
-                and sibling("owned_process_tree").pending_for(lease_root[0])
-            ):
+            if lease_root is not None and sibling("owned_process_tree").pending_for(lease_root[0]):
                 raise sibling("worktree_acl").TreeUnverifiedError(
                     "owned tree exit unverified; worktree lease retained for PM"
                 )
             return worker_command(ap, a, codex_start, agy_start, binding)
         finally:
-            if (
-                lease_root is not None
-                and sibling("owned_process_tree").pending_for(lease_root[0])
-            ):
+            if lease_root is not None and sibling("owned_process_tree").pending_for(lease_root[0]):
                 raise sibling("worktree_acl").TreeUnverifiedError(
                     "owned tree exit unverified; worktree lease retained for PM"
                 )
@@ -2315,6 +2314,7 @@ def worker_command(
     codex_start: dict[str, Any] | None,
     agy_start: dict[str, Any] | None,
     lease_binding: Any = None,
+    retirement_snapshot: tuple[Any] | None = None,
 ) -> int:
     if a.cmd == "status":
         rows = status_rows(a.all)
@@ -2333,6 +2333,17 @@ def worker_command(
             entry = data.get(a.name)
             if not isinstance(entry, dict):
                 raise SystemExit(f"worker {a.name} is not registered")
+            if lease_binding is None:
+                if retirement_snapshot is None or entry != retirement_snapshot[0]:
+                    raise SystemExit(
+                        "worker binding changed before unleased retirement; cleanup refused"
+                    )
+                native_required = entry.get("backend") == "agy" or (
+                    entry.get("backend") == "codex"
+                    and sibling("codex_backend").stored_codex_problem(entry.get("codex")) is None
+                )
+                if native_required:
+                    raise SystemExit("native retirement requires its matching worktree lease")
             if lease_binding is not None and not lease_binding.matches(entry):
                 raise SystemExit("worker lease binding changed before retirement; cleanup refused")
             if entry.get("tree_unverified"):

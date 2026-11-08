@@ -70,13 +70,21 @@ class Group:
     def drain(self, deadline):
         if self.active():
             raise tree.TreeError("synthetic live descendants at deadline")
+        self.wait_members(deadline)
+
+    def wait_members(self, deadline):
+        if self.active():
+            raise tree.TreeError("synthetic unsignaled members")
+
+    def stop_monitor(self, deadline):
+        pass  # Labelled set model has no monitoring thread.
 
     def active(self):
         result = 1 if self.stuck else int(self.proc is not None and self.proc.returncode is None)
         self.events.append(("active", result))
         return result
 
-    def terminate(self):
+    def terminate(self, deadline=None):
         self.events.append("terminate")
         self.terminated = True
         if self.proc is not None:
@@ -125,17 +133,23 @@ def start(w, on_spawn=None):
         return w.proc
 
     def record(proc, receipt):
-        assert proc is w.proc and receipt.is_file()
+        assert proc is w.proc and w.group.proc is proc
         w.events.append("record-owner")
         return 123.0
 
-    w.controller.start(["synthetic-agy", "--sandbox"], {}, on_spawn or record, popen=popen)
+    w.controller.start(
+        ["synthetic-agy", "--sandbox"],
+        {},
+        on_spawn or record,
+        popen=popen,
+        cleanup_timeout_seconds=3,
+    )
 
 
 def test_wrapper_is_assigned_and_recorded_before_go(owned_world):
     w = owned_world
     start(w)
-    assert w.events[:5] == ["spawn-gated", "record-owner", "assign", "resume", ("go", tree.GO)]
+    assert w.events[:5] == ["spawn-gated", "assign", "record-owner", "resume", ("go", tree.GO)]
     assert w.controller.released and w.proc.stdin.closed
     assert json.loads(w.controller.receipt.read_text("utf8"))["state"] == "running"
     w.proc.wait(2)
@@ -159,7 +173,9 @@ def test_launcher_failures_never_release_unassigned_worker_and_reap(
         monkeypatch.setattr(w.proc.stdin, "write", fail)
     with pytest.raises(OSError):
         if failure == "popen":
-            w.controller.start(["synthetic"], {}, lambda *a: 123.0, popen=fail)
+            w.controller.start(
+                ["synthetic"], {}, lambda *a: 123.0, popen=fail, cleanup_timeout_seconds=3
+            )
         else:
             start(w, fail if failure == "owner" else None)
     if failure in {"assign", "owner", "popen"}:
@@ -273,11 +289,16 @@ class Kernel:
             "CreateIoCompletionPort",
             "GetQueuedCompletionStatus",
             "GetLastError",
+            "OpenProcess",
+            "GetProcessId",
+            "GetProcessTimes",
+            "WaitForSingleObject",
+            "PostQueuedCompletionStatus",
         ]:
             setattr(self, name, Function(name, self))
 
 
-def test_win32_abi_layout_widths_and_typed_calls():
+def test_win32_abi_layout_widths_and_typed_calls(monkeypatch):
     assert ctypes.sizeof(tree.Accounting) == 48
     assert tree.Accounting.ActiveProcesses.offset == 40
     assert ctypes.sizeof(tree.ExtendedLimits) == (
@@ -285,10 +306,16 @@ def test_win32_abi_layout_widths_and_typed_calls():
     )
     kernel = Kernel()
     job = tree.WindowsJob(kernel)
-    job.assign(SimpleNamespace(_handle=2**40 + 7))
+    monkeypatch.setattr(
+        job, "retain", lambda pid: None
+    )  # ABI-only seam; witness contracts separate.
+    monkeypatch.setattr(job, "capture", lambda *args: None)
+    thread = SimpleNamespace(start=lambda: None, is_alive=lambda: False)
+    monkeypatch.setattr(tree.threading, "Thread", lambda **kw: thread)
+    job.assign(SimpleNamespace(pid=77, _handle=2**40 + 7))
     assert kernel.calls[-1][1] == (2**40 + 11, 2**40 + 7)
     assert job.active() == 3
-    job.terminate()
+    job.terminate(__import__("time").monotonic() + 3)
     job.close()
     assert job.handle is None
     assert kernel.CreateJobObjectW.restype is ctypes.c_void_p
@@ -315,7 +342,7 @@ def test_every_win32_failure_refuses_and_retains_authority(name):
         elif name == "QueryInformationJobObject":
             job.active()
         elif name == "TerminateJobObject":
-            job.terminate()
+            job.terminate(__import__("time").monotonic() + 3)
         else:
             job.close()
 
@@ -554,7 +581,9 @@ def test_linux_production_refuses_before_wrapper_or_go(owned_world, monkeypatch)
         return w.proc
 
     with pytest.raises(tree.TreeError, match="unsupported"):
-        w.controller.start(["synthetic"], {}, lambda *a: 123.0, popen=popen)
+        w.controller.start(
+            ["synthetic"], {}, lambda *a: 123.0, popen=popen, cleanup_timeout_seconds=3
+        )
     assert not calls and ("go", tree.GO) not in w.events
 
 
@@ -569,7 +598,13 @@ def test_posix_unverifiable_leader_never_opens_gate_and_reaps_childless_wrapper(
         SimpleNamespace(killpg=lambda *a: (_ for _ in ()).throw(ProcessLookupError())),
     )
     with pytest.raises(tree.TreeError, match="unsupported"):
-        w.controller.start(["synthetic"], {}, lambda *a: None, popen=lambda *a, **k: w.proc)
+        w.controller.start(
+            ["synthetic"],
+            {},
+            lambda *a: None,
+            popen=lambda *a, **k: w.proc,
+            cleanup_timeout_seconds=3,
+        )
     assert not any(isinstance(x, tuple) and x[0] == "go" for x in w.events)
     with pytest.raises(tree.TreeError, match="unsupported"):
         w.controller.finish(2, 3, False)
