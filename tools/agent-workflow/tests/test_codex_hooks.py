@@ -848,7 +848,10 @@ def test_worktree_copy_of_workflow_tools_is_writable_like_claude(
 def test_root_workflow_tools_stay_protected(admitted: tuple) -> None:
     worker, _policy, body = admitted
     root = Path(body["root"])
-    with pytest.raises(ValueError):
+    # cwd == root reaches the host-path rule itself, not the earlier outside-cwd refusal.
+    with pytest.raises(ValueError, match="host hook path is protected"):
+        guard.target("tools/agent-workflow/guard_config.json", root, root)
+    with pytest.raises(ValueError, match="target outside worker cwd"):
         guard.target(str(root / "tools/agent-workflow/guard_config.json"), Path(worker["cwd"]), root)
 
 
