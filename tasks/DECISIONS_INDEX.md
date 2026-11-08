@@ -25,9 +25,9 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 353, 356, 368, 369, 372, 379, 380, 383, 386, 390, 391, 393, 394, 398, 403, 404, 409 (applied) | 2026-10-15 to 2026-10-16 | Archived verbatim: 353, 356 in [20261016](archive/DECISIONS_INDEX-applied-20261016.md), the rest in 20261016b. | [archive/DECISIONS_INDEX-applied-20261016b.md](archive/DECISIONS_INDEX-applied-20261016b.md) |
 | 341 | 2026-10-15 | Requirement-experiment set answers (340). [full](archive/DECISIONS_INDEX-condensed-rows-20261031.md) | applied: pending | R-259 change-kind permissions not built |
 | 342 | 2026-10-15 | 8 reality questions: watermark removal single attempt … (condensed) applied: pending | Remainder: likeness block, three-verdict HTML report, large knowledge base not built; [full](archive/DECISIONS_INDEX-pending-full-20261016.md) |
-| 346 | 2026-10-15 | Vietnamese-text edit cases count in T1, own column; text checks lenient by default … (condensed) applied: pending | Remainder: edit-source long-side option unconfirmed; strict-text definitions missing; [full](archive/DECISIONS_INDEX-pending-full-20261016.md) |
-| 347 | 2026-10-15 | Specific-entity keyword with no approved record caps the case `completed_unverified` … (condensed) applied: pending | Remainder: model-memory pass mode and text-check off switch missing; [full](archive/DECISIONS_INDEX-pending-full-20261016.md) |
-| 348 | 2026-10-15 | Text checking off: reported "not checked"; case may pass on the others, labelled … (condensed) applied: pending | Remainder: min_agreeing_readers and text-not-checked label absent from src; [full](archive/DECISIONS_INDEX-pending-full-20261016.md) |
+| 346 | 2026-10-15 | Vietnamese-text edit cases in T1. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | long side, strict text |
+| 347 | 2026-10-15 | Unrecorded entity caps `completed_unverified`. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | model-memory mode |
+| 348 | 2026-10-15 | Text checking off = "not checked". [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | label absent |
 | 349 | 2026-10-15 | Reference size: own long-side limit, default None, shrink only … (condensed) applied: pending | Remainder: reference long-side profile value not built; [full](archive/DECISIONS_INDEX-pending-full-20261016.md) |
 | 351 | 2026-10-15 | A place is `consistent_with` the references … (condensed) applied: pending | Remainder: place consistent_with label, variant choice (P2b), L40S profile missing; [full](archive/DECISIONS_INDEX-pending-full-20261016.md) |
 | 352 | 2026-10-15 | R3-TOOL-AUDIT proposals accepted … (condensed) applied: pending | Remainder: reference_as_canvas mode and 1536/2048 values missing; [full](archive/DECISIONS_INDEX-pending-full-20261016.md) |
@@ -129,12 +129,13 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 599 | 2026-11-08 | Haiku pool +1000 calls; after LMF merge + green CI: enhancer ~14, compile probe, edit11 <= 3, gen5 <= 6. L40S still needs a go. | applied: pending | ops |
 | 600 | 2026-11-08 | Read-only base Python grant; Codex runs the real `.venv`. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 601 | 2026-11-08 | Codex hooks, then Antigravity parity, applied once the caption PM shares them. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
-| 603 | 2026-11-08 | "làm 98%": at 98% weekly the PM writes its note, stops clean, resumes after the reset. | applied: pending | ops |
+| 603 | 2026-11-08 | 98% stop; superseded by 611. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: tasks/DECISIONS_INDEX.md | ops |
 | 604 | 2026-11-08 | "Dừng chờ": L40S waits for the user; other runnable jobs go on, else stop. | applied: pending | ops |
 | 605 | 2026-11-08 | "làm ngay": `agy --sandbox` now, `icacls /reset` on worktrees only (exception to the no-ACL rule). | applied: pending | ops |
 | 606 | 2026-11-08 | New agy flow replaces the old one once all checks pass. | applied: pending | ops |
 | 607 | 2026-11-08 | "1 ok": editor evidence requalified once in the GPU round (SDXL, FLUX laptop; Qwen L40S). | applied: pending | GPU round |
-| 610 | 2026-11-08 | "96% thì mới lo": Claude as needed to 96% weekly (was 90/95%, 597), then Codex/Gemini; 98% stop (603). | applied: pending | ops |
+| 611 | 2026-11-08 | "98% bỏ nha cứ dùng cho đến hết": no stop at 98%; use Claude until the limit; note kept current. | applied: pending | ops |
+| 610 | 2026-11-08 | "96% thì mới lo": Claude as needed; from 96% weekly prefer Codex/Gemini (was 90/95%, 597). | applied: pending | ops |
 | 609 | 2026-11-08 | "A+B nha còn D làm cho xong": LMF-CAPS reviewed once after 5a; a second Codex worker runs the independent LMF queue (reader 2, scripts, gates) in parallel; agy parity is finished, not stopped. | applied: pending | LMF |
 | 608 | 2026-11-08 | "Ok": ACL option A, root and `.tmp` keep their flags; worktree reset only; agy parity keeps both reviews. | applied: pending | ops |
 | 602 | 2026-11-08 | Codex image tool on: prompt vs model-limit check, failed jobs only, 1 image; never R-261 evidence. | applied: pending | ops |
