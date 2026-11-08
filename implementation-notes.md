@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Hardcode gates (2026-11-08)
+
+R-261/R-255, S27: inventory single letters, small sets, numeric clamps and scripts; replace linguistic tables with Unicode properties and require operational choices explicitly. New copy-rule/index identities prevent old evidence from attesting the changed algorithm. Unsupported forms refuse conservatively; no dictionary/config-table replacement. [Compatibility](docs/note/R3-hardcode-gates.md); [audit and checks](tasks/R3_LMF_HARDCODE_GATES_TASK.md).
+
 ## LMF completion G9c (2026-11-08)
 
 R-261/R-255: required operational budgets and report-bound qualification criteria replace hidden defaults; structural claim records and Unicode readability replace language-specific admission/spelling. The narrow dictionary/config-table approach was dropped under S27. See [settings and contracts](docs/note/R3-lmf-completion-settings.md) and [G9c evidence](tasks/R3_LANG_MODEL_FIRST_TASK.md). Digest pins remain PM-owned.
