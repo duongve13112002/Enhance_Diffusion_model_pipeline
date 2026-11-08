@@ -134,7 +134,7 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 605 | 2026-11-08 | "làm ngay": `agy --sandbox` now, `icacls /reset` on worktrees only (exception to the no-ACL rule). | applied: pending | ops |
 | 606 | 2026-11-08 | New agy flow replaces the old one once all checks pass. | applied: pending | ops |
 | 607 | 2026-11-08 | "1 ok": editor evidence requalified once in the GPU round (SDXL, FLUX laptop; Qwen L40S). | applied: pending | GPU round |
-| 610 | 2026-11-08 | "96% thì mới lo": Claude as needed until 96% weekly (replaces 597 90/95%), then Codex/Gemini; 98% stop (603). | applied: pending | ops |
+| 610 | 2026-11-08 | "96% thì mới lo": Claude as needed to 96% weekly (was 90/95%, 597), then Codex/Gemini; 98% stop (603). | applied: pending | ops |
 | 609 | 2026-11-08 | "A+B nha còn D làm cho xong": LMF-CAPS reviewed once after 5a; a second Codex worker runs the independent LMF queue (reader 2, scripts, gates) in parallel; agy parity is finished, not stopped. | applied: pending | LMF |
 | 608 | 2026-11-08 | "Ok": ACL option A, root and `.tmp` keep their flags; worktree reset only; agy parity keeps both reviews. | applied: pending | ops |
 | 602 | 2026-11-08 | Codex image tool on: prompt vs model-limit check, failed jobs only, 1 image; never R-261 evidence. | applied: pending | ops |
