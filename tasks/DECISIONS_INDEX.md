@@ -136,7 +136,7 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 607 | 2026-11-08 | "1 ok": editor evidence requalified once in the GPU round (SDXL, FLUX laptop; Qwen L40S). | applied: pending | GPU round |
 | 611 | 2026-11-08 | No 98% stop. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 612 | 2026-11-08 | Codex and agy get Claude-worker rights. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
-| 613 | 2026-11-08 | 5 busy, all families together, no minimum (user 11:0x). [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: docs/shared/AGENT_PEER_RULES.md | ops |
+| 613 | 2026-11-08 | 5 busy, all families, no minimum. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: docs/shared/AGENT_PEER_RULES.md | ops |
 | 614 | 2026-11-08 | "Phương án 1 nha", no admin: user-installed CLI trusted if outside project, not worker-writable, hash pinned per launch. | applied: pending | ops |
 | 610 | 2026-11-08 | Claude as needed. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 609 | 2026-11-08 | LMF-CAPS one review; parallel LMF queue; agy parity finished. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | LMF |
