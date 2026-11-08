@@ -6,7 +6,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 
 - **Phase:** R3 `TESTING` and `REVIEWING`. Main flow order (decision 488): merge, CI, one FLUX requalification and G1-G4, run 439, features E1-E3, full-pipeline Vast kit, the user's go, then the one L40S rental, which is the R-261 gate (505, 508; no H200 gate round) ([plan](IMPLEMENTATION_PLAN.md)). The GPU HOLD (471) is lifted by the user ("GPU ready rùi nha").
 - **Heads and CI:** not tracked here; see `git log` and `git branch -vv` (repo PRIVATE), and the latest Actions run. Actions run rarely, batching fixes (277); loop to green (259); public only while a run executes (270). Known flakes: `test_add_dom_export_executes_offline`, `test_cancel_during_reference_worker_revokes_and_drains` (Win), `test_vast_host_runtime` (Ubuntu).
-- **Mode:** CLI workers on Claude and on Codex (596, 597: Codex first, Claude after Codex retries; from 90% weekly no new Claude worker, from 95% PM only); the PM acts on decidable steps unprompted (277). Merge rule (260): batch -> main + push once branch CI is green AND the GPU batch is done.
+- **Mode:** CLI workers on Claude and on Codex (596, 597: Codex first, Claude after Codex retries; 610: Claude as needed until 96% weekly, then Codex/Gemini only; 98% stop); the PM acts on decidable steps unprompted (277). Merge rule (260): batch -> main + push once branch CI is green AND the GPU batch is done.
 - **Goal (user 2026-11-08):** both flows complete end to end in the R-267 UI, target R-261. Codex and Antigravity setup only serves that goal; after the Codex hooks the PM returns to LMF and demo 2.
 
 ## Active, blocked and pending
