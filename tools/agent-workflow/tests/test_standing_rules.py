@@ -202,19 +202,24 @@ def test_the_real_list_is_well_formed_within_budget_and_carries_the_audit_rule()
     assert len(text) <= budget["tasks/USER_STANDING_RULES.md"]
     assert "tasks/DECISIONS_INDEX.md" in text.split("\n")[2]
     audit = next(line for line in text.split("\n") if line.startswith("S22 |"))
+    # S22 was condensed (decision 567 commit); the full wording and the user's
+    # words stay verbatim in the dated archive, which this test also pins.
     for needle in (
-        "Haiku 5.5",
-        "effort high",
+        "Haiku 5.5 high",
         "`scout`",
         "one-shot",
         "read-only",
-        "daily while work is active",
-        "before every GPU round",
-        "once after T-MEM",
-        "the PM verifies every",
+        "daily while active",
+        "before GPU rounds",
+        "met/not met/cannot tell + evidence",
+        'PM verifies "not met"',
+        "`audit_extract.py`",
     ):
         assert needle in audit
-    assert "2026-10-29" in audit and "tui suggest dùng haiku 5.5" in audit
+    assert "2026-10-29 (verbatim: archive)" in audit
+    archive = (REPO / "tasks" / "archive" / "USER_STANDING_RULES-20261031.md").read_text(encoding="utf-8")
+    archived = next(line for line in archive.split("\n") if line.startswith("S22 |"))
+    assert "tui suggest dùng haiku 5.5" in archived and "effort high" in archived
 
 
 def test_peer_rules_are_byte_identical_to_the_approved_text() -> None:
