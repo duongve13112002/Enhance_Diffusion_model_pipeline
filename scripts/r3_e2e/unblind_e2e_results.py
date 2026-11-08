@@ -175,7 +175,7 @@ def regularized_incomplete_beta(a: float, b: float, x: float) -> float:
         return 1.0 - factor * _betacf(b, a, 1.0 - x)
 
 
-def clopper_pearson_lower_bound(k: float, n: int, alpha: float = 0.05) -> float:
+def clopper_pearson_lower_bound(k: float, n: int, alpha: float) -> float:
     """Calculate the exact Clopper-Pearson 1-sided (1 - alpha) confidence lower bound.
 
     Formula:
@@ -188,7 +188,7 @@ def clopper_pearson_lower_bound(k: float, n: int, alpha: float = 0.05) -> float:
     Args:
         k: Number of successes / weight of positive outcomes.
         n: Total sample size.
-        alpha: Significance level (default 0.05 for 95% one-sided confidence).
+        alpha: Explicit significance level, strictly between zero and one.
 
     Returns:
         Exact lower bound in range [0.0, 1.0].
@@ -196,6 +196,8 @@ def clopper_pearson_lower_bound(k: float, n: int, alpha: float = 0.05) -> float:
     Raises:
         ValueError: If n <= 0 or k is not in range [0, n].
     """
+    if not math.isfinite(alpha) or not 0 < alpha < 1:
+        raise ValueError("alpha must be finite and between zero and one")
     if n <= 0:
         raise ValueError(f"Sample size n must be positive, got {n}")
     if k < 0.0 or k > n:
@@ -552,6 +554,8 @@ def unblind_responses(
 def compute_protocol_metrics(
     unblinded_cases: list[dict[str, Any]],
     prompts_data: list[dict[str, Any]],
+    *,
+    confidence_alpha: float,
 ) -> dict[str, dict[str, Any]]:
     """Apply protocol populations; empty samples are never evidence of acceptance.
 
@@ -609,7 +613,10 @@ def compute_protocol_metrics(
             "k": k,
             "n": n,
             "observed_rate": rate,
-            "cp_lower_bound_95": clopper_pearson_lower_bound(k, n) if n else None,
+            "confidence_level": 1 - confidence_alpha,
+            "cp_lower_bound": clopper_pearson_lower_bound(k, n, alpha=confidence_alpha)
+            if n
+            else None,
             "target": target,
             "passed": passed,
             "status": "not_evaluable"
@@ -651,7 +658,8 @@ def compute_protocol_metrics(
             "k": None,
             "n": total_cases,
             "observed_rate": (usable_final - usable_gen) / total_cases if total_cases else None,
-            "cp_lower_bound_95": None,
+            "confidence_level": 1 - confidence_alpha,
+            "cp_lower_bound": None,
             "target": None,
             "passed": None,
             "status": "info" if total_cases else "not_evaluable",
@@ -818,7 +826,7 @@ def generate_markdown_report(
     """Format evaluation metrics into an audit-ready Markdown report.
 
     Per Decision 186: R3 is judged on observed rates over the configured prompt set,
-    with exact 1-sided 95% Clopper-Pearson lower bounds reported beside them.
+    with one-sided Clopper-Pearson lower bounds at the recorded confidence level.
 
     Args:
         metrics: Metric dictionary from compute_protocol_metrics.
@@ -847,7 +855,7 @@ def generate_markdown_report(
         "",
         (
             "| Metric Plane & Name | Sample Size ($n$) | Successes ($k$) | "
-            "Observed Rate | 95% CP Lower Bound | Target Threshold | Gate Status |"
+            "Observed Rate | CP Lower Bound | Target Threshold | Gate Status |"
         ),
         "|---|---|---|---|---|---|---|",
     ]
@@ -869,8 +877,10 @@ def generate_markdown_report(
                 else f"{data['observed_rate'] * 100:+.1f}%"
             )
 
-        if data["cp_lower_bound_95"] is not None:
-            cp_str = f"{data['cp_lower_bound_95'] * 100:.1f}%"
+        if data["cp_lower_bound"] is not None:
+            cp_str = (
+                f"{data['cp_lower_bound'] * 100:.1f}% ({data['confidence_level']:.1%} confidence)"
+            )
         else:
             cp_str = "-"
 
@@ -918,6 +928,8 @@ def unblind_and_evaluate(
     root_dir: Path | str | None = None,
     evaluation_config: Any = None,
     include_add_review: bool = False,
+    *,
+    confidence_alpha: float,
 ) -> tuple[dict[str, Any], str]:
     """Execute complete un-blinding join and protocol evaluation pipeline.
 
@@ -1006,6 +1018,7 @@ def unblind_and_evaluate(
     # Stage 5: Metric Computations, one VLM arm at a time (decision 412): never pooled.
     partitions = partition_cases_by_arm(unblinded_cases)
     metadata = {
+        "confidence_level": 1 - confidence_alpha,
         "page_version": blinding_key["page_version"],
         "seed": blinding_key.get("seed"),
         "timestamp": rater_data.get("timestamp"),
@@ -1013,7 +1026,9 @@ def unblind_and_evaluate(
     }
     unblinded_payload: dict[str, Any]
     if set(partitions) <= {ARM_UNLABELLED}:
-        metrics = compute_protocol_metrics(unblinded_cases, prompts_data)
+        metrics = compute_protocol_metrics(
+            unblinded_cases, prompts_data, confidence_alpha=confidence_alpha
+        )
         report_markdown = generate_markdown_report(
             metrics=metrics,
             rater_id=rater_data.get("rater_id", "user"),
@@ -1031,7 +1046,9 @@ def unblind_and_evaluate(
                 "exploratory": arm == ARM_HAIKU_PRIMARY,
                 "roles": arm_role_table(arm_cases),
                 "metrics": compute_protocol_metrics(
-                    arm_cases, [item for item in prompts_data if item.get("id") in case_ids]
+                    arm_cases,
+                    [item for item in prompts_data if item.get("id") in case_ids],
+                    confidence_alpha=confidence_alpha,
                 ),
             }
         report_markdown = generate_arm_report(
@@ -1056,6 +1073,8 @@ def unblind_and_evaluate(
             evaluation_config.add_review.manifest_file,
             evaluation_config.add_review.export_file,
             binding_dir=effective_root / evaluation_config.add_review.binding_directory,
+            confidence_alpha=confidence_alpha,
+            false_pass_target_rate=evaluation_config.add_review.false_pass_target_rate,
         )
         unblinded_payload["add_audit"] = audit
         report_markdown += (
@@ -1063,7 +1082,8 @@ def unblind_and_evaluate(
             f"Judged: {audit['human_judged']}; cannot_judge: {audit['cannot_judge']}; "
             f"completed_unverified: {audit['completed_unverified']}. "
             f"False passes k/n: {audit['false_pass']['k']}/{audit['false_pass']['n']}; "
-            f"95% CP upper bound: {audit['false_pass']['cp_upper_bound_95']}. "
+            f"{audit['false_pass']['confidence_level']:.1%} CP upper bound: "
+            f"{audit['false_pass']['cp_upper_bound']}. "
             "Human verdicts never change pipeline status.\n"
         )
 
@@ -1120,7 +1140,7 @@ def main() -> None:
     parser.add_argument(
         "--root-dir",
         type=str,
-        default=".",
+        required=True,
         help="Configured root boundary directory for path containment check.",
     )
 
@@ -1143,6 +1163,7 @@ def main() -> None:
             output_report_path=args.output_report,
             root_dir=args.root_dir,
             evaluation_config=evaluation,
+            confidence_alpha=evaluation.confidence_alpha,
             include_add_review=args.include_add_review,
         )
         print("Un-blinding evaluation completed successfully.")

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import urllib.request
 from collections.abc import Mapping, Sequence
@@ -106,7 +107,7 @@ def load_counter(path: Path) -> GgufTokenCounter:
     return GgufTokenCounter(tokenizer, pre, len(tokens), len(merges))
 
 
-def server_ids(base_url: str, text: str, *, timeout: float = 30.0) -> list[int]:
+def server_ids(base_url: str, text: str, *, timeout: float) -> list[int]:
     """The reference ids: ``POST /tokenize`` of a running llama-server (loopback only)."""
 
     if not base_url.startswith("http://127.0.0.1:"):
@@ -125,12 +126,14 @@ def server_ids(base_url: str, text: str, *, timeout: float = 30.0) -> list[int]:
     return [int(item) for item in tokens]
 
 
-def compare(counter: GgufTokenCounter, base_url: str, texts: Mapping[str, str]) -> dict[str, Any]:
+def compare(
+    counter: GgufTokenCounter, base_url: str, texts: Mapping[str, str], *, timeout: float
+) -> dict[str, Any]:
     """Id-for-id comparison of the rebuilt tokenizer with the reference server."""
 
     mismatches: list[dict[str, Any]] = []
     for name, text in texts.items():
-        ours, reference = counter.ids(text), server_ids(base_url, text)
+        ours, reference = counter.ids(text), server_ids(base_url, text, timeout=timeout)
         if ours != reference:
             first = next(
                 (i for i, (a, b) in enumerate(zip(ours, reference, strict=False)) if a != b),
@@ -186,8 +189,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gguf", type=Path, required=True)
     parser.add_argument("--server", required=True, help="loopback base URL of a CPU llama-server")
-    parser.add_argument("--rows", type=int, default=20, help="LMF-1 rows to compare")
+    parser.add_argument("--rows", type=int, required=True, help="LMF-1 rows to compare")
+    parser.add_argument("--timeout-seconds", type=float, required=True)
     arguments = parser.parse_args(argv)
+    if (
+        not math.isfinite(arguments.timeout_seconds)
+        or arguments.timeout_seconds <= 0
+        or arguments.rows < 1
+    ):
+        parser.error("rows and timeout must be positive and finite")
     from scripts import lmf1_experiment as harness
 
     probes = ("red cup plate", "蓝色杯子", "cốc xanh")
@@ -211,7 +221,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         texts[f"probe-system:{prompt}"] = rendered.system_text
         texts[f"probe-user:{prompt}"] = rendered.user_text
         texts[f"probe:{prompt}"] = prompt
-    report = compare(load_counter(arguments.gguf), arguments.server, texts)
+    report = compare(
+        load_counter(arguments.gguf), arguments.server, texts, timeout=arguments.timeout_seconds
+    )
     print(json.dumps(report, ensure_ascii=False, indent=1))
     return 0 if not report["mismatches"] else 1
 

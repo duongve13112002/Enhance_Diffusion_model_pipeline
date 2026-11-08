@@ -345,12 +345,12 @@ def test_the_accepted_reply_is_the_one_the_succeeded_attempt_names() -> None:
 
 
 def _settings(profile: harness.Lmf1Profile) -> dict[str, Any]:
-    return harness.merged_runtime(ROOT, profile)
+    return harness.merged_runtime(ROOT, profile, arm="h_real")
 
 
 def test_runtime_overlay_matches_the_experiment(profile: harness.Lmf1Profile) -> None:
     settings = RuntimeSettings.model_validate(_settings(profile))
-    harness.check_runtime(settings, profile)
+    harness.check_runtime(settings, profile, arm="h_real")
     fields = settings.requirement_planner.language_fields  # type: ignore[union-attr]
     assert fields.mode == "required" and tuple(fields.authority) == ()
 
@@ -407,7 +407,7 @@ def test_a_runtime_that_departs_from_the_pre_registered_calls_is_refused(
     except ValueError:
         return  # refused earlier by the profile validators: also a refusal
     with pytest.raises(harness.Lmf1Error, match="does not match"):
-        harness.check_runtime(settings, profile)
+        harness.check_runtime(settings, profile, arm="h_real")
 
 
 def _oracle_evidence(
@@ -645,7 +645,7 @@ def test_run_two_has_its_own_window_and_leaves_run_one_alone(
 
 
 def test_run_two_never_writes_into_run_ones_directories(two: harness.Lmf1Profile) -> None:
-    raw = harness.merged_runtime(ROOT, two)
+    raw = harness.merged_runtime(ROOT, two, arm="h_real")
     capture = raw["requirement_planner"]["schema_failure_capture"]["directory"]
     assert capture.startswith("./runs/lmf2/")
     claude = raw["claude"]
@@ -733,7 +733,7 @@ def test_each_arm_runs_only_on_its_own_planner_row(two: harness.Lmf1Profile) -> 
         settings = RuntimeSettings.model_validate(harness.merged_runtime(ROOT, two, arm=arm))
         harness.check_runtime(settings, two, arm=arm)
         assert settings.claude.role_inference.planner.effort == row  # type: ignore[union-attr]
-    main = RuntimeSettings.model_validate(harness.merged_runtime(ROOT, two))
+    main = RuntimeSettings.model_validate(harness.merged_runtime(ROOT, two, arm="h_real"))
     low = RuntimeSettings.model_validate(harness.merged_runtime(ROOT, two, arm="h_effort"))
     for settings, arm in ((main, "h_effort"), (low, "h_real"), (low, "h_batch"), (low, "h_stab")):
         with pytest.raises(harness.Lmf1Error, match="inference row"):
@@ -743,7 +743,9 @@ def test_each_arm_runs_only_on_its_own_planner_row(two: harness.Lmf1Profile) -> 
 def test_the_effort_overlay_is_merged_for_its_arm_only(
     two: harness.Lmf1Profile, profile: harness.Lmf1Profile
 ) -> None:
-    assert harness.merged_runtime(ROOT, two)["claude"]["role_inference"]["planner"] == {
+    assert harness.merged_runtime(ROOT, two, arm="h_real")["claude"]["role_inference"][
+        "planner"
+    ] == {
         "thinking_mode": "adaptive",
         "thinking_budget_tokens": None,
         "thinking_display": "omitted",
@@ -759,7 +761,18 @@ def test_a_paid_effort_run_is_refused_without_the_arm_or_the_flags() -> None:
     with pytest.raises(harness.Lmf1Error, match="--live"):
         harness.main(["run", "--profile", str(PROFILE_TWO.relative_to(ROOT)), "--arm", "h_effort"])
     with pytest.raises(harness.Lmf1Error, match="no effort-low arm"):
-        harness.main(["run", "--arm", "h_effort", "--live", "--max-calls", "1"])
+        harness.main(
+            [
+                "run",
+                "--profile",
+                "configs/evaluation/lmf1-experiment.example.yaml",
+                "--arm",
+                "h_effort",
+                "--live",
+                "--max-calls",
+                "1",
+            ]
+        )
 
 
 @pytest.mark.parametrize("arm", harness.ARMS)
@@ -1181,7 +1194,7 @@ def test_run_three_has_its_own_window_and_no_effort_arm(
 def test_run_three_never_writes_into_an_earlier_runs_directories(
     three: harness.Lmf1Profile,
 ) -> None:
-    raw = harness.merged_runtime(ROOT, three)
+    raw = harness.merged_runtime(ROOT, three, arm="h_real")
     capture = raw["requirement_planner"]["schema_failure_capture"]["directory"]
     assert capture.startswith("./runs/lmf3/")
     claude = raw["claude"]
@@ -1189,9 +1202,9 @@ def test_run_three_never_writes_into_an_earlier_runs_directories(
     own = json.dumps(claude["ledger"]) + capture + claude["evidence_directory"]
     assert "lmf1" not in own and "lmf2" not in own
     # Only the single planner row exists; the effort-low arm cannot be merged.
-    assert harness.merged_runtime(ROOT, three)["claude"]["role_inference"]["planner"]["effort"] == (
-        "medium"
-    )
+    assert harness.merged_runtime(ROOT, three, arm="h_real")["claude"]["role_inference"]["planner"][
+        "effort"
+    ] == ("medium")
     with pytest.raises(harness.Lmf1Error, match="no effort-low arm"):
         harness.merged_runtime(ROOT, three, arm="h_effort")
 

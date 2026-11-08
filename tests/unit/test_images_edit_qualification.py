@@ -2282,7 +2282,7 @@ def test_sampler_tracks_peaks_and_summarizes_cpu(monkeypatch) -> None:
     readings = iter([[dict(_BOARD, memory_used_mib=100)], [dict(_BOARD, memory_used_mib=40)]])
     monkeypatch.setattr(driver, "_gpu_memory_snapshot", lambda ids: next(readings))
     monkeypatch.setattr(driver, "_process_tree_rss_bytes", lambda ids: 1234)
-    sampler = driver._Sampler((0,), lambda: (1,), 0.05)
+    sampler = driver._Sampler((0,), lambda: (1,), 0.05, stop_timeout_seconds=0.7)
     sampler.sample_once()
     sampler.sample_once()
     assert sampler.gpu_peak_mib == {0: 100} and sampler.rss_peak_bytes == 1234
@@ -2831,7 +2831,7 @@ def test_sampler_attributes_peaks_to_the_running_case(monkeypatch) -> None:
     readings = iter([[dict(_BOARD, memory_used_mib=value)] for value in (10, 300, 200, 50, 70)])
     monkeypatch.setattr(driver, "_gpu_memory_snapshot", lambda ids: next(readings))
     monkeypatch.setattr(driver, "_process_tree_rss_bytes", lambda ids: None)
-    sampler = driver._Sampler((0,), lambda: (), 0.05)
+    sampler = driver._Sampler((0,), lambda: (), 0.05, stop_timeout_seconds=0.7)
     sampler.sample_once()
     with sampler.case("reference"):
         sampler.sample_once()

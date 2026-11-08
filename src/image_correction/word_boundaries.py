@@ -9,10 +9,8 @@ on its characters. Pure functions of text; no state.
 from __future__ import annotations
 
 import unicodedata
-from typing import Final
 
-# Protocol-bound name prefixes of Unicode scripts written without word spaces.
-_UNSPACED_PREFIXES: Final = ("CJK", "HIRAGANA", "KATAKANA", "HANGUL", "THAI", "LAO", "KHMER")
+from image_correction.unicode_word_breaks import is_character_window_letter
 
 
 def fold_text(text: str) -> str:
@@ -22,7 +20,7 @@ def fold_text(text: str) -> str:
 
 
 def is_unspaced_letter(character: str) -> bool:
-    return unicodedata.name(character, "").startswith(_UNSPACED_PREFIXES)
+    return is_character_window_letter(character)
 
 
 def contains_whole(text: str, needle: str) -> bool:

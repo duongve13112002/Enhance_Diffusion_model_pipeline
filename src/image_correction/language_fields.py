@@ -37,6 +37,7 @@ from typing import Final, Literal
 from image_correction.add_counts import CountUnreadableError, numeral_values
 from image_correction.audit_plan import RequirementKind
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.knowledge_unicode import letter_script_family
 from image_correction.paths import ProjectPaths
 from image_correction.prompt_segments import (
     PromptSegment,
@@ -65,8 +66,6 @@ LANGUAGE_FIELDS_MODES: Final[tuple[str, ...]] = ("off", "required")
 _REFUSED_CATEGORIES: Final = frozenset({"Cc", "Cf", "Co", "Cn", "Cs"})
 # Protocol-bound: the Unicode numeric categories (a digit of any script).
 NUMERIC_CATEGORIES: Final = frozenset({"Nd", "Nl", "No"})
-# Safety-bound: scripts whose letters are confusable with each other inside ONE word.
-_CONFUSABLE_SCRIPTS: Final = frozenset({"LATIN", "CYRILLIC", "GREEK"})
 
 
 class FieldStatus(StrEnum):
@@ -282,8 +281,10 @@ def _quote_shape_problem(quote: str, max_characters: int) -> str | None:
         scripts = set()
         for character in token:
             if unicodedata.category(character).startswith("L"):
-                scripts.add(unicodedata.name(character, "UNKNOWN").split(" ", 1)[0])
-        if len(scripts & _CONFUSABLE_SCRIPTS) > 1:
+                family = letter_script_family(character)
+                if family is not None:
+                    scripts.add(family)
+        if len(scripts) > 1:
             return "quote_mixed_script_word"
     return None
 

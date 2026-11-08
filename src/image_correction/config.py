@@ -2931,6 +2931,8 @@ class LocalEditorSettings(FrozenConfigModel):
     # Spawn-to-ready budget of one transient editor worker for this route. Every
     # profile declares it (``require_explicit_profile``); external routes use null.
     worker_startup_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    # Cadence of the parent's RSS checks while waiting for a worker frame.
+    worker_memory_poll_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
     worker_shutdown_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
     worker_kill_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
     worker_max_frame_bytes: StrictInt | None = Field(ge=1, le=UINT32_MAX)
@@ -3550,6 +3552,7 @@ class LocalEditorSettings(FrozenConfigModel):
             self.enable_model_cpu_offload,
             self.enable_vae_tiling,
             self.enable_vae_slicing,
+            self.worker_memory_poll_seconds,
             self.worker_shutdown_seconds,
             self.worker_kill_seconds,
             self.worker_startup_timeout_seconds,
@@ -5055,6 +5058,18 @@ class PlannerChainMember(FrozenConfigModel):
         elif self.attempts is not None:
             raise ValueError("only a local_vlm chain member declares attempts")
         return self
+
+    @property
+    def provider_id(self) -> str:
+        """The implemented adapter of this validated member; unknown members refuse."""
+
+        if self.member == "local_vlm":
+            return PROVIDER_LOCAL
+        if self.member == "gemini":
+            return PROVIDER_GEMINI
+        if self.member in {"claude", "claude_escalation"}:
+            return PROVIDER_CLAUDE
+        raise ValueError("unsupported planner chain member")
 
 
 class SqliteSettings(FrozenConfigModel):
@@ -7823,7 +7838,7 @@ class SamCountRouteSettings(FrozenConfigModel):
     concept_timeout_seconds: StrictFloat | None = Field(
         default=None, gt=0.0, allow_inf_nan=False, exclude_if=lambda value: value is None
     )
-    # The concept copy guard (rule ``entity_copy_v2``): a converted phrase within this edit
+    # The concept copy guard (rule ``entity_copy_v3``): a converted phrase within this edit
     # distance (casefolded, accents and stroke or ligature letters folded) of a word of a claim
     # that cannot read English is refused, and with English among the claim's languages its 0
     # reading never attests absence. Present exactly with ``concept_timeout_seconds``.
@@ -9071,35 +9086,8 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     enhanced_keyword_budget_calls: StrictInt = Field(ge=0)
     pre_check: Literal["off", "reference_audit_text"]
     max_keyword_characters: StrictInt = Field(ge=1, le=KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS)
-    # The admitted families mirror ``generation_keyword_gate.KeywordScript`` (a unit test
-    # pins the parity; importing the gate here would be circular).
-    keyword_scripts: tuple[
-        Literal[
-            "latin",
-            "han",
-            "cyrillic",
-            "greek",
-            "arabic",
-            "hebrew",
-            "devanagari",
-            "bengali",
-            "tamil",
-            "thai",
-            "malayalam",
-            "telugu",
-            "gujarati",
-            "kannada",
-            "georgian",
-            "ethiopic",
-            "khmer",
-            "sinhala",
-            "lao",
-            "myanmar",
-            "armenian",
-            "gurmukhi",
-        ],
-        ...,
-    ] = Field(min_length=1, max_length=22)
+    # Unicode Script names/aliases; the profile selects admission without a source allowlist.
+    keyword_scripts: tuple[StrictStr, ...] = Field(min_length=1)
     knowledge: GenerationRetrievalKnowledgeSettings | None
     # R3-REF-VERIFY: applies whenever retrieval runs (``mode`` auto).
     reference_verification: GenerationReferenceVerificationSettings
@@ -9131,7 +9119,12 @@ class GenerationRetrievalSettings(FrozenConfigModel):
             raise ValueError(
                 "generation untrusted_ledger max_keywords exceeds retrieval max_keywords"
             )
-        if len(set(self.keyword_scripts)) != len(self.keyword_scripts):
+        from .knowledge_unicode import canonical_script
+
+        script_families = [canonical_script(name) for name in self.keyword_scripts]
+        if any(family is None for family in script_families):
+            raise ValueError("keyword_scripts must name Unicode Script properties")
+        if len(set(script_families)) != len(script_families):
             raise ValueError("generation retrieval keyword scripts must be unique")
         enhanced = self.keyword_source == "original_plus_caller_enhanced"
         if enhanced and self.enhanced_keyword_budget_calls < 1:
@@ -11967,6 +11960,8 @@ class RuntimeSettings(FrozenConfigModel):
                         "verification.attesting_providers"
                     )
                 continue
+            if confirmer.provider_id != PROVIDER_CLAUDE:
+                raise ValueError("unsupported model_memory_pass confirmer provider")
             if not verifier_may_attest(PROVIDER_CLAUDE, self.verification.attesting_providers):
                 raise ValueError(
                     "a claude model_memory_pass confirmer needs claude listed in "

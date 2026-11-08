@@ -36,6 +36,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from tests.support.runtime_scan_scope import relative_name, source_files
+
 INVENTORY_PATH = Path(__file__).with_name("literal_table_inventory.json")
 SCHEMA = "literal-table-inventory/1"
 # Allowed classes and, per class, the actions a row may carry; ``defect-pending`` is the only class
@@ -73,13 +75,6 @@ def load(path: Path = INVENTORY_PATH) -> dict[str, Any]:
     document = json.loads(path.read_text(encoding="utf-8"))
     assert isinstance(document, dict)
     return document
-
-
-def source_files(source: Path) -> list[Path]:
-    """Every runtime module under ``source / image_correction``, in a stable order."""
-
-    package = source / "image_correction"
-    return sorted(path for path in package.rglob("*.py") if "__pycache__" not in path.parts)
 
 
 def _strings(nodes: Iterable[ast.expr | None]) -> list[str]:
@@ -181,7 +176,7 @@ def scan(source: Path, patterns: Mapping[str, str]) -> list[Table]:
 
     return scan_modules(
         (
-            (path.relative_to(source).as_posix(), path.read_text(encoding="utf-8"))
+            (relative_name(path, source), path.read_text(encoding="utf-8"))
             for path in source_files(source)
         ),
         decision_key=patterns["decision_key"],

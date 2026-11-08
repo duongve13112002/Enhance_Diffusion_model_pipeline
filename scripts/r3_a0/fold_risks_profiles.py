@@ -74,7 +74,10 @@ def build_profile(
         ledger = profile["claude"]["ledger"]
         ledger["path"] = ledger_path
         ledger["max_successful_calls"] = max_calls
-        ledger["role_limits"] = dict.fromkeys(ledger["role_limits"], max_calls)
+        # Preserve disabled roles; a new window cap never grants another provider role.
+        ledger["role_limits"] = {
+            role: 0 if limit == 0 else max_calls for role, limit in ledger["role_limits"].items()
+        }
         profile["claude"]["evidence_directory"] = evidence_directory
     elif arm != "qwen":
         raise SystemExit("arm must be qwen or haiku")

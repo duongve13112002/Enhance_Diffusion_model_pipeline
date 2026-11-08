@@ -368,10 +368,12 @@ class OcrService:
                 # The longest deadline bounds the batch so a short-lived request never kills
                 # a worker that still owes answers to its peers.
                 remaining = max(job.deadline for job in eligible) - loop.time()
+                if remaining <= 0:
+                    raise OcrError("request_timeout")
                 raw = await self._backend.run(
                     [job.image for job in eligible],
-                    timeout=max(remaining, 0.001),
-                    wait_seconds=max(remaining, 0.001),
+                    timeout=remaining,
+                    wait_seconds=remaining,
                 )
                 if len(raw) != len(eligible):
                     raise OcrError("worker_protocol_error")

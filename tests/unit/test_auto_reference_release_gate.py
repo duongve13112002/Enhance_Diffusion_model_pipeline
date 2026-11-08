@@ -411,6 +411,7 @@ def test_f2_gemini_transport_is_not_invoked_when_encoding_crosses_the_deadline(
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         ),
     )
 
@@ -967,6 +968,7 @@ def test_release_refusals_are_never_masked_as_consumer_failures(tmp_path, consum
                     sqlite_policy=TEST_SQLITE_POLICY,
                     image_edit_limit=5,
                     planner_limit=6,
+                    busy_timeout_ms=5_000,
                 ),
             )
             calls.append(transport.calls)

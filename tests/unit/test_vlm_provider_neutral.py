@@ -765,18 +765,18 @@ MERGED_DIGESTS = {
     # their own tree, so the eight values below are recomputed on the combined tree with this
     # test's own procedure (dev+bare was 0051bbf9... without the fold leaf and f307d16f... on the
     # fold-risks branch without the hold keys; digest table in tasks/R3_INTEG_1106_TASK.md).
-    "dev+bare": "324cc2233cbe3de7bdaee75c7e47dfb4358ba9bfe0758c845194f74476eaa62d",
-    "dev+arm412": "f960b7469cf628daa003c1a063d7f75ed6947b1799706f74c43e39735d04b98b",
-    "dev+base439": "5e0dbccff2c378afe9338796b53bc365366556390fa9a7aed4f5a94a95c9cd20",
-    "dev+pc_r1": "6ae76875e7be3d19ea6715b9400407ca0f192ba24a9a3114fa018e46f1ae6673",
-    "dev+pc_r2": "242a8e632dd349fbd968c77d58c252e2064fb98828e03edfd1a34910e371c6fc",
-    "dev+local": "34560125e1511b8393217d9dc3754d4709c0621ce76611ef5034671ac823bbbe",
+    "dev+bare": "1b4b0dcd490bfaed4e3ad8b39d56f66971de9d60fe44ddaeed42975c1de15173",
+    "dev+arm412": "191e70deb2e06138f7446c43602acb48795e88bb79b7bdbffc70e70b23d7efcb",
+    "dev+base439": "a8e146258aa6b07e9b5e593a392cb6b1eaf2fd7c815c6a5cb06d5bf524cef0b3",
+    "dev+pc_r1": "7145d953305d625d23ebbd9be4620c0e920f6be410cee99f35e579a531ffaf42",
+    "dev+pc_r2": "e4ce50fb0806919e903c76e11218ac4267796f254635df7eeda9e51a61b64ed5",
+    "dev+local": "e71b6c1484ef0259015bfa63e5bee19cfb9ac8fde1481d1770b82bbb41fb4b9c",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "741c0e44145e481c25ffa09f59abb1ec1425cc38e7f5bfe0a7eb55c3e6e2b3b3",
-    "linux-h200+arm412": "e13408b73383b5ad2a6aac3a72183592a6bbe4f831d7fe32b3f25c6759fb5a0b",
+    "linux-h200+bare": "8402cee9ce5b22b14b3549fdf887758568bbb19954fa49400c2c9dde79a36326",
+    "linux-h200+arm412": "1e96838d76a4ec661353e51c2733592415cae904c53ddce362712efacff6d3de",
 }
 # T-FOLD-RISKS (decision 562): the MERGED_DIGESTS before the required ``requirement_planner.
 # edit_fold_check`` leaf, which moved all eight alone; the test deletes the leaf first and the

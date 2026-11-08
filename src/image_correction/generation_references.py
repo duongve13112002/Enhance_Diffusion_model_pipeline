@@ -177,7 +177,6 @@ CAP_REASONS: Final = frozenset(
         "query_unsupported",
     }
 )
-_ARTICLES: Final = frozenset({"a", "an", "the"})
 
 
 class GenerationReferenceError(ValueError):
@@ -1424,11 +1423,9 @@ def _tag(style: str, index: int) -> str:
 
 
 def _subject_noun(subject: str) -> str:
-    collapsed = " ".join(unicodedata.normalize("NFC", subject).split())
-    head, separator, rest = collapsed.partition(" ")
-    if separator and rest and head.casefold() in _ARTICLES:
-        return rest
-    return collapsed
+    """Keep the model's subject verbatim apart from Unicode/whitespace normalization."""
+
+    return " ".join(unicodedata.normalize("NFC", subject).split())
 
 
 __all__ = [

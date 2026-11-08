@@ -140,8 +140,22 @@ def load_add_cases(root: Path, manifest_path: str | Path) -> list[AddCase]:
 
 
 def verify_add_reviews(
-    root: Path, manifest_path: str | Path, export_path: str | Path, *, binding_dir: Path
+    root: Path,
+    manifest_path: str | Path,
+    export_path: str | Path,
+    *,
+    binding_dir: Path,
+    confidence_alpha: float,
+    false_pass_target_rate: float,
 ) -> dict[str, Any]:
+    if not math.isfinite(confidence_alpha) or not 0 < confidence_alpha < 1:
+        raise ToolError("invalid_confidence_alpha")
+    if (
+        type(false_pass_target_rate) not in {int, float}
+        or not math.isfinite(false_pass_target_rate)
+        or not 0 <= false_pass_target_rate <= 1
+    ):
+        raise ToolError("invalid_false_pass_target")
     cases = {case.case_id: case for case in load_add_cases(root, manifest_path)}
     export = project_path(root, export_path, area=PRIVATE_AREA)
     rows = strict_json(read_bounded(export, CONFIG_BYTES))
@@ -192,15 +206,15 @@ def verify_add_reviews(
         from unblind_e2e_results import clopper_pearson_lower_bound
     upper = (
         (
-            1 - math.pow(0.05, 1 / n)
+            1 - math.pow(confidence_alpha, 1 / n)
             if not false_passes
-            else 1 - clopper_pearson_lower_bound(n - false_passes, n)
+            else 1 - clopper_pearson_lower_bound(n - false_passes, n, alpha=confidence_alpha)
         )
         if n
         else None
     )
     return {
-        "schema_version": "r3-e2e-add-audit-v1",
+        "schema_version": "r3-e2e-add-audit-v2",
         "evidence_class": "human_audit",
         "cases": [
             {**row.model_dump(), "job_status": cases[row.case_id].job_status} for row in reviews
@@ -213,9 +227,10 @@ def verify_add_reviews(
             "k": false_passes,
             "n": n,
             "observed_rate": false_passes / n if n else None,
-            "cp_upper_bound_95": upper,
-            "target": 0.05,
-            "passed": upper <= 0.05 if upper is not None else None,
+            "confidence_level": 1 - confidence_alpha,
+            "cp_upper_bound": upper,
+            "target": false_pass_target_rate,
+            "passed": upper <= false_pass_target_rate if upper is not None else None,
         },
     }
 
@@ -245,6 +260,8 @@ def main() -> int:
         cfg.add_review.manifest_file,
         cfg.add_review.export_file,
         binding_dir=project_path(root, cfg.add_review.binding_directory, area=PRIVATE_AREA),
+        confidence_alpha=cfg.confidence_alpha,
+        false_pass_target_rate=cfg.add_review.false_pass_target_rate,
     )
     target = project_path(root, cfg.add_review.report_file, area=PRIVATE_AREA)
     target.parent.mkdir(parents=True, exist_ok=True)

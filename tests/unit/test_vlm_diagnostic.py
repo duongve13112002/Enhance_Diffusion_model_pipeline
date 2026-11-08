@@ -229,6 +229,7 @@ def make_client(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     writer = DiagnosticEvidenceWriter(tmp_path, "runs/diagnostic", run_id=run_id)
     client = GeminiDiagnosticStageClient(
@@ -254,6 +255,7 @@ async def test_diagnostic_role_is_refused_without_a_configured_limit(tmp_path: P
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
         await ledger.reserve(GeminiCallRole.DIAGNOSTIC, "call")
@@ -268,6 +270,7 @@ async def test_diagnostic_role_is_refused_without_a_configured_limit(tmp_path: P
                 sqlite_policy=TEST_SQLITE_POLICY,
                 image_edit_limit=5,
                 planner_limit=6,
+                busy_timeout_ms=5_000,
             )
 
 
@@ -280,6 +283,7 @@ async def test_diagnostic_cap_holds_under_concurrency_and_across_stages(tmp_path
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     call_ids = [
         diagnostic_logical_call_id("run1", f"case{index // 3}", stage)
@@ -308,6 +312,7 @@ async def test_diagnostic_cap_holds_under_concurrency_and_across_stages(tmp_path
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
     reopened = GeminiCallLedger(
         tmp_path,
@@ -316,6 +321,7 @@ async def test_diagnostic_cap_holds_under_concurrency_and_across_stages(tmp_path
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     with pytest.raises(GeminiBudgetExhaustedError):
         await reopened.reserve(GeminiCallRole.DIAGNOSTIC, "another-call")
@@ -901,6 +907,7 @@ def test_client_requires_an_enabled_profile_and_a_matching_ledger(tmp_path: Path
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     writer = DiagnosticEvidenceWriter(tmp_path, "runs/diagnostic", run_id="run1")
     disabled = settings(
@@ -928,6 +935,7 @@ def test_client_requires_an_enabled_profile_and_a_matching_ledger(tmp_path: Path
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     with pytest.raises(VlmDiagnosticError, match="no diagnostic role"):
         GeminiDiagnosticStageClient(
@@ -1036,6 +1044,7 @@ async def test_cancellation_settles_the_reservation(tmp_path: Path) -> None:
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     client = GeminiDiagnosticStageClient(
         diagnostic,
@@ -1586,6 +1595,7 @@ async def test_non_default_deadline_and_output_cap_reach_the_wire(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     client = GeminiDiagnosticStageClient(
         diagnostic,
@@ -1664,6 +1674,7 @@ async def test_dispatch_flag_is_false_when_nothing_reached_the_network(tmp_path:
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     client = GeminiDiagnosticStageClient(
         settings(),

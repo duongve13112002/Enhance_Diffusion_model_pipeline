@@ -28,6 +28,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from tests.support.runtime_scan_scope import relative_name, source_files
+
 DEFAULT_NAME = re.compile(r"^_?DEFAULT_")
 ABSENCE_MARKERS = frozenset({"None", "()", "[]", "{}", "dict", "list", "tuple", "set", "frozenset"})
 FIELD_DEFAULT_FILES = ("image_correction/config.py",)
@@ -46,11 +48,6 @@ class Finding:
     scope: str
     field: str
     default: str
-
-
-def source_files(source: Path) -> list[Path]:
-    package = source / "image_correction"
-    return sorted(path for path in package.rglob("*.py") if "__pycache__" not in path.parts)
 
 
 def _is_absence_test(expression: ast.expr, parameter: str) -> bool:
@@ -162,6 +159,27 @@ class _Collector(ast.NodeVisitor):
 
     def _in_function(self, node: ast.AST) -> None:
         self.scopes.append("<function>")
+        if self.file.startswith("scripts/") and isinstance(
+            node, ast.FunctionDef | ast.AsyncFunctionDef
+        ):
+            positional = [*node.args.posonlyargs, *node.args.args]
+            defaults = list(
+                zip(
+                    positional[len(positional) - len(node.args.defaults) :],
+                    node.args.defaults,
+                    strict=True,
+                )
+            )
+            defaults.extend(
+                (argument, default)
+                for argument, default in zip(
+                    node.args.kwonlyargs, node.args.kw_defaults, strict=True
+                )
+                if default is not None
+            )
+            for argument, default in defaults:
+                if is_value_default(default):
+                    self.rows.append(("function-default", node.name, argument.arg, _text(default)))
         self.generic_visit(node)
         self.scopes.pop()
 
@@ -203,6 +221,34 @@ class _Collector(ast.NodeVisitor):
         )
 
     def visit_Call(self, node: ast.Call) -> None:
+        if self.file.startswith("scripts/"):
+            callee = ast.unparse(node.func).rsplit(".", 1)[-1]
+            if callee == "add_argument":
+                for keyword in node.keywords:
+                    if keyword.arg == "default" and is_value_default(keyword.value):
+                        name = ast.unparse(node.args[0]) if node.args else "-"
+                        self.rows.append(
+                            (
+                                "cli-default",
+                                ".".join(self.scopes) or "<module>",
+                                name,
+                                _text(keyword.value),
+                            )
+                        )
+            if (
+                callee in {"sleep", "settimeout"}
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, int | float)
+            ):
+                self.rows.append(
+                    (
+                        "timing-literal",
+                        ".".join(self.scopes) or "<module>",
+                        callee,
+                        _text(node.args[0]),
+                    )
+                )
         for keyword in node.keywords:
             if keyword.arg == "exclude_if" and not _predicate_is_absence_only(
                 keyword.value, self.functions
@@ -246,7 +292,7 @@ def scan_module(text: str, file: str, *, with_fields: FieldMode) -> list[Finding
 def scan(source: Path) -> list[Finding]:
     found: list[Finding] = []
     for path in source_files(source):
-        relative = path.relative_to(source).as_posix()
+        relative = relative_name(path, source)
         found += scan_module(
             path.read_text(encoding="utf-8"),
             relative,

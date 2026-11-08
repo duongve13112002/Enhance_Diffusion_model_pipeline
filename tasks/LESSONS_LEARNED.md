@@ -66,11 +66,6 @@ Read the Rules digest before every task (section 9). Each line is a prevention r
 
 Archived: 2026-10-16 entries in [entries-20261016](archive/LESSONS_LEARNED-entries-20261016.md); CI-FIX16, CI-FIX17 and CI-FIX18 (full text) in [entries-20261017](archive/LESSONS_LEARNED-entries-20261017.md); D7D8 hash scopes and agy ACL in [entries-20261018](archive/LESSONS_LEARNED-entries-20261018.md).
 
-- **2026-10-18 8 GB window wasted; PM claimed from stale memory** (user: "bạn hay tự quyết định sau đó nó lại fail"):
-  - **Symptom:** 40 jobs, 46 Haiku calls; FLUX got the plain prompt and 0 references in 13/13 despite approved VN references in the store. The PM then denied they existed and overrode the 236 rule ("2B not OK -> Haiku").
-  - **Root cause:** no one-job preflight; memory used instead of the store; outcome-deciding PM defaults were not shown to the user.
-  - **Prevention:**
-    - Before a multi-job or paid run, smoke one job and assert from its record that the references, the enhanced prompt and the verifier route reached the model.
-    - Data facts come from the store or record.
-    - Show outcome-deciding defaults to the user before the run.
-    - Grep user rules first.
+- **Paid-run preflight and current evidence:** assert one job's references, enhanced prompt and verifier route; read facts from the store, show outcome-deciding defaults and grep user rules. [Archived incident](archive/LESSONS_LEARNED-hardcode-20261108.md).
+
+- **2026-11-08 AST migration:** a trailing comment hid a comma and broke caller edits. Inspect AST/token boundaries and parse every replacement before applying it; never infer separators from `rstrip()`. Evidence: T-LMF-HARDCODE-GATES scratch repair.

@@ -243,9 +243,10 @@ class Recorder:
     before the call is made, so a failed or cancelled call still leaves its place and prompt.
     """
 
-    def __init__(self, inner: Any, *, max_response_bytes: int) -> None:
+    def __init__(self, inner: Any, *, max_response_bytes: int, max_calls: int | None) -> None:
         self._inner = inner
         self._max_response_bytes = max_response_bytes
+        self._max_calls = max_calls
         self.entries: list[dict[str, Any]] = []
 
     def __getattr__(self, name: str) -> Any:
@@ -277,6 +278,9 @@ class Recorder:
     async def _record(
         self, role: str, request_id: str, attempt: str, prompt: Any, method: Any, kwargs: Any
     ) -> Any:
+        # Admission and reservation contain no await: concurrent tasks cannot overspend the cap.
+        if self._max_calls is not None and len(self.entries) >= self._max_calls:
+            raise RuntimeError("configured live-arm call budget exhausted")
         entry: dict[str, Any] = {
             "seq": len(self.entries) + 1,
             "request_id": request_id,
@@ -589,6 +593,12 @@ async def run(args: argparse.Namespace) -> int:
     # The cap counts the file the provider books into, taken from the profile, never typed.
     ledger_path = claude_ledger_path(resolved)
     claude_primary = bool(claude and claude.enabled and claude.roles.planner_primary.enabled)
+    primary = planner_settings.chain[0]
+    configured_route = "local" if primary.member == "local_vlm" else primary.provider_id
+    if args.route != configured_route:
+        raise SystemExit("--route must match the validated primary planner provider")
+    if configured_route not in {"local", "claude"}:
+        raise SystemExit(f"the live-arm ledger adapter does not support {configured_route}")
     if args.route == "local":
         if claude_primary:
             raise SystemExit("route local needs a profile whose primary planner is the local VLM")
@@ -635,7 +645,9 @@ async def run(args: argparse.Namespace) -> int:
     stop_reason: str | None = None
     # Measurement script: wrap the primary provider to record its calls, never replace logic.
     shared = Recorder(
-        runtime.planner._primary, max_response_bytes=planner_settings.max_response_bytes
+        runtime.planner._primary,
+        max_response_bytes=planner_settings.max_response_bytes,
+        max_calls=args.max_calls if allow_cloud else None,
     )
     runtime.planner._primary = shared
 
@@ -645,8 +657,7 @@ async def run(args: argparse.Namespace) -> int:
             if stop_reason is not None:
                 row["status"], row["reason"] = "not_run", stop_reason
                 return
-            before = ledger_counts(ledger_path, ledger_settings)
-            if args.route == "claude" and calls_used + 2 > args.max_calls:
+            if allow_cloud and len(shared.entries) + 2 > args.max_calls:
                 stop_reason = "claude call cap reached (one planner and one checker call per case)"
                 row["status"], row["reason"] = "not_run", stop_reason
                 return
@@ -697,8 +708,15 @@ async def run(args: argparse.Namespace) -> int:
                 max_uncovered_unit_fraction=planner_settings.max_uncovered_unit_fraction,
                 max_response_bytes=planner_settings.max_response_bytes,
             )
-            after = ledger_counts(ledger_path, ledger_settings)
-            row["claude_calls"] = sum(after.values()) - sum(before.values())
+            row["claude_calls"] = (
+                len(row["calls"])
+                if allow_cloud
+                else max(
+                    0,
+                    sum(ledger_counts(ledger_path, ledger_settings).values())
+                    - sum(report["ledger_counts_before"].values()),
+                )
+            )
             calls_used += row["claude_calls"]
             if args.route == "claude" and not (ledger_path is not None and ledger_path.exists()):
                 # A missing file reads as zero calls: stop instead of running uncounted.
@@ -750,7 +768,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--set-file", type=Path, required=True)
     parser.add_argument("--set-sha256", required=True)
     parser.add_argument("--arm", required=True, help="label recorded in the report, e.g. Q-A")
-    parser.add_argument("--route", choices=("local", "claude"), required=True)
+    parser.add_argument("--route", required=True, help="must match the profile's primary provider")
     parser.add_argument("--cases", nargs="+", help="case ids (required for route claude)")
     parser.add_argument("--max-calls", type=int, default=0, help="route claude: paid-call cap")
     parser.add_argument("--concurrency", type=int, required=True)
@@ -766,9 +784,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("route claude needs a positive --max-calls")
         if 2 * len(args.cases) > args.max_calls:
             parser.error("--max-calls must cover one planner and one checker call per case")
-        if args.concurrency != 1:
-            parser.error("route claude runs one case at a time")
-    elif args.max_calls:
+    elif args.route == "local" and args.max_calls:
         parser.error("route local makes no paid call; omit --max-calls")
     return asyncio.run(run(args))
 

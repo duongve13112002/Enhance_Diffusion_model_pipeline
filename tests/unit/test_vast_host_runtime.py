@@ -2000,6 +2000,7 @@ def _stop(alive_states: list[bool]) -> tuple[str, list[int], list[float]]:
         alive=alive,
         sleep=sleeps.append,
         killpg=lambda pid, sig: signals.append(sig),
+        poll_seconds=0.2,
     )
     return result, signals, sleeps
 
@@ -2021,7 +2022,9 @@ def test_stop_group_by_pid_leaves_a_gone_group_alone() -> None:
     result, signals, sleeps = _stop([False])
     assert result == "gone" and signals == [] and sleeps == []
     assert (
-        vast_host.stop_group_by_pid(1, grace_seconds=1.0, alive=lambda pid: True, killpg=None)
+        vast_host.stop_group_by_pid(
+            1, grace_seconds=1.0, alive=lambda pid: True, killpg=None, poll_seconds=0.2
+        )
         == "unsupported"
     )
 
@@ -2077,7 +2080,7 @@ def test_terminate_process_group_kills_a_term_ignoring_member_after_the_leader_e
     process, member = _spawn_group_with_stubborn_member(tmp_path)
     try:
         started = time.monotonic()
-        vast_host.terminate_process_group(process, grace_seconds=1.5)
+        vast_host.terminate_process_group(process, grace_seconds=1.5, poll_seconds=0.2)
         assert time.monotonic() - started < 20
         assert process.poll() is not None
         assert _member_gone(member), "the SIGTERM-ignoring member survived"
@@ -2098,6 +2101,7 @@ def test_stop_group_by_pid_kills_a_term_ignoring_member_after_the_leader_exits(
             process.pid,
             grace_seconds=1.5,
             alive=lambda pid: (process.poll(), vast_host._group_exists(pid))[1],
+            poll_seconds=0.2,
         )
         assert result == "killed"
         assert _member_gone(member), "the SIGTERM-ignoring member survived"

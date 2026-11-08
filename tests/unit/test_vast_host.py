@@ -1786,9 +1786,9 @@ def test_terminate_process_group_stops_a_sleeping_child() -> None:
         [sys.executable, "-c", "import time; time.sleep(60)"],
         start_new_session=True,
     )
-    vast_host.terminate_process_group(process, grace_seconds=10.0)
+    vast_host.terminate_process_group(process, grace_seconds=10.0, poll_seconds=0.2)
     assert process.poll() is not None
-    vast_host.terminate_process_group(process, grace_seconds=1.0)
+    vast_host.terminate_process_group(process, grace_seconds=1.0, poll_seconds=0.2)
 
 
 # --------------------------------------------------------------------------------------

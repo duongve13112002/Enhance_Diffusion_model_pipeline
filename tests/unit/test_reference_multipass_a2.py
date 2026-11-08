@@ -114,6 +114,7 @@ def test_pass_ids_are_stable_distinct_and_real_gemini_ledger_replay_refuses(
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
         for call_id in ids:
             reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, call_id)

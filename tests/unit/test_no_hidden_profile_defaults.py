@@ -71,6 +71,7 @@ OVERRIDES: tuple[tuple[type[BaseModel], str, object], ...] = (
     (LocalEditorSettings, "inference_steps", 7),
     (LocalEditorSettings, "guidance_scale", 3.5),
     (LocalEditorSettings, "request_deadline_seconds", 450.0),
+    (LocalEditorSettings, "worker_memory_poll_seconds", 0.037),
 )
 
 

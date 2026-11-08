@@ -23,7 +23,7 @@ from tests.support.source_root import source_root
 
 REGISTRY = Path(__file__).resolve().parents[1] / "fixtures" / "config_default_registry.json"
 SCHEMA = "config-default-registry-v1"
-CLASSES = frozenset({"protocol-bound", "artifact-bound", "safety-bound", "defect"})
+CLASSES = frozenset({"protocol-bound", "artifact-bound", "safety-bound", "test-only", "defect"})
 MIN_REASON_LENGTH = 40
 # Lower in the change that moves a default into the profiles; a rise means a new hidden default:
 # make the field required instead.

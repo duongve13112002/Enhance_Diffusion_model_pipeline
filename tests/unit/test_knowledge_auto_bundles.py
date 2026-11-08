@@ -579,7 +579,12 @@ def test_plural_and_tone_placement_are_residuals_uni_03_uni_04() -> None:
 
 def test_script_family_edges_are_pinned() -> None:
     assert letter_script_families("cảnh sát giao thông") == {"LATIN"}
-    assert letter_script_families("警察 けいさつ ケイサツ 경찰") == {"HAN"}
+    assert letter_script_families("警察 けいさつ ケイサツ 경찰") == {
+        "HANI",
+        "HIRAGANA",
+        "KATAKANA",
+        "HANGUL",
+    }
     # Fullwidth letters survive NFC (no NFKC folding) but still count as Latin.
     fullwidth = normalize_ingress_text("\uff30\uff2f\uff2c\uff29\uff23\uff25", field="keyword")
     assert fullwidth != "police"
@@ -597,16 +602,16 @@ def test_script_family_edges_are_pinned() -> None:
     assert letter_script_families("\U00017000a") == {"TANGUT", "LATIN"}
     # Residual: Latin beside Japanese stays mixed (UTS #39 "Highly Restrictive" would
     # allow it; that is a PM proposal, not this contract).
-    assert letter_script_families("tシャツ") == {"HAN", "LATIN"}
+    assert letter_script_families("tシャツ") == {"KATAKANA", "LATIN"}
 
 
 @pytest.mark.parametrize(
     ("keyword", "families"),
     [
         # Common or Inherited letters whose Script_Extensions name one family.
-        ("コーヒー", {"HAN"}),  # katakana with the prolonged sound mark
-        ("ビール", {"HAN"}),
-        ("ひらがなー", {"HAN"}),  # hiragana with U+30FC
+        ("コーヒー", {"KATAKANA"}),  # katakana with the prolonged sound mark
+        ("ビール", {"KATAKANA"}),
+        ("ひらがなー", {"HIRAGANA"}),  # hiragana with U+30FC
         # Neutral Common letters: ordinal indicators and the script-small l.
         ("1\u00aa edici\u00f3n", {"LATIN"}),
         ("3\u00ba andar", {"LATIN"}),
@@ -1764,7 +1769,7 @@ def test_bundle_revalidation_refuses_entries_their_rights_class_does_not_permit(
     "update",
     [
         {
-            "lexical_form": "exact_folded_vi_v1",
+            "lexical_form": "exact_folded_unicode_v2",
             "lexical_column_weights": {"exact": 1.0, "folded": 1.0},
         },
         {"lexical_column_weights": {"exact": 2.0}},
@@ -1782,7 +1787,7 @@ def test_threshold_digest_binds_lexical_form_weights_and_class_uses(
 @pytest.mark.parametrize(
     "update",
     [
-        {"lexical_form": "exact_folded_vi_v1"},
+        {"lexical_form": "exact_folded_unicode_v2"},
         {"lexical_column_weights": {"exact": 0.0}},
         {"lexical_column_weights": {"exact": float("nan")}},
         {"lexical_column_weights": {"exact": 1.0, "folded": 1.0}},

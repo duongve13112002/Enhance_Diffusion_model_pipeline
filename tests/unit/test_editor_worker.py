@@ -165,6 +165,7 @@ def _launch(**overrides: object) -> str:
         "max_batch_size": 1,
         "startup_timeout_seconds": 1.0,
         "request_timeout_seconds": 1.0,
+        "memory_poll_seconds": 0.2,
         "shutdown_seconds": 1.0,
         "kill_seconds": 1.0,
         "cpu_threads": 1,

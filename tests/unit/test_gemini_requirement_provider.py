@@ -36,6 +36,7 @@ async def test_planner_wrapper_drains_settlement_before_repeated_cancellation(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     original_settle = ledger._settle_sync
     settlement_started = threading.Event()
@@ -93,6 +94,7 @@ async def test_gemini_fallback_claims_and_settles_shared_planner_ledger(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     delegate = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     provider = GeminiLedgerPlannerProvider(
@@ -137,6 +139,7 @@ async def test_gemini_planner_failure_is_settled_without_a_second_transport(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     delegate = ScriptedProvider(
         PlannerProviderKind.GEMINI,
@@ -174,6 +177,7 @@ async def test_gemini_planner_retries_only_explicit_safe_provider_failures(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     delegate = ScriptedProvider(
         PlannerProviderKind.GEMINI,
@@ -225,6 +229,7 @@ async def test_gemini_planner_does_not_retry_ambiguous_deadline(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     delegate = ScriptedProvider(
         PlannerProviderKind.GEMINI,
@@ -275,6 +280,7 @@ async def test_gemini_planner_ignores_retry_safe_flag_for_provider_failure(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     delegate = ScriptedProvider(
         PlannerProviderKind.GEMINI,
@@ -326,6 +332,7 @@ async def test_gemini_accounting_adapter_rejects_non_fallback_attempt(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     delegate = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     provider = GeminiLedgerPlannerProvider(
@@ -363,6 +370,7 @@ def test_gemini_accounting_adapter_rejects_wrong_provider_kind(project_tmp: Path
                 sqlite_policy=TEST_SQLITE_POLICY,
                 image_edit_limit=5,
                 planner_limit=6,
+                busy_timeout_ms=5_000,
             ),
             position="fallback",
         )

@@ -300,7 +300,7 @@ def score(gold_document: dict[str, Any], run_document: dict[str, Any]) -> dict[s
                 raise ValueError(f"invalid ledger status for {case_id}")
             if not isinstance(issues, list) or any(not isinstance(code, str) for code in issues):
                 raise ValueError(f"invalid issue codes for {case_id}")
-            if type(repair) is not bool or type(limit) is not int or not 1 <= limit <= 64:
+            if type(repair) is not bool or type(limit) is not int or limit < 1:
                 raise ValueError(f"invalid repair or excerpt limit for {case_id}")
             actual = _validate_actual(case, row)
         matched, extra = _match(gold, actual)

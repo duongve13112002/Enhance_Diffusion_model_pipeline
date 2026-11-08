@@ -407,12 +407,19 @@ class Sam3ExternalClient:
             assert step.url is not None
             outcome: AttemptOutcome = "ambiguous"
             retry_after: str | None = None
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                run.finish(step.url, "not_sent", None)
+                run.close()
+                raise Sam3ClientError(
+                    "service_unavailable", "SAM request deadline expired before dispatch."
+                )
             try:
                 response = self._transport.post(
                     url=f"{step.url}/segment",
                     headers=headers,
                     files=files,
-                    timeout_seconds=min(call_timeout, max(deadline - self._clock(), 0.001)),
+                    timeout_seconds=min(call_timeout, remaining),
                     max_response_bytes=self.config.max_response_bytes,
                 )
             except Sam3ClientError as error:

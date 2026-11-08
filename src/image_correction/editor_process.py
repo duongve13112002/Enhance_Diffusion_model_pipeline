@@ -103,6 +103,7 @@ class EditorProcessConfig:
     # Spawn-to-ready budget; ``request_timeout_seconds`` then bounds ready-to-result.
     startup_timeout_seconds: float
     request_timeout_seconds: float
+    memory_poll_seconds: float
     shutdown_seconds: float
     kill_seconds: float
     cpu_threads: int
@@ -156,6 +157,7 @@ class EditorProcessConfig:
         for time_value in (
             self.startup_timeout_seconds,
             self.request_timeout_seconds,
+            self.memory_poll_seconds,
             self.shutdown_seconds,
             self.kill_seconds,
         ):
@@ -870,7 +872,7 @@ class EditorProcessAdapter:
                     remaining_seconds = limit - time.monotonic()
                     if remaining_seconds <= 0:
                         return False
-                    event.wait(min(0.2, remaining_seconds))
+                    event.wait(min(self.config.memory_poll_seconds, remaining_seconds))
                     if not event.is_set():
                         try:
                             self._enforce_process_memory()
@@ -1016,6 +1018,7 @@ class EditorProcessAdapter:
             "max_batch_size": self.config.max_batch_size,
             "startup_timeout_seconds": self.config.startup_timeout_seconds,
             "request_timeout_seconds": self.config.request_timeout_seconds,
+            "memory_poll_seconds": self.config.memory_poll_seconds,
             "shutdown_seconds": self.config.shutdown_seconds,
             "kill_seconds": self.config.kill_seconds,
             "cpu_threads": self.config.cpu_threads,

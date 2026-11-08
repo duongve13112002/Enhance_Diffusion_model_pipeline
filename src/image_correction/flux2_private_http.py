@@ -492,6 +492,8 @@ IMPLEMENTATION_FILES = (
     "knowledge_text_projection.py",
     "sqlite_driver.py",
     "knowledge_unicode.py",
+    "unicode_folding.py",
+    "unicode_word_breaks.py",
     "llama_build.py",
     "managed_embeddings.py",
     "openai_embeddings.py",

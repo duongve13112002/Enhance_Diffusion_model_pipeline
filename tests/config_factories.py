@@ -40,6 +40,7 @@ from image_correction.editor_package_identity import (
     EditorPackageIdentity,
     configured_package_identity,
 )
+from image_correction.editor_process import EditorProcessConfig
 from image_correction.editor_safetensors import (
     SAFETENSORS_PROVIDER_ID,
     SAFETENSORS_RUNTIME_REVISION,
@@ -291,6 +292,10 @@ def make_editor_external_client_config(**kwargs: Any) -> EditorExternalClientCon
             },
         )
     )
+
+
+def make_editor_process_config(**kwargs: Any) -> EditorProcessConfig:
+    return EditorProcessConfig(**_filled(kwargs, {"memory_poll_seconds": 0.2}))
 
 
 def make_editor_service_config(**kwargs: Any) -> EditorServiceConfig:

@@ -21,44 +21,19 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final, Literal, get_args
+from typing import Final
 
 from image_correction.editor_contracts import MAX_REFERENCE_SUBJECT
 from image_correction.knowledge_auto_bundles import letter_script_families
-from image_correction.knowledge_unicode import is_default_ignorable
+from image_correction.knowledge_unicode import (
+    SCRIPT_ALIASES,
+    canonical_script,
+    is_default_ignorable,
+)
 
-# Safety-bound allowlist (R3-FIX-282 F2): letter-script families the local embedding
-# tokenizers cover (docs/note/N083). Any other family is unsupported.
-KeywordScript = Literal[
-    "latin",
-    "han",
-    "cyrillic",
-    "greek",
-    "arabic",
-    "hebrew",
-    "devanagari",
-    "bengali",
-    "tamil",
-    "thai",
-    "malayalam",
-    "telugu",
-    "gujarati",
-    "kannada",
-    "georgian",
-    "ethiopic",
-    "khmer",
-    "sinhala",
-    "lao",
-    "myanmar",
-    "armenian",
-    "gurmukhi",
-]
-KEYWORD_SCRIPTS: Final = frozenset(get_args(KeywordScript))
-# Protocol-bound: the knowledge-table family name of each admitted script ("LAOO" is the
-# table's name for Lao).
-_FAMILY_SCRIPT: Final = {
-    ("LAOO" if script == "lao" else script.upper()): script for script in KEYWORD_SCRIPTS
-}
+# Unicode aliases validate the configured script names; source selects no language family.
+KeywordScript = str
+KEYWORD_SCRIPTS: Final = frozenset(SCRIPT_ALIASES)
 
 # Protocol-bound refusal codes: each makes the keyword ``query_unsupported``.
 CONTROL_CHARACTER: Final = "control_character"
@@ -94,7 +69,10 @@ class KeywordGate:
             raise ValueError("max_characters must be a positive integer")
         if not isinstance(self.scripts, frozenset) or not self.scripts:
             raise ValueError("scripts must be a non-empty frozenset")
-        if not self.scripts <= KEYWORD_SCRIPTS:
+        if any(
+            not isinstance(script, str) or canonical_script(script) is None
+            for script in self.scripts
+        ):
             raise ValueError("scripts must name admitted keyword scripts only")
 
 
@@ -121,8 +99,8 @@ def _script_refusal(text: str, scripts: frozenset[str]) -> str | None:
         return SCRIPT_MIXED
     if len(families) != 1:
         return SCRIPT_UNSUPPORTED
-    script = _FAMILY_SCRIPT.get(next(iter(families)))
-    if script is None or script not in scripts:
+    script = next(iter(families))
+    if script not in {canonical_script(name) for name in scripts}:
         return SCRIPT_UNSUPPORTED
     return None
 

@@ -910,7 +910,7 @@ def _manual_lock(lock_path: Path, clock: _ManualClock) -> InterProcessArtifactLo
         lock_path,
         timeout_seconds=0.0,
         stale_after_seconds=3.0,
-        poll_interval_seconds=0.01,
+        poll_interval_seconds=1.0,
         monotonic=clock,
     )
     # The test drives each heartbeat tick itself instead of a background thread.
@@ -1099,7 +1099,7 @@ def test_lock_still_held_reports_loss_without_raising(
         assert lock.lost
 
 
-@pytest.mark.parametrize("stale_after_seconds", [0.0, 0.01, 0.029])
+@pytest.mark.parametrize("stale_after_seconds", [0.0, 0.005, 0.01])
 def test_lock_rejects_a_stale_age_without_a_positive_refresh_budget(
     project_tmp: Path,
     stale_after_seconds: float,
@@ -1124,7 +1124,7 @@ def test_lock_rejects_a_stale_age_without_a_positive_refresh_budget(
     minimum = InterProcessArtifactLock(
         lock_path,
         timeout_seconds=0.0,
-        stale_after_seconds=InterProcessArtifactLock.MIN_STALE_AFTER_SECONDS,
+        stale_after_seconds=0.011,
         poll_interval_seconds=0.01,
     )
     assert minimum._refresh_budget > 0

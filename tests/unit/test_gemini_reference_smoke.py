@@ -477,6 +477,7 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     for index in range(6):
         reservation = await ledger.reserve(GeminiCallRole.REFERENCE_EVIDENCE, f"probe-{index}")
@@ -494,6 +495,7 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
     inactive = GeminiCallLedger(
         project_root,
@@ -501,6 +503,7 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
         inactive.limit_for(GeminiCallRole.REFERENCE_EVIDENCE)
@@ -681,6 +684,7 @@ async def test_transport_failure_stops_without_retry_and_does_not_qualify(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     with pytest.raises(ValueError, match="prohibits transport retries"):
         GeminiEditorAdapter(
@@ -1114,6 +1118,7 @@ async def test_restart_refuses_switched_deleted_replaced_or_reset_ledger(
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
     elif damage == "delete":
         ledger_path.unlink()
@@ -1126,6 +1131,7 @@ async def test_restart_refuses_switched_deleted_replaced_or_reset_ledger(
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
     else:
         with closing(sqlite3.connect(ledger_path)) as connection, connection:
@@ -1764,6 +1770,7 @@ async def forge_same_instance_ledger(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     edit_ledger(target, "UPDATE gemini_call_ledger_meta SET store_instance_id = ?", (instance,))
     forged = GeminiCallLedger(
@@ -1775,6 +1782,7 @@ async def forge_same_instance_ledger(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     for logical in logical_ids:
         reservation = await forged.reserve(GeminiCallRole.REFERENCE_EVIDENCE, logical)

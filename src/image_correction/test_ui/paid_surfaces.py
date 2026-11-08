@@ -16,8 +16,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from image_correction.config import CLOUD_PLANNER_MEMBERS
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
+from image_correction.config import PlannerChainMember
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 
 
 class PaidSurfaceUnreadableError(Exception):
@@ -27,7 +27,12 @@ class PaidSurfaceUnreadableError(Exception):
 
 
 def _on(block: Any) -> bool:
-    return block is not None and getattr(block, "enabled", False) is True
+    if block is None:
+        return False
+    enabled = block.enabled
+    if type(enabled) is not bool:
+        raise ValueError("unreadable enabled flag")
+    return enabled
 
 
 def runtime_paid_providers(settings: Any, *, cloud_requested: bool) -> frozenset[str]:
@@ -71,23 +76,28 @@ def _providers(settings: Any, cloud_requested: bool) -> frozenset[str]:
             )
             if cloud_requested and any(item.enabled is True for item in gated):
                 found.add(PROVIDER_CLAUDE)
-    if _on(getattr(settings, "gemini_vlm", None)):
+    if _on(settings.gemini_vlm):
         found.add(PROVIDER_GEMINI)
-    if _on(getattr(settings, "vlm_diagnostic", None)):
+    if _on(settings.vlm_diagnostic):
         found.add(PROVIDER_GEMINI)
     if settings.enabled_gemini_generators():
         found.add(PROVIDER_GEMINI)
-    planner = getattr(settings, "requirement_planner", None)
+    planner = settings.requirement_planner
     if planner is not None:
         if _on(planner.gemini_fallback):
             found.add(PROVIDER_GEMINI)
         for entry in planner.chain:
+            if not isinstance(entry, PlannerChainMember):
+                raise ValueError("planner chain entry was not validated")
+            provider = entry.provider_id
             if entry.member == "claude_escalation":
                 # The escalation member answers only a run that asked for cloud.
                 if cloud_requested:
-                    found.add(PROVIDER_CLAUDE)
-            elif entry.member in CLOUD_PLANNER_MEMBERS:
-                found.add(PROVIDER_GEMINI if entry.member == "gemini" else PROVIDER_CLAUDE)
-    if cloud_requested and _on(getattr(settings.editor, "gemini", None)):
+                    found.add(provider)
+            elif provider != PROVIDER_LOCAL:
+                found.add(provider)
+    # Read the section even for a local request: a malformed runtime is never classified free.
+    gemini_editor = settings.editor.gemini
+    if cloud_requested and _on(gemini_editor):
         found.add(PROVIDER_GEMINI)
     return frozenset(found)

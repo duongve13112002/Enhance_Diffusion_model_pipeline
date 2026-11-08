@@ -1,10 +1,11 @@
 """Reconstruct historical payloads by removing only approved queue configuration leaves."""
 
+from tests.support.hardcode_profile_history import without_worker_memory_poll
 from tests.support.qualification import TEST_FIXTURE_PLAN
 
 
 def without_fixture_plan(payload):
-    """Undo the approved fixture/reader leaves only for historical identity assertions."""
+    """Undo approved fixture/reader/poll leaves only for historical identity assertions."""
     assert payload["qualification"].pop("fixture_plan") == TEST_FIXTURE_PLAN.model_dump(mode="json")
     fields = payload.get("requirement_planner", {}).get("language_fields")
     if fields is not None:
@@ -18,7 +19,7 @@ def without_fixture_plan(payload):
             "timeout_seconds",
             "max_calls",
         }
-    return payload
+    return without_worker_memory_poll(payload)
 
 
 def without_fixture_plan_bytes(data):

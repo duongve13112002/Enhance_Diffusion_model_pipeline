@@ -20,7 +20,7 @@ import yaml
 from hypothesis import given
 from hypothesis import strategies as st
 
-from image_correction.config import ConfigurationError, load_runtime_settings
+from image_correction.config import ConfigurationError, PlannerChainMember, load_runtime_settings
 from image_correction.judging_report import report_digest
 from image_correction.paths import ProjectPaths
 from image_correction.test_ui.documents import encode_document, has_lone_surrogate
@@ -482,7 +482,10 @@ def test_each_always_on_surface_is_derived_without_a_cloud_request() -> None:
     ) == {"gemini"}
     chain = SimpleNamespace(
         gemini_fallback=None,
-        chain=[SimpleNamespace(member="claude"), SimpleNamespace(member="gemini")],
+        chain=[
+            PlannerChainMember.model_validate({"member": "claude"}),
+            PlannerChainMember.model_validate({"member": "gemini"}),
+        ],
     )
     assert runtime_paid_providers(
         fake_runtime(requirement_planner=chain), cloud_requested=False
@@ -498,7 +501,7 @@ def test_the_request_gated_surfaces_are_derived_only_when_cloud_is_requested() -
     editor = fake_runtime(editor=SimpleNamespace(gemini=_switch(True)))
     assert runtime_paid_providers(editor, cloud_requested=False) == frozenset()
     assert runtime_paid_providers(editor, cloud_requested=True) == {"gemini"}
-    chain = [SimpleNamespace(member="claude_escalation")]
+    chain = [PlannerChainMember.model_validate({"member": "claude_escalation"})]
     member = SimpleNamespace(gemini_fallback=None, chain=chain)
     gated = fake_runtime(requirement_planner=member)
     assert runtime_paid_providers(gated, cloud_requested=False) == frozenset()

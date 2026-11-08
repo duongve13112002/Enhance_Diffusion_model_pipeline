@@ -308,7 +308,7 @@ def test_the_probe_refuses_a_cap_below_the_item_count_and_a_path_outside_the_roo
     def arguments(max_calls: int, out: str, revision: str = "FOLD_ORDER_CHECK_V02") -> list[str]:
         return [
             "--profile", "p.yaml", "--project-root", str(root), "--probe-file", "probe.json",
-            "--probe-sha256", PROBE_SHA256, "--max-calls", str(max_calls),
+            "--route", "claude", "--probe-sha256", PROBE_SHA256, "--max-calls", str(max_calls),
             "--out", out, "--revision", revision,
         ]  # fmt: skip
 
@@ -335,7 +335,7 @@ def test_the_probe_refuses_a_cap_below_the_item_count_and_a_path_outside_the_roo
 def route_arguments(root: Path, *extra: str) -> list[str]:
     return [
         "--profile", "configs/p.yaml", "--project-root", str(root), "--probe-file", "probe.json",
-        "--probe-sha256", PROBE_SHA256, "--max-calls", "3", "--out", "out",
+        "--route", "claude", "--probe-sha256", PROBE_SHA256, "--max-calls", "3", "--out", "out",
         "--revision", "FOLD_ORDER_CHECK_V03", "--only-ids", "D01,D02,D03", *extra,
     ]  # fmt: skip
 
@@ -343,7 +343,7 @@ def route_arguments(root: Path, *extra: str) -> list[str]:
 def test_the_ledger_is_never_an_argument_and_an_unknown_route_is_refused() -> None:
     common = [
         *("--profile", "p", "--project-root", ".", "--probe-file", "f", "--max-calls", "1"),
-        *("--probe-sha256", "x", "--out", "o", "--revision", "r"),
+        *("--route", "claude", "--probe-sha256", "x", "--out", "o", "--revision", "r"),
     ]
     for ledger_flag in ("--claude-ledger", "--ledger"):  # the profile names the file (R1)
         with pytest.raises(SystemExit) as named:
@@ -576,7 +576,7 @@ def test_a_fixture_outside_the_committed_list_is_refused_before_any_profile_is_r
     sha = hashlib.sha256(edited).hexdigest()
     arguments = [
         *("--profile", "p.yaml", "--project-root", str(root), "--probe-file", "probe.json"),
-        *("--probe-sha256", sha, "--max-calls", "20", "--out", "o"),
+        *("--route", "claude", "--probe-sha256", sha, "--max-calls", "20", "--out", "o"),
         *("--revision", "FOLD_ORDER_CHECK_V02"),
     ]
     with pytest.raises(SystemExit, match="not in the committed pre-registration list"):

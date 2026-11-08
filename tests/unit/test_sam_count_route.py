@@ -732,7 +732,7 @@ def test_a_sam_route_names_its_rule_concept_and_no_single_reader() -> None:
     assert sam["max_count"] == 32 and sam["attention_backend"]
     assert sam["concept"]["prompt_revision"] == "SAM_CONCEPT_EN_V01"
     assert sam["concept"]["translator"]["verification"]["provider_id"] == "local"
-    assert sam["concept"]["copy_guard"] == {"rule": "entity_copy_v2", "max_distance": 1}
+    assert sam["concept"]["copy_guard"] == {"rule": "entity_copy_v3", "max_distance": 1}
     # No single verifier reader: F4 holds a sam reading to the route's SAM identity instead.
     with pytest.raises(CountQualificationError, match="no single reader"):
         reader_identity(route)
@@ -991,7 +991,9 @@ def test_the_script_runs_the_sam_route_with_its_concurrency(
     argv = ["--project-root", str(project_tmp), "run", "--config", "configs/sam-qual.yaml"]
     argv += ["--route", "sam", "--set", "data/set.json", "--output", REPORT, "--confirm-live"]
     argv += ["--preflight-profile", DOUBLE_PROFILE]
-    assert script.main(argv) == 2
+    with pytest.raises(SystemExit) as missing:
+        script.main(argv)
+    assert missing.value.code == 2
     assert "--concurrency" in capsys.readouterr().err and sam.requests == []
     assert script.main([*argv, "--concurrency", "2"]) == 0
     capsys.readouterr()

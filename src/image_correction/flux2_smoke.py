@@ -386,9 +386,7 @@ class SubprocessFlux2QualificationRunner:
             self.close()
         after = _gpu_sample(self.plan.backend)
         samples.append(after)
-        deadline = time.monotonic() + min(
-            10.0, self.process.shutdown_seconds + self.process.kill_seconds
-        )
+        deadline = time.monotonic() + self.process.shutdown_seconds + self.process.kill_seconds
         while (
             not _resources_returned(
                 baseline,
@@ -527,9 +525,7 @@ class SubprocessFlux2QualificationRunner:
             self._reap_active_child()
         after = _gpu_sample(self.plan.backend)
         samples.append(after)
-        deadline = time.monotonic() + min(
-            10.0, self.process.shutdown_seconds + self.process.kill_seconds
-        )
+        deadline = time.monotonic() + self.process.shutdown_seconds + self.process.kill_seconds
         while (
             not _resources_returned(
                 baseline,
@@ -1001,6 +997,7 @@ def _process_config(
         max_batch_size=2,
         startup_timeout_seconds=cast(float, raw.worker_startup_timeout_seconds),
         request_timeout_seconds=cast(float, raw.request_deadline_seconds),
+        memory_poll_seconds=cast(float, raw.worker_memory_poll_seconds),
         shutdown_seconds=cast(float, raw.worker_shutdown_seconds),
         kill_seconds=cast(float, raw.worker_kill_seconds),
         cpu_threads=cast(int, raw.worker_cpu_threads),

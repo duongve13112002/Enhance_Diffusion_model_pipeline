@@ -387,6 +387,8 @@ IMPLEMENTATION_FILES = (
     "knowledge_text_projection.py",
     "sqlite_driver.py",
     "knowledge_unicode.py",
+    "unicode_folding.py",
+    "unicode_word_breaks.py",
     "linux_process_ownership.py",
     "llama_build.py",
     "local_editor.py",

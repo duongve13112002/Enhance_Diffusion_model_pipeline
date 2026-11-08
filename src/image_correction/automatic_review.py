@@ -260,43 +260,6 @@ def automatic_grant_expiry(destination_expiry: datetime | None, deadline_at: dat
     return min(destination_expiry, deadline_at)
 
 
-# Safety-bound, defence in depth behind the ASCII allowlist of ``is_reserved_reviewer_id``
-# (a non-ASCII identity is reserved before the skeleton is built): the Latin lookalikes of
-# the letters in the reserved namespace (``automatic-mode``, ``auto-``) from other
-# scripts, a bounded subset of the Unicode confusables data (UTS #39) that NFKC/NFKD does
-# not already fold. Code points, not literals, so no lookalike character sits in the source.
-_CONFUSABLE_CODE_POINTS: Final[tuple[tuple[int, str], ...]] = (
-    # Cyrillic a, ie, o, es, byelorussian-ukrainian i, komi de
-    (0x0430, "a"),
-    (0x0435, "e"),
-    (0x043E, "o"),
-    (0x0441, "c"),
-    (0x0456, "i"),
-    (0x0501, "d"),
-    # Greek alpha, omicron, iota, upsilon
-    (0x03B1, "a"),
-    (0x03BF, "o"),
-    (0x03B9, "i"),
-    (0x03C5, "u"),
-    # Armenian seh, oh
-    (0x057D, "u"),
-    (0x0585, "o"),
-    # Latin small capitals and variants
-    (0x1D00, "a"),
-    (0x1D04, "c"),
-    (0x1D05, "d"),
-    (0x1D07, "e"),
-    (0x1D0D, "m"),
-    (0x1D0F, "o"),
-    (0x1D1B, "t"),
-    (0x1D1C, "u"),
-    (0x026A, "i"),
-    (0x0251, "a"),
-    (0x0131, "i"),
-)
-_CONFUSABLE_LETTERS: Final[Mapping[str, str]] = {
-    chr(code): letter for code, letter in _CONFUSABLE_CODE_POINTS
-}
 # Safety-bound: character categories that render as nothing or combine with a neighbour.
 _INVISIBLE_CATEGORIES: Final = frozenset({"Cf", "Cc", "Cs", "Co", "Cn", "Mn", "Me"})
 _DASH_CATEGORY: Final = "Pd"
@@ -321,7 +284,7 @@ def _reserved_skeleton(value: str) -> str:
         if category == _DASH_CATEGORY or char == _MINUS_SIGN:
             kept.append("-")
         else:
-            kept.append(_CONFUSABLE_LETTERS.get(char, char))
+            kept.append(char)
     return "".join(kept).strip()
 
 

@@ -3694,10 +3694,13 @@ class _Sampler:
         gpu_ids: tuple[int, ...],
         owned_ids: Callable[[], tuple[int, ...]],
         interval_seconds: float,
+        *,
+        stop_timeout_seconds: float,
     ) -> None:
         self._gpu_ids = gpu_ids
         self._owned_ids = owned_ids
         self._interval = interval_seconds
+        self._stop_timeout = stop_timeout_seconds
         self._stop = threading.Event()
         self._cpu = _HostCpu()
         self.gpu_peak_mib: dict[int, int] = {}
@@ -3716,7 +3719,11 @@ class _Sampler:
 
     def stop(self) -> None:
         self._stop.set()
-        self._thread.join(timeout=bounded_wait(max(10.0, 4 * self._interval)))
+        self._thread.join(timeout=bounded_wait(self._stop_timeout))
+        if self._thread.is_alive():
+            raise ImagesEditQualificationError(
+                "resource sampler exceeded its configured teardown budget"
+            )
 
     def _run(self) -> None:
         while not self._stop.wait(bounded_wait(self._interval)):
@@ -4093,7 +4100,12 @@ def run_images_edit_qualification(
             )
             process = linux_process
             owned_ids = linux_process.process_ids
-        owned_sampler = sampler = _Sampler(plan.gpu_ids, owned_ids, plan.probe.poll_seconds)
+        owned_sampler = sampler = _Sampler(
+            plan.gpu_ids,
+            owned_ids,
+            plan.probe.poll_seconds,
+            stop_timeout_seconds=plan.teardown_timeout_seconds,
+        )
         sampler.start()
         owned_process = process
 

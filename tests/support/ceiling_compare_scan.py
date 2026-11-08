@@ -28,6 +28,8 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
+from tests.support.runtime_scan_scope import relative_name, source_files
+
 ORDER_OPS = (ast.Lt, ast.LtE, ast.Gt, ast.GtE)
 STRUCTURAL_INTS = frozenset({0, 1, -1, 2})
 STRUCTURAL_FLOATS = frozenset({0.0, 1.0, -1.0})
@@ -85,11 +87,6 @@ def is_limit(value: int | float) -> bool:
     if isinstance(value, float):
         return value not in STRUCTURAL_FLOATS
     return value not in STRUCTURAL_INTS
-
-
-def source_files(source: Path) -> list[Path]:
-    package = source / "image_correction"
-    return sorted(path for path in package.rglob("*.py") if "__pycache__" not in path.parts)
 
 
 def is_constant_name(name: str) -> bool:
@@ -176,18 +173,26 @@ def scan_module(
     found: list[str] = []
     named: dict[str, str] = {}
     for node in ast.walk(ast.parse(text, filename=filename)):
-        if not isinstance(node, ast.Compare):
+        clamp = (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name | ast.Attribute)
+            and (node.func.id if isinstance(node.func, ast.Name) else node.func.attr)
+            in {"min", "max"}
+            and len(node.args) > 1
+        )
+        if isinstance(node, ast.Compare) and all(isinstance(op, ORDER_OPS) for op in node.ops):
+            parts = (node.left, *node.comparators)
+        elif clamp and isinstance(node, ast.Call):
+            parts = tuple(node.args)
+        else:
             continue
-        if not all(isinstance(op, ORDER_OPS) for op in node.ops):
-            continue
-        parts = (node.left, *node.comparators)
         values = [numeric_value(part) for part in parts]
-        if any(value is not None and is_limit(value) for value in values):
+        if any(value is not None and (clamp or is_limit(value)) for value in values):
             found.append(ast.unparse(node))
         for part in parts:
             for name in _mentioned_names(part):
                 known = table.get(name)
-                if known and any(is_limit(value) for value in known):
+                if known and (clamp or any(is_limit(value) for value in known)):
                     named.setdefault(name, named_site(name, known))
     return [*found, *named.values()]
 
@@ -206,6 +211,6 @@ def scan_modules(modules: Iterable[tuple[str, str]]) -> Counter[tuple[str, str]]
 
 def scan(source: Path) -> Counter[tuple[str, str]]:
     return scan_modules(
-        (path.relative_to(source).as_posix(), path.read_text(encoding="utf-8"))
+        (relative_name(path, source), path.read_text(encoding="utf-8"))
         for path in source_files(source)
     )

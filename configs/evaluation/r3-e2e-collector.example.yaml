@@ -1,3 +1,4 @@
+confidence_alpha: 0.05
 # Evaluation tools only: not a RuntimeSettings service profile.
 collector:
   commons_endpoint: https://commons.wikimedia.org/w/api.php
@@ -74,6 +75,7 @@ hard_cases:
   references_per_prompt: 2
 
 add_review:
+  false_pass_target_rate: 0.05
   manifest_file: data/private/r3-e2e/add-cases.json
   page_directory: data/private/r3-e2e/add-review-page
   binding_directory: data/private/r3-e2e/add-display-bindings

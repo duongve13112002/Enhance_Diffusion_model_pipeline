@@ -1,9 +1,9 @@
-"""AST scan for natural-language word tables in ``src/image_correction`` (T-LANG-MODEL-FIRST).
+"""AST scan for linguistic tables in application and operator modules.
 
-A table is a module-level assignment whose value holds at least ``MIN_ENTRIES`` alphabetic string
-entries (``a|b|c`` regex alternations count per branch; prose longer than 40 characters with spaces
-is skipped). The scan is deliberately generous: it also finds identifier and schema-key sets, which
-the registry classes as non-language, so a list cannot escape it by looking like one.
+Literal collections count from their first alphabetic entry, including single characters.
+``maketrans`` is scanned in every scope. Other module/class assignments retain the broad
+word-table heuristic (regex alternations count per branch; long prose is skipped). The registry
+distinguishes wire keys from linguistic rules; size or short spellings never exempt a table.
 """
 
 from __future__ import annotations
@@ -13,7 +13,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-WORD = re.compile(r"[^\W\d_]{2,}", re.UNICODE)
+from tests.support.runtime_scan_scope import source_files
+
+WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
 MIN_ENTRIES = 8
 PROSE_LENGTH = 40
 
@@ -41,18 +43,74 @@ def _entries(node: ast.AST) -> int:
     return count
 
 
-def scan_language_tables(root: Path) -> list[FoundTable]:
+def scan_module(text: str, filename: str) -> list[FoundTable]:
     found: list[FoundTable] = []
-    for path in sorted((root / "src" / "image_correction").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in tree.body:
+    registered_translations: set[int] = set()
+    tree = ast.parse(text, filename=filename)
+
+    def collect(body: list[ast.stmt], scope: str = "", in_function: bool = False) -> None:
+        for node in body:
+            if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+                collect(
+                    node.body,
+                    f"{scope}{node.name}.",
+                    in_function or isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef),
+                )
+                continue
             if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+                collect(
+                    [child for child in ast.iter_child_nodes(node) if isinstance(child, ast.stmt)],
+                    scope,
+                    in_function,
+                )
                 continue
             entries = _entries(node.value)
-            if entries < MIN_ENTRIES:
+            children = tuple(ast.walk(node.value))
+            translation = any(
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and child.func.attr == "maketrans"
+                for child in children
+            )
+            if translation:
+                registered_translations.update(
+                    id(child)
+                    for child in children
+                    if isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Attribute)
+                    and child.func.attr == "maketrans"
+                )
+                entries = max(entries, 1)
+            collection = any(
+                isinstance(child, ast.Set | ast.List | ast.Tuple | ast.Dict) for child in children
+            )
+            if not entries or (in_function and not translation):
+                continue
+            if entries < MIN_ENTRIES and not collection and not translation:
                 continue
             target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            found.append(FoundTable(filename, scope + ast.unparse(target), entries))
+
+    collect(tree.body)
+    inline = 0
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "maketrans"
+            and id(node) not in registered_translations
+        ):
+            inline += 1
             found.append(
-                FoundTable(path.relative_to(root).as_posix(), getattr(target, "id", "?"), entries)
+                FoundTable(filename, f"<inline-maketrans-{inline}>", max(_entries(node), 1))
             )
+    return found
+
+
+def scan_language_tables(root: Path) -> list[FoundTable]:
+    found: list[FoundTable] = []
+    for path in source_files(root / "src"):
+        found.extend(
+            scan_module(path.read_text(encoding="utf-8"), path.relative_to(root).as_posix())
+        )
     return found

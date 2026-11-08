@@ -75,7 +75,7 @@ def _accepted(decision: ConceptDecision) -> list[str]:
 
 # RRF fusion
 
-channel_names = st.sampled_from(("dense", "exact_folded_vi_v1", "trigram_folded"))
+channel_names = st.sampled_from(("dense", "exact_folded_unicode_v2", "trigram_folded"))
 rankings = st.dictionaries(
     channel_names,
     st.lists(st.sampled_from((*_IDS, "banh_bot_loc", "ho_guom")), unique=True, max_size=6),
@@ -139,9 +139,9 @@ def test_rrf_promotion_never_lowers_a_score(
 
 def test_rrf_breaks_ties_by_id_and_accepts_an_empty_channel() -> None:
     fused = rrf_fuse(
-        {"dense": ["b", "a"], "trigram_folded": ["a", "b"], "exact_folded_vi_v1": []},
+        {"dense": ["b", "a"], "trigram_folded": ["a", "b"], "exact_folded_unicode_v2": []},
         k=60,
-        channel_weights={"dense": 1.0, "trigram_folded": 1.0, "exact_folded_vi_v1": 2.0},
+        channel_weights={"dense": 1.0, "trigram_folded": 1.0, "exact_folded_unicode_v2": 2.0},
     )
     assert [record for record, _ in fused] == ["a", "b"]
     assert fused[0][1] == fused[1][1]
@@ -369,9 +369,9 @@ def test_whole_prompt_is_read_only_when_no_word_window_claims() -> None:
 
 def test_dense_and_reranker_accept_without_a_lexical_hit() -> None:
     fused = rrf_fuse(
-        {"dense": ["pho_bo", "ao_dai"], "exact_folded_vi_v1": []},
+        {"dense": ["pho_bo", "ao_dai"], "exact_folded_unicode_v2": []},
         k=60,
-        channel_weights={"dense": 1.0, "exact_folded_vi_v1": 1.0},
+        channel_weights={"dense": 1.0, "exact_folded_unicode_v2": 1.0},
     )
     candidates = [_candidate(concept, 0.9 if concept == "pho_bo" else 0.1) for concept, _ in fused]
     assert _accepted(_decide(_window(0, 6, *candidates))) == ["pho_bo"]

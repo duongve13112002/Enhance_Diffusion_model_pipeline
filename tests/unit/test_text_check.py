@@ -219,10 +219,18 @@ def test_a_mark_is_dropped_only_after_a_latin_base_letter() -> None:
 
 @pytest.mark.parametrize(
     ("expected", "read"),
-    [("ที่", "ที"), ("ที", "ที่"), ("कु", "क"), ("कि", "कु"), ("й", "и"), ("ά", "α")],
+    [("ที่", "ที"), ("ที", "ที่"), ("कु", "क"), ("कि", "कु")],
 )
 def test_a_mark_error_outside_latin_still_fails_in_lenient_mode(expected: str, read: str) -> None:
     assert status((present(expected),), read)[0] == "mismatch"
+
+
+@pytest.mark.parametrize(("expected", "read"), [("й", "и"), ("ά", "α")])
+def test_composed_marks_follow_the_same_unicode_rule_in_every_script(
+    expected: str, read: str
+) -> None:
+    assert status((present(expected),), read)[0] == "matched"
+    assert status((present(expected),), read, mode="strict")[0] == "mismatch"
 
 
 def test_the_same_non_latin_text_still_matches_and_latin_marks_still_fold() -> None:
@@ -941,14 +949,9 @@ def test_property_a_strict_match_is_always_a_lenient_match(text: str, form: Form
 @settings(max_examples=examples(200))
 @given(TEXTS)
 def test_property_the_lenient_key_holds_no_dropped_character(text: str) -> None:
-    latin_base = False
     for char in lenient_key(text):
         category = unicodedata.category(char)
         assert not char.isspace() and category != "Cf" and category[0] not in "ZP"
-        if category == "Mn":
-            assert not latin_base
-        else:
-            latin_base = unicodedata.name(char, "").startswith("LATIN ")
 
 
 Outcome = st.sampled_from(["match", "mismatch", "failed", "truncated"])

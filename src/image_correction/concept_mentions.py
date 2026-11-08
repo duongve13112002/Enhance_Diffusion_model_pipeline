@@ -30,7 +30,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from image_correction.knowledge_unicode import is_default_ignorable, letter_script_family
+from image_correction.knowledge_unicode import is_default_ignorable
+from image_correction.unicode_folding import fold_composed_letters
+from image_correction.unicode_word_breaks import is_character_window_letter
 
 WindowKind = Literal["words", "characters", "whole"]
 
@@ -52,24 +54,6 @@ _CLAUSE_DELIMITERS: Final = frozenset(
     "\N{LEFT WHITE CORNER BRACKET}\N{RIGHT WHITE CORNER BRACKET}"
     "\N{HORIZONTAL ELLIPSIS}"
 )
-# Protocol-bound (research row R9): Unicode character-name prefixes of the scripts written
-# without word spaces. Names are stable under the Unicode name stability policy; the
-# standard library has no Script property. Hangul is spaced and is read as words.
-_UNSPACED_NAME_PREFIXES: Final = (
-    "CJK UNIFIED IDEOGRAPH",
-    "CJK COMPATIBILITY IDEOGRAPH",
-    "IDEOGRAPHIC ITERATION MARK",
-    "HIRAGANA",
-    "KATAKANA",
-    "HALFWIDTH KATAKANA",
-    "BOPOMOFO",
-    "THAI ",
-    "LAO ",
-    "KHMER ",
-    "MYANMAR ",
-)
-# Letters with no canonical decomposition that the trigram fold maps explicitly.
-_FOLD_LETTERS: Final = str.maketrans({"\N{LATIN SMALL LETTER D WITH STROKE}": "d"})
 
 
 @dataclass(frozen=True)
@@ -130,23 +114,13 @@ def normalize_query(value: str) -> NormalizedQuery:
 
 
 def trigram_fold(value: str) -> str:
-    """Case-folded NFC text without the combining marks of Latin letters; ``đ``→``d``."""
+    """Unicode composed-letter fold with independent vowel/tone marks retained."""
 
-    decomposed = unicodedata.normalize("NFD", value.casefold().translate(_FOLD_LETTERS))
-    kept: list[str] = []
-    latin_base = False
-    for character in decomposed:
-        if unicodedata.category(character).startswith("M"):
-            if not latin_base:
-                kept.append(character)
-            continue
-        latin_base = character.isalpha() and letter_script_family(character) == "LATIN"
-        kept.append(character)
-    return unicodedata.normalize("NFC", "".join(kept))
+    return fold_composed_letters(value)
 
 
 def _unspaced(character: str) -> bool:
-    return unicodedata.name(character, "").startswith(_UNSPACED_NAME_PREFIXES)
+    return is_character_window_letter(character)
 
 
 def _clauses(text: str) -> list[tuple[int, int]]:

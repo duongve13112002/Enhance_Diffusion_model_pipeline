@@ -109,7 +109,12 @@ def test_add_verifier_rejects_changed_display_pixels(tmp_path):
     Image.new("RGB", (8, 8), "green").save(output / "assets/add_000_candidate.png")
     with pytest.raises(ValueError):
         a.verify_add_reviews(
-            tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
+            tmp_path,
+            manifest,
+            export,
+            binding_dir=manifest.parent / "add-display-bindings",
+            confidence_alpha=0.05,
+            false_pass_target_rate=0.05,
         )
 
 
@@ -416,7 +421,14 @@ def test_add_display_and_original_drift(tmp_path, field, location):
     manifest, export, _, _ = add_fixture(tmp_path)
     binding_dir = manifest.parent / "add-display-bindings"
     assert (
-        a.verify_add_reviews(tmp_path, manifest, export, binding_dir=binding_dir)["human_correct"]
+        a.verify_add_reviews(
+            tmp_path,
+            manifest,
+            export,
+            binding_dir=binding_dir,
+            confidence_alpha=0.05,
+            false_pass_target_rate=0.05,
+        )["human_correct"]
         == 1
     )
     path = manifest.parent / (
@@ -424,7 +436,14 @@ def test_add_display_and_original_drift(tmp_path, field, location):
     )
     Image.new("RGB", (8, 8), "green").save(path)
     with pytest.raises(ValueError, match="pixel_hash"):
-        a.verify_add_reviews(tmp_path, manifest, export, binding_dir=binding_dir)
+        a.verify_add_reviews(
+            tmp_path,
+            manifest,
+            export,
+            binding_dir=binding_dir,
+            confidence_alpha=0.05,
+            false_pass_target_rate=0.05,
+        )
 
 
 @pytest.mark.parametrize(
@@ -472,7 +491,12 @@ def test_binding_configuration_missing_override_and_overlap(tmp_path):
     export.write_text(json.dumps(rows), encoding="utf-8")
     assert (
         a.verify_add_reviews(
-            tmp_path, manifest, export, binding_dir=tmp_path / cfg.add_review.binding_directory
+            tmp_path,
+            manifest,
+            export,
+            binding_dir=tmp_path / cfg.add_review.binding_directory,
+            confidence_alpha=0.05,
+            false_pass_target_rate=0.05,
         )["human_correct"]
         == 1
     )
@@ -564,7 +588,15 @@ def test_integrated_display_binding_drift(tmp_path, field, location):
     rows[0]["binding_id"] = receipt["binding_id"]
     export.write_text(json.dumps(rows), encoding="utf-8")
     assert (
-        a.verify_add_reviews(tmp_path, manifest, export, binding_dir=bindings)["human_correct"] == 1
+        a.verify_add_reviews(
+            tmp_path,
+            manifest,
+            export,
+            binding_dir=bindings,
+            confidence_alpha=0.05,
+            false_pass_target_rate=0.05,
+        )["human_correct"]
+        == 1
     )
     asset = (
         manifest.parent / f"{field}.png"
@@ -573,7 +605,14 @@ def test_integrated_display_binding_drift(tmp_path, field, location):
     )
     Image.new("RGB", (8, 8), "green").save(asset)
     with pytest.raises(ValueError, match="pixel_hash"):
-        a.verify_add_reviews(tmp_path, manifest, export, binding_dir=bindings)
+        a.verify_add_reviews(
+            tmp_path,
+            manifest,
+            export,
+            binding_dir=bindings,
+            confidence_alpha=0.05,
+            false_pass_target_rate=0.05,
+        )
 
 
 def test_label_anonymous_ids_and_private_join(tmp_path):
@@ -608,7 +647,7 @@ def test_label_anonymous_ids_and_private_join(tmp_path):
     ratings = tmp_path / "ratings.json"
     ratings.write_text(json.dumps(export), encoding="utf-8")
     result, _ = u.unblind_and_evaluate(
-        ratings, key_path, registry, root_dir=tmp_path, evaluation_config=cfg
+        ratings, key_path, registry, root_dir=tmp_path, evaluation_config=cfg, confidence_alpha=0.05
     )
     assert result["cases"][0]["case_id"] == "private-model-case"
     assert key["hidden_arm_identity"]["private-model-case"]["model"] == "PrivateModel"
@@ -638,7 +677,14 @@ def test_display_binding_tamper_refuses(tmp_path, fault):
         receipt["cases"]["add_001"]["case_id"] = "different-private-case"
         path.write_text(json.dumps(receipt), encoding="utf-8")
     with pytest.raises((ValueError, OSError)):
-        a.verify_add_reviews(tmp_path, manifest, export, binding_dir=directory)
+        a.verify_add_reviews(
+            tmp_path,
+            manifest,
+            export,
+            binding_dir=directory,
+            confidence_alpha=0.05,
+            false_pass_target_rate=0.05,
+        )
 
 
 def test_page_version_cannot_carry_provenance(tmp_path):

@@ -25,7 +25,11 @@ from image_correction.generation_keyword_gate import (
 )
 from image_correction.generation_keywords import extract_generation_keywords
 from image_correction.generation_retrieval import build_generation_keyword_set, keyword_gate
-from image_correction.knowledge_unicode import letter_script_family
+from image_correction.knowledge_unicode import (
+    SCRIPT_ALIASES,
+    canonical_script,
+    letter_script_family,
+)
 from tests.unit.test_generation_retrieval import PLANNER, retrieval_settings
 
 ALL = KeywordGate(max_characters=128, scripts=frozenset(KEYWORD_SCRIPTS))
@@ -38,9 +42,9 @@ def _refused(text: str, scripts: frozenset[str] | None = None) -> str | None:
 
 
 def test_the_allowlist_is_the_documented_family_set() -> None:
-    assert len(KEYWORD_SCRIPTS) == 22
+    assert frozenset(SCRIPT_ALIASES) == KEYWORD_SCRIPTS
     assert {"latin", "han", "cyrillic", "lao", "gurmukhi"} <= KEYWORD_SCRIPTS
-    assert "cherokee" not in KEYWORD_SCRIPTS
+    assert "cherokee" in KEYWORD_SCRIPTS
 
 
 @pytest.mark.parametrize(
@@ -54,8 +58,8 @@ def test_the_allowlist_is_the_documented_family_set() -> None:
         ("বিড়াল", "bengali"),
         ("பூனை", "tamil"),
         ("แมว", "thai"),
-        ("ねこ", "han"),
-        ("고양이", "han"),
+        ("ねこ", "hiragana"),
+        ("고양이", "hangul"),
         ("熊猫", "han"),
         ("კატა", "georgian"),
         ("ድመት", "ethiopic"),
@@ -75,8 +79,9 @@ def test_a_configured_script_is_admitted_and_an_unconfigured_one_refused(
 
 
 @pytest.mark.parametrize("text", ["ᏣᎳᎩ", "ⵜⴰⵎⴰⵣⵉⵖⵜ", "ꆈꌠ"])
-def test_a_family_outside_the_allowlist_is_unsupported_with_every_script(text: str) -> None:
-    assert _refused(text) == SCRIPT_UNSUPPORTED
+def test_unicode_families_are_supported_only_when_configured(text: str) -> None:
+    assert _refused(text) is None
+    assert _refused(text, frozenset({"latin"})) == SCRIPT_UNSUPPORTED
 
 
 @pytest.mark.parametrize(
@@ -137,8 +142,7 @@ def test_property_an_admitted_keyword_holds_one_configured_family(text: str) -> 
     for scripts in (frozenset({"cyrillic"}), frozenset({"han", "thai"}), ALL.scripts):
         refusal = _refused(text, scripts)
         (family,) = families if len(families) == 1 else (None,)
-        script = None if family is None else "lao" if family == "LAOO" else family.lower()
-        configured = script in scripts
+        configured = family is not None and family in {canonical_script(name) for name in scripts}
         # Admission needs one configured family; a script refusal never hits one.
         if refusal is None:
             assert configured

@@ -1525,6 +1525,12 @@ _PROMPT_TEXT_HOLD = {
 # (``mode: off``, ``timeout_seconds: 60.0`` in every committed profile) the same way: excluded
 # here, pinned per stack by test_the_fold_check_of_every_shipped_stack_is_off below.
 _CAPTURE_LEAF = {
+    # Historical stack pins predate the required editor polling leaf; current identity
+    # coverage is proved separately by test_hardcode_profile_migration.
+    "editor": {
+        "local": {"worker_memory_poll_seconds"},
+        "local_services": {"__all__": {"worker_memory_poll_seconds"}},
+    },
     "requirement_planner": {
         "schema_failure_capture",
         "audit_provider_id",

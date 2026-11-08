@@ -370,6 +370,7 @@ def test_unblind_seed_mismatch_fails(tmp_path: Path) -> None:
             blinding_key_path=key_path,
             prompts_path=env["prompts_file"],
             root_dir=env["root_dir"],
+            confidence_alpha=0.05,
         )
 
 
@@ -436,6 +437,7 @@ def test_unblind_missing_case_fails(tmp_path: Path) -> None:
             blinding_key_path=key_path,
             prompts_path=env["prompts_file"],
             root_dir=env["root_dir"],
+            confidence_alpha=0.05,
         )
 
 
@@ -558,13 +560,14 @@ def test_unblind_metric_calculation(tmp_path: Path) -> None:
         output_json_path=out_json,
         output_report_path=out_rep,
         root_dir=env["root_dir"],
+        confidence_alpha=0.05,
     )
 
     metrics = unblinded_data["metrics"]
     assert metrics["r_usable_e2e"]["k"] == 40
     assert metrics["r_usable_e2e"]["n"] == 50
     assert math.isclose(metrics["r_usable_e2e"]["observed_rate"], 0.80, abs_tol=1e-5)
-    assert math.isclose(metrics["r_usable_e2e"]["cp_lower_bound_95"], 0.684404, abs_tol=1e-4)
+    assert math.isclose(metrics["r_usable_e2e"]["cp_lower_bound"], 0.684404, abs_tol=1e-4)
     assert metrics["r_usable_e2e"]["passed"] is True
     assert "End-to-End Usable Rate" in report_md
 
@@ -658,6 +661,7 @@ def test_unblind_invalid_enum_fails(tmp_path: Path) -> None:
             blinding_key_path=key_path,
             prompts_path=env["prompts_file"],
             root_dir=env["root_dir"],
+            confidence_alpha=0.05,
         )
 
 
@@ -730,6 +734,7 @@ def test_unblind_csv_export_format(tmp_path: Path) -> None:
         blinding_key_path=key_path,
         prompts_path=env["prompts_file"],
         root_dir=env["root_dir"],
+        confidence_alpha=0.05,
     )
 
     assert len(unblinded_data["cases"]) == 50
@@ -824,6 +829,7 @@ def test_unblind_requirement_count_mismatch_fails(tmp_path: Path) -> None:
             blinding_key_path=key_path,
             prompts_path=env["prompts_file"],
             root_dir=env["root_dir"],
+            confidence_alpha=0.05,
         )
 
     # Also test compute_protocol_metrics directly with mismatched unblinded cases
@@ -851,35 +857,35 @@ def test_unblind_requirement_count_mismatch_fails(tmp_path: Path) -> None:
         IncompleteEvaluationError,
         match=re.escape("Case 'e2e-001' generation requirement count mismatch: expected 3, got 2."),
     ):
-        compute_protocol_metrics(unblinded_cases, prompts_data)
+        compute_protocol_metrics(unblinded_cases, prompts_data, confidence_alpha=0.05)
 
 
 def test_clopper_pearson_validation() -> None:
     """Test parameter validation in clopper_pearson_lower_bound."""
     # n <= 0 raises ValueError
     with pytest.raises(ValueError, match="Sample size n must be positive"):
-        clopper_pearson_lower_bound(k=5, n=0)
+        clopper_pearson_lower_bound(k=5, n=0, alpha=0.05)
 
     with pytest.raises(ValueError, match="Sample size n must be positive"):
-        clopper_pearson_lower_bound(k=5, n=-10)
+        clopper_pearson_lower_bound(k=5, n=-10, alpha=0.05)
 
     # k < 0 raises ValueError
     with pytest.raises(ValueError, match="Successes k must be in range"):
-        clopper_pearson_lower_bound(k=-1, n=50)
+        clopper_pearson_lower_bound(k=-1, n=50, alpha=0.05)
 
     with pytest.raises(ValueError, match="Successes k must be in range"):
-        clopper_pearson_lower_bound(k=-0.25, n=50)
+        clopper_pearson_lower_bound(k=-0.25, n=50, alpha=0.05)
 
     # k > n raises ValueError
     with pytest.raises(ValueError, match="Successes k must be in range"):
-        clopper_pearson_lower_bound(k=51, n=50)
+        clopper_pearson_lower_bound(k=51, n=50, alpha=0.05)
 
     with pytest.raises(ValueError, match="Successes k must be in range"):
-        clopper_pearson_lower_bound(k=50.1, n=50)
+        clopper_pearson_lower_bound(k=50.1, n=50, alpha=0.05)
 
     # k == 0 boundary
-    assert clopper_pearson_lower_bound(k=0, n=50) == 0.0
-    assert clopper_pearson_lower_bound(k=0.0, n=50) == 0.0
+    assert clopper_pearson_lower_bound(k=0, n=50, alpha=0.05) == 0.0
+    assert clopper_pearson_lower_bound(k=0.0, n=50, alpha=0.05) == 0.0
 
     # k == n boundary
     assert math.isclose(
@@ -952,7 +958,7 @@ def _mixed_cases() -> tuple[list[dict], list[dict]]:
 
 def test_mixed_protocol_metrics() -> None:
     cases, prompts = _mixed_cases()
-    metrics = compute_protocol_metrics(cases, prompts)
+    metrics = compute_protocol_metrics(cases, prompts, confidence_alpha=0.05)
     expected = {
         "m_req_sat": (9.5, 12),
         "r_repair": (2, 3),
@@ -967,12 +973,12 @@ def test_mixed_protocol_metrics() -> None:
         row = metrics[name]
         assert (row["k"], row["n"]) == (k, n)
         assert row["observed_rate"] == pytest.approx(k / n)
-        assert row["cp_lower_bound_95"] == pytest.approx(clopper_pearson_lower_bound(k, n))
+        assert row["cp_lower_bound"] == pytest.approx(clopper_pearson_lower_bound(k, n, alpha=0.05))
         assert "target_cp" not in row
     assert metrics["delta_y"]["observed_rate"] == 0
     assert metrics["delta_y"]["target"] is None
     cases[0]["ratings_corr"]["usable"] = "unusable"
-    metrics = compute_protocol_metrics(cases, prompts)
+    metrics = compute_protocol_metrics(cases, prompts, confidence_alpha=0.05)
     assert metrics["delta_y"]["observed_rate"] == -0.25
     assert metrics["delta_y"]["passed"] is None
     assert metrics["delta_y"]["status"] == "info"
@@ -990,12 +996,12 @@ def test_empty_denominators_not_evaluable(population: str) -> None:
     else:
         for c in cases:
             c["ratings_gen"] = _rating(["violated"] * 3)
-    metrics = compute_protocol_metrics(cases, prompts)
+    metrics = compute_protocol_metrics(cases, prompts, confidence_alpha=0.05)
     zeros = [row for row in metrics.values() if row["n"] == 0]
     assert zeros
     for row in zeros:
         assert row["observed_rate"] is None
-        assert row["cp_lower_bound_95"] is None
+        assert row["cp_lower_bound"] is None
         assert row["passed"] is None
         assert row["status"] == "not_evaluable"
     report = _unblind_mod.generate_markdown_report(metrics, "test", 5, "v2", "now")
@@ -1111,7 +1117,7 @@ def test_page_version_from_key(join_bundle: tuple) -> None:
     path = env["root_dir"] / "ratings.json"
     path.write_text(json.dumps(export), encoding="utf-8")
     data, _ = unblind_and_evaluate(
-        path, env["key_path"], env["prompts_file"], root_dir=env["root_dir"]
+        path, env["key_path"], env["prompts_file"], root_dir=env["root_dir"], confidence_alpha=0.05
     )
     assert data["metadata"]["page_version"] == "2.3"
     for version in ("1.0.0", "", None):
@@ -1424,7 +1430,7 @@ def test_unblind_path_overrides_and_refusals(join_bundle: tuple, argument: str) 
     }
     kwargs[argument] = "" if argument == "root_dir" else root.parent / "outside"
     with pytest.raises(_unblind_mod.PathContainmentError):
-        unblind_and_evaluate(**kwargs)
+        unblind_and_evaluate(**kwargs, confidence_alpha=0.05)
     assert not (root / "custom.json").exists()
     assert not (root / "custom.md").exists()
 
@@ -1440,7 +1446,9 @@ def test_unblind_all_path_overrides(join_bundle: tuple) -> None:
     prompts.write_text(env["prompts_file"].read_text(encoding="utf-8"), encoding="utf-8")
     output = root / "override-results.json"
     report = root / "override-report.md"
-    data, text = unblind_and_evaluate(ratings, key, prompts, output, report, root)
+    data, text = unblind_and_evaluate(
+        ratings, key, prompts, output, report, root, confidence_alpha=0.05
+    )
     assert json.loads(output.read_text(encoding="utf-8")) == data
     assert report.read_text(encoding="utf-8") == text
 
@@ -1468,7 +1476,7 @@ def test_direct_metrics_validate_all_rows(field: str) -> None:
     cases.append(dict(cases[0]))
     cases[0][field] = _rating(["bad"])
     with pytest.raises(ValidationError, match="Duplicate"):
-        compute_protocol_metrics(cases, prompts)
+        compute_protocol_metrics(cases, prompts, confidence_alpha=0.05)
 
 
 def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
@@ -1573,12 +1581,24 @@ def test_output_targets_are_create_only(join_bundle: tuple) -> None:
     target.write_text("keep", encoding="utf-8")
     with pytest.raises(ValidationError, match="overwrite"):
         unblind_and_evaluate(
-            ratings, env["key_path"], env["prompts_file"], target, root / "report.md", root
+            ratings,
+            env["key_path"],
+            env["prompts_file"],
+            target,
+            root / "report.md",
+            root,
+            confidence_alpha=0.05,
         )
     assert target.read_text(encoding="utf-8") == "keep"
     with pytest.raises(ValidationError, match="overwrite"):
         unblind_and_evaluate(
-            ratings, env["key_path"], env["prompts_file"], root / "same", root / "same", root
+            ratings,
+            env["key_path"],
+            env["prompts_file"],
+            root / "same",
+            root / "same",
+            root,
+            confidence_alpha=0.05,
         )
 
 

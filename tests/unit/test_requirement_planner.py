@@ -601,6 +601,7 @@ async def test_request_consent_controls_durable_gemini_reservation(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     fallback = GeminiLedgerPlannerProvider(
         provider=provider, call_ledger=ledger, position="fallback"

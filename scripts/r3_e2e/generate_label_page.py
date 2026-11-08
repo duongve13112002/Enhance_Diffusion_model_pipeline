@@ -1772,7 +1772,7 @@ def main() -> None:
     parser.add_argument(
         "--root-dir",
         type=str,
-        default=".",
+        required=True,
         help="Configured root boundary directory for path containment check.",
     )
 

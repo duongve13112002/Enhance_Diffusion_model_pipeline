@@ -700,10 +700,10 @@ async def test_a_persisted_v2_manifest_stops_startup_with_the_rebuild_step(
     [
         (
             {
-                "lexical_form": "exact_folded_vi_v1",
+                "lexical_form": "exact_folded_unicode_v2",
                 "lexical_column_weights": {"exact": 2.0, "folded": 1.0},
             },
-            "knowledge.index.lexical_form is exact_folded_vi_v1",
+            "knowledge.index.lexical_form is exact_folded_unicode_v2",
         ),
         (
             {"rights_class_uses": {"rnd_noncommercial": frozenset()}},
@@ -1061,14 +1061,14 @@ def test_lexical_and_rights_class_overrides_reach_the_retrieval_settings(
 ) -> None:
     payload = _dev_payload(project_root)
     _index_payload(payload).update(
-        lexical_form="exact_folded_vi_v1",
+        lexical_form="exact_folded_unicode_v2",
         lexical_column_weights={"exact": 3.0, "folded": 0.5},
         rights_class_uses={"lab_only": ["text_index", "local_vlm"], "rnd_noncommercial": []},
     )
     runtime = assemble_knowledge_runtime_settings(
         resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
     )
-    assert runtime.retrieval.lexical_form == "exact_folded_vi_v1"
+    assert runtime.retrieval.lexical_form == "exact_folded_unicode_v2"
     assert runtime.retrieval.lexical_column_weights == {"exact": 3.0, "folded": 0.5}
     assert runtime.retrieval.rights_class_uses == {
         "lab_only": frozenset({RightsClassUse.TEXT_INDEX, RightsClassUse.LOCAL_VLM}),
@@ -1095,7 +1095,7 @@ def test_config_refuses_a_missing_lexical_or_rights_class_field(
         {"lexical_column_weights": {"exact": 0.0}},
         {"lexical_column_weights": {"exact": float("inf")}},
         {"lexical_column_weights": {}},
-        {"lexical_form": "exact_folded_vi_v1", "lexical_column_weights": {"exact": 1.0}},
+        {"lexical_form": "exact_folded_unicode_v2", "lexical_column_weights": {"exact": 1.0}},
         {"rights_class_uses": None},
         {"rights_class_uses": {"rnd_noncommercial": ["gemini"]}},
         {"rights_class_uses": {"rnd_noncommercial": ["publish", "publish"]}},
