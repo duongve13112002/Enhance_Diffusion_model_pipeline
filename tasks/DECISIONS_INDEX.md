@@ -140,6 +140,9 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 614 | 2026-11-08 | No admin; CLI trust by write boundary. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 615 | 2026-11-08 | One more agy round. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 616 | 2026-11-08 | "5 nha ... tiết kiệm usage nhưng tối đa chất lượng code": 613 confirmed (5 busy, same as the caption project); fill idle slots only with work that raises code quality (scouts, reviews), never filler. | applied: docs/shared/AGENT_PEER_RULES.md | ops |
+| 617 | 2026-11-08 | "1 B": generation transfer phrases use store-level pre-stamping: Reader 2 certifies each curator phrase once at store freeze; runtime checks the receipt offline with zero calls; a stale phrase is dropped; a reader-policy mismatch is a setup error. | applied: pending | LMF |
+| 618 | 2026-11-08 | "2 ok nha tui cho hẳn 3 vòng nha": agy creation-time job association is its own task with a pre-mortem; agy work (v7 and that task) gets up to 3 fix rounds from now (extends 615). | applied: pending | ops |
+| 619 | 2026-11-08 | "3 ok nha": every curator transfer phrase (allowed and prohibited) goes through Reader 2; no complete bound receipt = phrase dropped; the receipt writer is the store record; no word or number checker. | applied: pending | LMF |
 | 610 | 2026-11-08 | Claude as needed. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 609 | 2026-11-08 | LMF-CAPS one review; parallel LMF queue; agy parity finished. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | LMF |
 | 608 | 2026-11-08 | "Ok": ACL option A, root and `.tmp` keep their flags; worktree reset only; agy parity keeps both reviews. | applied: pending | ops |
