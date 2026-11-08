@@ -415,21 +415,27 @@ class WindowsJob:
     def close(self) -> None:
         if self.monitor is not None and self.monitor.is_alive():
             raise TreeError("cannot close a job with a live witness collector")
-        failed = False
+        first_error: BaseException | None = None
         for identity, value in list(self.members.items()):
-            if self.kernel.CloseHandle(value):
+            try:
+                if not self.kernel.CloseHandle(value):
+                    raise TreeError("CloseHandle failed")
                 del self.members[identity]
-            else:
-                failed = True
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
         for name in ("handle", "port"):
             value = getattr(self, name)
             if value:
-                if self.kernel.CloseHandle(value):
+                try:
+                    if not self.kernel.CloseHandle(value):
+                        raise TreeError("CloseHandle failed")
                     setattr(self, name, None)
-                else:
-                    failed = True
-        if failed:
-            raise TreeError("CloseHandle failed")
+                except BaseException as exc:
+                    if first_error is None:
+                        first_error = exc
+        if first_error is not None:
+            raise first_error
 
 
 class PosixGroup:
@@ -456,9 +462,8 @@ class PosixGroup:
         self.closed = True  # Only the ownership token exists; no native handle.
 
 
-# An unverified tree's job handle remains host-owned until launcher exit. The
-# durable receipt and worktree lease survive; kernel kill-on-close is a fallback,
-# never evidence permitting an ACL reset.
+# Unfinished exit proof or cleanup retains host ownership, receipt and lease.
+# Kernel kill-on-close is a fallback, never evidence permitting an ACL reset.
 PENDING: dict[str, Any] = {}
 
 
@@ -502,7 +507,8 @@ class OwnedTree:
         self.assigned = False
         self.released = False
         self.resumed = False
-        self.empty = False
+        self.empty = False  # Cleanup authority, including handles and receipt, is complete.
+        self.exit_verified = False  # Process-exit fact survives a later cleanup failure.
         self.exit_error: BaseException | None = None
         self.receipt = owner_dir / (uuid.uuid4().hex + ".tree-owner.json")
 
@@ -516,6 +522,7 @@ class OwnedTree:
             "created": self.created,
             "platform": self.platform,
             "state": state,
+            "process_exit_verified": self.exit_verified,
             "stop_error": self.worker.get("tree_stop_error"),
         }
         self.receipt.write_text(json.dumps(body, allow_nan=False), encoding="utf8", newline="\n")
@@ -588,16 +595,17 @@ class OwnedTree:
     def finish(
         self, timeout_seconds: float, poll_milliseconds: int | None, natural_exit: bool
     ) -> bool:
-        """Reap all owned members; return whether descendants outlived a normal parent."""
-        if self.empty:
-            return False
+        """Prove exit and finish cleanup; report descendants outliving a normal parent."""
         if self.exit_error is not None:
             raise TreeError(
                 "previous owned-tree exit proof failed; ownership retained"
             ) from self.exit_error
+        if self.empty:
+            return False
         if self.platform != "win32":
             if self.proc is None:
                 self.empty = True  # Refused before spawn, not a group-emptiness inference.
+                self.exit_verified = True
                 self.worker["_owned_process_exit"] = True
             else:
                 pending = str(self.receipt)
@@ -634,18 +642,22 @@ class OwnedTree:
                     self.group.drain(deadline)
                 else:
                     wait_empty(self.group, deadline, poll_milliseconds)
-            self.empty = True
-            self.worker["_owned_process_exit"] = True
+            self.exit_verified = True
             if self.group is not None:
                 self.group.close()
             self.record("closed")
             self.receipt.unlink()
             PENDING.pop(pending)
+            self.empty = True
+            # This historical marker grants cleanup/release authority to callers.
+            self.worker["_owned_process_exit"] = True
             return bool(natural_exit and remaining_members)
         except BaseException as exit_error:
             self.exit_error = exit_error
+            self.worker["_owned_process_exit"] = False
+            self.worker["tree_stop_error"] = type(exit_error).__name__
             if (
-                not self.empty
+                not self.exit_verified
                 and self.group is not None
                 and self.assigned
                 and not termination_attempted
@@ -656,15 +668,20 @@ class OwnedTree:
                 try:
                     self.group.terminate(deadline)
                 except Exception as stop_error:
-                    self.worker["tree_stop_error"] = type(stop_error).__name__
+                    exit_error.add_note("secondary stop failure: " + type(stop_error).__name__)
             if self.group is not None:
                 try:
                     self.group.stop_monitor(deadline)
                 except BaseException as monitor_error:
-                    self.worker["tree_stop_error"] = type(monitor_error).__name__
-            self.worker["tree_unverified"] = not self.empty
+                    exit_error.add_note(
+                        "secondary collector failure: " + type(monitor_error).__name__
+                    )
+            self.worker["tree_unverified"] = True
             self.worker["tree_owner"] = pending
-            self.record("exit-unverified" if not self.empty else "close-failed")
+            try:
+                self.record("close-failed" if self.exit_verified else "exit-unverified")
+            except BaseException as record_error:
+                exit_error.add_note("secondary receipt failure: " + type(record_error).__name__)
             raise
 
 
@@ -678,13 +695,15 @@ class CommandOwner:
     def __init__(self, cwd: str):
         self.worker = {"cwd": cwd}
         self.empty = False
+        self.exit_verified = False
+        self.exit_error: BaseException | None = None
         self.group = WindowsJob()
         self.proc: Any = None
         self.assigned = False
 
 
 def pending_for(cwd: Path) -> bool:
-    """Unknown helper authority retains every affected worktree's lease."""
+    """Unfinished owned cleanup retains every affected worktree's lease."""
     target = cwd.resolve()
     for owner in PENDING.values():
         authority = Path(owner.worker["cwd"]).resolve()
@@ -763,21 +782,38 @@ def run(
             if owner.proc is not None:
                 owner.proc.wait(timeout=max(0, deadline - time.monotonic()))
             owner.group.drain(deadline)
+            owner.exit_verified = True
+            first_error: BaseException | None = None
             if owner.proc is not None:
                 if communication_started and not communication_complete:
                     # Join CPython's pipe readers after stopping every writer.
-                    owner.proc.communicate(timeout=max(0, deadline - time.monotonic()))
+                    try:
+                        owner.proc.communicate(timeout=max(0, deadline - time.monotonic()))
+                    except BaseException as exc:
+                        first_error = exc
                 for name in ("stdin", "stdout", "stderr"):
                     stream = getattr(owner.proc, name, None)
                     if stream is not None:
-                        stream.close()
-            owner.empty = True
-            owner.group.close()
+                        try:
+                            stream.close()
+                        except BaseException as exc:
+                            if first_error is None:
+                                first_error = exc
+            try:
+                owner.group.close()
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+            if first_error is not None:
+                raise first_error
             PENDING.pop(token)
-        except BaseException:
+            owner.empty = True
+        except BaseException as exit_error:
             owner.empty = False
+            owner.exit_error = exit_error
+            owner.worker["tree_stop_error"] = type(exit_error).__name__
             try:
                 owner.group.stop_monitor(deadline)
             except BaseException as monitor_error:
-                owner.worker["tree_stop_error"] = type(monitor_error).__name__
+                exit_error.add_note("secondary collector failure: " + type(monitor_error).__name__)
             raise  # Keep handles/ownership; no caller may attest descendant exit.

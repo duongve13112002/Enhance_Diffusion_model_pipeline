@@ -1437,7 +1437,14 @@ def launch_windows_process(
         update_entry(
             name,
             worker["session_id"],
-            {"status": f"error {type(exc).__name__}"},
+            {
+                "status": f"error {type(exc).__name__}",
+                **{
+                    key: worker[key]
+                    for key in ("tree_owner", "tree_unverified", "tree_stop_error")
+                    if key in worker
+                },
+            },
             drop=(*PROCESS_KEYS, "tree_owner", "tree_unverified", "tree_stop_error")
             if worker.get("_owned_process_exit") is True
             else (),
@@ -1526,7 +1533,14 @@ def launch_agy_process(
         update_entry(
             name,
             worker["session_id"],
-            {"status": f"error {type(exc).__name__}"},
+            {
+                "status": f"error {type(exc).__name__}",
+                **{
+                    key: worker[key]
+                    for key in ("tree_owner", "tree_unverified", "tree_stop_error")
+                    if key in worker
+                },
+            },
             drop=PROCESS_KEYS if worker.get("_owned_process_exit") is True else (),
         )
         raise

@@ -13,26 +13,39 @@ def spawn(cw, command, **kwargs):
     tree = cw.sibling("owned_process_tree")
     job = tree.WindowsJob()
     proc, assigned = None, False
+    owner = object.__new__(tree.CommandOwner)
+    owner.worker = {"cwd": str(Path(kwargs.get("cwd") or Path.cwd()).resolve())}
+    owner.group, owner.empty, owner.exit_verified, owner.exit_error = job, False, False, None
+    token = "test-sleeper/" + uuid.uuid4().hex
 
     def stop():
+        if owner.exit_error is not None:
+            raise tree.TreeError(
+                "previous sleeper cleanup failed; ownership retained"
+            ) from owner.exit_error
+        if owner.empty:
+            return
         deadline = time.monotonic() + 3
-        if job.handle is not None:
+        try:
+            if proc is not None:
+                if assigned:
+                    job.terminate(deadline)
+                else:
+                    proc.kill()
+                proc.wait(timeout=max(0, deadline - time.monotonic()))
+            job.drain(deadline)
+            owner.exit_verified = True
+            job.close()
+            owner.empty = True
+        except BaseException as exit_error:
+            owner.exit_error = exit_error
+            owner.proc, owner.assigned = proc, assigned
+            tree.PENDING[token] = owner
             try:
-                if proc is not None:
-                    if assigned:
-                        job.terminate(deadline)
-                    else:
-                        proc.kill()
-                    proc.wait(timeout=max(0, deadline - time.monotonic()))
-                job.drain(deadline)
-                job.close()
-            except BaseException:
-                owner = object.__new__(tree.CommandOwner)
-                owner.worker = {"cwd": str(Path(kwargs.get("cwd") or Path.cwd()).resolve())}
-                owner.group, owner.empty, owner.proc, owner.assigned = job, False, proc, assigned
-                tree.PENDING["test-sleeper/" + uuid.uuid4().hex] = owner
                 job.stop_monitor(deadline)
-                raise
+            except BaseException as monitor_error:
+                exit_error.add_note("secondary collector failure: " + type(monitor_error).__name__)
+            raise
 
     try:
         proc = subprocess.Popen(command, **tree.suspended_options(kwargs))
