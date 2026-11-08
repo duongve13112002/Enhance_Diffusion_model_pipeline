@@ -242,6 +242,10 @@ def test_support_union_is_diagnostic_for_both_gemini_profiles(mode: MaskTranspor
     )
     verifier = PipelineTechnicalVerifier(
         TechnicalVerificationProfile(
+            preservation_metric=None,
+            max_outside_support_change_ratio=0.0,
+            max_protected_change_ratio=0.0,
+            pixel_change_threshold=0,
             outside_support_mode="gate",
             max_candidate_bytes=1_000_000,
             max_image_pixels=64,
@@ -335,6 +339,10 @@ def _executor(  # type: ignore[no-untyped-def]
         registry=registry,  # type: ignore[arg-type]
         runtime_loader=lambda: Runtime(),  # type: ignore[arg-type]
         technical_profile=TechnicalVerificationProfile(
+            preservation_metric=None,
+            max_outside_support_change_ratio=0.0,
+            max_protected_change_ratio=0.0,
+            pixel_change_threshold=0,
             outside_support_mode="gate",
             max_candidate_bytes=1_000_000,
             max_image_pixels=4_194_304,
@@ -564,6 +572,7 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
     executor._technical_profile = replace(
         executor._technical_profile,
         preservation=PreservationStrategy(
+            mask_dilation_px=0,
             name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
             inner_feather_px=0,
             png_compress_level=6,
@@ -573,11 +582,21 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
             candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
             restore_resample="bicubic",
             max_resolution=max_resolution,
+            source_resample="bicubic",
         ),
     )
     reviewed = _source_bound_request(capabilities)
     decoded = canonical_rgba8(large, max_image_pixels=4_194_304, role="source")
-    sent_bytes = downscaled_png(decoded, (64, 48), 6) if planned else _png((1, 2, 3))
+    sent_bytes = (
+        downscaled_png(
+            decoded,
+            (64, 48),
+            6,
+            source_resample="bicubic",
+        )
+        if planned
+        else _png((1, 2, 3))
+    )
     sent_source = reviewed.source.model_copy(
         update={
             "data": sent_bytes,

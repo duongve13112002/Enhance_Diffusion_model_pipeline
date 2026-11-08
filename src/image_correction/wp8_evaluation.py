@@ -855,7 +855,7 @@ def validate_route_profile(
 
     The warm pool is already schema-bound to false by the runtime configuration. Images
     Edit transport retries are a profile value since Batch 5, so the binding must match
-    ``generation.images_edit_retries`` (no Images Edit retry, ever).
+    ``generation.images_edit_retries``.
     """
 
     runtime = resolved.settings
@@ -886,7 +886,7 @@ def validate_route_profile(
     assert binding is not None
     _require(
         binding.transport_retries == settings.generation.images_edit_retries,
-        f"{route_id} Images Edit binding must not retry (generation.images_edit_retries)",
+        f"{route_id} Images Edit binding retries disagree with generation.images_edit_retries",
     )
     if reference:
         _require(

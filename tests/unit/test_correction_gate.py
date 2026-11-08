@@ -581,6 +581,7 @@ def _reviewed_request(bundle) -> SupportAssemblyRequest:  # type: ignore[no-unty
         expected_sam_provenance=None,
         max_image_pixels=64,
         sam_timeout_seconds=120.0,
+        sam_max_candidates=32,
     )
 
 

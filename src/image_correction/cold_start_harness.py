@@ -95,6 +95,7 @@ Reason = Literal[
     "exit_status_nonzero",
     "stopped_resident",
     "child_not_reaped",
+    "child_cleanup_failed",
     "gpu_not_returned",
     "gpu_unreadable",
     "unexpected_error",
@@ -459,9 +460,8 @@ def _release(child: Child) -> None:
     try:
         child.close()
     except Exception:
-        # The cycle already has its verdict; a handle that cannot close yet is released by the
-        # owner's kill-on-close or guardian when this process ends, and the run stops here.
-        return
+        # A successful measurement cannot certify an owner whose release failed.
+        raise HarnessError("child_cleanup_failed") from None
 
 
 def _measure(

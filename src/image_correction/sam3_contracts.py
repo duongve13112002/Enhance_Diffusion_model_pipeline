@@ -79,7 +79,7 @@ class SamQuery(SamContractModel):
     selection: Literal["one", "all"] = "all"
     # Protocol-bound (R3-CEILING-SWEEP Q2): the versioned SAM request schema; the count route
     # asks for ``max_count + 1`` candidates, so ``SAM_COUNT_MAX`` follows this bound.
-    max_candidates: StrictInt = Field(default=32, ge=1, le=128)
+    max_candidates: StrictInt = Field(ge=1, le=128)
 
     @field_validator("query_id")
     @classmethod

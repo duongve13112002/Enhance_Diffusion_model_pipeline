@@ -1431,6 +1431,7 @@ def _run_live_qualification(
         local.reference_hard_limit,
         references_enabled,
         local.qwen_prompt_contract,
+        reference_manifest_required=local.reference_manifest_required,
     )
     size = ImageSize(width=width, height=height)
     adapter = EditorProcessAdapter(process_config)
@@ -1691,7 +1692,12 @@ def _run_service_qualification(
         raise Qwen21QualificationError("Qwen service output must be empty")
     base = validate_qwen21_qualification_report(resolved, base_path)
     base_sha256 = _sha256(_read_bounded(base_path))
-    capabilities = _service_base_capabilities(base, base_sha256, local.qwen_prompt_contract)
+    capabilities = _service_base_capabilities(
+        base,
+        base_sha256,
+        local.qwen_prompt_contract,
+        reference_manifest_required=local.reference_manifest_required,
+    )
     source_bytes = _read_run_file(paths.root, base_path.parent / base.source_file)
     size = ImageSize(width=base.source_width, height=base.source_height)
     requests = tuple(
@@ -2066,6 +2072,7 @@ def load_qwen21_route_binding(
         concurrency_mode=ConcurrencyMode.MICRO_BATCH,
         max_concurrent_requests=2,
         raw_candidate_output=True,
+        reference_manifest_required=local.reference_manifest_required,
         qwen_prompt_contract=local.qwen_prompt_contract,
         concurrency_evidence=ConcurrencyEvidence(
             binding=binding,
@@ -2906,6 +2913,8 @@ def _base_capabilities(
     hard_limit: int,
     references_enabled: bool,
     prompt_contract: QwenPromptContract | None = None,
+    *,
+    reference_manifest_required: bool,
 ) -> EditorCapabilities:
     limit = hard_limit if references_enabled else 0
     return EditorCapabilities(
@@ -2924,6 +2933,7 @@ def _base_capabilities(
         concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
         max_concurrent_requests=1,
         raw_candidate_output=True,
+        reference_manifest_required=reference_manifest_required,
         qwen_prompt_contract=prompt_contract,
     )
 
@@ -2932,6 +2942,8 @@ def _service_base_capabilities(
     base: Qwen21QualificationReport,
     base_sha256: str,
     prompt_contract: QwenPromptContract | None,
+    *,
+    reference_manifest_required: bool,
 ) -> EditorCapabilities:
     return EditorCapabilities(
         capability_id=f"qwen21-capacity-one-{base_sha256[:24]}",
@@ -2949,6 +2961,7 @@ def _service_base_capabilities(
         concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
         max_concurrent_requests=1,
         raw_candidate_output=True,
+        reference_manifest_required=reference_manifest_required,
         qwen_prompt_contract=prompt_contract,
     )
 

@@ -121,12 +121,15 @@ def test_non_default_feather_and_compression_reach_the_route_strategy() -> None:
 
 
 NATIVE_ENTRY: dict[str, object] = {
+    "mask_dilation_px": 0,
+    "max_resolution": None,
     "strategy": "native_only",
     "inner_feather_px": None,
     "png_compress_level": None,
     "max_feather_pixel_passes": None,
     "candidate_color_metadata": None,
     "restore_resample": None,
+    "source_resample": None,
 }
 
 
@@ -164,12 +167,15 @@ def test_restore_resample_override_reaches_only_its_route_and_native_refuses_it(
 
 
 COMPOSITE_ENTRY: dict[str, object] = {
+    "mask_dilation_px": 0,
+    "max_resolution": None,
     "strategy": "deterministic_composite",
     "inner_feather_px": 0,
     "png_compress_level": 6,
     "max_feather_pixel_passes": 1_073_741_824,
     "candidate_color_metadata": "untagged",
     "restore_resample": "bicubic",
+    "source_resample": "bicubic",
 }
 
 
@@ -304,13 +310,12 @@ def test_non_default_dilation_and_resolution_reach_only_that_route() -> None:
     assert (other.mask_dilation_px, other.max_resolution) == (0, None)
 
 
-def test_a_profile_without_max_resolution_loads_with_no_resolution_transform() -> None:
+def test_a_profile_without_max_resolution_is_refused() -> None:
     payload = _payload()
     for entry in _preservation(payload).values():
         del entry["max_resolution"]
-    settings = RuntimeSettings.model_validate(payload)
-    strategy = technical_profiles_from_runtime(_resolved(settings))["sdxl-images-edit"].preservation
-    assert (strategy.mask_dilation_px, strategy.max_resolution) == (_dilation(payload), None)
+    with pytest.raises(ValueError, match="max_resolution"):
+        RuntimeSettings.model_validate(payload)
 
 
 def _dilation(payload: dict[str, object]) -> int:
@@ -334,7 +339,7 @@ def test_a_profile_without_mask_dilation_px_is_refused() -> None:
         ({"mask_dilation_px": -1}, "mask_dilation_px"),
         ({"mask_dilation_px": True}, "mask_dilation_px"),
         ({"mask_dilation_px": None}, "mask_dilation_px"),
-        ({"max_resolution": 63}, "max_resolution"),
+        ({"max_resolution": 0}, "max_resolution"),
         ({"max_resolution": 512.0}, "max_resolution"),
     ],
 )

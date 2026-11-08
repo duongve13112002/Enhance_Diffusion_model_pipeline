@@ -68,7 +68,6 @@ from .contracts import (
 )
 from .deterministic_composite import (
     MAX_PNG_COMPRESS_LEVEL,
-    MIN_ROUTE_RESOLUTION,
 )
 from .embedding_families import (
     EMBEDDING_IMAGE_MEDIA_TYPES,
@@ -175,7 +174,6 @@ from .qwen_prompt_contract import (
 )
 from .reference_generation import REFERENCE_WIRE_MAX_IMAGES
 from .resource_admission import check_warm_binding
-from .resource_envelope import GIB_BYTES
 from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
 from .rights_classes import (
     RightsClassUse,
@@ -1112,15 +1110,15 @@ class PathSettings(FrozenConfigModel):
     # Only roots that runtime reads are settings. Model artifacts, credentials, wheelhouses and
     # builds stay in the fixed project directories models/, .secrets/, wheelhouse/ and build/
     # (safety-bound, section 6): each artifact path is resolved against its approved directory.
-    cache_root: str = "./.cache"
-    temp_root: str = "./.tmp"
-    output_root: str = "./runs"
+    cache_root: str
+    temp_root: str
+    output_root: str
 
 
 class ModelSetupSettings(FrozenConfigModel):
-    download_missing: StrictBool = False
-    allow_network: StrictBool = False
-    hf_token_file: str | None = "./.secrets/huggingface.token"
+    download_missing: StrictBool
+    allow_network: StrictBool
+    hf_token_file: str | None
     # Age after which an artifact-bootstrap lock whose owner stopped heartbeating may be
     # taken over (crash recovery). A live owner refreshes the lock and fails closed
     # before this age, so the value trades crash-recovery latency only (R2 WP12-A1).
@@ -1573,7 +1571,7 @@ class VisionSettings(FrozenConfigModel):
         if self.deployment_mode == "attached":
             # One server (possibly sharded or data-parallel inside) holds every declared GPU.
             return (indices,)
-        if (self.server_strategy or "replicated") == "sharded":
+        if self.server_strategy == "sharded":
             return (indices,)
         return tuple((index,) for index in indices)
 
@@ -1875,7 +1873,7 @@ class VisionSettings(FrozenConfigModel):
             and self.server_gpu_layers == 0
         ):
             raise ValueError("CUDA vision placement requires an explicit GPU device")
-        strategy = self.server_strategy or "replicated"
+        strategy = self.server_strategy
         devices = self.server_gpu_devices or ()
         if self.deployment_mode != "managed_local" and any(
             value is not None
@@ -1889,6 +1887,8 @@ class VisionSettings(FrozenConfigModel):
         ):
             raise ValueError("external or attached vision deployment cannot claim local topology")
         if self.deployment_mode == "managed_local":
+            if strategy is None:
+                raise ValueError("managed local vision must declare server_strategy")
             assert self.resources is not None
             self._validate_resources(self.resources)
             if strategy == "replicated" and any(
@@ -2488,6 +2488,7 @@ class GeminiSettings(FrozenConfigModel):
 
 class GeminiEditorSettings(FrozenConfigModel):
     enabled: StrictBool
+    reference_manifest_required: StrictBool
     # Valid iff in ``gemini.approved_models`` AND reviewed as an image model (checked on the
     # runtime settings); the model, not source, decides which output sizes are admitted.
     model: StrictStr
@@ -2735,7 +2736,6 @@ _LOCAL_EDITOR_OPTIONAL_KEYS = frozenset(
         "flux_prompt_contract",
         "flux_prompt_projections",
         "qwen_prompt_contract",
-        "negative_prompt",
     }
 )
 
@@ -2794,6 +2794,8 @@ EDIT_EVIDENCE_PROJECTION_CONTEXT: Final = "edit_evidence_projection"
 
 
 class LocalEditorSettings(FrozenConfigModel):
+    reference_manifest_required: StrictBool
+
     def edit_evidence_projection(self) -> dict[str, Any]:
         """Bind shared/native Edit settings, excluding independent operation policies."""
         return normalize_listener_evidence_projection(self)
@@ -2917,11 +2919,8 @@ class LocalEditorSettings(FrozenConfigModel):
     # inpainting listener. Null or an empty string sends none, so the pipeline keeps
     # its zero negative embeddings (the earlier behaviour). Any other listener
     # declares null. The worker refuses at load a value over either CLIP tokenizer's
-    # token limit. Optional key (``_LOCAL_EDITOR_OPTIONAL_KEYS``); tracked SDXL
-    # profiles declare it.
-    negative_prompt: str | None = Field(
-        default=None, max_length=SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS
-    )
+    # token limit. Every local-editor profile declares a value, including explicit null.
+    negative_prompt: str | None = Field(max_length=SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS)
     # At least 2 for a micro-batch listener, exactly 1 for ``capacity_one`` (validator).
     max_queue_depth: StrictInt | None = Field(ge=1)
     max_batch_size: StrictInt | None = Field(ge=1)
@@ -3078,15 +3077,6 @@ class LocalEditorSettings(FrozenConfigModel):
         ):
             raise ValueError("SDXL negative prompt must be non-blank printable text")
         return value
-
-    @model_serializer(mode="wrap")
-    def omit_unset_negative_prompt(self, handler: SerializerFunctionWrapHandler) -> Any:
-        # An unset optional key leaves the dump, and so the runtime settings hash of
-        # every profile without a negative prompt, unchanged by R3-A1.
-        data = handler(self)
-        if isinstance(data, dict) and data.get("negative_prompt", "") is None:
-            del data["negative_prompt"]
-        return data
 
     @property
     def end_to_end_deadline_seconds(self) -> float:
@@ -3393,15 +3383,6 @@ class LocalEditorSettings(FrozenConfigModel):
         if len(budgets) > 1:
             # The envelope and the child config carry one budget for every worker slot.
             raise ValueError("editor gpu_vram_budget_bytes must be equal on every GPU")
-        if weellm and cuda:
-            # Pre-B3 floors kept unchanged: ``budget - reserve >= 1 GiB`` (now the budget alone,
-            # which excludes the reserve), a positive reserve, and 4 GiB of RAM.
-            if min(budgets) < GIB_BYTES:
-                raise ValueError("WeeLLM editor VRAM reserve leaves no streaming capacity")
-            if resources.gpu_reserve_bytes < 1:
-                raise ValueError("WeeLLM editor requires a positive VRAM reserve")
-        if weellm and resources.ram_budget_bytes < 4 * GIB_BYTES:
-            raise ValueError("WeeLLM editor RAM budget must be at least 4 GiB")
         validate_resource_lease(
             resources,
             self.gpu_lease,
@@ -3863,7 +3844,6 @@ _OPENAI_IMAGES_OPTIONAL_KEYS = frozenset(
         "flux_prompt_contract",
         "qwen_prompt_contract",
         "reference_tag_style",
-        "reference_long_side",
     }
 )
 # Images Edit variants served by a FLUX.2 Klein pipeline (protocol-bound identity).
@@ -3986,6 +3966,7 @@ def served_model_key(model: str) -> str:
 class OpenAIImagesEditorSettings(FrozenConfigModel):
     """Evidence-bound external OpenAI Images Edit service settings."""
 
+    reference_manifest_required: StrictBool
     protocol: Literal["openai_images_edit"]
     protocol_revision: Literal["openai-3.13.0"]
     endpoint_route: Literal["/images/edits"]
@@ -4046,9 +4027,8 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     # enlarged), and on to ``reference_max_pixels`` when it still exceeds that. Absent (null) the
     # job is refused for a reference above ``reference_max_pixels``
     # (``reference_too_large_for_hardware``) instead of shrinking it on its own. Valid only where
-    # ``reference_max_pixels`` is set; omitted from dumps while absent, so a profile without it
-    # keeps its settings hash.
-    reference_long_side: StrictInt | None = Field(default=None, ge=1)
+    # ``reference_max_pixels`` is set; an explicit null is required and retained in dumps.
+    reference_long_side: StrictInt | None = Field(ge=1)
     # Required on each binding; used when a reference cap is active.
     reference_max_aspect_error: StrictFloat = Field(gt=0, lt=1)
     # R2 WP12-B2c decision 63: the largest raw reference the correction pipeline admits and
@@ -4124,8 +4104,6 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         data = handler(self)
         if isinstance(data, dict) and data.get("reference_tag_style", "") is None:
             del data["reference_tag_style"]
-        if isinstance(data, dict) and data.get("reference_long_side", "") is None:
-            del data["reference_long_side"]
         return data
 
     @field_validator("model", mode="before")
@@ -4424,6 +4402,7 @@ MANAGED_ONLY_EDITOR_PROVIDER_IDS = frozenset(
 class EditorServiceSelectionSettings(FrozenConfigModel):
     """One named editor route selected by the correction coordinator."""
 
+    verify_with_diagnostic_support: StrictBool
     protocol: Literal["project_editor_v1", "gemini_interactions", "openai_images_edit"]
     backend: Literal[
         "sdxl_inpainting", "flux2_klein_native_mask", "qwen_image_2_1", "gemini", "external"
@@ -6499,13 +6478,6 @@ class KnowledgeCurationLimits(FrozenConfigModel):
         return value
 
 
-# protocol-bound: the public page size of the versioned knowledge-v1 routes
-# (``knowledge_api._MAX_PAGE_SIZE``; config cannot import it, a unit test keeps the two equal).
-# The profile page size and retrieval limits are echoed in the wire config, so one above it names
-# a response the wire model refuses.
-KNOWLEDGE_PUBLIC_PAGE_WIRE_LIMIT = 100
-
-
 class KnowledgeApiSettings(FrozenConfigModel):
     # The listener always runs one server process (``LISTENER_SERVER_WORKERS``, safety-bound:
     # the admission queue, index builds and ledgers are in-process state); not a profile key.
@@ -6531,11 +6503,11 @@ class KnowledgeApiSettings(FrozenConfigModel):
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
     record_scan_limit: StrictInt = Field(ge=1, le=SQLITE_COUNT_LIMIT_MAX)
-    public_max_payload_bytes: StrictInt = Field(ge=1_024)
-    public_request_timeout_ms: StrictInt = Field(ge=100)
-    public_page_size: StrictInt = Field(ge=1, le=KNOWLEDGE_PUBLIC_PAGE_WIRE_LIMIT)
-    public_retrieval_default_limit: StrictInt = Field(ge=1, le=KNOWLEDGE_PUBLIC_PAGE_WIRE_LIMIT)
-    public_retrieval_max_limit: StrictInt = Field(ge=1, le=KNOWLEDGE_PUBLIC_PAGE_WIRE_LIMIT)
+    public_max_payload_bytes: StrictInt = Field(ge=1)
+    public_request_timeout_ms: StrictInt = Field(ge=1)
+    public_page_size: StrictInt = Field(ge=1)
+    public_retrieval_default_limit: StrictInt = Field(ge=1)
+    public_retrieval_max_limit: StrictInt = Field(ge=1)
     enable_asset_regions: StrictBool
     enable_conflicts: StrictBool
     curation_limits: KnowledgeCurationLimits
@@ -7187,10 +7159,9 @@ class KnowledgeSettings(FrozenConfigModel):
 
 
 class PolicySettings(FrozenConfigModel):
-    # Deny defaults (G9a, registry reason ``fail-closed-deny``): omission can only refuse more.
-    allow_cloud: StrictBool = False
-    allow_pose_change: StrictBool = False
-    allow_layout_change: StrictBool = False
+    allow_cloud: StrictBool
+    allow_pose_change: StrictBool
+    allow_layout_change: StrictBool
     allow_global_edit: StrictBool
     # R3-POLICY-CHOICES (decision 321(3)): a request may ask for the verified part of a job
     # that cannot meet every requirement, delivered labelled partial and never as a pass.
@@ -7198,15 +7169,13 @@ class PolicySettings(FrozenConfigModel):
     # the automatic review mode (checked on the runtime settings), whose disposition record
     # carries the label.
     allow_partial_result: StrictBool
-    # Fail-closed defaults (G9a, registry reason ``fail-closed-restrict``): the stricter choice
-    # applies when a profile omits it; ``preservation_mode`` is a real choice and is required.
-    placement_approval: Literal["review_required", "approved_scope"] = "review_required"
+    placement_approval: Literal["review_required", "approved_scope"]
     preservation_mode: Literal["pixel_exact", "semantic"]
-    require_same_size: StrictBool = True
+    require_same_size: StrictBool
     # Safety-bound (section 10, pixel integrity): stated so a profile that asks for either is
     # refused by refuse_pixel_integrity_bypass, never silently ignored.
-    reference_asset_paste: StrictBool = False
-    generated_region_reinsert: StrictBool = False
+    reference_asset_paste: StrictBool
+    generated_region_reinsert: StrictBool
     # R-259: the deployment ceiling of edit permissions, a list of {kind, scope}. Required
     # explicitly (decision 315, no source default): an edit whose change kind is not listed is
     # refused (change_kind_above_ceiling). The three flags above stay real fields and must agree
@@ -7351,10 +7320,10 @@ def _standalone_execution_placeholder() -> ExecutionSettings:
 
 class CorrectionServiceSettings(FrozenConfigModel):
     # Independent housekeeping override, including when references is absent.
-    # None preserves existing profile bytes; retained data then requires the
-    # references cadence or startup refuses to run without ongoing cleanup.
+    # Explicit null selects the configured references cadence; startup refuses
+    # retained data without an ongoing cleanup cadence.
     auto_reference_retention_interval_seconds: StrictFloat | None = Field(
-        default=None, gt=0.0, allow_inf_nan=False, exclude_if=lambda value: value is None
+        gt=0.0, allow_inf_nan=False
     )
     enabled: StrictBool
     service_id: str = Field(min_length=1, max_length=128)
@@ -7387,6 +7356,8 @@ class CorrectionServiceSettings(FrozenConfigModel):
     planning_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     reference_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     support_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    # Operational retrieval budget inside the versioned SAM candidate collection.
+    sam_max_candidates: StrictInt = Field(ge=1, le=128)
     candidate_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
@@ -8126,12 +8097,8 @@ class CorrectionCandidatePolicySettings(FrozenConfigModel):
 
     mode: Literal["single", "ordered", "capability_aware"]
     ordered_service_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
-    # Absent means no fallback (fail closed, never an implied route). An empty list is
-    # left out of dumps and the settings hash so evidence bound to a profile without
-    # fallback routes stays current and dumped settings still validate.
-    fallback_service_ids: tuple[str, ...] = Field(
-        default=(), max_length=64, exclude_if=lambda value: not value
-    )
+    # Explicit empty lists disable fallback and remain in the settings identity.
+    fallback_service_ids: tuple[str, ...] = Field(max_length=64)
 
     @field_validator("ordered_service_ids", "fallback_service_ids")
     @classmethod
@@ -8177,10 +8144,6 @@ class PreservationMetricSettings(FrozenConfigModel):
     calibration: PreservationMetricCalibrationSettings | None = None
 
 
-def _omit_absent_metric(value: object) -> bool:
-    return value is None
-
-
 class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
     max_candidate_bytes: StrictInt = Field(ge=1)
     max_image_pixels: StrictInt = Field(ge=1)
@@ -8188,12 +8151,9 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
     max_outside_support_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
     max_protected_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
     pixel_change_threshold: StrictInt = Field(ge=0, le=255)
-    fixed_canvas_width: StrictInt | None = Field(default=None, ge=1)
-    fixed_canvas_height: StrictInt | None = Field(default=None, ge=1)
-    # Omitted from dumps while absent so profiles without the metric keep their digests.
-    preservation_metric: PreservationMetricSettings | None = Field(
-        default=None, exclude_if=_omit_absent_metric
-    )
+    fixed_canvas_width: StrictInt | None = Field(ge=1)
+    fixed_canvas_height: StrictInt | None = Field(ge=1)
+    preservation_metric: PreservationMetricSettings | None
 
     @model_validator(mode="after")
     def validate_geometry(self) -> CorrectionTechnicalVerificationSettings:
@@ -8251,11 +8211,11 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     many chessboard pixels for both the editor mask or guide and the composite, so the
     band becomes edit-permitted only on this route; the band is recorded separately.
     ``max_resolution`` (decision 35) bounds the longest side sent to the editor: a larger
-    source is downscaled (bicubic, aspect kept, sides rounded down to the route's size
+    source is downscaled (configured filter, aspect kept, sides rounded down to the route's size
     multiple, masks nearest-neighbour), and the candidate is resized back with the
     route's ``restore_resample`` and composited inside the mask only. ``mask_dilation_px``
-    is required since G9a (decision 315; 0 means no growth); ``max_resolution`` stays an
-    optional key whose absence means no transform (null).
+    is required since G9a (decision 315; 0 means no growth); ``max_resolution`` is also
+    required, with explicit null meaning no transform.
     ``restore_resample`` is required (R-255). A non-default value requires
     ``deterministic_composite``.
     """
@@ -8268,8 +8228,9 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     # R3-EXPLICIT-CONFIG (decision 314): the Pillow filter that restores a downscaled
     # candidate to the source size; required key, null for ``native_only``.
     restore_resample: Literal["bilinear", "bicubic", "lanczos"] | None
+    source_resample: Literal["bilinear", "bicubic", "lanczos"] | None
     mask_dilation_px: StrictInt = Field(ge=0)
-    max_resolution: StrictInt | None = Field(default=None, ge=MIN_ROUTE_RESOLUTION)
+    max_resolution: StrictInt | None = Field(ge=1)
 
     @model_validator(mode="after")
     def validate_strategy_settings(self) -> CorrectionPreservationSettings:
@@ -8279,6 +8240,7 @@ class CorrectionPreservationSettings(FrozenConfigModel):
             self.max_feather_pixel_passes,
             self.candidate_color_metadata,
             self.restore_resample,
+            self.source_resample,
         )
         if self.strategy == "native_only" and any(item is not None for item in composite_values):
             raise ValueError("native_only preservation must set composite settings to null")
@@ -8294,7 +8256,7 @@ class CorrectionPreservationSettings(FrozenConfigModel):
         ):
             raise ValueError(
                 "deterministic_composite requires inner_feather_px, compression, the feather "
-                "pass bound, candidate_color_metadata and restore_resample"
+                "pass bound, candidate_color_metadata, restore_resample and source_resample"
             )
         return self
 
@@ -10123,6 +10085,14 @@ class GenerationStoreSettings(SqliteSettings):
     # Restarts one job may be resumed by (decision 246 d); the next one ends it failed. No source
     # ceiling (decision 315): a crash loop spends (1 + value) x the per-job Claude cap.
     max_resumes_per_job: StrictInt = Field(ge=0)
+    # Configurable deployment ceiling (decision 629), explicitly 10 in committed profiles.
+    max_resumes_bound: StrictInt = Field(ge=0)
+
+    @model_validator(mode="after")
+    def resume_count_within_profile_bound(self) -> GenerationStoreSettings:
+        if self.max_resumes_per_job > self.max_resumes_bound:
+            raise ValueError("max_resumes_per_job exceeds the configured max_resumes_bound")
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -10268,8 +10238,8 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
     to it (ratio kept, never enlarged) and, when it still exceeds ``max_pixels``, on to that
     hardware bound. Absent (``None``) the job is refused for a reference above ``max_pixels``
     (``reference_too_large_for_hardware``) instead of shrinking it on its own; a reference
-    that fits is only rounded to ``size_multiple``. The field is omitted from dumps while
-    absent, so the settings hash of a profile that does not declare it stays put.
+    that fits is only rounded to ``size_multiple``. Explicit null is required and retained
+    in dumps so loading a serialized profile cannot select an implicit transform.
     """
 
     # No family constant here (decision 315): the cap is model-dependent, so the pipeline checks it
@@ -10279,16 +10249,12 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
     max_decode_pixels: StrictInt = Field(ge=1, le=_REFERENCE_DECODE_PIXELS_LIMIT)
     max_aspect_error: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
     size_policy: Literal["keep_first_size", "per_reference"]
-    reference_long_side: StrictInt | None = Field(
-        default=None, ge=1, exclude_if=lambda value: value is None
-    )
+    reference_long_side: StrictInt | None = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and (
-            set(cls.model_fields).difference(value) - {"reference_long_side"}
-        ):
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
             raise ValueError("generation reference_send must declare every setting explicitly")
         return value
 
@@ -11226,9 +11192,9 @@ class RuntimeSettings(FrozenConfigModel):
     profile: str = Field(min_length=1, max_length=128)
     # R2 WP12-A1: null for a full single-host profile, or one standalone service kind.
     # ``load_runtime_settings`` requires every YAML profile to declare it.
-    service_profile: ServiceProfileKind | None = None
+    service_profile: ServiceProfileKind | None
     loopback_test_security: LoopbackTestSecuritySettings | None = None
-    paths: PathSettings = PathSettings()
+    paths: PathSettings
     # Null when the profile acquires no model artifact (bootstrap commands refuse it).
     model_setup: ModelSetupSettings | None = None
     qualification: QualificationCriteria | None = None
@@ -11286,6 +11252,13 @@ class RuntimeSettings(FrozenConfigModel):
         default=None, exclude_if=lambda value: value is None
     )
     policy: PolicySettings = PolicySettings(
+        allow_cloud=False,
+        allow_pose_change=False,
+        allow_layout_change=False,
+        placement_approval="review_required",
+        require_same_size=True,
+        reference_asset_paste=False,
+        generated_region_reinsert=False,
         preservation_mode="semantic",
         allow_global_edit=False,
         allow_partial_result=False,
@@ -11309,6 +11282,18 @@ class RuntimeSettings(FrozenConfigModel):
     # S1 (decision 371/373): required key with no source default (G9b); every tracked profile
     # declares it.
     signals: SignalsSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_served_correction_policy(cls, value: object) -> object:
+        # Standalone roles forbid correction work; their inert object is never a policy choice.
+        if (
+            isinstance(value, Mapping)
+            and value.get("service_profile") in {None, "correction"}
+            and "policy" not in value
+        ):
+            raise ValueError("policy is required explicitly for a correction-capable profile")
+        return value
 
     @model_validator(mode="after")
     def validate_public_readiness_scope(self) -> RuntimeSettings:
@@ -14734,9 +14719,7 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("managed Qwen devices must match execution GPU IDs")
         parsed = urlsplit(vision.base_url)
         assert parsed.port is not None
-        replica_count = (
-            max(1, len(devices)) if (vision.server_strategy or "replicated") == "replicated" else 1
-        )
+        replica_count = max(1, len(devices)) if vision.server_strategy == "replicated" else 1
         last_port = parsed.port + replica_count - 1
         if last_port > 65_535:
             raise ValueError("Qwen replica port range exceeds the loopback port limit")

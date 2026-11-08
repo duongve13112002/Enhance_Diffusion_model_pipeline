@@ -275,6 +275,7 @@ def multipart(item: ReviewedCorrectionExecutionEnvelope, source: bytes = SOURCE)
 
 def capabilities() -> EditorCapabilities:
     return EditorCapabilities(
+        reference_manifest_required=False,
         capability_id="capability-1",
         backend_id="sdxl-inpaint",
         provider_id="local",
@@ -504,6 +505,7 @@ async def test_composed_reviewed_no_op_flows_through_the_correction_api() -> Non
         expected_sam_provenance=None,
         max_image_pixels=12,
         sam_timeout_seconds=120.0,
+        sam_max_candidates=32,
     )
     binding = ReviewedCorrectionComposer(route_resolver=lambda _capability: None).compose(
         "execution-composed-no-op",

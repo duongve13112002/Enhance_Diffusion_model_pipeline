@@ -605,10 +605,15 @@ async def _run_with_fallback(
 
     calls: list[str] = []
     results: list[Any] = []
+    unexpected: list[Exception] = []
 
     def images(context: CandidateExecutionContext) -> Any:
         calls.append(context.service_id)
-        result = executor.execute(context)
+        try:
+            result = executor.execute(context)
+        except Exception as exc:
+            unexpected.append(exc)
+            raise
         results.append(result)
         return result
 
@@ -642,7 +647,10 @@ async def _run_with_fallback(
             shutdown_timeout_seconds=2.0,
         ),
     )
-    return await run_job(coordinator, job), calls, results
+    outcome = await run_job(coordinator, job)
+    if unexpected:
+        raise unexpected[0]
+    return outcome, calls, results
 
 
 # Decision 63 at test scale: the 8x8 source fits a 64-pixel input budget, references are

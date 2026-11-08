@@ -1,3 +1,7 @@
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: "0.5"
 segmentation:
   # R-255: declared explicitly (formerly a source default).
@@ -265,6 +269,7 @@ editor:
   # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
   openai_images_routes: {}
   gemini:
+    reference_manifest_required: false
     enabled: true
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -281,6 +286,8 @@ editor:
     request_timeout_seconds: 180.0
     transport_retries: 0
   local: &external_project_editor
+    negative_prompt: null
+    reference_manifest_required: false
     backend: null
     model_package_id: null
     model_family: null
@@ -362,6 +369,7 @@ editor:
     external-editor: *external_project_editor
   services:
     external-editor:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: external
       model_id: operator-qualified-project-editor
@@ -495,6 +503,13 @@ vlm:
     max_output_tokens: 8192
 # Explicit correction policy: semantic does not grant global permission.
 policy:
+  allow_cloud: false
+  allow_pose_change: false
+  allow_layout_change: false
+  placement_approval: review_required
+  require_same_size: true
+  reference_asset_paste: false
+  generated_region_reinsert: false
   preservation_mode: semantic
   allow_global_edit: false
   allow_partial_result: false

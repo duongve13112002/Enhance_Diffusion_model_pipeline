@@ -282,6 +282,7 @@ editor:
   # references downscaled to 1248x832 (1,048,576-pixel cap), 5,988 MiB board peak.
   openai_images_routes:
     flux2-klein-images-edit:
+      reference_manifest_required: false
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -356,6 +357,7 @@ editor:
       capability_evidence_path: ./runs/r2-d76-g1/20260928-093818/flux-images-edit-reference/images-edit-capability.json
       capability_evidence_sha256: "32a2aaabf514ee343c84a19cf5af459d5404ee09e7ec7710514744ef04d5ffeb"
   gemini:
+    reference_manifest_required: false
     enabled: true
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -372,6 +374,7 @@ editor:
     request_timeout_seconds: 180.0
     transport_retries: 0
   local: &sdxl_editor
+    reference_manifest_required: false
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -495,6 +498,8 @@ editor:
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:
+      negative_prompt: null
+      reference_manifest_required: true
       backend: flux2_klein_native_mask
       flux_global_edit:
         guidance_scale: 1.0
@@ -696,6 +701,7 @@ editor:
         concurrency_evidence_sha256: 5e566fbfd6770b8c3b030822f70f844c4a285bafe75e40bcac1a2a51a7338735
   services:
     sdxl:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: sdxl_inpainting
       model_id: sdxl-inpaint-0.1
@@ -708,6 +714,7 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
     flux2-klein:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: flux2_klein_native_mask
       model_id: flux2-klein-4b-distilled-native-mask-gguf-v1
@@ -728,6 +735,7 @@ editor:
         teardown_timeout_seconds: 30.0
       resource_domain: gpu-0-editors
     flux2-klein-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m
@@ -1200,6 +1208,8 @@ correction:
     planning_timeout_seconds: 240.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
+    auto_reference_retention_interval_seconds: null
+    sam_max_candidates: 32
     # Decision 282c: covers support + max_edit_rounds x editor deadline + cleanup.
     candidate_timeout_seconds: 1400.0
     cleanup_timeout_seconds: 20.0
@@ -1230,6 +1240,7 @@ correction:
     fallback_service_ids: []
   technical_verification:
     flux2-klein-images-edit:
+      preservation_metric: null
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       # R-172 (decision 203a): the native_only FLUX.2 Klein route records its
@@ -1252,6 +1263,7 @@ correction:
       max_feather_pixel_passes: null
       candidate_color_metadata: null
       restore_resample: null
+      source_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite. WP12-B2b QA
       # P3-5: a route with reference_max_pixels refuses a composite max_resolution.

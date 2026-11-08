@@ -1,3 +1,7 @@
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: "0.5"
 segmentation:
   # R-255: declared explicitly (formerly a source default).
@@ -349,6 +353,8 @@ editor:
   # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
   openai_images_routes: {}
   local: &flux2_editor
+    negative_prompt: null
+    reference_manifest_required: true
     backend: flux2_klein_native_mask
     flux_global_edit:
       guidance_scale: 1.0
@@ -544,6 +550,7 @@ editor:
     flux2-klein: *flux2_editor
   services:
     flux2-klein:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: flux2_klein_native_mask
       model_id: flux2-klein-4b-distilled-native-mask-gguf-v1
@@ -570,6 +577,13 @@ vlm_diagnostic: null
 placement_planning: null
 # Explicit correction policy: semantic does not grant global permission.
 policy:
+  allow_cloud: false
+  allow_pose_change: false
+  allow_layout_change: false
+  placement_approval: review_required
+  require_same_size: true
+  reference_asset_paste: false
+  generated_region_reinsert: false
   preservation_mode: semantic
   allow_global_edit: false
   allow_partial_result: false

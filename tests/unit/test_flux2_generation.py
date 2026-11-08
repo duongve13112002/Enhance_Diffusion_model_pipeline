@@ -1182,7 +1182,7 @@ def test_h200_topology_budget_overrides_and_missing_keys(
     inconsistent["resources"]["workers_per_gpu"] = 2
     with pytest.raises(ValidationError, match="one worker for every selected GPU"):
         LocalEditorSettings.model_validate(inconsistent)
-    # The kept WeeLLM floors, refused by name (B3: no ceiling, the floors are today's).
+    # Budget values remain explicit; schema validation does not claim the model fits.
     for key, value in (
         ("gpu_vram_budget_bytes", dict.fromkeys(values["resources"]["gpu_ids"], (1 << 30) - 1)),
         ("gpu_reserve_bytes", 0),
@@ -1190,8 +1190,8 @@ def test_h200_topology_budget_overrides_and_missing_keys(
     ):
         floored = copy.deepcopy(values)
         floored["resources"][key] = value
-        with pytest.raises(ValidationError, match="WeeLLM editor"):
-            LocalEditorSettings.model_validate(floored)
+        configured = LocalEditorSettings.model_validate(floored)
+        assert getattr(configured.resources, key) == value
 
 
 def test_cpu_float32_selection_reaches_pipeline_device(project_tmp: Path, monkeypatch) -> None:

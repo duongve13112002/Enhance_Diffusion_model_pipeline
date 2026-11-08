@@ -96,6 +96,7 @@ editor:
   # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
   openai_images_routes: {}
   gemini:
+    reference_manifest_required: false
     enabled: false
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -112,6 +113,7 @@ editor:
     request_timeout_seconds: 180.0
     transport_retries: 0
   local:
+    reference_manifest_required: false
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -239,6 +241,7 @@ editor:
       concurrency_evidence_sha256: 1056a4d62b2e554f36483ace6a9f08c91fe1f8b083a7e889429c29c6f496157a
   local_services:
     sdxl:
+      reference_manifest_required: false
       backend: sdxl_inpainting
       model_package_id: null
       model_family: null
@@ -365,6 +368,7 @@ editor:
         concurrency_evidence_sha256: 1056a4d62b2e554f36483ace6a9f08c91fe1f8b083a7e889429c29c6f496157a
   services:
     sdxl:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: sdxl_inpainting
       model_id: sdxl-inpaint-0.1

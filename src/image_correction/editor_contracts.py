@@ -509,6 +509,7 @@ class EditorCapabilities(EditorContractModel):
     concurrency_mode: ConcurrencyMode
     max_concurrent_requests: StrictInt = Field(ge=1)
     raw_candidate_output: StrictBool
+    reference_manifest_required: StrictBool
     flux_prompt_contract: FluxPromptContract | None = None
     qwen_prompt_contract: QwenPromptContract | None = None
     flux_prompt_projections: tuple[str, ...] = ()

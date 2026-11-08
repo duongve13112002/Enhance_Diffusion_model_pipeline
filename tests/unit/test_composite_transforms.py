@@ -146,11 +146,18 @@ def _strategy(
         restore_resample=restore_resample,
         mask_dilation_px=dilation,
         max_resolution=max_resolution,
+        source_resample="bicubic",
     )
 
 
 def _profile(strategy: PreservationStrategy) -> TechnicalVerificationProfile:
     return TechnicalVerificationProfile(
+        preservation_metric=None,
+        fixed_canvas_width=None,
+        fixed_canvas_height=None,
+        max_outside_support_change_ratio=0.0,
+        max_protected_change_ratio=0.0,
+        pixel_change_threshold=0,
         outside_support_mode="gate",
         max_candidate_bytes=BYTE_BOUND,
         max_image_pixels=PIXELS,
@@ -372,6 +379,7 @@ def _compose_with(strategy: PreservationStrategy, editor: Any, bounds: SourceGeo
     capability = _capabilities(MaskTransport.NATIVE_MASK)
     request = replace(_request("footprint", capabilities=capability), max_image_pixels=PIXELS)
     route = CorrectionEditorRoute(
+        verify_with_diagnostic_support=False,
         capabilities=capability,
         editor=adapt_contract_editor(editor),
         technical_profile=_profile(strategy),
@@ -410,6 +418,7 @@ def test_every_downscaled_terminal_result_carries_the_resize_record(
         size_multiple=MULTIPLE,
         max_resolution=MAX_RESOLUTION,
         sent_source_sha256=sent.source.descriptor.sha256,
+        source_resample="bicubic",
     )
     assert passed.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
     assert passed.sent_resize == expected
@@ -426,6 +435,7 @@ def test_every_downscaled_terminal_result_carries_the_resize_record(
         "size_multiple": MULTIPLE,
         "max_resolution": MAX_RESOLUTION,
         "sent_source_sha256": expected.sent_source_sha256,
+        "source_resample": expected.source_resample,
     }
     json.dumps(summary)
 
@@ -451,7 +461,12 @@ def test_planned_sent_source_accepts_only_the_exact_downscale() -> None:
 
     strategy = _strategy(max_resolution=MAX_RESOLUTION)
     decoded = canonical_rgba8(SOURCE, max_image_pixels=PIXELS, role="source")
-    planned = downscaled_png(decoded, SENT, 6)
+    planned = downscaled_png(
+        decoded,
+        SENT,
+        6,
+        source_resample="bicubic",
+    )
     assert is_planned_sent_source(SOURCE, SOURCE, strategy, size_multiple=MULTIPLE)
     assert is_planned_sent_source(planned, SOURCE, strategy, size_multiple=MULTIPLE)
     # Another size multiple plans another canvas, so the same bytes are refused.
@@ -793,7 +808,10 @@ def test_an_oversized_reference_follows_the_same_downscale_rule() -> None:
     assert bound.image.descriptor.size.width == 64 and bound.image.descriptor.size.height == 32
     assert bound.image.descriptor.image_id.endswith(".sent")
     expected = downscaled_png(
-        canonical_rgba8(reference, max_image_pixels=PIXELS, role="source"), (64, 32), 6
+        canonical_rgba8(reference, max_image_pixels=PIXELS, role="source"),
+        (64, 32),
+        6,
+        source_resample="bicubic",
     )
     assert bound.image.data == expected
     assert bound.image.descriptor.sha256 == hashlib.sha256(expected).hexdigest()
@@ -838,6 +856,12 @@ def test_technical_verifier_guards_the_sent_mask(large_source: bytes) -> None:
         )
     native = PipelineTechnicalVerifier(
         TechnicalVerificationProfile(
+            preservation_metric=None,
+            fixed_canvas_width=None,
+            fixed_canvas_height=None,
+            max_outside_support_change_ratio=0.0,
+            max_protected_change_ratio=0.0,
+            pixel_change_threshold=0,
             outside_support_mode="gate",
             max_candidate_bytes=BYTE_BOUND,
             max_image_pixels=PIXELS,
@@ -1007,8 +1031,14 @@ RESIZE = CompositeResize(
     max_resolution=MAX_RESOLUTION,
     # The sent source is re-derived from the reviewed source during verification.
     sent_source_sha256=hashlib.sha256(
-        downscaled_png(canonical_rgba8(SOURCE, max_image_pixels=PIXELS, role="source"), SENT, 6)
+        downscaled_png(
+            canonical_rgba8(SOURCE, max_image_pixels=PIXELS, role="source"),
+            SENT,
+            6,
+            source_resample="bicubic",
+        )
     ).hexdigest(),
+    source_resample="bicubic",
 )
 
 

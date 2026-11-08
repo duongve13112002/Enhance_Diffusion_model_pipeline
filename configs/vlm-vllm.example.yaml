@@ -5,6 +5,10 @@
 # reasoning parser for the served model; otherwise thinking text stays in the
 # answer and fails JSON validation (fail closed).
 # Live status: not_run (no endpoint exists); mock_contract only.
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: "0.5"
 segmentation:
   # R-255: declared explicitly (formerly a source default).
@@ -374,6 +378,13 @@ vlm:
     max_output_tokens: 8192
 # Explicit correction policy: semantic does not grant global permission.
 policy:
+  allow_cloud: false
+  allow_pose_change: false
+  allow_layout_change: false
+  placement_approval: review_required
+  require_same_size: true
+  reference_asset_paste: false
+  generated_region_reinsert: false
   preservation_mode: semantic
   allow_global_edit: false
   allow_partial_result: false

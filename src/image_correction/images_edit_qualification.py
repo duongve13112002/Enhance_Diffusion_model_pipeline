@@ -3410,6 +3410,7 @@ def build_capability_evidence(
         raise ImagesEditQualificationError("exercised reference prompt projection differs")
     try:
         return OpenAIImagesEditCapabilityEvidence(
+            reference_manifest_required=plan_binding.reference_manifest_required,
             evidence_revision=(
                 OPENAI_IMAGES_EDIT_EVIDENCE_REVISION
                 if plan_binding.model_variant in FLUX_IMAGES_MODEL_VARIANTS

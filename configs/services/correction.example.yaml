@@ -367,6 +367,8 @@ editor:
   # live endpoint evidence; the all-zero digest is a placeholder, never evidence.
   openai_images_routes:
     editor-images-edit:
+      reference_manifest_required: false
+      reference_long_side: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -409,6 +411,7 @@ editor:
       capability_evidence_path: ./runs/capability-evidence/editor-images-edit.json
       capability_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
   gemini:
+    reference_manifest_required: false
     enabled: false
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -429,6 +432,7 @@ editor:
   local_services: {}
   services:
     editor-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: sdxl-inpaint-0.1
@@ -583,9 +587,8 @@ correction:
   service:
     enabled: true
     service_id: correction
-    # Set this independent cadence before removing the optional references block
+    # Set the nullable cadence below to a positive value before removing references
     # while jobs still retain automatic images; otherwise startup fails closed.
-    # auto_reference_retention_interval_seconds: 1.0
     bind_host: 0.0.0.0
     port: 8070
     allow_remote_bind: true
@@ -619,6 +622,8 @@ correction:
     planning_timeout_seconds: 240.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
+    auto_reference_retention_interval_seconds: null
+    sam_max_candidates: 32
     # Decision 282c: covers support + max_edit_rounds x editor deadline + cleanup.
     candidate_timeout_seconds: 1400.0
     cleanup_timeout_seconds: 20.0
@@ -740,6 +745,7 @@ correction:
     fallback_service_ids: []
   technical_verification:
     editor-images-edit:
+      preservation_metric: null
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       outside_support_mode: 'off'
@@ -756,6 +762,7 @@ correction:
       max_feather_pixel_passes: 1073741824
       candidate_color_metadata: untagged
       restore_resample: bicubic
+      source_resample: bicubic
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0

@@ -44,7 +44,6 @@ from image_correction.config import (
     load_runtime_settings,
 )
 from image_correction.correction_pipeline import (
-    _REFERENCE_MANIFEST_PROVIDER_IDS,
     _editor_result_problem,
 )
 from image_correction.correction_production import (
@@ -74,7 +73,6 @@ from image_correction.editor_service import (
     create_editor_app,
 )
 from image_correction.flux2_editor import (
-    FLUX2_PROVIDER_ID,
     FLUX2_RUNTIME_REVISION,
     Flux2KleinNativeMaskBackend,
     Flux2RawInferenceItem,
@@ -424,12 +422,16 @@ def test_reference_manifest_serialization_and_replay_detects_order_tampering() -
         EditorResult.model_validate(tampered)
 
 
-def test_reference_manifest_is_required_only_from_manifest_binding_providers() -> None:
-    """Gemini/OpenAI Images results carry no manifest; FLUX results must (QA finding, WP3)."""
-
-    assert frozenset({FLUX2_PROVIDER_ID}) == _REFERENCE_MANIFEST_PROVIDER_IDS
-    request = _reference_request(2)
-    assert request.capabilities.provider_id == FLUX2_PROVIDER_ID
+def test_reference_manifest_requirement_follows_the_declared_capability() -> None:
+    base = _reference_request(2)
+    request = base.model_copy(
+        update={
+            "capabilities": base.capabilities.model_copy(
+                update={"reference_manifest_required": True}
+            )
+        }
+    )
+    assert request.capabilities.reference_manifest_required is True
     without_manifest = completed_result(request)
     assert without_manifest.provenance is not None
     assert without_manifest.provenance.reference_inputs == ()
@@ -440,7 +442,9 @@ def test_reference_manifest_is_required_only_from_manifest_binding_providers() -
 
     gemini_request = request.model_copy(
         update={
-            "capabilities": request.capabilities.model_copy(update={"provider_id": "google_gemini"})
+            "capabilities": request.capabilities.model_copy(
+                update={"reference_manifest_required": False}
+            )
         }
     )
     assert _editor_result_problem(gemini_request, without_manifest) is None

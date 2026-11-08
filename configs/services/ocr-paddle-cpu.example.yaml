@@ -1,5 +1,9 @@
 # PM decision pending user review: PaddleOCR-VL 1.6 plain OCR on the CPU (no line geometry).
 # The per-image bounds are the user-approved CPU token and wall-time bounds (decision 370).
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: '0.5'
 profile: ocr_paddle_cpu
 verification:

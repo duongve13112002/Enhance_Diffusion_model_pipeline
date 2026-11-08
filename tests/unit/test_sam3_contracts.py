@@ -18,7 +18,7 @@ from image_correction.sam3_contracts import (
 
 
 def query(**overrides: object) -> SamQuery:
-    payload: dict[str, object] = {"query_id": "q1", "text": "red mug"}
+    payload: dict[str, object] = {"query_id": "q1", "text": "red mug", "max_candidates": 32}
     payload.update(overrides)
     return SamQuery.model_validate(payload)
 

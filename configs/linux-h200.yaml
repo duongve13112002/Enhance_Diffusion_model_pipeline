@@ -1,3 +1,7 @@
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: "0.5"
 profile: linux_h200_qwen
 qualification:
@@ -288,6 +292,8 @@ editor:
   # all-zero digests are placeholders, never evidence.
   openai_images_routes:
     sdxl-images-edit:
+      reference_manifest_required: false
+      reference_long_side: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -340,6 +346,8 @@ editor:
     # sglang:0.5.21 and model snapshot). Evaluation-only and unqualified like the Klein route.
     # The contract is the one of configs/external-sglang-qwen-image-2-1.example.yaml.
     qwen-image-2.1-images-edit:
+      reference_manifest_required: false
+      reference_long_side: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -399,6 +407,7 @@ editor:
     # model_license_acknowledgement: flux-non-commercial-license (13a); the committed
     # profile never acknowledges a licence on the operator's behalf.
     flux2-klein-4b-images-edit:
+      reference_manifest_required: false
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -460,6 +469,7 @@ editor:
       capability_evidence_path: ./runs/linux-h200-flux2/images_edit_capability_evidence.json
       capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
   gemini:
+    reference_manifest_required: false
     enabled: true
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -476,6 +486,7 @@ editor:
     request_timeout_seconds: 180.0
     transport_retries: 0
   local: &sdxl_h200
+    reference_manifest_required: false
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -602,6 +613,8 @@ editor:
   local_services:
     sdxl: *sdxl_h200
     flux2-klein:
+      negative_prompt: null
+      reference_manifest_required: true
       backend: flux2_klein_native_mask
       allow_tf32: false
       weights_variant: null
@@ -793,6 +806,7 @@ editor:
         concurrency_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
   services:
     flux2-klein:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: flux2_klein_native_mask
       model_id: flux2-klein-4b-distilled-native-mask-gguf-v1
@@ -813,6 +827,7 @@ editor:
         teardown_timeout_seconds: 30.0
       resource_domain: gpu-0-flux2
     sdxl:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: sdxl_inpainting
       model_id: sdxl-inpaint-0.1
@@ -825,6 +840,7 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
     sdxl-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: sdxl-inpaint-0.1
@@ -837,6 +853,7 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
     flux2-klein-4b-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: flux.2-klein-4b
@@ -849,6 +866,7 @@ editor:
       evaluation_only: true
       resource_domain: remote-flux2-klein
     qwen-image-2.1-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: qwen-image-2.1
@@ -1305,6 +1323,8 @@ correction:
     planning_timeout_seconds: 600.0
     reference_timeout_seconds: 300.0
     support_timeout_seconds: 600.0
+    auto_reference_retention_interval_seconds: null
+    sam_max_candidates: 32
     candidate_timeout_seconds: 1800.0
     cleanup_timeout_seconds: 30.0
   store:
@@ -1385,6 +1405,7 @@ correction:
     fallback_service_ids: []
   technical_verification:
     sdxl-images-edit:
+      preservation_metric: null
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       outside_support_mode: 'off'
@@ -1407,6 +1428,7 @@ correction:
       max_feather_pixel_passes: 1073741824
       candidate_color_metadata: undeclared
       restore_resample: bicubic
+      source_resample: bicubic
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -1489,6 +1511,7 @@ generation_pipeline:
     generation_seconds: 1800
     verification_seconds: 900
   store:
+    max_resumes_bound: 10
     sqlite_driver: pysqlite3
     sqlite_minimum_version: 3.51.3
     sqlite_accepted_risk: null
@@ -1853,6 +1876,10 @@ vlm_diagnostic: null
 policy:
   # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
   # Missing structural evidence completes unverified; these invariants have no threshold.
+  allow_cloud: false
+  require_same_size: true
+  reference_asset_paste: false
+  generated_region_reinsert: false
   preservation_mode: semantic
   allow_global_edit: true
   # Decision 499(2): a request may ask for a labelled partial result; it is never a pass.

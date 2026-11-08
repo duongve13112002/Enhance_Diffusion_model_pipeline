@@ -143,7 +143,11 @@ def sam3_smoke_cases() -> tuple[Sam3SmokeCase, ...]:
         Sam3SmokeCase(
             "red_ceramic_mug_text",
             "mugs-edge-multi.png",
-            SamQuery(query_id="red-mug-text", text="red ceramic mug"),
+            SamQuery(
+                query_id="red-mug-text",
+                text="red ceramic mug",
+                max_candidates=32,
+            ),
             "detected",
         ),
         Sam3SmokeCase(
@@ -153,6 +157,7 @@ def sam3_smoke_cases() -> tuple[Sam3SmokeCase, ...]:
                 query_id="left-saucepan-positive-box",
                 boxes=(left_saucepan_box,),
                 box_labels=(1,),
+                max_candidates=32,
             ),
             "detected",
         ),
@@ -164,25 +169,39 @@ def sam3_smoke_cases() -> tuple[Sam3SmokeCase, ...]:
                 text="cooking pot",
                 boxes=(oven_handle_negative_box,),
                 box_labels=(0,),
+                max_candidates=32,
             ),
             "detected",
         ),
         Sam3SmokeCase(
             "red_ceramic_mug_multi_instance",
             "mugs-edge-multi.png",
-            SamQuery(query_id="red-mug-multi", text="red ceramic mug", selection="all"),
+            SamQuery(
+                query_id="red-mug-multi",
+                text="red ceramic mug",
+                selection="all",
+                max_candidates=32,
+            ),
             "multiple_detected",
         ),
         Sam3SmokeCase(
             "car_absent_meadow",
             "meadow-negative.png",
-            SamQuery(query_id="car-absent", text="car"),
+            SamQuery(
+                query_id="car-absent",
+                text="car",
+                max_candidates=32,
+            ),
             "not_detected",
         ),
         Sam3SmokeCase(
             "orange_cat_occlusion",
             "cat-occlusion.png",
-            SamQuery(query_id="orange-cat-occlusion", text="orange cat"),
+            SamQuery(
+                query_id="orange-cat-occlusion",
+                text="orange cat",
+                max_candidates=32,
+            ),
             "detected",
         ),
     )

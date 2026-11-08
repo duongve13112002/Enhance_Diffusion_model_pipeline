@@ -83,8 +83,13 @@ def _fixture(resolved: object) -> Path:
         "image_path": path.relative_to(root).as_posix(),
         "image_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "queries": [
-            {"query_id": "mug", "text": "red ceramic mug", "selection": "all"},
-            {"query_id": "bowl", "text": "blue bowl", "selection": "all"},
+            {
+                "query_id": "mug",
+                "text": "red ceramic mug",
+                "selection": "all",
+                "max_candidates": 32,
+            },
+            {"query_id": "bowl", "text": "blue bowl", "selection": "all", "max_candidates": 32},
         ],
         "max_image_pixels": WIDTH * HEIGHT,
         "score_absolute_tolerance": 1e-5,
@@ -287,7 +292,12 @@ def test_parity_uses_alternative_queries_and_threshold_from_the_plan(project_tmp
         case_id="alternative",
         mask_iou_minimum=0.5,
         queries=[
-            {"query_id": "alternative", "text": "green teapot", "selection": "all"},
+            {
+                "query_id": "alternative",
+                "text": "green teapot",
+                "selection": "all",
+                "max_candidates": 32,
+            },
         ],
     )
     fixture.write_text(json.dumps(document), encoding="utf-8")

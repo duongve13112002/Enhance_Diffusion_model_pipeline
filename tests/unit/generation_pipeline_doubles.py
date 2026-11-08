@@ -100,6 +100,7 @@ def pipeline_settings(**updates: Any) -> GenerationPipelineSettings:
 
 def build_store(root: Path, **limits: int | str) -> GenerationJobStore:
     values = {
+        "max_resumes_bound": 10,
         "busy_timeout_ms": 5_000,
         "idempotency_ttl_seconds": 86_400,
         "retention_seconds": 3_600,

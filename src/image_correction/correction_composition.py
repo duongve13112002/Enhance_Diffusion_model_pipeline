@@ -66,13 +66,13 @@ class TechnicalVerificationProfile:
     # The route's explicit ``correction.preservation`` strategy; there is no default.
     preservation: PreservationStrategy
     outside_support_mode: Literal["off", "report", "gate"]
-    max_outside_support_change_ratio: float = 0.0
-    max_protected_change_ratio: float = 0.0
-    pixel_change_threshold: int = 0
-    fixed_canvas_width: int | None = None
-    fixed_canvas_height: int | None = None
+    max_outside_support_change_ratio: float
+    max_protected_change_ratio: float
+    pixel_change_threshold: int
+    fixed_canvas_width: int | None
+    fixed_canvas_height: int | None
+    preservation_metric: PreservationMetricBinding | None
     protected_mask_png: bytes | None = None
-    preservation_metric: PreservationMetricBinding | None = None
 
     def __post_init__(self) -> None:
         if self.outside_support_mode not in {"off", "report", "gate"}:
@@ -273,6 +273,7 @@ def preservation_strategy_from_settings(
         max_feather_pixel_passes=settings.max_feather_pixel_passes,
         candidate_color_metadata=CandidateColorMetadata(settings.candidate_color_metadata),
         restore_resample=settings.restore_resample,
+        source_resample=settings.source_resample,
         mask_dilation_px=settings.mask_dilation_px,
         max_resolution=settings.max_resolution,
     )
@@ -367,10 +368,10 @@ class CorrectionEditorRoute:
     technical_profile: TechnicalVerificationProfile
     visual_verifier: VisualVerifier
     cancel_and_cleanup: Callable[[], None]
+    verify_with_diagnostic_support: bool
     source_geometry: SourceGeometryBounds | None = None
     # An instruction-only route has no native mask; its outside-support check then uses
     # the assembled diagnostic support mask instead of reporting it unverifiable.
-    verify_with_diagnostic_support: bool = False
     # R2 WP12-B2b decision 55: the route's per-reference pixel cap, or None.
     reference_cap: ReferenceCap | None = None
     compiler: InstructionCompiler = compile_edit_instruction
@@ -637,8 +638,7 @@ class ReviewedCorrectionComposer:
                 route.technical_profile,
                 diagnostic_support_mask_png=(
                     work.diagnostic_support_mask_png
-                    if route.capabilities.provider_id == "gemini"
-                    or route.verify_with_diagnostic_support
+                    if route.verify_with_diagnostic_support
                     else None
                 ),
             ),

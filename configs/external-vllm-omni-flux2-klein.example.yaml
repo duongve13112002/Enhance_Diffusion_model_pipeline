@@ -282,6 +282,7 @@ editor:
   # FLUX.2 Klein multi-image fix) serving FLUX.2 Klein. See docs/note/N030. Its
   # `mask_image` wiring is unconfirmed, so mask_encoding is none.
   openai_images:
+    reference_manifest_required: false
     protocol: openai_images_edit
     protocol_revision: openai-3.13.0
     endpoint_route: /images/edits
@@ -382,6 +383,7 @@ editor:
   openai_images_routes: {}
   services:
     vllm-omni-flux2-klein:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: flux.2-klein-4b
@@ -859,6 +861,8 @@ correction:
     planning_timeout_seconds: 240.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
+    auto_reference_retention_interval_seconds: null
+    sam_max_candidates: 32
     candidate_timeout_seconds: 900.0
     cleanup_timeout_seconds: 20.0
   store:
@@ -883,6 +887,7 @@ correction:
     fallback_service_ids: []
   technical_verification:
     vllm-omni-flux2-klein:
+      preservation_metric: null
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       # R-172 (decision 203a): native_only drift is recorded, never gated.
@@ -906,6 +911,7 @@ correction:
       max_feather_pixel_passes: null
       candidate_color_metadata: null
       restore_resample: null
+      source_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0

@@ -80,6 +80,8 @@ def _strategy(
     feather_budget: int = 1 << 30,
 ) -> PreservationStrategy:
     return PreservationStrategy(
+        mask_dilation_px=0,
+        max_resolution=None,
         name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
         inner_feather_px=feather,
         png_compress_level=6,
@@ -88,6 +90,7 @@ def _strategy(
         max_feather_pixel_passes=feather_budget,
         candidate_color_metadata=color,
         restore_resample="bicubic",
+        source_resample="bicubic",
     )
 
 
@@ -653,6 +656,8 @@ def test_strategy_validation_is_explicit() -> None:
     assert not NATIVE_ONLY_PRESERVATION.is_composite
     with pytest.raises(ValueError, match="native_only"):
         PreservationStrategy(
+            mask_dilation_px=0,
+            max_resolution=None,
             name=PreservationStrategyName.NATIVE_ONLY,
             inner_feather_px=0,
             png_compress_level=None,
@@ -661,6 +666,7 @@ def test_strategy_validation_is_explicit() -> None:
             max_feather_pixel_passes=None,
             candidate_color_metadata=None,
             restore_resample=None,
+            source_resample=None,
         )
     with pytest.raises(ValueError, match="native_only"):
         replace(NATIVE_ONLY_PRESERVATION, candidate_color_metadata=CandidateColorMetadata.UNTAGGED)

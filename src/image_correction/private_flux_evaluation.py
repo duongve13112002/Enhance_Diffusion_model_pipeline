@@ -324,6 +324,7 @@ def load_flux_route_binding(resolved: ResolvedRuntimeSettings, route_id: str) ->
         concurrency_mode=ConcurrencyMode.MICRO_BATCH,
         max_concurrent_requests=2,
         raw_candidate_output=True,
+        reference_manifest_required=local.reference_manifest_required,
         flux_prompt_contract=local.flux_prompt_contract,
         flux_prompt_projections=local.flux_prompt_projections,
         mask_execution_evidence=MaskExecutionEvidence(

@@ -100,6 +100,8 @@ def _strategy(
     feather_budget: int = 1 << 30,
 ) -> PreservationStrategy:
     return PreservationStrategy(
+        mask_dilation_px=0,
+        max_resolution=None,
         name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
         inner_feather_px=feather,
         png_compress_level=6,
@@ -108,11 +110,18 @@ def _strategy(
         max_feather_pixel_passes=feather_budget,
         candidate_color_metadata=color,
         restore_resample="bicubic",
+        source_resample="bicubic",
     )
 
 
 def _profile(strategy: PreservationStrategy) -> TechnicalVerificationProfile:
     return TechnicalVerificationProfile(
+        preservation_metric=None,
+        fixed_canvas_width=None,
+        fixed_canvas_height=None,
+        max_outside_support_change_ratio=0.0,
+        max_protected_change_ratio=0.0,
+        pixel_change_threshold=0,
         outside_support_mode="gate",
         max_candidate_bytes=BYTE_BOUND,
         max_image_pixels=PIXEL_BOUND,
@@ -264,6 +273,7 @@ def _compose(
     editor: Editor | None = None,
     capabilities=None,  # type: ignore[no-untyped-def]
     profile: TechnicalVerificationProfile | None = None,
+    verify_with_diagnostic_support: bool | None = None,
 ):  # type: ignore[no-untyped-def]
     sam = SamExecutor((_mask(mask_box),))
     capability = capabilities or _capabilities()
@@ -300,6 +310,12 @@ def _compose(
         technical_profile=profile or _profile(strategy)
         if strategy.is_composite
         else TechnicalVerificationProfile(
+            preservation_metric=None,
+            fixed_canvas_width=None,
+            fixed_canvas_height=None,
+            max_outside_support_change_ratio=0.0,
+            max_protected_change_ratio=0.0,
+            pixel_change_threshold=0,
             outside_support_mode="gate",
             max_candidate_bytes=BYTE_BOUND,
             max_image_pixels=PIXEL_BOUND,
@@ -307,7 +323,11 @@ def _compose(
         ),
         visual_verifier=visual,
         cancel_and_cleanup=lambda: None,
-        verify_with_diagnostic_support=capability.mask_transport is not MaskTransport.NATIVE_MASK,
+        verify_with_diagnostic_support=(
+            capability.mask_transport is not MaskTransport.NATIVE_MASK
+            if verify_with_diagnostic_support is None
+            else verify_with_diagnostic_support
+        ),
     )
     binding = ReviewedCorrectionComposer(
         route_resolver=lambda requested: route if requested == capability else None,
@@ -320,6 +340,29 @@ def _compose(
 def _decoded(data: bytes) -> Image.Image:
     with Image.open(io.BytesIO(data)) as opened:
         return opened.convert("RGBA")
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("provider", ["gemini", "unseen-test-provider"])
+def test_diagnostic_support_policy_controls_the_composed_verifier(
+    monkeypatch, enabled, provider
+) -> None:
+    import image_correction.correction_composition as composition
+
+    actual = composition.PipelineTechnicalVerifier
+    seen = []
+
+    def capture(profile, **kwargs):
+        seen.append(kwargs.get("diagnostic_support_mask_png"))
+        return actual(profile, **kwargs)
+
+    monkeypatch.setattr(composition, "PipelineTechnicalVerifier", capture)
+    capability = _capabilities().model_copy(update={"provider_id": provider})
+    binding, _, _ = _compose(
+        _strategy(), capabilities=capability, verify_with_diagnostic_support=enabled
+    )
+    assert binding.work.diagnostic_support_mask_png is not None
+    assert seen == [binding.work.diagnostic_support_mask_png if enabled else None]
 
 
 def test_local_composite_keeps_raw_and_delivers_exact_outside_pixels() -> None:
@@ -827,6 +870,12 @@ def test_technical_verifier_and_profile_guard_the_composite_contract() -> None:
         )
     with pytest.raises(TypeError, match="preservation strategy"):
         TechnicalVerificationProfile(
+            preservation_metric=None,
+            fixed_canvas_width=None,
+            fixed_canvas_height=None,
+            max_outside_support_change_ratio=0.0,
+            max_protected_change_ratio=0.0,
+            pixel_change_threshold=0,
             outside_support_mode="gate",
             max_candidate_bytes=BYTE_BOUND,
             max_image_pixels=PIXEL_BOUND,
@@ -834,6 +883,12 @@ def test_technical_verifier_and_profile_guard_the_composite_contract() -> None:
         )
     with pytest.raises(ValueError, match="technical bounds"):
         TechnicalVerificationProfile(
+            preservation_metric=None,
+            fixed_canvas_width=None,
+            fixed_canvas_height=None,
+            max_outside_support_change_ratio=0.0,
+            max_protected_change_ratio=0.0,
+            pixel_change_threshold=0,
             outside_support_mode="gate",
             max_candidate_bytes=BYTE_BOUND - 1,
             max_image_pixels=PIXEL_BOUND,
@@ -896,6 +951,11 @@ def test_preservation_report_measures_the_raw_candidate_never_the_composite_fina
         reject_above_flagged_tile_ratio=0.1,
     )
     profile = TechnicalVerificationProfile(
+        fixed_canvas_width=None,
+        fixed_canvas_height=None,
+        max_outside_support_change_ratio=0.0,
+        max_protected_change_ratio=0.0,
+        pixel_change_threshold=0,
         outside_support_mode="report",
         max_candidate_bytes=BYTE_BOUND,
         max_image_pixels=PIXEL_BOUND,

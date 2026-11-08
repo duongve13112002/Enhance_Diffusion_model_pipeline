@@ -1,4 +1,8 @@
 # PM decision pending user review: Surya 0.17.1 on the CPU; the loadable reference profile.
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: '0.5'
 profile: ocr_standalone_example
 verification:

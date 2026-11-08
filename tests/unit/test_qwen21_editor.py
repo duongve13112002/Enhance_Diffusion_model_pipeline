@@ -295,7 +295,11 @@ def request(
     from image_correction.contracts import ImageSize
 
     capabilities = _base_capabilities(
-        gguf_package_identity(QWEN21_BACKEND_ID), "a" * 64, len(references), bool(references)
+        gguf_package_identity(QWEN21_BACKEND_ID),
+        "a" * 64,
+        len(references),
+        bool(references),
+        reference_manifest_required=True,
     )
     return qwen21_request(
         request_id,

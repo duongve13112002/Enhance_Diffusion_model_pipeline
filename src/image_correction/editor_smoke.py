@@ -840,6 +840,7 @@ def load_sdxl_editor_capabilities(
         ),
         max_concurrent_requests=2 if concurrency_evidence is not None else 1,
         raw_candidate_output=True,
+        reference_manifest_required=local.reference_manifest_required,
         mask_execution_evidence=MaskExecutionEvidence(
             binding=mask_binding,
             convention=report.mask_convention,

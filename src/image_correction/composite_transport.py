@@ -116,11 +116,12 @@ def _sent_reference(
     sent_image_id = _sent_image_id(reference.image.descriptor.image_id)
     try:
         if isinstance(reference.image, AutomaticReferenceImage):
-            # The access layer derives the same bicubic PNG; its bytes never leave it.
+            # The access layer must bind the configured filter in its private transform.
             replacement = transformed_reference(
                 reference.image,
                 image_id=sent_image_id,
-                algorithm="bicubic",
+                algorithm="composite_source",
+                composite_source_resample=strategy.source_resample,
                 width=target[0],
                 height=target[1],
                 max_decode_pixels=strategy.max_image_pixels,
@@ -130,7 +131,13 @@ def _sent_reference(
             decoded = canonical_rgba8(
                 reference.image.data, max_image_pixels=strategy.max_image_pixels, role="source"
             )
-            data = downscaled_png(decoded, target, strategy.png_compress_level)
+            assert strategy.source_resample is not None
+            data = downscaled_png(
+                decoded,
+                target,
+                strategy.png_compress_level,
+                source_resample=strategy.source_resample,
+            )
             descriptor = ImageDescriptor(
                 image_id=sent_image_id,
                 role=ImageRole.REFERENCE,
@@ -155,7 +162,7 @@ def is_planned_sent_source(
 ) -> bool:
     """Return whether ``sent_data`` is the reviewed source or its planned downscale.
 
-    A downscaling composite route sends :func:`plan_sent_edit`'s bicubic downscale of
+    A downscaling composite route sends :func:`plan_sent_edit`'s configured downscale of
     the reviewed source. Any other image, including another resize of the same
     source, is not the planned one and must be refused before transport.
     """
@@ -175,7 +182,13 @@ def is_planned_sent_source(
         return False
     if target == decoded.rgba.size:
         return False
-    return downscaled_png(decoded, target, strategy.png_compress_level) == sent_data
+    assert strategy.source_resample is not None
+    return (
+        downscaled_png(
+            decoded, target, strategy.png_compress_level, source_resample=strategy.source_resample
+        )
+        == sent_data
+    )
 
 
 def plan_sent_edit(
@@ -239,6 +252,7 @@ def plan_sent_edit(
     sent_mask_png = support_png
     if sent_size != (width, height):
         assert strategy.max_resolution is not None
+        assert strategy.source_resample is not None
         source = canonical_rgba8(
             request.source.data, max_image_pixels=strategy.max_image_pixels, role="source"
         )
@@ -249,7 +263,12 @@ def plan_sent_edit(
         sent_source = _payload(
             _sent_image_id(request.source.descriptor.image_id),
             ImageRole.SOURCE,
-            downscaled_png(source, sent_size, strategy.png_compress_level),
+            downscaled_png(
+                source,
+                sent_size,
+                strategy.png_compress_level,
+                source_resample=strategy.source_resample,
+            ),
             sent_size,
         )
         resize = CompositeResize(
@@ -258,6 +277,7 @@ def plan_sent_edit(
             size_multiple=size_multiple,
             max_resolution=strategy.max_resolution,
             sent_source_sha256=sent_source.descriptor.sha256,
+            source_resample=strategy.source_resample,
         )
         update["source"] = sent_source
         update["regions"] = tuple(

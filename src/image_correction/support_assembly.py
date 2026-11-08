@@ -356,6 +356,7 @@ class SupportAssemblyRequest:
     max_image_pixels: int
     # Set by the caller from ``correction.service.support_timeout_seconds``; no source default.
     sam_timeout_seconds: float
+    sam_max_candidates: int
     editor_seed: int | None = None
     deadline_monotonic: float | None = None
     support_preview_settings: SupportPreviewSettings | None = None
@@ -474,6 +475,12 @@ class SupportAssemblyRequest:
             or not (math.isfinite(self.sam_timeout_seconds) and self.sam_timeout_seconds > 0)
         ):
             raise ValueError("support assembly SAM timeout is invalid")
+        if (
+            isinstance(self.sam_max_candidates, bool)
+            or not isinstance(self.sam_max_candidates, int)
+            or not 1 <= self.sam_max_candidates <= _SAM_CANDIDATE_PROTOCOL_MAX
+        ):
+            raise ValueError("support assembly SAM candidate budget is invalid")
         if self.deadline_monotonic is not None and not math.isfinite(self.deadline_monotonic):
             raise ValueError("support assembly deadline is invalid")
 
@@ -1744,7 +1751,7 @@ def _sam_work_item(
 ) -> SamWorkItem:
     queries: list[SamQuery] = []
     for region in regions:
-        retrieval: dict[str, int] = {}
+        retrieval: dict[str, int] = {"max_candidates": request.sam_max_candidates}
         # F2: a ``count`` region retrieves every instance like ``all``; the approval narrows it.
         plural = region.selection in PLURAL_SELECTIONS
         if plural and request.support_preview_settings is not None:

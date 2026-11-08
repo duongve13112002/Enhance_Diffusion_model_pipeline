@@ -279,6 +279,7 @@ editor:
   # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
   openai_images_routes: {}
   gemini:
+    reference_manifest_required: false
     enabled: true
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -295,6 +296,7 @@ editor:
     request_timeout_seconds: 180.0
     transport_retries: 0
   local: &sdxl_editor
+    reference_manifest_required: false
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -418,6 +420,8 @@ editor:
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:
+      negative_prompt: null
+      reference_manifest_required: true
       backend: flux2_klein_native_mask
       flux_global_edit:
         guidance_scale: 1.0
@@ -606,6 +610,7 @@ editor:
         concurrency_evidence_sha256: 6ac2ba3071c09fe88ad023acad21f669d4013823c95bd156f1ff0348d803bbb1
   services:
     sdxl:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: sdxl_inpainting
       model_id: sdxl-inpaint-0.1
@@ -618,6 +623,7 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
     flux2-klein:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: flux2_klein_native_mask
       model_id: flux2-klein-4b-distilled-native-mask-gguf-v1
@@ -640,6 +646,7 @@ editor:
         teardown_timeout_seconds: 30.0
       resource_domain: gpu-0-editors
     gemini-c06:
+      verify_with_diagnostic_support: true
       protocol: gemini_interactions
       backend: gemini
       model_id: gemini-3.1-flash-lite-image
@@ -1119,6 +1126,8 @@ correction:
     planning_timeout_seconds: 240.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
+    auto_reference_retention_interval_seconds: null
+    sam_max_candidates: 32
     candidate_timeout_seconds: 900.0
     cleanup_timeout_seconds: 20.0
   store:
@@ -1147,6 +1156,7 @@ correction:
     fallback_service_ids: []
   technical_verification:
     sdxl:
+      preservation_metric: null
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       outside_support_mode: 'off'
@@ -1156,6 +1166,7 @@ correction:
       fixed_canvas_width: null
       fixed_canvas_height: null
     flux2-klein:
+      preservation_metric: null
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       # R-172 (decision 203a): the native_only FLUX.2 Klein route records its
@@ -1167,6 +1178,7 @@ correction:
       fixed_canvas_width: null
       fixed_canvas_height: null
     gemini-c06:
+      preservation_metric: null
       max_candidate_bytes: 16777216
       max_image_pixels: 4194304
       outside_support_mode: 'off'
@@ -1187,6 +1199,7 @@ correction:
       max_feather_pixel_passes: null
       candidate_color_metadata: null
       restore_resample: null
+      source_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -1198,6 +1211,7 @@ correction:
       max_feather_pixel_passes: null
       candidate_color_metadata: null
       restore_resample: null
+      source_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -1209,6 +1223,7 @@ correction:
       max_feather_pixel_passes: null
       candidate_color_metadata: null
       restore_resample: null
+      source_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0

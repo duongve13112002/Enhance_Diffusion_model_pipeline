@@ -374,6 +374,7 @@ def _editor_inputs() -> tuple[
     plan_sha256 = reviewed_plan.provenance.plan_sha256
     prompt = "Fix item"
     capabilities = EditorCapabilities(
+        reference_manifest_required=False,
         capability_id="capability-1",
         backend_id="backend-1",
         provider_id="provider-1",

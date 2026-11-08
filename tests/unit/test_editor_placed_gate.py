@@ -129,6 +129,7 @@ def test_technical_report_marks_only_the_exterior_unverifiable() -> None:
 
 def test_editor_placed_request_refuses_a_mask_or_global_scope() -> None:
     values = {
+        "preservation_metric": None,
         "source_bytes": b"x",
         "candidate_bytes": b"y",
         "expected_source_sha256": DIGEST,

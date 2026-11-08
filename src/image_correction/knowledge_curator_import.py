@@ -137,7 +137,6 @@ _NON_PORT_SUFFIXES = frozenset({"NC", "ND", "PD", "SA", "BY"})
 # Safety-bound floor of the curator PIN minimum length; its upper end is the vault's own
 # parser bound (``PIN_MAX_CHARS``), a longer minimum could never be satisfied.
 PIN_MIN_LENGTH_FLOOR = 6
-PIN_ATTEMPTS_CEILING = 10
 _HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$")
 _NETWORK_LOCATOR = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _SHARED_KINDS = frozenset({KnowledgeRecordKind.PUBLISHER, KnowledgeRecordKind.CONCEPT})
@@ -349,7 +348,7 @@ class CuratorImportProfile(_ProfileModel):
     concept_kind: ConceptKind
     # Batch E1b: stamp the kind on every imported asset (so retrieval can tell a place from a
     # landmark). Off keeps each asset payload, and so its digest, as before.
-    stamp_asset_concept_kind: StrictBool = False
+    stamp_asset_concept_kind: StrictBool
     asset_roles: tuple[ReferenceRole, ...] = Field(min_length=1)
     selector: str = Field(min_length=1, max_length=4_096)
     source_title_template: str = Field(min_length=1, max_length=512)
@@ -362,7 +361,7 @@ class CuratorImportProfile(_ProfileModel):
     staging_dir: str = Field(min_length=1, max_length=1_024)
     # Human-only factor for terminal decisions (see knowledge_curator_pin).
     pin_file: str
-    pin_max_attempts: StrictInt = Field(ge=1, le=PIN_ATTEMPTS_CEILING)
+    pin_max_attempts: StrictInt = Field(ge=1)
     pin_min_length: StrictInt = Field(ge=PIN_MIN_LENGTH_FLOOR, le=PIN_MAX_CHARS)
     # Required, no default (decision 498): ``granted`` writes send_to_cloud GRANTED and
     # cloud_retention_allowed true on every imported rights policy; ``denied`` keeps today's
@@ -371,7 +370,7 @@ class CuratorImportProfile(_ProfileModel):
     cloud_use: CloudUse
     licenses: dict[str, LicenseRule] = Field(min_length=1)
     publishers: dict[str, PublisherRule]
-    default_publisher: PublisherRule | None = None
+    default_publisher: PublisherRule | None
     # User-declared rights classes the import-infor path may write ({} for none).
     rights_classes: dict[str, RightsClassRule]
     # Bounds of import-infor; null disables the command for this profile.

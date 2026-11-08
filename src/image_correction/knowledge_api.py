@@ -135,9 +135,6 @@ from image_correction.sqlite_driver import SqliteSetupError
 _API_PREFIX = "/knowledge-v1"
 _CURATOR_MAPPING_VERSION = "curator-mapping-v1"
 _RECORD_RESOURCE_VERSION = "curator-record-resource-v1"
-# Protocol-bound (R3-CEILING-SWEEP Q2): the public page size of the versioned knowledge-v1
-# routes; the profile page size and retrieval limits follow it, a client reads the same bound.
-_MAX_PAGE_SIZE = 100
 _MIN_PAGE_SIZE = 1
 _REGISTRY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 _REGISTRY_RE = re.compile(_REGISTRY_PATTERN)
@@ -240,13 +237,11 @@ class KnowledgePublicRuntimeConfig(StrictApiModel):
     schema_version: Literal["curator-runtime-v1"] = Field(alias="schemaVersion")
     api_base_path: Literal["/knowledge-v1"] = Field(alias="apiBasePath")
     gateway_required: StrictBool = Field(alias="gatewayRequired")
-    max_payload_bytes: StrictInt = Field(alias="maxPayloadBytes", ge=1_024)
-    request_timeout_ms: StrictInt = Field(alias="requestTimeoutMs", ge=100)
-    page_size: StrictInt = Field(alias="pageSize", ge=1, le=_MAX_PAGE_SIZE)
-    retrieval_default_limit: StrictInt = Field(
-        alias="retrievalDefaultLimit", ge=1, le=_MAX_PAGE_SIZE
-    )
-    retrieval_max_limit: StrictInt = Field(alias="retrievalMaxLimit", ge=1, le=_MAX_PAGE_SIZE)
+    max_payload_bytes: StrictInt = Field(alias="maxPayloadBytes", ge=1)
+    request_timeout_ms: StrictInt = Field(alias="requestTimeoutMs", ge=1)
+    page_size: StrictInt = Field(alias="pageSize", ge=1)
+    retrieval_default_limit: StrictInt = Field(alias="retrievalDefaultLimit", ge=1)
+    retrieval_max_limit: StrictInt = Field(alias="retrievalMaxLimit", ge=1)
     features: RuntimeFeatures
 
     model_config = ConfigDict(
@@ -305,7 +300,7 @@ class RetrievalRequest(StrictApiModel):
     query: str = Field(min_length=1, max_length=4_096)
     language: str = Field(min_length=1, max_length=64)
     domain: Literal["vietnamese_uniform", "hanoi_landmark", "other"]
-    limit: StrictInt = Field(ge=1, le=_MAX_PAGE_SIZE)
+    limit: StrictInt = Field(ge=1)
     ledger: RequirementLedger | None = None
     applicability_context: RequirementApplicabilityContext | None = Field(
         default=None, alias="applicabilityContext"
@@ -1051,7 +1046,9 @@ def create_knowledge_app(
             Query(),
         ] = "all",
         cursor: Annotated[str | None, Query(max_length=32)] = None,
-        limit: Annotated[int, Query(ge=_MIN_PAGE_SIZE, le=_MAX_PAGE_SIZE)] = 25,
+        limit: int = Query(
+            default=public_runtime.page_size, ge=_MIN_PAGE_SIZE, le=record_scan_limit
+        ),
     ) -> dict[str, object]:
         records = await _run_owned_thread(store.list_current, record_scan_limit)
         lowered = search.casefold().strip()
@@ -1218,7 +1215,9 @@ def create_knowledge_app(
     async def list_regions(
         asset_id: RegistryId,
         cursor: Annotated[str | None, Query(max_length=32)] = None,
-        limit: Annotated[int, Query(ge=_MIN_PAGE_SIZE, le=_MAX_PAGE_SIZE)] = 25,
+        limit: int = Query(
+            default=public_runtime.page_size, ge=_MIN_PAGE_SIZE, le=record_scan_limit
+        ),
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
         _require_actor(principal)
@@ -1537,7 +1536,9 @@ def create_knowledge_app(
     @conflicts.get("/conflicts")
     async def list_conflicts(
         cursor: Annotated[str | None, Query(max_length=32)] = None,
-        limit: Annotated[int, Query(ge=_MIN_PAGE_SIZE, le=_MAX_PAGE_SIZE)] = 25,
+        limit: int = Query(
+            default=public_runtime.page_size, ge=_MIN_PAGE_SIZE, le=record_scan_limit
+        ),
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
         _require_actor(principal)

@@ -76,7 +76,13 @@ def item(index: int = 1, timeout: float = 2.0) -> SamWorkItem:
             image_sha256=hashlib.sha256(data).hexdigest(),
             image_width=1,
             image_height=1,
-            queries=(SamQuery(query_id="query", text="cup"),),
+            queries=(
+                SamQuery(
+                    query_id="query",
+                    text="cup",
+                    max_candidates=32,
+                ),
+            ),
             timeout_seconds=timeout,
         ),
         image_bytes=data,
@@ -613,7 +619,13 @@ async def test_a_real_worker_start_reaches_the_cold_start_block_of_the_real_app(
         image_sha256=hashlib.sha256(data).hexdigest(),
         image_width=3,
         image_height=2,
-        queries=(SamQuery(query_id="query", text="cup"),),
+        queries=(
+            SamQuery(
+                query_id="query",
+                text="cup",
+                max_candidates=32,
+            ),
+        ),
         timeout_seconds=CI_CHILD_DEADLINE_SECONDS,
     )
     app = create_sam3_app(

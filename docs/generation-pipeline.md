@@ -36,7 +36,7 @@ Caps (`CAP_*` in `generation_pipeline.py`): `deadline_exceeded`, `n_incomplete`,
 | `correcting` | `failed` / `correction_interrupted` | same (a correction is never continued) |
 | Deadline passed in the downtime | `timed_out` | `timed_out` (a waiting job applies the configured deadline action) |
 | Configuration digest changed | `failed` / `config_changed` | same |
-| Restarts used up (`max_resumes_per_job`, 0-10) | n/a | `failed` / `max_resumes_exceeded` |
+| Restarts used up (`max_resumes_per_job`, 0..configured `max_resumes_bound`) | n/a | `failed` / `max_resumes_exceeded` |
 
 - Resumable stages (allowlist `RESUMABLE_STATES`): `accepted`, `planning`, `retrieving`, `enhancing`, `generating`, `verifying`.
 - One compare-and-set claim per restart; writes of a superseded run are fenced by the resume count. Two live processes on one store are unsupported.

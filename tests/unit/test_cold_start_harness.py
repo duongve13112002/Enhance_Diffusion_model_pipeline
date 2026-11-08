@@ -1116,9 +1116,10 @@ def test_a_multi_cycle_run_closes_each_childs_handles_once_and_holds_none_afterw
     assert [child.closed for child in runtime.children] == [1, 1, 1]
 
 
-def test_a_handle_that_refuses_to_close_does_not_change_a_measured_cycle() -> None:
+def test_a_handle_that_refuses_to_close_refuses_the_cycle() -> None:
     runtime = FakeRuntime(close_error=True)
-    assert cycle(runtime)["status"] == "measured"
+    with pytest.raises(HarnessError, match="child_cleanup_failed"):
+        cycle(runtime)
     assert runtime.children[0].closed == 1
 
 

@@ -2223,6 +2223,7 @@ def generation_service_from_runtime(
             max_recovery_jobs=configured.max_recovery_jobs,
             interruption_policy=configured.interruption_policy,
             max_resumes_per_job=configured.max_resumes_per_job,
+            max_resumes_bound=configured.max_resumes_bound,
         ),
         configured.sqlite_policy,
     )

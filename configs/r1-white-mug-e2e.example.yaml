@@ -279,6 +279,7 @@ editor:
   # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
   openai_images_routes: {}
   gemini:
+    reference_manifest_required: false
     enabled: true
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -295,6 +296,7 @@ editor:
     request_timeout_seconds: 180.0
     transport_retries: 0
   local:
+    reference_manifest_required: false
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -417,6 +419,7 @@ editor:
       concurrency_evidence_sha256: 4c5ac5bedcc1d9ba49a6542f1c629ff46110d79ba6cd60fdbf049a2628d4b806
   services:
     sdxl:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: sdxl_inpainting
       model_id: sdxl-inpaint-0.1
@@ -890,6 +893,8 @@ correction:
     planning_timeout_seconds: 240.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
+    auto_reference_retention_interval_seconds: null
+    sam_max_candidates: 32
     candidate_timeout_seconds: 900.0
     cleanup_timeout_seconds: 20.0
   store:
@@ -927,6 +932,7 @@ correction:
     fallback_service_ids: []
   technical_verification:
     sdxl:
+      preservation_metric: null
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       outside_support_mode: 'off'
@@ -947,6 +953,7 @@ correction:
       max_feather_pixel_passes: null
       candidate_color_metadata: null
       restore_resample: null
+      source_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0

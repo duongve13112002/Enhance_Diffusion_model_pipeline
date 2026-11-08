@@ -53,7 +53,13 @@ def work_item() -> SamWorkItem:
             image_sha256=hashlib.sha256(data).hexdigest(),
             image_width=4,
             image_height=3,
-            queries=(SamQuery(query_id="query-1", text="cup"),),
+            queries=(
+                SamQuery(
+                    query_id="query-1",
+                    text="cup",
+                    max_candidates=32,
+                ),
+            ),
             timeout_seconds=30.0,
         ),
         image_bytes=data,
@@ -356,7 +362,13 @@ def test_external_client_preserves_exif_orientation_without_loading_pixels(
             image_sha256=hashlib.sha256(data).hexdigest(),
             image_width=3,
             image_height=4,
-            queries=(SamQuery(query_id="query-oriented", text="cup"),),
+            queries=(
+                SamQuery(
+                    query_id="query-oriented",
+                    text="cup",
+                    max_candidates=32,
+                ),
+            ),
             timeout_seconds=30.0,
         ),
         image_bytes=data,

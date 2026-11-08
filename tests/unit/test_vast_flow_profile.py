@@ -545,8 +545,8 @@ def test_a_missing_bound_plan_makes_the_edit_flow_not_run(project: Path) -> None
     report = vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit"])
     flow = report["flows"][0]
     assert flow["status"] == "not_run" and flow["missing_plan"].endswith("r3-vast-edit-plan.json")
-    # The stage table is still checked on the in-memory profile.
-    assert any(row["checked"] > 0 for row in report["stages"] if row["state"] == "on")
+    assert report["stages_verified"] is False
+    assert all(row["state"] == "not_run" for row in report["stages"])
 
 
 def test_a_stage_whose_check_disagrees_with_the_profile_fails_closed(project: Path) -> None:
@@ -1024,6 +1024,26 @@ def test_the_count_flow_renders_with_its_report_file_as_the_preflight_output(
 ) -> None:
     spec = _spec_with_set_plans(project)
     _reports(project, spec)
+    # This flow needs declared obligations of its own before it can be verified.
+    with pytest.raises(FlowProfileError, match="no active stage obligations"):
+        vfp.render_all(
+            project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["set-count-verify"]
+        )
+    from dataclasses import replace
+
+    flow_config = spec.flows["set-count-verify"].config_doc
+    spec = replace(
+        spec,
+        stages=(
+            *spec.stages,
+            vfp.StageRow(
+                "unit-count-route",
+                "on",
+                "",
+                (vfp.StageCheck(flow_config, "count_verification.route", "vlm"),),
+            ),
+        ),
+    )
     report = vfp.render_all(
         project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["set-count-verify"]
     )
@@ -1918,9 +1938,13 @@ def test_a_missing_overlay_file_fails_the_flagged_render_not_the_plain_one(proje
 
 def test_the_fold_check_flag_is_off_by_default_on_the_command_line() -> None:
     parser = vfp.build_parser()
-    assert parser.parse_args(["render", "--run-dir", RUN_DIR]).fold_check is False
-    assert parser.parse_args(["render", "--run-dir", RUN_DIR, "--fold-check"]).fold_check is True
-    arm = parser.parse_args(["render-arm", "--run-dir", RUN_DIR, "--arm", "sdxl-10"])
+    explicit = ["--base-config", BASE_CONFIG]
+    assert parser.parse_args(["render", "--run-dir", RUN_DIR, *explicit]).fold_check is False
+    assert (
+        parser.parse_args(["render", "--run-dir", RUN_DIR, "--fold-check", *explicit]).fold_check
+        is True
+    )
+    arm = parser.parse_args(["render-arm", "--run-dir", RUN_DIR, "--arm", "sdxl-10", *explicit])
     assert arm.fold_check is False
 
 

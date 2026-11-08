@@ -236,6 +236,7 @@ def masked_request(
         expected_sam_provenance=_sam_provenance(),
         max_image_pixels=64,
         sam_timeout_seconds=120.0,
+        sam_max_candidates=32,
     )
     source = assembly_module._source_payload(request)
     regions = tuple(item for item in replay.plan.regions if item.kind.value == "existing")
