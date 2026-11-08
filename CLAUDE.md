@@ -108,7 +108,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to t
 
 ## 13. Project management and multi-agent policy
 
-Dispatch details (models, effort, skills, `agy`, Claude-scarce mode) are in [tasks/PM_POLICY.md](tasks/PM_POLICY.md); follow its tier/attempt budgets and review rules (fresh reviewers routed per decision 377: Gemini first, Sonnet when Gemini is out, Haiku reviews only Haiku work, Opus only when truly needed; two for high-risk work: security, evidence binding, authorization, GPU/process lifecycle, architecture). End every brief with [tasks/AGENT_BRIEF_FOOTER.md](tasks/AGENT_BRIEF_FOOTER.md) (decision 183).
+Dispatch details (models, API vs agent, effort, skills, `agy`, Claude-scarce mode) are in [tasks/PM_POLICY.md](tasks/PM_POLICY.md); follow its tier/attempt budgets and review rules (fresh reviewers routed per decision 377: Gemini first, Sonnet when Gemini is out, Haiku reviews only Haiku work, Opus only when truly needed; two for high-risk work: security, evidence binding, authorization, GPU/process lifecycle, architecture). End every brief with [tasks/AGENT_BRIEF_FOOTER.md](tasks/AGENT_BRIEF_FOOTER.md) (decision 183).
 
 ### Role and state
 

@@ -1,6 +1,6 @@
 # User standing rules (injected whole at every session start)
 
-The user's decisions are in `tasks/DECISIONS_INDEX.md` (and `tasks/archive/DECISIONS_INDEX-*`). This list holds only rules the user stated, one per line: `Sxx | rule | source | check`. Check `remembered only` = no gate yet (the audit starts there). Rules in CLAUDE.md are not repeated. Budget: `doc_budgets.json`.
+Decisions: `tasks/DECISIONS_INDEX.md` (and `tasks/archive/DECISIONS_INDEX-*`). Only rules the user stated, one per line: `Sxx | rule | source | check`. Check `remembered only` = no gate yet (the audit starts there). Rules in CLAUDE.md are not repeated.
 
 S01 | Never assume; unclear means ask. Ask only what is the user's: new product meaning, overriding a decision, paid calls beyond budget | 2026-10-22 (verbatim: archive) | remembered only
 S02 | Do every decidable next step yourself; the user must not chase | 2026-10-11 "đừng để tui giục" | remembered only
@@ -19,7 +19,7 @@ S14 | Delegate per `.agents/ORCHESTRATION.md` (read it before each assignment); 
 S15 | Reuse warm agents; LARGE build = fresh worker if warm one > ~120K; retire > ~250K or area change | 2026-10-28, 10-29 (verbatim: archive) | remembered only
 S16 | Every brief: Step 0 then STOP, footer, `Kind:`, R-IDs (feature), class test sets (code), "`ANTHROPIC_BASE_URL` unset" | decisions 183, 336 | `brief_lint.py` via `cli_worker.py start/send`
 S17 | Effort per task: high for builds, P2+ and high-risk reviews; medium for lint, merge, pins, P3 | decision 513 | remembered only
-S18 | Reviews: Gemini first, else Sonnet; Haiku reviews only Haiku work; high-risk = pre-mortem plus 2 reviewers | decisions 377, 130 | remembered only
+S18 | Reviews: Gemini first, else Sonnet; Haiku gate-reviews only Haiku work (Gemini out: Haiku notes, extra passes); high-risk = pre-mortem plus 2 reviewers | decisions 377, 130, 583 | remembered only
 S19 | Relay every worker finding in full, conflicts with decisions first; check a cited decision verbatim before relaying a question | memory relay-all-findings | remembered only
 S20 | Each own mistake gets a line with its prevention rule or gate | 2026-10-17 (verbatim: archive) | memory pm-mistake-log
 S21 | Scout audit for forgotten plan items once per wave and before a long away | 2026-10-28, 10-30 "thường xuyên kiểm tra plan" | `audit_brief.md`
@@ -28,7 +28,7 @@ S23 | Config everything: no source constant for a limit, window, provider or mod
 S24 | Lean live files within their character budgets; repo text English, replies to the user in Vietnamese | decisions 165, 263 | `doc_budgets.json` via `session_context.py`
 S25 | Facts from the store or the run record, never from memory; references 0 = pipeline bug | 2026-10-18 "bạn lại làm sai requirement và quên những gì đã disscuss" | G1 `preflight_check.py` `references_zero` (reasons only from `zero_reference_allowed_reasons`)
 S26 | Supervisor every 45 min while work is active, never 120 | memory supervisor-cadence-45 | `pm_invariants.py`
-S27 | Multilingual: no per-language spelling or negation rules; prefer model-based checks | memory multilingual-no-rule-growth | remembered only
+S27 | No hardcode to pass, nor as checker: anything that may vary = config or model; no per-language rules | decision 589, 2026-11-07 | language table ratchet
 S28 | A status-update request also refreshes tracked `tasks/STATUS.md` | memory stay-on-flow | remembered only
 S29 | Wait for the user only on a truly important decision, else keep working | 2026-10-28 (verbatim: archive) | remembered only
 S30 | Prefer the ambitious, experiment-proven option over the safest; budgets, gates, S01 unchanged | decision 567 | remembered only

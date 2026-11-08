@@ -30,16 +30,26 @@ line in any case or a `Kind:` header outside a fence):
 - root-cause (decision 568): a non-review brief whose `[NEW TASK ...]` tag names a fix carries `Root cause:` and
   `Class sweep:` header lines (at least 20 characters each), so no fix goes out before its root cause and the audit
   of every sibling site.
+
+Approach-note provenance (decision 582; the approach scout comes before the code):
+- a feature brief requires an `Approach note:` path; `none` is refused even when it names a file read;
+- a code brief may instead use `none: <reason>` naming the file the PM read to skip the scout;
+- a note path must differ from `Task file:` after the same lexical path normalization on both values (slashes,
+  dot components and case for Windows paths); the scout's output is separate from the task record;
+- the existing minimum of 20 characters and read-file pattern remain unchanged. This rule compares header values;
+  it does not read note files or introduce a vocabulary of reasons.
 """
 
 from __future__ import annotations
 
 import argparse
 import bisect
+import ntpath
+import os
 import re
 import sys
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
 
 FOOTER_HEADING = "# Agent brief footer"
@@ -185,9 +195,11 @@ class Finding(NamedTuple):
 KINDS = ("feature", "code", "review", "docs", "scout", "run", "trivial")
 # Kinds whose diff or subject can change code, configs or contracts: they carry the class test sets (#25).
 SETS_KINDS = ("feature", "code", "review")
+# Kinds that change code and so carry the approach note (decision 582): the approach scout comes first.
+APPROACH_KINDS = ("feature", "code")
 BASE_URL = "ANTHROPIC_BASE_URL"
 _HEADER = re.compile(
-    r"^\s*(?:[-*]\s+)?\*{0,2}(Kind|R-IDs|Task file|Root cause|Class sweep)\*{0,2}"
+    r"^\s*(?:[-*]\s+)?\*{0,2}(Kind|R-IDs|Task file|Root cause|Class sweep|Approach note)\*{0,2}"
     r"\s*:\s*\*{0,2}\s*(.*?)\s*$",
     re.IGNORECASE,
 )
@@ -197,6 +209,11 @@ _TAG_TEXT = re.compile(r"^(?:[\s#>*_`+|-]|<!--)*\[\s*new\s+task([^\]\n]*)", re.I
 _FIX_WORD = re.compile(r"(?<![a-z])fix", re.IGNORECASE)
 # Layout of the wording check, not a deployment choice: shortest header value that can name a cause or a sweep.
 _RCA_MIN_CHARS = 20
+# Same layout reason for the approach note: shortest value that can name a project path or `none: <reason>`.
+_APPROACH_MIN_CHARS = 20
+_APPROACH_NONE = re.compile(r"none\b", re.IGNORECASE)
+# A skipped scout is justified by a file actually read, not by a phrase.
+_APPROACH_READ_FILE = re.compile(r"[\w./-]+\.(?:py|md|yaml|yml|json|ps1)\b")
 _RID = re.compile(r"(?<![\w-])R-\d+[a-z]?(?![\w-])")
 _SETS_WAIVER = re.compile(
     r"^\s*(?:[-*]\s+)?\*{0,2}Test sets\*{0,2}\s*:\s*\*{0,2}\s*not applicable\s*:\s*(\S.{9,})$",
@@ -249,7 +266,8 @@ def _clean(text: str) -> str:
 
 
 def header_fields(text: str) -> dict[str, tuple[int, str]]:
-    """First `Kind:`, `R-IDs:`, `Task file:`, `Root cause:` and `Class sweep:` header line outside fenced code:
+    """First `Kind:`, `R-IDs:`, `Task file:`, `Root cause:`, `Class sweep:` and `Approach note:` header line outside
+    fenced code:
     key -> (line, value)."""
     found: dict[str, tuple[int, str]] = {}
     in_fence = False
@@ -322,6 +340,17 @@ def task_file_findings(text: str, root: Path) -> tuple[str | None, list[Finding]
 
 def _line_of(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
+
+
+def _same_approach_task_path(approach: str, task: str) -> bool:
+    # Explicit Windows path syntax selects its lexical rules on either host;
+    # otherwise native path rules preserve POSIX case sensitivity.
+    paths = (approach, task)
+    windows = any(PureWindowsPath(path).drive or "\\" in path for path in paths)
+    normalizer = ntpath if windows else os.path
+    normalized_approach: str = normalizer.normcase(normalizer.normpath(approach))
+    normalized_task: str = normalizer.normcase(normalizer.normpath(task))
+    return normalized_approach == normalized_task
 
 
 def _base_url_findings(body: str) -> list[Finding]:
@@ -449,6 +478,21 @@ def _brief_findings(
                 "root cause and the audit of every sibling site come before any fix (decision 568)"
             )
             findings.append(Finding("root-cause", 1, message))
+    approach = header.get("approach note", (0, ""))[1]
+    task_file = header.get("task file", (0, ""))[1]
+    skipped_scout = _APPROACH_NONE.match(approach) is not None
+    if kind in APPROACH_KINDS and (
+        len(approach) < _APPROACH_MIN_CHARS
+        or (skipped_scout and (kind == "feature" or not _APPROACH_READ_FILE.search(approach)))
+        or (not skipped_scout and task_file and _same_approach_task_path(approach, task_file))
+    ):
+        message = (
+            "a feature brief needs an `Approach note:` path distinct from `Task file:`; a code brief may instead "
+            "use `none: <reason>` naming the file read. "
+            f"The value is at least {_APPROACH_MIN_CHARS} characters: the approach scout comes before the code "
+            "(decision 582)"
+        )
+        findings.append(Finding("approach-note", 1, message))
     if kind == "run":
         needs = [
             label

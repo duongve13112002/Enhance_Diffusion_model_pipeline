@@ -9,14 +9,16 @@ Release 0.26, 2026-10-16. Companion of `CLAUDE.md` section 13; the PM reads it a
 | Claude | Haiku 5.5 (`claude-haiku-5-5`, agent `haiku-implementer-medium`; decision 171), Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.1 (`claude-fable-5-1`) |
 | Gemini (Antigravity `agy`) | Gemini 3.8 Flash high (`gemini-3.8-flash-high`) |
 
+API vs agent: Haiku/Gemini API = pipeline calls, own budget; agent = CLI/`agy` coding, not API.
+
 | Tier | Starting difficulty | Attempts |
 |---|---|---|
 | 1 | Easy or medium | Not used; start at tier 2 |
 | 2 | Medium or moderately hard, or tier 1 failed | Sonnet 5.5, at most 3 |
 | 3 | Hard, or tier 2 failed | Opus 5.5, at most 4 |
-| 4 | Only after tier 3 failed (costly) | Fable 5.1, at most 2 |
+| 4 | Only when Opus 5.5 cannot do it (593) | Fable 5.1, at most 2 |
 
-- Codex ended (209); implementers by difficulty per 233 (easy or medium: Haiku 5.5 or Gemini). Escalate only after the attempt budget is used or a blocker is recorded; difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user. Spent attempts count.
+- Codex back (596, 597): Codex first, Claude after Codex retries; else 233 (easy or medium: Haiku 5.5 or Gemini). Escalate only after the attempt budget is used or a blocker is recorded; difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user. Spent attempts count.
 - **Plan gate and fix-round cap (336):** [PM_WORKFLOW_RULES](PM_WORKFLOW_RULES.md); it bounds this ladder.
 - Gemini (134) may implement or review only work that is not high-risk. Haiku 5.5 (171): implementation only, never high-risk, never a reviewer.
 - **Effort and skills:** the lowest effort that can credibly meet the gate; raise on evidence. Each Claude Code task uses a checked-in `.claude/agents/*.md` definition fixing `model` ID, `effort` and `skills` (add a definition, never reuse one with another effort). Preload `config-audit` (runtime changes), `gpu-live-run` (live GPU work), `handoff-report` (every task), review skills (QA).
@@ -33,7 +35,7 @@ Release 0.26, 2026-10-16. Companion of `CLAUDE.md` section 13; the PM reads it a
   - An implementer session never reviews its own change; reviewer sessions stay separate.
   - Retire a session when the next task is unrelated or after 60 idle minutes, never mid-task to save context. Compaction and nudge sizes come from the worker profile (379; 251, 252).
 - **Slots:** at most 8 running agents on all platforms (500, replaces 233's 4 CLI + 1 Gemini); reuse warm agents first per `.agents/ORCHESTRATION.md` (dev TTL 1h, QA 5m); a limit, not a target (user rule, said twice): start a parallel task only if planned, briefed and sharing no hotspot file or `config.py` block with running work. Economy and quality outrank throughput.
-- **Implementer by difficulty (233, supersedes the Sonnet-first rule of 213 for new tasks):** easy or medium Haiku 5.5; moderately hard Sonnet 5.5; hard or high-risk Opus 5.5; Opus failing repeatedly (attempt budget or recurring bug class) Fable 5.1. Fable also advises the PM (see Advisory consultation). Reviewer routing (377): Gemini first, Sonnet when Gemini is out of quota, Haiku reviews only Haiku work, Opus only when truly needed (high-risk disagreement, P0/P1).
+- **Implementer by difficulty (233, supersedes the Sonnet-first rule of 213 for new tasks):** easy or medium Haiku 5.5; moderately hard Sonnet 5.5; hard or high-risk Opus 5.5; Fable 5.1 if and only if Opus 5.5 cannot do it (593). Fable also advises the PM (see Advisory consultation). Reviewer routing (377): Gemini first, Sonnet when Gemini is out of quota, Haiku reviews only Haiku work, Opus only when truly needed (high-risk disagreement, P0/P1).
 - **Edge-case scout before every implementation:** the hazard pipeline below (Haiku at `low` effort, or Gemini); high-risk work also gets the Gemini pre-mortem. One Haiku session is scout and checker within the cache hour (353).
 - **Keep reusable caches:** keep CLI sessions, agy conversations and workspaces until the task chain is accepted and no follow-up is expected (`cli_worker.py send`, `gemini-launch.ps1 -Conversation <id>`). Continue an agy conversation only within about 20 minutes and under 400K per-turn context; otherwise save a short handoff summary and start anew. Arm the supervisor with `-MaxMinutes 50` or less so the PM's cache never lapses.
 - **Tools:** the normal subagent set plus read-only Context7, Hugging Face and Claude Docs connectors; orchestration, scheduling, publishing, worktree tools and connector writes are withheld ([README](../tools/agent-workflow/README.md)).
@@ -52,7 +54,7 @@ The PM front-loads hazards so cheaper models are reliable.
 
 ## Review routing, quota and PM economy
 
-Fresh agents that did not write a change review it, routed per 377 (CLI-worker section). High-risk means security, evidence binding, authorization, GPU or process lifecycle, architecture. Two reviewers only for high-risk work (first review, P0-P2 fixes, final integration candidate); other work gets one, cross-family where possible (120). Fable reviews only when truly necessary.
+Fresh agents that did not write a change review it, routed per 377 (CLI-worker section). High-risk means security, evidence binding, authorization, GPU or process lifecycle, architecture. Two reviewers only for high-risk work (first review, P0-P2 fixes, final integration candidate); other work gets one, cross-family where possible (120). Fable reviews only if Opus cannot (593).
 
 - **Quota:** before large batches check Gemini (job stderr; on a limit substitute per 136) and on every wake the Claude plan (`get_usage`); pace workers and effort to it.
 - **Reviewer out of quota (243):** one fresh Sonnet reviewer (Haiku for Haiku work) suffices; never hold a task for a reset. When quota returns, run the Gemini review as a supplementary check; a proven finding becomes a follow-up fix.
@@ -75,11 +77,11 @@ Rules: work and read only inside your workspace; no subagents, file explorers or
 
 No Claude implementation; Claude usage is reserved for the PM, subagents only if truly necessary; Fable stays unused. When the PM's quota runs low it writes a full resume point in `tasks/STATUS.md` and stops, never handing the PM role to another model. Running Claude agents finish their current task. Ends when the user says the quota has reset.
 
-Codex ended (209), so its Sol/Codex-rung routing is gone (text: [archive](archive/PM_POLICY-to-20261012.md)). Decision 292c: while Claude is scarce, high-risk work and Gemini-implemented work are reviewed by both Opus 5.5 and Gemini (243 still applies when one is out of quota).
+Old Sol/Codex-rung routing: [archive](archive/PM_POLICY-to-20261012.md). Decision 292c: while Claude is scarce, high-risk work and Gemini-implemented work are reviewed by both Opus 5.5 and Gemini (243 still applies when one is out of quota).
 
 ## Advisory consultation
 
-The PM may consult, once per hard-to-reverse high-impact decision (architecture, security, evidence, contract break) and only when its own analysis leaves doubt, Fable (reasoning only; Astra ended, 209). The answer is advisory, never a user decision.
+The PM may consult, once per hard-to-reverse high-impact decision (architecture, security, evidence, contract break) and only when Opus cannot settle it (593), Fable (reasoning only; Astra ended, 209). The answer is advisory, never a user decision.
 
 ## Self-checks against recurring violations (decision 183)
 

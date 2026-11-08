@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -36,8 +37,17 @@ BASE_OK = "Run with `ANTHROPIC_BASE_URL` unset (remove the variable, never set i
 SMOKE = "Smoke one job first (one-job smoke), `run_approval_gate.py check`, `gpu_preflight.py`.\n"
 
 
-def brief(kind: str = "docs", extra: str = "", footer: str = FOOTER, rids: str = "") -> str:
-    head = f"[NEW TASK: X]\nKind: {kind}\n" + (f"R-IDs: {rids}\n" if rids else "")
+APPROACH = "Approach note: docs/note/R3-approach.md\n"
+
+
+def brief(
+    kind: str = "docs",
+    extra: str = "",
+    footer: str = FOOTER,
+    rids: str = "",
+    approach: str = APPROACH,
+) -> str:
+    head = f"[NEW TASK: X]\nKind: {kind}\n" + approach + (f"R-IDs: {rids}\n" if rids else "")
     return head + "Goal: do it.\n" + extra + "\n\n" + footer
 
 
@@ -63,7 +73,13 @@ RCA = (
 
 
 def fix_brief(tag: str, kind: str = "code", extra: str = "") -> str:
-    return f"[NEW TASK: {tag}]\nKind: {kind}\nGoal: do it.\n" + SETS + extra + "\n\n" + FOOTER
+    return (
+        f"[NEW TASK: {tag}]\nKind: {kind}\n{APPROACH}Goal: do it.\n"
+        + SETS
+        + extra
+        + "\n\n"
+        + FOOTER
+    )
 
 
 @pytest.mark.parametrize(
@@ -76,6 +92,132 @@ def test_a_fix_brief_needs_root_cause_and_class_sweep(tag: str) -> None:
     assert rules(fix_brief(tag, extra=short)) == {"root-cause"}
     only_cause = RCA.split("\n")[0] + "\n"
     assert rules(fix_brief(tag, extra=only_cause)) == {"root-cause"}
+
+
+def test_a_feature_or_code_brief_with_an_approach_note_passes() -> None:
+    assert (
+        rules(
+            brief(
+                "code", SETS, approach="Approach note: none: one-line fix, read `brief_lint.py`\n"
+            )
+        )
+        == set()
+    )
+    assert rules(brief("feature", SETS + BASE_OK, rids="R-261", approach=APPROACH)) == set()
+
+
+def test_a_feature_or_code_brief_without_an_approach_note_is_flagged() -> None:
+    assert rules(brief("code", SETS, approach="")) == {"approach-note"}
+    assert rules(brief("feature", SETS, rids="R-261", approach="")) == {"approach-note"}
+
+
+def test_an_approach_note_shorter_than_twenty_characters_is_flagged() -> None:
+    assert rules(brief("code", SETS, approach="Approach note: none: x\n")) == {"approach-note"}
+
+
+def test_a_none_approach_note_must_name_the_file_read() -> None:
+    vague = "Approach note: none: one-line fix, nothing to reuse here\n"
+    assert rules(brief("code", SETS, approach=vague)) == {"approach-note"}
+
+
+def test_a_review_brief_needs_no_approach_note() -> None:
+    assert rules(brief("review", SETS, approach="")) == set()
+
+
+@pytest.mark.parametrize("skip", ["none", "NONE", "None:"])
+def test_a_feature_cannot_skip_the_scout_even_with_a_read_file(skip: str) -> None:
+    note = f"Approach note: {skip} PM read tools/agent-workflow/brief_lint.py\n"
+    assert rules(brief("feature", SETS, rids="R-261", approach=note)) == {"approach-note"}
+
+
+@pytest.mark.parametrize("kind", ["feature", "code"])
+@pytest.mark.parametrize(
+    ("note", "task"),
+    [
+        ("tasks/R3_CODEX_WORKER_TASK.md", "tasks/R3_CODEX_WORKER_TASK.md"),
+        ("./tasks//R3_CODEX_WORKER_TASK.md", "tasks/R3_CODEX_WORKER_TASK.md"),
+        ("tasks/unused/../R3_CODEX_WORKER_TASK.md", "tasks/R3_CODEX_WORKER_TASK.md"),
+        ("tasks/R3_CODEX_WORKER_TASK.md", r"tasks\R3_CODEX_WORKER_TASK.md"),
+        (r"D:\project\tasks\scout-task.md", "d:/PROJECT/tasks/SCOUT-TASK.md"),
+        (r"\\host\share\tasks\scout-task.md", "//HOST/share/tasks/SCOUT-TASK.md"),
+        ("`tasks/R3_CODEX_WORKER_TASK.md`", "`tasks/R3_CODEX_WORKER_TASK.md`"),
+    ],
+)
+def test_the_task_record_cannot_be_its_own_approach_note(kind: str, note: str, task: str) -> None:
+    text = brief(
+        kind, SETS + f"Task file: {task}\n", rids="R-261", approach=f"Approach note: {note}\n"
+    )
+    assert rules(text) == {"approach-note"}
+
+
+@pytest.mark.parametrize("kind", ["feature", "code"])
+def test_a_distinct_note_path_passes_even_with_the_same_basename(kind: str) -> None:
+    text = brief(
+        kind,
+        SETS + "Task file: tasks/R3_CODEX_WORKER_TASK.md\n",
+        rids="R-261",
+        approach="Approach note: docs/note/R3_CODEX_WORKER_TASK.md\n",
+    )
+    assert rules(text) == set()
+
+
+def test_code_still_allows_a_reason_naming_the_task_file_read() -> None:
+    text = brief(
+        "code",
+        SETS + "Task file: tasks/R3_CODEX_WORKER_TASK.md\n",
+        approach="Approach note: none: PM read tasks/R3_CODEX_WORKER_TASK.md\n",
+    )
+    assert rules(text) == set()
+
+
+def test_forward_slash_relative_paths_keep_native_case_semantics() -> None:
+    text = brief(
+        "code",
+        SETS + "Task file: tasks/Long_Task_Record.md\n",
+        approach="Approach note: TASKS/LONG_TASK_RECORD.md\n",
+    )
+    expected = {"approach-note"} if os.path.normcase("A") == os.path.normcase("a") else set()
+    assert rules(text) == expected
+
+
+@pytest.mark.parametrize("kind", ["docs", "review", "scout", "run", "trivial"])
+def test_note_task_separation_does_not_expand_to_other_kinds(kind: str) -> None:
+    text = brief(
+        kind,
+        SETS + SMOKE + "Task file: tasks/R3_CODEX_WORKER_TASK.md\n",
+        approach="Approach note: tasks/R3_CODEX_WORKER_TASK.md\n",
+    )
+    assert "approach-note" not in rules(text)
+
+
+def test_note_task_separation_does_not_apply_to_feedback_lint() -> None:
+    text = brief(
+        "feature",
+        SETS + "Task file: tasks/R3_CODEX_WORKER_TASK.md\n",
+        rids="R-261",
+        approach="Approach note: tasks/R3_CODEX_WORKER_TASK.md\n",
+    )
+    assert rules(text, full=False) == set()
+
+
+WINDOWS_TASK_SPELLINGS = st.tuples(
+    *(
+        st.sampled_from(("/", "\\"))
+        if char == "/"
+        else st.sampled_from((char.lower(), char.upper()))
+        for char in "D:/project/tasks/R3_CODEX_WORKER_TASK.md"
+    )
+).map("".join)
+
+
+@given(WINDOWS_TASK_SPELLINGS, WINDOWS_TASK_SPELLINGS, st.sampled_from(["feature", "code"]))
+def test_property_task_file_path_spellings_are_all_refused_as_notes(
+    note: str, task: str, kind: str
+) -> None:
+    text = brief(
+        kind, SETS + f"Task file: {task}\n", rids="R-261", approach=f"Approach note: {note}\n"
+    )
+    assert rules(text) == {"approach-note"}
 
 
 def test_root_cause_rule_scope() -> None:
@@ -103,7 +245,8 @@ def test_kind_header_is_required_and_checked() -> None:
 
 def test_footer_must_be_verbatim() -> None:
     assert rules(brief("docs", footer="")) == {"footer"}
-    assert rules(brief("docs", footer=FOOTER.replace("Breaking", "Breaking."))) == {"footer"}
+    # Position-based, so a later footer rewording cannot turn this into a no-op.
+    assert rules(brief("docs", footer=FOOTER[:-40] + "x" + FOOTER[-40:])) == {"footer"}
     assert rules(brief("docs", footer=FOOTER.replace("\n", "\r\n"))) == set()
     assert rules(brief("docs"), footer=None) == {"footer"}
     assert rules(brief("docs"), footer="") == {"footer"}

@@ -12,7 +12,8 @@ param(
     [int]$TimeoutMinutes = 20,
     [ValidatePattern('^$|^[0-9a-f-]{36}$')][string]$Conversation = '',
     [string]$ExpectFile = 'REVIEW.md',
-    [string]$TaskName = 'AgyRunner'
+    [string]$TaskName = 'AgyRunner',
+    [string]$LintWaive = ''
 )
 $ErrorActionPreference = 'Stop'
 # Project root = two levels above this script (tools/agent-workflow/).
@@ -27,6 +28,13 @@ if ($prompt.Contains('"')) { throw "Prompt contains double quotes: $PromptPath" 
 if ($prompt.TrimEnd("`r", "`n").Contains("`n")) { throw "Prompt is not one line: $PromptPath" }
 if (-not (Test-Path -LiteralPath (Join-Path $root ".tmp\agy-work\$Workspace") -PathType Container)) { throw "Workspace missing: $Workspace" }
 Assert-AgyPathLint -Root $root -Workspace $Workspace -PromptText $prompt -PromptSource $PromptPath
+# Decision 581: an agy brief passes the same lint as a Claude worker brief, or names why it cannot.
+if (-not $LintWaive) {
+    $brief = Join-Path $root ".tmp\agy-work\$Workspace\notes\brief.md"
+    if (-not (Test-Path -LiteralPath $brief)) { throw "Workspace has no notes/brief.md (or pass -LintWaive): $Workspace" }
+    & (Join-Path $root '.venv\Scripts\python.exe') -B (Join-Path $root 'tools\agent-workflow\brief_lint.py') $brief
+    if ($LASTEXITCODE -ne 0) { throw "Brief lint refused $brief (fix it or pass -LintWaive <reason>)" }
+}
 foreach ($suffix in '.done', '.json', '.stderr.txt') {
     if (Test-Path -LiteralPath (Join-Path $root ".tmp\agy-work\_results\$JobId$suffix")) { throw "Result for $JobId already exists" }
 }
@@ -39,4 +47,8 @@ try {
 } finally {
     Remove-Item -LiteralPath $sent -Force -ErrorAction SilentlyContinue
 }
-if ($code) { exit $code }
+if ($code) {
+    $quota = Get-AgyQuotaNotice -StderrPath (Join-Path $root ".tmp\agy-work\_results\$JobId.stderr.txt")
+    if ($quota) { Write-Host $quota }
+    exit $code
+}
