@@ -67,7 +67,7 @@ python -B tools/agent-workflow/cli_worker.py retire --name w1 [--force]
 | `dev-large` | 400000 | 300000,360000 | 1h |
 | `dev-medium` | 300000 | 220000,270000 | 1h |
 | `dev-small` | 200000 | 150000,180000 | 1h |
-| `review` | 250000 | 180000 | 1h |
+| `review` | 250000 | 180000 | 5m |
 | `spike` | 300000 | 220000 | 1h |
 | `scout` | 150000 | 120000 | 5m |
 | `helper` | 150000 | 120000 | 5m |
@@ -143,7 +143,7 @@ Every exec/resume sends `features.hooks=true`, freshly hashed `hooks` declaratio
 
 `status` records the latest observed PostModelRequest `token_usage.input_tokens` in a host receipt log, including cached input once. It is the last response's observed input context, not a context-window estimate or cumulative turn cost. Missing/failed observation stays unknown. The pinned CLI JSON stream omits this field; it also omits image items.
 
-Expected **hook-facing admission**: `codex-dev`/`codex-docs`: `Bash`, `apply_patch`, `view_image`; review/research/scout: `Bash`, `view_image`; `codex-image` adds `image_genimagegen` to the dev list. The latter is the pinned protocol's flattened `image_gen.imagegen` name. A role with `web_search` other than `disabled` may add `webrun`, the flattened `web__run` (measured 2026-11-08 on 0.167.0: it reaches PreToolUse, a role without it is denied); other hosted web surfaces stay unhooked and are governed by each role's `web_search` setting. Other exact names deny, including collaboration/app/plugin/code-execution wrapper names; tools called inside the code-mode `exec` wrapper fire PreToolUse under their own names (measured). The PM must inventory the actual effective tools.
+Expected **hook-facing admission**: `codex-dev`/`codex-review`: `Bash`, `apply_patch`, `view_image`; `codex-docs`: those plus `webrun`; research/scout: `Bash`, `view_image`, `webrun`; `codex-image` adds `image_genimagegen` to the dev list. The latter is the pinned protocol's flattened `image_gen.imagegen` name. A role with `web_search` other than `disabled` may add `webrun`, the flattened `web__run` (measured 2026-11-08 on 0.167.0: it reaches PreToolUse, a role without it is denied); other hosted web surfaces stay unhooked and are governed by each role's `web_search` setting. Other exact names deny, including collaboration/app/plugin/code-execution wrapper names; tools called inside the code-mode `exec` wrapper fire PreToolUse under their own names (measured). The PM must inventory the actual effective tools.
 
 Successful image PostToolUse receipts must match the tool-generated exact path for the admitted call and thread. The host moves each exact source into `image_output_dir/<thread>/`, stages beside the destination, flushes, compares size/SHA-256, publishes without overwrite, then deletes that exact source. Windows uses no-replace rename; POSIX uses atomic same-directory link/unlink publication to avoid rename's overwrite semantics. Before publication failure retains the source and removes staging. Source deletion failure after publication names both paths and is **an error, never a reported move**. No `shutil.move`, home glob, transcript/auth edit or assistant-prose authority. The source image is the only home file the custody step operates on.
 

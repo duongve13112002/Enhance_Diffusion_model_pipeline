@@ -18,7 +18,7 @@ Commands run from the canonical checkout (the scripts derive the project root fr
 | Opus fails repeatedly | Fable 5.1 (also the PM's advisor) | `xhigh`, `max` |
 
 - A reviewer is never weaker than the implementer and never the same session. A small worker writes an edge-case list before each implementation.
-- **Slots:** at most 4 busy CLI workers plus 1 Gemini job; test commands are limited separately by `test_slot.py` (footer rule 10).
+- **Slots:** at most 5 busy workers per project, Gemini jobs included (decision 613); test commands are limited separately by `test_slot.py` (footer rule 10).
 
 ## 2. Run a worker
 
