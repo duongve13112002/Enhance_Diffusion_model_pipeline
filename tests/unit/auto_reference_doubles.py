@@ -337,6 +337,7 @@ def build_bundle(
     facets: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     principal_id: str = SERVICE_PRINCIPAL_ID,
     destination: Literal["local", "cloud"] = "local",
+    refused_transfers: Sequence[str] = (),
 ) -> BuiltBundle:
     """Freeze a real bundle from ``(requirement_id, query, refs)`` keyword doubles.
 
@@ -413,7 +414,9 @@ def build_bundle(
         max_age_seconds=max_age_seconds,
         keywords=resolutions,
     )
-    return BuiltBundle(bundle=bundle, blobs=blobs)
+    from tests.support.store_transfer import stamp_fixture_bundle
+
+    return BuiltBundle(bundle=stamp_fixture_bundle(bundle, refused=refused_transfers), blobs=blobs)
 
 
 # Structural plan doubles: only the fields the pure R3-A3 functions read.

@@ -1537,6 +1537,8 @@ _CAPTURE_LEAF = {
     "correction": {"references": {"judge_max_calls_per_job"}},
 }
 _GRANTED_ROLES = {
+    # T-LMF-TRANSFER-STAMP: historical stack pins exclude only the new required block.
+    "knowledge": {"index": {"transfer_reader"}},
     # T-LMF-QUEUE: replay the old stack without the added plan; pin its value separately below.
     "qualification": {"fixture_plan"},
     "claude": {
@@ -1652,7 +1654,7 @@ def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> Non
             },
             "admission": _PROMPT_TEXT_HOLD,
         },
-        "knowledge": {"image_channel"},
+        "knowledge": {"image_channel": True, "index": {"transfer_reader"}},
     }
     # Decision 560: the committed embedding binding is put back to the 0.6B one as well.
     dump = revert_vl_binding_settings(STACKS[name]()).model_dump_json(exclude=exclude)

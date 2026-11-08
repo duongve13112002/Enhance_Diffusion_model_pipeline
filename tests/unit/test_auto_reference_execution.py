@@ -399,6 +399,9 @@ class Stored:
 
 
 def _resolved(mode: str = "auto", *, cloud: bool = False, **updates: Any) -> Any:
+    from tests.support.store_transfer import labelled_store_reader
+
+    reader = labelled_store_reader()
     references = (
         None
         if mode == "absent"
@@ -408,6 +411,14 @@ def _resolved(mode: str = "auto", *, cloud: bool = False, **updates: Any) -> Any
     )
     return SimpleNamespace(
         settings=SimpleNamespace(
+            requirement_planner=SimpleNamespace(
+                language_fields=SimpleNamespace(model_text_reader=reader.settings),
+                max_response_bytes=reader.max_envelope_bytes,
+            ),
+            vlm=SimpleNamespace(
+                descriptor=lambda _role: SimpleNamespace(model_id=reader.reader.model_id)
+            ),
+            policy=SimpleNamespace(allow_cloud=False),
             # Test-only: no ``edit_batching`` block keeps the legacy multipass path.
             correction=SimpleNamespace(references=references, edit_batching=None),
             editor=SimpleNamespace(route_uses_cloud_boundary=lambda _service: cloud),

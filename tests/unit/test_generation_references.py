@@ -347,7 +347,12 @@ def test_a_binding_that_is_not_accepted_for_this_keyword_and_blob_is_dropped(
 
     _with_entries(monkeypatch, rebind)
     result = allocate(material_for(built, keywords_for(specs)))
-    assert result.references == () and by_record(result) == {"a": outcome}
+    if "allowed_transfers" in update:
+        assert by_record(result) == {"a": "sent"}
+        assert len(result.references) == 1 and result.references[0].allowed_transfers == ()
+        assert result.allocations[0].transfer_phrase_drops[0].outcome == outcome
+    else:
+        assert result.references == () and by_record(result) == {"a": outcome}
     assert result.cap_reasons == (reason,)
 
 

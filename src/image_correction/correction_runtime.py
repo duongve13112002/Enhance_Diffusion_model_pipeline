@@ -88,6 +88,7 @@ from image_correction.reference_pipeline import (
     bind_schema_05_request,
     bind_schema_06_request,
 )
+from image_correction.references import StoreReaderPolicy
 from image_correction.requirement_runtime import RequirementAuditRuntime
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.reviewed_plan_lineage import (
@@ -290,6 +291,7 @@ class DurableCorrectionRuntime:
         | None = None,
         terminal_observer: Callable[[DurableCorrectionJob], object] | None = None,
         automatic_placement_replanner: Callable[[DurableCorrectionJob], object] | None = None,
+        transfer_reader_policy: StoreReaderPolicy | None = None,
     ) -> None:
         if not isinstance(store, CorrectionJobStore):
             raise TypeError("correction runtime store is invalid")
@@ -303,6 +305,7 @@ class DurableCorrectionRuntime:
         self._requirements = requirement_runtime
         self._candidates = candidates
         self._settings = settings
+        self._transfer_reader_policy = transfer_reader_policy
         # R-259: the audit invocations the production builders create carry this ceiling.
         self.change_kind_ceiling: tuple[ChangeKindGrant, ...] = settings.change_kind_ceiling
         self._placement_publisher = placement_publisher
@@ -1058,6 +1061,7 @@ class DurableCorrectionRuntime:
         *,
         cloud_editor: bool,
         evaluated_at: datetime,
+        transfer_reader_policy: StoreReaderPolicy | None = None,
     ) -> BoundReferenceContext:
         """Apply schema 0.5 isolation or exact schema 0.6 rights projection."""
 
@@ -1067,6 +1071,7 @@ class DurableCorrectionRuntime:
                 bundle,
                 cloud_editor=cloud_editor,
                 evaluated_at=evaluated_at,
+                transfer_reader_policy=transfer_reader_policy,
             )
         if bundle is not None:
             raise CorrectionRuntimeError(
@@ -1094,6 +1099,7 @@ class DurableCorrectionRuntime:
             bundle,
             cloud_editor=cloud_editor,
             evaluated_at=evaluated_at,
+            transfer_reader_policy=self._transfer_reader_policy,
         )
         if time.monotonic() - started > self._settings.reference_timeout_seconds:
             raise CorrectionRuntimeError(

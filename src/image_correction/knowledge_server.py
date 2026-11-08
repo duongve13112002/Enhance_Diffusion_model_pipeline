@@ -188,6 +188,11 @@ def compose_curator_service(
 
     project_service_secret_loader(resolved)
     runtime = assemble_knowledge_runtime_settings(resolved)
+    from image_correction.requirement_runtime import (
+        configured_store_transfer_policy,
+        configured_store_transfer_reader,
+    )
+
     api = runtime.api
     auto = runtime.auto_bundle
     try:
@@ -263,6 +268,8 @@ def compose_curator_service(
             runtime=runtime,
             embeddings=embeddings,
             pool_bindings=pool_bindings,
+            transfer_reader_policy=configured_store_transfer_policy(resolved, index=True),
+            transfer_reader_factory=lambda: configured_store_transfer_reader(resolved),
         )
         production_service = concrete
         if auto.enabled and auto_bundle_service is None:

@@ -46,7 +46,6 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.auto_reference_safety import transfer_text_is_safe
 from image_correction.auto_references import editor_entries
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.generation_keyword_gate import generation_subject_is_safe
@@ -57,11 +56,12 @@ from image_correction.knowledge_auto_bundles import (
     AutoReferenceBundle,
     blob_ids_of,
     bundle_lapse,
+    certified_transfer_entry,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
 from image_correction.merged_concept_evidence import MergedConceptEvidence
 from image_correction.reference_prompt_compiler import prompt_image_indexes
-from image_correction.references import BindingDecision
+from image_correction.references import BindingDecision, StoreReaderPolicy, StoreTransferPhraseDrop
 from image_correction.route_a_evidence import RouteAConceptRow, route_a_reference_outcome
 from image_correction.variant_selection import TieRule, VariantDecision, select_variant
 
@@ -246,6 +246,9 @@ class GenerationAllocationRecord(_Model):
     fusion: StrictFloat = Field(ge=0.0, le=1.0)
     raw_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
     outcome: AllocationOutcome
+    transfer_phrase_drops: tuple[StoreTransferPhraseDrop, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
 
 class GenerationReferenceRecord(_Model):
@@ -951,6 +954,7 @@ def allocate_generation_references(
     cloud_route: bool,
     horizon: datetime,
     variants: VariantRequest | None = None,
+    transfer_reader_policy: StoreReaderPolicy | None = None,
 ) -> GenerationAllocation:
     """Allocate the frozen bundle to one generator (design 3.2 change 4).
 
@@ -1015,6 +1019,9 @@ def allocate_generation_references(
             keyword.requirement_id,
         )
 
+    certified_entries: dict[str, AutoBundleEntry] = {}
+    phrase_drops: dict[str, tuple[StoreTransferPhraseDrop, ...]] = {}
+
     def record(
         keyword: GenerationKeyword, entry: AutoBundleEntry, result: AllocationOutcome
     ) -> None:
@@ -1028,12 +1035,13 @@ def allocate_generation_references(
             fusion=entry.scores.fusion,
             raw_cosine=entry.scores.raw_cosine,
             outcome=result,
+            transfer_phrase_drops=phrase_drops.get(entry.record_id, ()),
         )
 
     def screen(
         keyword: GenerationKeyword, entry: AutoBundleEntry
     ) -> tuple[AllocationOutcome | None, tuple[object, ...], str, str]:
-        """The per-entry approval tests shared by a send and a refill candidate (no state):
+        """Approve a send/refill and retain its certified prompt view and phrase-drop evidence:
         the refusal (None when approved), the binding identity, the subject key and its text."""
 
         if whole_set_drop is not None:
@@ -1049,13 +1057,24 @@ def allocate_generation_references(
             or binding.reference_sha256 != entry.blob.blob_id
         ):
             return "dropped_binding_conflict", (), "", ""
-        if not all(transfer_text_is_safe(text) for text in binding.allowed_transfers):
-            return "dropped_unsafe_transfer_text", (), "", ""
-        # The open-vocabulary subject gate (R3-VOCAB-WIDEN): letters and marks only, one
-        # script, the editor subject bound; polarity, image references and plain-noun status
-        # are the model's statements, checked before the keyword exists (decision 576).
+        # Structural subject shape precedes receipt admission, like rights and TTL.
         if keyword.subject is None or not generation_subject_is_safe(keyword.subject):
             return "dropped_subject_unresolved", (), "", ""
+        certified = certified_transfer_entry(
+            entry, bundle.transfer_reader_policy, transfer_reader_policy
+        )
+        if certified is None:
+            return "dropped_unsafe_transfer_text", (), "", ""
+        certified_entries[entry.record_id] = certified
+        phrase_drops[entry.record_id] = tuple(
+            StoreTransferPhraseDrop(
+                phrase_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                transfer_role="allowed",
+                outcome="dropped_unsafe_transfer_text",
+            )
+            for text in sorted(binding.allowed_transfers - certified.binding.allowed_transfers)
+        )
+        binding = certified.binding
         display = " ".join(keyword.subject.split())
         subject = display.casefold()
         identity = (
@@ -1074,6 +1093,7 @@ def allocate_generation_references(
         refused, identity, subject, display = screen(keyword, entry)
         if refused is not None:
             return refused
+        entry = certified_entries[entry.record_id]
         binding = entry.binding
         prior = sent.get(binding.reference_asset_id)
         if prior is not None:
@@ -1086,7 +1106,7 @@ def allocate_generation_references(
         if len(sent) >= cap:
             return limit_reason
         sent[binding.reference_asset_id] = _Sent(
-            entry=entry,
+            entry=certified_entries[entry.record_id],
             projection=projection,
             identity=identity,
             subject=subject,
@@ -1176,6 +1196,8 @@ def allocate_generation_references(
         record(keyword, entry, result)
 
     cap_reasons: set[str] = set()
+    if any(phrase_drops.values()):
+        cap_reasons.add("reference_transfer_unsafe")
     for keyword in matched:
         outcome = top_outcome.get(keyword.keyword_id)
         reason = _CAP_REASON_BY_OUTCOME.get(outcome or "")
@@ -1203,7 +1225,7 @@ def allocate_generation_references(
             continue
         tried.add((keyword.keyword_id, asset_id))
         item = _Sent(
-            entry=entry,
+            entry=certified_entries[entry.record_id],
             projection=projections[(keyword.keyword_id, entry.record_id)],
             identity=identity,
             subject=subject,

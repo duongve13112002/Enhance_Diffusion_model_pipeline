@@ -205,6 +205,7 @@ from image_correction.reader_judges import (
     reader_as_verifier,
 )
 from image_correction.reference_generation import ReferenceGenerationClient
+from image_correction.references import StoreReaderPolicy
 from image_correction.requirement_ledger import (
     PlannerAttemptOutcome,
     PlannerEvidenceIncompleteError,
@@ -368,8 +369,10 @@ class ProductionGenerationStages:
         second_reader: NegationJudgeCallable | None = None,
         image_reader: NegationJudgeCallable | None = None,
         image_reader_identity: Mapping[str, Any] | None = None,
+        transfer_reader_policy: StoreReaderPolicy | None = None,
     ) -> None:
         self._settings = settings
+        self._transfer_reader_policy = transfer_reader_policy
         # Reader 2 of a model-stated image number (``language_fields.image_reader``, decision 589);
         # None unless its mode is ``judge``. A ``judge`` profile without it sends a request with
         # attached images to review. The identity (``reader_identity_record``) goes into the
@@ -767,6 +770,7 @@ class ProductionGenerationStages:
             cancelled=context.cancelled,
             picks=picks,
             variants=self._variant_request(context, plan),
+            transfer_reader_policy=self._transfer_reader_policy,
         )
         if untrusted_record is not None:
             outcome = replace(outcome, untrusted_record=untrusted_record)
@@ -1838,8 +1842,11 @@ def build_production_stages(
         ),
         ledger=getattr(requirement_runtime, "claude_call_ledger", None),
     )
+    from image_correction.requirement_runtime import configured_store_transfer_policy
+
     return ProductionGenerationStages(
         settings=pipeline,
+        transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
         planner_settings=planner_settings,
         planner=requirement_runtime.planner,
         enhancer=enhancer,

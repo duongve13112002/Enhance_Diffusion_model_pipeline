@@ -52,9 +52,7 @@ from image_correction.knowledge_index import (
     KnowledgeIndexError,
     PreparedKnowledgeIndex,
     RequirementApplicabilityContext,
-    build_and_activate_knowledge_index,
 )
-from image_correction.knowledge_production import ConcreteKnowledgeProductionService
 from image_correction.knowledge_runtime import (
     ExternalEmbeddingRuntime,
     KnowledgeRuntimeConfigurationError,
@@ -101,6 +99,15 @@ from image_correction.requirement_ledger import (
 )
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+from tests.support.store_transfer import (
+    LabelledStoreProductionService as ConcreteKnowledgeProductionService,
+)
+from tests.support.store_transfer import (
+    build_test_index as build_and_activate_knowledge_index,
+)
+from tests.support.store_transfer import (
+    fixture_store_policy,
+)
 
 NOW = datetime(2026, 9, 19, 12, tzinfo=UTC)
 SHA = "a" * 64
@@ -1020,6 +1027,7 @@ async def test_concrete_production_service_build_activate_retrieve_bundle_and_re
         bundle,
         cloud_editor=False,
         evaluated_at=NOW,
+        transfer_reader_policy=fixture_store_policy(),
     )
     assert bound.bundle_id == bundle.bundle_id
     assert bound.editor_references[0].reference_asset_id == "asset-1"

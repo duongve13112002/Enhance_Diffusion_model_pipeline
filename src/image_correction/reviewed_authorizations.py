@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Never, Self, get_type
 from weakref import WeakKeyDictionary
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+from image_correction.references import StoreReaderPolicy
 from image_correction.vlm_provider_ids import same_stored_identity
 from image_correction.vlm_selection import configured_planner_identity
 from image_correction.wait_limits import bounded_offset
@@ -414,6 +415,15 @@ class _EvaluationScope:
 _EVALUATION_SCOPE: ContextVar[_EvaluationScope | None] = ContextVar(
     "reviewed_authorization_evaluation_scope", default=None
 )
+
+
+def _configured_transfer_policy(resolved: object) -> StoreReaderPolicy | None:
+    from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.requirement_runtime import configured_store_transfer_policy
+
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        return None
+    return configured_store_transfer_policy(resolved, index=False)
 
 
 class ReviewedExecutionRegistry:
@@ -2170,6 +2180,7 @@ class ReviewedExecutionRegistry:
                     binding["reference_bundle"],
                     cloud_editor=False,
                     evaluated_at=self._now(),
+                    transfer_reader_policy=_configured_transfer_policy(self._resolved),
                 )
                 if isinstance(request, CorrectionRequestV06)
                 else bind_schema_05_request(request)
@@ -2325,7 +2336,11 @@ class ReviewedExecutionRegistry:
                 ):
                     raise ValueError("reference bundle reviewed ledger changed")
                 bind_schema_06_request(
-                    request, reference_bundle, cloud_editor=False, evaluated_at=self._now()
+                    request,
+                    reference_bundle,
+                    cloud_editor=False,
+                    evaluated_at=self._now(),
+                    transfer_reader_policy=_configured_transfer_policy(self._resolved),
                 )
         except (TypeError, ValueError) as error:
             raise ReviewedAuthorizationError("stored request/review binding changed") from error
@@ -2496,6 +2511,7 @@ class ReviewedExecutionRegistry:
                     result["reference_bundle"],
                     cloud_editor=False,
                     evaluated_at=self._now(),
+                    transfer_reader_policy=_configured_transfer_policy(self._resolved),
                 )
                 if isinstance(request, CorrectionRequestV06)
                 else bind_schema_05_request(request)

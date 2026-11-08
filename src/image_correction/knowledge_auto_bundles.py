@@ -90,6 +90,8 @@ from image_correction.references import (
     RightsAction,
     RightsDecision,
     RightsPolicy,
+    StoreReaderPolicy,
+    StoreTransferProof,
     evaluate_reference_binding,
 )
 from image_correction.rights_classes import (
@@ -406,6 +408,7 @@ class AutoBundleTransfer(_AutoModel):
 
     policy_id: RegistryId
     payload_sha256: Sha256Digest
+    proof: StoreTransferProof | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -525,6 +528,9 @@ class AutoReferenceBundleBody(_AutoModel):
     )
     editor_projection: tuple[AutoProjectionEntry, ...]
     verifier_projection: tuple[AutoProjectionEntry, ...]
+    transfer_reader_policy: StoreReaderPolicy | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("frozen_at", "expires_at")
     @classmethod
@@ -1127,6 +1133,7 @@ def build_auto_reference_bundle(
     frozen_at: datetime,
     max_age_seconds: int,
     keywords: Sequence[AutoKeywordResolution],
+    transfer_reader_policy: StoreReaderPolicy | None = None,
 ) -> AutoReferenceBundle:
     """Freeze one READY bundle; it expires at the earliest rights expiry or max age."""
 
@@ -1154,6 +1161,7 @@ def build_auto_reference_bundle(
         keywords=tuple(keywords),
         editor_projection=editor,
         verifier_projection=verifier,
+        transfer_reader_policy=transfer_reader_policy,
     )
     digest = _bundle_body_sha256(body.model_dump(mode="python"))
     return AutoReferenceBundle.model_validate(
@@ -1165,6 +1173,40 @@ def blob_ids_of(bundle: AutoReferenceBundle) -> frozenset[str]:
     """Every blob a bundle owner may read: all kept entries of every keyword."""
 
     return frozenset(entry.blob.blob_id for keyword in bundle.keywords for entry in keyword.entries)
+
+
+def certified_transfer_entry(
+    entry: AutoBundleEntry,
+    actual_policy: StoreReaderPolicy | None,
+    expected_policy: StoreReaderPolicy | None,
+) -> AutoBundleEntry | None:
+    """Offline prompt projection; callers apply rights, TTL and binding structure first."""
+    from image_correction.auto_reference_safety import transfer_text_is_safe
+    from image_correction.model_text_contract import (
+        certified_store_binding,
+        require_store_reader_policy,
+    )
+
+    if any(not transfer_text_is_safe(text) for text in entry.binding.prohibited_transfers):
+        return None
+    require_store_reader_policy(
+        actual_policy,
+        expected_policy,
+        has_phrases=bool(entry.binding.allowed_transfers or entry.binding.prohibited_transfers),
+    )
+    proof = entry.transfer.proof
+    if (
+        expected_policy is None
+        or proof is None
+        or proof.record_id != entry.transfer.policy_id
+        or proof.payload_sha256 != entry.transfer.payload_sha256
+        or proof != entry.binding.store_transfer_proof
+    ):
+        return None
+    binding = certified_store_binding(entry.binding, expected_policy)
+    if binding is None:
+        return None
+    return AutoBundleEntry.model_validate({**entry.model_dump(mode="python"), "binding": binding})
 
 
 def bundle_lapse(bundle: AutoReferenceBundle, horizon: datetime) -> Literal["rights", "ttl"] | None:
@@ -1393,6 +1435,7 @@ def _entry(accepted: _Accepted, blob: AutoBundleBlob, rank: int) -> AutoBundleEn
         transfer=AutoBundleTransfer(
             policy_id=authorization.transfer_policy_id,
             payload_sha256=authorization.transfer_payload_sha256,
+            proof=accepted.record.candidate.store_transfer_proof,
         ),
         blob=blob,
         variant_tag=accepted.asset.variant_tag,

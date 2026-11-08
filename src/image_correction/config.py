@@ -5917,8 +5917,15 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
         )
 
 
+class StoreTransferReaderSettings(ImageReaderSettings):
+    """The index builder's required Reader 2 policy; no operational source defaults."""
+
+    max_envelope_bytes: StrictInt = Field(gt=0)
+
+
 class KnowledgeIndexSettings(FrozenConfigModel):
     snapshot_path: str
+    transfer_reader: StoreTransferReaderSettings
     build_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # Registry keys (``method_registry``): the implementation is a profile choice among the
     # registered ones; each profile names today's value.
@@ -12643,6 +12650,26 @@ class RuntimeSettings(FrozenConfigModel):
             ):
                 if reader.mode == "judge":
                     calls[reader.provider_id] = calls.get(reader.provider_id, 0) + per_request
+        knowledge = self.knowledge
+        if knowledge is not None:
+            store_reader = knowledge.index.transfer_reader
+            if store_reader.mode == "judge":
+                # A store build and a correction job are separate budget scopes, not one job.
+                calls[store_reader.provider_id] = max(
+                    calls.get(store_reader.provider_id, 0), store_reader.max_calls
+                )
+            if fields is not None and fields.model_text_reader.mode == "judge":
+                assert planner is not None
+                expected = fields.model_text_reader.model_dump(mode="python")
+                actual = store_reader.model_dump(mode="python", exclude={"max_envelope_bytes"})
+                if (
+                    actual != expected
+                    or store_reader.max_envelope_bytes != planner.max_response_bytes
+                ):
+                    raise ValueError(
+                        "knowledge.index.transfer_reader must match "
+                        "the active consumer reader policy"
+                    )
         claude = self.claude
         claude_role = claude is not None and claude.roles.reader.enabled
         if claude_role != (PROVIDER_CLAUDE in calls):

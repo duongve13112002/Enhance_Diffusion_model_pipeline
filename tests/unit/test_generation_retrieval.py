@@ -865,12 +865,15 @@ def _retrieve(
     config: GenerationRetrievalSettings | None = None,
     **kwargs: Any,
 ) -> GenerationRetrievalOutcome:
+    from tests.support.store_transfer import fixture_store_policy
+
     values: dict[str, Any] = {
         "job_id": JOB_ID,
         "now": NOW,
         "horizon": NOW,
         "generator_max_reference_images": 8,
         "cloud_route": False,
+        "transfer_reader_policy": fixture_store_policy(),
     }
     values.update(kwargs)
     return retrieve_generation_references(

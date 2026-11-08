@@ -27,7 +27,7 @@ from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.flux_prompt_contract import FluxPromptContract
 from image_correction.qwen_condition_size import QwenGeometryObservation
 from image_correction.qwen_prompt_contract import QwenPromptContract
-from image_correction.references import ReferenceRole
+from image_correction.references import ReferenceRole, StoreTransferProof
 
 EDITOR_SCHEMA_VERSION: Literal["0.1"] = "0.1"
 EDITOR_PROMPT_REVISION: Literal["V06"] = "V06"
@@ -274,6 +274,9 @@ class EditorReferenceBinding(EditorContractModel):
     region_ids: Annotated[tuple[RegistryId, ...], Field(max_length=MAX_BINDINGS)] = ()
     allowed_transfers: Annotated[tuple[str, ...], Field(max_length=128)] = ()
     do_not_transfer: Annotated[tuple[str, ...], Field(min_length=1, max_length=128)]
+    store_transfer_proof: StoreTransferProof | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # R3-A1: the truthful subject noun an editor prompt names this reference by. Support
     # assembly binds it from the plan's ENTITY requirement text; it is never inferred from
     # an asset name. An indexed prompt refuses a reference without it. Omitted from
@@ -325,6 +328,9 @@ class EditorReferenceBinding(EditorContractModel):
 
     @model_validator(mode="after")
     def validate_reference_role_and_transfer_scope(self) -> Self:
+        from image_correction.model_text_contract import require_certified_editor_transfers
+
+        require_certified_editor_transfers(self)
         if self.image.descriptor.role is not ImageRole.REFERENCE:
             raise ValueError("reference binding requires reference-role image bytes")
         if self.role is ReferenceRole.VERIFICATION_ONLY:

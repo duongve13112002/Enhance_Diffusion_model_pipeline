@@ -105,6 +105,7 @@ from image_correction.knowledge_index import (
     RequirementApplicabilityContext,
     finalize_knowledge_index_build,
     prepare_knowledge_index_build,
+    stamp_prepared_knowledge_index,
 )
 from image_correction.knowledge_runtime import (
     ExternalEmbeddingEvidence,
@@ -127,6 +128,11 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingService,
     managed_embedding_health_reason,
 )
+from image_correction.model_text_contract import (
+    StoreTransferSetupError,
+    require_store_reader_policy,
+)
+from image_correction.model_text_reader import ModelTextReader, ModelTextReadingError
 from image_correction.openai_embeddings import (
     AsyncOpenAIEmbeddingClient,
     EmbeddingBatchResult,
@@ -161,6 +167,7 @@ from image_correction.references import (
     ReferenceAsset,
     ReferenceBindingCandidate,
     RightsAction,
+    StoreReaderPolicy,
 )
 from image_correction.requirement_ledger import LedgerRequirement
 from image_correction.resources import wait_non_abandonable_task
@@ -651,6 +658,7 @@ class _PersistedSnapshot(BaseModel):
     embedding_identity: EmbeddingRunIdentity | None = None
     # Assets the build left out because their rights class does not permit ``text_index``.
     skipped_rights_class: int = Field(ge=0)
+    transfer_reader_policy: StoreReaderPolicy | None = None
 
 
 class _ProductionState(BaseModel):
@@ -776,6 +784,8 @@ class ConcreteKnowledgeProductionService:
         embeddings: ProductionEmbeddingRuntime,
         now: Callable[[], datetime] | None = None,
         pool_bindings: PoolBindingRegistry | None = None,
+        transfer_reader_policy: StoreReaderPolicy | None = None,
+        transfer_reader_factory: Callable[[], ModelTextReader] | None = None,
     ) -> None:
         """``pool_bindings`` is the record of ok concept-pool results a request-v3 ``concept_id``
         is checked against (None: the route is off and a v3 concept keyword is refused)."""
@@ -784,6 +794,8 @@ class ConcreteKnowledgeProductionService:
         self._runtime = runtime
         self._embeddings = embeddings
         self._pool_bindings = pool_bindings
+        self._transfer_reader_policy = transfer_reader_policy
+        self._transfer_reader_factory = transfer_reader_factory
         if not embeddings.supports_bounded_cancellation:
             raise KnowledgeRuntimeConfigurationError(
                 "knowledge production requires bounded embedding cancellation"
@@ -844,6 +856,12 @@ class ConcreteKnowledgeProductionService:
             return self._status()
 
     async def start_index_build(self, *, actor_id: str, idempotency_key: str) -> IndexStatus:
+        if self._transfer_reader_policy is None or self._transfer_reader_factory is None:
+            raise KnowledgeApiError(
+                409,
+                "store_transfer_reader_off_or_missing",
+                "Configure Reader 2 before stamping an index.",
+            )
         key_sha256 = _digest_text(idempotency_key)
         async with self._lock:
             if self._closed:
@@ -1664,6 +1682,7 @@ class ConcreteKnowledgeProductionService:
                 frozen_at=evaluated_at,
                 max_age_seconds=settings.max_age_seconds,
                 keywords=resolutions,
+                transfer_reader_policy=active.transfer_reader_policy,
             )
         except (ValueError, ValidationError):
             raise KnowledgeApiError(
@@ -2167,6 +2186,7 @@ class ConcreteKnowledgeProductionService:
                     candidate_database,
                     candidate_manifest,
                     settings,
+                    deadline_monotonic,
                 )
         except TimeoutError:
             await self._settle_failed_build(
@@ -2174,6 +2194,10 @@ class ConcreteKnowledgeProductionService:
                 candidate_database,
                 candidate_manifest,
                 "index_build_timeout",
+            )
+        except ModelTextReadingError as error:
+            await self._settle_failed_build(
+                build_id, candidate_database, candidate_manifest, error.code
             )
         except asyncio.CancelledError:
             await self._settle_failed_build(
@@ -2196,6 +2220,7 @@ class ConcreteKnowledgeProductionService:
         candidate_database: Path,
         candidate_manifest: Path,
         settings: HybridRetrievalSettings,
+        deadline_monotonic: float,
     ) -> None:
         self._validate_owned_path_lineage(candidate_database)
         self._validate_owned_path_lineage(candidate_manifest)
@@ -2206,6 +2231,25 @@ class ConcreteKnowledgeProductionService:
                 max_records=self._runtime.store_limits.max_read_records,
                 evaluated_at=self._now(),
             )
+        )
+        factory = self._transfer_reader_factory
+        transfer_policy = self._transfer_reader_policy
+        if factory is None or transfer_policy is None:
+            raise KnowledgeRuntimeConfigurationError("store_transfer_reader_off_or_missing")
+        prepared = await _run_owned_index_stage(
+            lambda: stamp_prepared_knowledge_index(
+                prepared,
+                factory(),
+                allow_cloud=transfer_policy.allow_cloud,
+                owner_run_id=build_id,
+                remaining_seconds=lambda: deadline_monotonic - time.monotonic(),
+                cancelled=lambda: self._closed,
+            )
+        )
+        require_store_reader_policy(
+            prepared.transfer_reader_policy,
+            self._transfer_reader_policy,
+            has_phrases=bool(prepared.documents),
         )
         identity = (
             await self._require_embedding_identity() if self._runtime.auto_bundle.enabled else None
@@ -2618,6 +2662,8 @@ class ConcreteKnowledgeProductionService:
             return active
         except KnowledgeStoredJsonError:
             raise
+        except StoreTransferSetupError as error:
+            raise KnowledgeRuntimeConfigurationError(str(error)) from None
         except _SnapshotRebuildRequiredError as error:
             raise KnowledgeRuntimeConfigurationError(
                 f"active knowledge snapshot was built as {error.built} but "
@@ -2693,6 +2739,22 @@ class ConcreteKnowledgeProductionService:
             raise
         if persisted is None:
             raise FileNotFoundError(manifest_path)
+        require_store_reader_policy(
+            persisted.transfer_reader_policy,
+            self._transfer_reader_policy,
+            has_phrases=any(
+                record.candidate.transfer_policy.allowed_properties
+                or record.candidate.transfer_policy.prohibited_properties
+                for record in persisted.records
+            ),
+        )
+        for record in persisted.records:
+            proof = record.candidate.store_transfer_proof
+            if proof is not None:
+                for batch in proof.batches:
+                    require_store_reader_policy(
+                        batch.policy, self._transfer_reader_policy, has_phrases=True
+                    )
         self._require_bound_descriptor(persisted.descriptor)
         self._require_image_channel_binding(persisted)
         database_bytes = self._read_owned_bytes(
@@ -2726,6 +2788,7 @@ class ConcreteKnowledgeProductionService:
             evidence=evidence,
             embedding_identity=persisted.embedding_identity,
             skipped_rights_class=persisted.skipped_rights_class,
+            transfer_reader_policy=persisted.transfer_reader_policy,
         )
 
     def _image_channel_thresholds(
@@ -2830,6 +2893,7 @@ class ConcreteKnowledgeProductionService:
             evidence=evidence,
             embedding_identity=built.embedding_identity,
             skipped_rights_class=built.skipped_rights_class,
+            transfer_reader_policy=built.transfer_reader_policy,
         )
         return self._write_json(
             path,
@@ -2877,6 +2941,7 @@ class ConcreteKnowledgeProductionService:
             input_characters * 4
             + self._runtime.retrieval.dimensions * 8
             + _SNAPSHOT_RECORD_METADATA_BYTES
+            + self._transfer_proof_max_bytes()
         )
 
     def _snapshot_manifest_max_bytes(self) -> int:
@@ -2891,6 +2956,7 @@ class ConcreteKnowledgeProductionService:
             input_characters * 8
             + vectors_per_record * self._runtime.retrieval.dimensions * _SERIALIZED_FLOAT_MAX_BYTES
             + _SNAPSHOT_RECORD_METADATA_BYTES
+            + self._transfer_proof_max_bytes()
         )
 
     def _bundle_file_max_bytes(self) -> int:
@@ -2899,7 +2965,9 @@ class ConcreteKnowledgeProductionService:
             self._runtime.bundle.max_entries_per_requirement,
         )
         return _SNAPSHOT_FILE_BASE_BYTES + entry_limit * (
-            self._embedding_max_input_characters() * 4 + _SNAPSHOT_RECORD_METADATA_BYTES
+            self._embedding_max_input_characters() * 4
+            + _SNAPSHOT_RECORD_METADATA_BYTES
+            + self._transfer_proof_max_bytes()
         )
 
     def _auto_bundle_file_max_bytes(self) -> int:
@@ -2908,10 +2976,18 @@ class ConcreteKnowledgeProductionService:
         settings = self._runtime.auto_bundle
         per_keyword = (
             settings.per_keyword_max_references
-            * (self._embedding_max_input_characters() * 4 + _SNAPSHOT_RECORD_METADATA_BYTES)
+            * (
+                self._embedding_max_input_characters() * 4
+                + _SNAPSHOT_RECORD_METADATA_BYTES
+                + self._transfer_proof_max_bytes()
+            )
             + self._runtime.retrieval.candidate_limit * _AUTO_BUNDLE_DROP_MAX_BYTES
         )
         return _SNAPSHOT_FILE_BASE_BYTES + settings.max_keywords * per_keyword
+
+    def _transfer_proof_max_bytes(self) -> int:
+        policy = self._transfer_reader_policy
+        return 0 if policy is None else policy.max_calls * policy.max_envelope_bytes
 
     def _embedding_max_input_characters(self) -> int:
         managed = self._runtime.managed_embedding

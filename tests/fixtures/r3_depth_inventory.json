@@ -1930,6 +1930,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "knowledge_index.py",
+    "function": "stamp_prepared_knowledge_index",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(document.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Frozen evidence uses the existing stored-JSON depth guard before typed payload validation; receipt bytes stay outside this payload."
+  },
+  {
     "file": "knowledge_production.py",
     "function": "_require_current_selection",
     "parser": "loads_bounded",

@@ -72,7 +72,10 @@ from image_correction.vlm_providers import (
     provider_from_registry,
 )
 from tests.support.network_guard import no_network  # noqa: F401
-from tests.support.qualification_migration import without_fixture_plan
+from tests.support.qualification_migration import (
+    without_fixture_plan,
+    without_store_transfer_reader,
+)
 from tests.support.vl_binding_history import revert_vl_binding_payload
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_claude_escalation import merged
@@ -713,7 +716,7 @@ POST_R1_DIGESTS = {
 # a5d1ed08..., pc_r1 454a933f..., pc_r2 d9554ec9..., linux-h200+arm412 815474b2.... The test sets
 # the cap back to 8192 (``_revert_decision_540``) and every older pin still reproduces (checked).
 # T-LMF-QUEUE: fixture-plan-only delta proved by test_qualification_profile_migration.
-MERGED_DIGESTS = {
+_PRE_TRANSFER_MERGED_DIGESTS = {
     # Decision 566 (T-VL-EMBED): the dense gate ``knowledge.auto_bundle.min_dense_cosine`` 0.75 ->
     # 0.42 moved all eight alone; the test puts 0.75 back with the binding revert below (digests
     # before: dev+bare 176cfa2b..., arm412 66e55f44..., base439 70c479f5..., pc_r1 24f9feec...,
@@ -853,6 +856,18 @@ def _revert_decision_540(payload: dict[str, Any]) -> None:
 PIPELINE_OFF = ("dev+bare", "dev+arm412", "linux-h200+bare", "linux-h200+arm412")
 
 
+MERGED_DIGESTS = {
+    "dev+bare": "c8f1d4ee810dd5845b283539fd02d9fcf8228d4d2d638abf907ee01888a405ae",
+    "dev+arm412": "2611e4ba1b26b8a97433dc797572d77b1686f0872004e3aaf1494ec392ec358e",
+    "dev+base439": "d714b37573456d6b05f29849d7ee3c09d44c238fb1ec5b0d80cfe2fe1dee1df5",
+    "dev+pc_r1": "c2e9c1374489316ce2c25992168ad7d32ecd533d1d5e0e59b1104d2aa9f344d3",
+    "dev+pc_r2": "542d94d24ce60e9e2e1342c2af2764053c229d25aca56e2284f907356f4a7620",
+    "dev+local": "43f00e03380d1fdc8b974210e0b8627c42e2b85ca9cd8217813c6cf5578653ac",
+    "linux-h200+bare": "53490dc2b3ed079b0ec19afb1da9be465d84325ab1288d4e3ce49aa464820a13",
+    "linux-h200+arm412": "07c48e8510dd7f754c9df7459db8b01bca5ccb2646d95857759960130f69be27",
+}
+
+
 def composition(key: str) -> RuntimeSettings:
     profile, names = COMPOSITIONS[key]
     raw = yaml.safe_load((ROOT / f"configs/{profile}.yaml").read_text(encoding="utf-8"))
@@ -918,6 +933,8 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
 ) -> None:
     settings = composition(key)
     assert runtime_config_sha256(SimpleNamespace(settings=settings)) == MERGED_DIGESTS[key]
+    prior = without_store_transfer_reader(runtime_settings_identity_payload(settings))
+    assert canonical_sha256(prior) == _PRE_TRANSFER_MERGED_DIGESTS[key]
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
     payload = without_fixture_plan(runtime_settings_identity_payload(settings))

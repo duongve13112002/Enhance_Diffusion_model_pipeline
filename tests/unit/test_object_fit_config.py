@@ -170,7 +170,11 @@ def test_the_disabled_block_leaves_each_pinned_config_digest_unchanged(profile: 
     resolved = load_runtime_settings(profile, ROOT)
     payload = runtime_settings_identity_payload(resolved.settings)
     assert "object_fit" not in payload["correction"]
-    assert runtime_config_sha256(resolved) == PRE_BLOCK_DIGESTS[profile]
+    from tests.support.qualification_migration import without_store_transfer_reader
+    from tests.unit.test_auto_reference_off_golden import EXPECTED_PROFILE_DIGESTS
+
+    assert runtime_config_sha256(resolved) == EXPECTED_PROFILE_DIGESTS[profile]
+    without_store_transfer_reader(payload)
     assert hashlib.sha256(_canonical_json(payload)).hexdigest() == PRE_BLOCK_DIGESTS[profile]
 
 

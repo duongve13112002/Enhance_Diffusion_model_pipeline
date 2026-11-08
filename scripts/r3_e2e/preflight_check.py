@@ -860,7 +860,7 @@ def check_references(
     retrieval_mode: str | None = None,
     zero_reference_allowed_reasons: Collection[str] = (),
 ) -> dict[str, Any]:
-    """The references check plus S25: references on and none sent needs an allowed reason."""
+    """S25: zero references needs an allowed reason; unsafe transfer loss cannot be exempted."""
 
     detail = _check_references_core(
         job, terminal, lookup, expected_concepts, reference_send, output_size
@@ -872,8 +872,13 @@ def check_references(
     # No reason is looked up for a count that is not exactly 0, so an odd count can never pass.
     record = _need_type(job, dict, "record")
     reason = zero_reference_reason(record) if type(sent) is int and sent == 0 else None
+    # Safety-bound: a failed receipt is a pipeline integrity loss, not a deliberate empty result.
+    unsafe_transfer = any(
+        isinstance(item, Mapping) and item.get("outcome") == "dropped_unsafe_transfer_text"
+        for item in detail.get("dropped", ())
+    )
     # A skipped retrieval already failed in the core; `None` here is fail-closed all the same.
-    if reason is None or reason not in zero_reference_allowed_reasons:
+    if unsafe_transfer or reason is None or reason not in zero_reference_allowed_reasons:
         raise _CheckError(
             "references_zero",
             zero_reason=reason,

@@ -454,6 +454,7 @@ def test_qwen_route_budget_counts_every_ordered_reference() -> None:
     }
     bound = SimpleNamespace(
         destination_bindings=context.destination_bindings,
+        transfer_reader_policy=context.transfer_reader_policy,
         editor_references=tuple(
             SimpleNamespace(reference_asset_id=asset_id, reference_sha256=digest)
             for asset_id, digest in digests.items()
@@ -610,6 +611,7 @@ def test_registration_and_import_count_the_exact_reference_sizes(
     first, second = _png((640, 320), (200, 10, 10)), _png((96, 800), (10, 10, 200))
     bound = SimpleNamespace(
         destination_bindings=context.destination_bindings,
+        transfer_reader_policy=context.transfer_reader_policy,
         editor_references=tuple(
             SimpleNamespace(
                 reference_asset_id=asset_id, reference_sha256=hashlib.sha256(data).hexdigest()

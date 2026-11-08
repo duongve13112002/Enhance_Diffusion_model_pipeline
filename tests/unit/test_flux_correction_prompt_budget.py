@@ -207,7 +207,12 @@ def _reference_plan_and_context() -> tuple[object, SimpleNamespace]:
         prohibited_transfers=frozenset({"background"}),
         decision=SimpleNamespace(value="accepted"),
     )
-    return plan, SimpleNamespace(destination_bindings=(binding,))
+    from tests.support.store_transfer import fixture_store_policy, stamp_fixture_namespace
+
+    return plan, SimpleNamespace(
+        destination_bindings=(stamp_fixture_namespace(binding),),
+        transfer_reader_policy=fixture_store_policy(),
+    )
 
 
 def _two_edit_reference_plan(
@@ -267,7 +272,12 @@ def _two_edit_reference_plan(
         second_binding.reference_version_id = "version-2"
         second_binding.reference_sha256 = "b" * 64
         second_binding.allowed_transfers = frozenset({"sleeve color"})
-    return plan, SimpleNamespace(destination_bindings=(binding, second_binding))
+    from tests.support.store_transfer import fixture_store_policy, stamp_fixture_namespace
+
+    return plan, SimpleNamespace(
+        destination_bindings=tuple(map(stamp_fixture_namespace, (binding, second_binding))),
+        transfer_reader_policy=fixture_store_policy(),
+    )
 
 
 def test_reference_projection_binds_each_validated_edit_to_its_requirement() -> None:

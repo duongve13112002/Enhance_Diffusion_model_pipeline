@@ -529,6 +529,9 @@ def _named_references(request: EditRequest) -> tuple[_NamedReference, ...]:
 
     nouns: list[str] = []
     for reference in request.references:
+        from image_correction.model_text_contract import require_certified_editor_transfers
+
+        require_certified_editor_transfers(reference)
         subject = getattr(reference, "subject", None)
         if not isinstance(subject, str) or not subject.strip():
             raise ReferencePromptError(

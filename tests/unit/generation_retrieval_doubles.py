@@ -84,6 +84,8 @@ def allocate(
     cloud: bool = False,
     horizon: datetime = NOW,
 ) -> GenerationAllocation:
+    from tests.support.store_transfer import fixture_store_policy
+
     return allocate_generation_references(
         material,
         total_reference_limit=total,
@@ -91,6 +93,7 @@ def allocate(
         per_keyword_max_references=per_keyword,
         cloud_route=cloud,
         horizon=horizon,
+        transfer_reader_policy=fixture_store_policy(),
     )
 
 

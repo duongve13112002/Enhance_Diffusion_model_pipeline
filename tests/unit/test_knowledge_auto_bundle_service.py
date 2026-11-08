@@ -59,7 +59,6 @@ from image_correction.knowledge_contracts import (
     canonical_json_bytes,
 )
 from image_correction.knowledge_import import ValidatedAsset, ValidatedKnowledgeImport
-from image_correction.knowledge_production import ConcreteKnowledgeProductionService
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
     KnowledgeRuntimeSettings,
@@ -84,6 +83,9 @@ from image_correction.references import (
 from image_correction.secrets import SecretLoader
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 from tests.support.partial_off import without_partial_results
+from tests.support.store_transfer import (
+    LabelledStoreProductionService as ConcreteKnowledgeProductionService,
+)
 from tests.unit import test_knowledge_api as api_fixture
 from tests.unit import test_knowledge_index as index_fixture
 

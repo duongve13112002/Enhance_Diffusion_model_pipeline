@@ -1227,6 +1227,9 @@ def _verification_escalation(
 
 
 def _reference_role(reference: EditorReferenceBinding) -> str:
+    from image_correction.model_text_contract import require_certified_editor_transfers
+
+    require_certified_editor_transfers(reference)
     payload = {
         "role": reference.role.value,
         "description": reference.role_description,

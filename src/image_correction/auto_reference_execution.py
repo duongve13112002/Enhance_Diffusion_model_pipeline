@@ -128,6 +128,8 @@ def prepare_auto_reference_support(
     horizon = registry.auto_reference_now() + timedelta(
         seconds=bounded_offset(max(0.0, deadline_monotonic - monotonic()))
     )
+    from image_correction.requirement_runtime import configured_store_transfer_policy
+
     prepared = allocate_references(
         material,
         support.reviewed_plan.plan,
@@ -143,6 +145,7 @@ def prepare_auto_reference_support(
         if reference_pass is None
         else frozenset(reference_pass.reference_ids),
         reserved_slots=len(support.user_references or ()),
+        transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
     )
     if (
         material.bundle is not None

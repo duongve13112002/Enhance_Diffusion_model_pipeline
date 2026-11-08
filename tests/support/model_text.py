@@ -84,6 +84,11 @@ def enable_fixture_reader(data):
     fields = data["requirement_planner"]["language_fields"]
     fields["mode"] = "required"
     fields["model_text_reader"].update(mode="judge", require_different_model=False)
+    if data.get("knowledge") is not None:
+        data["knowledge"]["index"]["transfer_reader"] = {
+            **fields["model_text_reader"],
+            "max_envelope_bytes": data["requirement_planner"]["max_response_bytes"],
+        }
     return data
 
 

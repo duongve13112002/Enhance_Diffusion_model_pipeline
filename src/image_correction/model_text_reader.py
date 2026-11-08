@@ -26,12 +26,15 @@ from image_correction.model_text_contract import (
     digest,
     parse_reply,
     require_complete_answers,
+    store_batch_answers,
+    store_batch_binding,
 )
 from image_correction.reader_judges import (
     ReaderIdentity,
     bound_reader_request_policy,
     reader_relation,
 )
+from image_correction.references import StoreReaderPolicy, StoreTransferBatch, StoreTransferSource
 
 # Protocol-bound, versioned task instructions; this is not the object-negation judge's prompt.
 MODEL_TEXT_READER_REVISION = "MODEL_TEXT_IMAGE_READER_V1"
@@ -192,6 +195,154 @@ class ModelTextReader:
     reader: ReaderIdentity
     judge: NegationJudgeCallable | None
     max_envelope_bytes: int
+
+    def store_policy(self, *, allow_cloud: bool) -> StoreReaderPolicy:
+        return StoreReaderPolicy(
+            **self.settings.model_dump(mode="python"),
+            max_envelope_bytes=self.max_envelope_bytes,
+            reader_model_id=self.reader.model_id,
+            template_sha256=MODEL_TEXT_TEMPLATE_SHA256,
+            allow_cloud=allow_cloud,
+        )
+
+    def stamp_store(
+        self,
+        phrases: Sequence[tuple[StoreTransferSource, str]],
+        *,
+        allow_cloud: bool,
+        owner_run_id: str,
+        remaining_seconds: Callable[[], float],
+        cancelled: Callable[[], bool],
+    ) -> tuple[StoreTransferBatch, ...]:
+        """Read deduplicated store phrases once; any incomplete batch aborts the build."""
+        from image_correction.auto_reference_safety import transfer_text_is_safe
+        from image_correction.knowledge_contracts import canonical_json_bytes
+
+        if self.settings.mode != "judge" or self.judge is None:
+            raise ModelTextReadingError("store_transfer_reader_unavailable")
+        if self.settings.provider_id != self.reader.provider_id:
+            raise ModelTextReadingError("store_transfer_reader_provider_mismatch")
+        policy = self.store_policy(allow_cloud=allow_cloud)
+        by_hash: dict[str, str] = {}
+        sources: dict[str, list[StoreTransferSource]] = {}
+        for source, text in phrases:
+            if (
+                not transfer_text_is_safe(text)
+                or hashlib.sha256(text.encode("utf-8")).hexdigest() != source.phrase_sha256
+            ):
+                raise ModelTextReadingError("store_transfer_phrase_invalid")
+            by_hash[source.phrase_sha256] = text
+            sources.setdefault(source.phrase_sha256, []).append(source)
+        if not by_hash:
+            return ()
+
+        def payload_for(
+            keys: Sequence[str],
+        ) -> tuple[str, str, str, tuple[StoreTransferSource, ...]]:
+            batch_sources = tuple(
+                sorted(
+                    {source for key in keys for source in sources[key]},
+                    key=lambda source: (
+                        source.record_id,
+                        source.payload_sha256,
+                        source.transfer_role,
+                        source.phrase_sha256,
+                    ),
+                )
+            )
+            request, binding = store_batch_binding(policy, batch_sources, keys)
+            content = json.dumps(
+                {
+                    "task": MODEL_TEXT_READER_REVISION,
+                    "request_sha256": request,
+                    "binding_sha256": binding,
+                    "fields": [
+                        {
+                            "field_id": f"F{index}",
+                            "path": "store_transfer/" + key,
+                            "text": unicodedata.normalize("NFKC", by_hash[key]),
+                            "image_indexes": [],
+                        }
+                        for index, key in enumerate(keys, 1)
+                    ],
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            return content, request, binding, batch_sources
+
+        packed: list[tuple[str, ...]] = []
+        current: list[str] = []
+        for key in sorted(by_hash):
+            content, _, _, batch_sources = payload_for([*current, key])
+            source_bytes = len(
+                canonical_json_bytes([source.model_dump(mode="python") for source in batch_sources])
+            )
+            if (
+                len(content.encode("utf-8")) + len(_SYSTEM.encode("utf-8")) + source_bytes
+                > self.max_envelope_bytes
+            ):
+                if not current:
+                    raise ModelTextReadingError("store_transfer_max_envelope_bytes_exhausted")
+                packed.append(tuple(current))
+                current = [key]
+                content, _, _, batch_sources = payload_for(current)
+                source_bytes = len(
+                    canonical_json_bytes(
+                        [source.model_dump(mode="python") for source in batch_sources]
+                    )
+                )
+                if (
+                    len(content.encode("utf-8")) + len(_SYSTEM.encode("utf-8")) + source_bytes
+                    > self.max_envelope_bytes
+                ):
+                    raise ModelTextReadingError("store_transfer_max_envelope_bytes_exhausted")
+            else:
+                current.append(key)
+        if current:
+            packed.append(tuple(current))
+        if len(packed) > self.settings.max_calls:
+            raise ModelTextReadingError("store_transfer_max_calls_exhausted")
+
+        batches = []
+        for keys in packed:
+            remaining = remaining_seconds()
+            if cancelled() or not math.isfinite(remaining) or remaining <= 0:
+                raise ModelTextReadingError("store_transfer_reader_deadline")
+            content, request, binding, batch_sources = payload_for(keys)
+            schema = ReadingReply.model_json_schema()
+            schema["properties"]["request_sha256"]["enum"] = [request]
+            schema["properties"]["binding_sha256"]["enum"] = [binding]
+            deadline = time.monotonic() + min(self.settings.timeout_seconds, remaining)
+            # One explicit attempt: a transport exception never publishes a partial store.
+            with bound_reader_request_policy(allow_cloud):
+                reply = self.judge(
+                    system_text=_SYSTEM,
+                    user_text=content,
+                    owner_run_id=owner_run_id,
+                    response_schema=schema,
+                    timeout_seconds=min(self.settings.timeout_seconds, remaining),
+                )
+            if cancelled() or time.monotonic() >= deadline or remaining_seconds() <= 0:
+                raise ModelTextReadingError("store_transfer_reader_deadline")
+            if reply.model_identity != self.reader.model_id:
+                raise ModelTextReadingError("store_transfer_reader_identity_mismatch")
+            batch = StoreTransferBatch(
+                contract_version="store-transfer-reading/1",
+                policy=policy,
+                sources=batch_sources,
+                phrase_sha256=keys,
+                request_sha256=request,
+                binding_sha256=binding,
+                response_json=reply.content,
+                response_sha256=reply.sha256,
+            )
+            store_batch_answers(batch)
+            if len(canonical_json_bytes(batch.model_dump(mode="python"))) > self.max_envelope_bytes:
+                raise ModelTextReadingError("store_transfer_max_envelope_bytes_exhausted")
+            batches.append(batch)
+        return tuple(batches)
 
     def read(
         self, fields: Sequence[ModelTextField | UserTextField], roster: Sequence[str]

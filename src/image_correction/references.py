@@ -6,7 +6,7 @@ import unicodedata
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
     AfterValidator,
@@ -17,6 +17,8 @@ from pydantic import (
     PlainSerializer,
     StrictBool,
     StrictFloat,
+    StrictInt,
+    StrictStr,
     field_serializer,
     field_validator,
     model_validator,
@@ -394,6 +396,54 @@ class ApplicabilityGate(ReferenceModel):
     reason_code: str | None = Field(default=None, max_length=128)
 
 
+class StoreReaderPolicy(ReferenceModel):
+    """Explicit reader profile and immutable protocol identity, usable without a client."""
+
+    mode: StrictStr
+    provider_id: StrictStr
+    role: StrictStr
+    require_different_model: StrictBool
+    timeout_seconds: StrictFloat = Field(gt=0)
+    max_calls: StrictInt = Field(gt=0)
+    max_envelope_bytes: StrictInt = Field(gt=0)
+    reader_model_id: StrictStr = Field(min_length=1)
+    template_sha256: Sha256Digest
+    allow_cloud: StrictBool
+
+
+class StoreTransferSource(ReferenceModel):
+    """The writer is a typed transfer-policy record, never an inferred author."""
+
+    record_id: RegistryId
+    payload_sha256: Sha256Digest
+    transfer_role: Literal["allowed", "prohibited"]
+    phrase_sha256: Sha256Digest
+
+
+class StoreTransferBatch(ReferenceModel):
+    # Protocol-bound: changes to the binding/response contract require a new wire version.
+    contract_version: Literal["store-transfer-reading/1"]
+    policy: StoreReaderPolicy
+    sources: tuple[StoreTransferSource, ...]
+    phrase_sha256: tuple[Sha256Digest, ...]
+    request_sha256: Sha256Digest
+    binding_sha256: Sha256Digest
+    response_json: StrictStr
+    response_sha256: Sha256Digest
+
+
+class StoreTransferProof(ReferenceModel):
+    record_id: RegistryId
+    payload_sha256: Sha256Digest
+    batches: tuple[StoreTransferBatch, ...]
+
+
+class StoreTransferPhraseDrop(ReferenceModel):
+    phrase_sha256: Sha256Digest
+    transfer_role: Literal["allowed", "prohibited"]
+    outcome: Literal["dropped_unsafe_transfer_text"]
+
+
 class ReferenceBindingCandidate(ReferenceModel):
     binding_id: RegistryId
     requirement_id: RegistryId
@@ -411,6 +461,9 @@ class ReferenceBindingCandidate(ReferenceModel):
     required_rights_actions: frozenset[RightsAction] = Field(min_length=1)
     requested_transfers: frozenset[str] = frozenset()
     transfer_policy: TransferPolicy = Field(default_factory=TransferPolicy)
+    store_transfer_proof: StoreTransferProof | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     matched_facts: tuple[str, ...] = ()
     conflicting_facts: tuple[str, ...] = ()
     unknown_facts: tuple[str, ...] = ()
@@ -453,6 +506,9 @@ class ReferenceBinding(ReferenceModel):
     allowed_transfers: frozenset[str]
     prohibited_transfers: frozenset[str]
     retrieval_scores: FrozenScoreMapping
+    store_transfer_proof: StoreTransferProof | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 _ALLOWED_STRENGTHS: dict[ReferenceRole, frozenset[BindingStrength]] = {
@@ -575,4 +631,5 @@ def evaluate_reference_binding(
         ),
         prohibited_transfers=frozenset(prohibited),
         retrieval_scores=candidate.retrieval_scores,
+        store_transfer_proof=candidate.store_transfer_proof,
     )

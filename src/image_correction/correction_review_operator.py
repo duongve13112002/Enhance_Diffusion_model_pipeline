@@ -2575,11 +2575,14 @@ def fork_reviewed_child(
         raise OperatorReviewError("reference bundle is bound to another requirement ledger")
     child_request = _child_request(parent, packet, reference_bundle, resolved=resolved)
     try:
+        from image_correction.requirement_runtime import configured_store_transfer_policy
+
         destination = DurableCorrectionRuntime.bind_references(
             child_request,
             reference_bundle,
             cloud_editor=settings.editor.route_uses_cloud_boundary(packet.service_id),
             evaluated_at=evaluated_at,
+            transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
         )
     except (CorrectionRuntimeError, ReferencePipelineError) as error:
         raise OperatorReviewError(

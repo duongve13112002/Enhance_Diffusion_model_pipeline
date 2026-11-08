@@ -1908,6 +1908,12 @@ def _reference_bindings(
         }
         if len(shared_identity) != 1:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_binding_conflict")
+        from image_correction.model_text_contract import certified_prompt_binding
+
+        projected = certified_prompt_binding(binding)
+        if projected is None:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_transfer_unsafe")
+        binding = projected
         image_evidence = evidence.reference_images.get(asset_id)
         if image_evidence is None:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_bytes_missing")
@@ -1969,6 +1975,7 @@ def _reference_bindings(
                 edit_ids=edit_ids,
                 region_ids=region_ids,
                 allowed_transfers=tuple(sorted(binding.allowed_transfers)),
+                store_transfer_proof=binding.store_transfer_proof,
                 do_not_transfer=do_not_transfer,
                 # R3-A1: the plan's ENTITY noun, or None; an indexed editor prompt then
                 # refuses the reference at compilation rather than invent a noun.

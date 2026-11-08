@@ -119,7 +119,10 @@ from image_correction.reviewed_authorizations import (
     runtime_config_sha256,
     runtime_settings_identity_payload,
 )
-from tests.support.qualification_migration import without_fixture_plan
+from tests.support.qualification_migration import (
+    without_fixture_plan,
+    without_store_transfer_reader,
+)
 from tests.support.vl_binding_history import revert_vl_binding_payload
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -193,7 +196,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # pin and deleting only ``clarification`` the B1 pin; checked for all 24 pinned keys of this suite,
 # test_call_limit_null and test_vlm_provider_neutral (tasks/R3_AUTO_GAPS_TASK.md).
 # T-LMF-QUEUE: fixture-plan-only delta proved by test_qualification_profile_migration.
-EXPECTED_PROFILE_DIGESTS = {
+_PRE_TRANSFER_PROFILE_DIGESTS = {
     # Decision 566 (T-VL-EMBED): the user's dense gate ``knowledge.auto_bundle.min_dense_cosine``
     # 0.75 -> 0.42 moved the eight profiles with the VL-2B knowledge engine alone (dev was
     # 176cfa2b..., linux-h200 4141e347...; correction.example has none and keeps its pin); the
@@ -757,6 +760,33 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+# T-LMF-TRANSFER-STAMP: only the required transfer_reader block moves these eight pins.
+# Each previous digest is reconstructed below; historical and gate witnesses stay checked.
+EXPECTED_PROFILE_DIGESTS = {
+    **_PRE_TRANSFER_PROFILE_DIGESTS,
+    "configs/dev.yaml": "c8f1d4ee810dd5845b283539fd02d9fcf8228d4d2d638abf907ee01888a405ae",
+    "configs/linux-h200.yaml": "53490dc2b3ed079b0ec19afb1da9be465d84325ab1288d4e3ce49aa464820a13",
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
+        "3369c24074c0bcab2a9ca67360d7c07e8534a5435a76a6cfe63697273430ef73"
+    ),
+    "configs/external-vllm-omni-flux2-klein.example.yaml": (
+        "a653cf7899ff0f93e2f2aad6888f9327a3adb6b9ba1e255312a5ed072b34b5c8"
+    ),
+    "configs/r1-c06-three-route-evaluation.example.yaml": (
+        "dca19c95f9cc551abed887d8df4a33739045f7c0df12c1d33d6ce1dcbb4588b1"
+    ),
+    "configs/r1-gemini-planner-e2e.example.yaml": (
+        "4ff372b1ecffc0a49beba6fe3001bd644c557ff2ce395ebcabc9b2b4546746e2"
+    ),
+    "configs/r1-private-flux-evaluation.example.yaml": (
+        "3a3f9e87d6986a59bc5709425a39709dc8721b4170a39add49b65e382eb70686"
+    ),
+    "configs/r1-white-mug-e2e.example.yaml": (
+        "414db978e0330c80985ccc4cf7106453795b4084268f3c32eb5898a4ca830fe2"
+    ),
+}
+
+
 @pytest.mark.parametrize("profile", sorted(EXPECTED_PROFILE_DIGESTS))
 def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) -> None:
     resolved = load_runtime_settings(profile, ROOT)
@@ -767,6 +797,10 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert correction.references.synthesize_absent_add is False
     assert correction.references.synthesize_mismatch_edits is False
     assert runtime_config_sha256(resolved) == EXPECTED_PROFILE_DIGESTS[profile]
+    prior = without_store_transfer_reader(runtime_settings_identity_payload(resolved.settings))
+    assert (
+        hashlib.sha256(_canonical_json(prior)).hexdigest() == _PRE_TRANSFER_PROFILE_DIGESTS[profile]
+    )
 
 
 # T-RETRIEVAL-UNTRUSTED (decisions 531, 532): the digests before the required

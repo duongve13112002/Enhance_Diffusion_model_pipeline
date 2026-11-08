@@ -504,11 +504,14 @@ def correction_production_from_settings(
         merged_target=_merged_edit_target(resolved, flux_budget_routes, qwen_budget_routes),
     )
     source_counter = _source_counter(resolved)
+    from image_correction.requirement_runtime import configured_store_transfer_policy
+
     runtime = DurableCorrectionRuntime(
         store=store,
         requirement_runtime=requirement_runtime,
         candidates=candidates,
         settings=runtime_settings,
+        transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
         placement_publisher=lambda job, outcome: _publish_pending_placement(
             resolved, runtime, job, outcome, capability_ids
         ),

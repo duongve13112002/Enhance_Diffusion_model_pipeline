@@ -13,6 +13,13 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 
 from image_correction.config import ImageReaderSettings
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.references import (
+    ReferenceBinding,
+    StoreReaderPolicy,
+    StoreTransferBatch,
+    StoreTransferProof,
+    StoreTransferSource,
+)
 
 if TYPE_CHECKING:
     from image_correction.reader_judges import ReaderIdentity
@@ -336,3 +343,163 @@ def verify_receipt(
         )
     except (ValueError, TypeError):
         return False
+
+
+class StoreTransferSetupError(ValueError):
+    """A store has no current reader policy; it requires explicit re-stamping."""
+
+
+def store_digest(value: object) -> str:
+    from image_correction.knowledge_contracts import canonical_json_bytes
+
+    return hashlib.sha256(canonical_json_bytes(value)).hexdigest()
+
+
+def store_batch_binding(
+    policy: StoreReaderPolicy,
+    sources: Sequence[StoreTransferSource],
+    phrases: Sequence[str],
+) -> tuple[str, str]:
+    """Canonical store hashing; phrase identities always refer to the original UTF-8 bytes."""
+    request = store_digest(
+        {
+            "contract_version": "store-transfer-reading/1",
+            "policy": policy.model_dump(mode="python"),
+            "sources": [source.model_dump(mode="python") for source in sources],
+        }
+    )
+    return request, store_digest({"request_sha256": request, "phrase_sha256": list(phrases)})
+
+
+def require_store_reader_policy(
+    actual: StoreReaderPolicy | None,
+    expected: StoreReaderPolicy | None,
+    *,
+    has_phrases: bool,
+) -> None:
+    if has_phrases and (
+        actual is None or expected is None or expected.mode != "judge" or actual != expected
+    ):
+        raise StoreTransferSetupError(
+            "store_transfer_reader_policy_stale: explicit re-stamp required"
+        )
+
+
+def store_batch_answers(batch: StoreTransferBatch) -> tuple[FieldAnswer, ...]:
+    """Recheck durable response/bindings; semantic refusals are complete answers, not errors."""
+    if batch.contract_version != "store-transfer-reading/1":
+        raise ValueError("store reading contract version changed")
+    phrase_ids = batch.phrase_sha256
+    if not phrase_ids or len(set(phrase_ids)) != len(phrase_ids):
+        raise ValueError("store reading phrase coverage is not unique")
+    if len(set(batch.sources)) != len(batch.sources) or not batch.sources:
+        raise ValueError("store reading sources are not unique")
+    if {source.phrase_sha256 for source in batch.sources} != set(phrase_ids):
+        raise ValueError("store reading sources and phrases differ")
+    request, binding = store_batch_binding(batch.policy, batch.sources, phrase_ids)
+    response = batch.response_json.encode("utf-8")
+    if (
+        len(response) > batch.policy.max_envelope_bytes
+        or hashlib.sha256(response).hexdigest() != batch.response_sha256
+        or (batch.request_sha256, batch.binding_sha256) != (request, binding)
+    ):
+        raise ValueError("store reading response or binding changed")
+    reply = parse_reply(batch.response_json)
+    if (reply.request_sha256, reply.binding_sha256) != (request, binding):
+        raise ValueError("store reading reply belongs to another batch")
+    if tuple(answer.field_id for answer in reply.fields) != tuple(
+        f"F{index}" for index in range(1, len(phrase_ids) + 1)
+    ) or any(answer.indexes for answer in reply.fields):
+        raise ValueError("store reading requires complete ordered, roster-free answers")
+    return reply.fields
+
+
+def verify_store_transfer(
+    proof: StoreTransferProof | None,
+    text: str,
+    transfer_role: Literal["allowed", "prohibited"],
+    expected: StoreReaderPolicy,
+) -> bool:
+    """Offline phrase allowlist; no model, language, spelling or number checker."""
+    if not isinstance(proof, StoreTransferProof) or expected.mode != "judge":
+        return False
+    try:
+        phrase_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        source = StoreTransferSource(
+            record_id=proof.record_id,
+            payload_sha256=proof.payload_sha256,
+            transfer_role=transfer_role,
+            phrase_sha256=phrase_hash,
+        )
+        matches = []
+        for batch in proof.batches:
+            if batch.policy != expected or source not in batch.sources:
+                continue
+            answers = store_batch_answers(batch)
+            answer = answers[batch.phrase_sha256.index(phrase_hash)]
+            matches.append(answer.presence == "absent" and answer.outside_roster is False)
+        return len(matches) == 1 and matches[0]
+    except (ValueError, TypeError, UnicodeError):
+        return False
+
+
+def certified_store_binding(
+    binding: ReferenceBinding, expected: StoreReaderPolicy
+) -> ReferenceBinding | None:
+    """Project prompt text without rewriting the frozen source policy or its evidence."""
+    from image_correction.auto_reference_safety import transfer_text_is_safe
+
+    proof = binding.store_transfer_proof
+    if any(
+        not transfer_text_is_safe(text)
+        or not verify_store_transfer(proof, text, "prohibited", expected)
+        for text in binding.prohibited_transfers
+    ):
+        return None
+    allowed = frozenset(
+        text
+        for text in binding.allowed_transfers
+        if transfer_text_is_safe(text) and verify_store_transfer(proof, text, "allowed", expected)
+    )
+    return ReferenceBinding.model_validate(
+        {**binding.model_dump(mode="python"), "allowed_transfers": allowed}
+    )
+
+
+def certified_prompt_binding(binding: ReferenceBinding) -> ReferenceBinding | None:
+    """A projection of upstream profile-checked store evidence, without changing raw bindings."""
+    from image_correction.model_text_reader import MODEL_TEXT_TEMPLATE_SHA256
+
+    proof = binding.store_transfer_proof
+    if proof is None or not proof.batches:
+        return None
+    policy = proof.batches[0].policy
+    if policy.template_sha256 != MODEL_TEXT_TEMPLATE_SHA256 or any(
+        batch.policy != policy for batch in proof.batches
+    ):
+        return None
+    return certified_store_binding(binding, policy)
+
+
+def require_certified_editor_transfers(reference: object) -> None:
+    """Recheck store-derived prompt bytes, including a caller that bypassed model validation."""
+    proof = getattr(reference, "store_transfer_proof", None)
+    if proof is None:
+        # User-only references and application-owned fixture scopes have no store writer.
+        return
+    if not isinstance(proof, StoreTransferProof) or not proof.batches:
+        raise ValueError("reference_transfer_unsafe")
+    from image_correction.model_text_reader import MODEL_TEXT_TEMPLATE_SHA256
+
+    policy = proof.batches[0].policy
+    if policy.template_sha256 != MODEL_TEXT_TEMPLATE_SHA256:
+        raise ValueError("reference_transfer_unsafe")
+    for text in getattr(reference, "allowed_transfers", ()):
+        if not verify_store_transfer(proof, text, "allowed", policy):
+            raise ValueError("reference_transfer_unsafe")
+    for text in getattr(reference, "do_not_transfer", ()):
+        # Protocol-bound: support assembly's exact application-owned default-deny instruction.
+        if text == "all properties not explicitly allowed":
+            continue
+        if not verify_store_transfer(proof, text, "prohibited", policy):
+            raise ValueError("reference_transfer_unsafe")

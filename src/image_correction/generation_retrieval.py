@@ -85,6 +85,7 @@ from image_correction.knowledge_auto_bundles import (
 from image_correction.knowledge_contracts import canonical_json_bytes
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole
 from image_correction.reference_prompt_compiler import reference_subject
+from image_correction.references import StoreReaderPolicy
 from image_correction.requirement_ledger import LedgerRequirement, RequirementLedger
 from image_correction.requirement_planner import (
     PlannerBusyError,
@@ -573,6 +574,7 @@ def retrieve_generation_references(
     cancelled: Callable[[], bool] = lambda: False,
     picks: Sequence[RouteAPick] = (),
     variants: VariantRequest | None = None,
+    transfer_reader_policy: StoreReaderPolicy | None = None,
 ) -> GenerationRetrievalOutcome:
     """Retrieve, allocate and freeze the references of one generation job.
 
@@ -632,6 +634,7 @@ def retrieve_generation_references(
             cloud_route=cloud_route,
             horizon=horizon,
             variants=variants,
+            transfer_reader_policy=transfer_reader_policy,
         )
     except GenerationReferenceError:
         return _text_only(keyword_set, settings, job_id, failure=BUNDLE_INVALID)

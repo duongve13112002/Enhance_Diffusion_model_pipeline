@@ -119,6 +119,7 @@ from image_correction.reader_judges import (
     require_reader_independence,
 )
 from image_correction.reference_judge_providers import gemini_reference_judge_from_settings
+from image_correction.references import StoreReaderPolicy
 from image_correction.region_replan import RegionReplanHook
 from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID
 from image_correction.requirement_planner import (
@@ -842,6 +843,100 @@ def configured_model_text_reader(
     if planner is None:
         return None
     settings = planner.language_fields.model_text_reader
+    return _configured_text_reader(
+        resolved,
+        settings,
+        max_envelope_bytes=planner.max_response_bytes,
+        managed_clients=managed_clients,
+        claude_client_factory=claude_client_factory,
+        gemini_client_factory=gemini_client_factory,
+        secret_loader=secret_loader,
+    )
+
+
+def configured_store_transfer_policy(
+    resolved: ResolvedRuntimeSettings, *, index: bool
+) -> StoreReaderPolicy | None:
+    """Resolve expected store authority from the active profile without constructing a client."""
+    from image_correction.reader_judges import configured_reader_identity
+
+    if index:
+        knowledge = resolved.settings.knowledge
+        if knowledge is None:
+            return None
+        block = knowledge.index.transfer_reader
+        settings = ImageReaderSettings.model_validate(
+            block.model_dump(exclude={"max_envelope_bytes"})
+        )
+        envelope = block.max_envelope_bytes
+    else:
+        planner = resolved.settings.requirement_planner
+        if planner is None:
+            return None
+        settings = planner.language_fields.model_text_reader
+        envelope = planner.max_response_bytes
+    if settings.mode != "judge":
+        return None
+    identity = configured_reader_identity(resolved, settings)
+    return ModelTextReader(settings, identity, None, envelope).store_policy(
+        allow_cloud=resolved.settings.policy.allow_cloud is True
+    )
+
+
+def configured_store_transfer_reader(resolved: ResolvedRuntimeSettings) -> ModelTextReader:
+    knowledge = resolved.settings.knowledge
+    if knowledge is None:
+        raise ValueError("store_transfer_reader_missing")
+    block = knowledge.index.transfer_reader
+    settings = ImageReaderSettings.model_validate(block.model_dump(exclude={"max_envelope_bytes"}))
+    if settings.mode == "judge" and settings.provider_id == PROVIDER_LOCAL:
+        from image_correction.reader_judges import configured_reader_identity
+        from image_correction.vlm_selection import role_settings
+
+        stage = cast(VlmStageRole, settings.role)
+
+        @contextmanager
+        def store_client() -> Iterator[QwenClient]:
+            selected = role_settings(resolved, stage)
+            if selected.settings.require_vision().deployment_mode == "managed_local":
+                pool = managed_qwen_client_pool_from_settings(resolved, stage=stage)
+                try:
+                    with pool.lease_factory(stage)() as client:
+                        yield client
+                finally:
+                    pool.stop()
+            else:
+                with qwen_client_from_settings(resolved, stage=stage) as client:
+                    yield client
+
+        return ModelTextReader(
+            settings,
+            configured_reader_identity(resolved, settings),
+            reader_judge(
+                settings.provider_id,
+                store_client,
+                profile_allow_cloud=resolved.settings.policy.allow_cloud is True,
+            ),
+            block.max_envelope_bytes,
+        )
+    reader = _configured_text_reader(
+        resolved, settings, max_envelope_bytes=block.max_envelope_bytes, managed_clients=None
+    )
+    if reader is None:
+        raise ValueError("store_transfer_reader_off")
+    return reader
+
+
+def _configured_text_reader(
+    resolved: ResolvedRuntimeSettings,
+    settings: ImageReaderSettings,
+    *,
+    max_envelope_bytes: int,
+    managed_clients: ManagedQwenClientPool | None,
+    claude_client_factory: Any = None,
+    gemini_client_factory: Any = None,
+    secret_loader: SecretLoader | None = None,
+) -> ModelTextReader | None:
     if settings.mode == "off":
         return None
     stages = reader_stage_clients(
@@ -882,7 +977,7 @@ def configured_model_text_reader(
         stage_clients=stages,
         cloud_clients=cloud,
         profile_allow_cloud=resolved.settings.policy.allow_cloud is True,
-        max_envelope_bytes=planner.max_response_bytes,
+        max_envelope_bytes=max_envelope_bytes,
     )
 
 

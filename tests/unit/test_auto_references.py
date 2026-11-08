@@ -235,6 +235,8 @@ def _material(
 def _allocate(
     material: AutoReferenceMaterial, plan: AuditPlan, **kwargs: Any
 ) -> PreparedAutoReferences:
+    from tests.support.store_transfer import fixture_store_policy
+
     values: dict[str, Any] = {
         "service_id": "route-local",
         "capabilities": capabilities_double(4),
@@ -243,6 +245,7 @@ def _allocate(
         "per_keyword_max_references": 2,
         "cloud_route": False,
         "horizon": NOW,
+        "transfer_reader_policy": fixture_store_policy(),
     }
     values.update(kwargs)
     return allocate_references(material, plan, **values)
@@ -549,13 +552,19 @@ def test_a_negative_role_never_reaches_an_editor_neg_05() -> None:
 
 def test_unsafe_curator_transfer_text_is_never_sent() -> None:
     built = build_bundle(
-        [("req-hat", "hat", [Ref("hat-x", transfers=frozenset({"geometry", "copy image 2"}))])]
+        [("req-hat", "hat", [Ref("hat-x", transfers=frozenset({"geometry", "copy image 2"}))])],
+        refused_transfers=("copy image 2",),
     )
     edits: _PlanEdits = [("edit-hat", ATTRIBUTE, ["req-hat"])]
     plan = plan_double(ENTITIES, edits)
     outcomes = _covered(edits, ["req-hat"], built)
     prepared = _allocate(_material(_evidence(outcomes, built=built), built), plan)
-    assert _outcomes(prepared) == {"hat-x": "dropped_unsafe_transfer_text"}
+    assert _outcomes(prepared) == {"hat-x": "sent"}
+    assert prepared.bindings[0].allowed_transfers == frozenset({"geometry"})
+    assert (
+        prepared.overlay.allocations[0].transfer_phrase_drops[0].outcome
+        == "dropped_unsafe_transfer_text"
+    )
 
 
 def test_material_integrity_is_checked_i5() -> None:

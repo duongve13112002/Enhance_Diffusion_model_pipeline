@@ -1020,25 +1020,29 @@ def test_protected_overlap_stops_as_conflict() -> None:
 
 
 def _reference_binding(decision: BindingDecision) -> ReferenceBinding:
+    from tests.support.store_transfer import stamp_fixture_binding
+
     reference = _png((80, 90, 100))
-    return ReferenceBinding(
-        binding_id="binding-1",
-        requirement_id="q1",
-        reference_asset_id="ref1",
-        reference_version_id="ref-version-1",
-        reference_sha256=hashlib.sha256(reference).hexdigest(),
-        reference_role=ReferenceRole.IDENTITY_REFERENCE,
-        binding_strength=BindingStrength.SHOULD_GUIDE,
-        decision=decision,
-        reason_codes=("accepted",),
-        matched_facts=("target identity",),
-        conflicting_facts=(),
-        unknown_facts=(),
-        allowed_transfers=frozenset({"identity geometry"})
-        if decision is BindingDecision.ACCEPTED
-        else frozenset(),
-        prohibited_transfers=frozenset({"background"}),
-        retrieval_scores={},
+    return stamp_fixture_binding(
+        ReferenceBinding(
+            binding_id="binding-1",
+            requirement_id="q1",
+            reference_asset_id="ref1",
+            reference_version_id="ref-version-1",
+            reference_sha256=hashlib.sha256(reference).hexdigest(),
+            reference_role=ReferenceRole.IDENTITY_REFERENCE,
+            binding_strength=BindingStrength.SHOULD_GUIDE,
+            decision=decision,
+            reason_codes=("accepted",),
+            matched_facts=("target identity",),
+            conflicting_facts=(),
+            unknown_facts=(),
+            allowed_transfers=frozenset({"identity geometry"})
+            if decision is BindingDecision.ACCEPTED
+            else frozenset(),
+            prohibited_transfers=frozenset({"background"}),
+            retrieval_scores={},
+        )
     )
 
 

@@ -34,6 +34,7 @@ from image_correction.merged_concept_evidence import (
     edit_reason_for,
 )
 from image_correction.model_text_contract import PlanTextReading
+from image_correction.references import StoreTransferPhraseDrop
 
 # Protocol-bound schema identifiers. A change is an evidence contract change.
 AUTO_REFERENCE_EVIDENCE_VERSION: Literal["auto-reference-evidence-v1"] = (
@@ -620,6 +621,9 @@ class AutoReferenceAllocation(AutoEvidenceModel):
     blob_id: Sha256Digest
     rank: StrictInt = Field(ge=1)
     outcome: AllocationOutcome
+    transfer_phrase_drops: tuple[StoreTransferPhraseDrop, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
 
 class AutoEditAssignment(AutoEvidenceModel):
