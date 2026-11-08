@@ -202,7 +202,7 @@ def probe(cfg: dict[str, Any]) -> str | None:
             gc.ROOT,
             [shell, *tb["probe_args"]],
             tb["probe_timeout_seconds"],
-            subprocess.run,
+            shell_targets.native_authority().controlled_run,
             state_dir=cfg["native_state_dir"],
             policy=cfg,
             text=False,

@@ -78,6 +78,7 @@ TRUST_FILES = (
     "codex_backend.py",
     "worktree_acl.py",
     "native_authority.py",
+    "owned_process_tree.py",
     "codex_hooks.py",
     "guard_config.json",
     "hooks/codex_guard.py",
@@ -353,10 +354,9 @@ def prepare(worker: Mapping[str, Any]) -> Path:
     return policy
 
 
-def check_version(
-    cx: Mapping[str, Any], env: Mapping[str, str], runner: Any = subprocess.run
-) -> None:
+def check_version(cx: Mapping[str, Any], env: Mapping[str, str], runner: Any = None) -> None:
     expected = cx["tested_codex_version"]
+    runner = native.controlled_run if runner is None else runner
     help_text = "PM must pass tools/agent-workflow/codex_hook_probe.py on the host before updating tested_codex_version"
     try:
         if not native.valid_identity(cx.get("executable")):

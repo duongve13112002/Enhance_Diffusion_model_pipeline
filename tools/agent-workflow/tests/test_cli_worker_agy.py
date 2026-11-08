@@ -574,6 +574,9 @@ def test_native_tree_kill_uses_configured_command_deadline_and_state(monkeypatch
 
 def test_shared_codex_launch_binds_absolute_executable_and_session_cwd(tmp_path, monkeypatch):
     cw = agy.module("cli_worker")
+    # This path/cwd-only double uses the unchanged POSIX runner; Windows job
+    # ordering and stop failures have their own full controller doubles.
+    monkeypatch.setattr(cw, "sys", SimpleNamespace(platform="linux", modules=sys.modules))
     calls = []
     worker = {"backend": "codex", "cwd": str(tmp_path / "worker"), "session_id": "unit-session"}
     native = cw.sibling("native_authority")

@@ -1157,7 +1157,7 @@ def startup_check(
     worker: Mapping[str, Any],
     root: Path,
     env: Mapping[str, str],
-    runner: Callable[..., Any] = subprocess.run,
+    runner: Callable[..., Any] | None = None,
 ) -> None:
     """Fail closed: the effective profile must deny `.secrets` before a job starts.
 
@@ -1169,6 +1169,7 @@ def startup_check(
     refuses. No other path under `.secrets/` and never auth.json is read; the auth.json deny is part of the same
     profile (`cx['deny']`) and cannot be probed without reading it.
     """
+    runner = acl_module().native.controlled_run if runner is None else runner
     require_worker(worker)
     cx = worker["codex"]
     interpreter = reader_interpreter(cx, root)

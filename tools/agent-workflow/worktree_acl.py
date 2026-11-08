@@ -249,9 +249,10 @@ def check(
     policy: object,
     *,
     after: bool = False,
-    runner: Callable[..., Any] = subprocess.run,
+    runner: Callable[..., Any] | None = None,
     platform: str | None = None,
 ) -> list[dict[str, str]]:
+    runner = native.controlled_run if runner is None else runner
     cfg = validate(policy)
     if (sys.platform if platform is None else platform) != "win32":
         return []

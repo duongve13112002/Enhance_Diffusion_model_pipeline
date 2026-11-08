@@ -536,11 +536,31 @@ def environment(root: Path, executable: Path, state_dir: str) -> dict[str, str]:
     return env
 
 
+def controlled_run(*args: Any, **kwargs: Any) -> Any:
+    """Root-owned native helper runner; Windows owns the tree before first execution."""
+    source = Path(__file__).resolve().parent / "owned_process_tree.py"
+    module = sys.modules.get("owned_process_tree")
+    if module is None:
+        spec = importlib.util.spec_from_file_location("owned_process_tree", source)
+        if spec is None or spec.loader is None:
+            raise ValueError("missing owned native runner")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["owned_process_tree"] = module
+        spec.loader.exec_module(module)
+    origin = getattr(module, "__file__", None)
+    if not isinstance(origin, str) or Path(origin).resolve() != source:
+        raise ValueError("foreign owned native runner")
+    try:
+        return module.run(*args, **kwargs)
+    except module.TreeError as exc:
+        raise ValueError(f"native process ownership failed: {exc}") from exc
+
+
 def run(
     root: Path,
     argv: list[str],
     timeout: int,
-    runner: Callable[..., Any] = subprocess.run,
+    runner: Callable[..., Any] = controlled_run,
     *,
     state_dir: str,
     policy: Any = None,

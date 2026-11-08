@@ -63,6 +63,14 @@ class Group:
         self.events.append("assign")
         self.proc = proc
 
+    def resume(self, proc):
+        assert proc is self.proc
+        self.events.append("resume")
+
+    def drain(self, deadline):
+        if self.active():
+            raise tree.TreeError("synthetic live descendants at deadline")
+
     def active(self):
         result = 1 if self.stuck else int(self.proc is not None and self.proc.returncode is None)
         self.events.append(("active", result))
@@ -112,6 +120,7 @@ def start(w, on_spawn=None):
         assert command[6:] == ["synthetic-agy", "--sandbox"]
         assert options["stdin"] == subprocess.PIPE
         assert options["start_new_session"] is False
+        assert options["creationflags"] & tree.CREATE_SUSPENDED
         w.events.append("spawn-gated")
         return w.proc
 
@@ -126,7 +135,7 @@ def start(w, on_spawn=None):
 def test_wrapper_is_assigned_and_recorded_before_go(owned_world):
     w = owned_world
     start(w)
-    assert w.events[:4] == ["spawn-gated", "record-owner", "assign", ("go", tree.GO)]
+    assert w.events[:5] == ["spawn-gated", "record-owner", "assign", "resume", ("go", tree.GO)]
     assert w.controller.released and w.proc.stdin.closed
     assert json.loads(w.controller.receipt.read_text("utf8"))["state"] == "running"
     w.proc.wait(2)
@@ -230,8 +239,14 @@ class Function:
             assert args == (None, None)
             return 2**40 + 11
         if self.name == "SetInformationJobObject":
-            assert args[1] == 9 and args[3] == ctypes.sizeof(tree.ExtendedLimits)
-            assert args[2]._obj.BasicLimitInformation.LimitFlags == 0x2000
+            if args[1] == 9:
+                assert args[3] == ctypes.sizeof(tree.ExtendedLimits)
+                assert args[2]._obj.BasicLimitInformation.LimitFlags == 0x2000
+            else:
+                assert args[1] == 7 and args[3] == ctypes.sizeof(tree.CompletionPort)
+                assert args[2]._obj.key == tree.COMPLETION_KEY
+        if self.name == "CreateIoCompletionPort":
+            return 2**40 + 19
         if self.name == "QueryInformationJobObject":
             assert args[1] == 1 and args[3] == ctypes.sizeof(tree.Accounting)
             args[2]._obj.ActiveProcesses = self.kernel.members
@@ -248,6 +263,16 @@ class Kernel:
             "QueryInformationJobObject",
             "TerminateJobObject",
             "CloseHandle",
+            "CreateToolhelp32Snapshot",
+            "Thread32First",
+            "Thread32Next",
+            "OpenThread",
+            "GetProcessIdOfThread",
+            "ResumeThread",
+            "IsProcessInJob",
+            "CreateIoCompletionPort",
+            "GetQueuedCompletionStatus",
+            "GetLastError",
         ]:
             setattr(self, name, Function(name, self))
 
@@ -586,13 +611,10 @@ def test_bookkeeping_exception_and_unknown_exit_keep_recorded_pid_and_creation(
         controllers.append(controller)
         if failure == "owner_receipt":
             original = controller.record
-            gated = []
 
             def record(state):
-                if state == "gated":
-                    gated.append(state)
-                    if len(gated) == 2:
-                        raise OSError("synthetic owner receipt update failure")
+                if state == "assigned":
+                    raise OSError("synthetic owner receipt update failure")
                 return original(state)
 
             monkeypatch.setattr(controller, "record", record)

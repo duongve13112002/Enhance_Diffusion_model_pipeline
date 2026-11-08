@@ -736,7 +736,7 @@ def kill_tree(pid: int, created: float | None) -> bool:
                 ROOT,
                 [policy["command"], "/T", "/F", "/PID", str(pid)],
                 policy["timeout_seconds"],
-                subprocess.run,
+                sibling("native_authority").controlled_run,
                 state_dir=cfg["native_state_dir"],
                 policy=cfg,
             )
@@ -750,8 +750,15 @@ def kill_tree(pid: int, created: float | None) -> bool:
 
 
 def stop_worker(proc: subprocess.Popen[Any], created: float | None) -> None:
-    """Stop the `claude` child of this turn: its whole tree when its identity was recorded, else only the child
-    itself through the Popen handle (which keeps the PID ours), never a bare PID."""
+    """Stop the prebound Windows job; retain the existing POSIX identity/group path."""
+    owned_stop = getattr(proc, "_owned_stop", None)
+    if owned_stop is not None:
+        owned_stop()
+        return
+    if sys.platform == "win32":
+        raise sibling("owned_process_tree").TreeError(
+            "Windows tree stop requires ownership established before process execution"
+        )
     if not kill_tree(proc.pid, created) and proc.poll() is None:
         proc.kill()
 
@@ -1278,6 +1285,18 @@ def launch_turn(
         if cmd[: len(worker["codex"]["command"])] != worker["codex"]["command"]:
             raise ValueError("host command differs from qualified executable")
         sibling("codex_backend").executable_identity(worker["codex"])
+    if sys.platform == "win32":
+        return launch_windows_process(
+            name,
+            worker,
+            cmd,
+            env,
+            log,
+            timeout_minutes,
+            stdin_file,
+            stderr_file,
+            shutdown_timeout_seconds,
+        )
     try:
         with log.open("w", encoding="utf-8") as out, contextlib.ExitStack() as stack:
             stdin = stack.enter_context(stdin_file.open("rb")) if stdin_file else subprocess.DEVNULL
@@ -1326,6 +1345,101 @@ def launch_turn(
     except BaseException as exc:
         # A launcher that dies here (missing executable, Ctrl-C) must not leave the worker `busy` forever.
         mark_error(name, f"error {type(exc).__name__}", worker["session_id"])
+        raise
+    return rc
+
+
+def launch_windows_process(
+    name: str,
+    worker: dict[str, Any],
+    cmd: list[str],
+    env: dict[str, str],
+    log: Path,
+    timeout_minutes: float,
+    stdin_file: Path | None,
+    stderr_file: Path | None,
+    shutdown_timeout_seconds: int | None,
+) -> int:
+    """Own native startup as well as all descendants; no parent-only exit attestation."""
+    owner = sibling("owned_process_tree")
+    cleanup_seconds = (
+        shutdown_timeout_seconds
+        if shutdown_timeout_seconds is not None
+        else worker["codex"]["check_timeout_seconds"]
+        if worker.get("backend") == "codex"
+        else timeout_minutes * 60
+    )
+    tree = owner.factory(
+        worker,
+        log.parent,
+        Path(sys.executable),
+        Path(__file__),
+        lambda pid, created: process_state(pid, created) == ALIVE,
+    )
+    rc, natural = -1, False
+
+    def on_spawn(proc: Any, receipt: Path) -> float | None:
+        created = own_start(proc.pid)
+        fields: dict[str, Any] = {
+            "worker_pid": proc.pid,
+            "tree_owner": str(receipt),
+            "tree_unverified": True,
+        }
+        if created is not None:
+            fields["worker_created"] = created
+        worker.update(fields)
+        proc._owned_stop = lambda: None if tree.empty else tree.finish(cleanup_seconds, None, False)
+        if not update_entry(name, worker["session_id"], fields):
+            raise owner.TreeError("registry binding changed before native process release")
+        return created
+
+    try:
+        with log.open("w", encoding="utf8") as out, contextlib.ExitStack() as stack:
+            stdin = stack.enter_context(stdin_file.open("rb")) if stdin_file else subprocess.DEVNULL
+            errors = (
+                stack.enter_context(stderr_file.open("w", encoding="utf8"))
+                if stderr_file
+                else subprocess.STDOUT
+            )
+            try:
+                tree.start_direct(
+                    cmd,
+                    {
+                        "cwd": worker["cwd"],
+                        "env": env,
+                        "stdout": out,
+                        "stderr": errors,
+                        "stdin": stdin,
+                    },
+                    on_spawn,
+                    popen=subprocess.Popen,
+                )
+                rc = tree.proc.wait(timeout=timeout_minutes * 60)
+                natural = True
+            except subprocess.TimeoutExpired:
+                rc = -9
+                stop_worker(tree.proc, tree.created)
+            finally:
+                leaked = False if tree.empty else tree.finish(cleanup_seconds, None, natural)
+                if leaked:
+                    raise owner.TreeError(
+                        "owned descendants outlived the worker; turn is incomplete"
+                    )
+        update_entry(
+            name,
+            worker["session_id"],
+            {},
+            drop=(*PROCESS_KEYS, "tree_owner", "tree_unverified", "tree_stop_error"),
+        )
+    except BaseException as exc:
+        update_entry(
+            name,
+            worker["session_id"],
+            {"status": f"error {type(exc).__name__}"},
+            drop=(*PROCESS_KEYS, "tree_owner", "tree_unverified", "tree_stop_error")
+            if worker.get("_owned_process_exit") is True
+            else (),
+        )
         raise
     return rc
 
@@ -2110,9 +2224,17 @@ def leased_worker_command(
     agy_start: dict[str, Any] | None,
 ) -> int:
     native = codex_start is not None or agy_start is not None
-    if a.cmd == "send":
+    if a.cmd in {"send", "retire"}:
         selected = load().get(a.name)
+        if a.cmd == "retire" and isinstance(selected, dict) and selected.get("tree_unverified"):
+            raise SystemExit(
+                "owned tree exit unverified; PM must inspect its ownership before retirement"
+            )
         native = isinstance(selected, dict) and selected.get("backend") in {"codex", "agy"}
+        if a.cmd == "retire" and isinstance(selected, dict) and selected.get("backend") == "codex":
+            # Invalid legacy rows cannot launch; retain their metadata-only
+            # retirement path, which explicitly skips scratch/session cleanup.
+            native = sibling("codex_backend").stored_codex_problem(selected.get("codex")) is None
     if not native:
         return worker_command(ap, a, codex_start, agy_start)
     acl = sibling("worktree_acl")
@@ -2121,6 +2243,10 @@ def leased_worker_command(
     except acl.TreeUnverifiedError as exc:
         print(str(exc), file=sys.stderr)
         return 1
+    except ValueError as exc:
+        if a.cmd == "retire":
+            raise SystemExit(str(exc)) from exc
+        raise
 
 
 def execute_leased_command(
@@ -2138,11 +2264,12 @@ def execute_leased_command(
             lease_root = (Path(a.cwd), codex_start["codex"]["acl"])
         elif agy_start is not None:
             lease_root = (Path(a.cwd), agy_start["agy"]["config"]["runtime"]["acl"])
-        elif a.cmd == "send":
+        elif a.cmd in {"send", "retire"}:
             lease_entry = load().get(a.name)
             if isinstance(lease_entry, dict) and lease_entry.get("backend") in {"codex", "agy"}:
                 backend = sibling(lease_entry["backend"] + "_backend")
-                backend.require_worker(lease_entry)
+                if a.cmd == "send":
+                    backend.require_worker(lease_entry)
                 policy = (
                     lease_entry["codex"]["acl"]
                     if lease_entry["backend"] == "codex"
@@ -2164,17 +2291,22 @@ def execute_leased_command(
                 lease_session,
             )
         try:
+            if (
+                lease_root is not None
+                and sibling("owned_process_tree").pending_for(lease_root[0])
+            ):
+                raise sibling("worktree_acl").TreeUnverifiedError(
+                    "owned tree exit unverified; worktree lease retained for PM"
+                )
             return worker_command(ap, a, codex_start, agy_start, binding)
         finally:
-            if lease_root is not None and agy_lease:
-                for tree in sibling("owned_process_tree").PENDING.values():
-                    if (
-                        not tree.empty
-                        and Path(tree.worker["cwd"]).resolve() == lease_root[0].resolve()
-                    ):
-                        raise sibling("worktree_acl").TreeUnverifiedError(
-                            "owned tree exit unverified; worktree lease retained for PM"
-                        )
+            if (
+                lease_root is not None
+                and sibling("owned_process_tree").pending_for(lease_root[0])
+            ):
+                raise sibling("worktree_acl").TreeUnverifiedError(
+                    "owned tree exit unverified; worktree lease retained for PM"
+                )
 
 
 def worker_command(
@@ -2201,6 +2333,8 @@ def worker_command(
             entry = data.get(a.name)
             if not isinstance(entry, dict):
                 raise SystemExit(f"worker {a.name} is not registered")
+            if lease_binding is not None and not lease_binding.matches(entry):
+                raise SystemExit("worker lease binding changed before retirement; cleanup refused")
             if entry.get("tree_unverified"):
                 raise SystemExit(
                     "owned tree exit unverified; PM must inspect its ownership before retirement"

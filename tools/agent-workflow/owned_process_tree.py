@@ -1,15 +1,16 @@
 """Host-owned containment and a bounded zero-members barrier before ACL reset.
 
 Win32 ABI/wire declarations follow Job Objects (PM finish brief): an unnamed,
-non-inheritable kill-on-close job contains a gated trusted wrapper before it can
-spawn the worker. POSIX uses the new session created by Popen. Kernel behavior
-requires PM host qualification; unit tests inject both platform layers.
+non-inheritable kill-on-close job owns native startup before its primary thread
+runs. POSIX admission remains unsupported for complete descendant attestation.
+Kernel behavior requires PM host qualification; unit tests inject platform layers.
 """
 
 from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import signal
 import subprocess
@@ -29,6 +30,16 @@ JOB_ACCOUNTING_INFORMATION = 1
 KILL_ON_JOB_CLOSE = 0x2000
 FORCED_EXIT = 1
 GO = b"\x01"
+CREATE_SUSPENDED = 0x00000004
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+DETACHED_PROCESS = 0x00000008
+SNAP_THREADS = 0x00000004
+THREAD_RESUME_AND_QUERY = 0x00000802
+NO_MORE_FILES = 18
+WAIT_TIMEOUT = 258
+JOB_COMPLETION_INFORMATION = 7
+COMPLETION_KEY = 1  # Protocol: one private completion port, one owned job/consumer.
+MAX_FINITE_WAIT = 0xFFFFFFFE  # DWORD protocol bound; INFINITE is never a deadline.
 # Native adapter bindings are Any because Windows type stubs omit POSIX APIs.
 # Tests replace these module-local bindings, never the process-global os module.
 POSIX_OS: Any = os
@@ -91,6 +102,29 @@ class TreeError(RuntimeError):
     """Containment or complete exit could not be established."""
 
 
+class ThreadEntry(ctypes.Structure):
+    _fields_ = [
+        ("size", DWORD),
+        ("usage", DWORD),
+        ("tid", DWORD),
+        ("pid", DWORD),
+        ("priority", ctypes.c_int32),
+        ("delta", ctypes.c_int32),
+        ("flags", DWORD),
+    ]
+
+
+class CompletionPort(ctypes.Structure):
+    _fields_ = [("key", HANDLE), ("port", HANDLE)]
+
+
+def suspended_options(options: dict[str, Any]) -> dict[str, Any]:
+    flags = options.get("creationflags", 0)
+    if flags & (CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS):
+        raise TreeError("owned process cannot break away or detach")
+    return {**options, "creationflags": flags | CREATE_SUSPENDED, "start_new_session": False}
+
+
 class WindowsJob:
     def __init__(self, kernel: Any = None):
         if kernel is None:
@@ -111,11 +145,31 @@ class WindowsJob:
             ),
             "TerminateJobObject": ([HANDLE, ctypes.c_uint32], ctypes.c_int32),
             "CloseHandle": ([HANDLE], ctypes.c_int32),
+            "CreateToolhelp32Snapshot": ([DWORD, DWORD], HANDLE),
+            "Thread32First": ([HANDLE, ctypes.POINTER(ThreadEntry)], ctypes.c_int32),
+            "Thread32Next": ([HANDLE, ctypes.POINTER(ThreadEntry)], ctypes.c_int32),
+            "OpenThread": ([DWORD, ctypes.c_int32, DWORD], HANDLE),
+            "GetProcessIdOfThread": ([HANDLE], DWORD),
+            "ResumeThread": ([HANDLE], DWORD),
+            "IsProcessInJob": ([HANDLE, HANDLE, ctypes.POINTER(ctypes.c_int32)], ctypes.c_int32),
+            "CreateIoCompletionPort": ([HANDLE, HANDLE, SIZE_T, DWORD], HANDLE),
+            "GetQueuedCompletionStatus": (
+                [
+                    HANDLE,
+                    ctypes.POINTER(DWORD),
+                    ctypes.POINTER(SIZE_T),
+                    ctypes.POINTER(HANDLE),
+                    DWORD,
+                ],
+                ctypes.c_int32,
+            ),
+            "GetLastError": ([], DWORD),
         }
         for name, (args, result) in declarations.items():
             function = getattr(kernel, name)
             function.argtypes, function.restype = args, result
         self.handle = kernel.CreateJobObjectW(None, None)
+        self.port = None
         if not self.handle:
             raise TreeError("CreateJobObjectW failed")
         limits = ExtendedLimits()
@@ -125,6 +179,19 @@ class WindowsJob:
         ):
             self.close()
             raise TreeError("SetInformationJobObject failed")
+        self.port = kernel.CreateIoCompletionPort(HANDLE(-1), None, 0, 1)
+        if not self.port:
+            self.close()
+            raise TreeError("CreateIoCompletionPort failed")
+        association = CompletionPort(COMPLETION_KEY, self.port)
+        if not kernel.SetInformationJobObject(
+            self.handle,
+            JOB_COMPLETION_INFORMATION,
+            ctypes.byref(association),
+            ctypes.sizeof(association),
+        ):
+            self.close()
+            raise TreeError("job completion-port association failed")
 
     def assign(self, process: Any) -> None:
         # CPython 3.12 Windows Popen retains its owned CreateProcess handle.
@@ -139,15 +206,84 @@ class WindowsJob:
             raise TreeError("QueryInformationJobObject failed")
         return int(info.ActiveProcesses)
 
+    def resume(self, process: Any) -> None:
+        """Release only the primary thread of a suspended, already owned process."""
+        member = ctypes.c_int32()
+        if (
+            not self.kernel.IsProcessInJob(int(process._handle), self.handle, ctypes.byref(member))
+            or not member.value
+        ):
+            raise TreeError("refusing resume outside the owned job")
+        snapshot = self.kernel.CreateToolhelp32Snapshot(SNAP_THREADS, 0)
+        if not snapshot or snapshot == HANDLE(-1).value:
+            raise TreeError("thread snapshot failed; process remains suspended")
+        candidates = []
+        try:
+            entry = ThreadEntry()
+            entry.size = ctypes.sizeof(entry)
+            found = self.kernel.Thread32First(snapshot, ctypes.byref(entry))
+            while found:
+                if entry.size < ThreadEntry.pid.offset + ctypes.sizeof(DWORD):
+                    raise TreeError("truncated thread entry; process remains suspended")
+                if entry.pid == process.pid:
+                    candidates.append(int(entry.tid))
+                entry.size = ctypes.sizeof(entry)
+                found = self.kernel.Thread32Next(snapshot, ctypes.byref(entry))
+            if self.kernel.GetLastError() != NO_MORE_FILES:
+                raise TreeError("thread enumeration failed; process remains suspended")
+        finally:
+            if not self.kernel.CloseHandle(snapshot):
+                raise TreeError("thread snapshot close failed")
+        if len(candidates) != 1:
+            raise TreeError("expected one suspended primary thread; refusing resume")
+        thread = self.kernel.OpenThread(THREAD_RESUME_AND_QUERY, False, candidates[0])
+        if not thread:
+            raise TreeError("OpenThread failed; process remains suspended")
+        try:
+            if self.kernel.GetProcessIdOfThread(thread) != process.pid:
+                raise TreeError("thread ownership changed; refusing resume")
+            if self.kernel.ResumeThread(thread) != 1:
+                raise TreeError("unexpected primary-thread suspend count")
+        finally:
+            if not self.kernel.CloseHandle(thread):
+                raise TreeError("primary thread close failed")
+
+    def drain(self, deadline: float) -> None:
+        """Kernel notifications wake the waiter; only zero accounting proves exit."""
+        while self.active():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TreeError("owned process tree still has members at exit deadline")
+            code, key, value = DWORD(), SIZE_T(), HANDLE()
+            ok = self.kernel.GetQueuedCompletionStatus(
+                self.port,
+                ctypes.byref(code),
+                ctypes.byref(key),
+                ctypes.byref(value),
+                min(MAX_FINITE_WAIT, max(1, math.ceil(remaining * 1000))),
+            )
+            error = self.kernel.GetLastError()
+            if not ok and error != WAIT_TIMEOUT:
+                raise TreeError("job completion wait failed")
+            if ok and key.value != COMPLETION_KEY:
+                raise TreeError("foreign job completion key")
+            # Notifications can be missed; recheck even when the wait times out.
+
     def terminate(self) -> None:
         if not self.kernel.TerminateJobObject(self.handle, FORCED_EXIT):
             raise TreeError("TerminateJobObject failed")
 
     def close(self) -> None:
-        if self.handle:
-            if not self.kernel.CloseHandle(self.handle):
-                raise TreeError("CloseHandle failed")
-            self.handle = None
+        failed = False
+        for name in ("handle", "port"):
+            value = getattr(self, name)
+            if value:
+                if self.kernel.CloseHandle(value):
+                    setattr(self, name, None)
+                else:
+                    failed = True
+        if failed:
+            raise TreeError("CloseHandle failed")
 
 
 class PosixGroup:
@@ -218,6 +354,7 @@ class OwnedTree:
         self.created: float | None = None
         self.assigned = False
         self.released = False
+        self.resumed = False
         self.empty = False
         self.receipt = owner_dir / (uuid.uuid4().hex + ".tree-owner.json")
 
@@ -242,24 +379,15 @@ class OwnedTree:
         on_spawn: Callable[[Any, Path], float | None],
         popen: Callable[..., Any] = subprocess.Popen,
     ) -> None:
-        if self.platform == "win32":
-            self.group = self.job_factory()
-        else:
-            raise TreeError("unsupported: a qualified kernel-backed descendant owner is required")
-        # -S prevents site/.pth startup code from running before assignment.
+        # -S keeps wrapper startup isolated; suspension also covers the venv launcher.
         command = [str(self.python), "-B", "-I", "-S", str(self.wrapper), "--", *command]
         options = {
             **options,
             "stdin": subprocess.PIPE,
             "start_new_session": False,
         }
-        self.worker["_owned_process_exit"] = False
-        self.proc = popen(command, **options)
-        self.record("gated")
-        self.created = on_spawn(self.proc, self.receipt)
-        self.group.assign(self.proc)
-        self.assigned = True
-        self.record("assigned")
+        self.start_direct(command, options, on_spawn, popen=popen)
+        self.released = False  # Native startup is owned; the worker's GO gate is still closed.
         if self.proc.stdin.write(GO) != len(GO):
             raise TreeError("wrapper gate byte was not written completely")
         self.proc.stdin.flush()
@@ -267,7 +395,32 @@ class OwnedTree:
         self.proc.stdin.close()
         self.record("running")
 
-    def finish(self, timeout_seconds: int, poll_milliseconds: int, natural_exit: bool) -> bool:
+    def start_direct(
+        self,
+        command: list[str],
+        options: dict[str, Any],
+        on_spawn: Callable[[Any, Path], float | None],
+        popen: Callable[..., Any] = subprocess.Popen,
+    ) -> None:
+        if self.platform != "win32":
+            raise TreeError("unsupported: a qualified kernel-backed descendant owner is required")
+        options = suspended_options(options)
+        self.group = self.job_factory()
+        self.worker["_owned_process_exit"] = False
+        self.proc = popen(command, **options)
+        self.record("suspended")
+        self.created = on_spawn(self.proc, self.receipt)
+        self.group.assign(self.proc)
+        self.assigned = True
+        self.record("assigned")
+        self.group.resume(self.proc)
+        self.resumed = True
+        self.released = True
+        self.record("running")
+
+    def finish(
+        self, timeout_seconds: float, poll_milliseconds: int | None, natural_exit: bool
+    ) -> bool:
         """Reap all owned members; return whether descendants outlived a normal parent."""
         if self.platform != "win32":
             if self.proc is None:
@@ -289,7 +442,7 @@ class OwnedTree:
             if self.proc is not None and self.proc.stdin is not None and not self.proc.stdin.closed:
                 self.proc.stdin.close()
             if self.proc is not None and not self.assigned:
-                # The trusted wrapper's gate never opened: this Popen is childless.
+                # CREATE_SUSPENDED prevents even native launcher descendants.
                 self.proc.kill()
             remaining_members = self.group.active() if self.group is not None else 0
             if (
@@ -304,7 +457,10 @@ class OwnedTree:
                 self.proc.wait(timeout=max(0, deadline - time.monotonic()))
             # Recheck after reaping: no parent-only success or stale snapshot.
             if self.group is not None:
-                wait_empty(self.group, deadline, poll_milliseconds)
+                if poll_milliseconds is None:
+                    self.group.drain(deadline)
+                else:
+                    wait_empty(self.group, deadline, poll_milliseconds)
             self.empty = True
             self.worker["_owned_process_exit"] = True
             if self.group is not None:
@@ -335,3 +491,105 @@ class OwnedTree:
 
 def factory(*args: Any, **kwargs: Any) -> OwnedTree:
     return OwnedTree(*args, **kwargs)
+
+
+class CommandOwner:
+    """Keep failed helper ownership alive for the same lease gate as worker trees."""
+
+    def __init__(self, cwd: str):
+        self.worker = {"cwd": cwd}
+        self.empty = False
+        self.group = WindowsJob()
+        self.proc: Any = None
+        self.assigned = False
+
+
+def pending_for(cwd: Path) -> bool:
+    """Unknown helper authority retains every affected worktree's lease."""
+    target = cwd.resolve()
+    for owner in PENDING.values():
+        authority = Path(owner.worker["cwd"]).resolve()
+        if not owner.empty and (
+            target == authority
+            or isinstance(owner, CommandOwner) and target.is_relative_to(authority)
+        ):
+            return True
+    return False
+
+
+def run(
+    *popenargs: Any,
+    input: Any = None,
+    capture_output: bool = False,
+    timeout: float | None = None,
+    check: bool = False,
+    **kwargs: Any,
+) -> Any:
+    """subprocess.run semantics with pre-execution ownership for Windows helpers.
+
+    The existing per-call timeout also bounds cleanup; no new polling/default budget.
+    POSIX retains the original runner semantics, not a descendant-exit attestation.
+    """
+    if sys.platform != "win32":
+        return subprocess.run(
+            *popenargs,
+            input=input,
+            capture_output=capture_output,
+            timeout=timeout,
+            check=check,
+            **kwargs,
+        )
+    if timeout is None or isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("owned native helper requires a finite positive timeout")
+    if len(popenargs) != 1:
+        raise ValueError("owned native helper requires one command")
+    if input is not None:
+        if kwargs.get("stdin") is not None:
+            raise ValueError("stdin and input arguments may not both be used")
+        kwargs["stdin"] = subprocess.PIPE
+    if capture_output:
+        if kwargs.get("stdout") is not None or kwargs.get("stderr") is not None:
+            raise ValueError("stdout/stderr and capture_output may not both be used")
+        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    options = suspended_options(kwargs)
+    owner = CommandOwner(str(kwargs.get("cwd") or Path.cwd()))
+    token = "native-helper/" + uuid.uuid4().hex
+    PENDING[token] = owner
+    communication_started, communication_complete = False, False
+    try:
+        owner.proc = subprocess.Popen(popenargs[0], **options)
+        owner.group.assign(owner.proc)
+        owner.assigned = True
+        owner.group.resume(owner.proc)
+        communication_started = True
+        stdout, stderr = owner.proc.communicate(input, timeout=timeout)
+        communication_complete = True
+        result = subprocess.CompletedProcess(popenargs[0], owner.proc.returncode, stdout, stderr)
+        if check:
+            result.check_returncode()
+        return result
+    finally:
+        deadline = time.monotonic() + timeout
+        try:
+            if owner.proc is not None and not owner.assigned:
+                owner.proc.kill()  # CREATE_SUSPENDED makes this genuinely childless.
+            if owner.assigned:
+                # Even failed accounting cannot prevent the one stop attempt.
+                owner.group.terminate()
+            if owner.proc is not None:
+                owner.proc.wait(timeout=max(0, deadline - time.monotonic()))
+            owner.group.drain(deadline)
+            if owner.proc is not None:
+                if communication_started and not communication_complete:
+                    # Join CPython's pipe readers after stopping every writer.
+                    owner.proc.communicate(timeout=max(0, deadline - time.monotonic()))
+                for name in ("stdin", "stdout", "stderr"):
+                    stream = getattr(owner.proc, name, None)
+                    if stream is not None:
+                        stream.close()
+            owner.empty = True
+            owner.group.close()
+            PENDING.pop(token)
+        except BaseException:
+            owner.empty = False
+            raise  # Keep handles/ownership; no caller may attest descendant exit.

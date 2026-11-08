@@ -647,7 +647,8 @@ def build_command(worker: Mapping[str, Any], message_file: Path, resume: bool) -
     return command
 
 
-def preflight(worker: Mapping[str, Any], *, runner: Any = subprocess.run) -> None:
+def preflight(worker: Mapping[str, Any], *, runner: Any = None) -> None:
+    runner = module("native_authority").controlled_run if runner is None else runner
     require_supported_platform()
     if worker.get("tree_unverified"):
         raise ValueError(

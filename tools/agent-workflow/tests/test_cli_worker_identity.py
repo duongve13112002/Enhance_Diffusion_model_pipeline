@@ -10,9 +10,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
 
+import owned_sleeper
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -63,15 +65,14 @@ class Sleeper:
     """A real process standing in for a recorded one; stopped by the test through its own Popen handle."""
 
     def __enter__(self) -> Sleeper:
-        self.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.proc = owned_sleeper.spawn(cw, [sys.executable, "-c", "import time; time.sleep(120)"])
         self.pid = self.proc.pid
         self.created = cw.process_start(self.pid)
         assert self.created is not None
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self.proc.kill()
-        self.proc.wait()
+        owned_sleeper.stop(cw, self.proc)
 
 
 def argv(monkeypatch: pytest.MonkeyPatch, *args: str) -> int:
@@ -110,7 +111,7 @@ def test_the_same_pid_and_creation_time_is_ours_within_the_tolerance() -> None:
             assert cw.process_state(child.pid, child.created + shift) == cw.ALIVE
         entry = {"launcher_pid": child.pid, "launcher_created": child.created}
         assert cw.live_processes(entry) == [f"launcher_pid {child.pid}"]
-        assert cw.kill_tree(child.pid, child.created) is True
+        cw.stop_worker(child.proc, child.created)
         child.proc.wait(timeout=20)
 
 
@@ -319,6 +320,9 @@ def test_a_retired_name_with_an_unverifiable_pid_is_not_reused(
 def test_run_turn_records_the_worker_creation_time_and_stops_only_that_identity(
     reg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        cw, "sys", SimpleNamespace(platform="linux", modules=sys.modules, executable=sys.executable)
+    )
     seen: list[object] = []
     stopped: list[tuple[int, float | None]] = []
 
@@ -350,9 +354,10 @@ def test_run_turn_records_the_worker_creation_time_and_stops_only_that_identity(
     assert set(cw.load()["w"]).isdisjoint(cw.PROCESS_KEYS)
 
 
-def test_without_a_readable_identity_only_the_popen_child_is_killed_by_its_handle(
+def test_posix_without_a_readable_identity_only_the_popen_child_is_killed_by_its_handle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(cw, "sys", SimpleNamespace(platform="linux", modules=sys.modules))
     calls: list[str] = []
 
     class FakeProc:

@@ -114,8 +114,8 @@ def test_shared_git_authority_overrides_reach_runner_and_absence_refuses(
     w = authority_world
     calls = []
     monkeypatch.setattr(
-        native.subprocess,
-        "run",
+        native,
+        "controlled_run",
         lambda argv, **kw: calls.append((argv, kw)) or SimpleNamespace(returncode=0, stdout=b""),
     )
     policy = shell_targets.PathPolicy(

@@ -1993,7 +1993,7 @@ class PathPolicy:
                 self.root,
                 [self.native_git, "-C", str(tree), *args],
                 self.git_timeout,
-                subprocess.run,
+                native_authority().controlled_run,
                 state_dir=self.native_state_dir,
                 policy=self.authority_policy,
                 text=False,

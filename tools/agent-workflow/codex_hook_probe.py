@@ -14,7 +14,7 @@ import sys
 import uuid
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import codex_backend as backend
 
@@ -34,7 +34,7 @@ def run(
     if "env" not in kwargs:
         raise ValueError("probe requires an explicit validated environment")
     kwargs.update(capture_output=True, text=True, check=False)
-    return subprocess.run(argv, **kwargs)
+    return cast("subprocess.CompletedProcess[str]", native.controlled_run(argv, **kwargs))
 
 
 def dacl_flag(folder: Path, timeout: int, *, acl_policy: dict[str, Any]) -> str:
