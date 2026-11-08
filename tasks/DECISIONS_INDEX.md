@@ -136,8 +136,8 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 607 | 2026-11-08 | "1 ok": editor evidence requalified once in the GPU round (SDXL, FLUX laptop; Qwen L40S). | applied: pending | GPU round |
 | 611 | 2026-11-08 | No 98% stop. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 612 | 2026-11-08 | Codex and agy get Claude-worker rights. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
-| 613 | 2026-11-08 | "Ok tui đồng ý nha": at most 5 busy workers per project (peer rules, both repos); save usage, max quality, no overload. | applied: docs/shared/AGENT_PEER_RULES.md | ops |
-| 614 | 2026-11-08 | "Phương án 1 nha", no admin ever: a user-installed CLI is trusted if outside the project, not writable by worker sandboxes, hash pinned and rechecked per launch; one more agy fix round. | applied: pending | ops |
+| 613 | 2026-11-08 | 5 busy workers. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: docs/shared/AGENT_PEER_RULES.md | ops |
+| 614 | 2026-11-08 | "Phương án 1 nha", no admin: user-installed CLI trusted if outside project, not worker-writable, hash pinned per launch. | applied: pending | ops |
 | 610 | 2026-11-08 | Claude as needed. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 609 | 2026-11-08 | LMF-CAPS one review; parallel LMF queue; agy parity finished. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | LMF |
 | 608 | 2026-11-08 | "Ok": ACL option A, root and `.tmp` keep their flags; worktree reset only; agy parity keeps both reviews. | applied: pending | ops |

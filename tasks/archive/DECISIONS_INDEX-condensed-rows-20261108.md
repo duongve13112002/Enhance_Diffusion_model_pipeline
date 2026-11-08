@@ -26,3 +26,4 @@
 | 612 | 2026-11-08 | "để anti và codex có quyền như claude code": Codex and agy get Claude-worker rights in their worktree (its tools/agent-workflow copy too; review roles patch). | applied: pending | ops |
 | 611 | 2026-11-08 | "98% bỏ nha cứ dùng cho đến hết": no stop at 98%; use Claude until the limit; note kept current. | applied: pending | ops |
 | 610 | 2026-11-08 | "96% thì mới lo": Claude as needed; from 96% weekly prefer Codex/Gemini (was 90/95%, 597). | applied: pending | ops |
+| 613 | 2026-11-08 | "Ok tui đồng ý nha": at most 5 busy workers per project (peer rules, both repos); save usage, max quality, no overload. | applied: docs/shared/AGENT_PEER_RULES.md | ops |
