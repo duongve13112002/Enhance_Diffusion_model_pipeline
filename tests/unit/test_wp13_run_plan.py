@@ -131,3 +131,41 @@ def test_a_synthetic_plan_never_admits_more_pixels_than_its_budget(
         plan = runner.RunPlan.model_validate(document)
         assert plan.synthetic_source is not None
         assert plan.synthetic_source.width * plan.synthetic_source.height <= budget
+
+
+@pytest.mark.parametrize("site", ["bytes", "cases", "source"])
+@pytest.mark.parametrize("bound", ["huge", "exact", "too_small"])
+def test_configured_byte_bound_never_preallocates_it(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, site: str, bound: str
+) -> None:
+    monkeypatch.setattr(runner, "ROOT", project_tmp)
+    if site == "source":
+        buffer = io.BytesIO()
+        Image.new("RGB", (2, 3), (4, 5, 6)).save(buffer, format="PNG")
+        raw = buffer.getvalue()
+    else:
+        raw = json.dumps({"schema": "read-test/1", "cases": [{"id": "tiny"}]}).encode()
+    path = project_tmp / "runs" / "tiny.bin"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(raw)
+    limit = 10**100 if bound == "huge" else len(raw) - (bound == "too_small")
+
+    def read():
+        if site == "bytes":
+            return runner._read_bytes(path, limit)
+        if site == "cases":
+            return runner._cases(path, schema="read-test/1", max_bytes=limit)
+        plan = runner.RunPlan.model_validate({**plan_document(), "max_input_bytes": limit})
+        return runner._source_image({"id": "tiny", "source": "runs/tiny.bin"}, plan)
+
+    if bound == "too_small":
+        with pytest.raises(runner.RunnerError, match="configured byte limit"):
+            read()
+    elif site == "bytes":
+        assert read() == raw
+    elif site == "cases":
+        assert read() == ([{"id": "tiny"}], False)
+    else:
+        result = read()
+        assert result.data == raw
+        assert (result.width, result.height, result.media_type) == (2, 3, "image/png")

@@ -42,6 +42,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningInvocation,
 )
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.vlm_arm import vlm_arm_from_settings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -101,7 +102,7 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _read_bytes(path: Path, limit: int) -> bytes:
     with path.open("rb") as handle:
-        raw = handle.read(limit + 1)
+        raw = read_at_most(handle, limit + 1)
     if len(raw) > limit:
         raise RunnerError("input exceeds its configured byte limit")
     return raw
@@ -276,7 +277,7 @@ def _gpu_cleanup(before: dict[str, Any], after: dict[str, Any], tolerance: int) 
 
 def _cases(path: Path, *, schema: str, max_bytes: int) -> tuple[list[dict[str, Any]], bool]:
     with path.open("rb") as handle:
-        raw = handle.read(max_bytes + 1)
+        raw = read_at_most(handle, max_bytes + 1)
     if len(raw) > max_bytes:
         raise RunnerError("case input exceeds its configured byte limit")
     digest = _sha(raw)
@@ -332,7 +333,7 @@ def _source_image(case: dict[str, Any], plan: RunPlan) -> PlannerImage:
     if "source" in case:
         source = _inside(case["source"], ("runs", "outputs"))
         with source.open("rb") as handle:
-            data = handle.read(plan.max_input_bytes + 1)
+            data = read_at_most(handle, plan.max_input_bytes + 1)
         if len(data) > plan.max_input_bytes:
             raise RunnerError("source exceeds its configured byte limit")
         with Image.open(io.BytesIO(data)) as image:
