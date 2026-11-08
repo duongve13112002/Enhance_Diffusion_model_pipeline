@@ -1,8 +1,7 @@
-"""The concept-retrieval stack moved from the scripts to ``src`` unchanged (R3-CONCEPT-WIRING C1).
+"""The scripts and runtime share the model-quote retrieval stages.
 
-The golden file was generated from the evaluation scripts before the move. Both layers, the
-scripts that now delegate and the ``src`` functions they delegate to, must reproduce it. The
-backends are labelled test doubles (a CRC of the pair), never live inference.
+A1 updates only the synthetic plan snapshots for explicit model quotations. Ranking and
+reranker snapshots remain unchanged. Backends are labelled CRC doubles, never live inference.
 """
 
 from __future__ import annotations
@@ -206,7 +205,7 @@ def scripts_api() -> parity.Api:
     )
 
 
-def test_src_layer_reproduces_the_golden_saved_before_the_move() -> None:
+def test_src_layer_reproduces_the_model_quote_fixture() -> None:
     assert parity.compact(parity.compute(src_api())) == GOLDEN["shared"]
 
 

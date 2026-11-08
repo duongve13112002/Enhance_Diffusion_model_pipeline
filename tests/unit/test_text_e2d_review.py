@@ -635,10 +635,11 @@ def test_r1_6b_an_upgraded_ledger_is_untrusted_for_the_text_plan() -> None:
         ("The REOPENED shop", "REOPEN"),
     ],
 )
-def test_r1_7_a_request_text_inside_a_longer_word_is_refused(prompt: str, text: str) -> None:
+def test_r1_7_a_bound_model_quote_is_not_vetoed_by_word_shape(prompt: str, text: str) -> None:
     assert not occurs_on_unit_boundary(prompt, text)
     outcome = plan_text_expectations(ledger=None, prompt=prompt, request_texts=(text,), **LIMITS)
-    assert outcome.status == "problems" and outcome.problems == ("text_invalid_expected",)
+    assert outcome.status == "expectations"
+    assert outcome.texts == (TextExpectation("present", text),)
 
 
 @pytest.mark.parametrize(
@@ -692,10 +693,10 @@ def test_r1_8_an_absent_text_longer_than_the_present_one_is_no_plan_conflict() -
     assert judged(list(texts), ["OPEN", "NOW"], "strict").status == "mismatch"
 
 
-# --- Gemini F-02: texts with one lenient key merge
+# --- Decision 631: distinct NFC literals remain independent obligations
 
 
-def test_gemini_f02_a_request_text_and_a_planner_text_that_differ_in_case_merge() -> None:
+def test_gemini_f02_a_request_and_planner_text_that_differ_in_case_remain_distinct() -> None:
     prompt = 'The sign says "open now".\nThe tag says OPEN NOW.'
     value = ledger(
         prompt,
@@ -707,23 +708,23 @@ def test_gemini_f02_a_request_text_and_a_planner_text_that_differ_in_case_merge(
         segment=0,
     )
     value = plan(prompt, value, request_texts=("OPEN NOW",))
-    assert value.status == "expectations" and len(value.expectations) == 1
-    (only,) = value.expectations
-    assert only.provenance == "both" and only.requirement_ids
-    assert only.expectation.text == "OPEN NOW", "the request's spelling is kept"
+    assert value.status == "expectations" and len(value.expectations) == 2
+    assert {item.expectation.text for item in value.expectations} == {"open now", "OPEN NOW"}
+    assert {item.provenance for item in value.expectations} == {"request", "planner"}
 
 
-def test_gemini_f02_two_planner_spellings_of_one_present_text_merge_and_keep_both_ids() -> None:
+def test_gemini_f02_two_planner_spellings_keep_independent_ids() -> None:
     prompt = 'Tag one says "OPEN".\nTag two says "open".'
     first = entry("OPEN", "identity", TEXT)
     second = entry("open", "identity", TEXT, segment=1)
     value = ledger(prompt, [first, second])
     outcome = plan(prompt, value)
-    assert outcome.status == "expectations" and len(outcome.expectations) == 1
-    assert len(outcome.expectations[0].requirement_ids) == 2
+    assert outcome.status == "expectations" and len(outcome.expectations) == 2
+    assert all(len(item.requirement_ids) == 1 for item in outcome.expectations)
+    assert {item.expectation.text for item in outcome.expectations} == {"OPEN", "open"}
 
 
-def test_gemini_f02_the_same_lenient_key_with_opposite_polarity_is_still_a_conflict() -> None:
+def test_gemini_f02_different_nfc_literals_with_opposite_polarities_are_not_a_conflict() -> None:
     prompt = 'Remove the word "open" from the door.\nThe window says "OPEN".'
     value = ledger(
         prompt,
@@ -732,4 +733,9 @@ def test_gemini_f02_the_same_lenient_key_with_opposite_polarity_is_still_a_confl
             entry("OPEN", "identity", TEXT, segment=1),
         ],
     )
-    assert plan(prompt, value).problems == ("text_expectation_conflict",)
+    outcome = plan(prompt, value)
+    assert outcome.status == "expectations"
+    assert set(outcome.texts) == {
+        TextExpectation("absent", "open"),
+        TextExpectation("present", "OPEN"),
+    }

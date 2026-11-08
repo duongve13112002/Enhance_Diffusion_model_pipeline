@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -65,11 +66,8 @@ from tests.unit.merged_vlm_service_doubles import (
     DESCRIPTOR,
     FAST,
     SETTINGS,
-    SUMMARY,
     TARGET,
-    UNBOUND,
     ConceptSourceDouble,
-    ReportingConceptSourceDouble,
     TransportDouble,
     fast_planning,
     natural,
@@ -92,12 +90,11 @@ from tests.unit.test_generation_planner import EchoProvider
 from tests.unit.test_generation_planner import make_service as planner_service
 from tests.unit.test_generation_reference_verification import PAIR, retrieved
 from tests.unit.test_generation_retrieval import PLANNER
-from tests.unit.test_merged_vlm_references import GEN_BINDING
 
 NOW = datetime(2026, 10, 10, tzinfo=UTC)
 CAT = RetrievedConcept("cat_c", "Cat", "A domestic cat.")
 HAT = RetrievedConcept("hat_c", "Hat", "A felt hat.")
-GOLD = {"cat_c": "wanted", "hat_c": "excluded"}
+GOLD: dict[str, str] = {}
 
 
 def _run(coro: Any) -> Any:
@@ -105,10 +102,13 @@ def _run(coro: Any) -> Any:
 
 
 def _plan(*spans: str) -> dict[str, Any]:
-    """A plan over segment 0: the whole prompt is one segment and a span may hold four units."""
+    """Explicit labelled model obligations over segment 0; no width-based coverage."""
 
     return {
-        "requirements": [{"segment": 0, "excerpt": span, "kind": "entity"} for span in spans],
+        "coverage_complete": True,
+        "requirements": [
+            {"atomic": True, "segment": 0, "excerpt": span, "kind": "entity"} for span in spans
+        ],
         "non_visual": [],
     }
 
@@ -119,18 +119,14 @@ TAG_PLAN = _plan("entity:horse", "attribute:brown mane", "negative:spoon", "attr
 def merged_stages(
     transport: TransportDouble,
     *,
-    concepts: tuple[RetrievedConcept, ...] = (CAT, HAT),
     candidate_check: str = "structured_only",
     enhancer: Any = None,
-    source: ConceptSourceDouble | None = None,
     planning: Any = None,
     **updates: Any,
 ) -> tuple[ProductionGenerationStages, MergedGenerationStep]:
     service = service_for(transport, planning=planning or fast_planning(), **{**FAST, **updates})
-    source = source or ConceptSourceDouble(concepts, generation_binding=lambda _b: GEN_BINDING)
     step = MergedGenerationStep(
         service=service,
-        concepts=source,
         candidate_check=candidate_check,  # type: ignore[arg-type]
         leak_min_span_bytes=24,
     )
@@ -172,7 +168,7 @@ def test_the_merged_call_plans_the_job_and_the_planner_is_never_used() -> None:
         True,
         1,
     )
-    assert (record["route"], record["model"], record["concepts"]) == ("local", "qwen35-2b", 2)
+    assert (record["route"], record["model"], record["concepts"]) == ("local", "qwen35-2b", 0)
     assert len(record["reply_sha256s"]) == 1 and record["seconds"] >= 0
     # Payload-free: no model-written text reaches the record.
     assert "red cat on a mat" not in repr(record)
@@ -207,21 +203,19 @@ def test_a_tag_style_prompt_has_no_planner_less_shortcut_in_the_merged_stage() -
 
 @pytest.mark.parametrize(
     ("setup", "code"),
-    [("too_many_concepts", "planner_request_invalid"), ("busy", "planner_busy")],
+    [("invalid_input", "planner_request_invalid"), ("busy", "planner_busy")],
 )
 def test_merged_planning_errors_map_to_the_fixed_failure_codes(setup: str, code: str) -> None:
     from image_correction.generation_pipeline import StageFailureError
 
-    if setup == "too_many_concepts":
-        many = tuple(RetrievedConcept(f"c{index}", f"Concept {index}") for index in range(9))
-        built, _step = merged_stages(TransportDouble(default=oracle({})), concepts=many)
-    else:
-        built, step = merged_stages(TransportDouble(default=oracle({})))
+    built, step = merged_stages(TransportDouble(default=oracle({})))
 
-        async def busy(**_kwargs: Any) -> Any:
-            raise PlannerBusyError("full")
+    async def refused(**_kwargs: Any) -> Any:
+        if setup == "invalid_input":
+            raise ValueError("labelled structural input failure")
+        raise PlannerBusyError("full")
 
-        step.plan = busy  # type: ignore[method-assign]
+    step.plan = refused  # type: ignore[method-assign]
 
     with pytest.raises(StageFailureError) as raised:
         _run(built.plan(context("a red cat")))
@@ -295,17 +289,13 @@ def _retrieve(
     return bundle, outcome.bundle
 
 
-def test_the_verdicts_are_applied_after_retrieval_and_before_any_later_stage(
+def test_model_first_planning_makes_no_claim_about_later_reference_images(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    before, after = _retrieve(monkeypatch, TransportDouble(default=oracle(GOLD)))
-
-    kept_ids = {item.record_id for item in after.references}
-    assert kept_ids == set(GEN_BINDING["cat_c"]) and kept_ids < {
-        item.record_id for item in before.references
-    }
-    assert after.merged_concepts is not None
-    assert after.merged_concepts.retrieved_bundle_sha256 == before.sha256
+    before, after = _retrieve(monkeypatch, TransportDouble(default=oracle({})))
+    assert after is before
+    assert after.merged_concepts is None
+    # The configured image-reference verifier still owns admission after this stage.
 
 
 def test_an_unavailable_call_drops_every_reference_and_caps(
@@ -443,17 +433,15 @@ def test_a_resumed_job_has_no_merged_state_and_falls_back_with_the_cap() -> None
     assert outcome.cap_reasons == (runtime_module.CAP_ENHANCEMENT_UNAVAILABLE,)
 
 
-def test_a_prompt_that_repeats_reference_text_never_reaches_the_enhancer() -> None:
+def test_a_candidate_with_explicit_reference_text_never_reaches_the_enhancer() -> None:
     leak = "A red cat, a domestic cat. cat_c"
-    plan = _merged_plan(leak)
+    merged = _catalogue_plan("a red cat", (CAT,), {"cat_c": "wanted"}, prompt=leak)
+    plan = PlanOutcome(merged.outcome.ledger, None, "qwen", "qwen-planner", merged=merged)
     enhancer = FakeEnhancer(mode="vlm")
-
     outcome, _built = _prompt(plan, enhancer)
-
-    assert plan.merged is not None and plan.merged.fallback_reason == REFERENCE_TEXT_LEAK
+    assert merged.fallback_reason == REFERENCE_TEXT_LEAK
     assert enhancer.calls == [] and outcome.lineage["reason"] == REFERENCE_TEXT_LEAK
     assert outcome.cap_reasons == (runtime_module.CAP_ENHANCEMENT_UNAVAILABLE,)
-    assert "domestic cat" not in outcome.generator_prompt
 
 
 def test_mode_off_stages_do_not_pass_a_merged_candidate_to_the_enhancer() -> None:
@@ -490,13 +478,10 @@ def test_the_real_enhancer_proves_only_an_unchanged_candidate_without_a_model_ca
         plan = _run(
             merged_stages(
                 TransportDouble(default=oracle({}, prompt=candidate, plan=TAG_PLAN)),
-                concepts=(),
             )[0].plan(context(PROMPT_TAGS))
         )
         assert plan.merged is not None and plan.merged.candidate_prompt == candidate
-        built, _step = merged_stages(
-            TransportDouble(default=oracle({})), concepts=(), enhancer=harness.enhancer
-        )
+        built, _step = merged_stages(TransportDouble(default=oracle({})), enhancer=harness.enhancer)
 
         from tests.support.model_text import reading_job
 
@@ -523,23 +508,14 @@ def _runtime(**fields: Any) -> Any:
 
 def _settings(**block: Any) -> Any:
     merged = {**SETTINGS, **block}
-    if merged["mode"] == "off" and "concepts" not in block:
-        merged["concepts"] = None
     return SimpleNamespace(merged_vlm=MergedVlmSettings.model_validate(merged))
 
 
-def test_the_generation_step_is_refused_without_the_service_or_the_concept_source() -> None:
+def test_the_generation_step_requires_its_service_without_a_raw_prompt_client() -> None:
+    with pytest.raises(ValueError, match="compose the merged service"):
+        merged_generation_step(_settings(), _runtime(), None)
     service = service_for(TransportDouble(default=oracle({})), planning=fast_planning(), **FAST)
-    source = ConceptSourceDouble()
-
-    for runtime in (
-        _runtime(),
-        _runtime(merged_service=service),
-        _runtime(merged_concept_source=source),
-        _runtime(merged_service=None, merged_concept_source=source),
-    ):
-        with pytest.raises(ValueError, match=r"and a concept source \(the knowledge client of"):
-            merged_generation_step(_settings(), runtime, None)
+    assert merged_generation_step(_settings(), _runtime(merged_service=service), None) is not None
 
 
 def test_the_generation_step_follows_the_profile_mode_and_candidate_check() -> None:
@@ -573,21 +549,17 @@ def test_the_generation_step_reads_the_leak_span_from_the_profile() -> None:
     copy = "a photo. A red fox with a bushy tail, seen at dusk."
 
     def judged(span: int) -> str | None:
-        transport = TransportDouble(default=oracle({"fox_c": "wanted"}, prompt=copy))
-        service = service_for(transport, planning=fast_planning(), **FAST)
-        runtime = _runtime(
-            merged_service=service, merged_concept_source=ConceptSourceDouble([concept])
+        service = service_for(TransportDouble(default=oracle({})), planning=fast_planning(), **FAST)
+        step = merged_generation_step(
+            _settings(reference_leak_min_span_bytes=span), _runtime(merged_service=service), None
         )
-        step = merged_generation_step(_settings(reference_leak_min_span_bytes=span), runtime, None)
         assert step is not None
-        plan = _run(
-            step.plan(
-                job_id="job-1",
-                original=natural("a fox"),
-                target=TARGET,
-                allow_cloud=False,
-                escalation_job_id=None,
-            )
+        plan = _catalogue_plan(
+            "a fox",
+            (concept,),
+            {"fox_c": "wanted"},
+            prompt=copy,
+            leak_span=step._leak_min_span_bytes,
         )
         return plan.candidate_prompt
 
@@ -599,7 +571,7 @@ def test_the_generation_step_reads_the_leak_span_from_the_profile() -> None:
 
 
 async def _job_plan(transport: TransportDouble, text: str = PROMPT_TAGS) -> MergedGenerationPlan:
-    built, _step = merged_stages(transport, concepts=())
+    built, _step = merged_stages(transport)
     plan = await built.plan(context(text))
     assert plan.merged is not None
     return plan.merged
@@ -628,52 +600,33 @@ async def test_the_job_record_keeps_the_stage_observation_and_the_received_reply
 
 
 @pytest.mark.asyncio
-async def test_a_reporting_source_adds_its_retrieval_summary_to_the_record_only() -> None:
+async def test_model_first_stage_has_no_pre_intent_retrieval_observation() -> None:
     transport = TransportDouble(default=oracle({}, prompt=PROMPT_TAGS, plan=TAG_PLAN))
-    built, _step = merged_stages(transport, source=ReportingConceptSourceDouble(()))
+    built, step = merged_stages(transport)
     plan = await built.plan(context(PROMPT_TAGS))
-    assert plan.merged is not None
-    plain = await _job_plan(TransportDouble(default=oracle({}, prompt=PROMPT_TAGS, plan=TAG_PLAN)))
-
-    assert plan.merged.retrieval == SUMMARY
-    assert plan.merged.record()["retrieval"] == SUMMARY.record()
-    assert plain.retrieval is None and "retrieval" not in plain.record()
-    # Only the sibling key differs: every other key of the record is the plain run's.
-    assert {k: v for k, v in plan.merged.record().items() if k != "retrieval"}.keys() == (
-        plain.record().keys()
-    )
+    assert plan.merged is not None and plan.merged.retrieval is None
+    assert not hasattr(step, "_concepts")
+    assert plan.merged.call.rendered.request.concepts == ()
+    assert "retrieval" not in plan.merged.record()
 
 
 @pytest.mark.asyncio
-async def test_a_concept_answer_without_an_identity_makes_the_plan_untrusted_and_caps(
-    tmp_path: Path,
-) -> None:
-    async def job_with(summary: Any, name: str) -> Any:
-        transport = TransportDouble(default=oracle({}, prompt=PROMPT_TAGS, plan=TAG_PLAN))
-        built, _step = merged_stages(
-            transport, source=ReportingConceptSourceDouble((), summary=summary)
+async def test_unshown_catalogue_verdict_cannot_attest_a_model_first_plan() -> None:
+    baseline = oracle({}, prompt=PROMPT_TAGS, plan=TAG_PLAN)
+
+    def injected(rendered: Any) -> str:
+        payload = json.loads(baseline(rendered))
+        payload["concepts"].append(
+            {"concept_id": "unshown", "verdict": "wanted", "reason": "labelled injection"}
         )
-        merged = (await built.plan(context(PROMPT_TAGS))).merged
-        assert merged is not None
-        settings = pipeline_settings()
-        stages = ScriptedStages(settings)
-        _text, ledger = tags_ledger()
-        stages.plan_override = PlanOutcome(ledger, None, "qwen", "qwen-planner", merged=merged)
-        service, _, _store = make_service(tmp_path / name, stages, settings=settings)
-        try:
-            return merged, await finished(service)
-        finally:
-            await service.aclose()
+        return json.dumps(payload)
 
-    bound, bound_job = await job_with(SUMMARY, "bound")
-    unbound, unbound_job = await job_with(UNBOUND, "unbound")
-
-    assert not bound.concepts_unbound and unbound.concepts_unbound
-    assert "ledger_untrusted" not in bound_job.record["caps"]
-    assert "ledger_untrusted" in unbound_job.record["caps"]
-    assert unbound_job.record["retrieval"] == {"status": "skipped", "reason": "ledger_untrusted"}
-    # The merged observation still names the closed failure.
-    assert unbound_job.record["merged_vlm"]["retrieval"]["failure"] == "identity_unbound"
+    transport = TransportDouble(default=injected)
+    built, _step = merged_stages(transport)
+    outcome = await built.plan(context(PROMPT_TAGS))
+    assert outcome.merged is not None and outcome.merged.call.reply is None
+    assert not is_trusted_generation_ledger(outcome.ledger)
+    assert outcome.merged.record()["status"] == "unavailable"
 
 
 @pytest.mark.asyncio
@@ -720,20 +673,17 @@ def _example(
     gold: dict[str, str],
     rule_net: dict[str, str] | None = None,
 ) -> tuple[dict[str, bool], Any, MergedGenerationPlan]:
-    """Run one prompt through the merged plan stage; no spans means the double's own plan."""
+    """Exercise the shared contract with an explicit catalogue and labelled model reply."""
 
-    transport = TransportDouble(default=oracle(gold, plan=_plan(*spans) if spans else None))
-    source = ConceptSourceDouble(concepts, rule_net=rule_net or {})
-    built, _step = merged_stages(transport, source=source)
-    outcome = _run(built.plan(context(text)))
-    assert outcome.merged is not None and is_trusted_generation_ledger(outcome.ledger), text
+    merged = _catalogue_plan(text, tuple(concepts), gold, plan=_plan(*spans) if spans else None)
+    assert is_trusted_generation_ledger(merged.outcome.ledger), text
     evidence = build_merged_evidence(
-        outcome.merged.call,
+        merged.call,
         rule_net=rule_net or {},
         binding=ConceptBinding({item.concept_id: (f"t-{item.concept_id}",) for item in concepts}),
-        ledger_sha256=outcome.ledger.sha256,
+        ledger_sha256=merged.outcome.ledger.sha256,
     )
-    return {row.concept_id: row.keep for row in evidence.rows}, evidence, outcome.merged
+    return {row.concept_id: row.keep for row in evidence.rows}, evidence, merged
 
 
 def test_example_3_generate_english_synonym_keeps_the_reference() -> None:
@@ -867,3 +817,44 @@ def test_a_clean_text_only_job_with_a_trusted_plan_and_no_caps_may_pass() -> Non
     # Example 6 shape: every concept dropped by intent adds no cap, so nothing blocks a pass.
     assert generation_label_for("completed", gate_passed=True).label == LABEL_PASSED
     assert generation_label_for("completed", gate_passed=False).label != LABEL_PASSED
+
+
+def _catalogue_plan(
+    text: str,
+    concepts: tuple[RetrievedConcept, ...],
+    gold: dict[str, str],
+    *,
+    prompt: str | None = None,
+    plan: dict[str, Any] | None = None,
+    leak_span: int = 24,
+) -> MergedGenerationPlan:
+    """Labelled contract fixture with an explicit catalogue; never raw-prompt retrieval."""
+    from image_correction.merged_vlm_service import MergedStep
+
+    service = service_for(
+        TransportDouble(default=oracle(gold, prompt=prompt, plan=plan)),
+        planning=fast_planning(),
+        **FAST,
+    )
+    outcome = _run(
+        service.run(
+            MergedStep(
+                mode="generate",
+                job_id="catalogue-contract",
+                original=natural(text),
+                enhanced=None,
+                source_image=None,
+                concepts=concepts,
+                target=TARGET,
+                allow_cloud=False,
+                escalation_job_id=None,
+                edit_instruction=False,
+            )
+        )
+    )
+    return MergedGenerationPlan(
+        outcome=outcome,
+        concepts=concepts,
+        descriptor=service.authoring_descriptor(outcome.call),
+        leak_min_span_bytes=leak_span,
+    )

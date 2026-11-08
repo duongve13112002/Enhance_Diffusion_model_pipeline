@@ -162,7 +162,6 @@ def concept(bound: CloudConceptClient | None, entity: str = "tasse") -> Any:
         vlm_identity_sha256=TRANSLATOR,
         owner_run_id="owner-1",
         timeout_seconds=30.0,
-        copy_max_distance=1,
         verbatim_languages=frozenset({"en"}),
     )
 
@@ -378,13 +377,11 @@ def test_a_reply_that_does_not_validate_keeps_its_owned_raw_response(raw: str) -
 def test_a_null_or_refused_phrase_keeps_the_local_refusals() -> None:
     assert concept(client(DoubleVerifier({"tasse": None}))).refusal == "sam_concept_unavailable"
     assert (
-        concept(client(DoubleVerifier({"tasse": "Cup of tea!"}))).refusal
+        concept(client(DoubleVerifier({"tasse": "cup\u0000"}))).refusal
         == "sam_concept_phrase_refused"
     )
-    # The copy guard still refuses an untranslated entity text.
-    assert (
-        concept(client(DoubleVerifier({"tasse": "tasses"}))).refusal == "sam_concept_untranslated"
-    )
+    # Equal spelling is a valid model conversion, never a source veto.
+    assert concept(client(DoubleVerifier({"tasse": "tasses"}))).refusal is None
 
 
 def test_a_reply_whose_digest_disagrees_is_a_failed_call() -> None:
@@ -448,7 +445,6 @@ def reader_over(verifier: DoubleVerifier, *, limit: int | None = None) -> tuple[
         concept_client=factory,
         timeout_seconds=30.0,
         concept_timeout_seconds=30.0,
-        copy_max_distance=1,
         verbatim_languages=frozenset({"en"}),
     )
     return reader, double

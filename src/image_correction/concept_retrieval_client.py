@@ -27,7 +27,7 @@ from image_correction.concept_retrieval_contracts import (
     ConceptRetrievalRequest,
     ConceptRetrievalResponse,
 )
-from image_correction.config import MergedConceptClientSettings
+from image_correction.config import ConceptRetrievalClientSettings
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_service_identity import CONCEPT_RETRIEVAL_ROUTE
 from image_correction.outbound_tls import OutboundTlsError, client_verify
@@ -60,13 +60,13 @@ class KnowledgeConceptClient:
 
     def __init__(
         self,
-        settings: MergedConceptClientSettings,
+        settings: ConceptRetrievalClientSettings,
         *,
         authorization: bytes,
         ca_bundle: Path | None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        if not isinstance(settings, MergedConceptClientSettings):
+        if not isinstance(settings, ConceptRetrievalClientSettings):
             raise TypeError("concept client settings are invalid")
         if type(authorization) is not bytes or not authorization.startswith(b"Bearer "):
             raise ValueError("concept client authorization must be a Bearer value")

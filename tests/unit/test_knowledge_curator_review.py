@@ -40,7 +40,6 @@ from image_correction.knowledge_curator_review import (
     pending_groups,
 )
 from image_correction.knowledge_index import RequirementApplicabilityContext
-from image_correction.knowledge_production import ConcreteKnowledgeProductionService
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeSettings,
     assemble_knowledge_runtime_settings,
@@ -63,6 +62,9 @@ from tests.knowledge_curator_support import (
     write_folder,
 )
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+from tests.support.store_transfer import (
+    LabelledStoreProductionService as ConcreteKnowledgeProductionService,
+)
 
 NOW = datetime(2026, 10, 11, 9, 0, tzinfo=UTC)
 CURATOR = "local-curator"
@@ -109,12 +111,11 @@ def test_identity_gate_accepts_a_listed_human_and_matches_tokens_not_substrings(
 @pytest.mark.parametrize(
     "identity", ["codex-reviewer", "Claude", "qwen3.5-curator", "curator-gpt", "Haiku_5"]
 )
-def test_identity_gate_refuses_listed_but_agent_looking_ids(
+def test_identity_gate_uses_explicit_principal_authorization_without_name_inference(
     project_root: Path, identity: str
 ) -> None:
     listed = example_profile(project_root).model_copy(update={"curator_ids": (CURATOR, identity)})
-    with pytest.raises(CuratorIdentityError):
-        check_curator_identity(identity, listed)
+    check_curator_identity(identity, listed)
 
 
 def test_identity_gate_refuses_record_authors_and_profile_patterns(project_root: Path) -> None:

@@ -1,32 +1,13 @@
-# R3-CONCEPT-BUDGET overlay example, caller side, H200: the merged VLM step with the product
-# concept source.
+# Model-first merged VLM overlay for the H200 profile (R-261, decisions 628-631).
 #
 # Not a runtime profile (no schema_version or profile key) and never loaded by itself. Apply
 # these keys to an untracked copy of configs/linux-h200.yaml. Committed profiles keep
 # merged_vlm.mode off until the M5 gate, so nothing here runs unless an operator applies it.
 #
-# retrieval_seconds is an unmeasured proposal that the GPU round replaces (decision 386 target:
-# H200 full flow <= 40 s, hard limit 60 s). It is the deadline of the whole concept-source call
-# (client factory, exchange and reply checks) and a separate sub-budget that the profile validator
-# adds to the merged stage budget: 20.0 + (1 x 6.0 + 9.0 + 25.0) = 60.0 s against
-# generation_pipeline.deadlines.planning_seconds 120 and correction.service.planning_timeout_seconds
-# 600. That sum equals the 60 s hard limit with no margin and exceeds the 40 s target, and neither
-# limit is enforced by these caps; both are measured gates. The service side is
-# overlays/concept-retrieval.h200.example.yaml with retrieval_seconds 19.0, one second below this
-# value so its closed answer arrives first. The 8 GB value (150.0, merged-concepts.example.yaml) is
-# refused on this profile by design (150.0 + 40.0 = 190.0 > 120).
-#
-# A request that meets a cold warm pool gets no concepts (the closed reason retrieval_timeout), so
-# its job is capped, never passed; the pool keeps loading in its own task and later requests are
-# served warm (docs/note/R3-concept-wiring.md).
+# The existing configured merged call reads intent before reference retrieval. The retired
+# merged_vlm.concepts client and its pre-intent retrieval budget are refused. Normal post-plan
+# retrieval keeps its own configured provider, verifier and stage deadline. Missing intent stays
+# unverified/review; no extra fallback inference call is introduced. Runtime caps are not latency
+# evidence; the measured generation/edit/flow quality and latency gates remain unchanged.
 merged_vlm:
   mode: "on"
-  concepts:
-    base_url: http://127.0.0.1:8092
-    allow_remote_endpoint: false
-    # The correction_retrieval principal's key (it holds concepts:retrieve in the knowledge overlay).
-    api_key_file: .secrets/knowledge-correction.api-key
-    tls_ca_bundle_file: null
-    connect_timeout_seconds: 3.0
-    retrieval_seconds: 20.0
-    max_response_bytes: 262144

@@ -74,7 +74,7 @@ def _keyword_set(prompt: str, entity: str, other: str, **updates: Any) -> Genera
         ledger,
         original=original,
         planner_settings=PLANNER,
-        settings=retrieval_settings(keyword_scripts=ALL_SCRIPTS, **updates),
+        settings=retrieval_settings(**updates),
     )
 
 

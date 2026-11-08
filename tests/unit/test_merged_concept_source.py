@@ -27,7 +27,7 @@ from image_correction.concept_retrieval_contracts import (
     ConceptRetrievalResponse,
     canonical_response_bytes,
 )
-from image_correction.config import MergedConceptClientSettings
+from image_correction.config import ConceptRetrievalClientSettings
 from image_correction.merged_concept_source import (
     CLIENT_UNAVAILABLE,
     DEADLINE_EXCEEDED,
@@ -79,7 +79,7 @@ def answer(
     ranked = [{**item, "rank": index + 1} for index, item in enumerate(concepts)]
     return ConceptRetrievalResponse.model_validate(
         {
-            "contract_version": "concept-retrieval-v2",
+            "contract_version": "concept-retrieval-v3",
             "job_id": request.job_id,
             "request_sha256": request.sha256(),
             "status": "ok",
@@ -101,7 +101,7 @@ def envelope(text: str) -> Any:
 
 
 def client_with(handler: Callable[[httpx.Request], httpx.Response]) -> KnowledgeConceptClient:
-    configured = MergedConceptClientSettings.model_validate(
+    configured = ConceptRetrievalClientSettings.model_validate(
         {
             "base_url": "http://127.0.0.1:8090",
             "allow_remote_endpoint": False,
@@ -135,12 +135,17 @@ def serving(
 
 
 def fetch(source: KnowledgeConceptSource, text: str, job: str = "job-1") -> RetrievedConcepts:
-    return asyncio.run(source.concepts(original=envelope(text), job_id=job))
+    # Labelled wire fixture: an explicit full-span reading, except this registered multi-quote case.
+    quotes = ("pho bo", "bun cha") if text == "pho bo and bun cha" else (text,)
+    return asyncio.run(source.concepts(original=envelope(text), job_id=job, model_quotes=quotes))
 
 
 def request_for(text: str) -> ConceptRetrievalRequest:
     return ConceptRetrievalRequest(
-        contract_version="concept-retrieval-v2", job_id="job-1", text=text
+        contract_version="concept-retrieval-v3",
+        job_id="job-1",
+        text=text,
+        model_quotes=("pho bo", "bun cha") if text == "pho bo and bun cha" else (text,),
     )
 
 
@@ -166,6 +171,29 @@ def ledger_for(*excerpts: str, items: list[Any] | None = None) -> Any:
         ),
         language_fields=None if items is None else SimpleNamespace(items=tuple(items)),
     )
+
+
+@pytest.mark.parametrize("polarity", ["affirmative", "negative", "unknown"])
+def test_nfc_quote_binding_keeps_the_model_polarity_in_its_raw_offset_frame(polarity: str) -> None:
+    raw = "x e\u0301"
+    request = request_for(raw).model_copy(update={"model_quotes": ("é",)})
+    response = answer(request, [entry("accent", mention_spans=[{"start": 2, "end": 3}])])
+    concepts = rehydrate(response, request, LIMITS)
+    ledger = ledger_for("é", items=[item(2, 4, polarity)])
+    inputs = edit_source().edit_inputs(ledger=ledger, concepts=concepts)
+    assert inputs.binding.targets_of("accent") == ("req-0",)
+    expected = {} if polarity == "affirmative" else {"accent": LEDGER_NEGATIVE}
+    assert dict(inputs.rule_net) == expected
+
+
+def test_model_quote_count_is_not_clamped_by_the_per_concept_wire_span_limit() -> None:
+    quotes = tuple(f"({index})" for index in range(20))
+    text = " ".join(quotes)
+    request = request_for(text).model_copy(update={"model_quotes": quotes})
+    request = ConceptRetrievalRequest.model_validate(request.model_dump(mode="python"))
+    response = answer(request, [entry("first", mention_spans=[{"start": 0, "end": 3}])])
+    concepts = rehydrate(response, request, LIMITS)
+    assert len(concepts) == 1 and concepts[0].mention_texts == ("(0)",)
 
 
 def test_a_response_becomes_evidence_objects_with_their_summary() -> None:
@@ -198,7 +226,7 @@ def test_a_failed_answer_returns_no_concepts_and_keeps_the_code() -> None:
     def refuse(received: ConceptRetrievalRequest) -> ConceptRetrievalResponse:
         return ConceptRetrievalResponse.model_validate(
             {
-                "contract_version": "concept-retrieval-v2",
+                "contract_version": "concept-retrieval-v3",
                 "job_id": received.job_id,
                 "request_sha256": received.sha256(),
                 "status": "failed",
@@ -305,7 +333,7 @@ def edit_source() -> KnowledgeConceptSource:
 
 
 def test_an_edit_binds_a_concept_to_the_requirement_that_quotes_its_mention() -> None:
-    ledger = ledger_for("add a hat to the child", "keep the red shirt")
+    ledger = ledger_for("hat", "keep the red shirt", items=[item(6, 9)])
     concepts = [evidence("hat", "add a hat to the child", [(6, 9)])]
     inputs = edit_source().edit_inputs(ledger=ledger, concepts=concepts)
     assert inputs.binding.targets_of("hat") == ("req-0",)
@@ -314,7 +342,7 @@ def test_an_edit_binds_a_concept_to_the_requirement_that_quotes_its_mention() ->
 
 def test_a_mention_inside_a_non_affirmative_ledger_item_is_ledger_negative() -> None:
     text = "no onion in the soup"
-    ledger = ledger_for(text, items=[item(0, 8, "negative"), item(9, 20)])
+    ledger = ledger_for("onion", items=[item(3, 8, "negative"), item(9, 20)])
     concepts = [evidence("onion", text, [(3, 8)])]
     inputs = edit_source().edit_inputs(ledger=ledger, concepts=concepts)
     assert inputs.binding.targets_of("onion") == ("req-0",)
@@ -323,27 +351,25 @@ def test_a_mention_inside_a_non_affirmative_ledger_item_is_ledger_negative() -> 
 
 def test_a_mention_inside_an_affirmative_ledger_item_is_left_to_the_merged_call() -> None:
     text = "a hat, no scarf"
-    ledger = ledger_for(text, items=[item(0, 6), item(8, 15, "negative")])
+    ledger = ledger_for(text, items=[item(2, 5), item(10, 15, "negative")])
     concepts = [evidence("hat", text, [(2, 5)]), evidence("scarf", text, [(10, 15)])]
     inputs = edit_source().edit_inputs(ledger=ledger, concepts=concepts)
     assert dict(inputs.rule_net) == {"scarf": LEDGER_NEGATIVE}
 
 
-def test_a_concept_with_spans_and_no_record_is_left_to_the_merged_call() -> None:
+def test_a_concept_with_spans_and_no_record_is_unverified() -> None:
     text = "a hat"
     inputs = edit_source().edit_inputs(
         ledger=ledger_for(text), concepts=[evidence("hat", text, [(2, 5)])]
     )
-    assert dict(inputs.rule_net) == {}
+    assert dict(inputs.rule_net) == {"hat": STRUCTURAL_FAILED}
 
 
-def test_an_unlocated_non_affirmative_item_denies_every_spanned_concept() -> None:
+def test_an_unlocated_item_does_not_override_another_exact_model_binding() -> None:
     text = "a hat and a cap"
-    ledger = ledger_for(text, items=[item(0, 5), item(None, None, "unknown")])
+    ledger = ledger_for(text, items=[item(2, 5), item(None, None, "unknown")])
     concepts = [evidence("hat", text, [(2, 5)])]
-    assert dict(edit_source().edit_inputs(ledger=ledger, concepts=concepts).rule_net) == {
-        "hat": LEDGER_NEGATIVE
-    }
+    assert dict(edit_source().edit_inputs(ledger=ledger, concepts=concepts).rule_net) == {}
 
 
 @pytest.mark.parametrize("polarity", ["negative", "mixed", "unknown"])
@@ -357,7 +383,12 @@ def test_every_non_affirmative_polarity_and_a_refused_item_deny_the_overlap(pola
     ):
         ledger = ledger_for(text, items=[ledger_item])
         net = edit_source().edit_inputs(ledger=ledger, concepts=concepts).rule_net
-        assert dict(net) == {"hat": LEDGER_NEGATIVE}
+        expected = (
+            LEDGER_NEGATIVE
+            if ledger_item.status == "ok" and not ledger_item.reasons
+            else STRUCTURAL_FAILED
+        )
+        assert dict(net) == {"hat": expected}
 
 
 def test_a_span_that_is_not_in_the_raw_frame_is_read_as_spanless() -> None:
@@ -375,7 +406,9 @@ def test_a_spanless_concept_acts_only_when_every_item_is_a_located_affirmative_o
     text = "a hat"
     concepts = [evidence("hat", text, [], origin=origin)]
     clean = ledger_for(text, items=[item(0, 5)])
-    assert dict(edit_source().edit_inputs(ledger=clean, concepts=concepts).rule_net) == {}
+    assert dict(edit_source().edit_inputs(ledger=clean, concepts=concepts).rule_net) == {
+        "hat": STRUCTURAL_FAILED
+    }
     for items in (
         None,
         [],
@@ -417,7 +450,7 @@ def test_a_lookalike_spelling_never_binds_the_requirement_of_the_latin_one(
     """Binding is by exact normalised text: a lookalike is a different string, never a match."""
 
     text_latin, text_lookalike = f"add a {latin} now", f"add a {lookalike} now"
-    ledger = ledger_for(text_latin, text_lookalike)
+    ledger = ledger_for(latin, lookalike)
     span = (6, 6 + len(latin))
     for mention_text, owner in ((text_latin, "req-0"), (text_lookalike, "req-1")):
         inputs = edit_source().edit_inputs(
@@ -469,14 +502,15 @@ def test_a_name_in_the_catalogue_form_is_kept_for_any_script() -> None:
     assert [item.name for item in found] == names[:3]
 
 
-def test_the_binding_is_per_concept_and_two_concepts_may_share_a_requirement() -> None:
-    ledger = ledger_for("a hat and a scarf")
+def test_a_substring_does_not_assign_two_concepts_to_a_broader_requirement() -> None:
+    ledger = ledger_for("hat")
     concepts = [
         evidence("hat", "a hat and a scarf", [(2, 5)]),
         evidence("scarf", "a hat and a scarf", [(12, 17)]),
     ]
     inputs = edit_source().edit_inputs(ledger=ledger, concepts=concepts)
-    assert inputs.binding.targets_of("hat") == inputs.binding.targets_of("scarf") == ("req-0",)
+    assert inputs.binding.targets_of("hat") == ("req-0",)
+    assert inputs.binding.targets_of("scarf") == ()
 
 
 @pytest.mark.parametrize(
@@ -491,12 +525,7 @@ def test_the_binding_is_per_concept_and_two_concepts_may_share_a_requirement() -
 )
 def test_the_binding_works_in_many_languages_without_per_language_rules(text: str) -> None:
     normalized = normalize_query(text).text
-    start = len(normalized) // 3
-    end = min(len(normalized), start + 3)
-    while not any(character.isalnum() for character in normalized[start:end]) and end < len(
-        normalized
-    ):
-        end += 1
+    start, end = 0, len(normalized)
     ledger = ledger_for(text, "keep the background")
     inputs = edit_source().edit_inputs(
         ledger=ledger, concepts=[evidence("item", text, [(start, end)])]
@@ -504,12 +533,12 @@ def test_the_binding_works_in_many_languages_without_per_language_rules(text: st
     assert inputs.binding.targets_of("item") == ("req-0",)
 
 
-def test_a_mention_that_two_requirements_quote_owns_both_and_m2_decides() -> None:
+def test_a_mention_does_not_guess_ownership_from_two_larger_excerpts() -> None:
     ledger = ledger_for("add a hat", "make the hat red")
     inputs = edit_source().edit_inputs(
         ledger=ledger, concepts=[evidence("hat", "add a hat", [(6, 9)])]
     )
-    assert inputs.binding.targets_of("hat") == ("req-0", "req-1")
+    assert inputs.binding.targets_of("hat") == ()
 
 
 def bundle_with(*references: tuple[str, str, str], allocations: tuple[Any, ...] = ()) -> Any:
@@ -556,7 +585,7 @@ def test_a_concept_with_no_asset_in_the_bundle_is_unbound_and_a_spanless_one_nee
 def test_a_generation_concept_whose_span_a_negative_item_covers_is_ledger_negative() -> None:
     bundle = bundle_with(("rec-a", "asset-hat", "blob-1"))
     text = "no hat please"
-    ledger = ledger_for(text, items=[item(0, 6, "negative"), item(7, 13)])
+    ledger = ledger_for(text, items=[item(3, 6, "negative"), item(7, 13)])
     concepts = [evidence("hat", text, [(3, 6)], asset_ids=("asset-hat",))]
     inputs = edit_source().generation_inputs(bundle=bundle, concepts=concepts, ledger=ledger)
     assert dict(inputs.rule_net) == {"hat": LEDGER_NEGATIVE}
@@ -582,8 +611,12 @@ def test_overlapping_jobs_share_nothing() -> None:
 
     async def both() -> tuple[RetrievedConcepts, RetrievedConcepts]:
         return await asyncio.gather(
-            source.concepts(original=envelope("first prompt"), job_id="job-a"),
-            source.concepts(original=envelope("second prompt"), job_id="job-b"),
+            source.concepts(
+                original=envelope("first prompt"), job_id="job-a", model_quotes=("first prompt",)
+            ),
+            source.concepts(
+                original=envelope("second prompt"), job_id="job-b", model_quotes=("second prompt",)
+            ),
         )
 
     first, second = asyncio.run(both())
@@ -745,7 +778,7 @@ def test_a_slow_client_factory_is_inside_the_deadline() -> None:
 
 
 def test_the_deadline_code_is_the_clients_own_timeout_code() -> None:
-    short = MergedConceptClientSettings.model_validate(
+    short = ConceptRetrievalClientSettings.model_validate(
         {
             "base_url": "http://127.0.0.1:8090",
             "allow_remote_endpoint": False,
@@ -777,7 +810,9 @@ def test_cancelling_the_caller_is_a_cancellation_not_a_deadline() -> None:
 
     async def scenario() -> tuple[str, int]:
         source = KnowledgeConceptSource(_sleeping_client(5.0), LIMITS, deadline_seconds=30.0)
-        task = asyncio.create_task(source.concepts(original=envelope("pho bo"), job_id="job-1"))
+        task = asyncio.create_task(
+            source.concepts(original=envelope("pho bo"), job_id="job-1", model_quotes=("pho bo",))
+        )
         await asyncio.sleep(0.05)
         task.cancel()
         try:
@@ -800,7 +835,7 @@ def test_a_timed_out_retrieval_leaves_no_task_and_no_unretrieved_exception() -> 
             lambda _loop, context: errors.append(context["message"])
         )
         source = KnowledgeConceptSource(_sleeping_client(1.5), LIMITS, deadline_seconds=0.1)
-        await source.concepts(original=envelope("pho bo"), job_id="job-1")
+        await source.concepts(original=envelope("pho bo"), job_id="job-1", model_quotes=("pho bo",))
         await asyncio.sleep(0.05)
         gc.collect()
         return len(asyncio.all_tasks()) - 1
@@ -849,19 +884,10 @@ ALPHABETS = st.sampled_from(
 
 
 @settings(max_examples=60, deadline=None)
-@given(data=st.data(), alphabet=ALPHABETS)
-def test_property_a_returned_span_binds_exactly_the_requirement_that_contains_its_text(
-    data: st.DataObject, alphabet: str
-) -> None:
-    text = data.draw(st.text(alphabet=alphabet, min_size=3, max_size=40))
-    normalized = normalize_query(text).text if text.strip() else ""
-    letters = [index for index, char in enumerate(normalized) if char.isalnum()]
-    if not letters:
-        return
-    start = data.draw(st.sampled_from(letters))
-    end = data.draw(st.integers(min_value=start + 1, max_value=len(normalized)))
-    if not any(char.isalnum() for char in normalized[start:end]):
-        return
+@given(st.text(alphabet=st.characters(blacklist_categories=("Cs",)), min_size=1, max_size=40))
+def test_property_a_model_quote_binds_only_the_exact_nfc_requirement(text: str) -> None:
+    normalized = normalize_query(text).text
+    start, end = 0, len(normalized)
     request = request_for(text)
     response = answer(
         request,
@@ -873,4 +899,8 @@ def test_property_a_returned_span_binds_exactly_the_requirement_that_contains_it
     assert built[0].mention_texts == (normalized[start:end],)  # type: ignore[attr-defined]
     ledger = ledger_for(text, "an unrelated requirement zzqx")
     inputs = edit_source().edit_inputs(ledger=ledger, concepts=list(built))
-    assert "req-0" in inputs.binding.targets_of("hit")
+    assert inputs.binding.targets_of("hit") == ("req-0",)
+    wider = edit_source().edit_inputs(
+        ledger=ledger_for("prefix" + text + "suffix"), concepts=list(built)
+    )
+    assert wider.binding.targets_of("hit") == ()

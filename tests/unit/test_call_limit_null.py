@@ -17,6 +17,7 @@ import ast
 import copy
 import hashlib
 import itertools
+import json
 import shutil
 import sqlite3
 from collections.abc import Callable
@@ -66,6 +67,7 @@ from image_correction.config import (
 )
 from image_correction.evaluation_cases import load_evaluation_suite
 from image_correction.generation_registry import GeminiGeneratorSettings
+from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
@@ -857,10 +859,16 @@ PINNED_FILES: dict[str, str] = {
 
 @pytest.mark.parametrize("name", sorted(PINNED_FILES))
 def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) -> None:
-    # The shipped bytes (and so every digest bound to them) did not move with the limit move.
+    # Live arm grants/manifests keep their original bytes. A1 explicitly retires only the
+    # raw-prompt client overlay; its new hash is not substituted into any historical evidence.
     data = (ROOT / name).read_bytes()
-
-    assert hashlib.sha256(data).hexdigest() == PINNED_FILES[name]
+    actual = hashlib.sha256(data).hexdigest()
+    if name == "configs/overlays/merged-concepts.example.yaml":
+        assert actual == "17e3e719ca61433059edffb1385a16d1d9d439ef75806228b9f5c7cc96695b45"
+        assert actual != PINNED_FILES[name]
+        assert yaml.safe_load(data) == {"merged_vlm": {"mode": "on"}}
+    else:
+        assert actual == PINNED_FILES[name]
 
 
 # overlay -> (decision, window limit) as the committed overlay resolves today.
@@ -1480,6 +1488,10 @@ RESOLVED_STACK_SHA256: dict[str, str] = {
     # R3-AUTO-B1: the global_structure and clarification blocks (52800410... is the previous pin).
     "linux-h200": "a92738a1c633660d405ccc660582b8d7857f64279fe4b5643bce5e36ec78ed7c",
 }
+_A1_STACK_PINS = json.loads(
+    (ROOT / "tests/fixtures/audit_a1_profile_identity.json").read_text(encoding="utf-8")
+)["stacks"]
+
 PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
     "412": "11d24f2b7125be3905b84a58a3ba1eeadd6703b4d01aafcd236de68808f55bec",
     "429": "b506ca21352f5f58936aac987e72c12b3c79dbaa0ab284a97499e436f453fc87",
@@ -1560,9 +1572,12 @@ _GRANTED_ROLES = {
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
-def test_the_resolved_settings_of_every_shipped_stack_are_unchanged(name: str) -> None:
+def test_only_retired_a1_fields_moved_the_historical_stack_identity(name: str) -> None:
     settings = STACKS[name]()
-    dump = settings.model_dump_json(exclude=_GRANTED_ROLES)
+    current = settings.model_dump(mode="json", exclude=_GRANTED_ROLES)
+    encoded = json.dumps(current, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert hashlib.sha256(encoded).hexdigest() == _A1_STACK_PINS[name]["current"]
+    dump = json.dumps(retired_a1_payload(current), ensure_ascii=False, separators=(",", ":"))
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == RESOLVED_STACK_SHA256[name]
 
@@ -1663,7 +1678,13 @@ def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> Non
         "knowledge": {"image_channel": True, "index": {"transfer_reader"}},
     }
     # Decision 560: the committed embedding binding is put back to the 0.6B one as well.
-    dump = revert_vl_binding_settings(STACKS[name]()).model_dump_json(exclude=exclude)
+    dump = json.dumps(
+        retired_a1_payload(
+            revert_vl_binding_settings(STACKS[name]()).model_dump(mode="json", exclude=exclude)
+        ),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == PRE_UNTRUSTED_STACK_SHA256[name]
     assert PRE_UNTRUSTED_STACK_SHA256[name] != RESOLVED_STACK_SHA256[name]

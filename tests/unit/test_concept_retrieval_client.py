@@ -21,7 +21,7 @@ from image_correction.concept_retrieval_contracts import (
     ConceptRetrievalResponse,
     canonical_response_bytes,
 )
-from image_correction.config import MergedConceptClientSettings
+from image_correction.config import ConceptRetrievalClientSettings
 from image_correction.knowledge_service_identity import CONCEPT_RETRIEVAL_ROUTE
 
 SHA = "b" * 64
@@ -29,7 +29,7 @@ KEY = b"Bearer concept-test-key-0123456789"
 Handler = Callable[[httpx.Request], httpx.Response | Awaitable[httpx.Response]]
 
 
-def settings(**changes: Any) -> MergedConceptClientSettings:
+def settings(**changes: Any) -> ConceptRetrievalClientSettings:
     values: dict[str, Any] = {
         "base_url": "http://127.0.0.1:8090",
         "allow_remote_endpoint": False,
@@ -39,11 +39,11 @@ def settings(**changes: Any) -> MergedConceptClientSettings:
         "retrieval_seconds": 2.0,
         "max_response_bytes": 65_536,
     }
-    return MergedConceptClientSettings.model_validate({**values, **changes})
+    return ConceptRetrievalClientSettings.model_validate({**values, **changes})
 
 
 def request(job: str = "job-1", text: str = "no onion please") -> ConceptRetrievalRequest:
-    return ConceptRetrievalRequest(contract_version="concept-retrieval-v2", job_id=job, text=text)
+    return ConceptRetrievalRequest(contract_version="concept-retrieval-v3", job_id=job, text=text)
 
 
 def answer_for(item: ConceptRetrievalRequest, **changes: Any) -> dict[str, Any]:
@@ -68,7 +68,7 @@ def ok_response(item: ConceptRetrievalRequest) -> httpx.Response:
 
 
 def client_for(
-    handler: Handler, configured: MergedConceptClientSettings | None = None
+    handler: Handler, configured: ConceptRetrievalClientSettings | None = None
 ) -> KnowledgeConceptClient:
     return KnowledgeConceptClient(
         configured or settings(),
@@ -240,7 +240,7 @@ def reply(content: bytes) -> Handler:
     [
         b"not json",
         b"[]",
-        b'{"contract_version": "concept-retrieval-v2"}',
+        b'{"contract_version": "concept-retrieval-v3"}',
         b'{"job_id": "a", "job_id": "a"}',
         b'{"seconds": NaN}',
         b'{"seconds": Infinity}',
@@ -361,6 +361,6 @@ def test_the_settings_refuse_a_bad_origin_a_foreign_key_path_and_a_long_connect_
     with pytest.raises(ValueError, match="connect timeout"):
         settings(connect_timeout_seconds=3.0, retrieval_seconds=2.0)
     with pytest.raises(ValueError, match="every setting"):
-        MergedConceptClientSettings.model_validate({"base_url": "http://127.0.0.1:8090"})
+        ConceptRetrievalClientSettings.model_validate({"base_url": "http://127.0.0.1:8090"})
     with pytest.raises(ValueError):
         settings(max_response_bytes=10)

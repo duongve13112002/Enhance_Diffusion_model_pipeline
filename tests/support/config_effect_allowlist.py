@@ -204,6 +204,13 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "merged_vlm_contract.IntentReading",
+        "model reply evidence, not deployment configuration; required complete typed identity "
+        "and variant fields with exact NFC source binding, exercised by "
+        "test_audit_a1_model_consumers.py "
+        "and missing/incomplete-root failures in test_merged_vlm_contract.py",
+    ),
+    (
         "model_text_contract.ReadingReceipt",
         "durable wire evidence, not deployment configuration; validated against current "
         "reader policy, writer, request, field texts and image roster before promotion; "
@@ -373,19 +380,19 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     ),
     (
         "concept_retrieval_contracts.ConceptRetrievalRequest",
-        "per-request wire record of the concept-retrieval-v2 route, not profile settings",
+        "per-request wire record of the concept-retrieval-v3 route, not profile settings",
     ),
     (
         "concept_retrieval_contracts.ConceptRetrievalResponse",
-        "per-request wire record of the concept-retrieval-v2 answer, not profile settings",
+        "per-request wire record of the concept-retrieval-v3 answer, not profile settings",
     ),
     (
         "concept_retrieval_contracts.ConceptEvidenceWire",
-        "wire record of one retrieved concept inside the concept-retrieval-v2 answer",
+        "wire record of one retrieved concept inside the concept-retrieval-v3 answer",
     ),
     (
         "concept_retrieval_contracts.ConceptRetrievalIdentity",
-        "wire record of the snapshot and model identity inside the concept-retrieval-v2 answer",
+        "wire record of the snapshot and model identity inside the concept-retrieval-v3 answer",
     ),
     (
         "evaluation case manifests (tests/evaluation, runs/)",
@@ -1723,12 +1730,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "allow_remote_endpoint",
         "config.py|CorrectionReferenceKnowledgeSettings.validate_client",
         _OWNER_GATES + "test_the_knowledge_client_gates_remote_endpoints",
-    ),
-    *_gates(
-        "config.MergedConceptClientSettings",
-        "allow_remote_endpoint",
-        "config.py|MergedConceptClientSettings.validate_client",
-        _OWNER_GATES + "test_the_concept_client_gates_remote_endpoints",
     ),
     *_gates(
         "config.GenerationDinoClientSettings",

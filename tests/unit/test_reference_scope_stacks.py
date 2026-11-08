@@ -107,7 +107,8 @@ def _missing(knowledge: dict[str, Any], client: dict[str, Any]) -> set[str]:
     needed = set(_bundle_scopes())
     if knowledge.get("concept_retrieval") is not None:
         needed.add(_concept_scope())
-    key = client["merged_vlm"]["concepts"]["api_key_file"]
+    assert "concepts" not in client["merged_vlm"]
+    key = knowledge["auto_bundle"]["principals"]["correction_retrieval"]["api_key_file"]
     return needed - _consumer_scopes(knowledge, key)
 
 
@@ -126,7 +127,7 @@ def test_a_stack_without_the_concept_scope_is_reported_missing(name: str) -> Non
     base, overlays, client_overlay = _stacks()[name]
     composed = _compose(base, overlays)
     client = _raw(client_overlay)
-    key = client["merged_vlm"]["concepts"]["api_key_file"]
+    key = composed["knowledge"]["auto_bundle"]["principals"]["correction_retrieval"]["api_key_file"]
     for principal in composed["knowledge"]["auto_bundle"]["principals"].values():
         if principal["api_key_file"] == key:
             principal["scopes"] = [s for s in principal["scopes"] if s != _concept_scope()]
@@ -136,9 +137,9 @@ def test_a_stack_without_the_concept_scope_is_reported_missing(name: str) -> Non
 
 def test_the_client_key_files_of_the_stacks_name_the_correction_principal() -> None:
     for _, overlays, client_overlay in _stacks().values():
-        key = _raw(client_overlay)["merged_vlm"]["concepts"]["api_key_file"]
         principals = _raw(overlays[-1])["knowledge"]["auto_bundle"]["principals"]
-        assert key == principals["correction_retrieval"]["api_key_file"]
+        assert "concepts" not in _raw(client_overlay)["merged_vlm"]
+        assert _concept_scope() in principals["correction_retrieval"]["scopes"]
 
 
 @pytest.mark.parametrize("path", KNOWLEDGE_PROFILES)

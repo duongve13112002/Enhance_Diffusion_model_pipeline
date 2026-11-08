@@ -74,16 +74,12 @@ SETTINGS: dict[str, Any] = {
     "candidate_check": "structured_only",
     "edit_check_timeout_seconds": 15.0,
     "reply_excerpt_bytes": 512,
-    "concepts": CONCEPTS_CLIENT,
 }
 PLANNING = MergedPlanningLimits(
     max_concurrent_requests=2,
     max_queue_depth=2,
     cleanup_timeout_seconds=1.0,
     max_response_bytes=65_536,
-    max_atomic_excerpt_units=4,
-    min_blocking_uncovered_run_units=1,
-    max_uncovered_unit_fraction=0.34,
 )
 FAST: dict[str, float] = {"local_timeout_seconds": 0.2, "escalation_timeout_seconds": 0.2}
 TARGET = MergedTarget(family="flux2", max_prompt_tokens=512)
@@ -102,9 +98,6 @@ def fast_planning(**updates: Any) -> MergedPlanningLimits:
         "max_queue_depth": PLANNING.max_queue_depth,
         "cleanup_timeout_seconds": 0.05,
         "max_response_bytes": PLANNING.max_response_bytes,
-        "max_atomic_excerpt_units": PLANNING.max_atomic_excerpt_units,
-        "min_blocking_uncovered_run_units": PLANNING.min_blocking_uncovered_run_units,
-        "max_uncovered_unit_fraction": PLANNING.max_uncovered_unit_fraction,
     }
     values.update(updates)
     return MergedPlanningLimits(**values)

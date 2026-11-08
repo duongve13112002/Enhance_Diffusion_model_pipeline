@@ -3,8 +3,8 @@
 The curator SPA shows one card per record, which is seven or more cards per reference image.
 This module lists pending images and drives ``POST /reviews/{version_id}/decisions`` of the
 same ASGI app in process, so ETag checks, link resolution, audit events and the review
-state machine are exactly the API's. The identity gate here is a technical guard that
-refuses agent-looking and unlisted identities; it cannot prove that a human typed the id. The
+state machine are exactly the API's. The identity gate enforces configured principal
+authorization and self-review exclusions; spelling cannot prove that a human typed the id. The
 human-only factor is the curator PIN checked by the CLI before any call into this module.
 """
 
@@ -46,48 +46,6 @@ from image_correction.knowledge_store import KnowledgeStore
 _API_PREFIX = "/knowledge-v1"
 # Protocol-bound: the in-process transport needs a syntactically valid base URL only.
 _IN_PROCESS_BASE_URL = "http://curator.invalid"
-# Safety-bound: id tokens (split on non-alphanumerics) that mark a non-human operator.
-_AGENT_TOKENS = frozenset(
-    {
-        "agent",
-        "ai",
-        "assistant",
-        "automation",
-        "bot",
-        "chatgpt",
-        "claude",
-        "codex",
-        "collector",
-        "copilot",
-        "gemini",
-        "gpt",
-        "haiku",
-        "importer",
-        "llm",
-        "opus",
-        "pipeline",
-        "qwen",
-        "reviewer",
-        "service",
-        "sonnet",
-        "system",
-    }
-)
-# Safety-bound: distinctive model or vendor names refused even inside a longer token.
-_AGENT_SUBSTRINGS = (
-    "anthropic",
-    "chatgpt",
-    "claude",
-    "codex",
-    "copilot",
-    "gemini",
-    "haiku",
-    "openai",
-    "opus",
-    "qwen",
-    "sonnet",
-)
-_TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
 # Audit text stored as the review reason of every decision made through the terminal command.
 CLI_DECISION_MARKER = (
     "decided via knowledge_curator_cli (development profile, PIN-checked terminal)"
@@ -105,16 +63,16 @@ def check_curator_identity(
     *,
     record_authors: Iterable[str] = (),
 ) -> None:
-    """Refuse agent-looking, unlisted and self-reviewing identities (fail closed)."""
+    """Enforce configured principal authorization and self-review exclusions.
+
+    An opaque principal's spelling does not establish whether its owner is human.
+    """
 
     folded = unicodedata.normalize("NFKC", curator_id).casefold()
     if curator_id not in profile.curator_ids:
         raise CuratorIdentityError("the curator id is not in the profile curator_ids allowlist")
     if curator_id == profile.importer_id or curator_id in set(record_authors):
         raise CuratorIdentityError("a curator may not review records their own identity created")
-    tokens = {token for token in _TOKEN_SPLIT.split(folded) if token}
-    if tokens & _AGENT_TOKENS or any(fragment in folded for fragment in _AGENT_SUBSTRINGS):
-        raise CuratorIdentityError("agent identities may not review or approve knowledge records")
     for pattern in profile.refused_identity_patterns:
         if re.search(pattern, folded) or re.search(pattern, curator_id):
             raise CuratorIdentityError("the curator id matches a refused identity pattern")

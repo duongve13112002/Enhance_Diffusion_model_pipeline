@@ -313,7 +313,6 @@ HTTP_IMPLEMENTATION_FILES = (
     "call_limits.py",
     "language_tag.py",
     "licence_provenance.py",
-    "likeness_block.py",
     "method_registry.py",
     "resource_envelope.py",
     # R3-SERVICE-RESOURCES B1: the shared resource block, its admission and the embedding
@@ -454,7 +453,6 @@ HTTP_IMPLEMENTATION_FILES = (
     "merged_vlm_service.py",
     # R3-CONCEPT-WIRING: the product concept source and the retrieval stack the gate and the
     # merged edit step import.
-    "concept_authority.py",
     "concept_catalog.py",
     "concept_model_pool.py",
     "concept_pool_binding.py",
@@ -473,7 +471,6 @@ HTTP_IMPLEMENTATION_FILES = (
     "concept_window_stage.py",
     "diacritics_restoration.py",
     "diacritics_restorer_backend.py",
-    "merged_concept_source.py",
     "pool_member_resources.py",
     "qwen_reranker_artifacts.py",
     "qwen_reranker_backend.py",
@@ -611,7 +608,6 @@ HTTP_IMPLEMENTATION_FILES = (
     "sqlite_driver.py",
     "knowledge_unicode.py",
     "unicode_folding.py",
-    "unicode_word_breaks.py",
     "llama_build.py",
     "managed_embeddings.py",
     "openai_embeddings.py",

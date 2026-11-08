@@ -17,9 +17,9 @@ compiler never invents a noun. Each reference names the subject that support ass
 bound from the plan's ENTITY requirement text, and a reference without one is refused.
 Plan identifiers, asset identifiers and a reference's appearance never enter the text.
 
-Fail-closed invariant: the compiler is the only source of image-index tokens. Any plan
-text that already names an image index in a recognised convention is refused, and the
-set of indexes named by the compiled text must equal the set of sent positions.
+Fail-closed invariant: the compiler owns its exact reserved image tags. Plan text containing
+one of those tags is refused; other prose index statements require structured model readings.
+The reserved indexes in compiled text must equal the set of sent positions.
 """
 
 from __future__ import annotations
@@ -84,19 +84,12 @@ RECORDED_PROMPT_IDS: Final = ROUTE_PROMPT_IDS - {
 # Protocol-bound limit: the same UTF-8 allocation bound as the V06 compiler.
 _MAX_PROMPT_UTF8_BYTES: Final = 262_144
 
-# Recognised image-index conventions: <imageN>, "image N", "img N", "picture N" and
-# "reference N" (case-insensitive, after NFKC and removal of format characters). The
-# digit run is bounded so that a hostile number cannot exceed int() conversion limits;
-# a longer run still matches its first digits and is still refused.
-# Classification (G7a, scan 15): ``<imageN>``, ``Picture N`` and ``image N`` are protocol-bound,
-# the compiler's own ``_tag`` styles, so a text that already holds one collides with the roster
-# the code will add. ``img``, ``reference`` and the plural forms are NOT tags the code emits:
-# they are an English-only superset kept as a guard for a caller prompt that has no model
-# statement (``image_references`` states indexes in any language); narrowing it would weaken
-# that refusal, so it stays a residual named in the G7a report for the PM to decide.
-_INDEX_TOKEN: Final = re.compile(
-    r"<\s*image\s*(\d{1,9})\s*>"
-    r"|(?<![a-z0-9])(?:images?|imgs?|pictures?|references?)\s*#?\s*(\d{1,9})",
+# Protocol-bound: only the exact ASCII control tags emitted by _tag. Natural-language
+# references are the model's reading, never inferred from prose or compatibility folding.
+_COMPILED_TAG: Final = re.compile(
+    r"<image([1-9][0-9]{0,8})>"
+    r"|(?<!\w)(?:Picture|Image|image) ([1-9][0-9]{0,8})(?![0-9])"
+    r"|(?<!\w)IMAGE ([1-9][0-9]{0,8}) OF [1-9][0-9]{0,8}:",
 )
 
 # Role phrases. Each says how the editor uses the reference, never what it looks like.
@@ -125,9 +118,8 @@ _OUTCOMES: Final = "Required outcomes:"
 _CHANGES: Final = "Changes:"
 _USE_LINE: Final = "Use {ITEMS}."
 _USE_ITEM: Final = "the {NAME} from {TAG}"
-# Discriminator of references whose subject nouns collide: a digit in parentheses, never a
-# word, so no language table is needed. The parenthesis keeps a noun such as "picture" from
-# reading as an image-index token ("picture 1" / "picture #1" would).
+# Protocol-bound ordinal for otherwise identical reference subjects. Parentheses keep this
+# compiler-owned discriminator distinct from its reserved image-tag format.
 _DISCRIMINATOR: Final = "{NOUN} ({ORDER})"
 _OPTIONAL: Final = " (optional)"
 _INDEXED_KEEP: Final = "Keep these unchanged in {CANVAS}:"
@@ -237,7 +229,7 @@ def reference_subject(
 
     The subject is the ENTITY text of the bound requirements or, when none is an ENTITY,
     of the ENTITY requirements they directly depend on. It is returned only when exactly
-    one distinct text (whitespace-collapsed, case-insensitive) results; otherwise None,
+    one distinct text after NFC only results; otherwise None,
     and the compiler refuses the reference rather than guess a noun.
     """
 
@@ -260,8 +252,8 @@ def reference_subject(
         ]
     distinct: dict[str, str] = {}
     for text in texts:
-        collapsed = " ".join(text.split())
-        distinct.setdefault(collapsed.casefold(), collapsed)
+        normalized = unicodedata.normalize("NFC", text)
+        distinct.setdefault(normalized, normalized)
     if len(distinct) != 1:
         return None
     subject = next(iter(distinct.values()))
@@ -275,13 +267,11 @@ def reference_subject(
 
 
 def prompt_image_indexes(text: str) -> tuple[int, ...]:
-    """Return every image index ``text`` names in a recognised convention, in order."""
+    """Return only exact reserved compiler tags; prose indexes require model fields."""
 
-    normalized = unicodedata.normalize("NFKC", text)
-    visible = "".join(char for char in normalized if unicodedata.category(char) != "Cf")
     indexes = []
-    for match in _INDEX_TOKEN.finditer(visible.casefold()):
-        digits = match.group(1) if match.group(1) is not None else match.group(2)
+    for match in _COMPILED_TAG.finditer(text):
+        digits = next(group for group in match.groups() if group is not None)
         indexes.append(int(digits))
     return tuple(indexes)
 
@@ -289,10 +279,8 @@ def prompt_image_indexes(text: str) -> tuple[int, ...]:
 def compiled_image_indexes(text: str) -> frozenset[int]:
     """Return the image indexes compiled ``text`` names, scanning each line alone.
 
-    Every index the compiler emits lies within one line, and plan text that names an
-    index, even across its own whitespace, was refused before rendering. A plan text
-    ending in an index word before a numbered change line ("... of the picture",
-    then "2. Add ...") is therefore not a token, where a whole-text scan reads one.
+    Every reserved tag the compiler emits lies within one line. Other prose is not interpreted
+    here; a line boundary cannot combine plan text with a compiler-owned ordinal into a tag.
     """
 
     return frozenset(index for line in text.split("\n") for index in prompt_image_indexes(line))
@@ -537,7 +525,7 @@ def _named_references(request: EditRequest) -> tuple[_NamedReference, ...]:
                 "reference_subject_missing", "a sent reference has no truthful subject noun"
             )
         nouns.append(_subject_noun(subject))
-    keys = [noun.casefold() for noun in nouns]
+    keys = nouns  # Exact NFC identity, without merging distinct model subjects.
     totals = Counter(keys)
     seen: Counter[str] = Counter()
     named = []
@@ -565,7 +553,7 @@ def _named_references(request: EditRequest) -> tuple[_NamedReference, ...]:
         )
     # A discriminated name can equal another subject verbatim ("hat", "hat", "hat (1)");
     # two references with one name would make the text ambiguous, so that is refused.
-    final = [item.name.casefold() for item in named]
+    final = [unicodedata.normalize("NFC", item.name) for item in named]
     if len(set(final)) != len(final):
         raise ReferencePromptError(
             "reference_discriminator_unavailable", "discriminated reference names collide"
@@ -576,7 +564,7 @@ def _named_references(request: EditRequest) -> tuple[_NamedReference, ...]:
 def _subject_noun(subject: str) -> str:
     """The model supplies the subject; no language-specific article is removed."""
 
-    return " ".join(subject.split())
+    return unicodedata.normalize("NFC", subject)
 
 
 def _roster_lines(named: Sequence[_NamedReference], style: str) -> list[str]:

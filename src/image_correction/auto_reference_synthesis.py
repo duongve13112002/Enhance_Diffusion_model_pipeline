@@ -35,7 +35,6 @@ proposal evidence for the separate F4 child.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from contextvars import ContextVar
@@ -144,20 +143,6 @@ _MISMATCH_EVIDENCE = "Automatic reference audit: the object differs from its ref
 _ABSENT_EVIDENCE = "Automatic reference audit: the object is not shown."
 _DEPENDENT_EVIDENCE = "Depends on an object the automatic reference audit changes."
 _COVERAGE_SUFFIX = " Automatic reference synthesis (R3-A3) added an edit."
-# Protocol-bound system region purposes of ``observation_audit`` and this module; their
-# variable parts are checked as free text, their fixed words are the system's own.
-_PURPOSE_WHOLE_IMAGE = "Whole-image change requested by the prompt."
-_PURPOSE_VISIBLE = re.compile(r"Visible (?P<target>.+) selected for the edit\.")
-_PURPOSE_HOST = re.compile(
-    r"Visible (?P<anchor>.+) that hosts the added (?P<target>.+); "
-    r"a location constraint only, not edited\."
-)
-_PURPOSE_FOOTPRINT = re.compile(
-    r"Future footprint for the added (?P<target>.+), "
-    r"(?:in the center of the image|in the (?:upper|middle|lower) (?:left|center|right) "
-    r"part of the image)"
-    r"(?:, (?:on|in|above|below|left of|right of|next to) the (?P<anchor>.+))?\."
-)
 # Protocol-bound detail codes of a refused synthesis (never exception text).
 _PLACEMENT_CALL_FAILED = "placement_call_failed"
 _PLACEMENT_SHAPE_UNEXPECTED = "placement_shape_unexpected"
@@ -346,7 +331,7 @@ def covering_edit_ids(
 
 
 def subject_noun(subject: str) -> str:
-    """The subject without a leading article, as the A1 compiler names a reference."""
+    """Preserve the complete model subject using the compiler's NFC binding."""
 
     return _subject_noun(subject)
 
@@ -1193,7 +1178,7 @@ def _plan_texts_safe(
     if set(subjects) - {edit.id for edit in plan.edits}:
         return False
     for region in plan.regions:
-        texts.extend(_purpose_variables(region.purpose))
+        texts.append(region.purpose)
     return all(free_text_is_safe(text) for text in texts)
 
 
@@ -1202,7 +1187,7 @@ def _plan_text_fields(
     owners: Mapping[str, Sequence[str]],
     writer: ReaderIdentity,
 ) -> tuple[ModelTextField, ...]:
-    """Enumerate variable text; exact application-owned templates remain protocol-bound."""
+    """Give the model every editor-bound text without parsing prose templates."""
     texts: list[tuple[str, str]] = []
     for index, item in enumerate(plan.requirements):
         texts.extend(
@@ -1234,10 +1219,7 @@ def _plan_text_fields(
             if text != _DEFAULT_PRESERVE
         )
     for index, region in enumerate(plan.regions):
-        texts.extend(
-            (f"regions[{index}].purpose.variable[{j}]", text)
-            for j, text in enumerate(_purpose_variables(region.purpose))
-        )
+        texts.append((f"regions[{index}].purpose", region.purpose))
         if region.sam_text is not None:
             texts.append((f"regions[{index}].sam_text", region.sam_text))
         texts.extend(
@@ -1298,18 +1280,6 @@ def _verify_plan_reading(
         allow_cloud=proof.allow_cloud,
         max_envelope_bytes=proof.max_envelope_bytes,
     )
-
-
-def _purpose_variables(purpose: str) -> tuple[str, ...]:
-    """The variable parts of a recognized system region purpose, else the whole text."""
-
-    if purpose == _PURPOSE_WHOLE_IMAGE:
-        return ()
-    for pattern in (_PURPOSE_HOST, _PURPOSE_FOOTPRINT, _PURPOSE_VISIBLE):
-        match = pattern.fullmatch(purpose)
-        if match is not None:
-            return tuple(value for value in match.groupdict().values() if value is not None)
-    return (purpose,)
 
 
 def _outcome(item: _Intent) -> AutoKeywordOutcome:
@@ -1531,43 +1501,10 @@ def _verify_synthesized(
         ):
             raise ValueError("a synthesized replace or attribute edit lost its system shape")
         return
-    added_entity = f"entity_autoref_{keyword_id}"
-    host_entity = f"entity_autoref_host_{keyword_id}"
-    host_region = f"region_autoref_host_{keyword_id}"
-    if (
-        item.placement_reply_sha256 not in evidence.placement_response_sha256s
-        or edit["target_entity_ids"] != [added_entity]
-        or item.entity_ids[0] != added_entity
-        or not set(item.entity_ids) <= {added_entity, host_entity}
-        or entities[added_entity]["description"] != noun
-    ):
-        raise ValueError("a synthesized add edit lost its placement binding")
-    footprints = 0
-    for region_id in item.region_ids:
-        region = regions[region_id]
-        if region_id == host_region:
-            match = _PURPOSE_HOST.fullmatch(region["purpose"])
-            if (
-                match is None
-                or host_entity not in item.entity_ids
-                or region["target_entity_ids"] != [host_entity]
-                or match.group("target") != noun
-                or match.group("anchor") != region["sam_text"]
-            ):
-                raise ValueError("a synthesized host region lost its system shape")
-            continue
-        match = _PURPOSE_FOOTPRINT.fullmatch(region["purpose"])
-        if (
-            not region_id.startswith(f"region_autoref_place_{keyword_id}_")
-            or region["kind"] != RegionKind.PLACEMENT.value
-            or region["target_entity_ids"] != [added_entity]
-            or match is None
-            or match.group("target") != noun
-        ):
-            raise ValueError("a synthesized footprint lost its system shape")
-        footprints += 1
-    if footprints == 0:
-        raise ValueError("a synthesized add edit has no footprint")
+    # Current ADDs are reviewable PlacementProposalEvidence, never executable
+    # synthesized edits. Legacy records have only prose purposes, not the bound
+    # structured placement reply needed to reconstruct their authorized shape.
+    raise ValueError("legacy synthesized ADD requires structured placement requalification")
 
 
 __all__ = [

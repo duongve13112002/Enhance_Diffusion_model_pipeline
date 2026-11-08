@@ -1,25 +1,8 @@
-"""Window-stage rankings of concept retrieval (R3-CONCEPT-RETRIEVAL, moved to ``src`` by C1).
+"""Candidate rankings over explicit model-selected concept quotations.
 
-Each prompt goes through ``normalize_query`` and ``word_windows``; every window is scored
-by ``concept_window_scoring.WindowScorer``. Per concept the stage keeps the best raw cosine
-and the best lexical score over the windows, then ranks three stages:
-
-- ``dense``: concepts by best window cosine (ties by concept id);
-- ``lexical``: concepts some window matched lexically, by best lexical score;
-- ``fused``: ``rrf_fuse`` over the two channels, each cut to ``per_channel_limit`` first;
-  a channel with weight 0 is left out (at least one weight must be positive).
-
-The lexical channel reads either every window (``windows``) or the whole-prompt window plus
-the plan's kept segments (``prompt_and_segments``); the dense channel always reads windows.
-
-The stage is negation-blind (``concept-retrieval-v2``): no window is cut or flagged for a
-negation. The whole-prompt dense ranking (``whole_prompt_ranking``, lever (b)) and the plain
-windows of a restored prompt (lever (c)) are kept apart from the plain rankings: they never
-change them and only add candidates.
-
-Acceptance by a cosine floor (``accept``) is provisional and only used by the evaluation
-harness. A refused mention plan (``no_mentions``, ``window_limit_exceeded``) ranks nothing
-and accepts nothing.
+The legacy window API now binds exact NFC quotes, without tokenizing prose. Dense and
+lexical channels score those model fields; their ranks are candidate retrieval evidence,
+never an attestation of intent. Missing, unbound or over-limit readings rank nothing.
 """
 
 from __future__ import annotations
@@ -27,7 +10,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, get_args
+from typing import Any
 
 from image_correction.concept_decision import rrf_fuse
 from image_correction.concept_mentions import MentionPlan, normalize_query, word_windows
@@ -37,49 +20,47 @@ DENSE = "dense"
 LEXICAL = "lexical"
 FUSED = "fused"
 STAGES = (DENSE, LEXICAL, FUSED)
-LexicalInput = Literal["windows", "prompt_and_segments"]
-LEXICAL_INPUTS: tuple[LexicalInput, ...] = get_args(LexicalInput)
 
 
 @dataclass(frozen=True)
 class WindowSettings:
     """The ``word_windows`` limits; every value comes from a profile or an explicit argument."""
 
-    max_words: int
-    max_unspaced_characters: int
     max_windows: int
-    include_whole_prompt: bool
 
 
-def plan_windows(text: str, settings: WindowSettings) -> MentionPlan:
+def plan_windows(
+    text: str, settings: WindowSettings, *, model_quotes: Sequence[str] | None = None
+) -> MentionPlan:
     return word_windows(
         normalize_query(text),
-        max_words=settings.max_words,
-        max_unspaced_characters=settings.max_unspaced_characters,
         max_windows=settings.max_windows,
-        include_whole_prompt=settings.include_whole_prompt,
+        model_quotes=model_quotes,
     )
 
 
-def lexical_texts(plan: MentionPlan, lexical_input: LexicalInput) -> list[str]:
+def lexical_texts(plan: MentionPlan) -> list[str]:
     """The texts the lexical channel scores for one plan, in order, without repeats."""
 
-    if lexical_input == "windows":
-        texts = [window.text for window in plan.windows]
-    elif lexical_input == "prompt_and_segments":
-        whole = [window.text for window in plan.windows if window.kind == "whole"]
-        texts = whole + [plan.query.text[start:end] for start, end in plan.segments]
-    else:
-        raise ValueError(f"lexical input must be one of {', '.join(LEXICAL_INPUTS)}")
-    return list(dict.fromkeys(texts))
+    return list(dict.fromkeys(window.text for window in plan.windows))
 
 
-def window_texts(texts: Iterable[str], settings: WindowSettings) -> set[str]:
-    """Every window text of every prompt (the embed set)."""
+def window_texts(
+    texts: Iterable[str],
+    settings: WindowSettings,
+    *,
+    model_quotes: Mapping[str, Sequence[str]],
+) -> set[str]:
+    """The embed set of explicitly supplied model quotations; missing readings refuse."""
 
     found: set[str] = set()
     for text in texts:
-        found |= {window.text for window in plan_windows(text, settings).windows}
+        if text not in model_quotes:
+            raise ValueError("model reading is missing for an embedding prompt")
+        plan = plan_windows(text, settings, model_quotes=model_quotes[text])
+        if plan.refusal is not None:
+            raise ValueError(f"model mention plan refused: {plan.refusal}")
+        found |= {window.text for window in plan.windows}
     return found
 
 
@@ -202,9 +183,7 @@ __all__ = [
     "DENSE",
     "FUSED",
     "LEXICAL",
-    "LEXICAL_INPUTS",
     "STAGES",
-    "LexicalInput",
     "WindowBest",
     "WindowSettings",
     "accept",

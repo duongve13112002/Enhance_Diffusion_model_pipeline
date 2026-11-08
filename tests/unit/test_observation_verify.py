@@ -200,13 +200,15 @@ def test_no_spoon_maps_absence_to_satisfied_and_presence_to_violated(
 
 
 def _observation_settings(**changes: Any) -> VisualVerifierSettings:
+    fields = {"max_response_bytes": 262_144, "max_prompt_bytes": 262_144, "max_images": 4}
+    fields.update(changes)
     return VisualVerifierSettings(
         verifier_provider_id="local",
         timeout_seconds=90.0,
         independence_scope="model",
         protocol="observation_first_v1",
         verifier_model_id="qwen-model",
-        **changes,
+        **fields,
     )
 
 

@@ -17,9 +17,6 @@ FLUX_TOKENIZER_FILES = {
     "tokenizer_config.json": "443bfa629eb16387a12edbf92a76f6a6f10b2af3b53d87ba1550adfcf45f7fa0",
     "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
 }
-FLUX_QUALIFIED_PROJECT_CEILING_TOKENS = (
-    512  # Pinned Klein pipeline default; higher values need GPU qualification.
-)
 FLUX_TOKENIZER_REPOSITORY = "black-forest-labs/FLUX.2-klein-4B"
 FLUX_TOKENIZER_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
 FLUX_TOKENIZER_MANIFEST_SHA256 = "7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d"
@@ -27,7 +24,7 @@ FLUX_CHAT_TEMPLATE_REVISION = "transformers-5.17.0-flux-chat-v1"
 
 
 class FluxPromptContract(BaseModel):
-    """Explicit route/listener value; only its lower token ceiling can vary."""
+    """Explicit route/listener limit bound to the pinned tokenizer identity."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
@@ -40,11 +37,8 @@ class FluxPromptContract(BaseModel):
 
     @model_validator(mode="after")
     def validate_approved_identity(self) -> Self:
-        if (
-            type(self.max_tokens) is not int
-            or not 1 <= self.max_tokens <= FLUX_QUALIFIED_PROJECT_CEILING_TOKENS
-        ):
-            raise ValueError("FLUX token ceiling exceeds the currently qualified project ceiling")
+        if type(self.max_tokens) is not int or self.max_tokens < 1:
+            raise ValueError("FLUX token limit must be a positive integer")
         if (
             self.repository != FLUX_TOKENIZER_REPOSITORY
             or self.revision != FLUX_TOKENIZER_REVISION

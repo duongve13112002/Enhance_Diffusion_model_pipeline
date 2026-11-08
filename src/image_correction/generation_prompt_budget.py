@@ -10,8 +10,8 @@ Two rules, one per encoder template (the tokenizer bytes are identical, the temp
 not, so artifacts and rules stay per route):
 
 * ``flux2_klein_4b_chat``: the Qwen3 chat-templated prompt (the template alone is 12 tokens)
-  must fit ``request.max_prompt_tokens`` (at most 512). Diffusers truncates silently above
-  512, so an over-limit prompt is refused instead. Prompt text holding a control string of
+  must fit the explicit ``request.max_prompt_tokens`` sent to the route. Over-limit
+  prompts are refused. Prompt text holding a control string of
   the tokenizer (``<|im_end|>``, ``<|im_start|>``, every added token) is refused, as on the
   Qwen route: prompt text must not alter the template.
 * ``qwen_image21_raw``: the bare prompt must fit ``request.max_prompt_tokens`` (the listener
@@ -34,7 +34,6 @@ from collections.abc import Mapping
 from typing import Final
 
 from .flux_prompt_tokens import (
-    FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS,
     PROMPT_TOKENIZER_SETUP_CODE,
     PROMPT_TOO_LONG_CODE,
     FluxPromptTokenCounter,
@@ -113,10 +112,6 @@ class GeneratorTokenizerBudget:
             (rule == PROMPT_BUDGET_RULE_QWEN_IMAGE21) != (qwen is not None)
         ):
             raise PromptBudgetError(PROMPT_TOKENIZER_SETUP_CODE, "the prompt rule has no tokenizer")
-        if flux is not None and limit > FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS:
-            raise PromptBudgetError(
-                PROMPT_TOKENIZER_SETUP_CODE, "the FLUX.2 Klein prompt limit exceeds its ceiling"
-            )
         self._rule = rule
         self._identity = dict(identity)
         self._limit = limit

@@ -1,27 +1,12 @@
-# R3-CONCEPT-WIRING overlay example, caller side: the merged VLM step with the product concept
-# source.
+# Model-first merged VLM overlay (R-261, decisions 628-631).
 #
 # Not a runtime profile (no schema_version or profile key) and never loaded by itself. Apply
 # these keys to an untracked copy of configs/dev.yaml (8 GB). Committed profiles keep
 # merged_vlm.mode off until the M5 gate, so nothing here runs unless an operator applies it.
 #
-# The concept source calls the knowledge service's concept-retrieval-v2 route (see
-# configs/overlays/concept-retrieval.example.yaml) with a scoped service key; a failed call
-# yields no concepts, so every reference of the job drops and the job is capped (never a pass,
-# never a cloud fallback). The retrieval deadline counts with the merged stage budget against
-# generation_pipeline.deadlines.planning_seconds and correction.service.planning_timeout_seconds.
-# The deadlines are unmeasured proposals that the GPU round replaces (this 8 GB copy: 150.0 s; an
-# H200 host uses overlays/merged-concepts.h200.example.yaml, 20.0 s; the budget table is in
-# tasks/R3_CONCEPT_BUDGET_TASK.md). retrieval_seconds is the deadline of the whole concept-source
-# call and a sub-budget that the profile validator adds to the merged stage budget.
+# The existing configured merged call reads intent before reference retrieval. Its structured
+# plan feeds the normal reference path and configured verifier. Missing intent caps the job;
+# no raw-prompt concept-client fallback or judgement about an unseen catalogue is permitted.
+# merged_vlm.concepts is retired and refused. Existing merged/planning deadlines still apply.
 merged_vlm:
   mode: "on"
-  concepts:
-    base_url: http://127.0.0.1:8092
-    allow_remote_endpoint: false
-    # The correction_retrieval principal's key (it holds concepts:retrieve in the knowledge overlay).
-    api_key_file: .secrets/knowledge-correction.api-key
-    tls_ca_bundle_file: null
-    connect_timeout_seconds: 3.0
-    retrieval_seconds: 150.0
-    max_response_bytes: 262144

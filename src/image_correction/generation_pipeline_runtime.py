@@ -576,12 +576,21 @@ class ProductionGenerationStages:
         # The pipeline's own trust test (``PlanOutcome.ledger_trusted``).
         trusted = plan_ledger_is_trusted(ledger, merged)
         if retrieval.mode == "auto" and not trusted and retrieval.untrusted_ledger.mode == "on":
-            # Decisions 531, 532: the approved references are still retrieved from the raw prompt;
-            # the job stays unverified (the ledger cap and the acceptance gate are unchanged).
+            # Partial model ENTITY readings may request references while the ledger stays
+            # untrusted. Missing model output never starts a raw-prompt keyword fallback.
             untrusted = build_untrusted_plan(
                 ledger,
                 original=original_prompt_envelope(context.job_id, submission.prompt),
                 settings=retrieval,
+                model_quotes=(
+                    tuple(
+                        item.source.excerpt
+                        for item in ledger.requirements
+                        if item.kind.value == "entity"
+                    )
+                    if merged is not None and merged.call.reply is not None
+                    else None
+                ),
             )
             keyword_set = untrusted.keyword_set
         elif retrieval.mode == "auto" and is_trusted_generation_ledger(ledger):
@@ -776,7 +785,20 @@ class ProductionGenerationStages:
             outcome = replace(outcome, untrusted_record=untrusted_record)
         if judge_record is not None:
             outcome = replace(outcome, keyword_judge_record=judge_record)
-        if self._merged is not None and plan.merged is not None and plan.untrusted is None:
+        if (
+            self._merged is not None
+            and plan.merged is not None
+            and (
+                plan.merged.call.reply is None
+                or (
+                    plan.untrusted is None
+                    and (
+                        plan.merged.call.rendered.request.concepts
+                        or self._settings.retrieval.reference_verification.mode == "off"
+                    )
+                )
+            )
+        ):
             # An untrusted job's segment keywords bind to no concept row: the verdicts are not
             # applied to its bundle (the reference verification below still is).
             # R3-MERGED-VLM: the concept verdicts first, then the image verification and every
@@ -892,26 +914,32 @@ class ProductionGenerationStages:
         )
 
     def _variant_request(self, context: StageContext, plan: PlanOutcome) -> VariantRequest | None:
-        """The variant selector's inputs (decision 357), or None while the profile has it off.
+        """Bind model variant readings by exact NFC entity excerpt, never by word overlap."""
 
-        The denied texts come from the ORIGINAL prompt's trusted ledger; ``None`` there means the
-        negative scope is unproven and the selector sends no variant that the prompt mentions."""
+        import unicodedata
+
+        from image_correction.variant_selection import VariantReading
 
         chosen = self._settings.variant_selection
         if chosen is None or chosen.mode != "on":
             return None
         prompt = context.submission.prompt
+        readings: dict[str, VariantReading] = {}
+        reply = None if plan.merged is None else plan.merged.call.reply
+        if reply is not None and plan.untrusted is None:
+            for reading in reply.intent.variants:
+                quote = unicodedata.normalize("NFC", reading.entity_quote)
+                bound = [
+                    item
+                    for item in plan.ledger.requirements
+                    if item.kind.value == "entity"
+                    and unicodedata.normalize("NFC", item.source.excerpt) == quote
+                ]
+                if len(bound) == 1:
+                    readings[bound[0].id] = VariantReading(**reading.model_dump())
         return VariantRequest(
             prompt=prompt,
-            denied=(
-                None
-                if plan.untrusted is not None
-                else original_denied_texts(
-                    plan.ledger,
-                    original=original_prompt_envelope(context.job_id, prompt),
-                    planner_settings=self._planner_settings,
-                )
-            ),
+            readings=readings,
             tie_rule=chosen.tie_rule,
         )
 
@@ -1663,20 +1691,17 @@ def merged_generation_step(
 ) -> MergedGenerationStep | None:
     """The merged step of a ``merged_vlm.mode: on`` profile, else None (planner and enhancer).
 
-    The service and the concept source are the ones the correction host composed (one planner
-    lease, one concept source); a runtime that lacks either is refused, never replaced by an
-    empty source. ``structured_then_vlm`` needs an enhancer that can make its checking call.
+    The correction host's merged service uses the configured planner lease. Reference retrieval
+    runs after intent reading. ``structured_then_vlm`` needs an enhancer for its checking call.
     """
 
     merged = settings.merged_vlm
     if merged is None or merged.mode != "on":
         return None
     service = getattr(requirement_runtime, "merged_service", None)
-    source = getattr(requirement_runtime, "merged_concept_source", None)
-    if service is None or source is None:
+    if service is None:
         raise ValueError(
-            "merged_vlm.mode on needs the requirement runtime to compose the merged service "
-            "and a concept source (the knowledge client of merged_vlm.concepts or an injected one)"
+            "merged_vlm.mode on needs the requirement runtime to compose the merged service"
         )
     if merged.candidate_check == "structured_then_vlm" and (
         enhancer is None or not enhancer.can_check_with_vlm
@@ -1686,7 +1711,6 @@ def merged_generation_step(
         )
     return MergedGenerationStep(
         service=service,
-        concepts=source,
         candidate_check=merged.candidate_check,
         leak_min_span_bytes=merged.reference_leak_min_span_bytes,
     )

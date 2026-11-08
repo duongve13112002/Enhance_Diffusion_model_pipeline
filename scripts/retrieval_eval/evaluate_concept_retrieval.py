@@ -47,12 +47,11 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from image_correction.concept_window_stage import (
-    LEXICAL_INPUTS,
     STAGES,
-    LexicalInput,
     WindowBest,
     WindowSettings,
     accept,
@@ -188,22 +187,74 @@ def _boolean(value: str) -> bool:
 
 
 def _window_settings(arguments: argparse.Namespace) -> WindowSettings | None:
-    """The ``word_windows`` limits, or None when no window argument was given."""
-
-    values = (
-        arguments.window_max_words,
-        arguments.window_max_unspaced_characters,
-        arguments.max_windows_per_prompt,
-        arguments.include_whole_prompt,
-    )
-    if all(value is None for value in values):
-        return None
-    if any(value is None for value in values):
-        raise EvaluationError(
-            "--window-max-words, --window-max-unspaced-characters, --max-windows-per-prompt "
-            "and --include-whole-prompt go together"
+    """A model-quote count limit; linguistic window controls are retired."""
+    if any(
+        getattr(arguments, key, None) is not None
+        for key in (
+            "window_max_words",
+            "window_max_unspaced_characters",
+            "include_whole_prompt",
+            "lexical_input",
         )
-    return WindowSettings(*values)
+    ):
+        raise EvaluationError("raw keyword-window options are retired; supply --model-mentions")
+    limit = arguments.max_windows_per_prompt
+    if limit is None:
+        if getattr(arguments, "model_mentions", None) is not None:
+            raise EvaluationError("--model-mentions needs --max-windows-per-prompt")
+        return None
+    if getattr(arguments, "model_mentions", None) is None:
+        raise EvaluationError("model reading is missing: --model-mentions is required")
+    return WindowSettings(max_windows=limit)
+
+
+@dataclass(frozen=True)
+class RecordedMentions:
+    path: Path
+    sha256: str
+    quotes: Mapping[str, tuple[str, ...]]
+
+
+def _recorded_mentions(arguments: argparse.Namespace, root: Path) -> RecordedMentions:
+    """Snapshot the recorded model input once; its hash binds the actual consumed bytes."""
+    source = getattr(arguments, "model_mentions", None)
+    if source is None:
+        raise EvaluationError("model reading is missing: --model-mentions is required")
+    path = inside(root, source)
+    cached = getattr(arguments, "_recorded_mentions", None)
+    if cached is not None:
+        if not isinstance(cached, RecordedMentions) or cached.path != path:
+            raise EvaluationError("model mention source changed within the command")
+        return cached
+    raw = path.read_bytes()
+    rows = parse_jsonl(raw, "model mentions")
+    readings: dict[str, tuple[str, ...]] = {}
+    for row in rows:
+        if set(row) != {"prompt_sha256", "quotes"}:
+            raise EvaluationError("model mention row has invalid fields")
+        digest, quotes = row["prompt_sha256"], row["quotes"]
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 64
+            or any(char not in "0123456789abcdef" for char in digest)
+            or digest in readings
+            or not isinstance(quotes, list)
+            or any(not isinstance(quote, str) for quote in quotes)
+        ):
+            raise EvaluationError("model mention row has invalid binding or quotes")
+        readings[digest] = tuple(quotes)
+    result = RecordedMentions(path, sha256_bytes(raw), MappingProxyType(readings))
+    arguments._recorded_mentions = result
+    return result
+
+
+def _recorded_quotes(arguments: argparse.Namespace, root: Path, text: str) -> tuple[str, ...]:
+    """Read only the explicitly supplied model quotes for this exact input digest."""
+    readings = _recorded_mentions(arguments, root).quotes
+    wanted = sha256_bytes(text.encode("utf-8"))
+    if wanted not in readings:
+        raise EvaluationError("model reading is missing for this prompt digest")
+    return readings[wanted]
 
 
 def _file_sha256(path: Path) -> str:
@@ -383,13 +434,22 @@ def _texts_to_embed(
         queries |= {query.text for query in loaded}
         # Window texts are queries too: same instruction, same score identity.
         if windows is not None:
-            queries |= window_texts((query.text for query in loaded), windows)
-        if restorer is not None and windows is not None:
+            texts = [query.text for query in loaded]
             queries |= window_texts(
+                texts,
+                windows,
+                model_quotes={text: _recorded_quotes(arguments, root, text) for text in texts},
+            )
+        if restorer is not None and windows is not None:
+            texts = list(
                 _restored_texts(
                     root, arguments.restorations, base_manifest, query_manifest, loaded, restorer
-                ),
+                )
+            )
+            queries |= window_texts(
+                texts,
                 windows,
+                model_quotes={text: _recorded_quotes(arguments, root, text) for text in texts},
             )
     return sorted(queries), documents
 
@@ -1080,7 +1140,6 @@ async def _score_windows(
     scoring: _Scoring,
     plans: Mapping[str, Any],
     deadline_seconds: float,
-    lexical_input: LexicalInput,
     restored_plans: Mapping[str, Any],
 ) -> list[tuple[Query, WindowBest, WindowBest | None, dict[str, float], float]]:
     """Bulk scores per query: plain and restored-prompt windows apart, plus the whole
@@ -1121,7 +1180,7 @@ async def _score_windows(
         started = time.perf_counter()
         plan = plans[query.query_id]
         best, checking = await best_of(
-            [window.text for window in plan.windows], lexical_texts(plan, lexical_input)
+            [window.text for window in plan.windows], lexical_texts(plan)
         )
         restored: WindowBest | None = None
         restored_checking = 0.0
@@ -1129,7 +1188,7 @@ async def _score_windows(
         if restored_plan is not None:
             restored, restored_checking = await best_of(
                 [window.text for window in restored_plan.windows],
-                lexical_texts(restored_plan, lexical_input),
+                lexical_texts(restored_plan),
             )
         whole_vector = read_vector(scoring.vectors_root, scoring.query_identity, query.text)
         whole = scorer.whole_cosines(whole_vector)
@@ -1163,7 +1222,14 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
     if acceptance.query_identity != asdict(scoring.query_identity):
         raise EvaluationError("the acceptance profile was fitted with another query identity")
     floors = acceptance.floors.model_dump()
-    plans = {query.query_id: plan_windows(query.text, windows) for query in scoring.queries}
+    plans = {
+        query.query_id: plan_windows(
+            query.text, windows, model_quotes=_recorded_quotes(arguments, scoring.root, query.text)
+        )
+        for query in scoring.queries
+    }
+    if any(plan.refusal is not None for plan in plans.values()):
+        raise EvaluationError("model mention plan refused")
     restorations: dict[str, dict[str, Any]] = {}
     restorations_report_sha: str | None = None
     restorer = _consumer_restorer(arguments, scoring.root)
@@ -1180,7 +1246,11 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
         )
     # Lever (c): a restored prompt is planned like a prompt; only its plain windows are read.
     restored_plans = {
-        query_id: plan_windows(row["restored_text"], windows)
+        query_id: plan_windows(
+            row["restored_text"],
+            windows,
+            model_quotes=_recorded_quotes(arguments, scoring.root, row["restored_text"]),
+        )
         for query_id, row in restorations.items()
         if row["status"] == "restored"
     }
@@ -1201,7 +1271,6 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
                 scoring,
                 plans,
                 arguments.query_deadline_seconds,
-                arguments.lexical_input,
                 restored_plans,
             )
         )
@@ -1273,6 +1342,9 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
     del report["settings"]["min_dense_cosine"]
     report["inputs"]["acceptance_profile"] = profile_path.relative_to(scoring.root).as_posix()
     report["inputs"]["acceptance_profile_sha256"] = _file_sha256(profile_path)
+    mentions = _recorded_mentions(arguments, scoring.root)
+    report["inputs"]["model_mentions"] = mentions.path.relative_to(scoring.root).as_posix()
+    report["inputs"]["model_mentions_sha256"] = mentions.sha256
     report["inputs"]["restorations_run_id"] = arguments.restorations
     report["inputs"]["restorations_report_sha256"] = restorations_report_sha
     # The identity the restorations were read under; rerank-pool reads them under it again.
@@ -1283,15 +1355,11 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
         {
             "acceptance": "provisional_best_window_cosine_floor_top1",
             "acceptance_floors": floors,
-            "lexical_input": arguments.lexical_input,
-            "mention_route": "word_windows_v1",
+            "mention_route": "model_quotes_v1",
             "window_scoring": WINDOW_SCORING,
             # Per query: bulk scoring only; not a production latency.
             "latency_scope": "evaluation_bulk_scoring",
-            "window_max_words": windows.max_words,
-            "window_max_unspaced_characters": windows.max_unspaced_characters,
             "max_windows_per_prompt": windows.max_windows,
-            "include_whole_prompt": windows.include_whole_prompt,
             "per_channel_limit": arguments.per_channel_limit,
             "fusion_algorithm": "rrf_v1",
             "rrf_k": arguments.rrf_k,
@@ -1425,10 +1493,12 @@ def command_leak_check(arguments: argparse.Namespace) -> dict[str, Any]:
 
 
 def _window_arguments(parser: argparse.ArgumentParser, *, required: bool) -> None:
-    parser.add_argument("--window-max-words", type=_positive_int, required=required)
-    parser.add_argument("--window-max-unspaced-characters", type=_positive_int, required=required)
+    # Retained only to give old commands an explicit migration error, never ignored.
+    parser.add_argument("--window-max-words", type=_positive_int)
+    parser.add_argument("--window-max-unspaced-characters", type=_positive_int)
     parser.add_argument("--max-windows-per-prompt", type=_positive_int, required=required)
-    parser.add_argument("--include-whole-prompt", type=_boolean, required=required)
+    parser.add_argument("--include-whole-prompt", type=_boolean)
+    parser.add_argument("--model-mentions", type=Path, required=required)
 
 
 def _scoring_arguments(parser: argparse.ArgumentParser) -> None:
@@ -1511,7 +1581,7 @@ def build_parser() -> argparse.ArgumentParser:
     # A weight of 0 switches its channel off; at least one must be positive.
     windows.add_argument("--rrf-dense-weight", type=_non_negative_float, required=True)
     windows.add_argument("--rrf-lexical-weight", type=_non_negative_float, required=True)
-    windows.add_argument("--lexical-input", choices=LEXICAL_INPUTS, required=True)
+    windows.add_argument("--lexical-input")  # Explicitly refused by _window_settings.
     windows.add_argument("--acceptance-profile", type=Path, required=True)
     # Every N-th unique window text (sorted) is also scored by production and compared.
     windows.add_argument("--production-check-every", type=_positive_int, required=True)

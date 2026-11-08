@@ -274,7 +274,6 @@ def _big_evidence(limit: int, count: int) -> MergedConceptEvidence:
         max_prompt_tokens=512,
         plan_required=False,
         limits=limits,
-        max_atomic_excerpt_units=4,
     )
     rendered = render_merged_request(request)
     text = MergedVlmDouble(gold=dict.fromkeys(request.concept_ids, "wanted"))(rendered)

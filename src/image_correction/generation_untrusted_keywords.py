@@ -1,42 +1,17 @@
-"""Reference keywords of a generation job whose planner ledger is untrusted (decisions 531, 532).
+"""Reference retrieval from explicit model ENTITY quotations of an untrusted ledger.
 
-User flow: the planner (2B or Haiku) failed to give a COMPLETE, TRUSTED ledger, but the approved
-references of the prompt's concepts are still wanted ("references 0 = pipeline bug", S25). The
-job stays ``unverified``: this module only decides WHICH prompt text is searched, never a pass.
-
-1. Segments: the ``word_windows_v1`` plan of the raw prompt (``concept_mentions``) refuses a
-   prompt over ``windows.max_windows``. Each clause segment is one keyword whose query is the
-   segment text, so the hybrid retriever (BM25 and dense) reads the user's own words. No word
-   list cuts a negated scope (decisions 576, 577).
-2. Surface rules: ``generation_keyword_gate.surface_refusal`` (control character, compatibility
-   form, length, one admitted script). No numeral, image-noun or deixis rule reads a word:
-   the judge states whether a segment is a plain thing name (rule 4).
-3. Roster subject: the segment's words made of letters and marks only (a digit or a symbol is
-   dropped by its Unicode category); the result must pass ``generation_subject_is_safe``, else
-   the keyword is ``query_unsupported`` (capped, never sent).
-4. Judge: one VLM call reads the WHOLE request and answers ``affirmed``, ``negated``,
-   ``not_plain`` or ``unknown`` per segment. Only ``affirmed`` is requested; ``negated`` always
-   excludes; ``not_plain`` (the segment states a number or amount, a position, or points at an
-   input image) makes it ``query_unsupported`` (capped, never sent); an ``unknown`` verdict, a
-   failed call or an invalid reply follows ``unknown_policy`` (``exclude`` retrieves nothing and
-   caps ``negation_scope_unproven``). This is the model-based line for every script (S27); it
-   adds no language rule and no word list (decisions 576, 577). Every segment is
-   negation-exposed (it may continue a negated list: "no scallions, onions, or lime"): the
-   judge is told so, and for every segment ``unknown`` or a failed call excludes under every
-   policy.
-
-Fail-closed invariant (an allowlist): a segment is requested only when ALL hold: the untrusted
-path is ``on``; the prompt is within the window limit; it passes the surface rules and the
-subject cleaning; and one strictly valid, digest-bound judge reply affirmed it. The module is
-never imported by ``config.py`` (evidence hash scopes).
+No prompt window is invented by code. Missing or unbound model quotes refuse retrieval.
+The existing configured judge reads the full request and supplies polarity for each quoted
+candidate. Only an affirmative bound reply permits a query; the job remains unverified.
+Numeric names and mixed scripts are preserved. Code checks wire shape, sizes and evidence,
+and executes the model's fields; it never infers meaning from words, digits or script.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
@@ -77,14 +52,14 @@ JUDGE_TIMEOUT_EXHAUSTED: Final = "judge_stage_deadline"
 JUDGE_CANCELLED: Final = "judge_cancelled"
 
 # Artifact-bound: the code-owned judge template; its digest is recorded in the job record.
-JUDGE_TEMPLATE_ID: Final = "generation_untrusted_negation_judge_v01"
+JUDGE_TEMPLATE_ID: Final = "generation_untrusted_negation_judge_v02"
 _JUDGE_SYSTEM: Final = (
     "You decide, for one image-generation request, whether the user wants what each listed "
     "segment names to appear in the picture. The JSON payload holds request_text, the user's "
     "request exactly as written, in any language; request_sha256, its digest; optionally "
     "caller_prompt_text, a second text the caller supplied for the same request; and segments, "
     "each with an id, a source ('request' or 'caller_prompt'), a text taken from the text its "
-    "source names (letter case may differ) and negation_exposed. Read the whole text the "
+    "source names by an exact NFC quote and negation_exposed. Read the whole text the "
     "segment's source names, not only the segment, and for a 'caller_prompt' segment also "
     "request_text. Answer 'negated' when the request excludes, negates, forbids or removes any "
     "object the segment names, anywhere in either text, in any language or phrasing, or names "
@@ -92,7 +67,8 @@ _JUDGE_SYSTEM: Final = (
     "objects the segment names to be in the picture. Answer 'not_plain' instead of 'affirmed' "
     "when the segment states how many or how much of a thing, a position or order, or points at "
     "an input image or picture, in any language, so its text alone cannot name a reference "
-    "picture; a name that holds a number counts as 'not_plain'. When negation_exposed is true the "
+    "picture. Numeric proper names such as F-16 and iPhone 15 are valid thing names; do not "
+    "mistake their identity for a quantity instruction. When negation_exposed is true the "
     "segment sits in a sentence with a negation: it may be a further item of the negated "
     "list (a comma or a conjunction continues a negation), so answer 'affirmed' only when "
     "the request clearly asks for it despite that negation. Answer 'unknown' when you cannot "
@@ -111,7 +87,6 @@ JUDGE_VERDICTS: Final = ("affirmed", "negated", "not_plain", "unknown")
 NOT_PLAIN_STATUS: Final[KeywordStatus] = "query_unsupported"
 # Protocol-bound: the marks a roster-subject word may hold besides letters (hyphen, apostrophe,
 # right single quotation mark).
-_WORD_JOINERS: Final = "-'" + chr(0x2019)
 # Safety-bound: a judge reply larger than this is invalid, never parsed.
 _MAX_REPLY_BYTES: Final = 262_144
 
@@ -147,6 +122,7 @@ def build_untrusted_plan(
     *,
     original: PromptEnvelope,
     settings: GenerationRetrievalSettings,
+    model_quotes: Sequence[str] | None = None,
 ) -> UntrustedRetrievalPlan:
     """The candidate keywords of an untrusted job, one per prompt segment (module rules 1-3)."""
 
@@ -156,10 +132,8 @@ def build_untrusted_plan(
     windows = block.windows
     plan = word_windows(
         normalize_query(original.raw_content),
-        max_words=windows.max_words,
-        max_unspaced_characters=windows.max_unspaced_characters,
         max_windows=windows.max_windows,
-        include_whole_prompt=windows.include_whole_prompt,
+        model_quotes=model_quotes,
     )
     excluded: list[GenerationExcludedRecord] = []
     gate = keyword_gate(settings)
@@ -168,7 +142,7 @@ def build_untrusted_plan(
     seen: set[str] = set()
     requested = 0
     for number, (start, end) in enumerate(plan.segments, start=1):
-        text = plan.query.text[start:end].strip()
+        text = plan.query.text[start:end]
         identifier = f"segment-{number}"
         # The query is the service's own normal form (as a trusted keyword's is), so the request
         # digest both sides compute is the same; the roster subject keeps the user's casing.
@@ -177,7 +151,8 @@ def build_untrusted_plan(
         except AutoBundleError:
             query = None
         # A segment that failed ingress is deduplicated by its raw text (it has no query).
-        key = text if query is None else query
+        # Deduplication is source identity, never the search API's lossy normal form.
+        key = text
         if key in seen:
             excluded.append(
                 GenerationExcludedRecord(
@@ -221,27 +196,14 @@ def build_untrusted_plan(
         original_prompt_sha256=original.sha256,
         enhanced_prompt_sha256=None,
     )
-    refusal = PROMPT_WINDOW_LIMIT if plan.refusal == WINDOW_LIMIT_EXCEEDED else None
+    refusal = PROMPT_WINDOW_LIMIT if plan.refusal == WINDOW_LIMIT_EXCEEDED else plan.refusal
     return UntrustedRetrievalPlan(keyword_set, refusal, frozenset(exposed))
 
 
 def _subject(query: str) -> str | None:
-    """The roster subject of a segment: its words made of letters and marks only.
+    """Preserve the proposed subject; the model decides whether it names a thing."""
 
-    A word with a digit or a symbol is dropped by its Unicode category; whether the remaining
-    words name a plain thing is the judge's verdict (``not_plain`` never reaches a roster).
-    """
-
-    words = [word for word in query.split() if _plain_word(word)]
-    for size in range(len(words), 0, -1):
-        candidate = " ".join(words[:size])
-        if generation_subject_is_safe(candidate):
-            return candidate
-    return None
-
-
-def _plain_word(word: str) -> bool:
-    return all(unicodedata.category(c)[0] in {"L", "M"} or c in _WORD_JOINERS for c in word)
+    return query if generation_subject_is_safe(query) else None
 
 
 def _payload(

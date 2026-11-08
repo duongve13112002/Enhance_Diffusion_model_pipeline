@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [A1 model intent migration](R3-audit-a1-model-intent.md): NFC binding, model-first consumers, V27 merged contract and transform/budget migration; labelled CPU/source checks recorded, cross-branch integration pending; no live inference.
+
 - [Hardcode gate class sweep](R3-hardcode-gates.md): scanner coverage, Unicode folding and profile/index/qualification migrations. Use for S27 gate maintenance; source/CPU verification: [task report](../../tasks/R3_LMF_HARDCODE_GATES_TASK.md); no live inference.
 
 - [LMF completion settings](R3-lmf-completion-settings.md): profile migration, report criteria binding and structural claim inputs; use when updating profiles/evidence. Source and CPU verification status: G9c task evidence; live qualification not run.

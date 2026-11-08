@@ -515,24 +515,17 @@ class ExcerptCheck:
 
 
 def extract_prompt_excerpt(prompt: str, candidate: str) -> ExcerptCheck:
-    """Decision 346 / PM Q1: the expected text is a verbatim excerpt of the user prompt.
+    """Bind an already structured text literal by exact NFC occurrence (decision 631).
 
-    Outer whitespace and one surrounding quote pair are removed (and recorded). An outer quote
-    that is not one whole pair (asymmetric or unclosed) is refused, never read as sign text. A
-    bidi override or isolate is refused. Anything that is not then a substring of the prompt (a
-    hallucinated or translated text) is refused. Inner quotes stay literal and are recorded.
+    Delimiters, case and whitespace belong to the model/user-supplied literal. Code cannot
+    remove them to make unsupported evidence match. Bidi controls remain a display-integrity
+    refusal; OCR comparison is a separate operation.
     """
 
     if not _well_formed(prompt) or not _well_formed(candidate):
         return ExcerptCheck(None, TEXT_INVALID_EXPECTED)
-    text = candidate.strip()
+    text = candidate
     if BIDI_CONTROLS & set(text):
-        return ExcerptCheck(None, TEXT_INVALID_EXPECTED)
-    stripped: tuple[str, str] | None = None
-    if len(text) >= 2 and (text[0], text[-1]) in _QUOTE_PAIRS:
-        stripped = (text[0], text[-1])
-        text = text[1:-1].strip()
-    elif text and (text[0] in QUOTE_CHARACTERS or text[-1] in QUOTE_CHARACTERS):
         return ExcerptCheck(None, TEXT_INVALID_EXPECTED)
     if not text:
         return ExcerptCheck(None, TEXT_EXPECTED_EMPTY)
@@ -540,4 +533,4 @@ def extract_prompt_excerpt(prompt: str, candidate: str) -> ExcerptCheck:
     if normalized not in strict_key(prompt):
         return ExcerptCheck(None, TEXT_INVALID_EXPECTED)
     inner = tuple(sorted(set(normalized) & QUOTE_CHARACTERS))
-    return ExcerptCheck(PromptExcerpt(normalized, stripped, inner), None)
+    return ExcerptCheck(PromptExcerpt(normalized, None, inner), None)

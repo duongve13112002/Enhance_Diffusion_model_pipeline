@@ -3,7 +3,7 @@
 ``compute(api)`` runs one fixed set of inputs through the functions an ``Api`` names and
 returns a JSON-ready record. The golden file ``tests/fixtures/concept_stack/parity_golden.json``
 was generated from the evaluation scripts **before** their orchestration moved to ``src`` and
-regenerated once for the negation-blind ``concept-retrieval-v2`` route (G5g: no cue-flagged
+regenerated once for the negation-blind ``concept-retrieval-v3`` route (G5g: no cue-flagged
 windows, no per-origin check); the scripts layer and the ``src`` layer must both reproduce it
 byte for byte. The backends are labelled test doubles: scores come from a CRC of the pair,
 never from a model.
@@ -75,8 +75,8 @@ def _plan_json(plan: Any) -> Any:
 
 
 def _settings(api: Api) -> list[tuple[str, Any]]:
-    plain = api.window_settings(3, 3, 64, True)
-    tight = api.window_settings(2, 2, 3, False)
+    plain = api.window_settings(max_windows=64)
+    tight = api.window_settings(max_windows=3)
     return [("plain", plain), ("tight", tight)]
 
 
@@ -84,22 +84,25 @@ def _plans(api: Api) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for name, settings in _settings(api):
         for text in PROMPTS:
-            plan = api.plan_windows(text, settings)
+            plan = api.plan_windows(text, settings, model_quotes=(text,) if text else ())
             rows.append(
                 {
                     "settings": name,
                     "text": text,
                     "plan": _plan_json(plan),
-                    "lexical": {
-                        kind: api.lexical_texts(plan, kind)
-                        for kind in ("windows", "prompt_and_segments")
-                    },
+                    "lexical": api.lexical_texts(plan),
                 }
             )
         rows.append(
             {
                 "settings": name,
-                "window_texts": sorted(api.window_texts(PROMPTS, settings)),
+                "window_texts": sorted(
+                    api.window_texts(
+                        (text for text in PROMPTS if text),
+                        settings,
+                        model_quotes={text: (text,) for text in PROMPTS if text},
+                    )
+                ),
             }
         )
     return rows

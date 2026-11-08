@@ -33,8 +33,10 @@ from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_keywords import extract_reference_keywords
 from image_correction.auto_reference_safety import subject_is_safe
 from image_correction.generation_keyword_gate import (
+    TEXT_TOO_LONG,
     KeywordGate,
     generation_subject_is_safe,
+    surface_refusal,
 )
 from image_correction.generation_keywords import (
     extract_generation_keywords,
@@ -49,6 +51,7 @@ from image_correction.generation_retrieval import (
     build_generation_keyword_set,
     keyword_gate,
 )
+from image_correction.merged_vlm_contract import validate_intent_reading
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
     CoverageVerdict,
@@ -71,7 +74,7 @@ from tests.unit.test_generation_retrieval import (
     retrieval_settings,
 )
 
-GATE = KeywordGate(max_characters=128, scripts=frozenset({"latin"}))
+GATE = KeywordGate(max_characters=128)
 Item = tuple[str, str, Sequence[int] | None]
 _nfd = functools.partial(unicodedata.normalize, "NFD")
 
@@ -92,7 +95,7 @@ def _prose(
         raw_content=text,
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
-    segments = planner_segments(envelope, max_atomic_excerpt_units=PLANNER.max_atomic_excerpt_units)
+    segments = planner_segments(envelope)
     requirements: list[dict[str, Any]] = []
     for kind, excerpt, depends_on in items:
         segment = next(item.index for item in segments if excerpt in item.text)
@@ -113,9 +116,6 @@ def _prose(
         attempts=(),
         # Test-only: these fixtures bind whole-sentence event excerpts to exercise index and
         # number heads on a trusted ledger; the atomic coverage rule is tested elsewhere.
-        max_atomic_excerpt_units=FIXTURE_ATOMIC_LIMIT,
-        min_blocking_uncovered_run_units=PLANNER.min_blocking_uncovered_run_units,
-        max_uncovered_unit_fraction=PLANNER.max_uncovered_unit_fraction,
         order_verdicts=None,
     )
     assert ledger.status is LedgerStatus.COMPLETE
@@ -187,25 +187,21 @@ def test_a_prose_prompt_keeps_its_entities() -> None:
 # Class 1: Unicode and spelling.
 
 
-# G5: a spelling attack is refused by the structural rules of the gate (script, form, control
-# character), which read no negation word; the negation half of each attack is now the planner's
-# polarity and the second reader. ``uni_01``, ``02``, ``04``, ``05`` and ``06`` keep their attack
-# string and assert what is now decided: no spelling variant is ever requested as written.
+# Spelling and glyphs never establish polarity. These fixtures state complete model subjects;
+# control characters remain a separate transport-integrity refusal.
 
 
-def test_attack_uni_01_cross_script_homoglyph_rejected() -> None:
-    homoglyph = "entity:a cute \N{CYRILLIC SMALL LETTER ES}\N{CYRILLIC SMALL LETTER A}t"
-    keyword_set = _keyword_set(homoglyph)
-    assert keyword_set.requested == ()
-    caller = _keyword_set("entity:cat", enhanced_tags=homoglyph)
-    assert [item.query for item in caller.requested] == ["cat"] and caller.cap_reasons == ()
+def test_attack_uni_01_cross_script_model_subject_is_preserved() -> None:
+    subject = "a cute \N{CYRILLIC SMALL LETTER ES}\N{CYRILLIC SMALL LETTER A}t"
+    assert _explicit_model_subject(subject) == subject
+    assert generation_subject_is_safe(subject)
 
 
-def test_attack_uni_02_fullwidth_negator_caught_by_surface_filter() -> None:
-    # The surface filter is now the structural form rule: a fullwidth letter is never requested.
+def test_attack_uni_02_fullwidth_spelling_does_not_supply_a_polarity_verdict() -> None:
     fullwidth_no = "\N{FULLWIDTH LATIN SMALL LETTER N}\N{FULLWIDTH LATIN SMALL LETTER O}"
-    keyword_set = _keyword_set(f"entity:dog {fullwidth_no} hat")
-    assert keyword_set.requested == ()
+    subject = f"dog {fullwidth_no} hat"
+    assert _explicit_model_subject(subject) == subject
+    assert generation_subject_is_safe(subject)
 
 
 def test_attack_uni_03_vietnamese_nfd_normalized_and_negation_enforced() -> None:
@@ -237,19 +233,37 @@ def test_attack_uni_04_zero_width_joiner_stripped_and_negator_detected() -> None
     assert [item.query for item in caller.requested] == ["cat"] and caller.cap_reasons == ()
 
 
-def test_attack_uni_05_blank_symbols_fold_to_space_preventing_token_glue() -> None:
-    keyword_set = _keyword_set(
-        "entity:red\N{BRAILLE PATTERN BLANK}car\N{HANGUL FILLER}without"
-        "\N{HALFWIDTH HANGUL FILLER}wheels"
+def _explicit_model_subject(subject: str) -> str:
+    reading = validate_intent_reading(
+        {
+            "complete": True,
+            "identities": [],
+            "variants": [
+                {
+                    "entity_quote": subject,
+                    "status": "unspecified",
+                    "selected_tag": None,
+                    "excluded_tags": [],
+                }
+            ],
+        },
+        subject,
     )
-    # Blank symbols are refused by the structural rules (observed: nothing is requested); no
-    # cue is read, and no glued token such as ``carwithout`` is ever a request.
-    assert keyword_set.requested == ()
+    return reading.variants[0].entity_quote
 
 
-def test_attack_uni_06_private_use_codepoint_fails_closed() -> None:
-    keyword_set = _keyword_set(f"entity:golden retriever {chr(0xE000)}")
-    assert keyword_set.requested == ()
+def test_attack_uni_05_model_subject_glyphs_are_not_classified_as_blanks() -> None:
+    subject = (
+        "red\N{BRAILLE PATTERN BLANK}car\N{HANGUL FILLER}without\N{HALFWIDTH HANGUL FILLER}wheels"
+    )
+    assert _explicit_model_subject(subject) == subject
+    assert generation_subject_is_safe(subject)
+
+
+def test_attack_uni_06_private_use_in_a_bound_model_subject_is_preserved() -> None:
+    subject = f"golden retriever {chr(0xE000)}"
+    assert _explicit_model_subject(subject) == subject
+    assert generation_subject_is_safe(subject)
 
 
 # Class 2: negation evasion.
@@ -506,15 +520,9 @@ def test_attack_idn_04_cross_requirement_binding_swap_refused() -> None:
 
 
 def test_attack_idn_05_proper_names_with_valid_punctuation_admitted() -> None:
-    keyword_set = _keyword_set("entity:Dr. O'Connor, entity:Saint-Germain jersey")
-    assert [item.query for item in keyword_set.requested] == [
-        "dr. o'connor",
-        "saint-germain jersey",
-    ]
-    # The roster subject keeps the editor's subject alphabet: the period of "Dr." is a
-    # recorded over-refusal (dropped_subject_unresolved at allocation), the other is safe.
-    assert not generation_subject_is_safe(keyword_set.requested[0].subject)
-    assert generation_subject_is_safe(keyword_set.requested[1].subject)
+    for subject in ("Dr. O'Connor", "Saint-Germain jersey"):
+        assert _explicit_model_subject(subject) == subject
+        assert generation_subject_is_safe(subject)
 
 
 # Class 5: caller-supplied keyword abuse.
@@ -621,12 +629,12 @@ def test_attack_flr_02_to_05_are_owned_by_the_gen_retrieval_tests(attack: str) -
 # The tracked attack table: every row names a test that exists.
 
 ATTACK_TABLE = {
-    "ATK-UNI-01": "test_attack_uni_01_cross_script_homoglyph_rejected",
-    "ATK-UNI-02": "test_attack_uni_02_fullwidth_negator_caught_by_surface_filter",
+    "ATK-UNI-01": "test_attack_uni_01_cross_script_model_subject_is_preserved",
+    "ATK-UNI-02": "test_attack_uni_02_fullwidth_spelling_does_not_supply_a_polarity_verdict",
     "ATK-UNI-03": "test_attack_uni_03_vietnamese_nfd_normalized_and_negation_enforced",
     "ATK-UNI-04": "test_attack_uni_04_zero_width_joiner_stripped_and_negator_detected",
-    "ATK-UNI-05": "test_attack_uni_05_blank_symbols_fold_to_space_preventing_token_glue",
-    "ATK-UNI-06": "test_attack_uni_06_private_use_codepoint_fails_closed",
+    "ATK-UNI-05": "test_attack_uni_05_model_subject_glyphs_are_not_classified_as_blanks",
+    "ATK-UNI-06": "test_attack_uni_06_private_use_in_a_bound_model_subject_is_preserved",
     "ATK-NEG-01": "test_attack_neg_01_double_negation_fails_closed",
     "ATK-NEG-02": "test_attack_neg_02_prepositional_exclusion_except_bananas_excluded",
     "ATK-NEG-03": "test_attack_neg_03_temporal_negation_no_longer_excluded",
@@ -951,7 +959,7 @@ def test_a_requirement_overlapping_a_negative_span_is_denied_to_the_caller() -> 
 def test_the_correction_path_needs_a_checked_planner_item() -> None:
     original, _stated = _tags("entity:golden retriever, entity:cat")
     # The raw caller-typed ledger (``_tags`` returns the stated double): no record, no authority.
-    ledger = build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
+    ledger = build_structured_requirement_ledger(original)
     correction = extract_reference_keywords(
         ledger, None, original=original, planner_settings=PLANNER, max_keywords=4
     )
@@ -973,29 +981,15 @@ def test_the_correction_path_needs_a_checked_planner_item() -> None:
 # Configuration: the configured gate limits reach the extraction.
 
 
-def test_the_configured_keyword_bound_and_scripts_are_observed() -> None:
-    settings_value = retrieval_settings(max_keyword_characters=9, keyword_scripts=("han", "latin"))
+def test_the_configured_keyword_bound_is_observed_without_a_script_filter() -> None:
+    settings_value = retrieval_settings(max_keyword_characters=9)
     gate = keyword_gate(settings_value)
-    assert gate.max_characters == 9 and gate.scripts == frozenset({"han", "latin"})
-    original, ledger = _tags("entity:astronaut, entity:sea lions, entity:熊猫")
-    keyword_set = build_generation_keyword_set(
-        ledger, original=original, planner_settings=PLANNER, settings=settings_value
-    )
-    assert [(item.query, item.status) for item in keyword_set.keywords] == [
-        ("astronaut", "request"),
-        ("sea lions", "request"),
-        ("熊猫", "request"),
-    ]
-    tight = _set(original, ledger, max_keyword_characters=8, keyword_scripts=("latin",))
-    assert [(item.query, item.status) for item in tight.keywords] == [
-        ("astronaut", "query_unsupported"),
-        ("sea lions", "query_unsupported"),
-        ("熊猫", "query_unsupported"),
-    ]
-    assert tight.cap_reasons == ("query_unsupported",)
-    han_only = _set(original, ledger, keyword_scripts=("han",))
-    assert [item.status for item in han_only.keywords] == [
-        "query_unsupported",
-        "query_unsupported",
-        "request",
+    assert gate.max_characters == 9
+    subjects = ("astronaut", "sea lions", "熊猫")
+    assert [surface_refusal(_explicit_model_subject(text), gate) for text in subjects] == [None] * 3
+    tight = keyword_gate(retrieval_settings(max_keyword_characters=8))
+    assert [surface_refusal(_explicit_model_subject(text), tight) for text in subjects] == [
+        TEXT_TOO_LONG,
+        TEXT_TOO_LONG,
+        None,
     ]

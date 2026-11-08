@@ -44,16 +44,17 @@ from image_correction.merged_vlm_edit import (
     REWRITE_IMAGE_INDEX,
     REWRITE_TEXT_UNSAFE,
     EditRewriteBinding,
+    MergedEditPlan,
     MergedEditPlanner,
     apply_rewrite_fit,
     withdraw_rewrite,
 )
+from image_correction.merged_vlm_service import MergedStep
 from image_correction.prompts import PromptFormat
 from tests.unit.merged_vlm_service_doubles import (
     FAST,
     LEAK_SPAN,
     TARGET,
-    ConceptSourceDouble,
     TransportDouble,
     fast_planning,
     oracle,
@@ -78,11 +79,36 @@ def gate_for(
     candidate_check: Any = "structured_only",
 ) -> tuple[RequirementAuditCoordinator, ScriptedAuditor]:
     auditor = ScriptedAuditor(mode=mode)
-    step = MergedEditPlanner(
+
+    class CataloguePlannerDouble(MergedEditPlanner):
+        """Labelled explicit catalogue contract fixture, never production raw-prompt lookup."""
+
+        async def plan(self, planning):
+            outcome = await self.service.run(
+                MergedStep(
+                    mode="edit",
+                    job_id=planning.request_id,
+                    original=planning.original_prompt,
+                    enhanced=planning.enhanced_prompt,
+                    source_image=planning.source_image,
+                    concepts=concepts,
+                    target=TARGET,
+                    allow_cloud=planning.allow_cloud,
+                    escalation_job_id=planning.escalation_job_id,
+                    edit_instruction=planning.edit_instruction,
+                )
+            )
+            return MergedEditPlan(
+                planning=outcome.planning,
+                outcome=outcome,
+                concepts=concepts,
+                concepts_unbound=False,
+            )
+
+    step = CataloguePlannerDouble(
         service=service_for(
             transport, planning=fast_planning(), candidate_check=candidate_check, **FAST
         ),
-        concepts=ConceptSourceDouble(concepts),
         target=TARGET,
         leak_min_span_bytes=span,
         candidate_check=candidate_check,
@@ -278,7 +304,7 @@ def test_an_admitted_rewrite_on_an_outcome_without_a_bundle_stays_admitted(
         ("entity:cat {{REWRITE}}", REWRITE_TEXT_UNSAFE),
         ("entity:cat }}", REWRITE_TEXT_UNSAFE),
         ("entity:cat in image 2", REWRITE_IMAGE_INDEX),
-        ("entity:cat as in picture 1", REWRITE_IMAGE_INDEX),
+        ("entity:cat as in Picture 1", REWRITE_IMAGE_INDEX),
     ],
 )
 def test_edit_rewrite_refuses_zero_width_bidi_tag_and_image_index_tokens(
@@ -455,7 +481,6 @@ def test_the_planner_refuses_an_invalid_leak_span(span: Any) -> None:
     with pytest.raises(ValueError):
         MergedEditPlanner(
             service=service_for(transport, planning=fast_planning(), **FAST),
-            concepts=ConceptSourceDouble(()),
             target=TARGET,
             leak_min_span_bytes=span,
             candidate_check="structured_only",
@@ -551,13 +576,8 @@ def test_an_automatic_reference_route_drops_the_rewrite(
         lambda *_a, **_k: (True, "preservation_proven"),
     )
     harness = _gate_stage(tmp_path, raw=0.9)
-    source = ConceptSourceDouble(
-        (CAT,), edit_binding=lambda ledger: {"cat_c": (ledger.requirements[0].id,)}
-    )
-    transport = TransportDouble(default=oracle({"cat_c": "wanted"}))
-    gate, _step, _src = merged_gate(
-        StageAuditor(mode="edit"), transport, source=source, stage=harness.stage
-    )
+    transport = TransportDouble(default=oracle({}))
+    gate, _step, _src = merged_gate(StageAuditor(mode="edit"), transport, stage=harness.stage)
 
     outcome = asyncio.run(gate.run(stage_invocation(tmp_path)))
 

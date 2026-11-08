@@ -445,7 +445,6 @@ class SamCountRouteReader:
         concept_client: Callable[[], AbstractContextManager[ConceptClient]] | None,
         timeout_seconds: float,
         concept_timeout_seconds: float,
-        copy_max_distance: int | None,
         verbatim_languages: frozenset[str],
     ) -> None:
         self._identity = identity
@@ -455,7 +454,6 @@ class SamCountRouteReader:
         self._concept_client = concept_client
         self._timeout = float(timeout_seconds)
         self._concept_timeout = float(concept_timeout_seconds)
-        self._copy_max_distance = copy_max_distance
 
     @property
     def route_kind(self) -> str:
@@ -522,7 +520,6 @@ class SamCountRouteReader:
             vlm_identity_sha256=self._translator,
             owner_run_id=owner,
             timeout_seconds=self._concept_timeout,
-            copy_max_distance=self._copy_max_distance,
             verbatim_languages=self._verbatim_languages,
             allow_cloud=allow_cloud,
             original_prompt_sha256=original_prompt_sha256,

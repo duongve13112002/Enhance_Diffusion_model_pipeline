@@ -7,16 +7,16 @@ The plan reads two sources and never trusts a string a model typed:
   own bytes at the span the application bound, joined over adjacent pieces (``text_carriers``);
 * the request's ``expected_text`` entries: present texts, each a verbatim excerpt of the prompt.
 
-Fail-closed allowlist invariant: an expectation is produced only if its text is a verbatim prompt
-excerpt (``extract_prompt_excerpt``), on a word boundary (a planner span and a request text
-alike), from a carrier of a known kind and polarity, with no unbound text item on the ledger,
+Fail-closed allowlist invariant: an expectation is produced only if its text is an exact NFC
+prompt excerpt (``extract_prompt_excerpt``), from a carrier of a known kind and polarity,
+with no unbound text item on the ledger,
 no contradiction or overlap between texts (one exception, in either direction: a present and
 an absent text may contain one another, as in a replacement "OPEN" -> "OPEN NOW", because the
 judge reads an absent text only outside the whole-line runs of the verified present texts)
 and within the profile's count and size limits. Anything else is ``problems``, and the job's
 text result is ``unverified``. A missing or untrusted ledger is ``planner_unavailable`` (never
 "no text was asked"); only a trusted ledger with no carrier and no request text is ``none``.
-Texts of one polarity that agree under the lenient key merge into one expectation; when a
+Texts of one polarity with identical NFC text merge into one expectation; when a
 request text and a planner text merge, the request's spelling is kept (it is the user's own
 statement) and the provenance says ``both``.
 
@@ -36,14 +36,12 @@ from image_correction.text_carriers import (
     CarrierPiece,
     carrier_role,
     join_carriers,
-    occurs_on_unit_boundary,
-    on_unit_boundary,
 )
 from image_correction.text_check import (
     TEXT_INVALID_EXPECTED,
     TextExpectation,
     extract_prompt_excerpt,
-    lenient_key,
+    strict_key,
 )
 
 Provenance = Literal["planner", "request", "both"]
@@ -156,7 +154,7 @@ def _planner_items(ledger: RequirementLedger, prompt: str, problems: set[str]) -
             start is None
             or end is None
             or prompt[start:end] != requirement.source.excerpt
-            or not on_unit_boundary(prompt, start, end)
+            or strict_key(requirement.text) != strict_key(requirement.source.excerpt)
         ):
             problems.add(TEXT_CARRIER_SPAN_INVALID)
             continue
@@ -192,10 +190,6 @@ def _request_items(prompt: str, request_texts: Sequence[Any], problems: set[str]
         if check.excerpt is None:
             problems.add(check.reason_code or TEXT_INVALID_EXPECTED)
             continue
-        if not occurs_on_unit_boundary(prompt, check.excerpt.text):
-            # The text is in the prompt, but only inside a longer word (OPEN in REOPENED).
-            problems.add(TEXT_INVALID_EXPECTED)
-            continue
         items.append(
             _Item(
                 check.excerpt.text,
@@ -211,7 +205,7 @@ def _request_items(prompt: str, request_texts: Sequence[Any], problems: set[str]
 
 
 def _merge(items: list[_Item]) -> list[_Item]:
-    """Texts of one polarity with the same lenient key merge (Gemini F-02, step 0 rule Q5).
+    """Merge only the same polarity and exact NFC literal (decision 631).
 
     The same text with both polarities is not merged: ``_conflicts`` refuses it. A request text
     keeps its spelling over a planner text it merges with.
@@ -219,7 +213,7 @@ def _merge(items: list[_Item]) -> list[_Item]:
 
     merged: dict[tuple[str, str], _Item] = {}
     for item in items:
-        key = (item.polarity, lenient_key(item.text) or item.text)
+        key = (item.polarity, strict_key(item.text))
         kept = merged.get(key)
         if kept is None:
             merged[key] = item
@@ -236,10 +230,7 @@ def _merge(items: list[_Item]) -> list[_Item]:
 
 
 def _keys(left: str, right: str) -> tuple[str, str]:
-    # The lenient fold collides most, so it is the conservative test; a text that folds to nothing
-    # (punctuation only) falls back to the strict text.
-    lenient = (lenient_key(left), lenient_key(right))
-    return lenient if all(lenient) else (left, right)
+    return strict_key(left), strict_key(right)
 
 
 def _conflicts(items: list[_Item]) -> bool:
@@ -251,8 +242,6 @@ def _conflicts(items: list[_Item]) -> bool:
                 if a < d and c < b:
                     return True
             if left == right:
-                return True
-            if (left in right or right in left) and first.polarity == second.polarity:
                 return True
             # Opposite polarities with one text inside the other, in either direction, are no
             # conflict: for a replacement ("OPEN" -> "OPEN NOW") the judge reads the old text only

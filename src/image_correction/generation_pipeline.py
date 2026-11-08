@@ -185,7 +185,6 @@ from image_correction.generation_request_images import (
     RequestImageError,
     canvas_document,
     is_user_reference,
-    landmark_mentioned,
     place_label_document,
     prepare_edit_source,
     select_canvas,
@@ -258,7 +257,7 @@ from image_correction.licence_provenance import (
     licence_entry,
     merge_licence,
 )
-from image_correction.likeness_block import LIKENESS_REFUSAL_CODE, matching_names
+from image_correction.likeness_block import LIKENESS_UNVERIFIED_CODE, likeness_refusal
 from image_correction.merged_vlm_generation import RECORD_KEY as MERGED_RECORD_KEY
 from image_correction.merged_vlm_generation import MergedGenerationPlan
 from image_correction.model_memory_pass import LABEL as MODEL_MEMORY_LABEL
@@ -2302,12 +2301,6 @@ class GenerationPipelineService:
             mode = pipeline.enhancement.mode
             if mode not in _CALLER_ENHANCED_MODES:
                 raise GenerationPipelineError(f"enhanced_prompt_refused_mode_{mode}")
-        likeness = pipeline.likeness
-        if likeness.block_named_persons and matching_names(
-            likeness.named_person_names, prompt, *(() if enhanced is None else (enhanced,))
-        ):
-            # Decision 342, best effort: a text match on the deployment's list, no job exists.
-            raise GenerationPipelineError(LIKENESS_REFUSAL_CODE)
         if submission.allow_cloud is not None and type(submission.allow_cloud) is not bool:
             raise GenerationPipelineError("allow_cloud_invalid")
         allow_cloud = (
@@ -3542,6 +3535,7 @@ class GenerationPipelineService:
             images = resume.images
             trusted = plan.ledger_trusted
             run.caps.update(resume.caps)
+            self._require_likeness_intent(plan)
         else:
             await self._advance(run, GenerationJobState.PLANNING)
             try:
@@ -3560,6 +3554,8 @@ class GenerationPipelineService:
                     raise
                 if error.evidence is not None:
                     run.record["failure_evidence"] = error.evidence
+                if settings.likeness.block_named_persons:
+                    raise StageReviewError(LIKENESS_UNVERIFIED_CODE) from None
                 await self._generate_without_planner(run, limits)
             if plan.ledger.enhanced_prompt_id is not None:
                 raise StageFailureError("ledger_binding_mismatch")
@@ -3591,6 +3587,7 @@ class GenerationPipelineService:
                         reply.content.encode("utf-8"),
                         media_type="application/json",
                     )
+            self._require_likeness_intent(plan)
             if not trusted:
                 run.caps.add("ledger_untrusted")
             if plan.keyword_set is not None:
@@ -3945,23 +3942,48 @@ class GenerationPipelineService:
     ) -> None:
         """Decision 351: a place judged only against a retrieved place reference is labelled.
 
-        A landmark the prompt mentions counts as named only outside the original prompt's denied
-        texts; the stage is asked for them only when the prompt mentions a configured landmark."""
+        Only complete, exact entity-bound model identity fields can remove the label."""
+
+        import unicodedata
 
         settings = self._settings.place_identity
-        denied: tuple[str, ...] | None = ()
-        if (
-            settings is not None
-            and settings.mode == "label"
-            and landmark_mentioned(run.submission.prompt, settings.landmark_names)
-        ):
-            denied = self._stages.denied_texts(context, plan)
-        document = place_label_document(run.submission.prompt, kb_references, settings, denied)
+        reply = None if plan.merged is None else plan.merged.call.reply
+        readings = {}
+        if reply is not None:
+            for reading in reply.intent.identities:
+                if reading.kind != "place":
+                    continue
+                quote = unicodedata.normalize("NFC", reading.quote)
+                matches = [
+                    item
+                    for item in plan.ledger.requirements
+                    if unicodedata.normalize("NFC", item.source.excerpt) == quote
+                ]
+                if len(matches) == 1:
+                    readings[matches[0].id] = reading
+        document = place_label_document(
+            run.submission.prompt,
+            kb_references,
+            settings,
+            readings,
+            reading_complete=reply is not None and reply.intent.complete,
+        )
         if document is None:
             return
         run.record["place_identity"] = document
+        if document["reading_status"] == "unverified":
+            run.caps.add(LABEL_PLACE_IDENTITY_UNVERIFIED)
         if document["label"] is not None:
             self._add_label(run, LABEL_PLACE_IDENTITY_UNVERIFIED)
+
+    def _require_likeness_intent(self, plan: PlanOutcome) -> None:
+        reply = None if plan.merged is None else plan.merged.call.reply
+        refusal = likeness_refusal(
+            enabled=self._settings.likeness.block_named_persons,
+            intent=None if reply is None else reply.intent,
+        )
+        if refusal is not None:
+            raise StageReviewError(refusal)
 
     def _user_references(
         self, run: _Run, kb_references: tuple[GenerationReferenceRecord, ...]

@@ -103,7 +103,7 @@ def _requested(envelope: PromptEnvelope, ledger: RequirementLedger) -> list[str]
         ledger,
         original=envelope,
         planner_settings=PLANNER,
-        gate=keyword_gate(retrieval_settings(keyword_scripts=("latin", "han", "cyrillic"))),
+        gate=keyword_gate(retrieval_settings()),
         max_keywords=8,
     )
     by_id = {item.id: item.text for item in ledger.requirements}

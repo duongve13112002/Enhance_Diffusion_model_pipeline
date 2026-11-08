@@ -51,7 +51,6 @@ def _run_merged_replan(
     source = ConceptSourceDouble((CAT,))
     step = MergedEditPlanner(
         service=service_for(transport, planning=fast_planning(), **FAST),
-        concepts=source,
         target=TARGET,
         leak_min_span_bytes=LEAK_SPAN,
         candidate_check="structured_only",
@@ -76,9 +75,9 @@ def test_the_loop_runs_with_the_merged_step_and_the_merged_call_is_made_once(
     outcome, transport, source = _run_merged_replan(tmp_path, auditor, check, 2)
 
     assert outcome.status is PreEditorStatus.AWAITING_REVIEW
-    # One merged call and one concept retrieval for the whole job, none per re-plan.
+    # One merged call for the whole job, with no pre-intent catalogue retrieval.
     assert transport.attempts == [PlannerAttemptKind.NORMAL]
-    assert source.calls == ["gate-job"]
+    assert source.calls == []
     # The loop ran its two re-plans through the auditor, each recorded and checked by SAM.
     assert auditor.calls == 1 and auditor.replan_calls == 2
     assert outcome.region_replan is not None

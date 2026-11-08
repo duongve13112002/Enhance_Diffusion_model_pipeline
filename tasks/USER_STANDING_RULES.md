@@ -33,3 +33,12 @@ S28 | A status-update request also refreshes tracked `tasks/STATUS.md` | memory 
 S29 | Wait for the user only on a truly important decision, else keep working | 2026-10-28 (verbatim: archive) | remembered only
 S30 | Prefer the ambitious, experiment-proven option over the safest; budgets, gates, S01 unchanged | decision 567 | remembered only
 S31 | No fix loops: root cause + full audit of the bug class BEFORE any fix; one complete fix; goal = both flows complete end to end | decision 568 | `brief_lint.py` (RCA section in fix briefs)
+
+## AUTO PROGRESS 2026-11-08T22:32:05+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lmf-queue):
+  - `## r3-afix-a1`
+  - `M tasks/USER_STANDING_RULES.md`
+  - `?? tasks/R3_AUDIT_FIX_A1_TASK.md`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lmf-queue\.tmp\audit-scan\t4-ctx.sh`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lmf-queue\.tmp\audit-scan\t4-class.md`
+- last assistant text: none recorded

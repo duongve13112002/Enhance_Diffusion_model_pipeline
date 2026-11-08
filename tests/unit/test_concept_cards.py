@@ -275,21 +275,19 @@ def content_of(**names: tuple[str, ...]) -> CardContent:
     )
 
 
-def test_folded_collision_rejects_both_claimants_and_keeps_own_keyword() -> None:
+def test_nfc_collision_rejects_both_claimants_and_keeps_own_keyword() -> None:
     keywords = {"pho_bo": "Phở bò", "pho_ga": "Phở gà", "cau_vang": "Cầu Vàng"}
     cards = {
-        # "Pho Bo" folds to the own keyword: kept. "Pho ga" folds to another keyword.
-        "pho_bo": content_of(vi=("Pho Bo", "Pho ga"), en=("Golden noodle",)),
-        # "golden noodle" is also claimed by another card: both lose it.
-        "cau_vang": content_of(en=("Golden Bridge", "Golden  NOODLE")),
+        "pho_bo": content_of(vi=("Phở bò", "Phở gà"), en=("Golden noodle",)),
+        "cau_vang": content_of(en=("Golden Bridge", "Golden noodle")),
     }
     result = reject_folded_collisions(cards, keywords)
-    assert result["pho_bo"][0].names_for("vi") == ("Pho Bo",)
+    assert result["pho_bo"][0].names_for("vi") == ("Phở bò",)
     assert result["pho_bo"][0].names_for("en") == ()
     assert result["cau_vang"][0].names_for("en") == ("Golden Bridge",)
     reasons = {(item.value, item.reason) for item in result["pho_bo"][1]}
     assert reasons == {
-        ("Pho ga", REJECT_FOLDED_COLLISION),
+        ("Phở gà", REJECT_FOLDED_COLLISION),
         ("Golden noodle", REJECT_FOLDED_COLLISION),
     }
 
@@ -390,7 +388,7 @@ def test_card_failure_names_the_first_language_without_a_name() -> None:
     assert card_failure(partial, card) == f"{FAIL_LANGUAGE_WITHOUT_NAME}:ja"
 
 
-def test_semantic_text_v4_adds_names_folded_copies_and_captions() -> None:
+def test_semantic_text_v4_keeps_nfc_names_without_diacritic_free_copies() -> None:
     card = settings()
     content = CardContent(
         names=tuple(
@@ -399,7 +397,7 @@ def test_semantic_text_v4_adds_names_folded_copies_and_captions() -> None:
         ),
         captions=("A bowl of pho.", "A bowl of pho."),
     )
-    assert folded_copies(content, card) == (("vi-folded", ("pho bo", "pho ha noi")),)
+    assert folded_copies(content, card) == (("vi-folded", ("Phở bò", "Phở Hà Nội")),)
     text = semantic_text_v4(
         "Phở bò\nDescription: noodle soup", content, settings=card, existing_names=["phở bò"]
     )
@@ -407,7 +405,6 @@ def test_semantic_text_v4_adds_names_folded_copies_and_captions() -> None:
         "Phở bò\nDescription: noodle soup\n"
         "Names (vi): Phở Hà Nội\n"
         "Names (en): Beef pho\n"
-        "Names (vi-folded): pho bo; pho ha noi\n"
         "Image: A bowl of pho."
     )
     # An already folded name gets no copy; no language means no folded line.

@@ -388,7 +388,6 @@ def sam_raw(provider: str = "claude", cap: int | None = 2, **sam: Any) -> dict[s
             "timeout_seconds": 60.0,
             "verbatim_languages": ["en"],
             "concept_timeout_seconds": 30.0,
-            "concept_copy_max_distance": 1,
             "concept_provider_id": provider,
             "concept_max_calls_per_job": cap,
             **sam,

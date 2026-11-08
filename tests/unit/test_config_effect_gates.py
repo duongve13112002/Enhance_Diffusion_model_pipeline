@@ -21,6 +21,7 @@ from pydantic import BaseModel, ValidationError
 
 from image_correction import qwen_client
 from image_correction.config import (
+    ConceptRetrievalClientSettings,
     ConfigurationError,
     CorrectionCloudBudgetSettings,
     CorrectionReferenceKnowledgeSettings,
@@ -36,7 +37,6 @@ from image_correction.config import (
     LocalEditorSettings,
     ManagedEmbeddingApiSettings,
     ManagedServiceApiSettings,
-    MergedConceptClientSettings,
     OcrApiSettings,
     OcrVlmSettings,
     OpenAIImagesEditorSettings,
@@ -233,7 +233,7 @@ def test_the_knowledge_client_gates_remote_endpoints(project_root: Path) -> None
 
 
 def test_the_concept_client_gates_remote_endpoints() -> None:
-    _client_gate(MergedConceptClientSettings, dict(CONCEPTS_CLIENT))
+    _client_gate(ConceptRetrievalClientSettings, dict(CONCEPTS_CLIENT))
 
 
 def test_the_dino_client_gates_remote_endpoints(project_root: Path) -> None:

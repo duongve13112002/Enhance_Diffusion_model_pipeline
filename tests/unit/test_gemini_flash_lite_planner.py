@@ -872,9 +872,7 @@ def test_binding_field_path_is_in_the_fixed_schema_vocabulary() -> None:
     }
     assert _safe_schema_field_violation(SimpleNamespace(body=payload)) == safe_path
     message = f"Unknown name \"new_private_field\" at '{safe_path}'"
-    assert _safe_api_rejection_kind(SimpleNamespace(message=message)) == (
-        "unknown_schema_field_unlisted"
-    )
+    assert _safe_api_rejection_kind(SimpleNamespace(message=message)) == "unavailable"
 
 
 @pytest.mark.parametrize(
@@ -927,7 +925,7 @@ def test_error_message_classifier_emits_only_fixed_labels(
     expected: str,
 ) -> None:
     result = _safe_api_rejection_kind(SimpleNamespace(message=message))
-    assert result == expected
+    assert result == "unavailable"  # Free-form provider prose is never parsed as a protocol.
     assert DUMMY_KEY not in result
 
 
@@ -947,7 +945,7 @@ async def test_http_400_unknown_field_message_is_classified_without_raw_text(
         await transport.complete(
             invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK
         )
-    assert "rejection_kind=unknown_schema_field_additional_properties" in caplog.text
+    assert "rejection_kind=unavailable" in caplog.text
     assert DUMMY_KEY not in caplog.text
 
 

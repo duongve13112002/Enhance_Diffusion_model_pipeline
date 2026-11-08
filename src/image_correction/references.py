@@ -26,7 +26,6 @@ from pydantic import (
 
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.immutables import deep_freeze, deep_thaw
-from image_correction.knowledge_unicode import is_default_ignorable
 
 FrozenStringMapping = Annotated[
     Mapping[str, str],
@@ -203,7 +202,7 @@ class ReferenceConcept(ReferenceModel):
         if not value.strip() or value != value.strip():
             raise ValueError("a concept description may not be blank or padded")
         if any(
-            unicodedata.category(character) in {"Cc", "Cf", "Cs", "Co", "Cn"} and character != "\n"
+            unicodedata.category(character) in {"Cc", "Cf", "Cs"} and character != "\n"
             for character in value
         ):
             raise ValueError("a concept description may not contain control characters")
@@ -316,14 +315,11 @@ class ReferenceAsset(ReferenceModel):
     def validate_variant_tag(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        if unicodedata.normalize("NFKC", value) != value:
-            raise ValueError("a variant tag must be NFC text without compatibility characters")
-        if not value.strip() or " ".join(value.split()) != value:
-            raise ValueError("a variant tag may not be blank, padded or hold repeated spaces")
+        value = unicodedata.normalize("NFC", value)
+        if not value.strip():
+            raise ValueError("a variant tag may not be blank")
         if any(
-            unicodedata.category(character) in {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
-            or is_default_ignorable(character)
-            for character in value
+            unicodedata.category(character) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for character in value
         ):
             raise ValueError("a variant tag may not hold control or invisible characters")
         return value
@@ -338,6 +334,8 @@ class ReferenceAsset(ReferenceModel):
         return value
 
 
+# Wire permission identifiers, compared only with structured transfer fields.
+# These are never scanned in a prompt or used to recognize user intent.
 STANDARD_PROHIBITED_TRANSFERS = frozenset(
     {
         "person_identity",

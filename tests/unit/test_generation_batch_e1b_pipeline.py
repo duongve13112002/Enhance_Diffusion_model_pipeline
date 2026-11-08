@@ -137,7 +137,6 @@ def place_job(
     configured = {
         "mode": "label",
         "reference_roles": (ReferenceRole.PLACEMENT_GUIDE,),
-        "landmark_names": ("Landmark 81",),
         **(place or {}),
     }
     settings = base.model_copy(
@@ -173,16 +172,17 @@ async def test_a_landmark_in_a_negative_requirement_is_not_named(tmp_path: Path)
     job = await run_place(tmp_path, STREET, STREET_ITEMS)
     document = job.record["place_identity"]
     assert document["label"] == "place_identity_unverified", job.record
-    assert (document["landmarks_named"], document["landmarks_denied"]) == (0, 1)
+    assert (document["landmarks_named"], document["landmarks_denied"]) == (0, 0)
+    assert document["reading_status"] == "unverified"
     assert "place_identity_unverified" in job.record["labels"]
 
 
 @pytest.mark.asyncio
-async def test_a_landmark_the_prompt_names_removes_the_label(tmp_path: Path) -> None:
+async def test_a_raw_landmark_name_cannot_replace_a_missing_model_field(tmp_path: Path) -> None:
     job = await run_place(tmp_path, NAMED, NAMED_ITEMS)
     document = job.record["place_identity"]
-    assert document["label"] is None and document["named_by"] == "prompt"
-    assert "labels" not in job.record
+    assert document["label"] == "place_identity_unverified" and document["named_by"] is None
+    assert "place_identity_unverified" in job.record["caps"]
 
 
 @pytest.mark.asyncio
@@ -192,7 +192,7 @@ async def test_an_unproven_negative_scope_keeps_the_label_on_a_mentioned_landmar
     job = await run_place(tmp_path, NAMED, NAMED_ITEMS, denied=None)
     document = job.record["place_identity"]
     assert document["label"] == "place_identity_unverified"
-    assert (document["landmarks_named"], document["landmarks_denied"]) == (0, 1)
+    assert (document["landmarks_named"], document["landmarks_denied"]) == (0, 0)
 
 
 @pytest.mark.asyncio
@@ -215,13 +215,13 @@ async def test_the_stage_is_asked_for_denied_texts_only_when_a_landmark_is_menti
 @pytest.mark.parametrize(
     ("kind", "label", "named_by"),
     [
-        ("landmark", None, "reference_kind"),
+        ("landmark", "place_identity_unverified", None),
         ("place", "place_identity_unverified", None),
         (None, "place_identity_unverified", None),
     ],
     ids=["landmark-kind", "place-kind", "no-kind"],
 )
-async def test_the_concept_kind_of_a_place_reference_decides_whether_the_place_is_named(
+async def test_reference_kind_cannot_supply_missing_model_identity(
     tmp_path: Path, kind: str | None, label: str | None, named_by: str | None
 ) -> None:
     job = await run_place(

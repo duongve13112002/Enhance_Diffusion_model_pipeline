@@ -242,7 +242,6 @@ IMPLEMENTATION_FILES = (
     "merged_vlm_service.py",
     # R3-CONCEPT-WIRING: the product concept source and the retrieval stack the gate and the
     # merged edit step import.
-    "concept_authority.py",
     "concept_catalog.py",
     "concept_model_pool.py",
     "concept_pool_binding.py",
@@ -261,7 +260,6 @@ IMPLEMENTATION_FILES = (
     "concept_window_stage.py",
     "diacritics_restoration.py",
     "diacritics_restorer_backend.py",
-    "merged_concept_source.py",
     "pool_member_resources.py",
     "qwen_reranker_artifacts.py",
     "qwen_reranker_backend.py",
@@ -369,7 +367,6 @@ IMPLEMENTATION_FILES = (
     "call_limits.py",
     "language_tag.py",
     "licence_provenance.py",
-    "likeness_block.py",
     "method_registry.py",
     "images_edit_endpoint.py",
     "images_edit_served_evidence.py",
@@ -388,7 +385,6 @@ IMPLEMENTATION_FILES = (
     "sqlite_driver.py",
     "knowledge_unicode.py",
     "unicode_folding.py",
-    "unicode_word_breaks.py",
     "linux_process_ownership.py",
     "llama_build.py",
     "local_editor.py",

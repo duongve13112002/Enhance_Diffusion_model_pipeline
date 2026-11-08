@@ -135,7 +135,7 @@ def test_generation_structural_subject_refusal_precedes_receipt_check(monkeypatc
 
     specs = [("q1", "hat", [Ref("a")])]
     built = built_bundle(specs)
-    keywords = tuple(replace(item, subject="bad <shape>") for item in keywords_for(specs))
+    keywords = tuple(replace(item, subject="bad\x00shape") for item in keywords_for(specs))
 
     def must_not_reach_receipt(*args, **kwargs):
         raise AssertionError("receipt check preceded structural subject validation")

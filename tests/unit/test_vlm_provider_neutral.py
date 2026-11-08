@@ -71,6 +71,7 @@ from image_correction.vlm_providers import (
     provider_entry,
     provider_from_registry,
 )
+from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.qualification_migration import (
     without_fixture_plan,
@@ -455,7 +456,15 @@ PINNED_OVERLAY_SHA256 = {
 def test_a_pinned_overlay_file_is_byte_identical_to_the_one_the_run_used(name: str) -> None:
     data = (ROOT / f"configs/overlays/{name}.example.yaml").read_bytes()
     assert b"\r" not in data
-    assert hashlib.sha256(data).hexdigest() == PINNED_OVERLAY_SHA256[name]
+    if name == "merged-concepts":
+        # Approved retirement of the pre-intent client; the archived run pin stays unchanged.
+        assert hashlib.sha256(data).hexdigest() == (
+            "17e3e719ca61433059edffb1385a16d1d9d439ef75806228b9f5c7cc96695b45"
+        )
+        assert yaml.safe_load(data) == {"merged_vlm": {"mode": "on"}}
+        assert hashlib.sha256(data).hexdigest() != PINNED_OVERLAY_SHA256[name]
+    else:
+        assert hashlib.sha256(data).hexdigest() == PINNED_OVERLAY_SHA256[name]
 
 
 def test_the_pinned_overlays_still_spell_claude_api_and_the_loader_resolves_it() -> None:
@@ -856,7 +865,7 @@ def _revert_decision_540(payload: dict[str, Any]) -> None:
 PIPELINE_OFF = ("dev+bare", "dev+arm412", "linux-h200+bare", "linux-h200+arm412")
 
 
-MERGED_DIGESTS = {
+_DECLARED_PRE_A1_MERGED_DIGESTS = {
     "dev+bare": "c8f1d4ee810dd5845b283539fd02d9fcf8228d4d2d638abf907ee01888a405ae",
     "dev+arm412": "2611e4ba1b26b8a97433dc797572d77b1686f0872004e3aaf1494ec392ec358e",
     "dev+base439": "d714b37573456d6b05f29849d7ee3c09d44c238fb1ec5b0d80cfe2fe1dee1df5",
@@ -867,16 +876,17 @@ MERGED_DIGESTS = {
     "linux-h200+arm412": "07c48e8510dd7f754c9df7459db8b01bca5ccb2646d95857759960130f69be27",
 }
 
+_A1_COMPOSITION_IDENTITIES = json.loads(
+    (ROOT / "tests/fixtures/audit_a1_profile_identity.json").read_text(encoding="utf-8")
+)["compositions"]
+MERGED_DIGESTS = {key: row["current"] for key, row in _A1_COMPOSITION_IDENTITIES.items()}
+
 
 def composition(key: str) -> RuntimeSettings:
     profile, names = COMPOSITIONS[key]
     raw = yaml.safe_load((ROOT / f"configs/{profile}.yaml").read_text(encoding="utf-8"))
     for name in names:
         raw = merged(raw, overlay_raw(name))
-        if name == "merged-concepts" and profile == "linux-h200":
-            # The concepts overlay carries the 8 GB retrieval deadline; the H200 profile's
-            # planning deadline is tighter (as in test_claude_arm_config).
-            raw["merged_vlm"]["concepts"]["retrieval_seconds"] = 20.0
     if key not in PIPELINE_OFF:
         raw["generation_pipeline"]["enabled"] = True
         raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (
@@ -933,11 +943,16 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
 ) -> None:
     settings = composition(key)
     assert runtime_config_sha256(SimpleNamespace(settings=settings)) == MERGED_DIGESTS[key]
-    prior = without_store_transfer_reader(runtime_settings_identity_payload(settings))
+    restored = retired_a1_payload(runtime_settings_identity_payload(settings))
+    assert canonical_sha256(restored) == _A1_COMPOSITION_IDENTITIES[key]["baseline_serialization"]
+    assert (
+        _DECLARED_PRE_A1_MERGED_DIGESTS[key] == (_A1_COMPOSITION_IDENTITIES[key]["declared_pre_a1"])
+    )
+    prior = without_store_transfer_reader(restored)
     assert canonical_sha256(prior) == _PRE_TRANSFER_MERGED_DIGESTS[key]
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(retired_a1_payload(runtime_settings_identity_payload(settings)))
     # T-FOLD-RISKS (decision 562): the fold check (off) is the very last leaf; deleting it
     # reproduces the pins of the tree before the fold-risks merge.
     planner = payload.get("requirement_planner")

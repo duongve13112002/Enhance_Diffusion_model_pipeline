@@ -81,6 +81,8 @@ def gemini_settings(**changes: Any) -> VisualVerifierSettings:
         "protocol": "observation_first_v1",
         "timeout_seconds": 60.0,
         "max_images": 2,
+        "max_response_bytes": 262_144,
+        "max_prompt_bytes": 262_144,
     }
     return VisualVerifierSettings(**{**values, **changes})
 

@@ -29,7 +29,6 @@ from tests.unit.test_generation_reference_verification import (
 from tests.unit.test_generation_retrieval import Service, _client, _retrieve, retrieval_settings
 from tests.unit.test_generation_untrusted_keywords import (
     PHO,
-    SCRIPTS,
     ledger_for,
     plan_of,
     settings_with,
@@ -51,7 +50,6 @@ def _scenario() -> tuple[Any, Any, Any, Any]:
         config=retrieval_settings(
             per_keyword_max_references=1,
             total_reference_limit=6,
-            keyword_scripts=SCRIPTS,
             untrusted_ledger=chosen.untrusted_ledger.model_dump(mode="json"),
         ),
     )

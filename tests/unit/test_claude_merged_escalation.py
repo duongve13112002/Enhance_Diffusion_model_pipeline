@@ -524,7 +524,6 @@ def _rendered() -> Any:
         max_prompt_tokens=512,
         plan_required=True,
         limits=MergedVlmLimits(8, 600, 160),
-        max_atomic_excerpt_units=4,
         source_image=None,
     )
     return render_merged_request(request_)

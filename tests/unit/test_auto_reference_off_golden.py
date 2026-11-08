@@ -108,6 +108,7 @@ tasks/R3_KB_IMPORT_TASK.md).
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -119,6 +120,7 @@ from image_correction.reviewed_authorizations import (
     runtime_config_sha256,
     runtime_settings_identity_payload,
 )
+from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.qualification_migration import (
     without_fixture_plan,
     without_store_transfer_reader,
@@ -762,7 +764,7 @@ def _sha256(text: str) -> str:
 
 # T-LMF-TRANSFER-STAMP: only the required transfer_reader block moves these eight pins.
 # Each previous digest is reconstructed below; historical and gate witnesses stay checked.
-EXPECTED_PROFILE_DIGESTS = {
+_DECLARED_PRE_A1_PROFILE_DIGESTS = {
     **_PRE_TRANSFER_PROFILE_DIGESTS,
     "configs/dev.yaml": "c8f1d4ee810dd5845b283539fd02d9fcf8228d4d2d638abf907ee01888a405ae",
     "configs/linux-h200.yaml": "53490dc2b3ed079b0ec19afb1da9be465d84325ab1288d4e3ce49aa464820a13",
@@ -787,6 +789,15 @@ EXPECTED_PROFILE_DIGESTS = {
 }
 
 
+# A1 retirement changes current configuration identity only. The declared pre-A1 table above
+# remains frozen; six of its pins already disagreed with 1636b5f1. Independent baseline-source
+# parsing proved the actual rollback identities recorded here (baseline-pins-4, task evidence).
+_A1_IDENTITIES = json.loads(
+    (ROOT / "tests/fixtures/audit_a1_profile_identity.json").read_text(encoding="utf-8")
+)["profiles"]
+EXPECTED_PROFILE_DIGESTS = {name: row["current"] for name, row in _A1_IDENTITIES.items()}
+
+
 @pytest.mark.parametrize("profile", sorted(EXPECTED_PROFILE_DIGESTS))
 def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) -> None:
     resolved = load_runtime_settings(profile, ROOT)
@@ -797,7 +808,12 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert correction.references.synthesize_absent_add is False
     assert correction.references.synthesize_mismatch_edits is False
     assert runtime_config_sha256(resolved) == EXPECTED_PROFILE_DIGESTS[profile]
-    prior = without_store_transfer_reader(runtime_settings_identity_payload(resolved.settings))
+    restored = retired_a1_payload(runtime_settings_identity_payload(resolved.settings))
+    assert (
+        hashlib.sha256(_canonical_json(restored)).hexdigest() == _A1_IDENTITIES[profile]["baseline"]
+    )
+    assert _DECLARED_PRE_A1_PROFILE_DIGESTS[profile] == _A1_IDENTITIES[profile]["declared_pre_a1"]
+    prior = without_store_transfer_reader(restored)
     assert (
         hashlib.sha256(_canonical_json(prior)).hexdigest() == _PRE_TRANSFER_PROFILE_DIGESTS[profile]
     )
@@ -816,7 +832,7 @@ UNTRUSTED_BLOCK_PREVIOUS = {
 @pytest.mark.parametrize("profile", sorted(UNTRUSTED_BLOCK_PREVIOUS))
 def test_the_untrusted_ledger_block_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(retired_a1_payload(runtime_settings_identity_payload(settings)))
     assert payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]["mode"] == "on"
     del payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]
     # T-SCHEMA-DIAG (decision 551) and T-AUDIT-NEUTRAL (decision 555): these pins predate the
@@ -865,7 +881,7 @@ CAPTURE_LEAF_PREVIOUS = {
 @pytest.mark.parametrize("profile", sorted(CAPTURE_LEAF_PREVIOUS))
 def test_the_schema_failure_capture_leaf_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(retired_a1_payload(runtime_settings_identity_payload(settings)))
     assert payload["requirement_planner"]["schema_failure_capture"] == {
         "enabled": False,
         "directory": "./runs/planner-schema-failures",
@@ -883,7 +899,7 @@ def test_the_schema_failure_capture_leaf_alone_moved_the_pinned_digest(profile: 
 @pytest.mark.parametrize("profile", sorted(AUDIT_LEAVES_PREVIOUS))
 def test_the_audit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(retired_a1_payload(runtime_settings_identity_payload(settings)))
     planner = payload["requirement_planner"]
     assert planner["audit_provider_id"] == "local"
     assert planner["audit_failure_capture"] == {
@@ -903,7 +919,7 @@ def test_the_audit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
 @pytest.mark.parametrize("profile", sorted(ENHANCEMENT_PROVIDER_PREVIOUS))
 def test_the_enhancement_provider_leaf_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(retired_a1_payload(runtime_settings_identity_payload(settings)))
     assert payload["vlm"]["enhancement"]["provider_id"] == "local"
     del payload["vlm"]["enhancement"]["provider_id"]
     _drop_limit_leaves(payload)
@@ -915,7 +931,7 @@ def test_the_enhancement_provider_leaf_alone_moved_the_pinned_digest(profile: st
 @pytest.mark.parametrize("profile", sorted(LIMIT_LEAVES_PREVIOUS))
 def test_the_limit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(retired_a1_payload(runtime_settings_identity_payload(settings)))
     assert payload["vlm"]["enhancement"]["gemini_max_calls_per_job"] is None
     references = payload["correction"].get("references")
     assert references is None or references["judge_max_calls_per_job"] is None
@@ -928,7 +944,7 @@ def test_the_limit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
 @pytest.mark.parametrize("profile", sorted(GAPS_1B_PREVIOUS))
 def test_the_gaps_1b_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(retired_a1_payload(runtime_settings_identity_payload(settings)))
     verification = payload["generation_pipeline"]["retrieval"]["reference_verification"]
     assert verification["provider_id"] == "local"
     assert verification["max_calls_per_job"] is None
@@ -955,7 +971,7 @@ PROMPT_TEXT_HOLD_PREVIOUS = {
 @pytest.mark.parametrize("profile", sorted(PROMPT_TEXT_HOLD_PREVIOUS))
 def test_the_prompt_text_hold_keys_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(retired_a1_payload(runtime_settings_identity_payload(settings)))
     _drop_prompt_text_hold(payload)
     del payload["requirement_planner"]["edit_fold_check"]
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
@@ -996,7 +1012,7 @@ FOLD_CHECK_PREVIOUS = {
 @pytest.mark.parametrize("profile", sorted(FOLD_CHECK_PREVIOUS))
 def test_the_fold_check_leaf_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(retired_a1_payload(runtime_settings_identity_payload(settings)))
     assert payload["requirement_planner"]["edit_fold_check"] == {
         "mode": "off",
         "timeout_seconds": 60.0,

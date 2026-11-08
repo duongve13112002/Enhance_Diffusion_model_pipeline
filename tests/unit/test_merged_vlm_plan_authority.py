@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
@@ -37,7 +38,6 @@ from tests.unit.merged_vlm_service_doubles import (
     EDIT_PROMPT,
     FAST,
     GEN_PROMPT,
-    PLANNING,
     TAG_PROMPT,
     TransportDouble,
     fast_planning,
@@ -61,8 +61,9 @@ def _run(coro: Any) -> Any:
 
 def _plan(*requirements: tuple[int, str], non_visual: tuple[tuple[int, str], ...] = ()) -> dict:
     return {
+        "coverage_complete": True,
         "requirements": [
-            {"segment": segment, "excerpt": excerpt, "kind": "entity"}
+            {"atomic": True, "segment": segment, "excerpt": excerpt, "kind": "entity"}
             for segment, excerpt in requirements
         ],
         "non_visual": [{"segment": s, "excerpt": e} for s, e in non_visual],
@@ -116,11 +117,13 @@ def test_plan_with_phantom_excerpt_fails_closed_with_plan_untrusted() -> None:
     assert all("bún bò" not in item.source.excerpt for item in outcome.ledger.requirements)
 
 
-def test_plan_failing_coverage_threshold_fails_closed() -> None:
-    outcome = _serve(LONG_PROMPT, _plan((0, "red cat")))
+def test_model_declared_incomplete_coverage_fails_closed() -> None:
+    plan = _plan((0, "red cat"))
+    plan["coverage_complete"] = False
+    outcome = _serve(LONG_PROMPT, plan)
 
     _assert_failed_closed(outcome)
-    assert outcome.attempts[-1].uncovered_word_segment_count >= 1
+    assert outcome.ledger.model_coverage_complete is not True
 
 
 def test_the_same_prompt_with_a_covering_plan_is_trusted() -> None:
@@ -170,10 +173,17 @@ def test_plan_required_missing_plan_key_fails_closed_with_the_plan_code(
 def test_a_plan_the_planner_model_refuses_keeps_its_fixed_schema_codes_as_evidence() -> None:
     # Decision 547: the merged reply's plan_invalid is a schema failure whose code is evidence.
     bound = {
+        "coverage_complete": True,
         "requirements": [
-            {"segment": 0, "excerpt": "red cat", "kind": "entity"},
-            {"segment": 0, "excerpt": "a", "kind": "identity"},
-            {"segment": 0, "excerpt": "sitting", "kind": "event", "depends_on": [1]},
+            {"atomic": True, "segment": 0, "excerpt": "red cat", "kind": "entity"},
+            {"atomic": True, "segment": 0, "excerpt": "a", "kind": "identity"},
+            {
+                "atomic": True,
+                "segment": 0,
+                "excerpt": "sitting",
+                "kind": "event",
+                "depends_on": [1],
+            },
         ],
         "non_visual": [],
     }
@@ -191,12 +201,10 @@ def test_a_plan_the_planner_model_refuses_keeps_its_fixed_schema_codes_as_eviden
     assert attempt.schema_error_locations
 
 
-def test_structured_trusted_shortcut_discards_model_plan_and_preserves_trusted_ledger() -> None:
-    standing = build_structured_requirement_ledger(
-        tags(), None, max_atomic_excerpt_units=PLANNING.max_atomic_excerpt_units
-    )
-    assert standing.status is LedgerStatus.COMPLETE
-    transport = TransportDouble(default=MergedVlmDouble.malformed(GOLD, "plan_unexpected"))
+def test_structured_prompt_requires_the_model_plan_and_cannot_shortcut_authority() -> None:
+    standing = build_structured_requirement_ledger(tags(), None)
+    assert standing.status is not LedgerStatus.COMPLETE
+    transport = TransportDouble(default=MergedVlmDouble.malformed(GOLD, "plan_missing"))
     service = service_for(transport, planning=fast_planning(), **FAST)
 
     refused = _run(service.run(step_for(TAG_PROMPT, original=tags())))
@@ -206,12 +214,10 @@ def test_structured_trusted_shortcut_discards_model_plan_and_preserves_trusted_l
         )
     )
 
-    # A plan nobody asked for is a malformed reply; the standing ledger is the structured one.
-    assert refused.failure == "plan_unexpected" and refused.reply is None
-    assert refused.ledger.sha256 == standing.sha256
-    assert refused.plan_requested is False and refused.ledger_trusted
-    assert accepted.failure is None and accepted.ledger.sha256 == standing.sha256
-    assert accepted.plan_requested is False
+    assert refused.failure == "plan_missing" and refused.reply is None
+    assert refused.plan_requested and not refused.ledger_trusted
+    assert accepted.failure is None and accepted.ledger_trusted
+    assert accepted.plan_requested
 
 
 # ----------------------------------------------------------------------------- stale plan
@@ -290,7 +296,10 @@ def plans(draw: st.DrawFn) -> tuple[str, dict[str, Any]]:
     items = draw(st.lists(requirement, min_size=0, max_size=6))
     hidden = draw(st.lists(st.tuples(st.integers(-1, 3), excerpt), max_size=3))
     return text, {
-        "requirements": [{"segment": s, "excerpt": e, "kind": "entity"} for s, e in items],
+        "coverage_complete": True,
+        "requirements": [
+            {"atomic": True, "segment": s, "excerpt": e, "kind": "entity"} for s, e in items
+        ],
         "non_visual": [{"segment": s, "excerpt": e} for s, e in hidden],
     }
 
@@ -302,7 +311,7 @@ def test_plan_authority_is_strictly_gated_by_the_trusted_predicate(
 ) -> None:
     text, raw = case
     try:
-        payload = RequirementPlannerPayload.model_validate(raw)
+        payload = RequirementPlannerPayload.model_validate({"contract_version": "3", **raw})
     except ValueError:
         return  # the contract parser already refused it; nothing can be bound
     original = natural(text)
@@ -317,14 +326,14 @@ def test_plan_authority_is_strictly_gated_by_the_trusted_predicate(
         attempt=PlannerAttemptKind.NORMAL,
         response_sha256="0" * 64,
         previous_attempts=(),
-        max_atomic_excerpt_units=PLANNING.max_atomic_excerpt_units,
-        min_blocking_uncovered_run_units=PLANNING.min_blocking_uncovered_run_units,
-        max_uncovered_unit_fraction=PLANNING.max_uncovered_unit_fraction,
         order_check=None,
     )
 
     # Independent oracle: a plan with no excerpt that occurs in the prompt anchors nothing.
-    anchored = any(entry["excerpt"] in text for entry in raw["requirements"])
+    anchored = any(
+        unicodedata.normalize("NFC", entry["excerpt"]) in unicodedata.normalize("NFC", text)
+        for entry in raw["requirements"]
+    )
     if not anchored:
         assert not binding.trusted
     if not binding.trusted:

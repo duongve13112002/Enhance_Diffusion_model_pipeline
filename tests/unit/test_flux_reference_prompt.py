@@ -33,7 +33,6 @@ from image_correction.editor_contracts import (
     RequirementDisposition,
 )
 from image_correction.flux2_editor import (
-    FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS,
     require_prompts_within_encoder_limit,
 )
 from image_correction.flux_reference_prompt import (
@@ -45,6 +44,8 @@ from image_correction.local_editor import LocalEditorError
 from image_correction.openai_images_editor import openai_images_capabilities_from_config
 from image_correction.reference_prompt_compiler import prompt_image_indexes
 
+# Test-only budget of the historical 512-token fixtures.
+FIXTURE_PROMPT_LIMIT = 512
 # The operator prompt of the WP12-B2 three-reference run that V06 refused at 622 tokens.
 LIVE_PROMPT = "Paint the mug cobalt blue."
 _IDENTIFIER_FRAGMENTS = ("reference-", "requirement-", "edit-", "region-", "preserve-", "plan-")
@@ -223,14 +224,14 @@ def test_a_long_compact_prompt_fails_closed_instead_of_truncating() -> None:
     request = _http_reference_request()
     compact = compile_flux_reference_instruction(request)
     words = len(compact.split()) + FAKE_TEMPLATE_WORDS
-    assert words <= FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS
-    require_prompts_within_encoder_limit(pipeline, [compact])
-    long_text = " ".join(["cobalt"] * FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS)
+    assert words <= FIXTURE_PROMPT_LIMIT
+    require_prompts_within_encoder_limit(pipeline, [compact], limit=FIXTURE_PROMPT_LIMIT)
+    long_text = " ".join(["cobalt"] * FIXTURE_PROMPT_LIMIT)
     inflated = compile_flux_reference_instruction(_with_requirement_text(request, long_text))
     # The whole reviewed text is kept; the projection never cuts it.
     assert long_text in inflated
     with pytest.raises(LocalEditorError) as caught:
-        require_prompts_within_encoder_limit(pipeline, [inflated])
+        require_prompts_within_encoder_limit(pipeline, [inflated], limit=FIXTURE_PROMPT_LIMIT)
     assert caught.value.code == "prompt_too_long"
 
 
@@ -270,23 +271,25 @@ def test_three_reference_compact_prompt_fits_the_pinned_encoder() -> None:
             "compact": _templated_count(tokenizer, compact),
             "v06": _templated_count(tokenizer, v06),
         }
-        assert counts[name]["compact"] <= FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS, counts
-        require_prompts_within_encoder_limit(pipeline, [compact])
+        assert counts[name]["compact"] <= FIXTURE_PROMPT_LIMIT, counts
+        require_prompts_within_encoder_limit(pipeline, [compact], limit=FIXTURE_PROMPT_LIMIT)
     # The V06 text of the exact private HTTP request is what WP12-B2 refused (622 tokens).
-    assert counts["private_http"]["v06"] > FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS, counts
+    assert counts["private_http"]["v06"] > FIXTURE_PROMPT_LIMIT, counts
     with pytest.raises(LocalEditorError) as caught:
         require_prompts_within_encoder_limit(
-            pipeline, [compile_edit_instruction(_http_reference_request(3)).text]
+            pipeline,
+            [compile_edit_instruction(_http_reference_request(3)).text],
+            limit=FIXTURE_PROMPT_LIMIT,
         )
     assert caught.value.code == "prompt_too_long"
     # A reviewed text too long for the encoder fails closed with the exact count.
-    long_text = " ".join(["cobalt"] * FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS)
+    long_text = " ".join(["cobalt"] * FIXTURE_PROMPT_LIMIT)
     inflated = compile_flux_reference_instruction(
         _with_requirement_text(_http_reference_request(3), long_text)
     )
-    assert _templated_count(tokenizer, inflated) > FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS
+    assert _templated_count(tokenizer, inflated) > FIXTURE_PROMPT_LIMIT
     with pytest.raises(LocalEditorError) as caught:
-        require_prompts_within_encoder_limit(pipeline, [inflated])
+        require_prompts_within_encoder_limit(pipeline, [inflated], limit=FIXTURE_PROMPT_LIMIT)
     assert caught.value.code == "prompt_too_long"
     # Fewer references only shorten the compact text.
     shorter = [
