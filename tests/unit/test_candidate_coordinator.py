@@ -455,7 +455,10 @@ async def test_candidate_editor_prompt_evidence_binds_the_sent_request(
         ({"support_timeout_seconds": 5.0}, "fit inside"),
         ({"max_editor_logical_calls": 2}, "cloud editor logical-call count 2 is not supported"),
         ({"max_editor_logical_calls": 0}, "positive integer"),
-        ({"max_safe_transport_attempts": 0}, "transport-attempt count"),
+        (
+            {"reference_manifest_required": False, "max_safe_transport_attempts": 0},
+            "transport-attempt count",
+        ),
         ({"retry_ambiguous_outcomes": True}, "cannot be retried"),
         ({"gpu_ids": (0, 0)}, "GPU identities"),
         ({"gpu_ids": (-1,)}, "GPU identities"),

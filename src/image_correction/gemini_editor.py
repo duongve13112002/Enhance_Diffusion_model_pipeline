@@ -55,6 +55,7 @@ from image_correction.editor_contracts import (
     PreservationMode,
     RawCandidateProvenance,
     ReferenceSupport,
+    reference_input_manifest,
 )
 from image_correction.gemini_call_ledger import (
     GEMINI_CALL_LIMIT_STORAGE_BOUND,
@@ -107,6 +108,7 @@ class GeminiEditorSettings(BaseModel):
     # Artifact-bound: a reviewed image model (``GEMINI_REVIEWED_MODELS``); the profile's
     # ``gemini.approved_models`` is enforced on the runtime settings before this is built.
     model_id: StrictStr
+    reference_manifest_required: StrictBool
     secret_path: str = Field(min_length=1, max_length=512)
     thinking_level: Literal["minimal", "high"]
     # Model-bound: must be an output size the reviewed model documents.
@@ -292,6 +294,11 @@ class GeminiEditorPreflight:
             return "gemini_input_image_limit_exceeded"
         if request.capabilities.model_id != self._settings.model_id:
             return "gemini_model_mismatch"
+        if (
+            request.capabilities.reference_manifest_required
+            != self._settings.reference_manifest_required
+        ):
+            return "gemini_manifest_profile_mismatch"
         if request.capabilities.mask_transport is not request.selected_mask_transport:
             return "gemini_mask_profile_mismatch"
         if request.selected_mask_transport is MaskTransport.VISUAL_HINT:
@@ -626,6 +633,11 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
             raw_candidate_sha256=digest,
             raw_candidate_byte_count=len(candidate_bytes),
             raw_candidate_retained=True,
+            reference_inputs=(
+                reference_input_manifest(request)
+                if self._settings.reference_manifest_required
+                else ()
+            ),
         )
         return EditorResult(
             request_id=request.request_id,
@@ -855,6 +867,7 @@ def gemini_adapter_settings_from_runtime(resolved: object) -> GeminiEditorSettin
         timeout_seconds=configured.request_timeout_seconds,
         max_concurrency=configured.max_concurrent_requests,
         max_reference_images=configured.max_reference_images,
+        reference_manifest_required=configured.reference_manifest_required,
         max_input_image_bytes=configured.max_image_bytes,
         max_candidate_bytes=configured.max_output_bytes,
         max_output_pixels=configured.max_output_pixels,
@@ -937,6 +950,7 @@ def gemini_editor_capabilities_from_settings(
         ),
         max_concurrent_requests=2 if concurrency_evidence is not None else 1,
         raw_candidate_output=True,
+        reference_manifest_required=settings.reference_manifest_required,
         concurrency_evidence=concurrency_evidence,
     )
 

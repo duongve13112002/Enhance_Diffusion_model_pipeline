@@ -283,7 +283,7 @@ def test_generation_limits_above_the_former_ceilings_are_profile_values() -> Non
     assert store(idempotency_ttl_seconds=31_536_001).idempotency_ttl_seconds == 31_536_001
     assert store(retention_seconds=big).retention_seconds == big
     assert store(max_recovery_jobs=100_001).max_recovery_jobs == 100_001
-    assert store(max_resumes_per_job=101).max_resumes_per_job == 101
+    assert store(max_resumes_per_job=101, max_resumes_bound=101).max_resumes_per_job == 101
     assert admission(max_queue_jobs=4_097).max_queue_jobs == 4_097
     assert admission(max_prompt_characters=65_537).max_prompt_characters == 65_537
     assert admission(prompt_text_hold_entries=10**9).prompt_text_hold_entries == 10**9

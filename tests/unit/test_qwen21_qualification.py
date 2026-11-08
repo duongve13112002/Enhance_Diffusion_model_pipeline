@@ -888,7 +888,9 @@ def test_prompt_rejection_proof_requires_a_pre_compute_token_rejection(
     project_tmp: Path, qwen_resolved: Any
 ) -> None:
     local = qwen_resolved.settings.editor.local
-    capabilities = q._base_capabilities(QWEN_IDENTITY, "c" * 64, 0, False)
+    capabilities = q._base_capabilities(
+        QWEN_IDENTITY, "c" * 64, 0, False, reference_manifest_required=True
+    )
     source = _png((40, 80, 120))
     size = ImageSize(width=1024, height=1024)
     adapter = FakeAdapter(project_tmp)
@@ -934,10 +936,17 @@ def test_resource_sampler_ends_on_its_deadline(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_request_builder_and_capabilities_are_maskless() -> None:
-    capabilities = q._base_capabilities(QWEN_IDENTITY, "a" * 64, 2, True)
+    capabilities = q._base_capabilities(
+        QWEN_IDENTITY, "a" * 64, 2, True, reference_manifest_required=True
+    )
     assert capabilities.max_reference_images == 2
     assert capabilities.reference_support.value == "multiple"
-    assert q._base_capabilities(QWEN_IDENTITY, "a" * 64, 2, False).max_reference_images == 0
+    assert (
+        q._base_capabilities(
+            QWEN_IDENTITY, "a" * 64, 2, False, reference_manifest_required=True
+        ).max_reference_images
+        == 0
+    )
     reference = _png((0, 0, 200), size=64)
     request = q.qwen21_request(
         "qwen-ref",
@@ -959,7 +968,7 @@ def test_request_builder_and_capabilities_are_maskless() -> None:
         "qwen-plain",
         _png((1, 2, 3), size=64),
         ImageSize(width=64, height=64),
-        q._base_capabilities(QWEN_IDENTITY, "a" * 64, 0, False),
+        q._base_capabilities(QWEN_IDENTITY, "a" * 64, 0, False, reference_manifest_required=True),
         prompt="Paint it.",
         seed=0,
         requirement_texts=("First.", "Second."),
@@ -1074,7 +1083,9 @@ def test_position_budgets_counts_with_the_real_admission_backend(
         reference_soft_limit=2,
         max_total_reference_pixels=2 * 64 * 32,
     )
-    capabilities = q._base_capabilities(QWEN_IDENTITY, "a" * 64, 2, True)
+    capabilities = q._base_capabilities(
+        QWEN_IDENTITY, "a" * 64, 2, True, reference_manifest_required=True
+    )
     source = _png((1, 2, 3), size=64)
     plain = q.qwen21_request(
         "qwen-plain",
@@ -1334,7 +1345,9 @@ def _capability_client(
 def test_wrong_capability_probe_requires_a_pre_admission_422(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    capabilities = q._base_capabilities(QWEN_IDENTITY, "c" * 64, 0, False)
+    capabilities = q._base_capabilities(
+        QWEN_IDENTITY, "c" * 64, 0, False, reference_manifest_required=True
+    )
     request = q.qwen21_request(
         "qwen-http-a",
         _png((40, 80, 120), size=256),

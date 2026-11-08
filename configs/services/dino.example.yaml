@@ -1,4 +1,8 @@
 # PM decision pending user review: DINOv2-small, one CUDA worker.
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: '0.5'
 profile: dino_standalone_example
 verification:

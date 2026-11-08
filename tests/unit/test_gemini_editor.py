@@ -119,6 +119,7 @@ def capabilities() -> EditorCapabilities:
         runtime_revision="google-genai-2.23.0",
     )
     return EditorCapabilities(
+        reference_manifest_required=False,
         capability_id="gemini-capability",
         backend_id="gemini-interactions",
         provider_id="gemini",
@@ -390,6 +391,7 @@ async def test_settlement_failure_cannot_return_a_successful_candidate_or_retry(
     ledger = FailingSettlementLedger(
         _LEDGER_ROOT.get(),
         _LEDGER_PATH.get(),
+        busy_timeout_ms=5000,
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
@@ -421,6 +423,7 @@ async def test_pre_dispatch_rights_expiry_after_claim_charges_without_provider_s
     ledger = ExpiringLedger(
         _LEDGER_ROOT.get(),
         _LEDGER_PATH.get(),
+        busy_timeout_ms=5000,
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
@@ -602,6 +605,7 @@ async def test_cancellation_waits_for_ledger_settlement_without_second_send() ->
     ledger = SlowSettlementLedger(
         _LEDGER_ROOT.get(),
         _LEDGER_PATH.get(),
+        busy_timeout_ms=5000,
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
@@ -688,11 +692,24 @@ async def test_nextgen_bridge_observes_exactly_one_transport_attempt() -> None:
 
 
 @pytest.mark.asyncio
-async def test_request_order_config_raw_output_and_client_cleanup() -> None:
+@pytest.mark.parametrize("manifest_required", [False, True])
+async def test_request_order_config_raw_output_and_client_cleanup(manifest_required) -> None:
+    from image_correction.editor_contracts import reference_input_manifest
+
     request = edit_request()
+    request = request.model_copy(
+        update={
+            "capabilities": request.capabilities.model_copy(
+                update={"reference_manifest_required": manifest_required}
+            )
+        }
+    )
     compiled = compile_gemini_instruction(request)
     interactions_client = FakeInteractions(interaction())
-    instance, factory, loader, ledger = adapter(interactions_client)
+    instance, factory, loader, ledger = adapter(
+        interactions_client,
+        settings=make_gemini_editor_settings(reference_manifest_required=manifest_required),
+    )
 
     result = await instance.edit(request, compiled)
 
@@ -702,6 +719,9 @@ async def test_request_order_config_raw_output_and_client_cleanup() -> None:
     assert result.candidate.descriptor.media_type is ImageMediaType.JPEG
     assert result.provenance is not None
     assert result.provenance.client_postprocessing == "none"
+    assert result.provenance.reference_inputs == (
+        reference_input_manifest(request) if manifest_required else ()
+    )
     assert loader.calls == 1 and await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
     assert factory.keys == [DUMMY_KEY]
     assert all(client.closed and client.aio.closed for client in factory.clients)
@@ -940,6 +960,7 @@ async def test_instruction_only_profile_omits_guide_and_keeps_source_reference_o
         runtime_revision="google-genai-2.23.0",
     )
     instruction_capabilities = EditorCapabilities(
+        reference_manifest_required=False,
         capability_id="gemini-instruction-capability",
         backend_id="gemini-interactions",
         provider_id="gemini",

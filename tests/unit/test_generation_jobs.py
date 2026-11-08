@@ -397,7 +397,7 @@ def test_a_purge_time_set_at_write_is_honoured(tmp_path: Path) -> None:
 
 
 def test_store_paths_outside_the_project_root_are_refused(tmp_path: Path) -> None:
-    limits = GenerationStoreLimits(5_000, 60, 60, 10, "fail", 2)
+    limits = GenerationStoreLimits(5_000, 60, 60, 10, "fail", 2, max_resumes_bound=10)
     root = tmp_path / "root"
     root.mkdir()
     outside = tmp_path / "outside"
@@ -434,12 +434,17 @@ def test_store_paths_outside_the_project_root_are_refused(tmp_path: Path) -> Non
 )
 def test_invalid_store_limits_are_refused(values: tuple[Any, ...]) -> None:
     with pytest.raises(ValueError, match="limits"):
-        GenerationStoreLimits(*values)
+        GenerationStoreLimits(*values, max_resumes_bound=10)
 
 
 def test_resume_limit_has_no_source_ceiling() -> None:
     # A value above the former safety bound of 10 is a profile choice (decision 315).
-    assert GenerationStoreLimits(5_000, 60, 60, 10, "resume", 25).max_resumes_per_job == 25
+    assert (
+        GenerationStoreLimits(
+            5_000, 60, 60, 10, "resume", 25, max_resumes_bound=25
+        ).max_resumes_per_job
+        == 25
+    )
 
 
 def test_the_store_writes_nothing_outside_its_root(tmp_path: Path) -> None:
@@ -569,7 +574,7 @@ def test_the_store_clock_stamps_updates(tmp_path: Path) -> None:
         root,
         root / "jobs.sqlite3",
         root / "artifacts",
-        GenerationStoreLimits(5_000, 60, 60, 10, "fail", 2),
+        GenerationStoreLimits(5_000, 60, 60, 10, "fail", 2, max_resumes_bound=10),
         TEST_SQLITE_POLICY,
         clock=lambda: LATER,
     )

@@ -3,6 +3,10 @@
 # second replica on this GPU waits for the time-shared lease, so replicas add capacity only on
 # other GPUs or hosts (raise scaling.max_replicas by profile edit). Starting values until the
 # H200 round.
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: '0.5'
 profile: ocr_paddle_h200
 verification:

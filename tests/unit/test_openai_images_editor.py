@@ -143,6 +143,7 @@ def mask_payload(
 
 def evidence(**overrides: Any) -> OpenAIImagesEditCapabilityEvidence:
     values: dict[str, Any] = {
+        "reference_manifest_required": False,
         "evidence_revision": "openai_images_edit_probe_v5",
         "report_sha256": REPORT_SHA256,
         "protocol": "openai_images_edit",
@@ -226,6 +227,8 @@ def route_projection(selected: OpenAIImagesEditCapabilityEvidence) -> str:
 def config(**overrides: Any) -> OpenAIImagesEditConfig:
     selected_evidence = overrides.pop("capability_evidence", evidence())
     values: dict[str, Any] = {
+        "reference_manifest_required": False,
+        "reference_long_side": None,
         "protocol": "openai_images_edit",
         "protocol_revision": "openai-3.13.0",
         "endpoint_route": "/images/edits",
@@ -290,6 +293,7 @@ def capabilities(**overrides: Any) -> EditorCapabilities:
         runtime_revision="reviewed-runtime-revision",
     )
     values: dict[str, Any] = {
+        "reference_manifest_required": False,
         "capability_id": "openai-images-native-mask-v1",
         "backend_id": "reviewed-images-backend",
         "provider_id": "openai-compatible",

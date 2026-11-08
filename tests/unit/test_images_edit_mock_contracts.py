@@ -147,6 +147,7 @@ def route_config(
     tag_style = "picture_n" if qwen else None
     evidence = OpenAIImagesEditCapabilityEvidence.model_validate(
         {
+            "reference_manifest_required": False,
             "evidence_revision": (
                 "openai_images_edit_probe_v7" if qwen else "openai_images_edit_probe_v5"
             ),
@@ -208,6 +209,8 @@ def route_config(
     )
     return OpenAIImagesEditConfig.model_validate(
         {
+            "reference_manifest_required": False,
+            "reference_long_side": None,
             "protocol": "openai_images_edit",
             "protocol_revision": "openai-3.13.0",
             "endpoint_route": "/images/edits",
@@ -652,6 +655,7 @@ def supported_qwen_route(tag_style: str) -> OpenAIImagesEditConfig:
     }
     evidence = OpenAIImagesEditCapabilityEvidence.model_validate(
         {
+            "reference_manifest_required": False,
             **flux.capability_evidence.model_dump(mode="python"),
             **qwen_identity,
             "evidence_revision": "openai_images_edit_probe_v7",

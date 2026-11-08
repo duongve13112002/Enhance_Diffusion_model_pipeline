@@ -202,7 +202,7 @@ class ManagedListenerBudget(BaseModel):
     the streaming budgets the endpoint was qualified with are recorded here, where a
     profile that also defines the listener can compare them with its current values.
     B3: integer bytes as in ``LocalEditorSettings.resources`` (the VRAM budget excludes the
-    reserve), with the same floors and no source ceiling; a pre-B3 GB record is refused.
+    reserve), with positive budgets and a nonnegative reserve; a pre-B3 GB record is refused.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
@@ -216,11 +216,7 @@ class ManagedListenerBudget(BaseModel):
 
     @model_validator(mode="after")
     def validate_budget(self) -> ManagedListenerBudget:
-        if (
-            self.vram_budget_bytes < 1 << 30
-            or self.vram_reserve_bytes < 1
-            or self.ram_budget_bytes < 4 << 30
-        ):
+        if self.vram_budget_bytes < 1 or self.vram_reserve_bytes < 0 or self.ram_budget_bytes < 1:
             raise ValueError("listener memory budget is outside its supported range")
         return self
 
@@ -244,6 +240,7 @@ def managed_listener_budget(local: Any) -> ManagedListenerBudget | None:
 class OpenAIImagesEditCapabilityEvidence(BaseModel):
     """Reviewed exercised behavior bound to one endpoint, model and capability profile."""
 
+    reference_manifest_required: StrictBool
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     evidence_revision: Literal[
@@ -462,6 +459,7 @@ class OpenAIImagesEditConfig(BaseModel):
     )
 
     protocol: Literal["openai_images_edit"]
+    reference_manifest_required: StrictBool
     protocol_revision: Literal["openai-3.13.0"]
     endpoint_route: Literal["/images/edits"]
     base_url: str
@@ -489,12 +487,9 @@ class OpenAIImagesEditConfig(BaseModel):
     reference_max_pixels: StrictInt | None
     # Decision 447: required, with no default; a value exactly where the cap is set.
     reference_size_policy: ReferenceSizePolicy | None
-    # Decision 349 (batch E1b): the settings' ``reference_long_side``; absent (None) the route
-    # refuses a reference above ``reference_max_pixels`` instead of shrinking it. Omitted from
-    # dumps while None, so a config without it keeps its bytes.
-    reference_long_side: StrictInt | None = Field(
-        default=None, ge=1, exclude_if=lambda value: value is None
-    )
+    # Decision 349: explicit null refuses an oversized reference instead of shrinking it.
+    # The required key stays in dumps so a serialized profile remains reconstructable.
+    reference_long_side: StrictInt | None = Field(ge=1)
     reference_max_aspect_error: StrictFloat
     # Decision 63: the largest raw reference admitted and decoded before that downscale;
     # set exactly where ``reference_max_pixels`` is.
@@ -658,6 +653,7 @@ class OpenAIImagesEditConfig(BaseModel):
             and evidence.provider_id == self.provider_id
             and evidence.runtime_id == self.runtime_id
             and evidence.runtime_revision == self.runtime_revision
+            and evidence.reference_manifest_required == self.reference_manifest_required
             and evidence.output_format == self.output_format
             and evidence.max_reference_images == self.max_reference_images
             and evidence.fixed_output_size == self.fixed_output_size
@@ -1513,7 +1509,11 @@ class AsyncOpenAIImagesEditorAdapter:
             raw_candidate_retained=True,
             qwen_geometry=geometry,
             source_sha256=request.source.descriptor.sha256 if geometry is not None else None,
-            reference_inputs=reference_input_manifest(request) if geometry else (),
+            reference_inputs=(
+                reference_input_manifest(request)
+                if geometry or self._config.reference_manifest_required
+                else ()
+            ),
         )
         return EditorResult(
             request_id=request.request_id,
@@ -1718,6 +1718,7 @@ def _capability_identity_matches(
         or capabilities.runtime_revision != evidence.runtime_revision
         or capabilities.mask_transport is not evidence.mask_transport
         or capabilities.reference_support is not evidence.reference_support
+        or capabilities.reference_manifest_required != evidence.reference_manifest_required
         or capabilities.max_reference_images != evidence.max_reference_images
         or capabilities.canvas_modes != evidence.canvas_modes
         or capabilities.cancellation is not evidence.cancellation
@@ -1778,6 +1779,7 @@ def openai_images_capabilities_from_config(config: OpenAIImagesEditConfig) -> Ed
         concurrency_mode=evidence.concurrency_mode,
         max_concurrent_requests=config.max_concurrent_requests,
         raw_candidate_output=True,
+        reference_manifest_required=config.reference_manifest_required,
         flux_prompt_contract=evidence.flux_prompt_contract,
         qwen_prompt_contract=evidence.qwen_prompt_contract,
         flux_prompt_projections=(

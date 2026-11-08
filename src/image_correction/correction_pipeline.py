@@ -760,6 +760,7 @@ class CorrectionPipelineResult(PipelineModel):
                 provenance.sent_source_sha256 != self.sent_resize.sent_source_sha256
                 or provenance.sent_width != self.sent_resize.sent_width
                 or provenance.sent_height != self.sent_resize.sent_height
+                or provenance.source_resample != self.sent_resize.source_resample
             ):
                 raise ValueError("the sent resize belongs to another composite")
         if self.sent_references and self.compiled_instruction is not None:
@@ -2722,23 +2723,16 @@ def _request_binding_problem(
     return None
 
 
-# Providers whose results must bind the ordered reference-input manifest. Other
-# editors (Gemini, OpenAI Images) do not emit one; their reference use is checked
-# by their own capability contract. Protocol-bound: equals flux2_editor.FLUX2_PROVIDER_ID.
-_REFERENCE_MANIFEST_PROVIDER_IDS = frozenset({"weellm_diffusers"})
-
-
 def _editor_result_problem(request: EditRequest, result: EditorResult) -> RegistryId | None:
     if result.request_id != request.request_id:
         return "editor_result_request_mismatch"
     if result.capability_id != request.capabilities.capability_id:
         return "editor_result_capability_mismatch"
-    binds_manifest = request.capabilities.provider_id in _REFERENCE_MANIFEST_PROVIDER_IDS or (
+    binds_manifest = request.capabilities.reference_manifest_required or (
         result.provenance is not None and bool(result.provenance.reference_inputs)
     )
     if (
         result.status is EditorResultStatus.COMPLETED
-        and bool(request.references)
         and binds_manifest
         and (
             result.provenance is None

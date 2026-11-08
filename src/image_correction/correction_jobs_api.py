@@ -1236,8 +1236,13 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except CorrectionJobConflictError:
             return _error(409, "correction_conflict", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "correction_submission_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.get("/v1/correction/jobs/{job_id}")
     async def status(job_id: str, request: Request) -> Response:
@@ -1278,8 +1283,13 @@ def create_correction_jobs_app(
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
             return _error(429, "correction_admission_full", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "correction_status_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.get("/v1/correction/jobs/{job_id}/details")
     async def job_details(job_id: str, request: Request) -> Response:
@@ -1312,8 +1322,13 @@ def create_correction_jobs_app(
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
             return _error(429, "correction_admission_full", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "correction_details_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.get("/v1/correction/jobs/{job_id}/deliverable")
     async def serve_job_deliverable(job_id: str, request: Request) -> Response:
@@ -1357,8 +1372,13 @@ def create_correction_jobs_app(
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
             return _error(429, "correction_admission_full", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "correction_deliverable_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/support-preview")
     async def preview_support(job_id: str, request: Request) -> Response:
@@ -1385,8 +1405,13 @@ def create_correction_jobs_app(
             return _error(408, "correction_request_timeout", limits)
         except SupportPreviewError as error:
             return _error(422, error.code, limits)
-        except Exception:
+        except ValueError:
             return _error(422, "support_preview_refused", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/plan-review")
     async def plan_review(job_id: str, request: Request) -> Response:
@@ -1432,8 +1457,13 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except (CorrectionRuntimeError, CorrectionJobConflictError):
             return _error(409, "plan_review_conflict", limits)
-        except Exception:
+        except (ValueError, CorrectionJobIntegrityError):
             return _error(422, "plan_review_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.get("/v1/correction/jobs/{job_id}/plan-review-bundle")
     async def plan_review_bundle(job_id: str, request: Request) -> Response:
@@ -1468,8 +1498,13 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except CorrectionJobConflictError:
             return _error(409, "plan_review_bundle_unavailable", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "plan_review_bundle_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/reviewed-authorizations")
     async def import_reviewed_authorization(job_id: str, request: Request) -> Response:
@@ -1530,8 +1565,13 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except CorrectionJobConflictError:
             return _error(409, "reviewed_authorization_conflict", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "reviewed_authorization_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/candidate-review")
     async def candidate_review(job_id: str, request: Request) -> Response:
@@ -1568,8 +1608,13 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except (CorrectionRuntimeError, CorrectionJobConflictError):
             return _error(409, "candidate_review_conflict", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "candidate_review_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/cancel")
     async def cancel(job_id: str, request: Request) -> Response:
@@ -1604,8 +1649,13 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except (CorrectionRuntimeError, CorrectionJobConflictError):
             return _error(409, "correction_cancel_conflict", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "correction_cancel_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/automatic-references/revoke")
     async def revoke_automatic_references(job_id: str, request: Request) -> Response:
@@ -1644,8 +1694,13 @@ def create_correction_jobs_app(
             return _error(503, "auto_reference_revocation_state_unknown", limits)
         except CorrectionJobStoreError:
             return _error(409, "auto_reference_revocation_not_committed", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "auto_reference_revocation_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     return app
 

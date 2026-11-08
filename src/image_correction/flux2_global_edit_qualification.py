@@ -363,6 +363,7 @@ def build_global_edit_evidence(
         raise ImagesEditQualificationError("a bound extension field was not exercised")
     try:
         return OpenAIImagesEditCapabilityEvidence(
+            reference_manifest_required=plan_binding.reference_manifest_required,
             evidence_revision=OPENAI_IMAGES_EDIT_EVIDENCE_REVISION,
             report_sha256=report_sha256,
             protocol=plan_binding.protocol,

@@ -1,5 +1,9 @@
 # The 8 GB profile's Qwen3.5-2B VLM as an OCR reader: a client of the VLM service, no weights here.
 # Boxes are unverified until the O4 measurement against ground truth v3.
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: '0.5'
 profile: ocr_vlm_8gb_example
 verification:

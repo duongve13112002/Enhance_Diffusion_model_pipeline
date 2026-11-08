@@ -1108,9 +1108,16 @@ def write_document(root: Path, doc: DocumentSpec, built: Mapping[str, Any], outp
 
 
 def check_stages(
-    spec: FlowProfileSpec, built: Mapping[str, Mapping[str, Any]]
+    spec: FlowProfileSpec,
+    built: Mapping[str, Mapping[str, Any]],
+    *,
+    selected_documents: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Evaluate every ``on`` row against the rendered documents; a mismatch fails closed."""
+    """Check all obligations in the declared flow scope; missing inputs never pass.
+
+    The default scope is the complete spec, not whichever documents happened to build.
+    A renderer may supply its profile-declared document set for an explicit flow subset.
+    """
 
     report: list[dict[str, Any]] = []
     failures: list[str] = []
@@ -1118,10 +1125,21 @@ def check_stages(
         entry: dict[str, Any] = {"stage": row.stage, "state": row.state}
         if row.reason:
             entry["reason"] = row.reason
+        checks = row.checks
+        if selected_documents is not None:
+            checks = tuple(check for check in checks if check.document in selected_documents)
+            entry["outside_selected_flow"] = sorted(
+                {check.document for check in row.checks if check.document not in selected_documents}
+            )
+            if row.checks and not checks:
+                entry.update(state="not_selected", declared_state=row.state)
+                report.append(entry)
+                continue
         checked = 0
-        for check in row.checks:
+        for check in checks:
             document = built.get(check.document)
             if document is None:
+                failures.append(f"{row.stage}: required document {check.document} is absent")
                 continue
             checked += 1
             try:
@@ -1136,7 +1154,11 @@ def check_stages(
                 )
         if row.state == "on":
             entry["checked"] = checked
+            if checked == 0:
+                failures.append(f"{row.stage}: active stage has no checked obligations")
         report.append(entry)
+    if not any(entry.get("state") == "on" and entry.get("checked", 0) > 0 for entry in report):
+        failures.append("no active stage obligations were checked in the selected flow scope")
     if failures:
         raise FlowProfileError(
             "stage table disagrees with the rendered documents: " + "; ".join(failures)
@@ -1373,7 +1395,32 @@ def render_all(
         "services": render_services(ctx, service_docs),
         "flows": [render_flow(ctx, flow_id) for flow_id in selected],
     }
-    report["stages"] = check_stages(spec, ctx.built)
+    selected_documents = frozenset(
+        document
+        for flow_id in selected
+        for document in (
+            spec.flows[flow_id].config_doc,
+            spec.flows[flow_id].preflight_doc,
+            spec.flows[flow_id].client_doc,
+            *spec.flows[flow_id].service_docs,
+        )
+        if document is not None
+    )
+    if selected_documents.difference(ctx.built) or any(
+        flow["status"] != "rendered" for flow in report["flows"]
+    ):
+        report["stages_verified"] = False
+        report["stages"] = [
+            {
+                "stage": row.stage,
+                "state": "not_run",
+                "reason": "selected flow inputs are incomplete",
+            }
+            for row in spec.stages
+        ]
+    else:
+        report["stages"] = check_stages(spec, ctx.built, selected_documents=selected_documents)
+        report["stages_verified"] = True
     report["references"] = check_references(root, spec)
     report["unmeasured_values"] = unmeasured_report(spec)
     return report
@@ -1795,7 +1842,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     def rendered(name: str) -> argparse.ArgumentParser:
         command = sub.add_parser(name)
-        command.add_argument("--base-config", default="configs/evaluation/vast-l40s.local.yaml")
+        command.add_argument("--base-config", required=True)
         command.add_argument("--run-dir", required=True, help="runs/vast/<id> of this rental")
         command.add_argument(
             "--fold-check",
@@ -1824,10 +1871,10 @@ def build_parser() -> argparse.ArgumentParser:
     compare = sub.add_parser("comparison-spec")
     compare.add_argument("--group", required=True)
     compare.add_argument("--output", required=True)
-    compare.add_argument("--base-config", default="configs/evaluation/vast-l40s.local.yaml")
+    compare.add_argument("--base-config", required=True)
     compare_all = sub.add_parser("comparison-specs")
     compare_all.add_argument("--output-dir", required=True)
-    compare_all.add_argument("--base-config", default="configs/evaluation/vast-l40s.local.yaml")
+    compare_all.add_argument("--base-config", required=True)
     sub.add_parser("stages")
     sub.add_parser("arms")
     pack = sub.add_parser("transfer-list")
@@ -1858,27 +1905,27 @@ def _run(args: argparse.Namespace, root: Path, spec: FlowProfileSpec) -> int:
         elif args.fold_check_record is not None:
             raise FlowProfileError("--fold-check-record only goes with --fold-check")
     if command == "render":
-        _emit(
-            render_all(
-                root,
-                spec,
-                base_config=args.base_config,
-                run_dir=args.run_dir,
-                flows=args.flow,
-                fold_check=args.fold_check,
-            )
+        report = render_all(
+            root,
+            spec,
+            base_config=args.base_config,
+            run_dir=args.run_dir,
+            flows=args.flow,
+            fold_check=args.fold_check,
         )
+        _emit(report)
+        return 0 if report["stages_verified"] else 2
     elif command == "render-arm":
-        _emit(
-            render_arm(
-                root,
-                spec,
-                args.arm,
-                base_config=args.base_config,
-                run_dir=args.run_dir,
-                fold_check=args.fold_check,
-            )
+        report = render_arm(
+            root,
+            spec,
+            args.arm,
+            base_config=args.base_config,
+            run_dir=args.run_dir,
+            fold_check=args.fold_check,
         )
+        _emit(report)
+        return 0 if report["status"] == "rendered" else 2
     elif command == "services":
         for row in flow_service_table(spec, args.flow, args.arm):
             fields = [

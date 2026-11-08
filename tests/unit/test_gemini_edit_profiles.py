@@ -444,6 +444,6 @@ def test_the_verifier_settings_of_a_gemini_profile_come_from_the_window(
     assert built.verifier_provider_id == "gemini"
     assert built.verifier_model_id == MODEL
     assert built.verifier_runtime_revision is None
-    assert built.max_response_bytes == block.max_response_bytes
-    assert built.max_images == block.images.max_images_per_call
+    assert built.max_response_bytes == resolved.settings.verification.max_response_bytes
+    assert built.max_images == resolved.settings.verification.max_images
     assert built.timeout_seconds == resolved.settings.verification.timeout_seconds

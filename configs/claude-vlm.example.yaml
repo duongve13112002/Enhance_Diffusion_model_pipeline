@@ -68,7 +68,10 @@ signals:
   retry_after_seconds: 5
   metrics_enabled: false
   ready_public: false
-paths: {}
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 model_setup: null
 loopback_test_security: null
 # Explicit SAM 3 binding (SAM-declare); same values as vlm-llamacpp.example.yaml.
@@ -331,6 +334,13 @@ claude:
 
 # Explicit correction policy: semantic does not grant global permission.
 policy:
+  allow_cloud: false
+  allow_pose_change: false
+  allow_layout_change: false
+  placement_approval: review_required
+  require_same_size: true
+  reference_asset_paste: false
+  generated_region_reinsert: false
   preservation_mode: semantic
   allow_global_edit: false
   allow_partial_result: false

@@ -196,7 +196,11 @@ def single_route(
         )
     }
     correction = raw["correction"]
-    correction["candidate_policy"] = {"mode": "single", "ordered_service_ids": [route_id]}
+    correction["candidate_policy"] = {
+        "fallback_service_ids": (),
+        "mode": "single",
+        "ordered_service_ids": [route_id],
+    }
     # WP8 keeps candidate review human (R3-AUTO-MODE: dev.yaml itself is automatic).
     review = correction["review"]
     review["mode"] = "policy_selectable"
@@ -226,6 +230,7 @@ def single_route(
         "restore_resample": "bicubic",
         "mask_dilation_px": 0,
         "max_resolution": None,
+        "source_resample": "bicubic",
     }
     if qwen:
         # The decision-131 Qwen route sends no references (decision 73: not qualified),
@@ -1226,7 +1231,7 @@ def _keyed_editor_listener(raw: dict[str, Any]) -> None:
         (_keyed_editor_listener, "keyless loopback"),
         (
             lambda raw: raw["editor"]["openai_images_routes"][SDXL].update(transport_retries=1),
-            "Images Edit binding must not retry",
+            "Images Edit binding retries disagree",
         ),
     ],
     ids=[
@@ -1247,6 +1252,21 @@ def test_route_profile_validation_refuses_non_selected_b_profiles(
     settings = load_frozen_settings(wp8_root)
     resolved = _mutated_profile(wp8_root, mutate)
     with pytest.raises(WP8EvaluationError, match=message):
+        validate_route_profile(resolved, settings.route(SDXL), settings, reference=False)
+
+
+def test_route_profile_follows_non_default_edit_retry_policy(wp8_root: Path) -> None:
+    settings = load_frozen_settings(wp8_root)
+    generation = type(settings.generation).model_validate(
+        settings.generation.model_dump() | {"images_edit_retries": 3}
+    )
+    configured = settings.model_copy(update={"generation": generation})
+    resolved = _mutated_profile(
+        wp8_root,
+        lambda raw: raw["editor"]["openai_images_routes"][SDXL].update(transport_retries=3),
+    )
+    validate_route_profile(resolved, configured.route(SDXL), configured, reference=False)
+    with pytest.raises(WP8EvaluationError, match="retries disagree"):
         validate_route_profile(resolved, settings.route(SDXL), settings, reference=False)
 
 

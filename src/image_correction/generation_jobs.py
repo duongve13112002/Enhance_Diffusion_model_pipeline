@@ -206,6 +206,7 @@ class GenerationStoreLimits:
     # How many restarts one job may be resumed by (decision 246 d); the next one ends it
     # ``failed`` with ``max_resumes_exceeded``. 0 is valid: every interruption then fails.
     max_resumes_per_job: int
+    max_resumes_bound: int
 
     def __post_init__(self) -> None:
         if (
@@ -220,6 +221,9 @@ class GenerationStoreLimits:
             or self.interruption_policy not in INTERRUPTION_POLICIES
             or type(self.max_resumes_per_job) is not int
             or self.max_resumes_per_job < 0
+            or type(self.max_resumes_bound) is not int
+            or self.max_resumes_bound < 0
+            or self.max_resumes_per_job > self.max_resumes_bound
         ):
             raise ValueError("generation store limits are invalid")
 

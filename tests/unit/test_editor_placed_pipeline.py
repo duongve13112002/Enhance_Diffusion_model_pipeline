@@ -107,6 +107,7 @@ class Doubles:
             else self.technical_flag
         )
         values: dict[str, Any] = {
+            "preservation_metric": None,
             "source_bytes": request.source.data,
             "candidate_bytes": result.candidate.data,
             "expected_source_sha256": request.source.descriptor.sha256,

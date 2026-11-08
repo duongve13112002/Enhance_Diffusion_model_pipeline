@@ -366,6 +366,7 @@ def make_gemini_editor_settings(**kwargs: Any) -> GeminiEditorSettings:
         **_filled(
             kwargs,
             {
+                "reference_manifest_required": False,
                 "model_id": GEMINI_FLASH_LITE_IMAGE_MODEL,
                 "secret_path": ".secrets/gemini.api-key",
                 "thinking_level": "minimal",
@@ -661,6 +662,28 @@ def make_runtime_settings(**kwargs: Any) -> RuntimeSettings:
     from tests.support.qualification import TEST_QUALIFICATION
 
     kwargs.setdefault("qualification", TEST_QUALIFICATION)
+    # Explicit role of the synthetic full-runtime fixture.
+    kwargs.setdefault("service_profile", None)
+    # Explicit unit-only configuration; production schemas never select these values.
+    kwargs.setdefault(
+        "paths", {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"}
+    )
+    kwargs.setdefault(
+        "policy",
+        {
+            "allow_cloud": False,
+            "allow_pose_change": False,
+            "allow_layout_change": False,
+            "allow_global_edit": False,
+            "allow_partial_result": False,
+            "change_kind_ceiling": (),
+            "placement_approval": "review_required",
+            "preservation_mode": "semantic",
+            "require_same_size": True,
+            "reference_asset_paste": False,
+            "generated_region_reinsert": False,
+        },
+    )
     kwargs.setdefault("execution", make_execution_settings())
     # Test-owned values: the type has no defaults (G9b); a committed profile declares both.
     kwargs.setdefault("scaling", ScalingSettings(max_replicas=1))
@@ -767,6 +790,7 @@ def generation_store_payload(**overrides: object) -> dict[str, object]:
     """Return the explicit ``generation_pipeline.store`` block (project-relative paths)."""
 
     block: dict[str, object] = {
+        "max_resumes_bound": 10,
         "sqlite_driver": "stdlib",
         "sqlite_minimum_version": "3.40.0",
         "sqlite_accepted_risk": "test-owned store; WAL-reset fix not required for unit tests",

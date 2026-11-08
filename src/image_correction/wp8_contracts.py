@@ -104,9 +104,7 @@ MAX_RUBRIC_BYTES = 262_144
 MAX_JSON_DEPTH = 64
 # The generation deadline and the step slowdown factor are required profile values
 # (R3-DAY-CEILING G2): the 900 s and 3x of decision 53 are the committed profile numbers, not
-# source ceilings. The deadline is bounded only by ``MAX_RUNTIME_SECONDS`` below.
-# Protocol-bound ceiling of any accumulated WP8 runtime bound (one week).
-MAX_RUNTIME_SECONDS = 604_800.0
+# source ceilings. Runtime deadlines are finite positive profile values.
 
 RunId = Annotated[
     str, StringConstraints(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -462,20 +460,18 @@ class PathSettings(_Strict):
         return self.scratch_root.replace("{run_id}", run_id)
 
 
-def _positive_finite(value: float, label: str, *, upper: float) -> float:
-    if not math.isfinite(value) or not 0 < value <= upper:
-        raise ValueError(f"{label} must be finite, positive and at most {upper:g}")
+def _positive_finite(value: float, label: str) -> float:
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{label} must be finite and positive")
     return value
 
 
 class ResourceSettings(_Strict):
-    # Safety-bound for this authorized profile: one heavy model resident at a time.
-    max_resident_heavy_models: Literal[1]
     minimum_free_host_ram_bytes: StrictInt = Field(ge=1)
     cooldown_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
     resource_wait_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     resource_poll_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
-    # discover_resource_inventory accepts at most 60 s (resource_envelope.py).
+    # Discovery uses the explicitly configured finite positive probe deadline.
     resource_probe_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     progress_poll_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     cancel_release_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
@@ -502,9 +498,7 @@ class ResourceSettings(_Strict):
 
 
 class GenerationSettings(_Strict):
-    # Safety-bound: one generation per quality cell and no Images Edit retry, ever.
-    quality_generations_per_row: Literal[1]
-    images_edit_retries: Literal[0]
+    images_edit_retries: StrictInt = Field(ge=0)
     generation_timeout_seconds: StrictFloat
     step_slowdown_factor: StrictFloat
     # Decision 53: where the frozen per-identity step baseline comes from. ``imported_only``
@@ -519,7 +513,6 @@ class GenerationSettings(_Strict):
         _positive_finite(
             self.generation_timeout_seconds,
             "generation_timeout_seconds",
-            upper=MAX_RUNTIME_SECONDS,
         )
         if not math.isfinite(self.step_slowdown_factor) or not self.step_slowdown_factor > 1.0:
             raise ValueError("step_slowdown_factor must be finite and above 1")
@@ -542,10 +535,8 @@ class BudgetSettings(_Strict):
         for caps in self.phase_caps.values():
             if set(caps) != set(GenerationPhase):
                 raise ValueError("every family names a cap for every generation phase")
-        _positive_finite(
-            self.total_active_runtime_seconds, "active runtime", upper=MAX_RUNTIME_SECONDS
-        )
-        _positive_finite(self.total_wall_runtime_seconds, "wall runtime", upper=MAX_RUNTIME_SECONDS)
+        _positive_finite(self.total_active_runtime_seconds, "active runtime")
+        _positive_finite(self.total_wall_runtime_seconds, "wall runtime")
         if self.total_wall_runtime_seconds < self.total_active_runtime_seconds:
             raise ValueError("wall runtime bound cannot be below the active runtime bound")
         return self
@@ -881,6 +872,16 @@ def canonical_sha256(value: object) -> str:
 
 def parse_wp8_settings(data: bytes) -> WP8Settings:
     raw = load_strict_yaml(data, max_bytes=MAX_SETTINGS_BYTES)
+    if isinstance(raw, Mapping):
+        for section, key in (
+            ("resources", "max_resident_heavy_models"),
+            ("generation", "quality_generations_per_row"),
+        ):
+            block = raw.get(section)
+            if isinstance(block, Mapping) and key in block:
+                raise WP8ContractError(
+                    f"obsolete WP8 setting {section}.{key}: unsupported until implemented"
+                )
     try:
         return WP8Settings.model_validate(raw)
     except ValueError as error:
@@ -1864,7 +1865,6 @@ __all__ = [
     "MANIFEST_SCHEMA",
     "MAX_JSON_DEPTH",
     "MAX_RUBRIC_BYTES",
-    "MAX_RUNTIME_SECONDS",
     "MAX_SETTINGS_BYTES",
     "NO_VERIFICATION_REPLAY_SEAM",
     "OWNER_SCHEMA",

@@ -146,6 +146,7 @@ NATIVE_ENTRY: dict[str, object] = {
     "restore_resample": None,
     "mask_dilation_px": 0,
     "max_resolution": None,
+    "source_resample": None,
 }
 COMPOSITE_ENTRY: dict[str, object] = {
     "strategy": COMPOSITE,
@@ -156,6 +157,7 @@ COMPOSITE_ENTRY: dict[str, object] = {
     "restore_resample": "bicubic",
     "mask_dilation_px": 0,
     "max_resolution": None,
+    "source_resample": "bicubic",
 }
 ENTRIES = {NATIVE: NATIVE_ENTRY, COMPOSITE: COMPOSITE_ENTRY}
 
@@ -526,6 +528,12 @@ def _compose_native(
         capabilities=capability,
         editor=adapt_contract_editor(active_editor),
         technical_profile=TechnicalVerificationProfile(
+            preservation_metric=None,
+            fixed_canvas_width=None,
+            fixed_canvas_height=None,
+            max_outside_support_change_ratio=0.0,
+            max_protected_change_ratio=0.0,
+            pixel_change_threshold=0,
             outside_support_mode=mode,  # type: ignore[arg-type]
             max_candidate_bytes=BYTE_BOUND,
             max_image_pixels=PIXEL_BOUND,

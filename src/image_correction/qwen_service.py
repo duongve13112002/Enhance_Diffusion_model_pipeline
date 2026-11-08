@@ -1154,7 +1154,9 @@ def managed_qwen_server_configs(resolved: object) -> tuple[QwenServerConfig, ...
     if vision.deployment_mode != "managed_local":
         raise ValueError("external Qwen endpoints are not managed local processes")
     base = _managed_qwen_base_config(resolved)
-    strategy = vision.server_strategy or "replicated"
+    strategy = vision.server_strategy
+    if strategy is None:
+        raise ValueError("managed Qwen server strategy is required explicitly")
     devices = vision.server_gpu_devices or ()
     if strategy == "replicated":
         if not devices:

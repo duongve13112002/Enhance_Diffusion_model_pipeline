@@ -125,7 +125,7 @@ def test_a_deployment_value_has_no_source_default(owner: type, names: tuple[str,
 
 
 def test_a_resume_limit_above_the_former_bound_is_a_profile_value() -> None:
-    limits = generation_jobs.GenerationStoreLimits(5_000, 60, 60, 10, "resume", 25)
+    limits = generation_jobs.GenerationStoreLimits(5_000, 60, 60, 10, "resume", 25, 25)
     assert limits.max_resumes_per_job == 25
     assert not hasattr(generation_jobs, "MAX_RESUMES_BOUND")
 
@@ -174,7 +174,9 @@ def test_every_committed_qwen_contract_declares_its_condition_size_policy() -> N
             for index, value in enumerate(node):
                 walk(value, f"{where}.{index}")
 
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    from tests.support.tracked_configs import tracked_configs
+
+    for path in tracked_configs(ROOT, "*.yaml", recursive=True):
         walk(yaml.safe_load(path.read_text(encoding="utf-8")), path.name)
     assert missing == []
 

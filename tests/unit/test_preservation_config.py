@@ -123,22 +123,23 @@ def _gate_data(sha256: str, *, route: str = REPORT_ROUTE, **calibration: Any) ->
     return data
 
 
-def test_tracked_profiles_stay_without_the_block_and_off_or_report() -> None:
+def test_tracked_profiles_declare_disabled_metrics_and_off_or_report() -> None:
     for path in sorted(tracked_configs(ROOT, "*.yaml", recursive=False)):
         text = path.read_text(encoding="utf-8")
         if "technical_verification:" not in text or path.name.startswith("preservation-"):
             continue
         profile = yaml.safe_load(text).get("correction") or {}
         for route, settings in (profile.get("technical_verification") or {}).items():
-            assert "preservation_metric" not in settings, (path.name, route)
+            assert "preservation_metric" in settings, (path.name, route)
+            assert settings["preservation_metric"] is None, (path.name, route)
             assert settings["outside_support_mode"] in {"off", "report"}, (path.name, route)
 
 
-def test_absent_block_is_omitted_from_the_dump() -> None:
+def test_disabled_metric_is_retained_as_null_in_the_dump() -> None:
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
     correction = resolved.settings.model_dump(mode="json")["correction"]
     assert all(
-        "preservation_metric" not in profile
+        "preservation_metric" in profile and profile["preservation_metric"] is None
         for profile in correction["technical_verification"].values()
     )
 

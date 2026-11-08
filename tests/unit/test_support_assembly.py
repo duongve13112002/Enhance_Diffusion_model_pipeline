@@ -297,6 +297,7 @@ def _capabilities(
         runtime_revision="runtime-revision-1",
     )
     return EditorCapabilities(
+        reference_manifest_required=False,
         capability_id="capability-1",
         backend_id="backend-1",
         provider_id="provider-1",
@@ -375,6 +376,7 @@ def _request(
         max_image_pixels=64,
         sam_timeout_seconds=120.0,
         editor_seed=editor_seed,
+        sam_max_candidates=32,
     )
 
 
@@ -1349,9 +1351,16 @@ def test_composer_runs_assembly_editor_and_both_gates_with_exact_route() -> None
 
     capability = _capabilities()
     route = CorrectionEditorRoute(
+        verify_with_diagnostic_support=False,
         capabilities=capability,
         editor=adapt_contract_editor(editor),
         technical_profile=TechnicalVerificationProfile(
+            preservation_metric=None,
+            fixed_canvas_width=None,
+            fixed_canvas_height=None,
+            max_outside_support_change_ratio=0.0,
+            max_protected_change_ratio=0.0,
+            pixel_change_threshold=0,
             outside_support_mode="gate",
             max_candidate_bytes=1024 * 1024,
             max_image_pixels=64,

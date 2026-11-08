@@ -143,6 +143,7 @@ def request(
         len(references),
         bool(references),
         contract(policy),
+        reference_manifest_required=True,
     )
     return qualification.qwen21_request(
         "qwen-condition-test",

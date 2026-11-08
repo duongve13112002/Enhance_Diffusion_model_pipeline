@@ -235,12 +235,17 @@ def test_text_box_combined_batch_preserves_integer_dtypes_and_source_size(
     model = FakeModel()
     runtime = adapter(project_tmp, processor, model)
     item = work_item(
-        SamQuery(query_id="text", text="cup"),
+        SamQuery(
+            query_id="text",
+            text="cup",
+            max_candidates=32,
+        ),
         SamQuery(
             query_id="combined",
             text="cup",
             boxes=({"x0": 0.25, "y0": 0.25, "x1": 1.0, "y1": 1.0},),
             box_labels=(0,),
+            max_candidates=32,
         ),
     )
 
@@ -276,8 +281,16 @@ def test_uncached_path_expands_pixels_and_preserves_contract_parity(project_tmp:
         },
     ]
     queries = (
-        SamQuery(query_id="first", text="cup"),
-        SamQuery(query_id="second", text="handle"),
+        SamQuery(
+            query_id="first",
+            text="cup",
+            max_candidates=32,
+        ),
+        SamQuery(
+            query_id="second",
+            text="handle",
+            max_candidates=32,
+        ),
     )
     cached_processor = FakeProcessor(outputs)
     cached_model = FakeModel()
@@ -320,8 +333,17 @@ def test_empty_and_multiple_candidates_are_explicit_and_deterministic(project_tm
     response = adapter(project_tmp, processor, FakeModel()).process_batch(
         (
             work_item(
-                SamQuery(query_id="none", text="missing"),
-                SamQuery(query_id="many", text="person", selection="one"),
+                SamQuery(
+                    query_id="none",
+                    text="missing",
+                    max_candidates=32,
+                ),
+                SamQuery(
+                    query_id="many",
+                    text="person",
+                    selection="one",
+                    max_candidates=32,
+                ),
             ),
         )
     )[0]
@@ -396,7 +418,15 @@ def test_mask_collection_is_indexed_without_whole_tensor_tolist(project_tmp: Pat
     )
 
     response = adapter(project_tmp, processor, FakeModel()).process_batch(
-        (work_item(SamQuery(query_id="indexed", text="cup")),)
+        (
+            work_item(
+                SamQuery(
+                    query_id="indexed",
+                    text="cup",
+                    max_candidates=32,
+                )
+            ),
+        )
     )[0]
 
     assert response.results[0].status == "detected"
@@ -437,7 +467,17 @@ def test_response_budget_stops_large_candidate_before_base64_accumulation(
         processor,
         FakeModel(),
         max_response_bytes=512,
-    ).process_batch((work_item(SamQuery(query_id="large", text="cup")),))[0]
+    ).process_batch(
+        (
+            work_item(
+                SamQuery(
+                    query_id="large",
+                    text="cup",
+                    max_candidates=32,
+                )
+            ),
+        )
+    )[0]
 
     assert response.results[0].status == "resource_limited"
     assert response.results[0].candidates == ()
@@ -455,7 +495,15 @@ def test_malformed_postprocessor_mask_is_rejected(project_tmp: Path) -> None:
     )
     with pytest.raises(Sam3AdapterError, match="mask height") as captured:
         adapter(project_tmp, processor, FakeModel()).process_batch(
-            (work_item(SamQuery(query_id="q1", text="cup")),)
+            (
+                work_item(
+                    SamQuery(
+                        query_id="q1",
+                        text="cup",
+                        max_candidates=32,
+                    )
+                ),
+            )
         )
     assert captured.value.code == "malformed_postprocess_output"
 
@@ -483,7 +531,17 @@ def test_missing_snapshot_fails_before_runtime_import(project_tmp: Path) -> None
         runtime_loader=loader,
     )
     with pytest.raises(Sam3AdapterError) as captured:
-        runtime.process_batch((work_item(SamQuery(query_id="q1", text="cup")),))
+        runtime.process_batch(
+            (
+                work_item(
+                    SamQuery(
+                        query_id="q1",
+                        text="cup",
+                        max_candidates=32,
+                    )
+                ),
+            )
+        )
     assert captured.value.code == "setup_required"
     assert calls == 0
 
@@ -707,7 +765,13 @@ def test_adapter_rejects_invalid_source_bytes_and_unloads_loaded_runtime(project
     processor = FakeProcessor([])
     model = FakeModel()
     runtime = adapter(project_tmp, processor, model)
-    item = work_item(SamQuery(query_id="q1", text="cup"))
+    item = work_item(
+        SamQuery(
+            query_id="q1",
+            text="cup",
+            max_candidates=32,
+        )
+    )
     invalid = SamWorkItem(
         request=item.request.model_copy(update={"image_sha256": "0" * 64}),
         image_bytes=item.image_bytes,
@@ -770,7 +834,17 @@ def test_adapter_classifies_runtime_memory_failures_without_model_details(
 
     runtime = adapter(project_tmp, FakeProcessor([]), FailingModel())
     with pytest.raises(Sam3AdapterError) as captured:
-        runtime.process_batch((work_item(SamQuery(query_id="q1", text="cup")),))
+        runtime.process_batch(
+            (
+                work_item(
+                    SamQuery(
+                        query_id="q1",
+                        text="cup",
+                        max_candidates=32,
+                    )
+                ),
+            )
+        )
     assert captured.value.code == expected_code
     assert "allocation failed" not in str(captured.value)
 

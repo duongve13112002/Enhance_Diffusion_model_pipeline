@@ -415,7 +415,13 @@ def test_compatible_pair_uses_shared_request_bound_for_cold_start_without_sleep(
             image_sha256=hashlib.sha256(data).hexdigest(),
             image_width=8,
             image_height=6,
-            queries=(SamQuery(query_id="cup", text="cup"),),
+            queries=(
+                SamQuery(
+                    query_id="cup",
+                    text="cup",
+                    max_candidates=32,
+                ),
+            ),
             timeout_seconds=request_timeout,
         ),
         image_bytes=data,

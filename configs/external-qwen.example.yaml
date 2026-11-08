@@ -1,3 +1,7 @@
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: "0.5"
 segmentation:
   # R-255: declared explicitly (formerly a source default).
@@ -326,6 +330,12 @@ requirement_planner:
 # Human F4 attests one object kind (one reply, one total), so
 # max_placements_per_audit accepts only 1; automatic ADD has no kind count.
 policy:
+  allow_cloud: false
+  allow_pose_change: false
+  allow_layout_change: false
+  require_same_size: true
+  reference_asset_paste: false
+  generated_region_reinsert: false
   preservation_mode: semantic
   allow_global_edit: false
   allow_partial_result: false

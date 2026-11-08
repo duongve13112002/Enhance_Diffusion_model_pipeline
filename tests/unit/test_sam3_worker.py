@@ -67,7 +67,13 @@ def work_item() -> SamWorkItem:
             image_sha256=hashlib.sha256(data).hexdigest(),
             image_width=1,
             image_height=1,
-            queries=(SamQuery(query_id="query", text="cup"),),
+            queries=(
+                SamQuery(
+                    query_id="query",
+                    text="cup",
+                    max_candidates=32,
+                ),
+            ),
             timeout_seconds=30.0,
         ),
         data,

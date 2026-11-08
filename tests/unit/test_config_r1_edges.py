@@ -218,13 +218,16 @@ def test_candidate_policy_rejects_ambiguous_or_hostile_route_lists(
     error: str,
 ) -> None:
     with pytest.raises(ValueError, match=error):
-        CorrectionCandidatePolicySettings(mode=mode, ordered_service_ids=service_ids)
+        CorrectionCandidatePolicySettings(
+            mode=mode, ordered_service_ids=service_ids, fallback_service_ids=()
+        )
 
 
 def test_candidate_policy_preserves_explicit_non_default_ordered_route() -> None:
     policy = CorrectionCandidatePolicySettings(
         mode="capability_aware",
         ordered_service_ids=("local-primary", "external-review"),
+        fallback_service_ids=(),
     )
 
     assert policy.mode == "capability_aware"
@@ -307,6 +310,7 @@ def _with_gemini_evaluation_route() -> dict[str, object]:
     payload = _profile_payload("configs/dev.yaml")
     payload["policy"]["allow_cloud"] = True
     payload["editor"]["services"]["gemini-eval"] = {
+        "verify_with_diagnostic_support": False,
         "protocol": "gemini_interactions",
         "backend": "gemini",
         "model_id": payload["editor"]["gemini"]["model"],
@@ -354,6 +358,7 @@ def test_automatic_review_rejects_evaluation_only_route_even_with_cloud_policy()
     ]["sdxl-images-edit"]
     # native_only isolates the non-production rule from the composite review-evidence rule.
     payload["correction"]["preservation"]["gemini-eval"] = {
+        "max_resolution": None,
         "strategy": "native_only",
         "mask_dilation_px": 0,
         "inner_feather_px": None,
@@ -361,6 +366,7 @@ def test_automatic_review_rejects_evaluation_only_route_even_with_cloud_policy()
         "max_feather_pixel_passes": None,
         "candidate_color_metadata": None,
         "restore_resample": None,
+        "source_resample": None,
     }
     payload["correction"]["edit_batching"]["max_edits_per_request_by_route"]["gemini-eval"] = 5
     payload["correction"]["review"]["mode"] = "automatic"

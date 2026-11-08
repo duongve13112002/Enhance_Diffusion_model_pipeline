@@ -286,6 +286,8 @@ editor:
   # sdxl-images-edit evidence; FLUX and Qwen stay placeholders until B2/B3.
   openai_images_routes:
     sdxl-images-edit:
+      reference_manifest_required: false
+      reference_long_side: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -328,6 +330,8 @@ editor:
       capability_evidence_path: ./runs/r3-gpu/20261011-200332/sdxl-images-edit/images-edit-capability.json
       capability_evidence_sha256: "b5f3d04918774c3a5874967eb60c85132d2b28538aaff562d70fa2db09bb57e6"
     flux2-klein-images-edit:
+      reference_manifest_required: false
+      reference_long_side: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -389,6 +393,8 @@ editor:
     # `qualified` plus flux2-global-edit-v1 evidence, then real route evidence replaces
     # the zero digest below); ordering it first is that round's last step.
     flux2-klein-global-images-edit:
+      reference_manifest_required: false
+      reference_long_side: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -445,6 +451,8 @@ editor:
       capability_evidence_path: ./runs/r3-gpu/pending/flux-global-images-edit/images-edit-capability.json
       capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
     qwen-image-images-edit:
+      reference_manifest_required: false
+      reference_long_side: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -511,6 +519,8 @@ editor:
     # count differs. It is outside the correction candidate order, so this profile
     # carries no preservation or technical-verification entry for it.
     qwen-image-base-images-edit:
+      reference_manifest_required: false
+      reference_long_side: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -569,6 +579,8 @@ editor:
     # not in the correction candidate order (config refuses a capacity-one route there);
     # its evidence comes from images_edit_capacity_one_qualification.
     qwen-image-2048-images-edit:
+      reference_manifest_required: false
+      reference_long_side: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -625,6 +637,7 @@ editor:
       capability_evidence_path: ./runs/r3-gpu/20261011-025305/qwen-2048-images-edit/images-edit-capability.json
       capability_evidence_sha256: "2d3a3cbcdd2f4cd90d39f11999d7d60c460cf162c0073b7c105343a4d9bcc837"
   gemini:
+    reference_manifest_required: false
     enabled: true
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -641,6 +654,7 @@ editor:
     request_timeout_seconds: 180.0
     transport_retries: 0
   local: &sdxl_editor
+    reference_manifest_required: false
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -768,6 +782,8 @@ editor:
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:
+      negative_prompt: null
+      reference_manifest_required: true
       backend: flux2_klein_native_mask
       flux_global_edit:
         guidance_scale: 1.0
@@ -961,6 +977,8 @@ editor:
         concurrency_evidence_path: ./runs/r3-gpu/20261012-132720/flux-service-d/flux2-service-concurrency.json
         concurrency_evidence_sha256: 99b72c0e6363033b99da73071f63a78057f7e229cd61b9066bb5415783c8d648
     qwen-image:
+      negative_prompt: null
+      reference_manifest_required: true
       backend: qwen_image_2_1
       qwen_prompt_contract:
         processor_repository: Qwen/Qwen-Image-2.1
@@ -1159,6 +1177,8 @@ editor:
         concurrency_evidence_path: ./runs/r3-gpu/20261011-200332/qwen-service-1536x1024/qwen21-service-concurrency.json
         concurrency_evidence_sha256: e3065b0a33b230ccb459e88148e50c2b06dd3b0b651102f3a53fef2217496cab
     qwen-image-2048:
+      negative_prompt: null
+      reference_manifest_required: true
       backend: qwen_image_2_1
       qwen_prompt_contract:
         processor_repository: Qwen/Qwen-Image-2.1
@@ -1352,6 +1372,7 @@ editor:
         concurrency_evidence_sha256: null
   services:
     flux2-klein:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: flux2_klein_native_mask
       model_id: flux2-klein-4b-distilled-native-mask-gguf-v1
@@ -1372,6 +1393,7 @@ editor:
         teardown_timeout_seconds: 30.0
       resource_domain: gpu-0-editors
     sdxl:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: sdxl_inpainting
       model_id: sdxl-inpaint-0.1
@@ -1384,6 +1406,7 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
     qwen-image:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: qwen_image_2_1
       model_id: qwen-image-2.1-weellm-components-v1
@@ -1404,6 +1427,7 @@ editor:
         teardown_timeout_seconds: 30.0
       resource_domain: gpu-0-editors
     sdxl-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: sdxl-inpaint-0.1
@@ -1416,6 +1440,7 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
     flux2-klein-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m
@@ -1428,6 +1453,7 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
     flux2-klein-global-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m
@@ -1440,6 +1466,7 @@ editor:
       evaluation_only: true
       resource_domain: gpu-0-editors
     qwen-image-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
@@ -1452,6 +1479,7 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
     qwen-image-base-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
@@ -1464,6 +1492,7 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
     qwen-image-2048-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
@@ -1923,6 +1952,7 @@ generation_pipeline:
     generation_seconds: 3600
     verification_seconds: 1800
   store:
+    max_resumes_bound: 10
     sqlite_driver: pysqlite3
     sqlite_minimum_version: 3.51.3
     sqlite_accepted_risk: null
@@ -2453,6 +2483,8 @@ correction:
     planning_timeout_seconds: 720.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
+    auto_reference_retention_interval_seconds: null
+    sam_max_candidates: 32
     candidate_timeout_seconds: 1400.0
     cleanup_timeout_seconds: 20.0
   store:
@@ -2544,6 +2576,7 @@ correction:
     fallback_service_ids: []
   technical_verification:
     flux2-klein-images-edit:
+      preservation_metric: null
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       # R-172 (decision 203a): the native_only route records its outside-support
@@ -2556,6 +2589,7 @@ correction:
       fixed_canvas_width: null
       fixed_canvas_height: null
     flux2-klein-global-images-edit:
+      preservation_metric: null
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       # R-172 (decision 203a): the native_only route records its outside-support
@@ -2568,6 +2602,7 @@ correction:
       fixed_canvas_width: null
       fixed_canvas_height: null
     sdxl-images-edit:
+      preservation_metric: null
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       outside_support_mode: 'off'
@@ -2577,6 +2612,7 @@ correction:
       fixed_canvas_width: null
       fixed_canvas_height: null
     qwen-image-images-edit:
+      preservation_metric: null
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       # R-172 (decision 203a): the native_only route records its outside-support
@@ -2611,6 +2647,7 @@ correction:
       max_feather_pixel_passes: null
       candidate_color_metadata: null
       restore_resample: null
+      source_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -2622,6 +2659,7 @@ correction:
       max_feather_pixel_passes: null
       candidate_color_metadata: null
       restore_resample: null
+      source_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -2637,6 +2675,7 @@ correction:
       # refused before the editor call.
       candidate_color_metadata: untagged
       restore_resample: bicubic
+      source_resample: bicubic
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -2648,6 +2687,7 @@ correction:
       max_feather_pixel_passes: null
       candidate_color_metadata: null
       restore_resample: null
+      source_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0

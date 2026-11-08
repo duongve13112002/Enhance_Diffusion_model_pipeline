@@ -1593,6 +1593,7 @@ def _external_editor_binding(ca: str) -> dict[str, Any]:
 
 def _project_editor_route(ca: str) -> dict[str, Any]:
     return {
+        "verify_with_diagnostic_support": False,
         "protocol": "project_editor_v1",
         "backend": "external",
         "model_id": "sdxl-inpaint-0.1",

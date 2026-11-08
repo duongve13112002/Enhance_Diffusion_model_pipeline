@@ -395,6 +395,13 @@ def test_the_policy_refuses_pixel_integrity_bypass(owner: type[BaseModel]) -> No
     base: dict[str, Any] = {"reference_asset_paste": False, "generated_region_reinsert": False}
     if owner is PolicySettings:
         base |= {
+            "allow_cloud": False,
+            "allow_pose_change": False,
+            "allow_layout_change": False,
+            "placement_approval": "review_required",
+            "require_same_size": True,
+            "reference_asset_paste": False,
+            "generated_region_reinsert": False,
             "preservation_mode": "semantic",
             "allow_global_edit": False,
             "allow_partial_result": False,

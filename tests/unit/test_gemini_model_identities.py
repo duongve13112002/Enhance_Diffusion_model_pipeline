@@ -91,6 +91,7 @@ def test_gemini_editor_output_resolution_validated_against_model() -> None:
 
 def test_the_adapters_refuse_a_model_of_the_wrong_kind_or_size() -> None:
     editor = {
+        "reference_manifest_required": False,
         "model_id": IMAGE_MODEL,
         "secret_path": ".secrets/gemini.api-key",
         "thinking_level": "minimal",

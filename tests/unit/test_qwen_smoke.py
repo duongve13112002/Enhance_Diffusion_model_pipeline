@@ -434,6 +434,20 @@ def test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier(
     root.mkdir()
     settings = RuntimeSettings.model_validate(
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+            "policy": {
+                "allow_cloud": False,
+                "allow_pose_change": False,
+                "allow_layout_change": False,
+                "allow_global_edit": False,
+                "allow_partial_result": False,
+                "change_kind_ceiling": (),
+                "placement_approval": "review_required",
+                "preservation_mode": "semantic",
+                "require_same_size": True,
+                "reference_asset_paste": False,
+                "generated_region_reinsert": False,
+            },
             "verification": verification_settings("model", timeout_seconds=2.0),
             "execution": make_execution_settings(),
             "profile": "delayed-startup",
@@ -445,6 +459,9 @@ def test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier(
                 "request_timeout_seconds": 2.0,
                 "gpu_lease": lease_block(directory="./.tmp/gpu-leases", timeout_seconds=30.0),
             },
+            "service_profile": None,
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
         }
     )
     resolved = resolve_runtime_settings(settings, root)

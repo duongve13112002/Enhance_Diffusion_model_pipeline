@@ -1,6 +1,10 @@
 # PM decision pending user review: Surya 0.17.1 on the 8 GB laptop GPU; batch sizes and the
 # VRAM budget are starting values until the O4 measurement. O4 (2026-10-15): peak 2.5 GiB,
 # 6.85 GiB free under WDDM, so the budget is 5 GiB plus the 1 GiB reserve.
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: '0.5'
 profile: ocr_surya_dev_8gb
 verification:

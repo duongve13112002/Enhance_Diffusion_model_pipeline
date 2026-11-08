@@ -72,7 +72,13 @@ def request(index: int) -> SamRequest:
         image_sha256=hashlib.sha256(data).hexdigest(),
         image_width=4,
         image_height=3,
-        queries=(SamQuery(query_id=f"query-{index}", text="cup"),),
+        queries=(
+            SamQuery(
+                query_id=f"query-{index}",
+                text="cup",
+                max_candidates=32,
+            ),
+        ),
         timeout_seconds=2.0,
     )
 
@@ -189,7 +195,13 @@ def request_for_image(
         image_sha256=hashlib.sha256(data).hexdigest(),
         image_width=width,
         image_height=height,
-        queries=(SamQuery(query_id=f"query-{index}", text="cup"),),
+        queries=(
+            SamQuery(
+                query_id=f"query-{index}",
+                text="cup",
+                max_candidates=32,
+            ),
+        ),
         timeout_seconds=2.0,
     )
 

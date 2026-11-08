@@ -246,7 +246,9 @@ def run_flux2_service_concurrency_qualification(
         raise Flux2ServiceConcurrencyError("FLUX base evidence is invalid") from error
     base_raw = _read_bounded(base_path)
     base_sha256 = _sha256(base_raw)
-    capabilities = _qualification_capabilities(base, base_sha256)
+    capabilities = _qualification_capabilities(
+        base, base_sha256, reference_manifest_required=local.reference_manifest_required
+    )
     source = resolve_project_path(
         paths.root,
         base_path.parent / base.source_file,
@@ -406,7 +408,7 @@ def validate_flux2_service_concurrency_report(
 
 
 def _qualification_capabilities(
-    base: Flux2QualificationReport, base_sha256: str
+    base: Flux2QualificationReport, base_sha256: str, *, reference_manifest_required: bool
 ) -> EditorCapabilities:
     binding = CapabilityEvidenceBinding(
         evidence_id=f"flux2-mask-{base_sha256[:24]}",
@@ -431,6 +433,7 @@ def _qualification_capabilities(
         concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
         max_concurrent_requests=1,
         raw_candidate_output=True,
+        reference_manifest_required=reference_manifest_required,
         mask_execution_evidence=MaskExecutionEvidence(
             binding=binding,
             convention=base.mask_convention,

@@ -493,6 +493,7 @@ def test_reference_send_refuses_invalid_values(updates: dict[str, Any]) -> None:
 
 def test_a_non_default_reference_send_block_is_accepted_and_reaches_the_pipeline() -> None:
     custom = {
+        "reference_long_side": None,
         "max_pixels": 262_144,
         "size_multiple": 32,
         "max_decode_pixels": 4_194_304,

@@ -217,6 +217,7 @@ def openai_images_config_from_settings(
         model=settings.model,
         model_variant=settings.model_variant,
         provider_id=settings.provider_id,
+        reference_manifest_required=settings.reference_manifest_required,
         runtime_id=settings.runtime_id,
         runtime_revision=settings.runtime_revision,
         mask_encoding=settings.mask_encoding,

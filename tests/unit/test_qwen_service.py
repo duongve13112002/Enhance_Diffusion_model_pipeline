@@ -503,6 +503,20 @@ def test_managed_factory_honors_cpu_placement(
     root.mkdir(exist_ok=True)
     settings = RuntimeSettings.model_validate(
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+            "policy": {
+                "allow_cloud": False,
+                "allow_pose_change": False,
+                "allow_layout_change": False,
+                "allow_global_edit": False,
+                "allow_partial_result": False,
+                "change_kind_ceiling": (),
+                "placement_approval": "review_required",
+                "preservation_mode": "semantic",
+                "require_same_size": True,
+                "reference_asset_paste": False,
+                "generated_region_reinsert": False,
+            },
             "verification": verification_settings("model"),
             "execution": make_execution_settings(),
             "profile": "managed-cpu-factory",
@@ -515,6 +529,9 @@ def test_managed_factory_honors_cpu_placement(
                 # B3: the CPU placement is a CPU resources block without a GPU lease.
                 **gpu_resource_overrides(ram=4 << 30, cpu_threads=3),
             },
+            "service_profile": None,
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
         }
     )
     resolved = resolve_runtime_settings(settings, root)
@@ -542,6 +559,20 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
     root.mkdir(exist_ok=True)
     settings = RuntimeSettings.model_validate(
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+            "policy": {
+                "allow_cloud": False,
+                "allow_pose_change": False,
+                "allow_layout_change": False,
+                "allow_global_edit": False,
+                "allow_partial_result": False,
+                "change_kind_ceiling": (),
+                "placement_approval": "review_required",
+                "preservation_mode": "semantic",
+                "require_same_size": True,
+                "reference_asset_paste": False,
+                "generated_region_reinsert": False,
+            },
             "verification": verification_settings("model"),
             "profile": "managed-replicas",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
@@ -554,6 +585,9 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
             "execution": make_execution_settings(gpu_ids=(0, 1), max_gpu_workers=2).model_dump(
                 mode="python"
             ),
+            "service_profile": None,
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
         }
     )
     resolved = resolve_runtime_settings(settings, root)

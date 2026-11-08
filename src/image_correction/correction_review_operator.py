@@ -554,6 +554,7 @@ def preview_reviewed_support(
         else None,
         max_image_pixels=correction.service.max_image_pixels,
         sam_timeout_seconds=correction.service.support_timeout_seconds,
+        sam_max_candidates=correction.service.sam_max_candidates,
         deadline_monotonic=time.monotonic()
         + min(
             correction.service.support_timeout_seconds,
@@ -678,6 +679,7 @@ def check_plan_region(
             ),
             max_image_pixels=correction.service.max_image_pixels,
             sam_timeout_seconds=correction.service.support_timeout_seconds,
+            sam_max_candidates=correction.service.sam_max_candidates,
             deadline_monotonic=min(
                 float("inf") if deadline_monotonic is None else deadline_monotonic,
                 time.monotonic() + correction.service.support_timeout_seconds,
@@ -1209,6 +1211,7 @@ def propose_relation_envelope(
         ),
         max_image_pixels=correction.service.max_image_pixels,
         sam_timeout_seconds=correction.service.support_timeout_seconds,
+        sam_max_candidates=correction.service.sam_max_candidates,
         deadline_monotonic=None,
         support_preview_settings=correction.support_preview,
         object_fit_settings=correction.object_fit,
@@ -1707,6 +1710,7 @@ def register_human_reviewed_plan(
         max_image_pixels=correction.service.max_image_pixels,
         editor_seed=decision.editor_seed,
         sam_timeout_seconds=support_timeout,
+        sam_max_candidates=correction.service.sam_max_candidates,
         deadline_monotonic=None,
         support_preview_settings=correction.support_preview,
         object_fit_settings=correction.object_fit,

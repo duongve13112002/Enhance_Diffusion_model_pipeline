@@ -1,4 +1,8 @@
 # PM decision pending user review: initial DINOv2-small; no quality winner selected.
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: '0.5'
 profile: dino_h200
 verification:

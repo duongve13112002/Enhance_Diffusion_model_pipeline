@@ -398,6 +398,7 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
             cast(ImagesEditMockServer, SimpleNamespace(base_url="http://127.0.0.1:9876/v1")),
             monkeypatch,
             preservation={
+                "max_resolution": None,
                 "strategy": "native_only",
                 "candidate_color_metadata": None,
                 "restore_resample": None,
@@ -405,6 +406,7 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
                 "png_compress_level": None,
                 "max_feather_pixel_passes": None,
                 "mask_dilation_px": 0,
+                "source_resample": None,
             },
         )
         authorization = registry.for_job_route("job-1", ROUTE)

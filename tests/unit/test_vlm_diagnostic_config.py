@@ -225,10 +225,17 @@ def test_enabled_block_requires_allow_cloud_and_no_correction() -> None:
 
 def test_enabled_block_requires_the_vision_profile() -> None:
     payload = {
+        "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
         "verification": verification_settings("model"),
         "execution": make_execution_settings(),
         "profile": "diagnostic-without-vision",
         "policy": {
+            "allow_pose_change": False,
+            "allow_layout_change": False,
+            "placement_approval": "review_required",
+            "require_same_size": True,
+            "reference_asset_paste": False,
+            "generated_region_reinsert": False,
             "allow_cloud": True,
             "allow_global_edit": False,
             "allow_partial_result": False,

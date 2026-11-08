@@ -456,14 +456,6 @@ class GeneratorSettings(GenerationModel):
         manifest_sha256, _ = approved_prompt_budget(budget.rule)
         if budget.tokenizer_manifest_sha256 != manifest_sha256:
             raise ValueError("prompt_budget.tokenizer_manifest_sha256 is not the approved manifest")
-        if flux:
-            from .flux_prompt_tokens import FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS
-
-            if client.request.max_prompt_tokens > FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS:
-                raise ValueError(
-                    "a FLUX.2 Klein generator's max_prompt_tokens cannot exceed the "
-                    f"qualified {FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS}-token ceiling"
-                )
         return self
 
 
