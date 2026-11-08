@@ -101,6 +101,8 @@ async def run_live(
         )
     if type(max_calls) is not int or max_calls < 1:
         raise ValueError("live smoke requires an explicit positive call budget")
+    if not configured.base_url:
+        raise ValueError("claude_smoke_endpoint_required")
     refuse_sdk_environment()
     snapshot = load_capabilities(resolved.project_paths, configured)
     # Only project Python loads the real key, only after the explicit --live gate.
@@ -112,7 +114,7 @@ async def run_live(
     )
     metadata_client = await official_claude_client(
         api_key=loaded.value,
-        base_url=configured.base_url or "https://api.anthropic.com",
+        base_url=configured.base_url,
         timeout=configured.request_timeout_seconds,
         max_retries=0,
         max_response_bytes=configured.max_response_bytes,

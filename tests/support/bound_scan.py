@@ -23,7 +23,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from tests.support.le_cap_scan import MAXIMUM_KEYWORD, callee_name
+from tests.support.le_cap_scan import BOUND_KEYWORDS, MAXIMUM_KEYWORD, callee_name
+from tests.support.runtime_scan_scope import _files as scoped_files
+from tests.support.runtime_scan_scope import relative_name, source_files
 
 KINDS = ("src-lt", "scripts-cap", "default-number")
 ANNOTATION_LIMIT = 60
@@ -97,14 +99,14 @@ class _Collector(ast.NodeVisitor):
 
         callee = callee_name(node)
         if self.kind == "default-number":
-            if callee != "Field":
+            if callee not in {"Field", "add_argument"}:
                 return []
             return [
                 ("default", ast.unparse(kw.value))
                 for kw in node.keywords
                 if kw.arg == "default" and _is_number(kw.value)
             ]
-        names = {"lt"} if self.kind == "src-lt" else {"le", "lt", MAXIMUM_KEYWORD}
+        names = {"lt"} if self.kind == "src-lt" else {"le", "lt", MAXIMUM_KEYWORD, *BOUND_KEYWORDS}
         wanted = [(str(kw.arg), ast.unparse(kw.value)) for kw in node.keywords if kw.arg in names]
         # annotated_types.Le(5) / Lt(5): the bound is positional (R3-RESIDUAL-P3).
         positional = {"Lt"} if self.kind == "src-lt" else {"Le", "Lt"}
@@ -144,7 +146,7 @@ def scan_modules(kind: str, modules: Iterable[tuple[str, str]]) -> list[Bound]:
 
 
 def _files(root: Path) -> list[Path]:
-    return sorted(path for path in root.rglob("*.py") if "__pycache__" not in path.parts)
+    return scoped_files(root, frozenset({".py"}))
 
 
 def scan(repository: Path) -> list[Bound]:
@@ -152,18 +154,22 @@ def scan(repository: Path) -> list[Bound]:
 
     source = repository / "src"
     package = source / "image_correction"
-    scripts = repository / "scripts"
     found: list[Bound] = []
-    for kind, base, anchor in (
+    for kind, base, _anchor in (
         ("src-lt", package, source),
-        ("scripts-cap", scripts, repository),
+        ("scripts-cap", repository, repository),
         ("default-number", package, source),
     ):
         found += scan_modules(
             kind,
             (
-                (path.relative_to(anchor).as_posix(), path.read_text(encoding="utf-8"))
-                for path in _files(base)
+                (relative_name(path, source), path.read_text(encoding="utf-8"))
+                for path in (
+                    source_files(source)
+                    if kind in {"scripts-cap", "default-number"}
+                    else _files(base)
+                )
+                if kind != "scripts-cap" or not path.is_relative_to(source)
             ),
         )
     return found

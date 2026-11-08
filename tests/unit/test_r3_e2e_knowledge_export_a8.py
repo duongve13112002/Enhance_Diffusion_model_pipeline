@@ -40,6 +40,7 @@ from image_correction.references import ReferenceRole, RightsAction, RightsDecis
 from scripts.r3_e2e import knowledge_export as k
 from scripts.r3_e2e import review_references as r
 from scripts.r3_e2e.tool_config import EvaluationConfig, KnowledgeExportConfig, ToolError
+from tests.support.reference_model import model_session
 
 DEV_PROFILE = REPO / "configs/dev.yaml"
 PACKAGE_JSONL = "data/private/r3-e2e/knowledge-import/knowledge-import.jsonl"
@@ -53,11 +54,17 @@ def promoted_store(root: Path) -> tuple[EvaluationConfig, str]:
     r.bound_selection(
         root,
         acfg,
-        r.cached_assets(root, root / cfg.review.quarantine_directory, cfg.collector),
+        r.cached_assets(
+            root,
+            root / cfg.review.quarantine_directory,
+            cfg.collector,
+            rights_model=model_session(),
+        ),
         prompts(),
         persist=True,
+        rights_model=model_session(),
     )
-    r.promote_agent_review(root, acfg)
+    r.promote_agent_review(root, acfg, rights_model=model_session())
     (root / "configs").mkdir(exist_ok=True)
     shutil.copy(DEV_PROFILE, root / "configs/dev.yaml")
     return acfg, digest
@@ -67,7 +74,7 @@ def promoted_store(root: Path) -> tuple[EvaluationConfig, str]:
 def store(tmp_path_factory: pytest.TempPathFactory) -> Any:
     root = tmp_path_factory.mktemp("export")
     cfg, digest = promoted_store(root)
-    report = k.export_knowledge(root, cfg)
+    report = k.export_knowledge(root, cfg, rights_model=model_session())
     return root, cfg, digest, report
 
 
@@ -181,7 +188,7 @@ def test_provenance_carries_the_review_lineage_without_free_text(store: Any) -> 
 
 def test_export_is_reproducible_for_the_same_input(store: Any) -> None:
     root, cfg, _, report = store
-    again = k.export_knowledge(root, cfg)
+    again = k.export_knowledge(root, cfg, rights_model=model_session())
     assert (again["jsonl_sha256"], again["archive_sha256"]) == (
         report["jsonl_sha256"],
         report["archive_sha256"],
@@ -191,7 +198,9 @@ def test_export_is_reproducible_for_the_same_input(store: Any) -> None:
 def test_export_without_the_block_is_refused(store: Any) -> None:
     root, cfg, _, _ = store
     with pytest.raises(ToolError, match="knowledge_export_not_configured"):
-        k.export_knowledge(root, cfg.model_copy(update={"knowledge_export": None}))
+        k.export_knowledge(
+            root, cfg.model_copy(update={"knowledge_export": None}), rights_model=model_session()
+        )
 
 
 def with_export(cfg: EvaluationConfig, **changes: Any) -> EvaluationConfig:
@@ -214,7 +223,7 @@ def test_licence_and_publisher_outside_the_configuration_are_refused(
 ) -> None:
     root, cfg, _, _ = store
     with pytest.raises(ToolError, match=match):
-        k.export_knowledge(root, with_export(cfg, **changes))
+        k.export_knowledge(root, with_export(cfg, **changes), rights_model=model_session())
 
 
 def test_tampered_approved_bytes_fail_closed(tmp_path: Path) -> None:
@@ -222,7 +231,7 @@ def test_tampered_approved_bytes_fail_closed(tmp_path: Path) -> None:
     image = tmp_path / cfg.review.approved_directory / digest / "image.png"
     image.write_bytes(image.read_bytes() + b"\x00")
     with pytest.raises(ToolError):
-        k.export_knowledge(tmp_path, cfg)
+        k.export_knowledge(tmp_path, cfg, rights_model=model_session())
     assert not (tmp_path / cfg.knowledge_export.jsonl_file).exists()
 
 
@@ -234,7 +243,7 @@ def test_validator_limits_come_from_the_configured_profile(tmp_path: Path) -> No
         profile.replace("    max_records: 1000\n", "    max_records: 3\n", 1), encoding="utf-8"
     )
     with pytest.raises(ToolError, match="knowledge_import_validation_failed"):
-        k.export_knowledge(tmp_path, cfg)
+        k.export_knowledge(tmp_path, cfg, rights_model=model_session())
     assert not (tmp_path / cfg.knowledge_export.jsonl_file).exists()
     assert not list((tmp_path / cfg.knowledge_export.jsonl_file).parent.glob("*.part"))
 
@@ -252,6 +261,7 @@ def test_concepts_must_be_configured_queries(store: Any, shown: dict[str, list[s
 def test_export_mode_through_main_prints_the_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.setattr(r, "load_session", lambda *_: model_session())
     cfg, _ = promoted_store(tmp_path)
     raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
     raw.update(prompt_set=cfg.prompt_set.model_dump())
@@ -265,11 +275,13 @@ def test_export_mode_through_main_prints_the_report(
         str(tmp_path),
         "--config",
         "configs/evaluation/export.yaml",
+        "--rights-model-config",
+        "fixture-model",
     ]
     monkeypatch.setattr(sys, "argv", argv)
     assert r.main() == 0
     assert json.loads(capsys.readouterr().out)["validated_assets"] == 1
-    monkeypatch.setattr(sys, "argv", [*argv, "--dry-run"])
+    monkeypatch.setattr(sys, "argv", [*argv, "--dry-run", "--rights-model-config", "fixture-model"])
     assert r.main() != 0
 
 

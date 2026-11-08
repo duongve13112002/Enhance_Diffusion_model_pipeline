@@ -107,6 +107,19 @@ def load_counter(path: Path) -> GgufTokenCounter:
     return GgufTokenCounter(tokenizer, pre, len(tokens), len(merges))
 
 
+def counter_artifact(root: Path, configured: Path) -> Path:
+    """Contain the explicitly selected GGUF before a tokenizer library opens it."""
+    from scripts.r3_e2e.tool_config import ToolError, project_path
+
+    try:
+        path = project_path(root, configured)
+        if not path.is_file():
+            raise ToolError("missing_counter_artifact")
+        return path
+    except (ToolError, OSError) as error:
+        raise TokenCounterError("counter_artifact_refused") from error
+
+
 def server_ids(base_url: str, text: str, *, timeout: float) -> list[int]:
     """The reference ids: ``POST /tokenize`` of a running llama-server (loopback only)."""
 
@@ -157,21 +170,19 @@ def compare(
     }
 
 
-def rendered_probe(root: Path, prompt: str) -> Any:
+def rendered_probe(root: Path, prompt: str, *, plan: Any) -> Any:
     """The V23 planner prompt of one probe, rendered with the base profile's planner settings."""
 
-    import yaml
-
+    from image_correction.config import load_profile_yaml
     from image_correction.requirement_ledger import PlannerAttemptKind
     from image_correction.requirement_planner import render_requirement_planner_prompt
     from scripts import wp13_qwen_live as runner
+    from scripts.lmf1_experiment import inside
 
-    config = yaml.safe_load(
-        (root / "configs/evaluation/r3-gen-8gb.example.yaml").read_text(encoding="utf-8")
-    )
+    config = load_profile_yaml(inside(root, plan.base_profile).read_text(encoding="utf-8"))
     planner = config["requirement_planner"]
     work, _segments = runner._invocation(
-        {"id": "budget", "format": "natural_language", "prompt": prompt}
+        {"id": "budget", "format": "natural_language", "prompt": prompt}, plan
     )
     return render_requirement_planner_prompt(
         work,
@@ -191,17 +202,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--server", required=True, help="loopback base URL of a CPU llama-server")
     parser.add_argument("--rows", type=int, required=True, help="LMF-1 rows to compare")
     parser.add_argument("--timeout-seconds", type=float, required=True)
+    parser.add_argument("--run-plan", required=True)
+    parser.add_argument("--experiment-profile", type=Path, required=True)
+    parser.add_argument("--probe", action="append", required=True)
     arguments = parser.parse_args(argv)
     if (
         not math.isfinite(arguments.timeout_seconds)
         or arguments.timeout_seconds <= 0
         or arguments.rows < 1
+        or any(not prompt.strip() for prompt in arguments.probe)
     ):
         parser.error("rows and timeout must be positive and finite")
     from scripts import lmf1_experiment as harness
+    from scripts.wp13_qwen_live import load_run_plan
 
-    probes = ("red cup plate", "蓝色杯子", "cốc xanh")
-    profile = harness.load_profile(root / "configs/evaluation/lmf1-experiment.example.yaml")
+    gguf = counter_artifact(root, arguments.gguf)
+    plan, _plan_digest = load_run_plan(arguments.run_plan)
+    probes = arguments.probe
+    profile = harness.load_profile(harness.inside(root, arguments.experiment_profile))
     inputs = harness.load_inputs(root, profile)
     languages: dict[tuple[str, ...], dict[str, str]] = {}
     for row in sorted(inputs.rows, key=lambda item: item["id"]):
@@ -217,13 +235,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         cursor += 1
     texts = dict(chosen)
     for prompt in probes:
-        rendered = rendered_probe(root, prompt)
+        rendered = rendered_probe(root, prompt, plan=plan)
         texts[f"probe-system:{prompt}"] = rendered.system_text
         texts[f"probe-user:{prompt}"] = rendered.user_text
         texts[f"probe:{prompt}"] = prompt
-    report = compare(
-        load_counter(arguments.gguf), arguments.server, texts, timeout=arguments.timeout_seconds
-    )
+    report = compare(load_counter(gguf), arguments.server, texts, timeout=arguments.timeout_seconds)
     print(json.dumps(report, ensure_ascii=False, indent=1))
     return 0 if not report["mismatches"] else 1
 

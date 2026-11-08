@@ -352,10 +352,8 @@ def test_plan_non_default_values_reach_the_plan() -> None:
         ({"job_deadline_seconds": True}, "plan_job_deadline_invalid"),
         ({"job_deadline_seconds": float("inf")}, "plan_job_deadline_invalid"),
         ({"run_deadline_seconds": -1}, "plan_run_deadline_invalid"),
-        ({"run_deadline_seconds": 10**9}, "plan_run_deadline_invalid"),
         ({"cancel_grace_seconds": 0}, "plan_cancel_grace_invalid"),
         ({"poll_interval_seconds": 0}, "plan_poll_interval_invalid"),
-        ({"poll_interval_seconds": 61}, "plan_poll_interval_invalid"),
         ({"inter_job_cooldown_seconds": -1}, "plan_cooldown_invalid"),
         ({"gemini_success_budget": -1}, "plan_gemini_budget_invalid"),
         ({"gemini_success_budget": 2.0}, "plan_gemini_budget_invalid"),
@@ -366,7 +364,6 @@ def test_plan_non_default_values_reach_the_plan() -> None:
         ({"cases": [_case_dict("Bad Id", "p")]}, "plan_case_id_invalid"),
         ({"cases": [_case_dict("e2e-a", "  ")]}, "plan_prompt_invalid"),
         ({"cases": [_case_dict("e2e-a", "p", n=0)]}, "plan_n_invalid"),
-        ({"cases": [_case_dict("e2e-a", "p", n=17)]}, "plan_n_invalid"),
         ({"cases": [_case_dict("e2e-a", "p", n=True)]}, "plan_n_invalid"),
         ({"cases": [_case_dict("e2e-a", "p", seed=-1)]}, "plan_seed_invalid"),
         ({"cases": [_case_dict("e2e-a", "p", generator_id="")]}, "plan_generator_id_invalid"),
@@ -1112,7 +1109,7 @@ def _wire(
     )
     runtime = _Runtime()
     monkeypatch.setattr(drv, "load_runtime_settings", lambda _config, _root: resolved)
-    monkeypatch.setattr(drv, "probe_gpu", lambda: None)
+    monkeypatch.setattr(drv, "probe_gpu", lambda _timeout: None)
     monkeypatch.setattr(
         drv, "method_labels", lambda settings: dict(METHODS_DOUBLE, read=str(id(settings)))
     )
@@ -1147,6 +1144,7 @@ def _run_live(tmp_path: Path, **overrides: Any) -> tuple[int, dict[str, Any]]:
         "plan_path": Path("configs/plan.json"),
         "run_id": "live-1",
         "require_venv": False,
+        "gpu_probe_timeout_seconds": 15.0,
     }
     arguments.update(overrides)
     outcome: tuple[int, dict[str, Any]] = asyncio.run(drv.run_live(**arguments))
@@ -1272,6 +1270,8 @@ def test_main_requires_confirm_live_and_reports_refusals(
         str(tmp_path),
         "--config",
         "configs/p.yaml",
+        "--gpu-probe-timeout-seconds",
+        "15",
         "--plan",
         "configs/x.json",
         "--preflight-profile",
@@ -1327,6 +1327,8 @@ def test_main_returns_the_run_exit_code_and_a_default_run_id(
         str(tmp_path),
         "--config",
         "configs/p.yaml",
+        "--gpu-probe-timeout-seconds",
+        "15",
         "--plan",
         "configs/x.json",
         "--preflight-profile",
@@ -1345,21 +1347,21 @@ def test_main_returns_the_run_exit_code_and_a_default_run_id(
 def test_probe_gpu_reads_nvidia_smi_without_a_gpu_call(monkeypatch: pytest.MonkeyPatch) -> None:
     def completed(command: list[str], **kwargs: Any) -> Any:
         assert command[0] == "nvidia-smi"
-        assert kwargs["timeout"] == drv._GPU_PROBE_TIMEOUT_SECONDS
+        assert kwargs["timeout"] == 15.0
         return SimpleNamespace(returncode=0, stdout="GPU, 8188 MiB, 580.0\n\n")
 
     monkeypatch.setattr(subprocess, "run", completed)
-    assert drv.probe_gpu() == ["GPU, 8188 MiB, 580.0"]
+    assert drv.probe_gpu(15.0) == ["GPU, 8188 MiB, 580.0"]
     monkeypatch.setattr(
         subprocess, "run", lambda *_a, **_k: SimpleNamespace(returncode=9, stdout="x")
     )
-    assert drv.probe_gpu() is None
+    assert drv.probe_gpu(15.0) is None
 
     def missing(*_args: Any, **_kwargs: Any) -> Any:
         raise FileNotFoundError
 
     monkeypatch.setattr(subprocess, "run", missing)
-    assert drv.probe_gpu() is None
+    assert drv.probe_gpu(15.0) is None
 
 
 def test_claude_ledger_counter_merges_ledger_and_escalation_counts() -> None:

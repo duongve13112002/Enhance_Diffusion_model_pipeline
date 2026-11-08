@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -345,13 +346,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--route", choices=("local", "claude"), required=True)
     parser.add_argument("--cases", nargs="+", help="case ids (required for route claude)")
-    parser.add_argument("--max-calls", type=int, default=0, help="route claude: paid-call cap")
+    parser.add_argument("--max-calls", type=int, required=True, help="paid-call cap; 0 for local")
     parser.add_argument("--concurrency", type=int, required=True)
     parser.add_argument("--claude-ledger", type=Path, required=True)
     parser.add_argument("--gpu-sample-seconds", type=float, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    if args.concurrency < 1 or args.gpu_sample_seconds <= 0:
+    if (
+        args.concurrency < 1
+        or not math.isfinite(args.gpu_sample_seconds)
+        or args.gpu_sample_seconds <= 0
+    ):
         parser.error("--concurrency and --gpu-sample-seconds must be positive")
     if args.route == "claude":
         if not args.cases:
@@ -361,7 +366,7 @@ def main(argv: list[str] | None = None) -> int:
         if len(args.cases) > args.max_calls:
             parser.error("more cases than --max-calls (one call per case)")
     elif args.max_calls:
-        parser.error("route local makes no paid call; omit --max-calls")
+        parser.error("route local makes no paid call; --max-calls must be 0")
     return asyncio.run(run(args))
 
 

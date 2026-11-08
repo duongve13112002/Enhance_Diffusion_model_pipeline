@@ -1,33 +1,15 @@
-"""AST inventory of literal grant/permission tables in the runtime source.
+"""Syntactic candidates across runtime, operator, test, tool and configuration areas.
 
-T-AUDIT-GATES G3; S23, decisions 315, 457.
-
-A *grant table* is a literal that bakes a user or deployment choice into logic, the shape that
-let ``LEGACY_ARM_GRANTS`` keep per-window spend grants in ``src/`` after the grant became a
-profile value. Three kinds are found, purely syntactically:
-
-* ``decision-table``: a ``dict`` literal anywhere (a function that builds one at import counts)
-  with a string key that names a decision or window id (``412``, ``decision-439``,
-  ``window 451``).
-* ``decision-set``: a ``set``/``tuple``/``list`` literal of two or more such ids (an allowlist),
-  or the literal a comprehension iterates when it holds even one.
-* ``decision-pairs``: a ``tuple``/``list`` of pairs whose first element is such an id, the shape
-  ``dict(...)`` and ``MappingProxyType`` accept (``(("412", grants), ("429", grants))``).
-* ``name-table``: a ``dict`` literal at module or class level (a table, not a record built in a
-  function) with a string key that names a provider or model (``claude-api``, ``gemini``,
-  ``flux2-klein-9b``).
-
-The key patterns are data in ``tests/support/literal_table_inventory.json`` (``decision_key``,
-``name_key``). A row is identified by file, enclosing scope, kind, the matching keys and the ordinal
-among identical rows, never by a line number. ``tests/unit/test_src_no_literal_tables.py`` compares
-the scan with the reviewed rows; a function-local record dict, a comprehension and ``dict(a=1)`` are
-not tables and are not scanned (limit of the heuristic: a table built from non-literal keys is
-invisible).
+Single decision/name/ordinary string collections, literal mappings, regex API calls and complete
+JSON/YAML documents require content-bound review. Labels do not approve changed source bytes.
+The scanner inventories syntax; it cannot prove semantic compliance or independent review.
+Nonliteral dynamic tables still need the manual class sweep required by R-261.
 """
 
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import re
 from collections import Counter
@@ -36,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from tests.support.runtime_scan_scope import relative_name, source_files
+from tests.support.runtime_scan_scope import data_files, other_files, relative_name, source_files
 
 INVENTORY_PATH = Path(__file__).with_name("literal_table_inventory.json")
 SCHEMA = "literal-table-inventory/1"
@@ -48,14 +30,17 @@ ACTIONS = {
     "artifact-bound": ("keep",),
     "defect-pending": ("remove",),
 }
-ROW_FIELDS = ("key", "class", "action", "owner", "reason")
+ROW_FIELDS = ("key", "class", "action", "owner", "reason", "source_sha256")
 MIN_REASON_LENGTH = 60
 KIND_DECISION_TABLE = "decision-table"
 KIND_DECISION_SET = "decision-set"
 KIND_DECISION_PAIRS = "decision-pairs"
 KIND_NAME_TABLE = "name-table"
+KIND_NAME_SET = "name-set"
+KIND_STRING_TABLE = "string-table"
+KIND_STRING_SET = "string-set"
+KIND_REGEX = "regex-pattern"
 KEY_PREVIEW = 80
-DECISION_SET_MIN = 2
 
 
 @dataclass(frozen=True)
@@ -67,14 +52,25 @@ class Table:
     scope: str
     kind: str
     keys: str
+    line: int = 0
+    source_sha256: str = ""
 
 
 def load(path: Path = INVENTORY_PATH) -> dict[str, Any]:
     """The reviewed inventory document."""
 
-    document = json.loads(path.read_text(encoding="utf-8"))
+    document = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
     assert isinstance(document, dict)
     return document
+
+
+def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate_inventory_key")
+        result[key] = value
+    return result
 
 
 def _strings(nodes: Iterable[ast.expr | None]) -> list[str]:
@@ -87,10 +83,22 @@ class _Collector:
     def __init__(self, decision_key: re.Pattern[str], name_key: re.Pattern[str]) -> None:
         self.decision_key = decision_key
         self.name_key = name_key
-        self.rows: list[tuple[str, str, str]] = []
+        self.rows: list[tuple[str, str, str, int]] = []
         self.claimed: set[int] = set()
+        self.regex_modules = {"re"}
+        self.regex_functions: set[str] = set()
 
     def walk(self, node: ast.AST, scopes: tuple[str, ...], in_function: bool) -> None:
+        if isinstance(node, ast.Module):
+            for imported in ast.walk(node):
+                if isinstance(imported, ast.Import):
+                    self.regex_modules.update(
+                        alias.asname or alias.name for alias in imported.names if alias.name == "re"
+                    )
+                elif isinstance(imported, ast.ImportFrom) and imported.module == "re":
+                    self.regex_functions.update(
+                        alias.asname or alias.name for alias in imported.names
+                    )
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
                 self.walk(child, (*scopes, child.name), True)
@@ -104,6 +112,31 @@ class _Collector:
                 self._sequence(child, scopes)
             elif isinstance(child, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
                 self._comprehension(child, scopes)
+            elif (
+                isinstance(child, ast.Call)
+                and (
+                    (
+                        isinstance(child.func, ast.Attribute)
+                        and isinstance(child.func.value, ast.Name)
+                        and child.func.value.id in self.regex_modules
+                    )
+                    or (isinstance(child.func, ast.Name) and child.func.id in self.regex_functions)
+                )
+                and (child.args or any(k.arg == "pattern" for k in child.keywords))
+            ):
+                pattern = (
+                    child.args[0]
+                    if child.args
+                    else next(k.value for k in child.keywords if k.arg == "pattern")
+                )
+                self.rows.append(
+                    (
+                        ".".join(scopes),
+                        KIND_REGEX,
+                        ast.unparse(pattern)[:KEY_PREVIEW],
+                        child.lineno,
+                    )
+                )
             self.walk(child, scopes, in_function)
 
     def _comprehension(
@@ -120,26 +153,52 @@ class _Collector:
             ids = [k for k in _strings(source.elts) if self.decision_key.fullmatch(k)]
             if ids:
                 self.claimed.add(id(source))
-                self.rows.append((".".join(scopes), KIND_DECISION_SET, ",".join(ids)[:KEY_PREVIEW]))
+                self.rows.append(
+                    (
+                        ".".join(scopes),
+                        KIND_DECISION_SET,
+                        ",".join(ids)[:KEY_PREVIEW],
+                        source.lineno,
+                    )
+                )
 
     def _dict(self, node: ast.Dict, scopes: tuple[str, ...], in_function: bool) -> None:
         keys = _strings(node.keys)
         scope = ".".join(scopes)
         decisions = [k for k in keys if self.decision_key.fullmatch(k)]
         if decisions:
-            self.rows.append((scope, KIND_DECISION_TABLE, ",".join(decisions)[:KEY_PREVIEW]))
+            self.rows.append(
+                (scope, KIND_DECISION_TABLE, ",".join(decisions)[:KEY_PREVIEW], node.lineno)
+            )
             return
         names = [k for k in keys if self.name_key.fullmatch(k)]
         if names and not in_function:
-            self.rows.append((scope, KIND_NAME_TABLE, ",".join(names)[:KEY_PREVIEW]))
+            self.rows.append((scope, KIND_NAME_TABLE, ",".join(names)[:KEY_PREVIEW], node.lineno))
+        elif keys and (
+            not in_function
+            or all(
+                isinstance(value, ast.Constant | ast.List | ast.Tuple | ast.Set | ast.Dict)
+                for value in node.values
+            )
+        ):
+            self.rows.append((scope, KIND_STRING_TABLE, ",".join(keys)[:KEY_PREVIEW], node.lineno))
 
     def _sequence(self, node: ast.Set | ast.Tuple | ast.List, scopes: tuple[str, ...]) -> None:
         if id(node) in self.claimed:
             return
         scope = ".".join(scopes)
         ids = [k for k in _strings(node.elts) if self.decision_key.fullmatch(k)]
-        if len(ids) >= DECISION_SET_MIN:
-            self.rows.append((scope, KIND_DECISION_SET, ",".join(ids)[:KEY_PREVIEW]))
+        if ids:
+            self.rows.append((scope, KIND_DECISION_SET, ",".join(ids)[:KEY_PREVIEW], node.lineno))
+        else:
+            values = _strings(node.elts)
+            names = [value for value in values if self.name_key.fullmatch(value)]
+            if names:
+                self.rows.append((scope, KIND_NAME_SET, ",".join(names)[:KEY_PREVIEW], node.lineno))
+            elif values:
+                self.rows.append(
+                    (scope, KIND_STRING_SET, ",".join(values)[:KEY_PREVIEW], node.lineno)
+                )
         # A table written as pairs, ``(("412", grants), ("429", grants))``, feeds ``dict(...)``.
         pairs = [
             first
@@ -149,7 +208,9 @@ class _Collector:
             if self.decision_key.fullmatch(first)
         ]
         if pairs:
-            self.rows.append((scope, KIND_DECISION_PAIRS, ",".join(pairs)[:KEY_PREVIEW]))
+            self.rows.append(
+                (scope, KIND_DECISION_PAIRS, ",".join(pairs)[:KEY_PREVIEW], node.lineno)
+            )
 
 
 def scan_modules(
@@ -162,19 +223,43 @@ def scan_modules(
     seen: Counter[str] = Counter()
     for relative, text in modules:
         collector = _Collector(*collector_args)
-        collector.walk(ast.parse(text, filename=relative), (), False)
-        for scope, kind, keys in collector.rows:
+        try:
+            tree = ast.parse(text, filename=relative)
+        except SyntaxError as error:
+            tables.append(
+                Table(
+                    f"{relative}::<module>::source-parse-error",
+                    relative,
+                    "<module>",
+                    "source-parse-error",
+                    "",
+                    error.lineno or 1,
+                )
+            )
+            continue
+        collector.walk(tree, (), False)
+        for scope, kind, keys, line in collector.rows:
             base = f"{relative}::{scope or '<module>'}::{kind}::{keys}"
             seen[base] += 1
             key = base if seen[base] == 1 else f"{base}#{seen[base]}"
-            tables.append(Table(key, relative, scope or "<module>", kind, keys))
+            tables.append(
+                Table(
+                    key,
+                    relative,
+                    scope or "<module>",
+                    kind,
+                    keys,
+                    line,
+                    hashlib.sha256(text.encode()).hexdigest(),
+                )
+            )
     return tables
 
 
 def scan(source: Path, patterns: Mapping[str, str]) -> list[Table]:
     """Every literal table of the runtime source under ``source``."""
 
-    return scan_modules(
+    found = scan_modules(
         (
             (relative_name(path, source), path.read_text(encoding="utf-8"))
             for path in source_files(source)
@@ -182,6 +267,120 @@ def scan(source: Path, patterns: Mapping[str, str]) -> list[Table]:
         decision_key=patterns["decision_key"],
         name_key=patterns["name_key"],
     )
+    for path in data_files(source):
+        found.extend(scan_data(relative_name(path, source), path.read_text(encoding="utf-8")))
+    for path in other_files(source):
+        relative = relative_name(path, source)
+        found.append(
+            Table(
+                f"{relative}::<document>::format-review",
+                relative,
+                "<document>",
+                "format-review",
+                path.suffix,
+                1,
+                hashlib.sha256(path.read_bytes()).hexdigest(),
+            )
+        )
+    return found
+
+
+def scan_data(filename: str, text: str) -> list[Table]:
+    """Inventory every data collection, retaining duplicate keys/aliases as syntax nodes."""
+    import yaml
+
+    rows: list[Table] = []
+    digest_text = text
+    try:
+        document_value = json.loads(text, object_pairs_hook=_unique_pairs)
+        if (
+            isinstance(document_value, dict)
+            and document_value.get("schema") == SCHEMA
+            and set(document_value)
+            == {"schema", "purpose", "patterns", "defect_pending_ceiling", "rows"}
+            and isinstance(document_value["rows"], list)
+            and all(
+                isinstance(row, dict) and set(row) <= set(ROW_FIELDS)
+                for row in document_value["rows"]
+            )
+        ):
+            # The review-registry wire format excludes only its binding metadata from its
+            # digest, avoiding a self-hash cycle. Policy, classification and reasons are bound.
+            document_value["rows"] = [
+                {key: value for key, value in row.items() if key != "source_sha256"}
+                for row in document_value["rows"]
+            ]
+            digest_text = json.dumps(
+                document_value, sort_keys=True, ensure_ascii=True, allow_nan=False
+            )
+    except (ValueError, RecursionError):
+        pass
+    digest = hashlib.sha256(digest_text.encode()).hexdigest()
+    try:
+        documents = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
+    except (yaml.YAMLError, RecursionError):
+        return [
+            Table(
+                f"{filename}::<document>::data-parse-error",
+                filename,
+                "<document>",
+                "data-parse-error",
+                "",
+                1,
+            )
+        ]
+
+    def visit(node, scope: str, ancestors: frozenset[int]) -> None:
+        if id(node) in ancestors:
+            rows.append(
+                Table(
+                    f"{filename}::{scope}::data-cycle",
+                    filename,
+                    scope,
+                    "data-cycle",
+                    "",
+                    node.start_mark.line + 1,
+                )
+            )
+            return
+        ancestors = ancestors | {id(node)}
+        if isinstance(node, yaml.MappingNode | yaml.SequenceNode):
+            kind = "data-table" if isinstance(node, yaml.MappingNode) else "data-set"
+            keys = (
+                ",".join(str(key.value) for key, _ in node.value)[:KEY_PREVIEW]
+                if isinstance(node, yaml.MappingNode)
+                else str(len(node.value))
+            )
+            # One review unit per complete data document avoids a registry requiring another
+            # classification row for each row it adds to itself. Nested structure is still
+            # traversed for cycles; the review covers the complete document, not its label.
+            if scope.startswith("document-") and "/" not in scope:
+                rows.append(
+                    Table(
+                        f"{filename}::{scope}::{kind}",
+                        filename,
+                        scope,
+                        kind,
+                        keys,
+                        node.start_mark.line + 1,
+                        digest,
+                    )
+                )
+            children = (
+                [(f"{scope}/{index}", value) for index, value in enumerate(node.value)]
+                if isinstance(node, yaml.SequenceNode)
+                else [
+                    (f"{scope}/{index}:{key.value}", value)
+                    for index, (key, value) in enumerate(node.value)
+                ]
+            )
+            for child_scope, child in children:
+                visit(child, child_scope, ancestors)
+
+    for index, document in enumerate(documents):
+        if document is not None:
+            visit(document, f"document-{index}", frozenset())
+    return rows
 
 
 def compare(
@@ -189,9 +388,19 @@ def compare(
 ) -> tuple[list[str], list[str]]:
     """The keys found without a reviewed row, and the reviewed rows without a table (stale)."""
 
-    reviewed = {str(row["key"]) for row in rows}
+    current = {table.key: table for table in found}
+    listed = {str(row["key"]) for row in rows}
+    reviewed = {
+        str(row["key"])
+        for row in rows
+        if str(row["key"]) in current
+        and len(current[str(row["key"])].source_sha256) == 64
+        and row.get("source_sha256") == current[str(row["key"])].source_sha256
+        and current[str(row["key"])].kind
+        not in {"source-parse-error", "data-parse-error", "data-cycle"}
+    }
     present = {table.key for table in found}
     return (
         sorted(present - reviewed),
-        sorted(reviewed - present),
+        sorted(listed - reviewed),
     )

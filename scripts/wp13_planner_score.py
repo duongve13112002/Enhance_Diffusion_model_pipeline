@@ -282,7 +282,7 @@ def score(gold_document: dict[str, Any], run_document: dict[str, Any]) -> dict[s
         if not isinstance(case_id, str) or not case_id or case_id in seen_ids:
             raise ValueError("gold case ids must be unique nonempty strings")
         seen_ids.add(case_id)
-        evaluation_path = case.get("evaluation_path", "qwen_path")
+        evaluation_path = case.get("evaluation_path")
         if evaluation_path not in {"qwen_path", "deterministic_path"}:
             raise ValueError(f"invalid evaluation path for {case_id}")
         gold = _validate_gold(case)

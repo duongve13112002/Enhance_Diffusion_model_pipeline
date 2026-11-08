@@ -26,6 +26,8 @@ from scripts.r3_e2e import generate_label_page as g
 from scripts.r3_e2e import review_references as r
 from scripts.r3_e2e import unblind_e2e_results as u
 from scripts.r3_e2e.tool_config import project_path
+from tests.support.c56_policy_fixtures import metric_targets
+from tests.support.reference_model import model_config, model_session
 
 
 @pytest.fixture(autouse=True)
@@ -38,29 +40,18 @@ def offline(monkeypatch):
     monkeypatch.setattr(c.OfficialClient, "_exchange", forbidden)
 
 
-@pytest.mark.parametrize("machine", [None, "cc-by-nc-4.0", "pd", "cc-by-sa-4.0"])
-def test_machine_license_is_required_and_reconciled(tmp_path, machine):
-    page = commons()
-    page["imageinfo"][0]["extmetadata"].pop("License", None)
-    if machine is not None:
-        page["imageinfo"][0]["extmetadata"]["License"] = {"value": machine}
-    # Display fields remain BY 4.0, including the deed and UsageTerms.
-    report = c.collect(tmp_path, config().collector, prompts(), ReplayClient(records=[page]))
-    assert report["total_images"] == 0, (machine, report["total_images"])
-
-
 def test_lock_write_obeys_cap(tmp_path, monkeypatch):
     cfg = config().collector.model_copy(update={"max_total_bytes": 1})
     observed = []
     original = c.cached_assets
 
-    def measured(root, output, settings):
+    def measured(root, output, settings, **kwargs):
         observed.append(c.storage_bytes(root, [output]))
-        return original(root, output, settings)
+        return original(root, output, settings, **kwargs)
 
     monkeypatch.setattr(c, "cached_assets", measured)
     with pytest.raises(ValueError, match="total_byte_cap_exceeded"):
-        c.collect(tmp_path, cfg, prompts(), ReplayClient())
+        c.collect(tmp_path, cfg, prompts(), ReplayClient(), rights_model=model_session())
     assert max(observed) <= cfg.max_total_bytes, observed
 
 
@@ -68,9 +59,15 @@ def test_lock_write_obeys_cap(tmp_path, monkeypatch):
 async def test_approved_hit_count_is_unique_per_concept(tmp_path):
     cfg, _ = reviewed_assets(tmp_path)
     await r.review(
-        tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: ClaudeDouble(), lambda _: 1
+        tmp_path,
+        cfg,
+        prompts(),
+        claude_resolved(cfg),
+        lambda _: ClaudeDouble(),
+        lambda _: 1,
+        rights_model=model_session(),
     )
-    r.promote(tmp_path, cfg)
+    r.promote(tmp_path, cfg, rights_model=model_session())
     cfg = cfg.model_copy(
         update={
             "collector": cfg.collector.model_copy(
@@ -86,7 +83,14 @@ async def test_approved_hit_count_is_unique_per_concept(tmp_path):
     replay = ReplayClient(
         records=[commons(url="https://upload.wikimedia.org/wikipedia/commons/a/ab/0.png")]
     )
-    report = c.collect(tmp_path, cfg.collector, rows, replay, cfg.review.approved_directory)
+    report = c.collect(
+        tmp_path,
+        cfg.collector,
+        rows,
+        replay,
+        cfg.review.approved_directory,
+        rights_model=model_session(),
+    )
     assert report["total_images"] == 1
     assert replay.downloads == 0
     assert report["concepts"][0]["count"] == 1, report["concepts"][0]
@@ -155,7 +159,9 @@ def test_fake_transport_not_reached_for_bad_url(url):
         seen.append(args)
         return 200, {}, b""
 
-    client = c.OfficialClient(config().collector, exchange=exchange)
+    client = c.OfficialClient(
+        config().collector, exchange=exchange, transfer_chunk_bytes=model_config().asset_chunk_bytes
+    )
     with pytest.raises(ValueError):
         client.get(url, image="upload" in url)
     assert not seen
@@ -164,7 +170,7 @@ def test_fake_transport_not_reached_for_bad_url(url):
 def test_configured_license_subset_enforced():
     cfg = config().collector.model_copy(update={"accepted_licenses": ["CC0-1.0"]})
     with pytest.raises(ValueError, match="license_not_configured"):
-        c.commons_candidate(commons(), cfg)
+        c.commons_candidate(commons(), cfg, rights_model=model_session())
 
 
 def test_private_area_containment_enforced(tmp_path):
@@ -176,7 +182,13 @@ def test_private_area_containment_enforced(tmp_path):
 async def test_promotion_rejects_new_unreviewed_concept(tmp_path):
     cfg, assets = reviewed_assets(tmp_path)
     await r.review(
-        tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: ClaudeDouble(), lambda _: 1
+        tmp_path,
+        cfg,
+        prompts(),
+        claude_resolved(cfg),
+        lambda _: ClaudeDouble(),
+        lambda _: 1,
+        rights_model=model_session(),
     )
     digest = next(iter(assets))
     rows = prompts()
@@ -184,122 +196,23 @@ async def test_promotion_rejects_new_unreviewed_concept(tmp_path):
     replay = ReplayClient(
         records=[commons(url="https://upload.wikimedia.org/wikipedia/commons/a/ab/0.png")]
     )
-    c.collect(tmp_path, cfg.collector, rows, replay, cfg.review.approved_directory)
-    manifest = c.cached_assets(tmp_path, tmp_path / cfg.collector.output_directory, cfg.collector)[
-        digest
-    ]
+    c.collect(
+        tmp_path,
+        cfg.collector,
+        rows,
+        replay,
+        cfg.review.approved_directory,
+        rights_model=model_session(),
+    )
+    manifest = c.cached_assets(
+        tmp_path,
+        tmp_path / cfg.collector.output_directory,
+        cfg.collector,
+        rights_model=model_session(),
+    )[digest]
     assert "new-concept" in manifest.prompt_ids_requested
     with pytest.raises(ValueError):
-        r.promote(tmp_path, cfg)
-
-
-@pytest.mark.parametrize(
-    "field,value",
-    [
-        ("License", "cc-by-nd-4.0"),
-        ("License", "pdm"),
-        ("License", "cc0"),
-        ("License", "<b>cc-by-4.0</b>"),
-        ("License", "cc-by-4.0|cc-by-sa-4.0"),
-        ("LicenseShortName", "CC BY-SA 4.0"),
-        ("LicenseShortName", "<b>CC BY 4.0</b>"),
-        ("UsageTerms", "Creative Commons Attribution-Share Alike"),
-        ("Copyrighted", "False"),
-        ("AttributionRequired", "False"),
-        ("NonFree", "True"),
-        ("NonFree", "unknown"),
-        ("Restrictions", "other"),
-        ("Permission", "additional terms"),
-        ("DeletionReason", "disputed"),
-        ("LicenseExtra", "CC0"),
-        ("LicenseUrl", "https://creativecommons.org/licenses/by-sa/4.0/"),
-    ],
-)
-def test_rights_sibling_refusal_before_binary(tmp_path, field, value):
-    page = commons()
-    page["imageinfo"][0]["extmetadata"][field] = {"value": value}
-    client = ReplayClient(records=[page])
-    report = c.collect(tmp_path, config().collector, prompts(), client)
-    assert report["total_images"] == 0 and client.downloads == 0
-
-
-@pytest.mark.parametrize(
-    "field",
-    [
-        "License",
-        "LicenseShortName",
-        "LicenseUrl",
-        "UsageTerms",
-        "Copyrighted",
-        "AttributionRequired",
-    ],
-)
-def test_required_rights_fields(tmp_path, field):
-    page = commons()
-    del page["imageinfo"][0]["extmetadata"][field]
-    client = ReplayClient(records=[page])
-    assert c.collect(tmp_path, config().collector, prompts(), client)["total_images"] == 0
-    assert client.downloads == 0
-
-
-@settings(max_examples=80, derandomize=True, database=None)
-@given(st.text(max_size=50))
-def test_machine_license_property(machine):
-    ext = commons()["imageinfo"][0]["extmetadata"]
-    ext["License"]["value"] = machine
-    if machine == "cc-by-4.0":
-        assert c.commons_rights(ext)[0] == "CC-BY-4.0"
-    else:
-        with pytest.raises(ValueError):
-            c.commons_rights(ext)
-
-
-@pytest.mark.parametrize("family", ["by", "by-sa"])
-@pytest.mark.parametrize("version", sorted(c.VERSIONS))
-def test_machine_license_versions_local_contract(family, version):
-    ext = commons()["imageinfo"][0]["extmetadata"]
-    code = f"CC-{family.upper()}-{version}"
-    for key, value in {
-        "License": code.lower(),
-        "LicenseShortName": code,
-        "UsageTerms": code,
-        "LicenseUrl": f"https://creativecommons.org/licenses/{family}/{version}/",
-    }.items():
-        ext[key] = {"value": value}
-    assert c.commons_rights(ext) == (code, ext["LicenseUrl"]["value"])
-
-
-def test_cc0_and_attribution_override():
-    page = commons()
-    ext = page["imageinfo"][0]["extmetadata"]
-    for key, value in {
-        "License": "cc0",
-        # Documented Template:Cc-zero output (a4 research, raw source 2026-10-09).
-        "LicenseShortName": "CC0",
-        "UsageTerms": "Creative Commons Zero, Public Domain Dedication",
-        "LicenseUrl": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
-        # CommonsMetadata TemplateParser.php: 'False' only for UsageTerms 'Public domain' (a5).
-        "Copyrighted": "True",
-        "AttributionRequired": "false",
-        "Attribution": "Custom credit",
-    }.items():
-        ext[key] = {"value": value}
-    candidate = c.commons_candidate(page, config().collector)
-    assert candidate.license == "CC0-1.0" and candidate.author_or_attribution == "Custom credit"
-    assert candidate.license_evidence["extmetadata"]["License"]["value"] == "cc0"
-
-
-@pytest.mark.parametrize(
-    "meta",
-    [{"license_url": "https://creativecommons.org/licenses/by-sa/4.0/"}, {"copyright": "reserved"}],
-)
-def test_openverse_conflicting_rights(meta):
-    from test_r3_e2e_collector import openverse
-
-    row = openverse()
-    row["meta_data"] = meta
-    with pytest.raises(ValueError):
-        c.openverse_candidate(row, config().collector)
+        r.promote(tmp_path, cfg, rights_model=model_session())
 
 
 @pytest.mark.parametrize("exception", [False, True])
@@ -332,10 +245,16 @@ def test_lock_near_full_and_exception_cleanup(tmp_path, exception):
 async def test_stale_approval_sweep(tmp_path, promoted, field):
     cfg, assets = reviewed_assets(tmp_path)
     await r.review(
-        tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: ClaudeDouble(), lambda _: 1
+        tmp_path,
+        cfg,
+        prompts(),
+        claude_resolved(cfg),
+        lambda _: ClaudeDouble(),
+        lambda _: 1,
+        rights_model=model_session(),
     )
     if promoted:
-        r.promote(tmp_path, cfg)
+        r.promote(tmp_path, cfg, rights_model=model_session())
     digest = next(iter(assets))
     folder = (
         tmp_path
@@ -364,12 +283,17 @@ async def test_stale_approval_sweep(tmp_path, promoted, field):
             encoding="utf-8",
         )
     with pytest.raises(ValueError):
-        r.promote(tmp_path, cfg)
+        r.promote(tmp_path, cfg, rights_model=model_session())
     assert (tmp_path / cfg.review.records_file).read_bytes() == record_bytes
     if promoted and field != "registry":
         with pytest.raises(ValueError):
             c.collect(
-                tmp_path, cfg.collector, prompts(), ReplayClient(), cfg.review.approved_directory
+                tmp_path,
+                cfg.collector,
+                prompts(),
+                ReplayClient(),
+                cfg.review.approved_directory,
+                rights_model=model_session(),
             )
 
 
@@ -378,7 +302,13 @@ async def test_stale_approval_sweep(tmp_path, promoted, field):
 async def test_pending_approval_url_and_pixel_alias(tmp_path, alias):
     cfg, _ = reviewed_assets(tmp_path)
     await r.review(
-        tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: ClaudeDouble(), lambda _: 1
+        tmp_path,
+        cfg,
+        prompts(),
+        claude_resolved(cfg),
+        lambda _: ClaudeDouble(),
+        lambda _: 1,
+        rights_model=model_session(),
     )
     rows = prompts()
     rows[0]["id"] = "extra"
@@ -390,9 +320,16 @@ async def test_pending_approval_url_and_pixel_alias(tmp_path, alias):
             )
         ]
     )
-    c.collect(tmp_path, cfg.collector, rows, client, cfg.review.approved_directory)
+    c.collect(
+        tmp_path,
+        cfg.collector,
+        rows,
+        client,
+        cfg.review.approved_directory,
+        rights_model=model_session(),
+    )
     with pytest.raises(ValueError, match="stale_review"):
-        r.promote(tmp_path, cfg)
+        r.promote(tmp_path, cfg, rights_model=model_session())
 
 
 @settings(max_examples=40, derandomize=True, database=None)
@@ -512,9 +449,9 @@ def test_ready_client_reaches_labelled_transport_double(monkeypatch):
     raw["user_agent"] = "ReviewTool/1.0 (https://contact.invalid/operator)"
     # PM readiness decision supersedes the old blanket refusal; no real exchange.
     monkeypatch.setattr(c.OfficialClient, "_exchange", lambda *args: (200, {}, b"fixture"))
-    assert c.OfficialClient(CollectorConfig.model_validate(raw)).get(
-        "https://commons.wikimedia.org/w/api.php"
-    ) == ({}, b"fixture")
+    assert c.OfficialClient(
+        CollectorConfig.model_validate(raw), transfer_chunk_bytes=model_config().asset_chunk_bytes
+    ).get("https://commons.wikimedia.org/w/api.php") == ({}, b"fixture")
 
 
 def integrated_page(root, manifest):
@@ -647,7 +584,13 @@ def test_label_anonymous_ids_and_private_join(tmp_path):
     ratings = tmp_path / "ratings.json"
     ratings.write_text(json.dumps(export), encoding="utf-8")
     result, _ = u.unblind_and_evaluate(
-        ratings, key_path, registry, root_dir=tmp_path, evaluation_config=cfg, confidence_alpha=0.05
+        ratings,
+        key_path,
+        registry,
+        root_dir=tmp_path,
+        evaluation_config=cfg,
+        confidence_alpha=0.05,
+        metric_targets=metric_targets(),
     )
     assert result["cases"][0]["case_id"] == "private-model-case"
     assert key["hidden_arm_identity"]["private-model-case"]["model"] == "PrivateModel"
@@ -715,9 +658,15 @@ async def test_digest_count_across_sources_pages_and_pixel_aliases(tmp_path):
 
     cfg, assets = reviewed_assets(tmp_path)
     await r.review(
-        tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: ClaudeDouble(), lambda _: 1
+        tmp_path,
+        cfg,
+        prompts(),
+        claude_resolved(cfg),
+        lambda _: ClaudeDouble(),
+        lambda _: 1,
+        rights_model=model_session(),
     )
-    r.promote(tmp_path, cfg)
+    r.promote(tmp_path, cfg, rights_model=model_session())
     digest = next(iter(assets))
     original = (tmp_path / cfg.review.approved_directory / digest / "manifest.json").read_bytes()
     rows = prompts()
@@ -738,7 +687,14 @@ async def test_digest_count_across_sources_pages_and_pixel_aliases(tmp_path):
             record["url"] = url
             return {"results": [record], "next": "opaque"}
 
-    report = c.collect(tmp_path, collector, rows, AliasReplay(), cfg.review.approved_directory)
+    report = c.collect(
+        tmp_path,
+        collector,
+        rows,
+        AliasReplay(),
+        cfg.review.approved_directory,
+        rights_model=model_session(),
+    )
     concept = report["concepts"][0]
     assert concept["count"] == 1 and concept["status"] == "incomplete"
     assert report["total_images"] == 1
@@ -753,14 +709,6 @@ async def test_digest_count_across_sources_pages_and_pixel_aliases(tmp_path):
 def test_unblind_reserved_path_sibling(tmp_path, name):
     with pytest.raises(ValueError, match="Reserved"):
         u.validate_path_containment(tmp_path / name, tmp_path)
-
-
-def test_attribution_remains_in_content_policy_scan(tmp_path):
-    page = commons()
-    page["imageinfo"][0]["extmetadata"]["Attribution"] = {"value": "Visible logo"}
-    client = ReplayClient(records=[page])
-    assert c.collect(tmp_path, config().collector, prompts(), client)["total_images"] == 0
-    assert client.downloads == 0
 
 
 def test_failed_context_write_does_not_count_concept(tmp_path, monkeypatch):
@@ -782,6 +730,7 @@ def test_failed_context_write_does_not_count_concept(tmp_path, monkeypatch):
         ReplayClient(
             records=[commons(url="https://upload.wikimedia.org/wikipedia/commons/a/ab/0.png")]
         ),
+        rights_model=model_session(),
     )
     assert report["concepts"][0]["count"] == 0
     assert report["concepts"][0]["status"] == "incomplete"

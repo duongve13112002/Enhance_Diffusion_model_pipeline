@@ -35,6 +35,7 @@ from image_correction.vlm_arm import (
     bound_identity,
     run_arm_identity,
 )
+from tests.support.c56_policy_fixtures import metric_targets
 from tests.support.tracked_configs import copy_tracked_tree
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_claude_arm_ledger import admission, reserve
@@ -364,6 +365,7 @@ def unblind(
         output_report_path=env["root_dir"] / "out.md",
         root_dir=env["root_dir"],
         confidence_alpha=0.05,
+        metric_targets=metric_targets(),
     )
 
 
@@ -960,6 +962,7 @@ def test_the_http_run_carries_the_arm_of_the_profile_the_server_was_checked_agai
             "run-1",
             Path("client.yaml"),
             correction=None,
+            gpu_probe_timeout_seconds=15.0,
             config_path=Path("configs/profile.yaml"),
             config_sha256="a" * 64,
             runtime_sha256="b" * 64,

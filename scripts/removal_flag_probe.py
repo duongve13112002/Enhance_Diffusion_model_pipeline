@@ -29,11 +29,6 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = "tests/fixtures/removal_flag_probe_v1.json"
 FIXTURE_SCHEMA = "planner-gold-wp13-v2"
-MIN_CASES = 30
-# The categories whose prompt holds an order to edit; every other category expects no flag.
-SPAN_CATEGORIES = frozenset(
-    {"imperative_removal", "imperative_replace", "removal_with_constraint", "exception"}
-)
 MAX_INPUT_BYTES = 8_000_000  # Safety-bound evaluation input limit.
 
 
@@ -59,15 +54,17 @@ def load_json(path: Path) -> dict[str, Any]:
     return value
 
 
-def check_fixture(document: dict[str, Any]) -> dict[str, Any]:
+def check_fixture(document: dict[str, Any], *, minimum_cases: int) -> dict[str, Any]:
     """Validate the pre-registered fixture and return its per-language, per-category counts."""
 
     probe = document.get("probe")
     cases = document.get("cases")
     if document.get("schema") != FIXTURE_SCHEMA or not isinstance(probe, dict):
         raise ProbeError(f"fixture schema must be {FIXTURE_SCHEMA} with a probe block")
-    if not isinstance(cases, list) or len(cases) < MIN_CASES:
-        raise ProbeError(f"fixture needs at least {MIN_CASES} cases")
+    if type(minimum_cases) is not int or minimum_cases < 1:
+        raise ProbeError("minimum_cases_invalid")
+    if not isinstance(cases, list) or len(cases) < minimum_cases:
+        raise ProbeError(f"fixture needs at least {minimum_cases} cases")
     languages, categories = set(probe.get("languages", ())), set(probe.get("categories", ()))
     rule = probe.get("pass_rule", {})
     if (
@@ -90,8 +87,6 @@ def check_fixture(document: dict[str, Any]) -> dict[str, Any]:
             or any(not isinstance(span, str) or prompt.count(span) != 1 for span in spans)
         ):
             raise ProbeError(f"case {case.get('id')!r} is malformed")
-        if (case["category"] in SPAN_CATEGORIES) != bool(spans):
-            raise ProbeError(f"case {case['id']!r} has flag spans that contradict its category")
         for key in ("language", "category"):
             counts[key][case[key]] = counts[key].get(case[key], 0) + 1
     if set(counts["language"]) != languages or set(counts["category"]) != categories:
@@ -99,10 +94,12 @@ def check_fixture(document: dict[str, Any]) -> dict[str, Any]:
     return counts
 
 
-def score_run(document: dict[str, Any], run: dict[str, Any]) -> dict[str, Any]:
+def score_run(
+    document: dict[str, Any], run: dict[str, Any], *, minimum_cases: int
+) -> dict[str, Any]:
     """Score the runner output: false flags and per-language recall of the flag spans."""
 
-    check_fixture(document)
+    check_fixture(document, minimum_cases=minimum_cases)
     cases = {case["id"]: case for case in document["cases"]}
     rows = {row.get("id"): row for row in run.get("cases", ())}
     if set(rows) != set(cases):
@@ -133,6 +130,8 @@ def score_run(document: dict[str, Any], run: dict[str, Any]) -> dict[str, Any]:
     recall = {
         language: found.get(language, 0) / total for language, total in wanted.items() if total
     }
+    if set(recall) != set(document["probe"]["languages"]):
+        raise ProbeError("recall_evidence_missing")
     rule = document["probe"]["pass_rule"]
     passed = len(false_flags) <= rule["max_false_flags"] and all(
         value >= rule["min_recall_per_language"] for value in recall.values()
@@ -155,14 +154,18 @@ def _runner() -> ModuleType:
     return module
 
 
-def command_check(_args: argparse.Namespace) -> int:
-    counts = check_fixture(load_json(_inside(FIXTURE, ("tests/fixtures",))))
+def command_check(args: argparse.Namespace) -> int:
+    counts = check_fixture(
+        load_json(_inside(FIXTURE, ("tests/fixtures",))), minimum_cases=args.minimum_cases
+    )
     print(json.dumps(counts, ensure_ascii=False, sort_keys=True))
     return 0
 
 
 def command_run(args: argparse.Namespace) -> int:
-    check_fixture(load_json(_inside(FIXTURE, ("tests/fixtures",))))
+    check_fixture(
+        load_json(_inside(FIXTURE, ("tests/fixtures",))), minimum_cases=args.minimum_cases
+    )
     runner = _runner()
     namespace = argparse.Namespace(
         config=args.config,
@@ -185,13 +188,14 @@ def command_run(args: argparse.Namespace) -> int:
 def command_score(args: argparse.Namespace) -> int:
     document = load_json(_inside(FIXTURE, ("tests/fixtures",)))
     run = load_json(_inside(args.run, ("runs", ".tmp")))
-    result = score_run(document, run)
+    result = score_run(document, run, minimum_cases=args.minimum_cases)
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
     return 0 if result["passed"] else 1
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--minimum-cases", type=int, required=True)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check").set_defaults(handler=command_check)
     run = commands.add_parser("run")

@@ -22,6 +22,7 @@ from test_r3_e2e_collector import EXAMPLE, prompts, reviewed_assets
 
 from scripts.r3_e2e import review_references as r
 from scripts.r3_e2e.tool_config import AgentReviewConfig, EvaluationConfig, ToolError
+from tests.support.reference_model import model_session
 
 LABEL = "claude-haiku-5-5 via Claude Code CLI (agent review)"
 DECISION_ID = "238a"
@@ -116,8 +117,10 @@ def base(tmp_path_factory: pytest.TempPathFactory) -> Any:
 
 def plan(root: Path, cfg: EvaluationConfig) -> tuple[list[r.ReviewRecord], list[dict[str, Any]]]:
     quarantine = root / cfg.review.quarantine_directory
-    assets = r.cached_assets(root, quarantine, cfg.collector)
-    selection = r.bound_selection(root, cfg, assets, prompts(), persist=False)
+    assets = r.cached_assets(root, quarantine, cfg.collector, rights_model=model_session())
+    selection = r.bound_selection(
+        root, cfg, assets, prompts(), persist=False, rights_model=model_session()
+    )
     return r.plan_agent_review(root, cfg, assets, selection, NOW)
 
 
@@ -256,8 +259,10 @@ def test_verdict_hash_is_recomputed_from_the_quarantine_bytes(base: Any) -> None
     acfg = agent_config(cfg, f"agent-{uuid.uuid4().hex[:8]}")
     write_inputs(root, acfg, [verdict(digests[0]), verdict(digests[1])])
     quarantine = root / cfg.review.quarantine_directory
-    assets = r.cached_assets(root, quarantine, cfg.collector)
-    selection = r.bound_selection(root, cfg, assets, prompts(), persist=False)
+    assets = r.cached_assets(root, quarantine, cfg.collector, rights_model=model_session())
+    selection = r.bound_selection(
+        root, cfg, assets, prompts(), persist=False, rights_model=model_session()
+    )
     image = quarantine / digests[0] / "image.png"
     original = image.read_bytes()
     try:
@@ -289,7 +294,7 @@ def test_promotion_without_the_block_is_refused(base: Any) -> None:
     root, cfg, _ = base
     bare = cfg.model_copy(update={"agent_review": None})
     with pytest.raises(ToolError, match="agent_review_not_configured"):
-        r.promote_agent_review(root, bare)
+        r.promote_agent_review(root, bare, rights_model=model_session())
 
 
 def test_full_promotion_moves_only_approved_and_writes_the_report(tmp_path: Path) -> None:
@@ -305,11 +310,17 @@ def test_full_promotion_moves_only_approved_and_writes_the_report(tmp_path: Path
     r.bound_selection(
         tmp_path,
         acfg,
-        r.cached_assets(tmp_path, tmp_path / cfg.review.quarantine_directory, cfg.collector),
+        r.cached_assets(
+            tmp_path,
+            tmp_path / cfg.review.quarantine_directory,
+            cfg.collector,
+            rights_model=model_session(),
+        ),
         prompts(),
         persist=True,
+        rights_model=model_session(),
     )
-    report = r.promote_agent_review(tmp_path, acfg)
+    report = r.promote_agent_review(tmp_path, acfg, rights_model=model_session())
     assert (report["approved"], report["rejected"], report["needs_user"]) == (1, 1, 0)
     assert report["promoted_sha256s"] == [digests[0]]
     approved = tmp_path / cfg.review.approved_directory
@@ -320,9 +331,9 @@ def test_full_promotion_moves_only_approved_and_writes_the_report(tmp_path: Path
     saved = json.loads((tmp_path / report_file).read_text(encoding="utf-8"))
     assert saved["by_source"] == {"approved:agent": 1, "rejected:user_overlay": 1}
     # The promoted store reloads through the standard approved-store validation.
-    assert set(r.validated_approved(tmp_path, acfg)) == {digests[0]}
+    assert set(r.validated_approved(tmp_path, acfg, rights_model=model_session())) == {digests[0]}
     with pytest.raises(ToolError, match="agent_review_report_exists"):
-        r.promote_agent_review(tmp_path, acfg)
+        r.promote_agent_review(tmp_path, acfg, rights_model=model_session())
 
 
 def manifest_double(*ids: str) -> Any:
@@ -536,8 +547,12 @@ def test_record_binds_only_the_shown_concepts_not_the_assigned_ones(base: Any) -
     for row in rows:
         row["concepts"] = {"e2e-0": ["Basenji", "Beagle"]}
     batch_path.write_text(json.dumps(rows), encoding="utf-8")
-    assets = r.cached_assets(root, root / cfg.review.quarantine_directory, cfg.collector)
-    selection = r.bound_selection(root, acfg, assets, wide, persist=False)
+    assets = r.cached_assets(
+        root, root / cfg.review.quarantine_directory, cfg.collector, rights_model=model_session()
+    )
+    selection = r.bound_selection(
+        root, acfg, assets, wide, persist=False, rights_model=model_session()
+    )
     records, outcomes = r.plan_agent_review(root, acfg, assets, selection, NOW)
     assert {o["source"] for o in outcomes} == {"agent", "user_overlay"}
     for record in records:

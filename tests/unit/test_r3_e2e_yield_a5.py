@@ -20,6 +20,7 @@ from test_r3_e2e_collector import EXAMPLE, ReplayClient, commons, config, png, p
 
 from scripts.r3_e2e import collect_references as c
 from scripts.r3_e2e.tool_config import EvaluationConfig, ToolError
+from tests.support.reference_model import model_session
 
 COLORS = ["red", "green", "blue", "yellow"]
 CAP = "total_byte_cap_exceeded"
@@ -64,7 +65,7 @@ def limits(count: int, **collector: Any) -> Any:
 
 def run(root: Path, cfg: Any, client: Any, rows: Any = None, **kwargs: Any) -> dict[str, Any]:
     root.mkdir(parents=True, exist_ok=True)
-    return c.collect(root, cfg, rows or prompts(), client, **kwargs)
+    return c.collect(root, cfg, rows or prompts(), client, **kwargs, rights_model=model_session())
 
 
 def report_file(root: Path, cfg: Any) -> Path:
@@ -137,7 +138,7 @@ def test_compact_report_when_the_evidence_exceeds_the_reserve(tmp_path: Path) ->
         def __init__(self) -> None:
             super().__init__(1)
             bad = commons(title="File:Bad.png", url=url(0))
-            bad["imageinfo"][0]["extmetadata"]["License"] = {"value": "cc-by-nc-4.0"}
+            bad["imageinfo"][0]["width"] = 0
             self.records += [dict(bad, title=f"File:Bad{n}.png", pageid=n) for n in range(8)]
 
     cfg = limits(2)

@@ -193,7 +193,11 @@ def review_registry(
         request, frozen = request_with_references(request, review.ledger, reference_bindings)
         reference_bytes = frozen.model_dump_json().encode()
     request_bytes = request.model_dump_json().encode()
-    owned = OwnedFixtureDirectory.create(root, f"visual-registry-{uuid4().hex}")
+    from tests.fixture_cleanup import fixture_root_for
+
+    owned = OwnedFixtureDirectory.create(
+        root, f"visual-registry-{uuid4().hex}", fixture_root=fixture_root_for(root)
+    )
     directory = owned.directory
     try:
         if not register_test_cleanup(owned.cleanup):

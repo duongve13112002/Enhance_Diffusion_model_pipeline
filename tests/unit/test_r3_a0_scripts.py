@@ -772,7 +772,23 @@ def test_every_cli_value_is_required(
 def test_cli_refuses_non_positive_sizes(tmp_path: Path) -> None:
     base = ["--project-root", str(tmp_path), "--profile", "p", "--data-root", "d", "--out", "o"]
     with pytest.raises(SystemExit) as raised:
-        kb.main([*base, "--keyword-map", "m", "--backend", "qwen3", "--ks", "0"])
+        kb.main(
+            [
+                *base,
+                "--keyword-map",
+                "m",
+                "--backend",
+                "qwen3",
+                "--backend-family",
+                "fixture_family",
+                "--backend-factory",
+                "image_correction.synthetic:Factory",
+                "--encoder-api",
+                "encode",
+                "--ks",
+                "0",
+            ]
+        )
     assert raised.value.code == 2
     sizes = ["--canvas", "1536", "0", "--flux-timeout-seconds", "1"]
     sizes += ["--reference-long-side", "1536"]

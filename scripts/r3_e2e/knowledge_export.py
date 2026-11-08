@@ -61,6 +61,7 @@ from image_correction.references import (
 
 if TYPE_CHECKING or __package__:
     from .collect_references import ReferenceManifest, atomic_json
+    from .licence_model import RightsSession
     from .review_references import USER_REVIEWER, ReviewRecord, read_records, validated_approved
     from .tool_config import (
         PRIVATE_AREA,
@@ -73,6 +74,7 @@ if TYPE_CHECKING or __package__:
     )
 else:
     from collect_references import ReferenceManifest, atomic_json
+    from licence_model import RightsSession
     from review_references import USER_REVIEWER, ReviewRecord, read_records, validated_approved
     from tool_config import (
         PRIVATE_AREA,
@@ -488,13 +490,15 @@ def write_package(
     }
 
 
-def export_knowledge(root: Path, config: EvaluationConfig) -> dict[str, Any]:
+def export_knowledge(
+    root: Path, config: EvaluationConfig, *, rights_model: RightsSession
+) -> dict[str, Any]:
     settings = config.knowledge_export
     if settings is None:
         raise ToolError("knowledge_export_not_configured")
     limits = knowledge_limits(root, settings)
     # Fails closed on any binding, hash or approval mismatch between approved/ and the records.
-    approved = validated_approved(root, config)
+    approved = validated_approved(root, config, rights_model=rights_model)
     if not approved:
         raise ToolError("knowledge_export_nothing_approved")
     reviews = read_records(root, config)

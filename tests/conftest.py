@@ -21,13 +21,14 @@ import hypothesis.configuration
 import pytest
 from hypothesis import settings
 
-from tests.fixture_cleanup import OwnedFixtureDirectory
+from tests.fixture_cleanup import OwnedFixtureDirectory, fixture_root_for, fixture_root_scope
 from tests.support.ci_heartbeat import INTERVAL_VARIABLE, Heartbeat, parse_interval
 from tests.support.precision import rebind_loaded_module_attributes
 from tests.support.pytest_safety import faulthandler_timeout_refusal, rearm_stall_timer
 
 # The running process's heartbeat (zero or one entry); empty unless CI_HEARTBEAT_SECONDS is set.
 _HEARTBEAT: list[Heartbeat] = []
+_FIXTURE_ROOT_SCOPES: list[Any] = []
 
 # Property-based tests (user decision 130). Hypothesis storage stays under the
 # project-local `.tmp`. The default `ci` profile is derandomized and keeps no example
@@ -72,6 +73,26 @@ def pytest_exception_interact(node: object) -> None:
 def pytest_unconfigure(config: pytest.Config) -> None:
     while _HEARTBEAT:
         _HEARTBEAT.pop().close()
+    while _FIXTURE_ROOT_SCOPES:
+        _FIXTURE_ROOT_SCOPES.pop().__exit__(None, None, None)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Bind the task basetemp before collection-time fixture helpers can allocate."""
+    if session.config.option.basetemp is None:
+        raise pytest.UsageError("an explicit project-local --basetemp is required")
+    factory = session.config._tmp_path_factory
+    scope = fixture_root_scope(
+        Path(__file__).resolve().parents[1], fixture_root=Path(session.config.option.basetemp)
+    )
+    scope.__enter__()
+    try:
+        factory.getbasetemp()
+    except BaseException:
+        scope.__exit__(*sys.exc_info())
+        raise
+    _FIXTURE_ROOT_SCOPES.append(scope)
 
 
 def pytest_runtest_logstart(nodeid: str, location: object) -> None:
@@ -433,7 +454,11 @@ def _project_tmp_scope(project_root: Path, node_id: str) -> Generator[Path, None
     """Own one per-test scratch directory and remove it when the scope ends."""
 
     node_digest = hashlib.sha256(node_id.encode("utf-8")).hexdigest()[:12]
-    owned = OwnedFixtureDirectory.create(project_root, f"{node_digest}-{uuid4().hex[:8]}")
+    owned = OwnedFixtureDirectory.create(
+        project_root,
+        f"{node_digest}-{uuid4().hex[:8]}",
+        fixture_root=fixture_root_for(project_root),
+    )
     try:
         yield owned.directory
     finally:
@@ -468,3 +493,10 @@ def project_tmp(project_root: Path, request: pytest.FixtureRequest) -> Generator
 
     with _project_tmp_scope(project_root, request.node.nodeid) as path:
         yield path
+
+
+@pytest.fixture(autouse=True)
+def configured_fixture_root(project_root: Path, tmp_path_factory: pytest.TempPathFactory):
+    """Every shared fixture allocation uses this run's explicitly configured pytest basetemp."""
+    with fixture_root_scope(project_root, fixture_root=tmp_path_factory.getbasetemp()):
+        yield

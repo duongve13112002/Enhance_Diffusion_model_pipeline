@@ -43,7 +43,23 @@ def blob(tmp_path: Path) -> tuple[str, str]:
 
 def argv(tmp_path: Path, *extra: str, sha: str | None = None) -> list[str]:
     name, digest = blob(tmp_path)
+    requirements = (
+        []
+        if "--requirement" in extra
+        else [
+            "--requirement",
+            "entity:an anime girl",
+            "--requirement",
+            "relation:the girl stands in front of the view of vinh ha long",
+        ]
+    )
+    versions = [] if "--version" in extra else ["--version", V01, "--version", V02]
+    rounds = [] if "--rounds" in extra else ["--rounds", "1"]
+    caps = [] if "--max-calls" in extra else ["--max-calls", "0"]
     return [
+        *versions,
+        *rounds,
+        *caps,
         "--project-root",
         str(tmp_path),
         "--reference-blob",
@@ -52,6 +68,9 @@ def argv(tmp_path: Path, *extra: str, sha: str | None = None) -> list[str]:
         sha or digest,
         "--max-image-pixels",
         "4096",
+        "--request-text",
+        "An anime girl stand in front of the view of vinh ha long",
+        *requirements,
         "--subject",
         "Ha Long Bay",
         "--keyword",
@@ -107,6 +126,15 @@ def test_one_version_and_custom_requirements_are_honoured(
     assert payload["requirements"] == [
         {"id": "req-1", "kind": "attribute", "text": "in watercolour"}
     ]
+
+
+def test_replay_round_count_is_an_effective_input(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert replay.main(argv(tmp_path, "--version", V02, "--rounds", "3")) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert len(report["calls"]) == 3
+    assert {call["template_id"] for call in report["calls"]} == {V02}
 
 
 @pytest.mark.parametrize(

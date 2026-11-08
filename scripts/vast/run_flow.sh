@@ -94,7 +94,8 @@ make_dirs "${LOG_DIR}"
 if [ -n "${ARM}" ]; then
   [ -n "${RUN_DIR}" ] || die "--arm needs --run-dir (the rental's runs/vast/<id>)"
   if [ "${DRY_RUN}" = 1 ]; then
-    printf '+ vast_flow_profile render-arm --arm %q --run-dir %q\n' "${ARM}" "${RUN_DIR}"
+    printf '+ vast_flow_profile render-arm --arm %q --run-dir %q --base-config %q\n' \
+      "${ARM}" "${RUN_DIR}" "${VAST_PROFILE_OUT}"
   else
     flow_profile render-arm --arm "${ARM}" --run-dir "${RUN_DIR}" \
       --base-config "${VAST_PROFILE_OUT}" >"${LOG_DIR}/flow-arm-${ARM}-render.json"

@@ -94,7 +94,14 @@ def test_real_profile_request_seed_and_manifest_contract(
         json.dumps(
             {
                 "schema": "planner-gold-wp13-v2",
-                "cases": [{"id": "cpu", "prompt": "A mug.", "format": "natural_language"}],
+                "cases": [
+                    {
+                        "evaluation_path": "qwen_path",
+                        "id": "cpu",
+                        "prompt": "A mug.",
+                        "format": "natural_language",
+                    }
+                ],
             }
         ),
         encoding="utf-8",
@@ -162,7 +169,12 @@ def test_profile_refuses_stale_or_modified_dev_derivation(
 
 
 def test_record_keeps_exact_segments_dependencies_and_one_repair() -> None:
-    case = {"id": "case", "format": "natural_language", "prompt": "Two cups."}
+    case = {
+        "evaluation_path": "qwen_path",
+        "id": "case",
+        "format": "natural_language",
+        "prompt": "Two cups.",
+    }
     _invocation, segments = runner._invocation(case, runner.RunPlan.model_validate(plan_document()))
     requirement = SimpleNamespace(
         id="r1",
@@ -273,7 +285,13 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
             {
                 "schema": "planner-gold-wp13-v2",
                 "cases": [
-                    {"id": "cpu", "prompt": "Cup.", "format": "natural_language", "gold": []}
+                    {
+                        "evaluation_path": "qwen_path",
+                        "id": "cpu",
+                        "prompt": "Cup.",
+                        "format": "natural_language",
+                        "gold": [],
+                    }
                 ],
             }
         ),
@@ -531,35 +549,12 @@ def test_invalid_gpu_tolerance_refused_before_any_work(value: Any) -> None:
         runner.command_run(argparse.Namespace(confirm_live=True, gpu_memory_tolerance_mib=value))
 
 
-def test_fixture_path_metadata_matches_real_structured_prepass() -> None:
-    from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
-    from image_correction.requirement_ledger import build_structured_requirement_ledger
-
-    deterministic = []
+def test_unlabelled_historical_fixtures_are_refused_before_planning() -> None:
     for filename in (runner.HELDOUT_NAME, "planner_tuning_wp13.json"):
-        cases, _heldout = runner._cases(
-            runner.ROOT / "tests/fixtures" / filename,
-            schema="planner-gold-wp13-v2",
-            max_bytes=1048576,
-        )
-        for case in cases:
-            original = build_prompt_envelope(
-                prompt_id=case["id"],
-                role=PromptRole.ORIGINAL,
-                raw_content=case["prompt"],
-                declared_format=PromptFormat(case["format"]),
+        with pytest.raises(runner.RunnerError) as error:
+            runner._cases(
+                runner.ROOT / "tests/fixtures" / filename,
+                schema="planner-gold-wp13-v2",
+                max_bytes=1048576,
             )
-            ledger = build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
-            row = runner._record(case, ledger, runner.segment_prompt(original), 4, 2)
-            if ledger.status.value == "complete":
-                deterministic.append(case["id"])
-                assert row["complete_without_qwen"] and row["qwen_call_count"] == 0
-                assert row["path_check"] == "expected_deterministic"
-                unmarked = {key: value for key, value in case.items() if key != "evaluation_path"}
-                assert (
-                    runner._record(unmarked, ledger, runner.segment_prompt(original), 4, 2)[
-                        "path_check"
-                    ]
-                    == "unexpected_no_qwen"
-                )
-    assert deterministic == ["tags-portrait", "json-nested-escaped"]
+        assert str(error.value) == "invalid case evaluation path"

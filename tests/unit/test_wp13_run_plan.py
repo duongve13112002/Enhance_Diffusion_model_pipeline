@@ -98,7 +98,14 @@ def test_case_schema_and_read_budget_are_supplied_by_the_plan(project_tmp: Path)
         json.dumps(
             {
                 "schema": "alternative-cases/1",
-                "cases": [{"id": "mix", "prompt": "文 bản", "format": "natural_language"}],
+                "cases": [
+                    {
+                        "id": "mix",
+                        "prompt": "文 bản",
+                        "format": "natural_language",
+                        "evaluation_path": "qwen_path",
+                    }
+                ],
             }
         ),
         encoding="utf-8",
@@ -144,7 +151,12 @@ def test_configured_byte_bound_never_preallocates_it(
         Image.new("RGB", (2, 3), (4, 5, 6)).save(buffer, format="PNG")
         raw = buffer.getvalue()
     else:
-        raw = json.dumps({"schema": "read-test/1", "cases": [{"id": "tiny"}]}).encode()
+        raw = json.dumps(
+            {
+                "schema": "read-test/1",
+                "cases": [{"id": "tiny", "evaluation_path": "deterministic_path"}],
+            }
+        ).encode()
     path = project_tmp / "runs" / "tiny.bin"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(raw)
@@ -164,7 +176,7 @@ def test_configured_byte_bound_never_preallocates_it(
     elif site == "bytes":
         assert read() == raw
     elif site == "cases":
-        assert read() == ([{"id": "tiny"}], False)
+        assert read() == ([{"id": "tiny", "evaluation_path": "deterministic_path"}], False)
     else:
         result = read()
         assert result.data == raw

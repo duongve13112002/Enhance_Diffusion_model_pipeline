@@ -10,7 +10,7 @@ evidence: the reply and the judge are doubles that never speak for a model.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from image_correction.audit_plan import RequirementKind
@@ -70,9 +70,7 @@ def with_fields(
     *,
     negation_quotes: Mapping[int, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Add the model-stated polarity of a hand-written reply: NEGATIVE items are negative and quote
-    their first whitespace-separated token unless ``negation_quotes`` (item index) names another;
-    every other item is affirmative."""
+    """Use declared polarity/kind and explicit negative evidence; never guess a prose span."""
 
     quotes = {} if negation_quotes is None else negation_quotes
     result: list[dict[str, Any]] = []
@@ -80,7 +78,9 @@ def with_fields(
         if "polarity" in entry:
             result.append(entry)
         elif entry["kind"] == RequirementKind.NEGATIVE.value:
-            quote = quotes.get(index, entry["excerpt"].split()[0])
+            if index not in quotes:
+                raise ValueError("negative fixture requires an explicit negation quote")
+            quote = quotes[index]
             result.append({**entry, "polarity": "negative", "negation_quote": quote})
         else:
             result.append({**entry, "polarity": "affirmative"})
@@ -101,18 +101,25 @@ def carry(
 
 
 def stated_ledger(
-    ledger: RequirementLedger, *, negative_texts: Collection[str] = ()
+    ledger: RequirementLedger, *, negative_ids: Collection[str] = ()
 ) -> RequirementLedger:
     """``ledger`` plus a labelled planner record: every requirement has one checked item stating
     its polarity and a plain noun phrase, produced by the double's one listed attempt.
 
-    A NEGATIVE requirement, or one whose text is in ``negative_texts``, is stated negative, as a
+    A NEGATIVE requirement, or one whose ID is in ``negative_ids``, is stated negative, as a
     served planner would state the polarity of a denial typed as an ENTITY; every other item is
     affirmative. The correction path earns authority only from such an item (decisions 576,
     589); a ledger a caller typed by tags, keys or JSON does not. The statement is the double's,
     never a model's.
     """
 
+    if isinstance(negative_ids, str | bytes) or any(
+        not isinstance(value, str) for value in negative_ids
+    ):
+        raise ValueError("negative fixture IDs must be an explicit collection")
+    declared = frozenset(negative_ids)
+    if not declared <= {entry.id for entry in ledger.requirements}:
+        raise ValueError("negative fixture ID is outside the ledger")
     items = tuple(
         LanguageItemRecord(
             item=index,
@@ -120,7 +127,7 @@ def stated_ledger(
             status="ok",
             polarity=(
                 "negative"
-                if entry.kind is RequirementKind.NEGATIVE or entry.text in negative_texts
+                if entry.kind is RequirementKind.NEGATIVE or entry.id in declared
                 else "affirmative"
             ),
             start=entry.source.start,
@@ -140,15 +147,15 @@ def planner_items(payload: RequirementPlannerPayload) -> Sequence[PlannerRequire
 
 
 class JudgeDouble:
-    """A labelled second reader: answers one verdict per listed id from a text-keyed table.
+    """A labelled reader with declared segment-ID verdicts; no prompt classifier callback."""
 
-    ``verdict_for`` maps a segment text (lower-cased) to ``affirmed``/``negated``/``unknown``;
-    a text it does not know is ``unknown``. ``calls`` counts the invocations; ``payloads`` keeps
-    each decoded request so a test can check what the model was shown. Never live evidence.
-    """
-
-    def __init__(self, verdict_for: Callable[[str], str] | Mapping[str, str]) -> None:
-        self._verdict = verdict_for
+    def __init__(self, verdict_for: Mapping[str, str]) -> None:
+        if not isinstance(verdict_for, Mapping) or any(
+            not isinstance(key, str) or value not in {"affirmed", "negated", "unknown"}
+            for key, value in verdict_for.items()
+        ):
+            raise ValueError("explicit segment-ID verdict mapping required")
+        self._verdict = dict(verdict_for)
         self.calls = 0
         self.payloads: list[dict[str, Any]] = []
 
@@ -161,12 +168,7 @@ class JudgeDouble:
         self.payloads.append(payload)
         verdicts = []
         for segment in payload["segments"]:
-            text = segment["text"].lower()
-            answer = (
-                self._verdict(text)
-                if callable(self._verdict)
-                else self._verdict.get(text, "unknown")
-            )
+            answer = self._verdict.get(segment["id"], "unknown")
             verdicts.append({"id": segment["id"], "verdict": answer})
         content = json.dumps({"request_sha256": payload["request_sha256"], "verdicts": verdicts})
         return VerifierReply(

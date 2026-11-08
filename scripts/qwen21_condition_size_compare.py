@@ -108,6 +108,21 @@ def _write_json(path: Path, payload: object) -> None:
         stream.write("\n")
 
 
+def _comparison_capabilities(identity: Any, digest: str, local: LocalEditorSettings) -> Any:
+    """Forward the validated route's explicit reference-manifest policy."""
+    required = local.reference_manifest_required
+    if type(required) is not bool:
+        raise ValueError("reference_manifest_required must be an explicit boolean")
+    return _base_capabilities(
+        identity,
+        digest,
+        0,
+        False,
+        local.qwen_prompt_contract,
+        reference_manifest_required=required,
+    )
+
+
 def compare(arguments: argparse.Namespace) -> dict[str, Any]:
     """Run authorized operator work; GPU-facing boundaries are doubled in tests."""
     if type(arguments.seed) is not int or not 0 <= arguments.seed <= 0x7FFF_FFFF_FFFF_FFFF:
@@ -211,9 +226,7 @@ def compare(arguments: argparse.Namespace) -> dict[str, Any]:
                     closure.model_dump(mode="json") if closure else "verified_safetensors_package"
                 )
                 entry["config_sha256"] = _base_config_sha256(backend, process)
-                capabilities = _base_capabilities(
-                    identity, entry["config_sha256"], 0, False, local.qwen_prompt_contract
-                )
+                capabilities = _comparison_capabilities(identity, entry["config_sha256"], local)
                 request = qwen21_request(
                     f"qwen-condition-{arm}",
                     source,

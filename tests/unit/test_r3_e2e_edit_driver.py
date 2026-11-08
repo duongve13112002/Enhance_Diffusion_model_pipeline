@@ -214,11 +214,20 @@ class MethodEditService:
         return outputs if self.outputs_change is None else self.outputs_change(outputs)
 
     def passes(self, case_id: str) -> bool:
+        from image_correction.language_fields import CountReading
+
         scene = self.scenes[case_id]
+        reading = CountReading("added", 2, None, "single", False)
         observation = observe_count(
-            ADD_MORE, CountBound.RELATIVE, 2, scene.observed, CUPS, scene.source
+            ADD_MORE,
+            CountBound.RELATIVE,
+            2,
+            scene.observed,
+            CUPS,
+            scene.source,
+            reading=reading,
         )
-        binding = CountBinding(CUPS, True)
+        binding = CountBinding(CUPS, True, fields=True, reading=reading)
         return relative_attested(self.method, ADD_MORE, observation, binding, scene.reference)
 
     def _state(self, job_id: str) -> _State:
@@ -775,7 +784,7 @@ def _wire(
     resolved = SimpleNamespace(project_paths=ProjectPaths(tmp_path), settings=settings)
     built: list[Any] = []
     monkeypatch.setattr(drv, "load_runtime_settings", lambda _config, _root: resolved)
-    monkeypatch.setattr(drv, "probe_gpu", lambda: None)
+    monkeypatch.setattr(drv, "probe_gpu", lambda _timeout: None)
     monkeypatch.setattr(drv, "method_labels", lambda value: {"read": str(id(value))})
     monkeypatch.setattr(
         "image_correction.reviewed_authorizations.runtime_config_sha256", lambda _resolved: "d" * 64
@@ -810,6 +819,7 @@ def _run_live(tmp_path: Path, **overrides: Any) -> tuple[int, dict[str, Any]]:
         "plan_path": Path("configs/plan.json"),
         "run_id": "live-1",
         "require_venv": False,
+        "gpu_probe_timeout_seconds": 15.0,
     }
     arguments.update(overrides)
     outcome: tuple[int, dict[str, Any]] = asyncio.run(drv.run_live(**arguments))
@@ -1040,6 +1050,8 @@ def _main_argv(tmp_path: Path) -> list[str]:
         str(tmp_path),
         "--config",
         str(tmp_path / "p.yaml"),
+        "--gpu-probe-timeout-seconds",
+        "15",
         "--plan",
         str(tmp_path / "plan.json"),
         "--preflight-profile",

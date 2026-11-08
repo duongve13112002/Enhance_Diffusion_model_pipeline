@@ -81,6 +81,9 @@ def test_rows_are_complete_and_their_reasons_are_real(
     reason_class: dict[str, set[str]] = defaultdict(set)
     for row in rows:
         assert set(row) == set(scan.ROW_FIELDS), row["key"]
+        assert len(row["source_sha256"]) == 64 and all(
+            char in "0123456789abcdef" for char in row["source_sha256"]
+        ), row["key"]
         assert row["class"] in scan.ACTIONS, row["key"]
         assert row["action"] in scan.ACTIONS[row["class"]], row["key"]
         assert len(row["reason"]) >= scan.MIN_REASON_LENGTH, row["key"]
@@ -95,10 +98,9 @@ def test_defect_pending_rows_only_fall(
     document: dict[str, Any], rows: list[dict[str, Any]]
 ) -> None:
     pending = [row for row in rows if row["class"] == "defect-pending"]
-    assert len(pending) == document["defect_pending_ceiling"], (
-        "defect-pending rows may only fall; lower defect_pending_ceiling with the change that "
-        "deletes the table (a rise means a new table on a user value: move it to a profile)"
-    )
+    # Test-only integrity invariant: a new defect cannot authorize its own raised allowance.
+    assert not pending, "literal-table defects must be fixed, never budgeted by their own inventory"
+    assert document["defect_pending_ceiling"] == 0
 
 
 def test_legacy_arm_grants_left_the_source_and_the_inventory(

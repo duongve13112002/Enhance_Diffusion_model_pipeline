@@ -1443,10 +1443,46 @@ def reads_field_by_name(
     through a dynamic ``getattr`` whose name table (a module-level literal in the consumer module
     or in ``table_modules``) lists it."""
 
-    if mentions_token(module, node, name):
-        return True
     if node is None:
         return False
+    for child in ast.walk(node):
+        # Reviewed mappings may pass a literal field name to an existing accessor.
+        if isinstance(child, ast.Call) and any(
+            (isinstance(argument, ast.Constant) and argument.value == name)
+            or (
+                isinstance(argument, ast.JoinedStr)
+                and any(
+                    isinstance(part, ast.Constant) and part.value == name
+                    for part in argument.values
+                )
+            )
+            for argument in (*child.args, *(keyword.value for keyword in child.keywords))
+        ):
+            return True
+        if (
+            isinstance(child, ast.Attribute)
+            and isinstance(child.ctx, ast.Load)
+            and child.attr == name
+        ):
+            return True
+        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load) and child.id == name:
+            return True
+        if (
+            isinstance(child, ast.Subscript)
+            and isinstance(child.ctx, ast.Load)
+            and isinstance(child.slice, ast.Constant)
+            and child.slice.value == name
+        ):
+            return True
+        if (
+            isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "getattr"
+            and len(child.args) >= 2
+            and isinstance(child.args[1], ast.Constant)
+            and child.args[1].value == name
+        ):
+            return True
     dynamic = any(
         isinstance(child, ast.Call)
         and isinstance(child.func, ast.Name)

@@ -218,6 +218,7 @@ def run(args: argparse.Namespace, run_id: str) -> tuple[int, dict[str, Any]]:
                     config_path=args.config,
                     plan_path=bound.relative_to(paths.root),
                     run_id=run_id,
+                    gpu_probe_timeout_seconds=args.gpu_probe_timeout_seconds,
                 )
             )
         except driver.E2EError as error:
@@ -237,6 +238,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--config", type=Path, required=True, help="edit runtime profile under configs/"
     )
     parser.add_argument("--plan", type=Path, required=True, help="r3-e2e-followup-edit-plan/1 file")
+    parser.add_argument("--gpu-probe-timeout-seconds", type=float, required=True)
     parser.add_argument(
         "--generation-run",
         required=True,

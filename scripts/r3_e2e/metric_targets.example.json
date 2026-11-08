@@ -1,0 +1,9 @@
+{
+  "m_req_sat": 0.85,
+  "r_usable_gen": 0.70,
+  "r_repair": 0.70,
+  "r_preserve": 0.85,
+  "r_usable_e2e": 0.80,
+  "r_noop": 0.90,
+  "partial_credit": 0.50
+}

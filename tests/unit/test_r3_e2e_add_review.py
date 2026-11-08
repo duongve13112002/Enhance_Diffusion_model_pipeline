@@ -19,6 +19,7 @@ from scripts.r3_e2e import add_review as a
 from scripts.r3_e2e import generate_label_page as g
 from scripts.r3_e2e import unblind_e2e_results as u
 from scripts.r3_e2e.tool_config import EvaluationConfig, configured_prompts
+from tests.support.c56_policy_fixtures import metric_targets
 
 
 def add_fixture(root: Path, statuses=("completed_unverified",)):
@@ -396,6 +397,7 @@ def test_configured_sixty_prompt_label_join(tmp_path):
         evaluation_config=cfg,
         include_add_review=True,
         confidence_alpha=0.05,
+        metric_targets=metric_targets(),
     )
     assert result["metrics"]["r_usable_e2e"]["n"] == 60
     assert result["add_audit"]["completed_unverified"] == 1
@@ -409,6 +411,7 @@ def test_configured_sixty_prompt_label_join(tmp_path):
             root_dir=tmp_path,
             evaluation_config=cfg,
             confidence_alpha=0.05,
+            metric_targets=metric_targets(),
         )
     manifest_rows[0]["checkable_requirements"] = ["unapproved requirement"]
     manifest.write_text(json.dumps(manifest_rows), encoding="utf-8")

@@ -18,6 +18,7 @@
 # Usage: scripts/vast/bootstrap.sh [--dry-run] [--only step[,step...]] [--skip step[,step...]]
 #                                  [--force] [--list] [--host-profile PATH]
 #                                  [--fetch-jobs N] [--deadline-minutes N]
+# Artifact steps also require --flux-route-id ID and --qwen-bootstrap-profile PATH.
 set -euo pipefail
 
 # shellcheck source=scripts/vast/common.sh
@@ -31,7 +32,11 @@ POST_STEPS=(verify)
 ONLY=""
 SKIP=""
 FORCE=0
-FETCH_JOBS=0
+FETCH_JOBS=""
+FLUX_ROUTE_ID=""
+QWEN_BOOTSTRAP_PROFILE=""
+BASE_CONFIG=""
+EMBEDDING_BASE_CONFIG=""
 FAILED=()
 NOT_RUN=()
 BLOCKING_IDS=""
@@ -49,6 +54,10 @@ while [ "$#" -gt 0 ]; do
     --force) FORCE=1 ;;
     --host-profile) set_host_profile "${2:?--host-profile needs a path}"; shift ;;
     --fetch-jobs) FETCH_JOBS="${2:?--fetch-jobs needs a number}"; shift ;;
+    --flux-route-id) FLUX_ROUTE_ID="${2:?--flux-route-id needs a route}"; shift ;;
+    --qwen-bootstrap-profile) QWEN_BOOTSTRAP_PROFILE="${2:?--qwen-bootstrap-profile needs a path}"; shift ;;
+    --base-config) BASE_CONFIG="${2:?--base-config needs a path}"; shift ;;
+    --embedding-base-config) EMBEDDING_BASE_CONFIG="${2:?--embedding-base-config needs a path}"; shift ;;
     --deadline-minutes) DEADLINE_MINUTES="${2:?--deadline-minutes needs a number}"; shift ;;
     --list) printf '%s\n' "${STEPS[@]}"; exit 0 ;;
     -h|--help) usage; exit 0 ;;
@@ -70,7 +79,7 @@ validate_names() {
 [ -z "${ONLY}" ] || validate_names "${ONLY}"
 [ -z "${SKIP}" ] || validate_names "${SKIP}"
 case "${FETCH_JOBS}" in
-  ''|*[!0-9]*) die "--fetch-jobs must be a non-negative integer" ;;
+  ''|*[!0-9]*) die "--fetch-jobs is required and must be a non-negative integer" ;;
 esac
 
 export DRY_RUN DEADLINE_MINUTES
@@ -254,8 +263,8 @@ step_profile() {
   local py
   py="$(venv_python)"
   run "${py}" -B -m image_correction.vast_host profile --project-root "${ROOT}" \
-    --host-profile "${HOST_PROFILE}" --base-config configs/dev.yaml --output "${PROFILE_PATH}" \
-    --embedding-base-config configs/services/embedding.example.yaml \
+    --host-profile "${HOST_PROFILE}" --base-config "${BASE_CONFIG:?--base-config is required}" --output "${PROFILE_PATH}" \
+    --embedding-base-config "${EMBEDDING_BASE_CONFIG:?--embedding-base-config is required}" \
     --embedding-output "${VAST_EMBEDDING_PROFILE_OUT}"
   make_dirs "${ROOT}/runs/vast"
   if [ "${DRY_RUN}" != "1" ]; then
@@ -318,12 +327,12 @@ step_artifacts_sdxl() {
 
 step_artifacts_flux() {
   run "$(venv_python)" -B -m image_correction.vast_host acquire-flux --project-root "${ROOT}" \
-    --config "${PROFILE_PATH}" --route-id flux2-klein
+    --config "${PROFILE_PATH}" --route-id "${FLUX_ROUTE_ID:?--flux-route-id is required}"
 }
 
 step_artifacts_qwen21() {
   run "$(venv_python)" -m image_correction qwen21-bootstrap --project-root "${ROOT}" \
-    --profile configs/qwen21-package.bootstrap.example.json --download
+    --profile "${QWEN_BOOTSTRAP_PROFILE:?--qwen-bootstrap-profile is required}" --download
 }
 
 step_artifacts_pool() {

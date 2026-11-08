@@ -61,7 +61,6 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.count_qualification import (
     SET_SCHEMA_LABELLED,
     ClaimLabel,
@@ -90,12 +89,6 @@ APPROVED_AREAS: Final = frozenset({"runs"})
 MAX_PLAN_BYTES: Final = 4 * 1024 * 1024
 MAX_MANIFEST_BYTES: Final = 4 * 1024 * 1024
 MAX_CSV_BYTES: Final = 4 * 1024 * 1024
-MAX_PROMPT_CHARACTERS: Final = 2000
-# Test-only read bound for the images this generator writes itself (the editor contract no
-# longer carries a source constant for it).
-MAX_IMAGE_BYTES: Final = 64 * 1024 * 1024
-# Protocol-bound: the largest seed the FLUX listener accepts (profile request.max_seed).
-MAX_SEED: Final = 2**31 - 1
 # Protocol-bound wire columns. The first seven are the user-facing contract (decision 309); the
 # last three bind each count to the bytes the user saw and list an image the user cannot count.
 COUNT_COLUMNS: Final = (
@@ -120,16 +113,16 @@ EDIT_COLUMNS: Final = (
     "stated_start_count",
     "confirmed",
 )
-# Protocol-bound: a count is written as ASCII digits, at most as long as the largest valid count.
-_COUNT_TEXT: Final = re.compile(f"[0-9]{{1,{len(str(COUNT_VALUE_MAX))}}}")
-_SIZE_TEXT: Final = re.compile(r"([1-9][0-9]{1,4})x([1-9][0-9]{1,4})")
+# Protocol-bound: unsigned decimal counts and positive WIDTHxHEIGHT wire syntax.
+_COUNT_TEXT: Final = re.compile(r"[0-9]+")
+_SIZE_TEXT: Final = re.compile(r"([1-9][0-9]*)x([1-9][0-9]*)")
 # Safety-bound: a transport error that may succeed again; every other generator refusal is final.
 _RETRYABLE_STATUSES: Final = frozenset({429, 500, 502, 503, 504})
 
 Identifier = Annotated[StrictStr, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
 Tag = Identifier
 Kind = Literal["total", "relative"]
-Text = Annotated[StrictStr, Field(min_length=1, max_length=MAX_PROMPT_CHARACTERS)]
+Text = Annotated[StrictStr, Field(min_length=1)]
 
 
 class PlanError(Exception):
@@ -138,6 +131,14 @@ class PlanError(Exception):
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class GeneratorResources(_Model):
+    """Required operator limits, separate from the preregistered case plan."""
+
+    max_image_bytes: Annotated[StrictInt, Field(gt=0)]
+    max_seed: Annotated[StrictInt, Field(ge=0)]
+    max_validation_errors: Annotated[StrictInt, Field(gt=0)]
 
 
 class Defaults(_Model):
@@ -156,16 +157,15 @@ class Defaults(_Model):
     chunk_size: Annotated[StrictInt, Field(ge=1)]
     image_timeout_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)]
     image_retries: Annotated[StrictInt, Field(ge=0)]
-    # null disables the cool-down (no GPU thermal readout, e.g. a remote host). Protocol-bound
-    # upper end: 100 C is the top of the Celsius scale nvidia-smi reports for a running GPU.
-    cool_below_celsius: Annotated[StrictInt, Field(ge=20, le=100)] | None
+    # Null explicitly disables cooling; the selected threshold is never clamped.
+    cool_below_celsius: StrictInt | None
     cool_max_wait_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)]
     cool_poll_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)]
     gpu_index: Annotated[StrictInt, Field(ge=0)]
     listener_start_timeout_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)]
     listener_poll_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)]
     listener_stop_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)]
-    reseed_stride: Annotated[StrictInt, Field(ge=1, le=MAX_SEED)]
+    reseed_stride: Annotated[StrictInt, Field(ge=1)]
     max_regenerations: Annotated[StrictInt, Field(ge=0)]
     min_candidate_images: Annotated[StrictInt, Field(ge=1)]
 
@@ -195,9 +195,7 @@ class ClaimForm(_Model):
         return self
 
 
-Noun = Annotated[
-    StrictStr, Field(min_length=1, max_length=256, pattern=r"^[^{}\s](?:[^{}]*[^{}\s])?$")
-]
+Noun = Annotated[StrictStr, Field(min_length=1, pattern=r"^[^{}\s](?:[^{}]*[^{}\s])?$")]
 
 
 class ClaimNumeral(_Model):
@@ -207,8 +205,8 @@ class ClaimNumeral(_Model):
     Its semantic correctness needs the labelled-set review; source validates only structure.
     """
 
-    value: Annotated[StrictInt, Field(ge=1, le=COUNT_VALUE_MAX)]
-    quote: Annotated[StrictStr, Field(min_length=1, max_length=256)]
+    value: Annotated[StrictInt, Field(ge=1)]
+    quote: Annotated[StrictStr, Field(min_length=1)]
 
     @field_validator("quote")
     @classmethod
@@ -226,7 +224,7 @@ class CaseSpec(_Model):
     numerals: Literal["digits", "words"]
     claim_numerals: tuple[ClaimNumeral, ...] | None = None
     claim_kinds: Annotated[tuple[Kind, ...], Field(min_length=1, max_length=2)]
-    claims: Annotated[tuple[StrictStr, ...], Field(min_length=1, max_length=16)]
+    claims: Annotated[tuple[StrictStr, ...], Field(min_length=1)]
 
     @field_validator("language")
     @classmethod
@@ -245,8 +243,8 @@ class CaseSpec(_Model):
 
 class CycleImage(_Model):
     image_id: Identifier
-    planned_count: Annotated[StrictInt, Field(ge=0, le=COUNT_VALUE_MAX)]
-    seed: Annotated[StrictInt, Field(ge=0, le=MAX_SEED)]
+    planned_count: Annotated[StrictInt, Field(ge=0)]
+    seed: Annotated[StrictInt, Field(ge=0)]
     tag: Tag
     prompt: Text
     case: CaseSpec
@@ -254,12 +252,12 @@ class CycleImage(_Model):
 
 class Cycle(_Model):
     cycle_id: Identifier
-    entity_kind: Annotated[StrictStr, Field(min_length=1, max_length=64)]
-    images: Annotated[tuple[CycleImage, ...], Field(min_length=2, max_length=64)]
+    entity_kind: Annotated[StrictStr, Field(min_length=1)]
+    images: Annotated[tuple[CycleImage, ...], Field(min_length=2)]
 
 
 class Reuse(_Model):
-    entity_kind: Annotated[StrictStr, Field(min_length=1, max_length=64)]
+    entity_kind: Annotated[StrictStr, Field(min_length=1)]
     tag: Tag
 
 
@@ -268,9 +266,9 @@ class EditSource(_Model):
     language: StrictStr
     scene: Text
     edit_prompt: Text
-    start_count: Annotated[StrictInt, Field(ge=0, le=COUNT_VALUE_MAX)] | None
+    start_count: Annotated[StrictInt, Field(ge=0)] | None
     prompt: Text
-    seed: Annotated[StrictInt, Field(ge=0, le=MAX_SEED)]
+    seed: Annotated[StrictInt, Field(ge=0)]
     reuse: Reuse | None
 
     @model_validator(mode="after")
@@ -286,9 +284,10 @@ class Plan(_Model):
     schema_version: Literal["count-verifier-generation-plan/1"]
     set_id: Identifier
     defaults: Defaults
+    resources: GeneratorResources
     claim_forms: Mapping[StrictStr, ClaimForm]
-    cycles: Annotated[tuple[Cycle, ...], Field(min_length=1, max_length=64)]
-    edit_sources: Annotated[tuple[EditSource, ...], Field(max_length=64)]
+    cycles: Annotated[tuple[Cycle, ...], Field(min_length=1)]
+    edit_sources: tuple[EditSource, ...]
 
     @model_validator(mode="after")
     def validate_plan(self) -> Self:
@@ -308,7 +307,10 @@ class Plan(_Model):
             raise ValueError("every image needs its own seed")
         stride = self.defaults.reseed_stride
         spread = max(seeds) - min(seeds)
-        if stride <= spread or max(seeds) + self.defaults.max_regenerations * stride > MAX_SEED:
+        if (
+            stride <= spread
+            or max(seeds) + self.defaults.max_regenerations * stride > self.resources.max_seed
+        ):
             raise ValueError(
                 "reseed_stride must exceed the seed spread and keep every re-seed within the "
                 "seed range"
@@ -390,7 +392,7 @@ class LadderClaim:
 def claim_ladder(
     spec: CaseSpec, forms: Mapping[str, ClaimForm], source_count: int, candidate_count: int
 ) -> tuple[LadderClaim, ...]:
-    """The claims for the totals N-1, N and N+1 (valid 1..999) of each kind the case uses.
+    """The claims for positive totals N-1, N and N+1 of each kind the case uses.
 
     A total claim names T; a relative claim names the change from the SOURCE count M to T, so it
     never names T = M and needs M >= 1 (the set model's probe rule, ``count_qualification``).
@@ -398,9 +400,7 @@ def claim_ladder(
 
     form = forms[spec.language]
     totals = [
-        value
-        for value in (candidate_count - 1, candidate_count, candidate_count + 1)
-        if 1 <= value <= COUNT_VALUE_MAX
+        value for value in (candidate_count - 1, candidate_count, candidate_count + 1) if value >= 1
     ]
     claims: list[LadderClaim] = []
     if spec.numerals == "words" and spec.claim_numerals is None:
@@ -508,9 +508,26 @@ def read_json(path: Path, limit: int, label: str) -> Any:
         raise PlanError(f"{label} is not valid JSON: {error.msg}") from error
 
 
-def load_plan(paths: ProjectPaths, candidate: str | Path) -> Plan:
+def load_resources(paths: ProjectPaths, candidate: str | Path) -> GeneratorResources:
+    """Load the required, contained script resource profile without a source fallback."""
+    try:
+        path = paths.resolve(
+            candidate,
+            approved_directories={"scripts", "configs", "runs", "tests"},
+            require_exists=True,
+        )
+        return GeneratorResources.model_validate(
+            read_json(path, MAX_PLAN_BYTES, "resource profile")
+        )
+    except (ProjectPathError, ValidationError) as error:
+        raise PlanError("generator_resources_refused") from error
+
+
+def load_plan(paths: ProjectPaths, candidate: str | Path, *, resources: GeneratorResources) -> Plan:
     """Read and validate the plan file (a project path under ``configs/`` or ``runs/``)."""
 
+    if not isinstance(resources, GeneratorResources):
+        raise PlanError("generator_resources_required")
     try:
         path = paths.resolve(
             candidate, approved_directories={"configs", "runs", "tests"}, require_exists=True
@@ -518,15 +535,22 @@ def load_plan(paths: ProjectPaths, candidate: str | Path) -> Plan:
     except ProjectPathError as error:
         raise PlanError(f"plan path is refused: {error}") from error
     try:
-        return Plan.model_validate(read_json(path, MAX_PLAN_BYTES, "plan"))
+        document = read_json(path, MAX_PLAN_BYTES, "plan")
+        if not isinstance(document, dict) or (
+            "resources" in document and document["resources"] != resources.model_dump()
+        ):
+            raise PlanError("generator_resources_mismatch")
+        return Plan.model_validate({**document, "resources": resources})
     except ValidationError as error:
-        raise PlanError("plan is invalid: " + _validation_text(error)) from None
+        raise PlanError(
+            "plan is invalid: " + _validation_text(error, resources.max_validation_errors)
+        ) from None
 
 
-def _validation_text(error: ValidationError) -> str:
+def _validation_text(error: ValidationError, max_errors: int) -> str:
     return "; ".join(
         f"{'.'.join(str(part) for part in item['loc'])}: {item['msg']}"
-        for item in error.errors()[:6]
+        for item in error.errors()[:max_errors]
     )
 
 
@@ -704,7 +728,8 @@ def classify_jobs(
         matches = (
             record is not None
             and record.get("origin", "generated") == "generated"
-            and record.get("sha256") == sha256_bytes(_bounded_read(path, MAX_IMAGE_BYTES, job.key))
+            and record.get("sha256")
+            == sha256_bytes(_bounded_read(path, plan.resources.max_image_bytes, job.key))
             and record.get("prompt_sha256") == sha256_text(job.prompt)
             and record.get("size") == size
             and record.get("seed") == job.base_seed + attempt * stride
@@ -1086,7 +1111,9 @@ def finished_hashes(plan: Plan, layout: Layout, paths: ProjectPaths) -> dict[str
             if not path.is_file() or record is None:
                 missing.append(image.image_id)
                 continue
-            digest = sha256_bytes(_bounded_read(path, MAX_IMAGE_BYTES, image.image_id))
+            digest = sha256_bytes(
+                _bounded_read(path, plan.resources.max_image_bytes, image.image_id)
+            )
             if record.get("sha256") != digest:
                 raise PlanError(
                     f"{image.image_id} differs from its generation record; regenerate it"
@@ -1103,11 +1130,8 @@ def parse_count(text: str, label: str) -> int:
     """A count the user typed: ASCII digits only (no sign, point, space, exponent or blank)."""
 
     if _COUNT_TEXT.fullmatch(text) is None:
-        raise PlanError(f"{label}: {text!r} is not a whole number {0}..{COUNT_VALUE_MAX}")
-    value = int(text)
-    if value > COUNT_VALUE_MAX:
-        raise PlanError(f"{label}: {value} is above {COUNT_VALUE_MAX}")
-    return value
+        raise PlanError(f"{label}: not a whole number (unsigned ASCII digits required)")
+    return int(text)
 
 
 def parse_alternatives(text: str, label: str) -> tuple[int, ...]:
@@ -1209,7 +1233,7 @@ def _image_side(role: str, image: CycleImage, case: CasePlan, layout: Layout, sh
         f'<div class="side"><div class="muted">{role} <code>{name}</code></div>'
         f'<a href="{src}" target="_blank"><img src="{src}" alt="{role} {name}"></a>'
         f"<label>How many {entity} in the {role.lower()} image? "
-        f'<input type="number" min="0" max="{COUNT_VALUE_MAX}" step="1" '
+        '<input type="number" min="0" step="1" '
         f'inputmode="numeric" data-sha="{sha}"></label>'
         f'<label><input type="checkbox" data-sha="{sha}"> unusable (regenerate)</label></div>'
     )
@@ -1330,7 +1354,9 @@ def edit_cards_of(plan: Plan, layout: Layout, paths: ProjectPaths) -> list[dict[
         if record is not None and record.get("origin") == "generated":
             path = project_path(paths, layout.edit_image(edit.case_id))
             if path.is_file():
-                digest = sha256_bytes(_bounded_read(path, MAX_IMAGE_BYTES, edit.case_id))
+                digest = sha256_bytes(
+                    _bounded_read(path, plan.resources.max_image_bytes, edit.case_id)
+                )
                 if record.get("sha256") != digest:
                     raise PlanError(f"{edit.case_id} differs from its generation record")
                 card.update(file=layout.edit_image(edit.case_id), sha256=digest)
@@ -1472,7 +1498,10 @@ def build_set(
     try:
         count_set = CountVerifierSet.model_validate(document)
     except ValidationError as error:
-        raise PlanError("the confirmed set is invalid: " + _validation_text(error)) from None
+        raise PlanError(
+            "the confirmed set is invalid: "
+            + _validation_text(error, plan.resources.max_validation_errors)
+        ) from None
     if len(count_set.cases) < plan.defaults.min_candidate_images:
         raise PlanError(f"the set has {len(count_set.cases)} cases, below the plan minimum")
     target = output or layout.set_file
@@ -1498,6 +1527,8 @@ def _rebound_reuse(
     target: Path,
     confirmed: Confirmed,
     by_kind: Mapping[str, Cycle],
+    *,
+    max_image_bytes: int,
 ) -> dict[str, Any]:
     """Re-bind a reuse record to today's confirmation; anything stale names its remedy.
 
@@ -1526,7 +1557,7 @@ def _rebound_reuse(
     elif record.get("sha256") != confirmed.hashes[from_image]:
         problem = "the count image changed since the copy was made"
     elif not target.is_file() or (
-        sha256_bytes(_bounded_read(target, MAX_IMAGE_BYTES, edit.case_id)) != record.get("sha256")
+        sha256_bytes(_bounded_read(target, max_image_bytes, edit.case_id)) != record.get("sha256")
     ):
         problem = "the copy is missing or differs from its record"
     elif confirmed.counts.get(from_image) != edit.start_count:
@@ -1566,7 +1597,9 @@ def resolve_edit_sources(
         target = project_path(paths, layout.edit_image(edit.case_id))
         entry: dict[str, Any] = {"case_id": edit.case_id}
         if record is not None and record.get("origin") == "generated":
-            digest = sha256_bytes(_bounded_read(target, MAX_IMAGE_BYTES, edit.case_id))
+            digest = sha256_bytes(
+                _bounded_read(target, plan.resources.max_image_bytes, edit.case_id)
+            )
             ok = ticks.get(edit.case_id) == "yes" and ticks.get(f"{edit.case_id}#sha") == digest
             entry.update(
                 status="confirmed"
@@ -1576,7 +1609,16 @@ def resolve_edit_sources(
                 sha256=digest,
             )
         elif record is not None and record.get("origin") == "reused":
-            entry.update(_rebound_reuse(edit, record, target, confirmed, by_kind))
+            entry.update(
+                _rebound_reuse(
+                    edit,
+                    record,
+                    target,
+                    confirmed,
+                    by_kind,
+                    max_image_bytes=plan.resources.max_image_bytes,
+                )
+            )
         elif edit.reuse is not None:
             match = next(
                 (
@@ -1597,7 +1639,7 @@ def resolve_edit_sources(
             else:
                 data = _bounded_read(
                     project_path(paths, layout.image(match.image_id)),
-                    MAX_IMAGE_BYTES,
+                    plan.resources.max_image_bytes,
                     match.image_id,
                 )
                 write_new_atomic(target, data, replace=False)
@@ -1651,7 +1693,9 @@ def dry_run(plan: Plan, paths: ProjectPaths, size: str, jobs: Sequence[ImageJob]
     }
 
 
-def _override(defaults: Defaults, args: argparse.Namespace) -> Defaults:
+def _override(
+    defaults: Defaults, args: argparse.Namespace, *, resources: GeneratorResources
+) -> Defaults:
     values = defaults.model_dump()
     for name in (
         "size",
@@ -1676,7 +1720,9 @@ def _override(defaults: Defaults, args: argparse.Namespace) -> Defaults:
     try:
         return Defaults.model_validate(values)
     except ValidationError as error:
-        raise PlanError("an option is invalid: " + _validation_text(error)) from None
+        raise PlanError(
+            "an option is invalid: " + _validation_text(error, resources.max_validation_errors)
+        ) from None
 
 
 def _log(record: dict[str, Any]) -> None:
@@ -1826,8 +1872,8 @@ def profile_check(plan: Plan, selection: Selection, defaults: Defaults) -> dict[
 
 def run(args: argparse.Namespace) -> int:
     paths = ProjectPaths(args.project_root)
-    plan = load_plan(paths, args.plan)
-    defaults = _override(plan.defaults, args)
+    plan = load_plan(paths, args.plan, resources=load_resources(paths, args.resource_config))
+    defaults = _override(plan.defaults, args, resources=plan.resources)
     plan = plan.model_copy(update={"defaults": defaults})
     layout = layout_of(plan)
     if (args.build_set or args.resolve_edit) and args.csv is None:
@@ -1983,6 +2029,9 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--plan", required=True, help="project-relative generation plan")
+    parser.add_argument(
+        "--resource-config", required=True, help="project-relative generator resource profile"
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="validate the plan; no GPU")
     mode.add_argument("--review", action="store_true", help="write review.csv and review.html")

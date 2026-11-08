@@ -16,6 +16,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from tests.support.runtime_scan_scope import source_files as scoped_source_files
+
 CAP_KEYWORD = "le"
 # Other spellings of an inclusive upper bound (R3-RESIDUAL-P3): the ``maximum=`` keyword of a
 # local validation helper, and the positional ``annotated_types.Le(5)``. ``Le(le=5)`` and
@@ -23,6 +25,7 @@ CAP_KEYWORD = "le"
 # only ``default`` positionally (pydantic 2.13 signature), so no positional ``Field`` bound exists.
 MAXIMUM_KEYWORD = "maximum"
 POSITIONAL_CAP_CALLEES = frozenset({"Le"})
+BOUND_KEYWORDS = frozenset({"max_length", "max_bytes", "max_items", "high", "low"})
 ANNOTATION_LIMIT = 60
 
 
@@ -44,6 +47,9 @@ def cap_values(node: ast.Call) -> list[str]:
         f"{MAXIMUM_KEYWORD}={ast.unparse(kw.value)}"
         for kw in node.keywords
         if kw.arg == MAXIMUM_KEYWORD
+    ]
+    values += [
+        f"{kw.arg}={ast.unparse(kw.value)}" for kw in node.keywords if kw.arg in BOUND_KEYWORDS
     ]
     if callee_name(node) in POSITIONAL_CAP_CALLEES and node.args:
         values.append(f"{callee_name(node)}({ast.unparse(node.args[0])})")
@@ -68,7 +74,7 @@ def source_files(source: Path) -> list[Path]:
     """Every runtime module under ``source / image_correction``, in a stable order."""
 
     package = source / "image_correction"
-    return sorted(path for path in package.rglob("*.py") if "__pycache__" not in path.parts)
+    return [path for path in scoped_source_files(source) if path.is_relative_to(package)]
 
 
 class _Collector(ast.NodeVisitor):

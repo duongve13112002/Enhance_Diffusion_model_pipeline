@@ -820,10 +820,10 @@ def test_run_escalation_settles_each_planned_card_and_merges_the_rest(
     settings = card_settings(max_captions_per_concept=1)
     steps = [card_message(settings), card_message(settings, stop="refusal")]
     run = EscalationRun(tmp_path, monkeypatch, steps, settings=settings)
-    summary = cards.command_run_escalation(run.arguments())
-    assert summary["calls"] == 2 and summary["parsed"] == 1
-    assert summary["failed"] == {"m1": "claude:safety_blocked"}
-    assert float(summary["settled_usd"]) > 0
+    with pytest.raises(cards.CardRunError) as error:
+        cards.command_run_escalation(run.arguments())
+    assert isinstance(error.value.__cause__, cards.CardRunError)
+    assert str(error.value.__cause__) == "settled_cost_missing"
     records, manifest = run.merged()
     assert [record["concept_id"] for record in records] == ["r1", "m1", "m2"]
     r1, m1, m2 = records
@@ -843,8 +843,9 @@ def test_run_escalation_settles_each_planned_card_and_merges_the_rest(
     assert m1["status"] == "failed" and m1["failure_reason"] == FAIL_NO_VALID_RESPONSE
     assert m1["names"] == {} and "settled_usd" not in m1["attempts"][0]
     assert m2 == run.rows[2] | {"route": "local_vlm"}
-    assert manifest["route"] == "merged" and manifest["aborted"] is None
-    assert manifest["planned_calls"] == manifest["settled_calls"] == 2
+    assert manifest["route"] == "merged" and manifest["aborted"] == "CardRunError"
+    assert manifest["planned_calls"] == 2 and manifest["settled_calls"] == 1
+    assert manifest["settled_usd"] is None
     assert manifest["user_permission"] == "decision-372"
     assert manifest["plan_sha256"] == hashlib.sha256(run.plan_path.read_bytes()).hexdigest()
     assert manifest["claude_call_role"] == "concept_card"

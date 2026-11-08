@@ -1,0 +1,5 @@
+{
+  "max_image_bytes": 67108864,
+  "max_seed": 2147483647,
+  "max_validation_errors": 6
+}

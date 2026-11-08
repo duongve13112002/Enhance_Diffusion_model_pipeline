@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import json
 import math
+import re
 import sys
 import time
 from collections.abc import Sequence
@@ -36,8 +38,28 @@ from common import (
     sha256_file,
 )
 
-# CLI name -> the profile's ``knowledge.embedding.family`` literal (protocol-bound).
-BACKEND_FAMILIES = {"qwen3": "qwen3_embedding", "gemma2": "embeddinggemma2"}
+
+def backend_factory(value: str):
+    """Resolve the explicitly configured project adapter without choosing a model family."""
+    module_name, separator, class_name = value.partition(":")
+    # Protocol-bound namespace of this project's adapter interface, not a provider selector.
+    if (
+        not separator
+        or not module_name.startswith("image_correction.")
+        or any(not part.isidentifier() for part in module_name.split("."))
+        or not class_name.isidentifier()
+    ):
+        raise ValueError("backend_factory_invalid")
+    try:
+        factory_type = getattr(importlib.import_module(module_name), class_name)
+    except (ImportError, AttributeError) as error:
+        raise ValueError("backend_factory_unavailable") from error
+    if not isinstance(factory_type, type):
+        raise ValueError("backend_factory_invalid")
+    factory = factory_type()
+    if not callable(factory):
+        raise ValueError("backend_factory_invalid")
+    return factory
 
 
 def read_folder_record(folder: Path) -> tuple[str, str]:
@@ -158,22 +180,73 @@ def aggregate(rows: Sequence[dict[str, object]], ks: Sequence[int]) -> dict[str,
 
 
 async def embed(
-    backend_name: str, backend, settings, texts: Sequence[str], role: str
+    encoder_api: str, backend, settings, texts: Sequence[str], role: str
 ) -> list[tuple[float, ...]]:
     vectors: list[tuple[float, ...]] = []
     size = settings.max_batch_inputs
     for start in range(0, len(texts), size):
         chunk = list(texts[start : start + size])
-        if backend_name == "qwen3":
+        if encoder_api == "encode":
             result = await backend.encode(
                 chunk, instruction=settings.instruction if role == "query" else None
             )
-        else:
+        elif encoder_api == "encode_role":
             result = await backend.encode_role(chunk, role=role)
+        else:
+            raise ValueError("encoder_api_invalid")
         vectors.extend(result.vectors)
     if len(vectors) != len(texts):
         raise RuntimeError("backend returned a different number of vectors")
     return vectors
+
+
+async def embed_managed(encoder_api, factory, settings, texts, role):
+    """Use the profile scheduler and every selected device; close on drain or failure."""
+    from dataclasses import asdict
+
+    from image_correction.managed_embeddings import ManagedEmbeddingService
+
+    class RoleBackend:
+        def __init__(self, backend):
+            self.backend = backend
+
+        async def encode(self, inputs, *, instruction):
+            if encoder_api == "encode":
+                return await self.backend.encode(
+                    inputs, instruction=settings.instruction if role == "query" else None
+                )
+            if encoder_api == "encode_role":
+                return await self.backend.encode_role(inputs, role=role)
+            raise ValueError("encoder_api_invalid")
+
+        async def encode_role(self, inputs, *, role):
+            return await self.encode(inputs, instruction=None)
+
+        async def aclose(self):
+            await self.backend.aclose()
+
+    async def selected_factory(worker_settings, *, device_id):
+        return RoleBackend(await factory(worker_settings, device_id=device_id))
+
+    chunks = iter(
+        enumerate(
+            texts[start : start + settings.max_batch_inputs]
+            for start in range(0, len(texts), settings.max_batch_inputs)
+        )
+    )
+    results = {}
+    async with ManagedEmbeddingService(settings, selected_factory) as service:
+
+        async def worker():
+            for index, chunk in chunks:
+                result = await service.embed(chunk, input_kind=role)
+                results[index] = result.vectors
+
+        async with asyncio.TaskGroup() as group:
+            for _ in range(settings.worker_count):
+                group.create_task(worker())
+        reading = asdict(service.load_reading())
+    return [vector for index in sorted(results) for vector in results[index]], reading
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -203,38 +276,23 @@ async def run(args: argparse.Namespace) -> int:
     settings = assemble_knowledge_runtime_settings(resolved).managed_embedding
     if settings is None:
         raise SystemExit("the profile has no managed embedding settings")
-    if settings.family != BACKEND_FAMILIES[args.backend]:
+    if settings.family != args.backend_family:
         raise SystemExit(f"profile family {settings.family!r} is not the {args.backend} backend")
-    if len(settings.device_ids) != 1:
-        raise SystemExit("item e runs one explicit device")
     # The backends require process-owned Torch precision, established before Torch loads,
     # exactly as the managed embedding server's startup does.
     from image_correction.resources import initialize_owned_torch_precision
 
     initialize_owned_torch_precision((settings.allow_tf32,), "embedding_server")
-    if args.backend == "qwen3":
-        from image_correction.qwen_embedding_backend import (
-            TransformersQwenEmbeddingBackendFactory as Factory,
-        )
-    else:
-        from image_correction.embedding_gemma2_backend import (
-            TransformersEmbeddingGemma2BackendFactory as Factory,
-        )
+    factory = backend_factory(args.backend_factory)
 
-    started = time.perf_counter()
-    backend = await Factory()(settings, device_id=settings.device_ids[0])
-    try:
-        load_seconds = time.perf_counter() - started
-        begin = time.perf_counter()
-        documents = await embed(
-            args.backend, backend, settings, [record["text"] for record in records], "document"
-        )
-        queries = await embed(
-            args.backend, backend, settings, [case.text for case in cases], "query"
-        )
-        embed_seconds = time.perf_counter() - begin
-    finally:
-        await backend.aclose()
+    begin = time.perf_counter()
+    documents, document_loads = await embed_managed(
+        args.encoder_api, factory, settings, [record["text"] for record in records], "document"
+    )
+    queries, query_loads = await embed_managed(
+        args.encoder_api, factory, settings, [case.text for case in cases], "query"
+    )
+    embed_seconds = time.perf_counter() - begin
     rows = []
     for case, query in zip(cases, queries, strict=True):
         ranked = sorted(
@@ -254,6 +312,9 @@ async def run(args: argparse.Namespace) -> int:
     report = {
         "label": "evaluation-only retrieval comparison; no threshold fitted",
         "backend": args.backend,
+        "backend_factory": args.backend_factory,
+        "backend_family": settings.family,
+        "encoder_api": args.encoder_api,
         "image_correction": str(Path(image_correction.__file__).resolve()),
         "profile": str(args.profile),
         "profile_sha256": sha256_file(require_inside(root, args.profile)),
@@ -262,9 +323,10 @@ async def run(args: argparse.Namespace) -> int:
         "revision": settings.revision,
         "dtype": str(settings.dtype),
         "allow_tf32": settings.allow_tf32,
-        "device": settings.device_ids[0],
+        "devices": list(settings.device_ids),
+        "worker_count": settings.worker_count,
         "dimensions": len(documents[0]),
-        "load_seconds": round(load_seconds, 3),
+        "load_readings": {"document": document_loads, "query": query_loads},
         "embed_seconds": round(embed_seconds, 3),
         "records": [{k: v for k, v in record.items() if k != "text"} for record in records],
         "summary": aggregate_by_group(rows, args.ks),
@@ -287,10 +349,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--keyword-map", type=Path, required=True)
-    parser.add_argument("--backend", choices=sorted(BACKEND_FAMILIES), required=True)
+    parser.add_argument("--backend", required=True, help="report label")
+    parser.add_argument("--backend-family", required=True)
+    parser.add_argument("--backend-factory", required=True, help="project module:factory class")
+    parser.add_argument("--encoder-api", choices=("encode", "encode_role"), required=True)
     parser.add_argument("--ks", type=int, nargs="+", required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", args.backend) is None:
+        parser.error("backend_label_invalid")
+    if not args.backend_family.strip():
+        parser.error("backend_family_invalid")
     if not args.ks or min(args.ks) < 1:
         parser.error("--ks must be positive")
     return asyncio.run(run(args))
