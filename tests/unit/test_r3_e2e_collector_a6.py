@@ -16,6 +16,7 @@ from test_r3_e2e_collector import ClaudeDouble, claude_resolved, prompts, review
 
 from scripts.r3_e2e import review_references as r
 from scripts.r3_e2e.tool_config import ToolError
+from tests.support.reference_model import model_session
 
 
 def sizes(*values: int) -> list[tuple[str, int]]:
@@ -95,10 +96,19 @@ async def test_planned_calls_over_budget_refused_before_any_client(tmp_path: Pat
             resolved,
             lambda _: pytest.fail("no client before the budget check"),
             lambda _: 5,
+            rights_model=model_session(),
         )
     resolved.settings.claude.max_total_image_bytes = 10**9
     client = ClaudeDouble()
-    await r.review(tmp_path, cfg, prompts(), resolved, lambda _: client, lambda _: 5)
+    await r.review(
+        tmp_path,
+        cfg,
+        prompts(),
+        resolved,
+        lambda _: client,
+        lambda _: 5,
+        rights_model=model_session(),
+    )
     assert client.calls == 1 and len(client.prepared[0].images) == 2
 
 
@@ -109,7 +119,13 @@ async def test_oversized_image_refused_before_any_client(tmp_path: Path) -> None
     resolved.settings.claude.max_total_image_bytes = 1
     with pytest.raises(ToolError, match="review_image_exceeds_byte_budget"):
         await r.review(
-            tmp_path, cfg, prompts(), resolved, lambda _: pytest.fail("no client"), lambda _: 5
+            tmp_path,
+            cfg,
+            prompts(),
+            resolved,
+            lambda _: pytest.fail("no client"),
+            lambda _: 5,
+            rights_model=model_session(),
         )
 
 

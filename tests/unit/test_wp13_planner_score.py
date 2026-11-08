@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from scripts import wp13_planner_score as scorer
+from tests.support.wp13_case_fixtures import labelled_fixture
 
 PROMPT = "Two cups sit on the table."
 
@@ -58,7 +59,15 @@ def documents() -> tuple[dict, dict]:
     return (
         {
             "schema": "planner-gold-wp13-v2",
-            "cases": [{"id": "case", "format": "natural_language", "prompt": PROMPT, "gold": gold}],
+            "cases": [
+                {
+                    "evaluation_path": "qwen_path",
+                    "id": "case",
+                    "format": "natural_language",
+                    "prompt": PROMPT,
+                    "gold": gold,
+                }
+            ],
         },
         {
             "schema": "planner-run-wp13-v1",
@@ -353,6 +362,7 @@ def relation_documents(
     if version is not None:
         row["planner_payload_version"] = version
     case = {
+        "evaluation_path": "qwen_path",
         "id": "case",
         "format": "natural_language",
         "prompt": RELATION_PROMPT,
@@ -524,8 +534,7 @@ def test_identical_excerpt_in_wrong_segment_is_not_coverage() -> None:
 
 
 FIXTURES = [
-    json.loads((Path(__file__).parents[1] / "fixtures" / name).read_text(encoding="utf-8"))
-    for name in ("planner_heldout_wp13.json", "planner_tuning_wp13.json")
+    labelled_fixture(name) for name in ("planner_heldout_wp13.json", "planner_tuning_wp13.json")
 ]
 CASES = [case for fixture in FIXTURES for case in fixture["cases"]]
 

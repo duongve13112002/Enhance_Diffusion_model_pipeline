@@ -209,8 +209,10 @@ def read_bound(path: Path, expected_sha256: str, what: str) -> bytes:
 
 
 def load_profile(path: Path) -> Lmf1Profile:
+    from image_correction.config import load_profile_yaml
+
     try:
-        return Lmf1Profile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+        return Lmf1Profile.model_validate(load_profile_yaml(path.read_text(encoding="utf-8")))
     except (OSError, ValueError, yaml.YAMLError) as error:
         raise Lmf1Error(f"experiment profile refused: {type(error).__name__}") from None
 
@@ -1708,9 +1710,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--live", action="store_true", help="make the paid calls (needs the user's go)"
     )
-    parser.add_argument("--max-calls", type=int, default=0, help="required with --live")
+    parser.add_argument("--max-calls", type=int, required=True, help="explicit 0 for unpaid modes")
     parser.add_argument("--credential-root", type=Path, default=None)
     arguments = parser.parse_args(argv)
+    if arguments.max_calls < 0:
+        parser.error("max-calls must be non-negative")
     profile = load_profile(inside(root, arguments.profile))
     inputs = load_inputs(root, profile)
     directory = inside(root, profile.output_directory)

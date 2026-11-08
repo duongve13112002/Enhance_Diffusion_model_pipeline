@@ -759,7 +759,17 @@ def test_the_effort_overlay_is_merged_for_its_arm_only(
 
 def test_a_paid_effort_run_is_refused_without_the_arm_or_the_flags() -> None:
     with pytest.raises(harness.Lmf1Error, match="--live"):
-        harness.main(["run", "--profile", str(PROFILE_TWO.relative_to(ROOT)), "--arm", "h_effort"])
+        harness.main(
+            [
+                "run",
+                "--profile",
+                str(PROFILE_TWO.relative_to(ROOT)),
+                "--arm",
+                "h_effort",
+                "--max-calls",
+                "0",
+            ]
+        )
     with pytest.raises(harness.Lmf1Error, match="no effort-low arm"):
         harness.main(
             [

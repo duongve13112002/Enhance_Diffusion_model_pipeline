@@ -45,18 +45,49 @@ OPENVERSE_ANONYMOUS_MAX_DEPTH = 240
 # Protocol-bound signed 64-bit backend seed envelope and parser budget.
 SEED_MAX = (1 << 63) - 1
 CONFIG_BYTES = 1 << 20
-LICENSES = frozenset(
-    {"CC0-1.0"}
-    | {
-        f"CC-{kind}-{version}"
-        for kind in ("BY", "BY-SA")
-        for version in ("1.0", "2.0", "2.5", "3.0", "4.0")
-    }
-)
+LICENSE_ID_PATTERN = r"(?:CC0-[0-9]+(?:\.[0-9]+)+|CC-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+(?:\.[0-9]+)+)"
 
 
 class ToolError(ValueError):
     """Fixed category refusal, without upstream response or credential payloads."""
+
+
+def license_identity(tag: str, deed: str, port: str | None = None) -> str:
+    """Validate a CC identifier/deed wire pair without interpreting permission prose."""
+    if re.fullmatch(LICENSE_ID_PATTERN, tag) is None:
+        raise ToolError("invalid_license_identity")
+    family, version = tag.rsplit("-", 1)
+    base = (
+        f"/publicdomain/zero/{version}"
+        if family == "CC0"
+        else f"/licenses/{family[3:].lower()}/{version}"
+    )
+    if port is not None:
+        if not port.isascii() or not port.islower() or not port.isalpha():
+            raise ToolError("invalid_license_identity")
+        base += "/" + port
+    prefix = next(
+        (
+            value
+            for value in (
+                "https://creativecommons.org",
+                "http://creativecommons.org",
+                "//creativecommons.org",
+            )
+            if deed.startswith(value + "/")
+        ),
+        None,
+    )
+    if (
+        prefix is None
+        or re.fullmatch(
+            re.escape(base) + r"(?:/|/deed\.[a-z]{2,3}(?:[-_][A-Za-z0-9]{2,8}){0,2}|/legalcode)?",
+            deed[len(prefix) :],
+        )
+        is None
+    ):
+        raise ToolError("license_url_mismatch")
+    return tag
 
 
 def reserved_component(value: str) -> bool:
@@ -73,7 +104,7 @@ def project_path(root: Path, value: str | Path, *, area: Path | None = None) -> 
     root = root.absolute()
     text = str(value)
     parts = text.replace("\\", "/").split("/")
-    if not text.strip() or any(p in {"..", ".secrets"} for p in parts):
+    if not text.strip() or any(p.casefold() in {"..", ".secrets"} for p in parts):
         raise ToolError("unsafe_path")
     if text.startswith(("\\\\", "//")) or "\x00" in text:
         raise ToolError("unsafe_path")
@@ -137,8 +168,8 @@ class CollectorConfig(StrictModel):
     # Long side requested from the source API (Commons iiurlwidth/iiurlheight). Commons may
     # round a request up to a pregenerated size (T360589), so the accepted delivered long
     # side has its own ceiling. Both are user storage/quality choices, declared in every profile.
-    rendition_long_side: StrictInt = Field(ge=512)
-    rendition_max_long_side: StrictInt = Field(ge=512)
+    rendition_long_side: StrictInt = Field(ge=1)
+    rendition_max_long_side: StrictInt = Field(ge=1)
     accepted_licenses: list[StrictStr] = Field(min_length=1)
     request_timeout: StrictFloat = Field(gt=0)
     retries: StrictInt = Field(ge=0)
@@ -149,7 +180,7 @@ class CollectorConfig(StrictModel):
     output_directory: StrictStr
     # Directory of --metadata-only reports: each run writes one new file inside it (N-6).
     report_directory: StrictStr
-    network_enabled: StrictBool = False  # Safety-bound opt-in, also explicit in example.
+    network_enabled: StrictBool
 
     @model_validator(mode="after")
     def consistency(self) -> Self:
@@ -168,9 +199,8 @@ class CollectorConfig(StrictModel):
             raise ToolError("invalid_backoff")
         if self.rendition_max_long_side < self.rendition_long_side:
             raise ToolError("invalid_rendition_bounds")
-        if (
-            len(set(self.accepted_licenses)) != len(self.accepted_licenses)
-            or not set(self.accepted_licenses) <= LICENSES
+        if len(set(self.accepted_licenses)) != len(self.accepted_licenses) or any(
+            re.fullmatch(LICENSE_ID_PATTERN, value) is None for value in self.accepted_licenses
         ):
             raise ToolError("invalid_license_allowlist")
         return self
@@ -561,7 +591,19 @@ def parse_prompts(data: bytes) -> list[dict[str, Any]]:
         ):
             raise ToolError("invalid_reference_queries")
         seen.add(row["id"])
+        prompt_annotations(row)
     return rows
+
+
+def prompt_annotations(row: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Require explicit hard-case evidence; absence must not remove a selection reason."""
+    for key in ("classes", "checkable_requirements"):
+        values = row.get(key)
+        if not isinstance(values, list) or any(
+            not isinstance(value, str) or not value.strip() for value in values
+        ):
+            raise ToolError("invalid_prompt_annotations")
+    return row["classes"], row["checkable_requirements"]
 
 
 def configured_prompts(
@@ -585,8 +627,9 @@ def hard_case_selection(
     """Explicit class OR requirement-count rule; seeded hash-ranked references."""
     selected = {}
     for row in prompts:
-        reasons = sorted(set(row.get("classes", [])) & set(config.classes))
-        if len(row.get("checkable_requirements", [])) >= config.minimum_requirements:
+        classes, requirements = prompt_annotations(row)
+        reasons = sorted(set(classes) & set(config.classes))
+        if len(requirements) >= config.minimum_requirements:
             reasons.append("requirement_count")
         if reasons:
             candidates = [h for h, m in assets.items() if row["id"] in m.prompt_ids_requested]

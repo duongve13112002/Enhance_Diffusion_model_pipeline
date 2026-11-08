@@ -929,6 +929,34 @@ async def _run_escalation_calls(
         )
 
 
+def recorded_settled_usd(rows: Sequence[Mapping[str, Any]]) -> float:
+    """Sum recorded settled costs; refused-before-call rows prove no call was sent."""
+    costs = []
+    for row in rows:
+        attempts = row.get("attempts")
+        if not isinstance(attempts, list) or not attempts:
+            raise CardRunError("settled_cost_missing")
+        for attempt in attempts:
+            if not isinstance(attempt, dict):
+                raise CardRunError("settled_cost_missing")
+            if attempt.get("error") == CLIENT_REFUSED_ERROR:
+                continue
+            value = attempt.get("settled_usd")
+            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                raise CardRunError("settled_cost_missing")
+            try:
+                cost = float(value)
+            except (ValueError, OverflowError) as error:
+                raise CardRunError("settled_cost_invalid") from error
+            if not math.isfinite(cost) or cost < 0:
+                raise CardRunError("settled_cost_invalid")
+            costs.append(cost)
+    try:
+        return math.fsum(costs)
+    except OverflowError as error:
+        raise CardRunError("settled_cost_invalid") from error
+
+
 def command_run_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
     """The paid Haiku card calls of one plan, after the user's permission for that run.
 
@@ -1033,6 +1061,13 @@ def command_run_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
         for row in rows
     ]
     usd_after = ledger.usd_status(claude.escalation.budget).as_record()
+    settled: float | None = None
+    try:
+        settled = recorded_settled_usd(escalated)
+    except CardRunError as cost_error:
+        # Preserve completed evidence, but never publish a complete run with unknown spend.
+        if aborted is None:
+            aborted = cost_error
     written = write_bound(
         target,
         RESPONSES_NAME,
@@ -1048,7 +1083,10 @@ def command_run_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
             "claude_call_role": "concept_card",
             "calls_today_before_run": spent_today,
             "planned_calls": len(calls),
-            "settled_calls": len(escalated) - len(refused),
+            "settled_calls": sum(
+                "settled_usd" in attempt for row in escalated for attempt in row["attempts"]
+            ),
+            "settled_usd": settled,
             "refused_before_call": refused,
             "aborted": None if aborted is None else type(aborted).__name__,
             "usd_before": usd_before,
@@ -1062,7 +1100,7 @@ def command_run_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
             f"the run stopped after {len(escalated) - len(refused)} of {len(calls)} calls; "
             f"{target} keeps them"
         ) from aborted
-    settled = [float(row["attempts"][0].get("settled_usd", 0)) for row in escalated]
+    assert settled is not None
     return {
         "card_set": str(target),
         "calls": len(escalated) - len(refused),
@@ -1073,7 +1111,7 @@ def command_run_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
             for row in escalated
             if row["status"] == "failed"
         },
-        "settled_usd": f"{math.fsum(settled):.6f}",
+        "settled_usd": f"{settled:.6f}",
         "month_to_date_usd": [usd_before["month_to_date_usd"], usd_after["month_to_date_usd"]],
         "sha256": written["sha256"],
     }

@@ -17,11 +17,9 @@ from typing import Any, Literal
 
 from . import concept_route as route
 
-# Protocol-bound: the closed relation vocabulary of the reply schema and the only pick sets a
-# pre-registration may name. A query broader than the candidate is never a pick (user rule,
-# decision 441 answer 3); "narrower" is a pre-registered choice made on the tuning set.
+# Protocol-bound: model reply relation identifiers. The pre-registration chooses which
+# relations admit a pick; source does not pin that operational policy.
 RELATIONS = ("same", "broader", "narrower", "sibling", "unrelated")
-PICK_RELATION_SETS = (("same",), ("same", "narrower"))
 PARSER_VERSION = "relations_v1"
 
 ReplyKind = Literal["picks", "relations", "reading_relations"]
@@ -194,14 +192,18 @@ def parse_pick_relations(value: str) -> tuple[str, ...]:
 
 
 def check_pick_relations(prompt: SelectionPrompt, pick_relations: Sequence[str]) -> tuple[str, ...]:
-    """A picks prompt takes none; a relation prompt takes exactly one of the allowed sets."""
+    """Validate configured relation identifiers without interpreting query prose."""
 
     chosen = tuple(pick_relations)
     if prompt.reply == "picks":
         if chosen:
             raise route.RouteError("a prompt whose reply carries picks takes no pick relations")
-    elif chosen not in PICK_RELATION_SETS:
-        raise route.RouteError(f"the pick relations must be one of {list(PICK_RELATION_SETS)}")
+    elif (
+        not chosen
+        or any(not isinstance(value, str) or value not in RELATIONS for value in chosen)
+        or len(set(chosen)) != len(chosen)
+    ):
+        raise route.RouteError("pick_relations_invalid")
     return chosen
 
 
@@ -214,6 +216,8 @@ def resolve_prompt(selection: Mapping[str, Any]) -> tuple[SelectionPrompt, tuple
         raise route.RouteError("the pre-registration names an unregistered selection prompt")
     if selection.get("prompt_sha256") != prompt.sha256:
         raise route.RouteError("the selection prompt changed after the pre-registration")
+    if "pick_relations" not in selection and prompt.reply != "picks":
+        raise route.RouteError("pick_relations_missing")
     raw = selection.get("pick_relations", ())
     if not isinstance(raw, list | tuple):
         raise route.RouteError("the pick relations must be a list")

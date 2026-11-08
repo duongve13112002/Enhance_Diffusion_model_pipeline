@@ -23,6 +23,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from PIL import Image, PngImagePlugin
 
+from tests.support.c56_policy_fixtures import metric_targets
 from tests.support.tracked_configs import copy_tracked_tree
 
 # Dynamically load script modules from path via importlib.util without modifying sys.path
@@ -371,6 +372,7 @@ def test_unblind_seed_mismatch_fails(tmp_path: Path) -> None:
             prompts_path=env["prompts_file"],
             root_dir=env["root_dir"],
             confidence_alpha=0.05,
+            metric_targets=metric_targets(),
         )
 
 
@@ -438,6 +440,7 @@ def test_unblind_missing_case_fails(tmp_path: Path) -> None:
             prompts_path=env["prompts_file"],
             root_dir=env["root_dir"],
             confidence_alpha=0.05,
+            metric_targets=metric_targets(),
         )
 
 
@@ -561,6 +564,7 @@ def test_unblind_metric_calculation(tmp_path: Path) -> None:
         output_report_path=out_rep,
         root_dir=env["root_dir"],
         confidence_alpha=0.05,
+        metric_targets=metric_targets(),
     )
 
     metrics = unblinded_data["metrics"]
@@ -662,6 +666,7 @@ def test_unblind_invalid_enum_fails(tmp_path: Path) -> None:
             prompts_path=env["prompts_file"],
             root_dir=env["root_dir"],
             confidence_alpha=0.05,
+            metric_targets=metric_targets(),
         )
 
 
@@ -735,6 +740,7 @@ def test_unblind_csv_export_format(tmp_path: Path) -> None:
         prompts_path=env["prompts_file"],
         root_dir=env["root_dir"],
         confidence_alpha=0.05,
+        metric_targets=metric_targets(),
     )
 
     assert len(unblinded_data["cases"]) == 50
@@ -830,6 +836,7 @@ def test_unblind_requirement_count_mismatch_fails(tmp_path: Path) -> None:
             prompts_path=env["prompts_file"],
             root_dir=env["root_dir"],
             confidence_alpha=0.05,
+            metric_targets=metric_targets(),
         )
 
     # Also test compute_protocol_metrics directly with mismatched unblinded cases
@@ -857,7 +864,9 @@ def test_unblind_requirement_count_mismatch_fails(tmp_path: Path) -> None:
         IncompleteEvaluationError,
         match=re.escape("Case 'e2e-001' generation requirement count mismatch: expected 3, got 2."),
     ):
-        compute_protocol_metrics(unblinded_cases, prompts_data, confidence_alpha=0.05)
+        compute_protocol_metrics(
+            unblinded_cases, prompts_data, confidence_alpha=0.05, metric_targets=metric_targets()
+        )
 
 
 def test_clopper_pearson_validation() -> None:
@@ -958,7 +967,9 @@ def _mixed_cases() -> tuple[list[dict], list[dict]]:
 
 def test_mixed_protocol_metrics() -> None:
     cases, prompts = _mixed_cases()
-    metrics = compute_protocol_metrics(cases, prompts, confidence_alpha=0.05)
+    metrics = compute_protocol_metrics(
+        cases, prompts, confidence_alpha=0.05, metric_targets=metric_targets()
+    )
     expected = {
         "m_req_sat": (9.5, 12),
         "r_repair": (2, 3),
@@ -978,7 +989,9 @@ def test_mixed_protocol_metrics() -> None:
     assert metrics["delta_y"]["observed_rate"] == 0
     assert metrics["delta_y"]["target"] is None
     cases[0]["ratings_corr"]["usable"] = "unusable"
-    metrics = compute_protocol_metrics(cases, prompts, confidence_alpha=0.05)
+    metrics = compute_protocol_metrics(
+        cases, prompts, confidence_alpha=0.05, metric_targets=metric_targets()
+    )
     assert metrics["delta_y"]["observed_rate"] == -0.25
     assert metrics["delta_y"]["passed"] is None
     assert metrics["delta_y"]["status"] == "info"
@@ -996,7 +1009,9 @@ def test_empty_denominators_not_evaluable(population: str) -> None:
     else:
         for c in cases:
             c["ratings_gen"] = _rating(["violated"] * 3)
-    metrics = compute_protocol_metrics(cases, prompts, confidence_alpha=0.05)
+    metrics = compute_protocol_metrics(
+        cases, prompts, confidence_alpha=0.05, metric_targets=metric_targets()
+    )
     zeros = [row for row in metrics.values() if row["n"] == 0]
     assert zeros
     for row in zeros:
@@ -1117,7 +1132,12 @@ def test_page_version_from_key(join_bundle: tuple) -> None:
     path = env["root_dir"] / "ratings.json"
     path.write_text(json.dumps(export), encoding="utf-8")
     data, _ = unblind_and_evaluate(
-        path, env["key_path"], env["prompts_file"], root_dir=env["root_dir"], confidence_alpha=0.05
+        path,
+        env["key_path"],
+        env["prompts_file"],
+        root_dir=env["root_dir"],
+        confidence_alpha=0.05,
+        metric_targets=metric_targets(),
     )
     assert data["metadata"]["page_version"] == "2.3"
     for version in ("1.0.0", "", None):
@@ -1430,7 +1450,7 @@ def test_unblind_path_overrides_and_refusals(join_bundle: tuple, argument: str) 
     }
     kwargs[argument] = "" if argument == "root_dir" else root.parent / "outside"
     with pytest.raises(_unblind_mod.PathContainmentError):
-        unblind_and_evaluate(**kwargs, confidence_alpha=0.05)
+        unblind_and_evaluate(**kwargs, confidence_alpha=0.05, metric_targets=metric_targets())
     assert not (root / "custom.json").exists()
     assert not (root / "custom.md").exists()
 
@@ -1447,7 +1467,14 @@ def test_unblind_all_path_overrides(join_bundle: tuple) -> None:
     output = root / "override-results.json"
     report = root / "override-report.md"
     data, text = unblind_and_evaluate(
-        ratings, key, prompts, output, report, root, confidence_alpha=0.05
+        ratings,
+        key,
+        prompts,
+        output,
+        report,
+        root,
+        confidence_alpha=0.05,
+        metric_targets=metric_targets(),
     )
     assert json.loads(output.read_text(encoding="utf-8")) == data
     assert report.read_text(encoding="utf-8") == text
@@ -1476,7 +1503,9 @@ def test_direct_metrics_validate_all_rows(field: str) -> None:
     cases.append(dict(cases[0]))
     cases[0][field] = _rating(["bad"])
     with pytest.raises(ValidationError, match="Duplicate"):
-        compute_protocol_metrics(cases, prompts, confidence_alpha=0.05)
+        compute_protocol_metrics(
+            cases, prompts, confidence_alpha=0.05, metric_targets=metric_targets()
+        )
 
 
 def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
@@ -1532,6 +1561,7 @@ def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
     }
     # The fresh CLI process names this root as its language data root (tool_config.load_config).
     copy_tracked_tree(_SCRIPTS_DIR.parents[1], root, "configs/languages")
+    (root / "configs").mkdir(parents=True, exist_ok=True)
     (root / "configs/evaluation.yaml").write_text(yaml.safe_dump(raw), encoding="utf-8")
     args += ["--config", "configs/evaluation.yaml"]
     command = [sys.executable, "-X", "faulthandler", "-c", runner, str(_GEN_SCRIPT_PATH)]
@@ -1588,6 +1618,7 @@ def test_output_targets_are_create_only(join_bundle: tuple) -> None:
             root / "report.md",
             root,
             confidence_alpha=0.05,
+            metric_targets=metric_targets(),
         )
     assert target.read_text(encoding="utf-8") == "keep"
     with pytest.raises(ValidationError, match="overwrite"):
@@ -1599,6 +1630,7 @@ def test_output_targets_are_create_only(join_bundle: tuple) -> None:
             root / "same",
             root,
             confidence_alpha=0.05,
+            metric_targets=metric_targets(),
         )
 
 

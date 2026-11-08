@@ -1,5 +1,7 @@
 # R3-E2E offline label tooling
 
+Audit input migration: [required script inputs](../C56_INPUTS.md).
+
 Generate a blind A/B page, then join its JSON or CSV rating export with the private
 key and the registered prompts. This tooling supplies offline evaluation metrics;
 synthetic tests do not qualify image quality or model inference.
@@ -19,7 +21,7 @@ $env:PYTHONNOUSERSITE = '1'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 $env:PYTHONPATH = (Join-Path (Get-Location) 'src').Replace('\', '/')
 & $python scripts/r3_e2e/generate_label_page.py --manifest .tmp/e2e/manifest.json --seed 20261008 --output-dir .tmp/e2e/public --key-dir .tmp/e2e/private --page-version 1.0.0 --root-dir . --config configs/evaluation/r3-e2e-collector.example.yaml
-& $python scripts/r3_e2e/unblind_e2e_results.py --ratings .tmp/e2e/ratings.json --blinding-key .tmp/e2e/private/blinding_key.json --prompts .tmp/pm-input/E2E_PROMPTS.json --output-json .tmp/e2e/unblinded.json --output-report .tmp/e2e/report.md --root-dir . --config configs/evaluation/r3-e2e-collector.example.yaml
+& $python scripts/r3_e2e/unblind_e2e_results.py --metric-targets scripts/r3_e2e/metric_targets.example.json --ratings .tmp/e2e/ratings.json --blinding-key .tmp/e2e/private/blinding_key.json --prompts .tmp/pm-input/E2E_PROMPTS.json --output-json .tmp/e2e/unblinded.json --output-report .tmp/e2e/report.md --root-dir . --config configs/evaluation/r3-e2e-collector.example.yaml
 ```
 
 On Linux use the canonical project's `.venv/bin/python` with the same script paths

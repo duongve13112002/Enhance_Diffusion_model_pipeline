@@ -118,13 +118,6 @@
       "action": "keep",
       "owner": "",
       "reason": "Pinned GGUF tokenizer pre-tokenizer implementation ids select the corresponding published tokenizer regex; this mapping verifies that artifact and never chooses a deployment model."
-    },
-    {
-      "key": "scripts/r3_a0/kb_embedding_compare.py::<module>::name-table::qwen3",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "Implemented embedding adapter family ids map onto their versioned wire family identifiers. The operator supplies the family explicitly; unsupported families refuse and no provider/model fallback occurs."
     }
   ]
 }

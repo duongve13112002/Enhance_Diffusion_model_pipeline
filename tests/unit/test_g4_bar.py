@@ -27,10 +27,19 @@ from tests.support.g4_bar import (
 
 REPLAYS = Path(__file__).resolve().parents[1] / "fixtures" / "observation_8gb_replays.json"
 SATISFIED = "satisfied"
-_STORED = {
-    "yes": SATISFIED,
-    "no": VIOLATED,
-    "cannot tell": UNVERIFIABLE,
+# Labelled fixture fields, keyed by job and row ID; no verdict is inferred from answer prose.
+_STRUCTURED_FIELDS = {
+    "a5": (SATISFIED, VIOLATED),
+    "c1": (
+        VIOLATED,
+        UNVERIFIABLE,
+        VIOLATED,
+        UNVERIFIABLE,
+        UNVERIFIABLE,
+        UNVERIFIABLE,
+        UNVERIFIABLE,
+    ),
+    "c3": (VIOLATED, VIOLATED, VIOLATED, VIOLATED),
 }
 
 
@@ -44,8 +53,7 @@ def _rows(job: str, **overrides: str) -> list[tuple[str, str]]:
     replay = _replay(job)
     rows: list[tuple[str, str]] = []
     for index, item in enumerate(replay["requirements"]):
-        stored = replay["observations"][f"r{index}"]["answer"]
-        status = _STORED[next(key for key in _STORED if stored.startswith(key))]
+        status = _STRUCTURED_FIELDS[job][index]
         rows.append((item["excerpt"], overrides.get(f"r{index}", status)))
     return rows
 

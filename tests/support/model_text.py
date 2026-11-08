@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import unicodedata
 from contextlib import contextmanager
 from functools import wraps
 from inspect import signature
@@ -22,13 +21,20 @@ FIXTURE_READER = ReaderIdentity("local", "fixture-reader")
 
 
 def clear_reader(
-    *, unsafe_texts=(), settings=None, identity=FIXTURE_READER, max_envelope_bytes=65536
+    *, unsafe_field_ids=(), settings=None, identity=FIXTURE_READER, max_envelope_bytes=65536
 ):
     """The test explicitly labels its fixture text as having no image reference."""
 
+    if isinstance(unsafe_field_ids, str | bytes) or any(
+        not isinstance(value, str) for value in unsafe_field_ids
+    ):
+        raise ValueError("explicit unsafe field-ID collection required")
+    unsafe = frozenset(unsafe_field_ids)
+
     def judge(**kwargs):
         request = json.loads(kwargs["user_text"])
-        unsafe = {unicodedata.normalize("NFKC", text) for text in unsafe_texts}
+        if not unsafe <= {item["field_id"] for item in request["fields"]}:
+            raise ValueError("unsafe fixture field ID is outside the request")
         response = json.dumps(
             {
                 "request_sha256": request["request_sha256"],
@@ -36,8 +42,8 @@ def clear_reader(
                 "fields": [
                     {
                         "field_id": item["field_id"],
-                        "presence": "present" if item["text"] in unsafe else "absent",
-                        "outside_roster": item["text"] in unsafe,
+                        "presence": "present" if item["field_id"] in unsafe else "absent",
+                        "outside_roster": item["field_id"] in unsafe,
                         "indexes": [
                             {"index": index, "verdict": "absent"} for index in item["image_indexes"]
                         ],

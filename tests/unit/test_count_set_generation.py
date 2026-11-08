@@ -76,10 +76,96 @@ GENERATOR = gen.GeneratorBinding(
     },
 )
 PLAN_PATH = "configs/evaluation/plan.json"
+RESOURCE_PATH = "scripts/r3_e2e/count_resources.example.json"
 
 
 def example_document() -> dict[str, Any]:
-    return json.loads(EXAMPLE_PLAN.read_text(encoding="utf-8"))
+    return {
+        **json.loads(EXAMPLE_PLAN.read_text(encoding="utf-8")),
+        "resources": resource_settings().model_dump(),
+    }
+
+
+def resource_settings():
+    return gen.GeneratorResources.model_validate_json(
+        (_SCRIPTS.parent / RESOURCE_PATH).read_text(encoding="utf-8")
+    )
+
+
+@pytest.mark.parametrize("key", ["max_image_bytes", "max_seed", "max_validation_errors"])
+def test_every_generator_resource_value_is_required_and_overridable(key):
+    raw = resource_settings().model_dump()
+    raw[key] = 5_000_000_000
+    assert getattr(gen.GeneratorResources.model_validate(raw), key) == raw[key]
+    del raw[key]
+    with pytest.raises(ValueError):
+        gen.GeneratorResources.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("max_image_bytes", 0),
+        ("max_image_bytes", True),
+        ("max_seed", -1),
+        ("max_seed", False),
+        ("max_validation_errors", 0),
+    ],
+)
+def test_invalid_generator_resource_values_refuse(key, value):
+    with pytest.raises(ValueError):
+        gen.GeneratorResources.model_validate({**resource_settings().model_dump(), key: value})
+
+
+def test_generator_cli_requires_resource_profile_before_any_action(monkeypatch):
+    monkeypatch.setattr(
+        gen, "run", lambda *_: pytest.fail("missing resource profile must refuse first")
+    )
+    with pytest.raises(SystemExit) as caught:
+        gen.main(["--project-root", ".", "--plan", "not-read.json", "--dry-run"])
+    assert caught.value.code == 2
+
+
+def test_validation_report_limit_is_effective():
+    args = gen._parser().parse_args(
+        [
+            "--project-root",
+            ".",
+            "--plan",
+            "unused.json",
+            "--resource-config",
+            "unused.json",
+            "--size",
+            "invalid-size",
+            "--chunk-size",
+            "0",
+        ]
+    )
+    messages = []
+    for limit in (1, 3):
+        resources = gen.GeneratorResources.model_validate(
+            {**resource_settings().model_dump(), "max_validation_errors": limit}
+        )
+        with pytest.raises(gen.PlanError) as error:
+            gen._override(
+                gen.Defaults.model_validate(example_document()["defaults"]),
+                args,
+                resources=resources,
+            )
+        messages.append(str(error.value))
+    assert len(messages[1]) > len(messages[0])
+
+
+def test_resource_file_is_required_contained_and_bound_to_the_plan(project):
+    paths = ProjectPaths(project)
+    assert gen.load_resources(paths, RESOURCE_PATH) == resource_settings()
+    with pytest.raises(gen.PlanError):
+        gen.load_resources(paths, "../outside.json")
+    changed = gen.GeneratorResources.model_validate(
+        {**resource_settings().model_dump(), "max_image_bytes": 1}
+    )
+    with pytest.raises(gen.PlanError, match="generator_resources_mismatch"):
+        gen.load_plan(paths, PLAN_PATH, resources=changed)
 
 
 def make_png(seed: int, size: str = TEST_SIZE) -> bytes:
@@ -109,13 +195,16 @@ def project(tmp_path: Path) -> Path:
     target = tmp_path / PLAN_PATH
     target.parent.mkdir(parents=True)
     target.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    resource_path = tmp_path / RESOURCE_PATH
+    resource_path.parent.mkdir(parents=True, exist_ok=True)
+    resource_path.write_text(resource_settings().model_dump_json(), encoding="utf-8")
     # A project root holds its language tables; the scripts read them from there.
     copy_tracked_tree(_SCRIPTS.parent, tmp_path, "configs/languages")
     return tmp_path
 
 
 def load_plan(project: Path) -> Any:
-    return gen.load_plan(ProjectPaths(project), PLAN_PATH)
+    return gen.load_plan(ProjectPaths(project), PLAN_PATH, resources=resource_settings())
 
 
 def generate_everything(project: Path, *, include_edit: tuple[str, ...] = ()) -> Any:
@@ -328,11 +417,16 @@ def test_run_values_refuse_invalid_numbers_and_a_missing_value(field: str) -> No
         gen.Defaults.model_validate(defaults)
 
 
-def test_the_protocol_bound_run_values_keep_their_range() -> None:
-    defaults = example_document()["defaults"]
-    for field, value in (("cool_below_celsius", 101), ("reseed_stride", gen.MAX_SEED + 1)):
-        with pytest.raises(Exception, match="less than or equal"):
-            gen.Defaults.model_validate({**defaults, field: value})
+def test_seed_budget_comes_from_the_explicit_resource_profile() -> None:
+    document = example_document()
+    original = gen.Plan.model_validate(document)
+    document["resources"]["max_seed"] = max(
+        image.seed for cycle in original.cycles for image in cycle.images
+    )
+    with pytest.raises(ValueError, match="seed range"):
+        gen.Plan.model_validate(document)
+    document["resources"]["max_seed"] = 5_000_000_000
+    assert gen.Plan.model_validate(document).resources.max_seed == 5_000_000_000
 
 
 def test_two_reusers_need_two_distinct_images() -> None:
@@ -382,7 +476,9 @@ def test_plan_loader_refuses_a_path_outside_the_project(tmp_path: Path) -> None:
     (tmp_path / "root").mkdir()
     (tmp_path / "plan.json").write_text("{}", encoding="utf-8")
     with pytest.raises(gen.PlanError, match="refused"):
-        gen.load_plan(ProjectPaths(tmp_path / "root"), "../plan.json")
+        gen.load_plan(
+            ProjectPaths(tmp_path / "root"), "../plan.json", resources=resource_settings()
+        )
 
 
 def test_plan_json_duplicate_keys_and_non_finite_numbers_are_refused(project: Path) -> None:
@@ -530,7 +626,7 @@ def test_ladder_edges() -> None:
     )
     assert [item.text for item in words] == ["one cups", "two cups", "three cups"]
     top = gen.claim_ladder(_spec(claim_kinds=["total"]), forms(), 1, 999)
-    assert [item.expected_total for item in top] == [998, 999]
+    assert [item.expected_total for item in top] == [998, 999, 1000]
 
 
 _NOUNS = {
@@ -589,7 +685,7 @@ def test_parse_count_accepts_exactly_ascii_digits_up_to_999(text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["", " ", "-1", "+3", "3.0", "1e1", "1,000", "\u0663", "\uff11", "three", "1000", "0x3", "3 "],
+    ["", " ", "-1", "+3", "3.0", "1e1", "1,000", "\u0663", "\uff11", "three", "0x3", "3 "],
 )
 def test_parse_count_refusals(text: str) -> None:
     with pytest.raises(gen.PlanError):
@@ -615,6 +711,26 @@ def test_generation_writes_every_image_and_a_manifest(project: Path) -> None:
     assert (project / layout.edit_image("edit-rel-007")).is_file()
     assert not (project / layout.edit_image("edit-rel-001")).exists()
     assert not list(project.rglob(".*.partial"))
+
+
+def test_configured_image_read_limit_has_an_effect(project: Path):
+    generate_everything(project)
+    plan = load_plan(project)
+    constrained = plan.model_copy(
+        update={
+            "resources": gen.GeneratorResources(
+                max_image_bytes=1, max_seed=plan.resources.max_seed, max_validation_errors=3
+            )
+        }
+    )
+    with pytest.raises(gen.PlanError):
+        gen.classify_jobs(
+            constrained,
+            gen.layout_of(constrained),
+            ProjectPaths(project),
+            gen.jobs_of(constrained, gen.layout_of(constrained)),
+            size=TEST_SIZE,
+        )
 
 
 def test_resume_skips_done_images_and_continues_after_an_interruption(project: Path) -> None:
@@ -974,19 +1090,30 @@ def test_defaults_can_be_overridden_from_the_command_line(project: Path) -> None
             "1",
             "--listener-start-timeout-seconds",
             "45",
+            "--resource-config",
+            RESOURCE_PATH,
         ]
     )
-    defaults = gen._override(load_plan(project).defaults, args)
+    defaults = gen._override(load_plan(project).defaults, args, resources=resource_settings())
     assert defaults.size == "512x768" and defaults.chunk_size == 4
     assert defaults.image_timeout_seconds == 12.5 and defaults.image_retries == 0
     assert defaults.cool_below_celsius is None and defaults.cool_max_wait_seconds == 9
     assert defaults.cool_poll_seconds == 3 and defaults.gpu_index == 1
     assert defaults.listener_start_timeout_seconds == 45
     bad = parser.parse_args(
-        ["--project-root", str(project), "--plan", PLAN_PATH, "--chunk-size", "0"]
+        [
+            "--project-root",
+            str(project),
+            "--plan",
+            PLAN_PATH,
+            "--chunk-size",
+            "0",
+            "--resource-config",
+            RESOURCE_PATH,
+        ]
     )
     with pytest.raises(gen.PlanError, match="option is invalid"):
-        gen._override(load_plan(project).defaults, bad)
+        gen._override(load_plan(project).defaults, bad, resources=resource_settings())
 
 
 # Review CSV and page --------------------------------------------------------------------------
@@ -1151,7 +1278,7 @@ def _rewrite(project: Path, plan: Any, name: str, edit: Any) -> str:
         (lambda rows: rows[3].update(candidate_count="-1"), "not a whole number"),
         (lambda rows: rows[3].update(candidate_count="2.5"), "not a whole number"),
         (lambda rows: rows[3].update(candidate_count="three"), "not a whole number"),
-        (lambda rows: rows[3].update(candidate_count="1000"), "not a whole number"),
+        (lambda rows: rows[3].update(candidate_count="1e3"), "not a whole number"),
         (lambda rows: rows.pop(), "exactly the plan's cases"),
         (lambda rows: rows.reverse(), "exactly the plan's cases"),
         (lambda rows: rows[0].update(entity="Tassen"), "differs from the plan"),
@@ -1306,6 +1433,8 @@ def test_the_entry_points_build_the_set_and_print_its_digest(
         "--build-set",
         "--csv",
         filled,
+        "--resource-config",
+        RESOURCE_PATH,
     ]
     assert gen.main(arguments) == 0
     set_file = gen.layout_of(plan).set_file
@@ -1469,7 +1598,17 @@ def test_generated_edit_sources_need_the_users_tick(reviewed: tuple[Path, Any]) 
 def test_cli_dry_run_reports_the_plan_and_needs_no_gpu(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code = gen.main(["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run"])
+    code = gen.main(
+        [
+            "--project-root",
+            str(project),
+            "--plan",
+            PLAN_PATH,
+            "--dry-run",
+            "--resource-config",
+            RESOURCE_PATH,
+        ]
+    )
     summary = json.loads(capsys.readouterr().out)
     assert code == 0 and summary["status"] == "valid"
     assert summary["count_images"] == 60 and summary["jobs"]["pending"] == 62
@@ -1481,7 +1620,9 @@ def test_cli_dry_run_reports_the_plan_and_needs_no_gpu(
 def test_cli_generate_refuses_without_confirm_live_and_a_profile(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code = gen.main(["--project-root", str(project), "--plan", PLAN_PATH])
+    code = gen.main(
+        ["--project-root", str(project), "--plan", PLAN_PATH, "--resource-config", RESOURCE_PATH]
+    )
     assert code == 2 and "confirm-live" in capsys.readouterr().err
     assert not (project / "runs").exists()
 
@@ -1493,7 +1634,17 @@ def test_cli_refuses_conflicts_and_unknown_ids(
     layout = gen.layout_of(load_plan(project))
     (project / layout.image("cups-01")).write_bytes(make_png(3))
     # Without a profile the generator cannot be compared, so only the file conflict is reported.
-    code = gen.main(["--project-root", str(project), "--plan", PLAN_PATH, "--confirm-live"])
+    code = gen.main(
+        [
+            "--project-root",
+            str(project),
+            "--plan",
+            PLAN_PATH,
+            "--confirm-live",
+            "--resource-config",
+            RESOURCE_PATH,
+        ]
+    )
     assert code == 2 and "never overwritten" in capsys.readouterr().err
     code = gen.main(
         [
@@ -1504,11 +1655,23 @@ def test_cli_refuses_conflicts_and_unknown_ids(
             "--confirm-live",
             "--config",
             "x.yaml",
+            "--resource-config",
+            RESOURCE_PATH,
         ]
     )
     assert code == 2 and "profile refused" in capsys.readouterr().err
     code = gen.main(
-        ["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run", "--regenerate", "nope"]
+        [
+            "--project-root",
+            str(project),
+            "--plan",
+            PLAN_PATH,
+            "--dry-run",
+            "--regenerate",
+            "nope",
+            "--resource-config",
+            RESOURCE_PATH,
+        ]
     )
     assert code == 2 and "unknown image" in capsys.readouterr().err
 
@@ -1518,7 +1681,7 @@ def test_cli_review_and_build_set_and_resolve(
 ) -> None:
     generate_everything(project)
     plan = load_plan(project)
-    base = ["--project-root", str(project), "--plan", PLAN_PATH]
+    base = ["--project-root", str(project), "--plan", PLAN_PATH, "--resource-config", RESOURCE_PATH]
     assert gen.main([*base, "--review"]) == 0
     review = json.loads(capsys.readouterr().out)
     assert review["cases"] == 60
@@ -1535,7 +1698,18 @@ def test_cli_review_and_build_set_and_resolve(
 
 def test_cli_modes_are_exclusive(project: Path) -> None:
     with pytest.raises(SystemExit) as raised:
-        gen.main(["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run", "--review"])
+        gen.main(
+            [
+                "--project-root",
+                str(project),
+                "--plan",
+                PLAN_PATH,
+                "--dry-run",
+                "--review",
+                "--resource-config",
+                RESOURCE_PATH,
+            ]
+        )
     assert raised.value.code == 2
 
 
@@ -1686,6 +1860,8 @@ def test_the_example_plan_is_json_the_cli_can_dry_run_from_the_repository(
             str(root),
             "--plan",
             "configs/evaluation/" + EXAMPLE_PLAN.name,
+            "--resource-config",
+            RESOURCE_PATH,
             "--dry-run",
         ]
     )
@@ -1836,7 +2012,9 @@ def test_a_reuse_record_resolves_exactly_when_all_three_bindings_hold(
     count = edit.start_count if same_count else edit.start_count + 1
     confirmed = gen.Confirmed({image.image_id: count}, {image.image_id: current})
     record = {"origin": "reused", "from_image": image.image_id, "sha256": digest}
-    result = gen._rebound_reuse(edit, record, copy, confirmed, by_kind)
+    result = gen._rebound_reuse(
+        edit, record, copy, confirmed, by_kind, max_image_bytes=plan.resources.max_image_bytes
+    )
     assert (result["status"] == "resolved") == (same_digest and same_copy and same_count)
     if result["status"] != "resolved":
         assert result["status"] == "stale" and "--edit-fallback" in result["note"]
@@ -1857,7 +2035,17 @@ def test_cli_refuses_a_limit_outside_one_to_the_number_of_jobs(
     project: Path, capsys: pytest.CaptureFixture[str], limit: str
 ) -> None:
     code = gen.main(
-        ["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run", "--limit", limit]
+        [
+            "--project-root",
+            str(project),
+            "--plan",
+            PLAN_PATH,
+            "--dry-run",
+            "--limit",
+            limit,
+            "--resource-config",
+            RESOURCE_PATH,
+        ]
     )
     assert code == 2 and "--limit must be from 1 to 62" in capsys.readouterr().err
     assert not (project / "runs").exists()
@@ -1867,7 +2055,17 @@ def test_cli_accepts_a_limit_inside_the_range(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     for limit in ("1", "62"):
-        base = ["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run", "--limit", limit]
+        base = [
+            "--project-root",
+            str(project),
+            "--plan",
+            PLAN_PATH,
+            "--dry-run",
+            "--limit",
+            limit,
+            "--resource-config",
+            RESOURCE_PATH,
+        ]
         assert gen.main(base) == 0
         assert json.loads(capsys.readouterr().out)["status"] == "valid"
 
@@ -2021,11 +2219,21 @@ def test_every_claim_of_the_example_plan_quotes_its_case_entity() -> None:
 def test_cli_refuses_a_bad_cool_down_value_with_exit_two(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    base = ["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run"]
-    for value in ("abc", "6.5", "10", "101"):
+    base = [
+        "--project-root",
+        str(project),
+        "--plan",
+        PLAN_PATH,
+        "--dry-run",
+        "--resource-config",
+        RESOURCE_PATH,
+    ]
+    for value in ("abc", "6.5"):
         assert gen.main([*base, "--cool-below-celsius", value]) == 2
         assert "refused" in capsys.readouterr().err
     assert gen.main([*base, "--cool-below-celsius", "off"]) == 0
+    for value in ("10", "101"):
+        assert gen.main([*base, "--cool-below-celsius", value]) == 0
 
 
 def test_managed_listener_refuses_a_port_that_is_already_served(tmp_path: Path) -> None:

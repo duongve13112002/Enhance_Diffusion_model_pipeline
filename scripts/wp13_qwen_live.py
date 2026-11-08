@@ -291,6 +291,10 @@ def _cases(path: Path, *, schema: str, max_bytes: int) -> tuple[list[dict[str, A
         raise RunnerError("case fixture is empty")
     if len({case.get("id") for case in cases}) != len(cases):
         raise RunnerError("case ids must be unique")
+    if any(
+        case.get("evaluation_path") not in {"qwen_path", "deterministic_path"} for case in cases
+    ):
+        raise RunnerError("invalid case evaluation path")
     return cases, digest == HELDOUT_SHA256
 
 
@@ -420,7 +424,7 @@ def _record(
         attempt["attempt"] not in {"normal", "repair", "reevaluation"} for attempt in attempts
     ):
         raise RunnerError("planner exceeded its configured attempt bound")
-    evaluation_path = case.get("evaluation_path", "qwen_path")
+    evaluation_path = case.get("evaluation_path")
     if evaluation_path not in {"qwen_path", "deterministic_path"}:
         raise RunnerError("invalid case evaluation path")
     complete_without_qwen = ledger.status.value == "complete" and not attempts

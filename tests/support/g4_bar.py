@@ -25,10 +25,7 @@ def load_expectations() -> dict[str, Any]:
 
 
 def _same(left: str, right: str) -> bool:
-    def fold(text: str) -> str:
-        return " ".join(unicodedata.normalize("NFC", text).casefold().split())
-
-    return fold(left) == fold(right)
+    return unicodedata.normalize("NFC", left) == unicodedata.normalize("NFC", right)
 
 
 @dataclass(frozen=True)
