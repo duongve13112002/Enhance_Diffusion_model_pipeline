@@ -175,10 +175,13 @@ function Get-AgyQuotaNotice {
         [int]$ShortWindowHours = 5
     )
     if (-not (Test-Path -LiteralPath $StderrPath)) { return $null }
-    $text = (Get-Content -LiteralPath $StderrPath -Raw) -replace '\s+', ' '
+    # [string] cast: an empty file yields no object, and an empty array makes -match/-notmatch filter, not test.
+    $text = [string](Get-Content -LiteralPath $StderrPath -Raw) -replace '\s+', ' '
     if ($text -notmatch 'RESOURCE_EXHAUSTED|quota reached') { return $null }
-    if ($text -notmatch 'Resets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)(?:\.\d+)?s)?') { return 'QUOTA: limit reached, reset time not stated; probe before the next call' }
-    $parts = 1..3 | ForEach-Object { if ($Matches[$_]) { [int]$Matches[$_] } else { 0 } }
+    # [regex]::Match, not -notmatch: in Windows PowerShell 5.1 a successful -notmatch leaves $Matches null.
+    $m = [regex]::Match($text, 'Resets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)(?:\.\d+)?s)?', 'IgnoreCase')
+    if (-not $m.Success) { return 'QUOTA: limit reached, reset time not stated; probe before the next call' }
+    $parts = foreach ($i in 1..3) { if ($m.Groups[$i].Success) { [int]$m.Groups[$i].Value } else { 0 } }
     $wait = New-TimeSpan -Hours $parts[0] -Minutes $parts[1] -Seconds $parts[2]
     $window = if ($wait.TotalHours -le $ShortWindowHours) { '5-hour window' } else { 'weekly window' }
     "QUOTA: $window (inferred from the wait), resets in $([math]::Floor($wait.TotalHours))h$($wait.Minutes)m at $($Now.Add($wait).ToString('yyyy-MM-dd HH:mm')); probe once before the next call"

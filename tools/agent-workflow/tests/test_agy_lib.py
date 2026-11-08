@@ -273,6 +273,27 @@ def test_busy_message_names_job_and_start_time_and_idle_is_silent(tmp_path: Path
     assert "'unknown'" in no_marker["value"]
 
 
+def quota(tmp_path: Path, text: str | None) -> Any:
+    stderr = tmp_path / "job.stderr.txt"
+    if text is not None:
+        stderr.write_text(text, encoding="utf-8")
+    out = run(tmp_path, case="quota", stderr_path=str(stderr), now="2026-11-08 12:00:00")
+    assert out["ok"], out
+    return out["value"]
+
+
+def test_quota_notice_parses_lowercase_reset_and_is_silent_without_quota(tmp_path: Path) -> None:
+    # 2026-11-08: an empty stderr made -notmatch filter an empty array and the old $Matches parse crashed.
+    assert quota(tmp_path, None) is None
+    assert quota(tmp_path, "") is None
+    assert quota(tmp_path, "warning: slow network") is None
+    short = quota(tmp_path, "Error: RESOURCE_EXHAUSTED ... resets in 4h2m59s")
+    assert "5-hour window" in short and "2026-11-08 16:02" in short
+    weekly = quota(tmp_path, "quota reached. Resets in 30h5m")
+    assert "weekly window" in weekly and "30h5m" in weekly
+    assert "not stated" in quota(tmp_path, "RESOURCE_EXHAUSTED")
+
+
 GOOD_REPLY = {"status": "SUCCESS", "response": "Review written.", "denied_actions": []}
 
 

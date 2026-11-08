@@ -27,6 +27,7 @@ try {
             if ($in.not_before) { $before = [datetime]::Parse($in.not_before) }
             $result.value = @(Get-AgyIncompleteReason -Reply $in.reply -StderrText $in.stderr -WorkspacePath $in.workspace -ExpectFile $in.expect -NotBefore $before)
         }
+        'quota' { $result.value = Get-AgyQuotaNotice -StderrPath $in.stderr_path -Now ([datetime]::Parse($in.now)) }
         default { throw "unknown case $($in.case)" }
     }
 } catch {
