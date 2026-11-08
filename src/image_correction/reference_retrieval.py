@@ -84,7 +84,7 @@ _LEXICAL_FORM_DDL: Mapping[str, str] = MappingProxyType(
             "CREATE VIRTUAL TABLE search_index USING fts5("
             "record_id UNINDEXED, searchable_text, tokenize='unicode61')"
         ),
-        "exact_folded_vi_v1": (
+        "exact_folded_unicode_v2": (
             "CREATE VIRTUAL TABLE search_index USING fts5("
             "record_id UNINDEXED, searchable_text, searchable_folded, "
             "tokenize='unicode61 remove_diacritics 0')"

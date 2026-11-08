@@ -184,6 +184,7 @@ editor:
     batch_window_milliseconds: 100
     request_deadline_seconds: 300.0
     worker_startup_timeout_seconds: 180.0
+    worker_memory_poll_seconds: 0.2
     worker_shutdown_seconds: 5.0
     worker_kill_seconds: 5.0
     worker_max_frame_bytes: 134217728
@@ -310,6 +311,7 @@ editor:
       batch_window_milliseconds: 100
       request_deadline_seconds: 300.0
       worker_startup_timeout_seconds: 180.0
+      worker_memory_poll_seconds: 0.2
       worker_shutdown_seconds: 5.0
       worker_kill_seconds: 5.0
       worker_max_frame_bytes: 134217728

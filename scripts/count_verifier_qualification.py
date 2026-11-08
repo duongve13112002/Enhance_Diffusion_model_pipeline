@@ -79,13 +79,35 @@ if TYPE_CHECKING:
     from image_correction.visual_verifier import VisualVerificationRequest
 
 
-# The local model artifacts each route loads (the claude route is a cloud call).
-_ROUTE_GROUPS: dict[str, tuple[str, ...]] = {
-    "vlm": ("vlm_qwen_gguf",),
-    "sam": ("sam3", "vlm_qwen_gguf"),
-    "claude": (),
-    "gemini": (),
-}
+def _route_groups(resolved: ResolvedRuntimeSettings, route: str) -> tuple[str, ...]:
+    """Owned local artifacts of the configured route, never inferred from its name alone."""
+
+    from image_correction.count_qualification import CountQualificationError
+    from image_correction.vlm_provider_ids import PROVIDER_LOCAL
+
+    if route in {"claude", "gemini"}:
+        return ()
+    if route not in {"vlm", "sam"}:
+        raise CountQualificationError("the run command does not implement this count route")
+    groups: list[str] = []
+    if route == "sam":
+        segmentation = resolved.settings.segmentation
+        if segmentation is None:
+            raise CountQualificationError("sam needs the configured segmentation service")
+        if segmentation.deployment_mode == "managed_local":
+            groups.append("sam3")
+        if _cloud_concept_provider(resolved) is not None:
+            return tuple(groups)
+    elif resolved.settings.verification.provider_id != PROVIDER_LOCAL:
+        raise CountQualificationError("vlm needs the configured local verification provider")
+    vision = resolved.settings.require_vision()
+    if vision.deployment_mode == "managed_local":
+        # Protocol group of the implemented managed GGUF artifact verifier. Attached/external
+        # servers own their weights; selecting one must not trigger a local Qwen artifact check.
+        if vision.required_weight_format != "gguf" or vision.runtime != "llama_cpp":
+            raise CountQualificationError("no preflight artifact adapter for this managed VLM")
+        groups.append("vlm_qwen_gguf")
+    return tuple(groups)
 
 
 def _refused(error: Exception) -> int:
@@ -474,6 +496,10 @@ def command_run(args: argparse.Namespace) -> int:
             raise CountQualificationError(
                 f"--route {args.route} is not the configured count_verification.route {configured}"
             )
+        concurrency = args.concurrency
+        if type(concurrency) is not int or concurrency < 1:
+            raise CountQualificationError("--concurrency (at least 1) is required")
+        route_groups = _route_groups(resolved, args.route)
         if args.route == "sam":
             # Cloud or local: a set that converts nothing leaves the translator unread, so no
             # report may bind it (decision 564); refused before any server start or call.
@@ -496,9 +522,6 @@ def command_run(args: argparse.Namespace) -> int:
         # Step 1 of every GPU run (decision 337(2)): before any server start or paid call.
         # The GPUs are the profile's own managed sections for the route's groups; a cloud
         # concept translator starts no local VLM.
-        route_groups = _ROUTE_GROUPS.get(args.route, ())
-        if cloud_concept:
-            route_groups = ("sam3",)
         refused = enforce_preflight(
             args.project_root,
             args.preflight_profile,
@@ -512,13 +535,6 @@ def command_run(args: argparse.Namespace) -> int:
         )
         if refused is not None:
             return refused
-        # Paid route: one call in flight by default (pre-mortem Flaw 4), so a refusal stops
-        # the run with nothing else in flight; a local route names its concurrency.
-        concurrency = args.concurrency
-        if concurrency is None:
-            if args.route not in ("claude", "gemini"):
-                raise CountQualificationError("--concurrency (at least 1) is required")
-            concurrency = 1
         # Refuses an unqualifiable route by name before any server starts.
         route_identity(resolved.settings)
         preflight = None
@@ -532,9 +548,11 @@ def command_run(args: argparse.Namespace) -> int:
                 if args.route == "claude"
                 else _gemini_reader(resolved, qualification.set_sha256)
             )
-        elif args.route != "sam":
+        elif args.route == "vlm":
             verifier, transport = qwen_visual_verifier_from_settings(resolved)
             close = transport.close
+        elif args.route != "sam":
+            raise CountQualificationError("the run command does not implement this count route")
     except (
         CountQualificationError,
         ConfigurationError,
@@ -684,8 +702,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--concurrency",
         type=int,
-        default=None,
-        help="calls in flight (at least 1); required for local routes, default 1 for cloud",
+        required=True,
+        help="calls in flight (at least 1); explicit for every route",
     )
     run.add_argument(
         "--max-concept-calls",

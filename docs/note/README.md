@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Hardcode gate class sweep](R3-hardcode-gates.md): scanner coverage, Unicode folding and profile/index/qualification migrations. Use for S27 gate maintenance; source/CPU verification: [task report](../../tasks/R3_LMF_HARDCODE_GATES_TASK.md); no live inference.
+
 - [LMF completion settings](R3-lmf-completion-settings.md): profile migration, report criteria binding and structural claim inputs; use when updating profiles/evidence. Source and CPU verification status: G9c task evidence; live qualification not run.
 
 This index manages project-relevant research notes. It is a document registry, not an additional model/agent in the inference pipeline. Update it whenever a note is added, revised, superseded or found to be wrong. Read the relevant notes before implementing their affected modules.

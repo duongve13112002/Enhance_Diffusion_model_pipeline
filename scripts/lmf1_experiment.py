@@ -445,7 +445,7 @@ def rows_complete(counts: Mapping[str, Mapping[str, Any]], arms: Sequence[str]) 
 # ---------------------------------------------------------------------------------------------
 
 
-def merged_runtime(root: Path, profile: Lmf1Profile, *, arm: str = "h_real") -> dict[str, Any]:
+def merged_runtime(root: Path, profile: Lmf1Profile, *, arm: str) -> dict[str, Any]:
     """Base + overlays; the effort-low overlay is merged for the ``h_effort`` arm only."""
 
     from image_correction.config import load_profile_yaml
@@ -466,7 +466,7 @@ def merged_runtime(root: Path, profile: Lmf1Profile, *, arm: str = "h_real") -> 
     return merged
 
 
-def check_runtime(settings: Any, profile: Lmf1Profile, *, arm: str = "h_real") -> None:
+def check_runtime(settings: Any, profile: Lmf1Profile, *, arm: str) -> None:
     """Refuse a runtime that would not make exactly the pre-registered calls."""
 
     claude = settings.claude
@@ -1404,7 +1404,7 @@ def plan_report(profile: Lmf1Profile, inputs: Inputs) -> dict[str, Any]:
 
 
 def compose(
-    root: Path, profile: Lmf1Profile, *, credential_root: Path | None, arm: str = "h_real"
+    root: Path, profile: Lmf1Profile, *, credential_root: Path | None, arm: str
 ) -> tuple[Any, Any]:
     """Resolved settings (checked) and the composed audit runtime; reads no credential itself."""
 
@@ -1446,12 +1446,12 @@ def write_unit(directory: Path, arm: str, outcome: UnitOutcome) -> None:
         raise Lmf1Error(f"{arm}/{outcome.unit}: a record exists and is never overwritten") from None
 
 
-def report_spent(root: Path, profile: Lmf1Profile, evidence: Mapping[str, Any]) -> int:
+def report_spent(root: Path, profile: Lmf1Profile, evidence: Mapping[str, Any], *, arm: str) -> int:
     """The calls the report charges to the pool: the experiment ledger's count (the compile-only
     probe and any lost unit included), never less than what the unit records show. Offline: it
     loads the checked runtime profile but reads no credential."""
 
-    resolved = resolve_settings(root, profile)
+    resolved = resolve_settings(root, profile, arm=arm)
     try:
         return max(ledger_spent(resolved), recorded_calls(evidence))
     finally:
@@ -1505,7 +1505,7 @@ async def run_h_real(
     limit: int,
     credential_root: Path | None,
     directory: Path,
-    arm: str = "h_real",
+    arm: str,
 ) -> RunSummary:
     resolved, runtime = compose(root, profile, credential_root=credential_root, arm=arm)
     prompts = {row["id"]: row["prompt"] for row in inputs.rows} | {
@@ -1533,7 +1533,7 @@ async def run_h_real(
         inside(root, profile.runtime_profile_path).unlink(missing_ok=True)
 
 
-def resolve_settings(root: Path, profile: Lmf1Profile, *, arm: str = "h_real") -> Any:
+def resolve_settings(root: Path, profile: Lmf1Profile, *, arm: str) -> Any:
     """Write the merged runtime profile, load it and refuse it unless it matches the experiment."""
 
     from image_correction.config import load_runtime_settings
@@ -1700,8 +1700,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.path.insert(0, str(root))  # `scripts.*` siblings, as the tests import them
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("plan", "run", "report"))
-    parser.add_argument("--profile", default="configs/evaluation/lmf1-experiment.example.yaml")
-    parser.add_argument("--arm", choices=ARMS, default="h_real")
+    parser.add_argument("--profile", required=True)
+    parser.add_argument("--arm", choices=ARMS, required=True)
     parser.add_argument(
         "--rows", default="", help="comma separated unit ids (default: the arm's plan)"
     )
@@ -1719,7 +1719,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if arguments.command == "report":
         evidence = read_evidence(directory)
-        spent = report_spent(root, profile, evidence)
+        spent = report_spent(root, profile, evidence, arm=arguments.arm)
         report = build_report(profile, inputs, evidence, spent=spent)
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "lmf1-report.json").write_text(canonical(report), encoding="utf-8")
@@ -1776,7 +1776,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 profile,
                 inputs,
                 units=units,
-                limit=min(arguments.max_calls, len(units) + profile.h_real_repair_budget),
+                limit=arguments.max_calls,
                 credential_root=arguments.credential_root,
                 directory=directory,
                 arm=arguments.arm,

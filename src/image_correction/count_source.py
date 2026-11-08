@@ -71,7 +71,7 @@ from image_correction.sam3_contracts import (
     SamResponse,
     SamWorkItem,
 )
-from image_correction.sam_count_route import ENGLISH_ONLY, SamConceptRecord, concept_source
+from image_correction.sam_count_route import SamConceptRecord, concept_source
 
 if TYPE_CHECKING:
     from image_correction.config import CountVerificationSettings
@@ -139,8 +139,7 @@ class ConceptBasis:
     concept must name it; ``None`` serves no converted concept). ``tags_required`` is
     ``requirement_planner.language_fields.mode: required``: the planner states each claim's
     language, so a claim without a tag has no language and never reads as English. Under ``off``
-    the application reads a claim by its English-only grammar and no tag exists, so the claim is
-    read as English.
+    no tag exists, so the profile's explicit verbatim language set supplies the basis.
     """
 
     translator_sha256: str | None
@@ -162,10 +161,10 @@ class ConceptBasis:
 
         values = tuple(tags)
         # A stated tag is read as stated (a malformed one gives no language); only a claim with no
-        # tag at all, under ``off``, is the English grammar's.
+        # tag at all, under ``off``, uses the explicitly configured language set.
         if values or self.tags_required:
             return _claim_languages(values)
-        return ENGLISH_ONLY
+        return self.verbatim_languages
 
 
 def relative_count_method(block: CountVerificationSettings | None) -> str:

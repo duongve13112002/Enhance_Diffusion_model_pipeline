@@ -63,6 +63,7 @@ def process_config(backend: Any) -> EditorProcessConfig:
         request_timeout_seconds=5.0,
         shutdown_seconds=0.1,
         kill_seconds=1.0,
+        memory_poll_seconds=0.2,
         cpu_threads=1,
     )
 

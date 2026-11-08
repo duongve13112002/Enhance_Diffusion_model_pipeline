@@ -182,6 +182,7 @@ def test_selected_driver_unavailable_no_fallback(monkeypatch, project_tmp):
             sqlite_policy=policy("pysqlite3"),
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
     assert seen == ["pysqlite3.dbapi2"]
     assert not (project_tmp / ".tmp/no.sqlite3").exists()
@@ -538,6 +539,7 @@ def test_smoke_sql_helpers_translate_selected_exceptions(driver, fault, project_
         reference_evidence_limit=6,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
@@ -693,6 +695,7 @@ def test_store_binding_progress_interrupt_is_translated(driver, owner, project_t
             sqlite_policy=driver.policy,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
 
         def check(connection):

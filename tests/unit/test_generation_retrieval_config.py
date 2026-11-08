@@ -11,7 +11,7 @@ import copy
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -312,8 +312,8 @@ def _off(**updates: Any) -> Callable[[], Any]:
         ({"max_keyword_characters": "128"}, "valid integer"),
         ({"keyword_scripts": ()}, "at least 1 item"),
         ({"keyword_scripts": ("latin", "latin")}, "keyword scripts must be unique"),
-        ({"keyword_scripts": ("cherokee",)}, "Input should be"),
-        ({"keyword_scripts": ("LATIN",)}, "Input should be"),
+        ({"keyword_scripts": ("invented_script",)}, "Unicode Script"),
+        ({"keyword_scripts": (" latin ",)}, "Unicode Script"),
         ({"keyword_scripts": "latin"}, "valid tuple"),
         # The retired ``name_numerals`` key is an unknown field now (decision 576).
         ({"name_numerals": "record_match"}, "Extra inputs"),
@@ -373,9 +373,12 @@ def test_the_keyword_gate_limits_flow_through_with_non_default_values() -> None:
     assert settings.max_keyword_characters == 7
     assert settings.keyword_scripts == ("han", "cyrillic", "lao")
     assert settings.model_dump(mode="json")["keyword_scripts"] == ["han", "cyrillic", "lao"]
-    # The configurable scripts are exactly the gate's allowlist.
-    annotation = GenerationRetrievalSettings.model_fields["keyword_scripts"].annotation
-    assert frozenset(get_args(get_args(annotation)[0])) == KEYWORD_SCRIPTS
+    # No source-selected script allowlist: a Unicode alias is validated generically.
+    assert _off(keyword_scripts=("cherokee", "LATIN", "hiragana"))().keyword_scripts == (
+        "cherokee",
+        "LATIN",
+        "hiragana",
+    )
 
 
 def test_the_generation_client_names_itself_in_every_refusal() -> None:
@@ -460,7 +463,7 @@ def test_the_tracked_profiles_keep_generation_retrieval_off_and_out_of_the_dump(
     assert retrieval.mode == "off" and retrieval.knowledge is None
     assert retrieval.keyword_source == "original" and retrieval.enhanced_keyword_budget_calls == 0
     assert retrieval.max_keyword_characters == 128
-    assert frozenset(retrieval.keyword_scripts) == KEYWORD_SCRIPTS
+    assert frozenset(retrieval.keyword_scripts) <= KEYWORD_SCRIPTS
     # The declared block (with the generator registry) is part of the digest; retrieval off.
     assert settings.model_dump(mode="json")["generation_pipeline"]["retrieval"]["mode"] == "off"
     assert (

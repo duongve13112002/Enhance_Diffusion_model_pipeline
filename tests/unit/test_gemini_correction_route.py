@@ -880,6 +880,7 @@ def _assert_resume_gap_refusal(project_tmp, monkeypatch, mode, turns):
         sqlite_policy=SqlitePolicy("stdlib", "3.51.3", "CPU legacy-driver probe"),
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     executor._ledger = ledger
     request = _source_bound_request(capabilities)
@@ -1085,6 +1086,7 @@ def _assert_post_admission_boundary(project_tmp, monkeypatch, mode):
         sqlite_policy=SqlitePolicy("stdlib", "3.51.3", "CPU boundary test"),
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     durable_request = CorrectionRequest.model_validate_json(store.payloads["request"])
     assets = SimpleNamespace(

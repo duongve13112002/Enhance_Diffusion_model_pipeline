@@ -80,7 +80,6 @@ EXECUTION_LEASE_LABEL = "execution"
 # Protocol-bound: how often a waiter retries creating its marker while a holder's stale-marker
 # probe briefly owns the lock, and the pause between tries (bounded so a start never stalls).
 _MARKER_ATTEMPTS = 8
-_MARKER_RETRY_SECONDS = 0.01
 _WANT_MARKER = re.compile(r"gpu-(\d{1,2})\.want-(.+)-(\d+)")
 
 # Wire-bound (QA P3-5): every service maps ``GpuLeaseConflictError`` to this documented
@@ -372,7 +371,7 @@ class GpuLeaseManager:
                 with contextlib.suppress(OSError):
                     os.close(descriptor)
             # A holder's probe keeps the lock for an instant; let it finish, then retry.
-            self._sleep(min(self._poll, _MARKER_RETRY_SECONDS))
+            self._sleep(self._poll)
         return None
 
     def _marker_exit(self, ordered: tuple[int, ...]) -> None:

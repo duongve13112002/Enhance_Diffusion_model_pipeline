@@ -449,6 +449,7 @@ def test_gemini_encoding_exists_only_during_real_invocation(tmp_path, outcome):
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         ),
     )
 

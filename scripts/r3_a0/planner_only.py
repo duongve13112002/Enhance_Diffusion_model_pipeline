@@ -45,8 +45,6 @@ from common import (
 if TYPE_CHECKING:
     from image_correction.claude_settings import ClaudeLedgerSettings
 
-# Haiku call cap of this task (brief: at most 15 paid calls); a hard ceiling of the script.
-TASK_CLAUDE_CALL_CEILING = 15
 _MEDIA_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -358,8 +356,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.route == "claude":
         if not args.cases:
             parser.error("route claude needs --cases")
-        if not 1 <= args.max_calls <= TASK_CLAUDE_CALL_CEILING:
-            parser.error(f"--max-calls must be 1..{TASK_CLAUDE_CALL_CEILING}")
+        if args.max_calls < 1:
+            parser.error("--max-calls must be positive")
         if len(args.cases) > args.max_calls:
             parser.error("more cases than --max-calls (one call per case)")
     elif args.max_calls:

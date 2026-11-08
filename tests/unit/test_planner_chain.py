@@ -188,6 +188,7 @@ def ledger_for(project_tmp: Path, name: str, planner_limit: int) -> GeminiCallLe
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=planner_limit,
+        busy_timeout_ms=5_000,
     )
 
 

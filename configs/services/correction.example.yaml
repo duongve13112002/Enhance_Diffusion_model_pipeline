@@ -524,7 +524,7 @@ count_verification:
     timeout_seconds: 300.0
     verbatim_languages: [en]  # claims wholly in these tags are sent as written (SAM takes English)
     concept_timeout_seconds: 30.0  # the English-concept call: SAM takes English only (G2j)
-    concept_copy_max_distance: 1  # entity_copy_v2 edit distance
+    concept_copy_max_distance: 1  # entity_copy_v3 edit distance
     concept_provider_id: local  # local | claude | gemini
     concept_max_calls_per_job: null  # null = unlimited (decision 457)
 correction:

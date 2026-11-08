@@ -1827,6 +1827,7 @@ def _registry_factory_from_settings(
             max_batch_size=settings.max_batch_size,
             startup_timeout_seconds=settings.worker_startup_timeout_seconds,
             request_timeout_seconds=settings.request_deadline_seconds,
+            memory_poll_seconds=settings.worker_memory_poll_seconds,
             shutdown_seconds=settings.worker_shutdown_seconds,
             kill_seconds=settings.worker_kill_seconds,
             cpu_threads=resources.cpu_threads,

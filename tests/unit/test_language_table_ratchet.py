@@ -37,7 +37,7 @@ REGISTRY = ROOT / "tests" / "fixtures" / "language_table_registry.json"
 # removed) deleted the last 14 lists / 604 entries: 14 -> 0, 604 -> 0 (measured from the registry).
 MAX_LANGUAGE_LISTS = 0
 MAX_LANGUAGE_ENTRIES = 0
-JUSTIFIED = {"protocol-bound", "artifact-bound", "safety-bound", "non-language"}
+JUSTIFIED = {"protocol-bound", "artifact-bound", "safety-bound", "test-only"}
 RESIDUAL_PREFIX = "residual-"
 
 
@@ -64,10 +64,13 @@ def test_no_table_grew_beyond_its_registered_entry_count() -> None:
 
 
 def test_every_row_has_a_known_class_and_a_reason() -> None:
+    reasons = registry().get("reasons", {})
     for row in registry()["tables"]:
         cls = str(row["class"])
         assert cls in JUSTIFIED or cls.startswith(RESIDUAL_PREFIX), row
         assert str(row["reason"]).strip(), row
+        if row["reason"] in reasons:
+            assert len(reasons[row["reason"]]) >= 40, row
     for row in registry()["data_files"]:
         assert row["class"] == "data-file" and str(row["reason"]).strip(), row
 

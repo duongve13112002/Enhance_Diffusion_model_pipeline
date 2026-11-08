@@ -363,6 +363,7 @@ def unblind(
         output_json_path=env["root_dir"] / "out.json",
         output_report_path=env["root_dir"] / "out.md",
         root_dir=env["root_dir"],
+        confidence_alpha=0.05,
     )
 
 

@@ -1118,6 +1118,7 @@ async def test_raw_transport_only_accepts_fallback_and_is_ledger_wrappable(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     wrapped = GeminiLedgerPlannerProvider(
         provider=raw,
@@ -1167,6 +1168,7 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,

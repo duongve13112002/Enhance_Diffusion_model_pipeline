@@ -908,6 +908,7 @@ def _process_config(root: Path, backend: SdxlBackendConfig, settings: Any) -> Ed
         max_batch_size=settings.max_batch_size,
         startup_timeout_seconds=settings.worker_startup_timeout_seconds,
         request_timeout_seconds=settings.request_deadline_seconds,
+        memory_poll_seconds=settings.worker_memory_poll_seconds,
         shutdown_seconds=settings.worker_shutdown_seconds,
         kill_seconds=settings.worker_kill_seconds,
         cpu_threads=settings.worker_cpu_threads,

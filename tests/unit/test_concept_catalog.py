@@ -58,7 +58,7 @@ from tests.unit.test_reference_retrieval import RecordGateEvaluator, retrieval_s
 NOW = datetime(2026, 10, 1, 8, 0, tzinfo=UTC)
 SHA = "a" * 64
 FOLDED = {
-    "lexical_form": "exact_folded_vi_v1",
+    "lexical_form": "exact_folded_unicode_v2",
     "lexical_column_weights": {"exact": 2.0, "folded": 1.0},
     "text_projection": "semantic_text_v3",
 }

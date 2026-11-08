@@ -527,7 +527,7 @@ def run_sdxl_editor_service_concurrency_smoke(
         )
         callers.extend(happy_callers)
         results.update(happy_results)
-        short_timeout = max(0.001, milliseconds_to_seconds(local.batch_window_milliseconds) / 4)
+        short_timeout = milliseconds_to_seconds(local.batch_window_milliseconds) / 4
         isolated_callers, isolated_results = _run_callers(
             service,
             (
@@ -544,7 +544,7 @@ def run_sdxl_editor_service_concurrency_smoke(
     finally:
         if service is not None:
             try:
-                service.close(timeout_seconds=min(30.0, float(local.request_deadline_seconds)))
+                service.close(timeout_seconds=float(local.request_deadline_seconds))
                 lifecycle = service.lifecycle_snapshot()
                 scheduler_after = scheduler_after or service.snapshot()
             except BaseException as error:

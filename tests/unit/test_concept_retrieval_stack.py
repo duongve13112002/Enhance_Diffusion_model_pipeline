@@ -40,7 +40,7 @@ CONCEPTS = (
 )
 KEYWORDS = {"pho": 0, "rice": 1, "onion": 2, "斗笠": 3}
 FOLDED = {
-    "lexical_form": "exact_folded_vi_v1",
+    "lexical_form": "exact_folded_unicode_v2",
     "lexical_column_weights": {"exact": 2.0, "folded": 1.0},
     "text_projection": "semantic_text_v3",
     "dimensions": 4,

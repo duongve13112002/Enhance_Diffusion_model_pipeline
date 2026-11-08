@@ -721,6 +721,7 @@ editor:
     batch_window_milliseconds: 100
     request_deadline_seconds: 300.0
     worker_startup_timeout_seconds: 180.0
+    worker_memory_poll_seconds: 0.2
     worker_shutdown_seconds: 5.0
     worker_kill_seconds: 5.0
     worker_max_frame_bytes: 134217728
@@ -915,6 +916,7 @@ editor:
       batch_window_milliseconds: 100
       request_deadline_seconds: 300.0
       worker_startup_timeout_seconds: 180.0
+      worker_memory_poll_seconds: 0.2
       worker_shutdown_seconds: 5.0
       worker_kill_seconds: 5.0
       worker_max_frame_bytes: 134217728
@@ -1070,6 +1072,7 @@ editor:
       # measured, roughly 420 s end to end) with about 2x margin (task record).
       request_deadline_seconds: 900.0
       worker_startup_timeout_seconds: 180.0
+      worker_memory_poll_seconds: 0.2
       worker_shutdown_seconds: 5.0
       worker_kill_seconds: 5.0
       # R2 P4a: a reference batch frame needs 179485360 bytes at this request body and
@@ -1260,6 +1263,7 @@ editor:
       # time exceeds 45 s, inside the 3x per-step rule (task record).
       request_deadline_seconds: 900.0
       worker_startup_timeout_seconds: 180.0
+      worker_memory_poll_seconds: 0.2
       worker_shutdown_seconds: 5.0
       worker_kill_seconds: 5.0
       worker_max_frame_bytes: 134217728
@@ -1744,10 +1748,10 @@ knowledge:
     # concept description (imported infor.txt knowledge); canonical_json_v1 and semantic_text_v2
     # leave the description out. Changing it needs an index rebuild; a mismatched index is refused.
     text_projection: semantic_text_v3
-    # Lexical form (R3-KB-IMPORT): exact_folded_vi_v1 indexes the original text (diacritics
+    # Lexical form (R3-KB-IMPORT): exact_folded_unicode_v2 indexes the original text (diacritics
     # significant) beside a folded column, so "banh bot loc" finds "Bánh bột lọc" and an
     # exact-accent match ranks first. The BM25 weights name exactly the form's columns.
-    lexical_form: exact_folded_vi_v1
+    lexical_form: exact_folded_unicode_v2
     lexical_column_weights: {exact: 2.0, folded: 1.0}
     # Uses each user-declared rights class permits; a class absent here permits nothing.
     # rnd_noncommercial is the requirement-experiment database (decisions 351, 356): cloud_vlm is
@@ -2324,7 +2328,7 @@ count_verification:
     timeout_seconds: 300.0
     verbatim_languages: [en]  # claims wholly in these tags are sent as written (SAM takes English)
     concept_timeout_seconds: 30.0  # the English-concept call: SAM takes English only (G2j)
-    concept_copy_max_distance: 1  # entity_copy_v2 edit distance
+    concept_copy_max_distance: 1  # entity_copy_v3 edit distance
     concept_provider_id: local  # local | claude | gemini
     concept_max_calls_per_job: null  # null = unlimited (decision 457)
 correction:

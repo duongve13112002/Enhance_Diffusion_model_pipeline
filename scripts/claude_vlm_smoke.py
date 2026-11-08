@@ -38,7 +38,6 @@ from image_correction.sqlite_driver import SqliteDriver
 
 # Test-only synthetic fixture and protocol-bound smoke step count. This is not
 # a provider capability or quality limit; it bounds the explicitly requested probe.
-SMOKE_MAX_CALLS = 4
 
 
 def dry_run_report(resolved: ResolvedRuntimeSettings) -> dict[str, object]:
@@ -100,10 +99,8 @@ async def run_live(
         raise ValueError(
             "live smoke requires enabled Claude, the selected role and policy.allow_cloud"
         )
-    if type(max_calls) is not int or not 1 <= max_calls <= SMOKE_MAX_CALLS:
-        raise ValueError(
-            "live smoke permits one Models request and at most three Messages requests"
-        )
+    if type(max_calls) is not int or max_calls < 1:
+        raise ValueError("live smoke requires an explicit positive call budget")
     refuse_sdk_environment()
     snapshot = load_capabilities(resolved.project_paths, configured)
     # Only project Python loads the real key, only after the explicit --live gate.
@@ -241,16 +238,14 @@ async def run_live(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", type=Path, required=True)
-    parser.add_argument("--config", default="configs/claude-vlm.example.yaml")
+    parser.add_argument("--config", required=True)
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Authorize at most four total HTTP calls, including the Models API check.",
+        help="Authorize HTTP calls within the explicit budget, including the Models API check.",
     )
-    parser.add_argument("--role", choices=CLAUDE_ROLES, default="planner")
-    parser.add_argument(
-        "--max-calls", type=int, choices=range(1, SMOKE_MAX_CALLS + 1), default=SMOKE_MAX_CALLS
-    )
+    parser.add_argument("--role", choices=CLAUDE_ROLES, required=True)
+    parser.add_argument("--max-calls", type=int, required=True)
     args = parser.parse_args()
     resolved = load_runtime_settings(args.config, args.project_root)
     try:

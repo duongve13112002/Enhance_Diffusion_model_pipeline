@@ -27,6 +27,7 @@ from image_correction.editor_worker_protocol import (
 from image_correction.local_editor import EditorWorkItem, LocalEditorError
 from image_correction.resource_envelope import ResourceAdmissionError
 from image_correction.sam3_process_ownership import WindowsOwnedProcess
+from tests.config_factories import make_editor_process_config
 from tests.support.bounded_io import bounded_readline
 
 _FIXTURE_PROGRAM = r"""
@@ -125,7 +126,7 @@ _OWNED_DESCENDANT_PROGRAM = (
 class FixtureProcess(EditorProcessAdapter):
     def __init__(self, root: Path, mode: str = "normal", *, persistent: bool = False) -> None:
         super().__init__(
-            EditorProcessConfig(
+            make_editor_process_config(
                 project_root=root,
                 backend=backend_config(root, max_output_bytes=100_000),
                 max_image_bytes=1_000_000,
@@ -369,6 +370,7 @@ def test_process_config_reserves_entire_base64_result_batch(project_root: Path) 
         "max_batch_size": batch_size,
         "startup_timeout_seconds": 5.0,
         "request_timeout_seconds": 1.0,
+        "memory_poll_seconds": 0.2,
         "shutdown_seconds": 0.1,
         "kill_seconds": 0.5,
         "cpu_threads": 1,
@@ -406,6 +408,7 @@ def test_flux_process_launch_serializes_backend_identity_and_all_local_paths(
             request_timeout_seconds=5.0,
             shutdown_seconds=0.1,
             kill_seconds=0.5,
+            memory_poll_seconds=0.2,
             cpu_threads=1,
             max_process_rss_bytes=8 << 30,
         )
@@ -432,6 +435,7 @@ def test_process_ram_budget_is_explicit_and_bounded(project_root: Path) -> None:
         "max_batch_size": 2,
         "startup_timeout_seconds": 5.0,
         "request_timeout_seconds": 5.0,
+        "memory_poll_seconds": 0.2,
         "shutdown_seconds": 0.1,
         "kill_seconds": 0.5,
         "cpu_threads": 1,
@@ -466,6 +470,7 @@ def test_process_ram_watchdog_enforces_the_configured_tree_limit(
         request_timeout_seconds=5.0,
         shutdown_seconds=0.1,
         kill_seconds=0.5,
+        memory_poll_seconds=0.2,
         cpu_threads=1,
         max_process_rss_bytes=limit,
     )
@@ -784,6 +789,7 @@ def test_flux_adapter_admission_uses_the_backend_validator_without_loading(
             request_timeout_seconds=5.0,
             shutdown_seconds=0.1,
             kill_seconds=0.5,
+            memory_poll_seconds=0.2,
             cpu_threads=1,
         )
     )

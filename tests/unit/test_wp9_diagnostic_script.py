@@ -404,6 +404,7 @@ def test_live_run_refuses_label_mismatch_reused_label_and_spent_ledger(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     for index in range(CAP - 2):
         asyncio.run(ledger.reserve(GeminiCallRole.DIAGNOSTIC, f"earlier-{index}"))
@@ -1065,6 +1066,7 @@ def test_unspent_calls_are_counted_from_this_run_after_a_canary(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     asyncio.run(canary.reserve(GeminiCallRole.DIAGNOSTIC, "vlm-diagnostic:canary:fox:planner"))
     mock = MockGemini(respond)

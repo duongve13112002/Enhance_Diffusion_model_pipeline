@@ -1486,7 +1486,7 @@ class VastSession:
         self.remote_dirty = True
         timeout = min(self.remaining_seconds(), float(remote_minutes * 60))
         self._require(
-            self.helper(*args, timeout=max(1.0, timeout), idempotent=False),
+            self.helper(*args, timeout=timeout, idempotent=False),
             "the remote plan steps",
         )
         return "remote plan steps passed"

@@ -277,6 +277,7 @@ def composed_runtime(
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         ),
     )
 

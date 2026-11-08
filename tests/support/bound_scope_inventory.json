@@ -13,73 +13,353 @@
     "api-page-size": "Documented maximum page size of the provider API; a larger request is refused by the provider.",
     "evidence-counter": "Counter or measured figure set by the code that produces the record; it is evidence, not a profile value, and 0 is the initial state.",
     "neutral-zero": "Neutral zero (no dilation, no changed pixels) of a record or of an optional step; the configured value is carried explicitly wherever the step is enabled.",
-    "constructor-passes": "Every src and scripts constructor passes the field explicitly from the validated profile (AST guard in the ratchet test); the default serves only test fixtures.",
     "parser-backstop": "Backstop of the prompt text parser against hostile or corrupt prompt files (characters, UTF-8 bytes, nesting, nodes); not a deployment choice.",
     "wire-default": "Wire default of the SAM 3 request schema candidate count; every request carries its own value and the profile bounds it.",
-    "prompt-budget-tie": "Equals PromptBudget().max_total_bytes (tie test): the verifier prompt cannot exceed the prompt budget of the VLM contract, so the default is the contract value.",
-    "image-count-tie": "Equals 2 plus the reference limit of the request schema (tie test): the verifier sees the source, the candidate and at most the wire maximum of references."
+    "ledger-anchor-wire-domain": "Zero-based relation anchor indexes the bounded requirement array of the same versioned ledger frame. This bound prevents an impossible reference beyond the wire array; it does not select user quantities.",
+    "evaluation-probability-domain": "Mathematical unit-rate/probability domain: the validated profile supplies its actual acceptance value; one is the full probability, never a deployment ceiling or a clamped configured value.",
+    "count-wire-domain": "The synthetic registered count record uses the same maximum integer representation as the count wire protocol; exceeding it is an invalid record, never an inference/call/acceptance budget."
   },
   "rows": [
-    {"key": "src-lt::image_correction/b3_cluster_smoke.py::QualificationSettings::strength::lt=1", "class": "protocol-bound", "reason": "edit-strength"},
-    {"key": "src-lt::image_correction/b3_cluster_smoke.py::EditorProbeSettings::strength::lt=1", "class": "protocol-bound", "reason": "edit-strength"},
-    {"key": "src-lt::image_correction/config.py::LocalEditorSettings::reference_max_aspect_error::lt=1", "class": "protocol-bound", "reason": "relative-error"},
-    {"key": "src-lt::image_correction/config.py::LocalEditorSettings::strength::lt=1", "class": "protocol-bound", "reason": "edit-strength"},
-    {"key": "src-lt::image_correction/config.py::OpenAIImagesEditorSettings::reference_max_aspect_error::lt=1", "class": "protocol-bound", "reason": "relative-error"},
-    {"key": "src-lt::image_correction/config.py::RequirementPlannerSettings::max_uncovered_unit_fraction::lt=1", "class": "protocol-bound", "reason": "unit-domain"},
-    {"key": "src-lt::image_correction/config.py::AutomaticAddSettings::min_area_fraction::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
-    {"key": "src-lt::image_correction/config.py::CountVerifierQualificationSettings::confidence::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
-    {"key": "src-lt::image_correction/config.py::PreservationMetricCalibrationSettings::max_miss_rate_upper_bound::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
-    {"key": "src-lt::image_correction/config.py::PreservationMetricCalibrationSettings::confidence::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
-    {"key": "src-lt::image_correction/config.py::PlacementPlanningSettings::min_box_area_fraction::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
-    {"key": "src-lt::image_correction/config.py::GenerationOutputSizeSettings::max_aspect_error::lt=1.0", "class": "protocol-bound", "reason": "relative-error"},
-    {"key": "src-lt::image_correction/config.py::GenerationReferenceSendSettings::max_aspect_error::lt=1.0", "class": "protocol-bound", "reason": "relative-error"},
-    {"key": "src-lt::image_correction/count_qualification.py::TrialRow::index::lt=MAX_CLAIMS_PER_CASE", "class": "protocol-bound", "reason": "record-index"},
-    {"key": "src-lt::image_correction/count_qualification.py::Thresholds::confidence::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
-    {"key": "src-lt::image_correction/deterministic_composite.py::CompositeProvenance::sent_scale_x::lt=1", "class": "protocol-bound", "reason": "sent-scale"},
-    {"key": "src-lt::image_correction/deterministic_composite.py::CompositeProvenance::sent_scale_y::lt=1", "class": "protocol-bound", "reason": "sent-scale"},
-    {"key": "src-lt::image_correction/editor_contracts.py::DenoiseSchedule::requested_strength::lt=1", "class": "protocol-bound", "reason": "edit-strength"},
-    {"key": "src-lt::image_correction/editor_contracts.py::EditRequest::strength::lt=1", "class": "protocol-bound", "reason": "edit-strength"},
-    {"key": "src-lt::image_correction/editor_contracts.py::ReferenceInputProvenance::order_index::lt=MAX_REFERENCES", "class": "protocol-bound", "reason": "record-index"},
-    {"key": "src-lt::image_correction/entailment_check.py::FloorFitSettings::floor_margin::lt=1", "class": "protocol-bound", "reason": "unit-domain"},
-    {"key": "src-lt::image_correction/global_structure_metrics.py::<module>::OpenUnitFraction::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
-    {"key": "src-lt::image_correction/image_transfer.py::ImageTransferSettings::max_aspect_error::lt=1", "class": "protocol-bound", "reason": "relative-error"},
-    {"key": "src-lt::image_correction/preservation_label_kit.py::RouteRound::evaluation_fraction::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
-    {"key": "src-lt::image_correction/preservation_label_kit.py::LabelRoundConfig::confidence::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
-    {"key": "src-lt::image_correction/preservation_metric.py::PreservationMetricParameters::registration_trim_fraction::lt=0.5", "class": "protocol-bound", "reason": "trim-fraction"},
-    {"key": "src-lt::image_correction/preservation_metric.py::PreservationMetricParameters::colour_fit_trim_fraction::lt=0.5", "class": "protocol-bound", "reason": "trim-fraction"},
-    {"key": "src-lt::image_correction/reference_downscale.py::ReferenceAspectRefusalRecord::tolerance::lt=1", "class": "protocol-bound", "reason": "relative-error"},
-    {"key": "src-lt::image_correction/reviewed_placement.py::SourceInstanceAttestation::existing_index::lt=MAX_EXISTING_INSTANCES", "class": "protocol-bound", "reason": "record-index"},
-    {"key": "src-lt::image_correction/sam_count_sweep_profile.py::<module>::Threshold::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
-    {"key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::Defaults::cool_below_celsius::le=100", "class": "protocol-bound", "reason": "celsius-scale"},
-    {"key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::Defaults::reseed_stride::le=MAX_SEED", "class": "protocol-bound", "reason": "seed-wire"},
-    {"key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::CycleImage::planned_count::le=COUNT_VALUE_MAX", "class": "protocol-bound", "reason": "count-wire"},
-    {"key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::CycleImage::seed::le=MAX_SEED", "class": "protocol-bound", "reason": "seed-wire"},
-    {"key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::EditSource::start_count::le=COUNT_VALUE_MAX", "class": "protocol-bound", "reason": "count-wire"},
-    {"key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::EditSource::seed::le=MAX_SEED", "class": "protocol-bound", "reason": "seed-wire"},
-    {"key": "scripts-cap::scripts/r3_e2e/tool_config.py::CollectorConfig::page_size::le=COMMONS_MAX_PAGE_SIZE", "class": "protocol-bound", "reason": "api-page-size"},
-    {"key": "scripts-cap::scripts/r3_e2e/tool_config.py::CollectorConfig::openverse_page_size::le=OPENVERSE_ANONYMOUS_MAX_PAGE_SIZE", "class": "protocol-bound", "reason": "api-page-size"},
-    {"key": "scripts-cap::scripts/r3_e2e/tool_config.py::ReviewConfig::sample_seed::le=SEED_MAX", "class": "protocol-bound", "reason": "seed-wire"},
-    {"key": "default-number::image_correction/b3_cluster_smoke.py::ServiceCheck::samples::default=0", "class": "protocol-bound", "reason": "evidence-counter"},
-    {"key": "default-number::image_correction/config.py::CorrectionPreservationSettings::mask_dilation_px::default=0", "class": "protocol-bound", "reason": "neutral-zero"},
-    {"key": "default-number::image_correction/correction_jobs.py::CorrectionStoreLimits::handoff_max_attempts::default=3", "class": "test-only", "reason": "constructor-passes"},
-    {"key": "default-number::image_correction/correction_jobs.py::CorrectionStoreLimits::handoff_retry_backoff_seconds::default=0.05", "class": "test-only", "reason": "constructor-passes"},
-    {"key": "default-number::image_correction/deterministic_composite.py::CompositeProvenance::mask_dilation_px::default=0", "class": "protocol-bound", "reason": "neutral-zero"},
-    {"key": "default-number::image_correction/deterministic_composite.py::CompositeProvenance::dilation_band_pixels::default=0", "class": "protocol-bound", "reason": "neutral-zero"},
-    {"key": "default-number::image_correction/deterministic_composite.py::CompositeProvenance::dilation_band_changed_pixels::default=0", "class": "protocol-bound", "reason": "neutral-zero"},
-    {"key": "default-number::image_correction/generation_references.py::GenerationReferenceVerificationRecord::max_refills::default=0", "class": "protocol-bound", "reason": "neutral-zero"},
-    {"key": "default-number::image_correction/knowledge_production.py::_ProductionState::indexed_records::default=0", "class": "protocol-bound", "reason": "evidence-counter"},
-    {"key": "default-number::image_correction/knowledge_production.py::_ProductionState::skipped_rights_class::default=0", "class": "protocol-bound", "reason": "evidence-counter"},
-    {"key": "default-number::image_correction/prompts.py::PromptParseLimits::max_characters::default=65536", "class": "safety-bound", "reason": "parser-backstop"},
-    {"key": "default-number::image_correction/prompts.py::PromptParseLimits::max_utf8_bytes::default=262144", "class": "safety-bound", "reason": "parser-backstop"},
-    {"key": "default-number::image_correction/prompts.py::PromptParseLimits::max_nesting::default=32", "class": "safety-bound", "reason": "parser-backstop"},
-    {"key": "default-number::image_correction/prompts.py::PromptParseLimits::max_nodes::default=4096", "class": "safety-bound", "reason": "parser-backstop"},
-    {"key": "default-number::image_correction/requirement_ledger.py::PlannerAttemptEvidence::unmatched_excerpt_count::default=0", "class": "protocol-bound", "reason": "evidence-counter"},
-    {"key": "default-number::image_correction/requirement_ledger.py::PlannerAttemptEvidence::uncovered_word_segment_count::default=0", "class": "protocol-bound", "reason": "evidence-counter"},
-    {"key": "default-number::image_correction/requirement_ledger.py::RequirementLedger::unbound_text_items::default=0", "class": "protocol-bound", "reason": "evidence-counter"},
-    {"key": "default-number::image_correction/sam3_contracts.py::SamQuery::max_candidates::default=32", "class": "protocol-bound", "reason": "wire-default"},
-    {"key": "default-number::image_correction/visual_verifier.py::VisualVerifierSettings::max_response_bytes::default=1048576", "class": "test-only", "reason": "constructor-passes"},
-    {"key": "default-number::image_correction/visual_verifier.py::VisualVerifierSettings::max_prompt_bytes::default=294912", "class": "protocol-bound", "reason": "prompt-budget-tie"},
-    {"key": "default-number::image_correction/visual_verifier.py::VisualVerifierSettings::max_images::default=66", "class": "protocol-bound", "reason": "image-count-tie"}
+    {
+      "key": "src-lt::image_correction/b3_cluster_smoke.py::QualificationSettings::strength::lt=1",
+      "class": "protocol-bound",
+      "reason": "edit-strength"
+    },
+    {
+      "key": "src-lt::image_correction/b3_cluster_smoke.py::EditorProbeSettings::strength::lt=1",
+      "class": "protocol-bound",
+      "reason": "edit-strength"
+    },
+    {
+      "key": "src-lt::image_correction/config.py::LocalEditorSettings::reference_max_aspect_error::lt=1",
+      "class": "protocol-bound",
+      "reason": "relative-error"
+    },
+    {
+      "key": "src-lt::image_correction/config.py::LocalEditorSettings::strength::lt=1",
+      "class": "protocol-bound",
+      "reason": "edit-strength"
+    },
+    {
+      "key": "src-lt::image_correction/config.py::OpenAIImagesEditorSettings::reference_max_aspect_error::lt=1",
+      "class": "protocol-bound",
+      "reason": "relative-error"
+    },
+    {
+      "key": "src-lt::image_correction/config.py::RequirementPlannerSettings::max_uncovered_unit_fraction::lt=1",
+      "class": "protocol-bound",
+      "reason": "unit-domain"
+    },
+    {
+      "key": "src-lt::image_correction/config.py::AutomaticAddSettings::min_area_fraction::lt=1.0",
+      "class": "protocol-bound",
+      "reason": "unit-domain"
+    },
+    {
+      "key": "src-lt::image_correction/config.py::CountVerifierQualificationSettings::confidence::lt=1.0",
+      "class": "protocol-bound",
+      "reason": "unit-domain"
+    },
+    {
+      "key": "src-lt::image_correction/config.py::PreservationMetricCalibrationSettings::max_miss_rate_upper_bound::lt=1.0",
+      "class": "protocol-bound",
+      "reason": "unit-domain"
+    },
+    {
+      "key": "src-lt::image_correction/config.py::PreservationMetricCalibrationSettings::confidence::lt=1.0",
+      "class": "protocol-bound",
+      "reason": "unit-domain"
+    },
+    {
+      "key": "src-lt::image_correction/config.py::PlacementPlanningSettings::min_box_area_fraction::lt=1.0",
+      "class": "protocol-bound",
+      "reason": "unit-domain"
+    },
+    {
+      "key": "src-lt::image_correction/config.py::GenerationOutputSizeSettings::max_aspect_error::lt=1.0",
+      "class": "protocol-bound",
+      "reason": "relative-error"
+    },
+    {
+      "key": "src-lt::image_correction/config.py::GenerationReferenceSendSettings::max_aspect_error::lt=1.0",
+      "class": "protocol-bound",
+      "reason": "relative-error"
+    },
+    {
+      "key": "src-lt::image_correction/count_qualification.py::TrialRow::index::lt=MAX_CLAIMS_PER_CASE",
+      "class": "protocol-bound",
+      "reason": "record-index"
+    },
+    {
+      "key": "src-lt::image_correction/count_qualification.py::Thresholds::confidence::lt=1.0",
+      "class": "protocol-bound",
+      "reason": "unit-domain"
+    },
+    {
+      "key": "src-lt::image_correction/deterministic_composite.py::CompositeProvenance::sent_scale_x::lt=1",
+      "class": "protocol-bound",
+      "reason": "sent-scale"
+    },
+    {
+      "key": "src-lt::image_correction/deterministic_composite.py::CompositeProvenance::sent_scale_y::lt=1",
+      "class": "protocol-bound",
+      "reason": "sent-scale"
+    },
+    {
+      "key": "src-lt::image_correction/editor_contracts.py::DenoiseSchedule::requested_strength::lt=1",
+      "class": "protocol-bound",
+      "reason": "edit-strength"
+    },
+    {
+      "key": "src-lt::image_correction/editor_contracts.py::EditRequest::strength::lt=1",
+      "class": "protocol-bound",
+      "reason": "edit-strength"
+    },
+    {
+      "key": "src-lt::image_correction/editor_contracts.py::ReferenceInputProvenance::order_index::lt=MAX_REFERENCES",
+      "class": "protocol-bound",
+      "reason": "record-index"
+    },
+    {
+      "key": "src-lt::image_correction/entailment_check.py::FloorFitSettings::floor_margin::lt=1",
+      "class": "protocol-bound",
+      "reason": "unit-domain"
+    },
+    {
+      "key": "src-lt::image_correction/global_structure_metrics.py::<module>::OpenUnitFraction::lt=1.0",
+      "class": "protocol-bound",
+      "reason": "unit-domain"
+    },
+    {
+      "key": "src-lt::image_correction/image_transfer.py::ImageTransferSettings::max_aspect_error::lt=1",
+      "class": "protocol-bound",
+      "reason": "relative-error"
+    },
+    {
+      "key": "src-lt::image_correction/preservation_label_kit.py::RouteRound::evaluation_fraction::lt=1.0",
+      "class": "protocol-bound",
+      "reason": "unit-domain"
+    },
+    {
+      "key": "src-lt::image_correction/preservation_label_kit.py::LabelRoundConfig::confidence::lt=1.0",
+      "class": "protocol-bound",
+      "reason": "unit-domain"
+    },
+    {
+      "key": "src-lt::image_correction/preservation_metric.py::PreservationMetricParameters::registration_trim_fraction::lt=0.5",
+      "class": "protocol-bound",
+      "reason": "trim-fraction"
+    },
+    {
+      "key": "src-lt::image_correction/preservation_metric.py::PreservationMetricParameters::colour_fit_trim_fraction::lt=0.5",
+      "class": "protocol-bound",
+      "reason": "trim-fraction"
+    },
+    {
+      "key": "src-lt::image_correction/reference_downscale.py::ReferenceAspectRefusalRecord::tolerance::lt=1",
+      "class": "protocol-bound",
+      "reason": "relative-error"
+    },
+    {
+      "key": "src-lt::image_correction/reviewed_placement.py::SourceInstanceAttestation::existing_index::lt=MAX_EXISTING_INSTANCES",
+      "class": "protocol-bound",
+      "reason": "record-index"
+    },
+    {
+      "key": "src-lt::image_correction/sam_count_sweep_profile.py::<module>::Threshold::lt=1.0",
+      "class": "protocol-bound",
+      "reason": "unit-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::Defaults::cool_below_celsius::le=100",
+      "class": "protocol-bound",
+      "reason": "celsius-scale"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::Defaults::reseed_stride::le=MAX_SEED",
+      "class": "protocol-bound",
+      "reason": "seed-wire"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::CycleImage::planned_count::le=COUNT_VALUE_MAX",
+      "class": "protocol-bound",
+      "reason": "count-wire"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::CycleImage::seed::le=MAX_SEED",
+      "class": "protocol-bound",
+      "reason": "seed-wire"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::EditSource::start_count::le=COUNT_VALUE_MAX",
+      "class": "protocol-bound",
+      "reason": "count-wire"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::EditSource::seed::le=MAX_SEED",
+      "class": "protocol-bound",
+      "reason": "seed-wire"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/tool_config.py::CollectorConfig::page_size::le=COMMONS_MAX_PAGE_SIZE",
+      "class": "protocol-bound",
+      "reason": "api-page-size"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/tool_config.py::CollectorConfig::openverse_page_size::le=OPENVERSE_ANONYMOUS_MAX_PAGE_SIZE",
+      "class": "protocol-bound",
+      "reason": "api-page-size"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/tool_config.py::ReviewConfig::sample_seed::le=SEED_MAX",
+      "class": "protocol-bound",
+      "reason": "seed-wire"
+    },
+    {
+      "key": "default-number::image_correction/b3_cluster_smoke.py::ServiceCheck::samples::default=0",
+      "class": "protocol-bound",
+      "reason": "evidence-counter"
+    },
+    {
+      "key": "default-number::image_correction/deterministic_composite.py::CompositeProvenance::mask_dilation_px::default=0",
+      "class": "protocol-bound",
+      "reason": "neutral-zero"
+    },
+    {
+      "key": "default-number::image_correction/deterministic_composite.py::CompositeProvenance::dilation_band_pixels::default=0",
+      "class": "protocol-bound",
+      "reason": "neutral-zero"
+    },
+    {
+      "key": "default-number::image_correction/deterministic_composite.py::CompositeProvenance::dilation_band_changed_pixels::default=0",
+      "class": "protocol-bound",
+      "reason": "neutral-zero"
+    },
+    {
+      "key": "default-number::image_correction/generation_references.py::GenerationReferenceVerificationRecord::max_refills::default=0",
+      "class": "protocol-bound",
+      "reason": "neutral-zero"
+    },
+    {
+      "key": "default-number::image_correction/knowledge_production.py::_ProductionState::indexed_records::default=0",
+      "class": "protocol-bound",
+      "reason": "evidence-counter"
+    },
+    {
+      "key": "default-number::image_correction/knowledge_production.py::_ProductionState::skipped_rights_class::default=0",
+      "class": "protocol-bound",
+      "reason": "evidence-counter"
+    },
+    {
+      "key": "default-number::image_correction/prompts.py::PromptParseLimits::max_characters::default=65536",
+      "class": "safety-bound",
+      "reason": "parser-backstop"
+    },
+    {
+      "key": "default-number::image_correction/prompts.py::PromptParseLimits::max_utf8_bytes::default=262144",
+      "class": "safety-bound",
+      "reason": "parser-backstop"
+    },
+    {
+      "key": "default-number::image_correction/prompts.py::PromptParseLimits::max_nesting::default=32",
+      "class": "safety-bound",
+      "reason": "parser-backstop"
+    },
+    {
+      "key": "default-number::image_correction/prompts.py::PromptParseLimits::max_nodes::default=4096",
+      "class": "safety-bound",
+      "reason": "parser-backstop"
+    },
+    {
+      "key": "default-number::image_correction/requirement_ledger.py::PlannerAttemptEvidence::unmatched_excerpt_count::default=0",
+      "class": "protocol-bound",
+      "reason": "evidence-counter"
+    },
+    {
+      "key": "default-number::image_correction/requirement_ledger.py::PlannerAttemptEvidence::uncovered_word_segment_count::default=0",
+      "class": "protocol-bound",
+      "reason": "evidence-counter"
+    },
+    {
+      "key": "default-number::image_correction/requirement_ledger.py::RequirementLedger::unbound_text_items::default=0",
+      "class": "protocol-bound",
+      "reason": "evidence-counter"
+    },
+    {
+      "key": "default-number::image_correction/sam3_contracts.py::SamQuery::max_candidates::default=32",
+      "class": "protocol-bound",
+      "reason": "wire-default"
+    },
+    {
+      "key": "src-lt::image_correction/requirement_ledger.py::PlannerRequirementItem::relation_anchor::lt=MAX_LEDGER_REQUIREMENTS",
+      "class": "protocol-bound",
+      "reason": "ledger-anchor-wire-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/lmf1_experiment.py::Thresholds::t3_agreement::le=1.0",
+      "class": "protocol-bound",
+      "reason": "evaluation-probability-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/lmf1_experiment.py::Thresholds::t3_messy_agreement::le=1.0",
+      "class": "protocol-bound",
+      "reason": "evaluation-probability-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/lmf1_experiment.py::Thresholds::t4_digit_exact::le=1.0",
+      "class": "protocol-bound",
+      "reason": "evaluation-probability-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/lmf1_experiment.py::Thresholds::t4_word_exact::le=1.0",
+      "class": "protocol-bound",
+      "reason": "evaluation-probability-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/lmf1_experiment.py::Thresholds::t4_unit::le=1.0",
+      "class": "protocol-bound",
+      "reason": "evaluation-probability-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/lmf1_experiment.py::Thresholds::t5_precision::le=1.0",
+      "class": "protocol-bound",
+      "reason": "evaluation-probability-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/lmf1_experiment.py::Thresholds::t7_primary::le=1.0",
+      "class": "protocol-bound",
+      "reason": "evaluation-probability-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/lmf1_experiment.py::Thresholds::t8_identical::le=1.0",
+      "class": "protocol-bound",
+      "reason": "evaluation-probability-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::ClaimNumeral::value::le=COUNT_VALUE_MAX",
+      "class": "protocol-bound",
+      "reason": "count-wire-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/tool_config.py::AddReviewConfig::false_pass_target_rate::le=1",
+      "class": "protocol-bound",
+      "reason": "evaluation-probability-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/tool_config.py::EvaluationConfig::confidence_alpha::lt=1",
+      "class": "protocol-bound",
+      "reason": "evaluation-probability-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/retrieval_eval/vl_embed_plan.py::<module>::Probability::lt=1",
+      "class": "protocol-bound",
+      "reason": "evaluation-probability-domain"
+    },
+    {
+      "key": "scripts-cap::scripts/retrieval_eval/vl_embed_plan.py::EvaluationPlan::language_margin::le=1",
+      "class": "protocol-bound",
+      "reason": "evaluation-probability-domain"
+    }
   ],
   "sampled_opened": [
     "EditRequest.strength",

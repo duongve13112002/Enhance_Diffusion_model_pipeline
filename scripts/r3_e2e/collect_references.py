@@ -31,6 +31,7 @@ from uuid import uuid4
 from PIL import Image, ImageOps
 from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, model_validator
 
+from image_correction.unicode_folding import fold_spelling
 from image_correction.wait_limits import bounded_wait
 
 if TYPE_CHECKING or __package__:
@@ -170,167 +171,6 @@ def plain(value: Any) -> str:
 MAX_DECODE_ROUNDS = 4
 
 
-# Safety-bound skeleton: letters of other scripts that render like the Latin letters of licence
-# names (after casefolding, so uppercase lookalikes are covered too). Where one letter resembles
-# two Latin letters, the licence-relevant one is chosen (fail closed: a mapping can only create
-# more licence matches). Sources: Cyrillic and Greek chosen by hand; the Latin small capitals
-# are the UCD names "LATIN LETTER SMALL CAPITAL <letter>" (UCD 15.0.0 as shipped with CPython
-# 3.12.10); Cherokee, Lisu and the remaining Latin lookalikes are the Latin-letter targets of
-# Unicode security data confusables.txt, Version 18.0.0, dated 2026-08-06 (a pre-release
-# header; accessed 2026-10-09 through WebFetch, which returns summaries). The test
-# test_confusable_map_matches_ucd_names derives the 25 small capitals from their exact UCD
-# names and checks, for every key, only that the value is one ASCII character; for Cherokee and
-# Lisu keys it also checks the script prefix of the UCD name. The Cyrillic, Greek and other
-# Latin-lookalike keys and every target letter rest on the summarised listing and are not
-# derived from names. Cherokee keys are the capital forms because casefold() maps Cherokee
-# small letters to them. Not a complete confusables table: entries whose target is not a Latin
-# letter and any entry the summaries did not show are residuals (recorded in the a6 task file).
-# Digits of other scripts are not listed here: DIGIT_TABLE maps every character with a UCD
-# decimal or digit value, except the Cherokee four above, to its ASCII digit.
-CONFUSABLES = str.maketrans(
-    {
-        # Latin small capitals (UCD names)
-        0x0262: "g",
-        0x026A: "i",
-        0x0274: "n",
-        0x0280: "r",
-        0x028F: "y",
-        0x0299: "b",
-        0x029C: "h",
-        0x029F: "l",
-        0x1D00: "a",
-        0x1D04: "c",
-        0x1D05: "d",
-        0x1D07: "e",
-        0x1D0A: "j",
-        0x1D0B: "k",
-        0x1D0D: "m",
-        0x1D0F: "o",
-        0x1D18: "p",
-        0x1D1B: "t",
-        0x1D1C: "u",
-        0x1D20: "v",
-        0x1D21: "w",
-        0x1D22: "z",
-        0xA730: "f",
-        0xA731: "s",
-        0xA7AF: "q",
-        # Other Latin lookalikes (confusables.txt)
-        0x0251: "a",
-        0x0261: "g",
-        0x0263: "y",
-        0x0269: "i",
-        0x026F: "w",
-        0x0284: "f",
-        0x028B: "u",
-        0x1D11: "o",
-        0x1D26: "r",
-        0x1D83: "g",
-        0x1D8C: "y",
-        0xA781: "l",
-        0xA799: "f",
-        0xA7AE: "l",
-        0xA7FA: "w",
-        0xA7FE: "l",
-        # Cherokee (confusables.txt; 13CE is a digit lookalike, kept because 4.0 is a version)
-        0x13A0: "d",
-        0x13A1: "r",
-        0x13A2: "t",
-        0x13A5: "i",
-        0x13A9: "y",
-        0x13AA: "a",
-        0x13AB: "j",
-        0x13AC: "e",
-        0x13B3: "w",
-        0x13B7: "m",
-        0x13BB: "h",
-        0x13BD: "y",
-        0x13BE: "o",
-        0x13C0: "g",
-        0x13C2: "h",
-        0x13C3: "z",
-        0x13CE: "4",
-        0x13CF: "b",
-        0x13D2: "r",
-        0x13D4: "w",
-        0x13D5: "s",
-        0x13D9: "v",
-        0x13DA: "s",
-        0x13DE: "l",
-        0x13DF: "c",
-        0x13E2: "p",
-        0x13E6: "k",
-        0x13E7: "d",
-        0x13EB: "o",
-        0x13F3: "g",
-        0x13F4: "b",
-        # Lisu (confusables.txt)
-        0xA4D0: "b",
-        0xA4D1: "p",
-        0xA4D2: "d",
-        0xA4D3: "d",
-        0xA4D4: "t",
-        0xA4D6: "g",
-        0xA4D7: "k",
-        0xA4D9: "j",
-        0xA4DA: "c",
-        0xA4DC: "z",
-        0xA4DD: "f",
-        0xA4DF: "m",
-        0xA4E0: "n",
-        0xA4E1: "l",
-        0xA4E2: "s",
-        0xA4E3: "r",
-        0xA4E6: "v",
-        0xA4E7: "h",
-        0xA4EA: "w",
-        0xA4EB: "x",
-        0xA4EC: "y",
-        0xA4EE: "a",
-        0xA4F0: "e",
-        0xA4F2: "l",
-        0xA4F3: "o",
-        0xA4F4: "u",
-        # Cyrillic
-        0x0430: "a",
-        0x0432: "b",
-        0x0435: "e",
-        0x043A: "k",
-        0x043C: "m",
-        0x043D: "h",
-        0x043E: "o",
-        0x043F: "n",
-        0x0440: "p",
-        0x0441: "c",
-        0x0442: "t",
-        0x0443: "y",
-        0x0445: "x",
-        0x0455: "s",
-        0x0456: "i",
-        0x0458: "j",
-        0x04AF: "y",
-        0x04CF: "l",
-        0x0501: "d",
-        # Greek
-        0x03B1: "a",
-        0x03B2: "b",
-        0x03B5: "e",
-        0x03B6: "z",
-        0x03B7: "n",
-        0x03B9: "i",
-        0x03BA: "k",
-        0x03BC: "m",
-        0x03BD: "n",
-        0x03BF: "o",
-        0x03C1: "p",
-        0x03C4: "t",
-        0x03C5: "y",
-        0x03C7: "x",
-        0x03F2: "c",
-    }
-)
-
-
 # Admission invariant over Unicode categories, not over a list of code points (a7). Every
 # character of every text view is classified on the raw text, before any normalisation can drop or
 # rewrite it; a licence sign becomes a copyright sign, which refuse_foreign_claims refuses in the
@@ -432,8 +272,13 @@ def fold(text: str, *, isolate_symbols: bool = False) -> str:
         for ch in unicodedata.normalize("NFKD", text)
         if unicodedata.category(ch) not in {"Cf", "Mn"}
     )
-    folded = unicodedata.normalize("NFKC", text.casefold()).translate(CONFUSABLES)
-    return " ".join(folded.translate(DIGIT_TABLE).split())
+    folded = unicodedata.normalize("NFKC", fold_spelling(text))
+    folded = folded.translate(DIGIT_TABLE)
+    # Free-form rights text outside the ASCII licence grammar is unverifiable here.
+    # Refuse it instead of guessing cross-script visual identity from a letter table.
+    if any(character.isalpha() and not character.isascii() for character in folded):
+        raise ToolError("unsupported_rights_alphabet")
+    return " ".join(folded.split())
 
 
 def text_views(value: Any) -> list[str]:
@@ -665,7 +510,6 @@ LICENCE_ELEMENTS = re.compile(r"(?:cc|by|sa|nc|nd|pd|zero|[0-9])+")
 # licence expression needs an anchor (cc, Creative Commons, a CC URL, a version, a licence
 # word) or a second element ("by-sa", "by-nc"), and every other element code, every glued form
 # ("bync", "by4") and every version still refuses on its own in residual_licence_claim.
-ELEMENT_RUN_WORDS = frozenset({"sand", "by"})
 # Short licence codes, matched as whole words only.
 LICENCE_TOKENS = frozenset({"agpl", "fal", "fdl", "gpl", "lgpl", "pdm"})
 # Licence words found anywhere inside a word, so gluing ("CC0NonCommercial") cannot hide them:
@@ -713,11 +557,7 @@ def residual_licence_claim(text: str, words: list[str]) -> tuple[str, str] | Non
             return "licence_stem", word
         if GLUED_CODE.search(word):
             return "glued_code", word
-        if (
-            LICENCE_ELEMENTS.fullmatch(word)
-            and not word.isdigit()
-            and word not in ELEMENT_RUN_WORDS
-        ):
+        if LICENCE_ELEMENTS.fullmatch(word) and not word.isdigit():
             return "element_run", word
     if found := LICENCE_PHRASES.search(" ".join(words)):
         return "licence_phrase", found.group(0)
@@ -1334,11 +1174,7 @@ TEMPLATE_PAGE_HOST = re.compile(
 )
 TEMPLATE_IMAGE_HOSTS = frozenset({"upload.wikimedia.org", "thumb.wikimedia.org"})
 TEMPLATE_SRCSET_ITEM = re.compile(r"(\S+)(?: [0-9.]{1,4}x)?")
-MONTHS = "january|february|march|april|may|june|july|august|september|october|november|december"
-TEMPLATE_DATE = (
-    rf"(?:(?:[0-9]{{1,4}}|{MONTHS})(?: (?:[0-9]{{1,4}}|{MONTHS}|utc)){{0,6}}"
-    r"|nameslot(?: nameslot)*)"
-)
+TEMPLATE_DATE = r"(?:[0-9]{1,4}(?: [0-9]{1,4}){0,6}|nameslot(?: nameslot)*)"
 
 
 def phrases(*sentences: str) -> re.Pattern[str]:

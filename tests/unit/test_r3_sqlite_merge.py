@@ -38,6 +38,7 @@ def test_gemini_union_gate_after_owned_preparation(tmp_path, monkeypatch, invali
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         ),
     )
     request = with_reference(gemini.edit_request(), image)
@@ -134,6 +135,7 @@ def test_cancel_during_reference_worker_revokes_and_drains(tmp_path, monkeypatch
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         ),
     )
     request = with_reference(gemini.edit_request(), first_image(prepared))
@@ -185,6 +187,7 @@ async def test_explicit_gemini_operation_close_in_final_destination_guard(tmp_pa
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         ),
     )
     request = gemini.edit_request()

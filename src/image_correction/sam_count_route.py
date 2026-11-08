@@ -7,7 +7,7 @@ closed, each with a bound record:
   ``{en}`` the bound ENTITY text is the concept verbatim; otherwise the configured VLM
   converts it with the ``SAM_CONCEPT_EN_V01`` call (text only, strict JSON). Only a phrase
   ``concept_phrase`` accepts can be sent to SAM; every other outcome is a closed refusal and
-  no SAM query is made. The copy guard (rule ``entity_copy_v2``, ``guarded_counts``) refuses
+  no SAM query is made. The copy guard (rule ``entity_copy_v3``, ``guarded_counts``) refuses
   a converted phrase that copies a word of a claim that cannot be English, and keeps a copy
   for a claim that may be English from attesting absence with a 0.
 - **Count** (``count_on_image``, rule ``sam_count_v1``): one contract-``0.2`` request per image
@@ -62,6 +62,7 @@ from image_correction.sam3_contracts import (
     SamThresholds,
     SamWorkItem,
 )
+from image_correction.unicode_folding import fold_spelling
 from image_correction.vlm_prompts import RenderedVlmPrompt
 
 if TYPE_CHECKING:
@@ -72,8 +73,6 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 SAM_COUNT_RULE: Final = "sam_count_v1"
-# Protocol-bound: the one language set whose claim is its own SAM concept (BCP 47 primary subtag).
-ENGLISH_ONLY: Final = frozenset({"en"})
 SAM_CONCEPT_REVISION: Final = "SAM_CONCEPT_EN_V01"
 SAM_CONCEPT_SCHEMA: Final = "sam-concept-v1"
 # Protocol-bound phrase limits of design 4a: 1..5 ASCII tokens (letters and digits, a hyphen
@@ -102,49 +101,7 @@ ConceptRefusal = Literal[
     "sam_concept_untranslated",
 ]
 # Protocol-bound name of the concept copy guard (part of the sam route identity).
-CONCEPT_COPY_RULE: Final = "entity_copy_v2"
-# Protocol-bound part of rule entity_copy_v2: the letters of the shorter word an edit leaves
-# (a new value is a new rule revision; the distance itself is the profile's).
-_COPY_KEPT_LETTERS: Final = 2
-# Protocol-bound part of rule entity_copy_v2: Latin letters that NFKD does not decompose
-# (strokes, bars, ligatures, dotless forms, eth, thorn, eng) fold to their plain letters,
-# so "đồ" meets "do" and "œufs" meets "oeufs". Keys are casefolded forms (casefold also
-# turns ß into ss); the table is explicit so that the rule does not follow the Unicode
-# database of the running interpreter. Extending it is a new rule revision.
-_STROKE_AND_LIGATURE_FOLD: Final = str.maketrans(
-    {
-        "ø": "o",
-        "đ": "d",
-        "ð": "d",
-        "ħ": "h",
-        "ł": "l",
-        "ŧ": "t",
-        "ƀ": "b",
-        "ƚ": "l",
-        "ƶ": "z",
-        "ǥ": "g",
-        "ȼ": "c",
-        "ɇ": "e",
-        "ɉ": "j",
-        "ɍ": "r",
-        "ɏ": "y",
-        "ɨ": "i",
-        "ʉ": "u",
-        "ᵽ": "p",
-        "ⱡ": "l",
-        "ⱥ": "a",
-        "ⱦ": "t",
-        "ı": "i",  # noqa: RUF001
-        "ȷ": "j",
-        "ĸ": "k",
-        "ẜ": "s",
-        "ẝ": "s",  # noqa: RUF001
-        "æ": "ae",
-        "œ": "oe",
-        "þ": "th",
-        "ŋ": "ng",
-    }
-)
+CONCEPT_COPY_RULE: Final = "entity_copy_v3"
 CONCEPT_REFUSALS: Final = frozenset(get_args(ConceptRefusal))
 
 SamCountStatus = Literal[
@@ -230,12 +187,9 @@ def concept_phrase(text: object) -> str | None:
 
 
 def fold_letters(text: str) -> str:
-    """Casefolded text with accents stripped (NFKD, combining marks dropped) and the stroke
-    and ligature letters of ``_STROKE_AND_LIGATURE_FOLD`` replaced by plain letters."""
+    """Unicode-database spelling view; unsupported transliterations stay unchanged."""
 
-    decomposed = unicodedata.normalize("NFKD", text)
-    plain = "".join(char for char in decomposed if not unicodedata.combining(char)).casefold()
-    return plain.translate(_STROKE_AND_LIGATURE_FOLD)
+    return fold_spelling(text)
 
 
 def _letters(text: str) -> tuple[str, ...]:
@@ -263,15 +217,10 @@ def edit_distance(left: str, right: str) -> int:
 
 
 def concept_copies_entity(phrase: str, entity: str, max_distance: int) -> bool:
-    """Whether ``phrase`` is (nearly) a copy of a word of ``entity`` (rule ``entity_copy_v2``).
+    """Any word or joined spelling pair within the configured edit distance (entity_copy_v3).
 
-    Words are compared as ``fold_letters`` returns them (casefolded, accents stripped,
-    stroke and ligature letters made plain); each phrase word and the whole
-    phrase against each entity word and the whole entity text. A pair of words is a copy
-    when their edit distance is at most ``max_distance`` and leaves at least
-    ``_COPY_KEPT_LETTERS`` letters of the shorter word, so a two-letter word is a copy only
-    when equal (``de`` is one edit from many unrelated words, e.g. ``red``). The rule is
-    monotonic: a copy at one distance is a copy at every larger one.
+    The profile's distance applies to short and long spellings alike; no source letter
+    floor silently reduces it. Equality is the zero-distance case.
     """
 
     if type(max_distance) is not int or max_distance < 0:
@@ -282,8 +231,7 @@ def concept_copies_entity(phrase: str, entity: str, max_distance: int) -> bool:
     right = {*entity_words, "".join(entity_words)} - {""}
     for word in left:
         for other in right:
-            allowed = min(max_distance, min(len(word), len(other)) - _COPY_KEPT_LETTERS)
-            if word == other or (allowed > 0 and edit_distance(word, other) <= allowed):
+            if edit_distance(word, other) <= max_distance:
                 return True
     return False
 
@@ -901,7 +849,6 @@ __all__ = [
     "CONCEPT_MAX_TOKENS",
     "CONCEPT_REFUSALS",
     "CONCEPT_SCHEMA",
-    "ENGLISH_ONLY",
     "SAM_CONCEPT_REVISION",
     "SAM_CONCEPT_SCHEMA",
     "SAM_COUNT_QUERY_MAX",

@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 
 from image_correction.ocr_contracts import OcrResponse
+from image_correction.unicode_folding import fold_composed_letters
 
 TEXT_CHECK_MODES: Final = frozenset({"lenient", "strict", "off"})
 TextCheckMode = Literal["lenient", "strict", "off"]
@@ -64,9 +65,6 @@ TEXT_INVALID_IMAGE: Final = "text_invalid_image"
 TEXT_DUPLICATE_READER: Final = "text_duplicate_reader"
 NOT_CHECKED_REASONS: Final = frozenset({TEXT_OFF, TEXT_PLANNER_BYPASSED, TEXT_PLANNER_FAILED})
 
-# Protocol-bound (decision 347 definition, PM answer Q4): ``đ`` has no Unicode decomposition, so
-# the Vietnamese no-diacritics spelling needs this one mapping. It is not a spelling rule.
-_LENIENT_LETTER_MAP: Final = str.maketrans({"đ": "d"})
 # Safety-bound: the fold is applied until it is stable; the loop is bounded, never open-ended.
 _FOLD_ROUNDS: Final = 8
 # Protocol-bound: the delimiter pairs a planner may wrap around an excerpt (opening, closing).
@@ -109,27 +107,11 @@ def _dropped(char: str, category: str) -> bool:
     return char.isspace() or category == "Cf" or category[0] in ("Z", "P")
 
 
-def _is_latin_letter(char: str) -> bool:
-    # The Unicode character name starts with the script (LATIN SMALL LETTER A, THAI CHARACTER ...).
-    return unicodedata.name(char, "").startswith("LATIN ")
-
-
 def _fold_once(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text).casefold()
-    text = unicodedata.normalize("NFKD", text).translate(_LENIENT_LETTER_MAP)
-    kept: list[str] = []
-    latin_base = False
-    for char in text:
-        category = unicodedata.category(char)
-        if _dropped(char, category):
-            # A dropped character does not change the base a later mark attaches to.
-            continue
-        if category == "Mn" and latin_base:
-            continue
-        if category != "Mn":
-            latin_base = _is_latin_letter(char)
-        kept.append(char)
-    return "".join(kept)
+    # Fold letters before compatibility normalization separates their marks. Independent
+    # marks remain; invisible/punctuation removal never chooses a script or language.
+    text = fold_composed_letters(unicodedata.normalize("NFKC", text))
+    return "".join(char for char in text if not _dropped(char, unicodedata.category(char)))
 
 
 def lenient_key(text: str) -> str:

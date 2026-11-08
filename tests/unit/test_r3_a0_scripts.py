@@ -406,7 +406,7 @@ def test_planner_case_selection_and_ledger(tmp_path: Path) -> None:
     assert after == {"planner_primary/completed": 2, "verifier/reserved": 1}
     assert planner.calls_between({}, after) == 3
     assert planner.ledger_counts(ledger, None) == {}
-    assert planner.TASK_CLAUDE_CALL_CEILING == 15
+    assert not hasattr(planner, "TASK_CLAUDE_CALL_CEILING")
 
 
 def test_planner_only_prints_the_attempt_detail_and_reads_it_against_the_prompt() -> None:

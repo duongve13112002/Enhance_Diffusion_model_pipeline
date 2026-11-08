@@ -391,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--route",
         choices=("claude", "local"),
-        default="claude",
+        required=True,
         help="claude (default, as before): the Claude primary planner profile; local: the "
         "rental's local planner as checker, no cloud call (decision 570 L40S pre-step)",
     )

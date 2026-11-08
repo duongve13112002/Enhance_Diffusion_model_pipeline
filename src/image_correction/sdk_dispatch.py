@@ -178,10 +178,13 @@ class SyncSdkDispatcher:
             outcome: AttemptOutcome = "ambiguous"
             retry_after: str | None = None
             mismatch = False
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                run.finish(step.url, "not_sent", None)
+                run.close()
+                raise TimeoutError("SDK request deadline expired before dispatch")
             try:
-                result = invoke(
-                    step.url, min(timeout_seconds, max(deadline - self._clock(), 0.001))
-                )
+                result = invoke(step.url, min(timeout_seconds, remaining))
             except Exception as error:
                 classified, advice = classify_sdk_failure(error)
                 if classified is None:
@@ -281,10 +284,13 @@ class AsyncSdkDispatcher:
             outcome: AttemptOutcome = "ambiguous"
             retry_after: str | None = None
             mismatch = False
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                run.finish(step.url, "not_sent", None)
+                run.close()
+                raise TimeoutError("SDK request deadline expired before dispatch")
             try:
-                result = await invoke(
-                    step.url, min(timeout_seconds, max(deadline - self._clock(), 0.001))
-                )
+                result = await invoke(step.url, min(timeout_seconds, remaining))
             except Exception as error:
                 classified, advice = classify_sdk_failure(error)
                 if classified is None:

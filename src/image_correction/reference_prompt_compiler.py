@@ -83,7 +83,6 @@ RECORDED_PROMPT_IDS: Final = ROUTE_PROMPT_IDS - {
 
 # Protocol-bound limit: the same UTF-8 allocation bound as the V06 compiler.
 _MAX_PROMPT_UTF8_BYTES: Final = 262_144
-_ARTICLES: Final = frozenset({"a", "an", "the"})
 
 # Recognised image-index conventions: <imageN>, "image N", "img N", "picture N" and
 # "reference N" (case-insensitive, after NFKC and removal of format characters). The
@@ -575,11 +574,9 @@ def _named_references(request: EditRequest) -> tuple[_NamedReference, ...]:
 
 
 def _subject_noun(subject: str) -> str:
-    collapsed = " ".join(subject.split())
-    head, separator, rest = collapsed.partition(" ")
-    if separator and rest and head.casefold() in _ARTICLES:
-        return rest
-    return collapsed
+    """The model supplies the subject; no language-specific article is removed."""
+
+    return " ".join(subject.split())
 
 
 def _roster_lines(named: Sequence[_NamedReference], style: str) -> list[str]:

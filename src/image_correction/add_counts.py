@@ -40,24 +40,6 @@ COUNT_VALUE_MAX: Final = 999
 # Protocol-bound: a cited span is a phrase of the prompt, not the prompt itself.
 MAX_COUNT_SPAN_CHARACTERS: Final = 256
 
-_HAN_DIGITS: Final[dict[str, int]] = {
-    "零": 0,
-    "\u3007": 0,  # IDEOGRAPHIC NUMBER ZERO, escaped so it is not read as a Latin O
-    "一": 1,
-    "二": 2,
-    "两": 2,
-    "兩": 2,
-    "三": 3,
-    "四": 4,
-    "五": 5,
-    "六": 6,
-    "七": 7,
-    "八": 8,
-    "九": 9,
-}
-_HAN_UNITS: Final[dict[str, int]] = {"十": 10, "百": 100, "千": 1000}
-_HAN_MYRIAD: Final[dict[str, int]] = {"万": 10_000, "萬": 10_000}
-_HAN_NUMERALS: Final = frozenset((*_HAN_DIGITS, *_HAN_UNITS, *_HAN_MYRIAD))
 # A run longer than this already exceeds ``COUNT_VALUE_MAX``; it is never converted, so a
 # hostile span cannot reach the interpreter's integer-conversion limit.
 _MAX_SIGNIFICANT_DIGITS: Final = len(str(COUNT_VALUE_MAX))
@@ -81,7 +63,21 @@ class CountUnreadableError(ValueError):
 
 
 def _numeral_character(character: str) -> bool:
-    return character in _HAN_NUMERALS or unicodedata.numeric(character, None) is not None
+    return unicodedata.numeric(character, None) is not None
+
+
+def _numeric_letter(character: str) -> int | None:
+    """An integral Unicode numeric letter, or a letter-number zero, without a script table."""
+
+    number = unicodedata.numeric(character, None)
+    if (
+        number is None
+        or number < 0
+        or not number.is_integer()
+        or not (character.isalpha() or (number == 0 and unicodedata.category(character) == "Nl"))
+    ):
+        return None
+    return int(number)
 
 
 def _joiner(character: str) -> bool:
@@ -129,8 +125,8 @@ def numeral_values(span: str) -> tuple[int, ...]:
         token = span[start:end]
         if all(unicodedata.decimal(character, None) is not None for character in token):
             values.append(_decimal_run(token))
-        elif all(character in _HAN_NUMERALS for character in token):
-            values.append(_han_run(token))
+        elif all(_numeric_letter(character) is not None for character in token):
+            values.append(_numeric_letter_run(token))
         else:
             raise CountUnreadableError(
                 "a numeral token joins numbers, mixes systems or uses an unsupported numeral"
@@ -153,41 +149,45 @@ def _decimal_run(run: str) -> int:
     return min(value, COUNT_VALUE_MAX + 1)
 
 
-def _han_run(run: str) -> int:
-    """A structural Han numeral (十二 = 12, 一百零五 = 105, 两 = 2); doubt raises."""
+def _numeric_letter_run(run: str) -> int:
+    """Decimal digit/unit arithmetic over Unicode numeric values; doubtful sequences refuse.
 
-    total = 0
+    A scalar's Unicode numeric value is authoritative. A sequence accepts decimal digits
+    and decreasing powers of ten; no natural-language numeral word is interpreted.
+    """
+
     section = 0
     digit: int | None = None
-    last_unit = 10_000
-    myriad_seen = False
+    last_unit: int | None = None
+    if len(run) == 1:
+        return min(int(unicodedata.numeric(run)), COUNT_VALUE_MAX + 1)
     for character in run:
-        if character in _HAN_DIGITS:
-            value = _HAN_DIGITS[character]
+        value = _numeric_letter(character)
+        assert value is not None
+        if value < 10:
             if digit is not None and digit != 0:
                 # "二三" or "五零" lists digits ("2 or 3", a year); it is not one count.
                 # Only the zero placeholder may precede a digit ("一百零五").
-                raise CountUnreadableError("a Han numeral run lists digits")
+                raise CountUnreadableError("a numeric-letter run lists digits")
             digit = value
-        elif character in _HAN_UNITS:
-            unit = _HAN_UNITS[character]
-            if unit >= last_unit:
-                raise CountUnreadableError("a Han numeral run repeats or raises a unit")
+        else:
+            unit = value
+            # Decimal place units are powers of ten, not a hand-written symbol vocabulary.
+            place = unit
+            while place > 1 and place % 10 == 0:
+                place //= 10
+            if place != 1 or (last_unit is not None and unit >= last_unit):
+                raise CountUnreadableError("a numeric-letter run repeats or raises a unit")
             if digit is None:
-                if unit != 10 or section or total:
-                    raise CountUnreadableError("a Han unit has no digit")
+                if unit != 10 or section:
+                    raise CountUnreadableError("a numeric unit has no digit")
                 digit = 1
             if digit == 0:
-                raise CountUnreadableError("a Han unit follows zero")
+                raise CountUnreadableError("a numeric unit follows zero")
             section += digit * unit
             digit = None
             last_unit = unit
-        else:
-            if myriad_seen or (section == 0 and not digit):
-                raise CountUnreadableError("a Han myriad is repeated or empty")
-            total += (section + (digit or 0)) * _HAN_MYRIAD[character]
-            section, digit, last_unit, myriad_seen = 0, None, 10_000, True
-    return min(total + section + (digit or 0), COUNT_VALUE_MAX + 1)
+    return min(section + (digit or 0), COUNT_VALUE_MAX + 1)
 
 
 def _comparable(text: str) -> str:

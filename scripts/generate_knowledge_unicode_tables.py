@@ -25,15 +25,7 @@ from types import ModuleType
 GENERATOR_REGEX_VERSION = "2026.9.10"
 GENERATOR_UNICODEDATA_VERSION = "15.0.0"
 TARGET = Path(__file__).resolve().parents[1] / "src" / "image_correction" / "knowledge_unicode.py"
-# Protocol-bound: UTS #39 augments Han with the scripts written beside it in Japanese,
-# Chinese and Korean, so these Script values form one family.
-JOINED_FAMILIES = {
-    "HANI": "HAN",
-    "HIRAGANA": "HAN",
-    "KATAKANA": "HAN",
-    "HANGUL": "HAN",
-    "BOPOMOFO": "HAN",
-}
+# Protocol-bound Unicode property identifiers: neutral Script values, not language choices.
 NEUTRAL_SCRIPTS = frozenset({"COMMON", "INHERITED"})
 
 Run = tuple[int, int, str | None]
@@ -68,12 +60,8 @@ def derive_tables(regex: ModuleType) -> tuple[list[tuple[int, int]], list[Run]]:
     def family(code: int) -> str | None:
         value = script[code]
         if value not in NEUTRAL_SCRIPTS:
-            return JOINED_FAMILIES.get(value, value)
-        families = {
-            JOINED_FAMILIES.get(item, item)
-            for item in extensions.get(code, set())
-            if item not in NEUTRAL_SCRIPTS
-        }
+            return value
+        families = {item for item in extensions.get(code, set()) if item not in NEUTRAL_SCRIPTS}
         return families.pop() if len(families) == 1 else None
 
     runs: list[Run] = []
@@ -100,6 +88,16 @@ def derive_tables(regex: ModuleType) -> tuple[list[tuple[int, int]], list[Run]]:
 def render_module(ranges: list[tuple[int, int]], runs: list[Run]) -> str:
     """Render the committed module text (already in ``ruff format`` form)."""
 
+    import regex
+
+    values = regex._regex_core.PROPERTIES["SCRIPT"][1]
+    by_value: dict[int, list[str]] = {}
+    for name, value in values.items():
+        by_value.setdefault(value, []).append(name)
+    labels = {value: max(sorted(names), key=len) for value, names in by_value.items()}
+    alias_lines = [
+        f'    "{name.lower()}": "{labels[value]}",' for name, value in sorted(values.items())
+    ]
     lines = [
         '"""Unicode protocol tables for knowledge ingress text (R3-A2 attempt 2).',
         "",
@@ -110,8 +108,7 @@ def render_module(ranges: list[tuple[int, int]], runs: list[Run]) -> str:
         f"runtime, to a script family, using the property data of ``regex`` "
         f"{GENERATOR_REGEX_VERSION}:",
         "",
-        "* the Unicode Script property value, except that Han, Hiragana, Katakana, Hangul and",
-        "  Bopomofo form one ``HAN`` family (the UTS #39 augmented Han script sets);",
+        "* the Unicode Script property value without any hand-selected joined families;",
         "* for a Common or Inherited letter, the single family of its Script_Extensions set,",
         "  or ``None`` (neutral) when that set names no script or several families.",
         "",
@@ -125,6 +122,18 @@ def render_module(ranges: list[tuple[int, int]], runs: list[Run]) -> str:
         "from __future__ import annotations",
         "",
         "from bisect import bisect_right",
+        "",
+        "# Artifact-bound: every Script property alias from the pinned Unicode database.",
+        "SCRIPT_ALIASES: dict[str, str] = {",
+        *alias_lines,
+        "}",
+        "",
+        "",
+        "def canonical_script(name: str) -> str | None:",
+        '    """Resolve a Unicode Script alias; unknown or malformed aliases refuse."""',
+        "",
+        '    return SCRIPT_ALIASES.get(name.lower().replace("_", "").replace("-", ""))',
+        "",
         "",
         "# Artifact-bound: the Unicode version the tables were generated for.",
         f'UNICODE_TABLE_VERSION = "{GENERATOR_UNICODEDATA_VERSION}"',
@@ -181,7 +190,9 @@ def render_module(ranges: list[tuple[int, int]], runs: list[Run]) -> str:
         "__all__ = [",
         '    "DEFAULT_IGNORABLE_RANGES",',
         '    "LETTER_SCRIPT_RUNS",',
+        '    "SCRIPT_ALIASES",',
         '    "UNICODE_TABLE_VERSION",',
+        '    "canonical_script",',
         '    "is_default_ignorable",',
         '    "letter_script_family",',
         "]",

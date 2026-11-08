@@ -367,6 +367,7 @@ def adapter(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     factory = FakeClientFactory(interactions_client)
     instance = GeminiEditorAdapter(
@@ -468,6 +469,7 @@ async def test_preflight_reports_local_refusals_without_key_ledger_or_dispatch()
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         ),
         settings=make_gemini_editor_settings(max_input_image_bytes=1),
     )
@@ -513,6 +515,7 @@ async def test_any_unverified_sdk_transport_close_retains_raw_but_fails_candidat
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     instance = GeminiEditorAdapter(
         make_gemini_editor_settings(),
@@ -560,6 +563,7 @@ async def test_cancellation_during_sdk_close_attempts_both_and_keeps_charge() ->
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     instance = GeminiEditorAdapter(
         make_gemini_editor_settings(),
@@ -647,6 +651,7 @@ def test_installed_interactions_api_and_retry_controls_match_adapter_contract() 
             image_edit_limit=GEMINI_CALL_LIMIT_STORAGE_BOUND + 1,
             sqlite_policy=TEST_SQLITE_POLICY,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
 
 
@@ -1030,6 +1035,7 @@ async def test_shared_budget_is_atomic_while_two_provider_calls_overlap() -> Non
         image_edit_limit=2,
         sqlite_policy=TEST_SQLITE_POLICY,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     instance, factory, _, _ = adapter(interactions_client, ledger=shared_ledger)
 

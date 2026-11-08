@@ -1079,10 +1079,6 @@ class InterProcessArtifactLock:
     and a large wall-clock step can make a live lock look stale to a waiter.
     """
 
-    # Safety-bound: three minimum heartbeat intervals, so the refresh budget
-    # (stale age minus one interval) is always positive.
-    MIN_STALE_AFTER_SECONDS = 0.03
-
     def __init__(
         self,
         path: Path,
@@ -1092,12 +1088,15 @@ class InterProcessArtifactLock:
         poll_interval_seconds: float,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
-        if timeout_seconds < 0 or stale_after_seconds <= 0 or poll_interval_seconds <= 0:
-            raise ValueError("lock timing values are invalid")
-        if stale_after_seconds < self.MIN_STALE_AFTER_SECONDS:
-            raise ValueError(
-                f"lock stale age must be at least {self.MIN_STALE_AFTER_SECONDS} seconds"
+        if (
+            any(
+                not math.isfinite(value)
+                for value in (timeout_seconds, stale_after_seconds, poll_interval_seconds)
             )
+            or timeout_seconds < 0
+            or not 0 < poll_interval_seconds < stale_after_seconds
+        ):
+            raise ValueError("lock timing values are invalid")
         if not callable(monotonic):
             raise ValueError("lock clock is invalid")
         self._path = path
@@ -1105,8 +1104,8 @@ class InterProcessArtifactLock:
         self._stale_after = stale_after_seconds
         self._poll = poll_interval_seconds
         self._monotonic = monotonic
-        # Existing heartbeat cadence: a third of the stale age, clamped to [10 ms, 1 s].
-        self._interval = max(0.01, min(1.0, stale_after_seconds / 3))
+        # One configured coordination cadence for acquisition polling and heartbeats.
+        self._interval = poll_interval_seconds
         # Refresh budget: one interval short of the stale age (safety-bound margin).
         self._refresh_budget = stale_after_seconds - self._interval
         self._token = uuid4().hex
@@ -1150,7 +1149,7 @@ class InterProcessArtifactLock:
     def __exit__(self, _type: object, _value: object, _traceback: object) -> None:
         self._stop.set()
         if self._heartbeat is not None:
-            self._heartbeat.join(timeout=min(1.0, self._stale_after))
+            self._heartbeat.join(timeout=self._stale_after)
         try:
             payload = loads_bounded(
                 self._path.read_text(encoding="utf-8"), max_depth=MAX_STORED_JSON_DEPTH
@@ -1330,10 +1329,13 @@ class ArtifactBootstrapper:
             or (stale is not None and (stale <= 0 or not math.isfinite(stale)))
         ):
             raise ValueError("bootstrap timing values are invalid")
-        if stale is not None and stale < InterProcessArtifactLock.MIN_STALE_AFTER_SECONDS:
+        if (
+            stale is not None
+            and self.lock_poll_seconds is not None
+            and stale <= self.lock_poll_seconds
+        ):
             raise ValueError(
-                "stale_lock_seconds must be at least "
-                f"{InterProcessArtifactLock.MIN_STALE_AFTER_SECONDS} seconds"
+                "bootstrap timing values must leave a positive heartbeat refresh budget"
             )
         if self.max_extracted_bytes is not None and (
             type(self.max_extracted_bytes) is not int or self.max_extracted_bytes < 1

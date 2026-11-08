@@ -52,7 +52,6 @@ from test_correction_jobs_api import reviewed_dispatcher
 import image_correction.correction_jobs as jobs_module
 import image_correction.support_assembly as support_assembly_module
 from image_correction.automatic_review import (
-    _CONFUSABLE_LETTERS,
     AUTOMATIC_GATES,
     AUTOMATIC_REVIEWER_ID,
     GateOutcome,
@@ -532,17 +531,17 @@ def test_property_every_dash_spelling_of_a_reserved_id_is_reserved(base: str, da
     assert is_reserved_reviewer_id(base.replace("-", dash))
 
 
-@given(data=st.data())
-def test_property_a_table_confusable_letter_never_unreserves_a_reserved_spelling(
-    data: st.DataObject,
+@given(
+    base=st.sampled_from(RESERVED_BASES),
+    character=st.characters(min_codepoint=0x80).filter(
+        lambda char: not unicodedata.normalize("NFKC", char).isascii()
+    ),
+)
+def test_property_any_non_ascii_replacement_keeps_a_reserved_spelling_reserved(
+    base: str,
+    character: str,
 ) -> None:
-    base = data.draw(st.sampled_from(RESERVED_BASES))
-    spelled = list(base)
-    for index, char in enumerate(spelled):
-        lookalikes = [key for key, value in _CONFUSABLE_LETTERS.items() if value == char.lower()]
-        if lookalikes and data.draw(st.booleans()):
-            spelled[index] = data.draw(st.sampled_from(lookalikes))
-    assert is_reserved_reviewer_id("".join(spelled))
+    assert is_reserved_reviewer_id(character + base[1:])
 
 
 ORDINARY_ASCII = ("reviewer-1", "operator", "autonomy-team", "automatic", "mode-auto", "a-auto-1")

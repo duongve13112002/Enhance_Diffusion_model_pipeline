@@ -291,6 +291,7 @@ def test_handoff_backoff_interruptible_on_cancellation_or_close(tmp_path, monkey
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         ),
     )
     request = with_reference(gemini.edit_request(), first_image(prepared))

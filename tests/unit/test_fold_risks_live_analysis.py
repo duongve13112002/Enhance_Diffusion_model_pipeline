@@ -139,7 +139,6 @@ CLAUDE = ["--route", "claude"]
     [
         ["--route", "claude"],  # no cases
         ["--route", "claude", "--cases", "en-T1", "--max-calls", "1"],  # below two per case
-        [*CLAUDE, "--cases", "en-T1", "en-T2", "--max-calls", "4", "--concurrency", "2"],
         ["--route", "claude", "--cases", "en-T1"],  # the paid-call cap is required, no default
         ["--route", "local", "--max-calls", "5"],  # a local route makes no paid call
     ],
@@ -326,7 +325,7 @@ def checker_prompt() -> Any:
 
 def recorder_for(planner: list[str], checker: str | BaseException) -> Any:
     return LIVE.Recorder(
-        FakeInner(planner, checker), max_response_bytes=LIMITS["max_response_bytes"]
+        FakeInner(planner, checker), max_response_bytes=LIMITS["max_response_bytes"], max_calls=None
     )
 
 
@@ -731,17 +730,30 @@ def drive_live(
     planned: list[str] = []
     ledger = root / "runs/claude-provider/call-ledger-fold-risks.sqlite3"
 
+    class Inner:
+        async def complete(self, **kwargs: Any) -> Any:
+            await asyncio.sleep(0)
+            state["calls"] += 1
+            if book:
+                ledger.parent.mkdir(parents=True, exist_ok=True)
+                ledger.write_bytes(b"x")
+            return SimpleNamespace(content=HAT_REPLY)
+
     class Planner:
-        _primary = SimpleNamespace()
+        _primary: Any = Inner()
 
         async def plan(self, invocation: Any) -> Any:
             # The fixture is on record before the first paid call (R4).
             assert (root / "o" / "preregistration.json").exists()
             planned.append(invocation.request_id)
-            state["calls"] += per_case
-            if book:
-                ledger.parent.mkdir(parents=True, exist_ok=True)
-                ledger.write_bytes(b"x")
+            from image_correction.requirement_ledger import PlannerAttemptKind
+
+            for _ in range(per_case):
+                await self._primary.complete(
+                    invocation=invocation,
+                    attempt=PlannerAttemptKind.NORMAL,
+                    prompt=planner_prompt(invocation.request_id),
+                )
             return SimpleNamespace(ledger=SimpleNamespace(folded_fragments=[], planner_attempts=[]))
 
     async def aclose() -> None:
@@ -794,6 +806,42 @@ def test_the_claude_loop_runs_every_case_while_each_one_fits_the_cap(
     assert len(planned) == 2 and report["stopped"] is None
     assert report["claude_calls_total"] == 4
     assert [case["claude_calls"] for case in report["cases"]] == [2, 2]
+
+
+def test_concurrent_paid_calls_overlap_and_never_exceed_the_explicit_cap() -> None:
+    from image_correction.requirement_ledger import PlannerAttemptKind
+
+    active = peak = called = 0
+
+    class Inner:
+        async def complete(self, **kwargs: Any) -> Any:
+            nonlocal active, peak, called
+            active += 1
+            peak = max(peak, active)
+            called += 1
+            await asyncio.sleep(0)
+            active -= 1
+            return SimpleNamespace(content=HAT_REPLY)
+
+    recorder = LIVE.Recorder(Inner(), max_response_bytes=LIMITS["max_response_bytes"], max_calls=3)
+
+    async def exercise() -> list[Any]:
+        return await asyncio.gather(
+            *(
+                recorder.complete(
+                    invocation=SimpleNamespace(request_id=f"r{i}"),
+                    attempt=PlannerAttemptKind.NORMAL,
+                    prompt=planner_prompt(str(i)),
+                )
+                for i in range(5)
+            ),
+            return_exceptions=True,
+        )
+
+    results = asyncio.run(exercise())
+    assert called == peak == len(recorder.entries) == 3
+    assert sum(isinstance(result, RuntimeError) for result in results) == 2
+    assert {entry["request_id"] for entry in recorder.entries} == {"r0", "r1", "r2"}
 
 
 def test_the_claude_loop_stops_when_the_profile_ledger_file_is_absent_after_a_case(

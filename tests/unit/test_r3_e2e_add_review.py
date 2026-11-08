@@ -120,7 +120,12 @@ def test_add_hash_mismatch_rejected(tmp_path, fault):
     export.write_text(json.dumps(reviews), encoding="utf-8")
     with pytest.raises(ValueError):
         a.verify_add_reviews(
-            tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
+            tmp_path,
+            manifest,
+            export,
+            binding_dir=manifest.parent / "add-display-bindings",
+            confidence_alpha=0.05,
+            false_pass_target_rate=0.05,
         )
 
 
@@ -133,7 +138,12 @@ def test_add_non_retroactive_gate_and_cannot_judge(tmp_path):
     export.write_text(json.dumps(reviews), encoding="utf-8")
     before = manifest.read_bytes()
     audit = a.verify_add_reviews(
-        tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
+        tmp_path,
+        manifest,
+        export,
+        binding_dir=manifest.parent / "add-display-bindings",
+        confidence_alpha=0.05,
+        false_pass_target_rate=0.05,
     )
     assert audit["false_pass"]["k"] == 1
     assert audit["false_pass"]["n"] == 2
@@ -147,13 +157,19 @@ def test_add_zero_denominator_not_passed(tmp_path):
     reviews[0]["verdict"] = "cannot_judge"
     export.write_text(json.dumps(reviews), encoding="utf-8")
     audit = a.verify_add_reviews(
-        tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
+        tmp_path,
+        manifest,
+        export,
+        binding_dir=manifest.parent / "add-display-bindings",
+        confidence_alpha=0.05,
+        false_pass_target_rate=0.05,
     )
     assert audit["false_pass"] == {
         "k": 0,
         "n": 0,
         "observed_rate": None,
-        "cp_upper_bound_95": None,
+        "confidence_level": 0.95,
+        "cp_upper_bound": None,
         "target": 0.05,
         "passed": None,
     }
@@ -163,10 +179,15 @@ def test_add_zero_denominator_not_passed(tmp_path):
 def test_false_pass_cp_boundary(tmp_path, count, passed):
     manifest, export, _, _ = add_fixture(tmp_path, tuple("passed" for _ in range(count)))
     audit = a.verify_add_reviews(
-        tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
+        tmp_path,
+        manifest,
+        export,
+        binding_dir=manifest.parent / "add-display-bindings",
+        confidence_alpha=0.05,
+        false_pass_target_rate=0.05,
     )
     assert audit["false_pass"]["passed"] is passed
-    assert audit["false_pass"]["cp_upper_bound_95"] == pytest.approx(1 - 0.05 ** (1 / count))
+    assert audit["false_pass"]["cp_upper_bound"] == pytest.approx(1 - 0.05 ** (1 / count))
 
 
 @pytest.mark.parametrize("path", ["../../../../../../outside.png", "../outside.png"])
@@ -254,7 +275,12 @@ process.stdout.write(saved);
     rows = json.loads(result.stdout)
     export.write_text(json.dumps(rows), encoding="utf-8")
     audit = a.verify_add_reviews(
-        tmp_path, manifest, export, binding_dir=manifest.parent / "add-display-bindings"
+        tmp_path,
+        manifest,
+        export,
+        binding_dir=manifest.parent / "add-display-bindings",
+        confidence_alpha=0.05,
+        false_pass_target_rate=0.05,
     )
     assert audit["human_correct"] == 1 and audit["cases"][0]["rater_id"] == "rater"
 
@@ -369,6 +395,7 @@ def test_configured_sixty_prompt_label_join(tmp_path):
         root_dir=tmp_path,
         evaluation_config=cfg,
         include_add_review=True,
+        confidence_alpha=0.05,
     )
     assert result["metrics"]["r_usable_e2e"]["n"] == 60
     assert result["add_audit"]["completed_unverified"] == 1
@@ -376,7 +403,12 @@ def test_configured_sixty_prompt_label_join(tmp_path):
     keypath.write_text(json.dumps(key), encoding="utf-8")
     with pytest.raises(u.ValidationError, match="binding"):
         u.unblind_and_evaluate(
-            ratings, keypath, prompt_path, root_dir=tmp_path, evaluation_config=cfg
+            ratings,
+            keypath,
+            prompt_path,
+            root_dir=tmp_path,
+            evaluation_config=cfg,
+            confidence_alpha=0.05,
         )
     manifest_rows[0]["checkable_requirements"] = ["unapproved requirement"]
     manifest.write_text(json.dumps(manifest_rows), encoding="utf-8")

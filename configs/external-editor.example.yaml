@@ -350,6 +350,7 @@ editor:
     batch_window_milliseconds: null
     request_deadline_seconds: 480.0
     worker_startup_timeout_seconds: null
+    worker_memory_poll_seconds: null
     worker_shutdown_seconds: null
     worker_kill_seconds: null
     worker_max_frame_bytes: null

@@ -1,4 +1,4 @@
-"""Exact-plus-folded Vietnamese lexical retrieval (``exact_folded_vi_v1``, R3-KB-IMPORT)."""
+"""Exact-plus-folded Vietnamese lexical retrieval (``exact_folded_unicode_v2``, R3-KB-IMPORT)."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from image_correction.reference_retrieval import (
 from tests.unit.test_reference_retrieval import RecordGateEvaluator, record, retrieval_settings
 
 FOLDED = {
-    "lexical_form": "exact_folded_vi_v1",
+    "lexical_form": "exact_folded_unicode_v2",
     "lexical_column_weights": {"exact": 2.0, "folded": 1.0},
 }
 VECTOR = (1.0, 0.0, 0.0)
@@ -128,14 +128,14 @@ def test_fts_operators_in_a_query_are_plain_words(
 
 @pytest.mark.parametrize("query", ["", "   ", "!!! ... ---", "___", "́̀"])
 def test_a_query_without_word_tokens_matches_nothing(project_tmp: Path, query: str) -> None:
-    assert lexical_match_expression(query, "exact_folded_vi_v1") is None
+    assert lexical_match_expression(query, "exact_folded_unicode_v2") is None
     retriever = _retriever(_settings(project_tmp), {"a": "phở bò"})
     assert _hits(retriever, query) == []
 
 
 def test_match_expression_is_exact_then_folded_and_deduplicated() -> None:
     assert lexical_match_expression("Phở BÒ phở", "unicode61_v1") == '"phở" OR "bò"'
-    assert lexical_match_expression("Phở BÒ pho", "exact_folded_vi_v1") == (
+    assert lexical_match_expression("Phở BÒ pho", "exact_folded_unicode_v2") == (
         '{searchable_text} : ("phở" OR "bò" OR "pho") OR {searchable_folded} : ("pho" OR "bo")'
     )
 

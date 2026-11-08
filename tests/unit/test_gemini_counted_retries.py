@@ -26,6 +26,7 @@ def make_ledger(root: Path, name: str, *, editor_limit: int) -> GeminiCallLedger
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=editor_limit,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
 
 

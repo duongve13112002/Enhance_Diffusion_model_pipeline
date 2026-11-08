@@ -249,6 +249,7 @@ class HardCaseConfig(StrictModel):
 
 
 class AddReviewConfig(StrictModel):
+    false_pass_target_rate: StrictFloat = Field(ge=0, le=1, allow_inf_nan=False)
     manifest_file: StrictStr
     page_directory: StrictStr
     binding_directory: StrictStr
@@ -347,6 +348,7 @@ class KnowledgeExportConfig(StrictModel):
 
 
 class EvaluationConfig(StrictModel):
+    confidence_alpha: StrictFloat = Field(gt=0, lt=1, allow_inf_nan=False)
     collector: CollectorConfig
     generator: GeneratorConfig
     review: ReviewConfig

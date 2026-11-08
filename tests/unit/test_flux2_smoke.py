@@ -970,6 +970,7 @@ def test_flux_backend_and_process_settings_are_complete_and_project_bound(
         worker_max_frame_bytes=100_000,
         request_deadline_seconds=2.0,
         worker_startup_timeout_seconds=7.0,
+        worker_memory_poll_seconds=0.037,
         worker_shutdown_seconds=0.5,
         worker_kill_seconds=0.5,
         worker_cpu_threads=1,

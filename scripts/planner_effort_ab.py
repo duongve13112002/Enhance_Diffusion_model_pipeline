@@ -308,7 +308,7 @@ def _since(directory: Path, before: set[str]) -> tuple[list[dict[str, Any]], lis
     return receipts, summaries
 
 
-async def run(live: bool, max_calls: int, out_dir: Path, design: str = "effort-ab") -> int:
+async def run(live: bool, max_calls: int, out_dir: Path, design: str) -> int:
     import image_correction
 
     if not Path(image_correction.__file__).resolve().is_relative_to(ROOT / "src"):
@@ -438,7 +438,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--design",
         choices=sorted(DESIGNS),
-        default="effort-ab",
+        required=True,
         help="effort-ab: the 20-call screening (decision 540); v20-e2e027: the 2-call retest (547)",
     )
     parser.add_argument("--out", type=Path, default=None, help="default: runs/<design directory>")

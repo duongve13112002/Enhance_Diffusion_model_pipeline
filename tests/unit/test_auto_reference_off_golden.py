@@ -431,7 +431,7 @@ _PRE_TRANSFER_PROFILE_DIGESTS = {
     # combined values are recomputed with this test's own procedure (0051bbf9... dev is the
     # pre-fold combined pin, f307d16f... the fold-risks-only pin; digest table in
     # tasks/R3_INTEG_1106_TASK.md).
-    "configs/dev.yaml": "324cc2233cbe3de7bdaee75c7e47dfb4358ba9bfe0758c845194f74476eaa62d",
+    "configs/dev.yaml": "1b4b0dcd490bfaed4e3ad8b39d56f66971de9d60fe44ddaeed42975c1de15173",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -481,7 +481,7 @@ _PRE_TRANSFER_PROFILE_DIGESTS = {
     # Decision 540: as dev (58370e75... is the previous digest).
     # T-VLM-GAPS-1B: as dev (c691729c... is the previous digest).
     # T-FOLD-RISKS and T-INTEG-1106: as dev (d75e61b9... pre-fold combined, 0477f16d... fold-only).
-    "configs/linux-h200.yaml": "741c0e44145e481c25ffa09f59abb1ec1425cc38e7f5bfe0a7eb55c3e6e2b3b3",
+    "configs/linux-h200.yaml": "8402cee9ce5b22b14b3549fdf887758568bbb19954fa49400c2c9dde79a36326",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -542,7 +542,7 @@ _PRE_TRANSFER_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (19c47965... is the previous digest).
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "f0e483e718176b4aa52e88df7b84558ff22c521b0a76d8f32302318181307a39"
+        "4a2a6f4dbd66715152efb41d036dd94aebe98db50a2a171e26f1c36d17553832"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (e2318599... is the pre-change digest).
@@ -557,7 +557,7 @@ _PRE_TRANSFER_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (aa3433f9... is the previous digest).
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "670e7459b9e457215c9f190aa6c00a77ca96e1d11163b0427ee83e17e065b1cd"
+        "08a04c1a7d2b9f3007b71b3a7f719a2fc102236f923ed7c60d4efbf83dcc4109"
     ),
     # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (209e4582... is the
@@ -571,7 +571,7 @@ _PRE_TRANSFER_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (a093483e... is the previous digest).
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "6eb1ede654a87d9c94031c7198c96c49ef7ac035ab4fb682d659148196833c49"
+        "b2ecf09b69ec38e9685aae292cc3d70a353d5e1e1d63b42084f55a11e0cf1c66"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (9c16a388... is the pre-change digest).
@@ -586,7 +586,7 @@ _PRE_TRANSFER_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (92cc9863... is the previous digest).
     "configs/r1-white-mug-e2e.example.yaml": (
-        "d39106f49983bcfc043139b56fb818f19cb2562c7a94eea5dce7aca6001898b8"
+        "74d0e8f4d6c23ac37cc7467a6188be1380a6d10453ead08c085d0154493731ce"
     ),
 }
 # T-VLM-GAPS-1A (decision 555 part 1A): the pins before the required ``vlm.enhancement.

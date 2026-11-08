@@ -610,6 +610,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "knowledge_text_projection.py",
     "sqlite_driver.py",
     "knowledge_unicode.py",
+    "unicode_folding.py",
+    "unicode_word_breaks.py",
     "llama_build.py",
     "managed_embeddings.py",
     "openai_embeddings.py",
@@ -2788,6 +2790,7 @@ def _process_config(
     assert local.worker_max_frame_bytes is not None
     assert local.max_batch_size is not None
     assert local.worker_startup_timeout_seconds is not None
+    assert local.worker_memory_poll_seconds is not None
     assert local.worker_shutdown_seconds is not None
     assert local.worker_kill_seconds is not None
     assert local.worker_cpu_threads is not None
@@ -2801,6 +2804,7 @@ def _process_config(
         max_batch_size=local.max_batch_size,
         startup_timeout_seconds=local.worker_startup_timeout_seconds,
         request_timeout_seconds=local.request_deadline_seconds,
+        memory_poll_seconds=local.worker_memory_poll_seconds,
         shutdown_seconds=local.worker_shutdown_seconds,
         kill_seconds=local.worker_kill_seconds,
         cpu_threads=local.worker_cpu_threads,
@@ -2847,6 +2851,7 @@ def _service_config_sha256(resolved: object) -> str:
         "max_gpu_workers": local.max_gpu_workers,
         "max_cpu_workers": local.max_cpu_workers,
         "worker_shutdown_seconds": local.worker_shutdown_seconds,
+        "worker_memory_poll_seconds": local.worker_memory_poll_seconds,
         "worker_kill_seconds": local.worker_kill_seconds,
         "worker_max_frame_bytes": local.worker_max_frame_bytes,
         "worker_cpu_threads": local.worker_cpu_threads,
