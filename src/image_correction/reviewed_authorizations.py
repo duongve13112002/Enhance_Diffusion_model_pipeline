@@ -2441,6 +2441,20 @@ class ReviewedExecutionRegistry:
                     ),
                 }
             )
+            if (
+                bundle.auto_references is not None
+                and bundle.auto_references.model_text_reading is not None
+            ):
+                from image_correction.model_text_contract import plan_reading_matches_profile
+
+                if not plan_reading_matches_profile(
+                    bundle.auto_references.model_text_reading,
+                    self._resolved,
+                    allow_cloud=audit_context.policy.allow_cloud,
+                ):
+                    raise ReviewedAuthorizationError(
+                        "model-text reading differs from the current profile"
+                    )
             result: dict[str, Any] = {
                 "sha256": record.sha256,
                 "request_id": bundle.request_id,

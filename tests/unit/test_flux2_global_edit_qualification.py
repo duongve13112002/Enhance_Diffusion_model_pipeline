@@ -186,7 +186,7 @@ def test_evidence_refuses_other_identities_and_native_bindings(dev: Any) -> None
 def test_the_mode_binds_this_driver_and_the_shared_runner_files() -> None:
     assert GLOBAL_EDIT_MODE.listener_mode == "micro_batch"
     assert GLOBAL_EDIT_MODE.implementation_files == IMPLEMENTATION_FILES
-    assert IMPLEMENTATION_FILES[0] == "flux2_global_edit_qualification.py"
+    assert "flux2_global_edit_qualification.py" in IMPLEMENTATION_FILES
     assert "images_edit_qualification.py" in IMPLEMENTATION_FILES
     assert GLOBAL_EDIT_MODE.exercise is exercise_global_edit_endpoint
     assert GLOBAL_EDIT_MODE.build_evidence is build_global_edit_evidence

@@ -59,6 +59,7 @@ from image_correction.requirement_ledger import (
     RequirementKind,
     RequirementLedger,
 )
+from tests.support.model_text import FIXTURE_WRITER, clear_reader, reading_job
 from tests.unit.auto_reference_doubles import Ref, ScriptedPlacement, build_bundle, placement_source
 from tests.unit.test_missing_object_placement import (
     ABSENT,
@@ -175,6 +176,7 @@ def _placement(
         original_prompt=CAT_PROMPT,
         owner_run_id="job-1.auto-reference-placement",
         max_extra_calls=max_extra_calls,
+        writer_provider_id="local",
     )
 
 
@@ -190,19 +192,23 @@ def _decide(
     entries: Callable[[str], bool] = lambda _requirement_id: True,
     bundle: Any = BUNDLE.bundle,
     cancelled: Callable[[], bool] = lambda: False,
+    unsafe_texts: tuple[str, ...] = (),
 ) -> PlannedReferences:
-    return plan_reference_edits(
-        keywords,
-        plan=plan,
-        ledger=ledger,
-        bundle=bundle,
-        settings=settings,
-        context=context,
-        policy=policy,
-        has_editor_entries=entries,
-        placement=placement,
-        cancelled=cancelled,
-    )
+    with reading_job(context.original_prompt):
+        return plan_reference_edits(
+            keywords,
+            plan=plan,
+            ledger=ledger,
+            bundle=bundle,
+            settings=settings,
+            context=context,
+            policy=policy,
+            has_editor_entries=entries,
+            placement=placement,
+            cancelled=cancelled,
+            model_text_reader=clear_reader(unsafe_texts=unsafe_texts),
+            model_writer=FIXTURE_WRITER,
+        )
 
 
 def _evidence(
@@ -226,6 +232,7 @@ def _evidence(
         audit_calls=0,
         placement_response_sha256s=tuple(item.sha256 for item in result.placement_replies),
         plan_synthesis=result.synthesis,
+        model_text_reading=result.model_text_reading,
         cap_reasons=cap_reasons_for(result.outcomes, retrieval_failure=None, excluded=()),
     )
 
@@ -830,12 +837,13 @@ def test_an_unsafe_subject_refuses_every_reference_edit_t3() -> None:
 @pytest.mark.parametrize(
     ("instruction", "purpose"),
     [
-        # Only a digit or an index token marks a pointer now; a words-only pointer ("the second
-        # picture", "the other photo") is the documented limit L4 of ``auto_reference_safety``
-        # (no model field covers plan-authored free text) and is pinned in its own test.
+        # Explicit model labels: code does not classify these natural-language strings.
         ("Match the colour of image 2.", None),
         ("Copy İMAGE 2 exactly.", None),
         ("Make the setting a park.", "The area shown in picture 3."),
+        ("as in the second picture", None),
+        ("第二張圖一樣", None),
+        ("use all images except the last one", None),
     ],
 )
 def test_plan_text_naming_an_image_refuses_every_reference_edit_i3(
@@ -847,7 +855,7 @@ def test_plan_text_naming_an_image_refuses_every_reference_edit_i3(
         payload["regions"][0]["purpose"] = purpose
     plan = AuditPlan.validate_payload(payload, context=CONTEXT)
     keywords = [_keyword("K1", BENCH_ID, "mismatch"), _keyword("K2", CAT_ID, "mismatch")]
-    result = _decide(keywords, plan=plan)
+    result = _decide(keywords, plan=plan, unsafe_texts=(purpose or instruction,))
     assert _outcomes(result) == [("text_only", "prompt_names_image", None)] * 2
     assert result.plan is plan and result.synthesis is None
     assert cap_reasons_for(result.outcomes, retrieval_failure=None, excluded=()) == (

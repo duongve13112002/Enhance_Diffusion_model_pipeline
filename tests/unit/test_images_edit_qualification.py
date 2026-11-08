@@ -115,7 +115,7 @@ from image_correction.qwen21_editor import QWEN21_MODEL_ID
 from image_correction.resource_settings import ResourceSettings
 from image_correction.runtime_pins import DIFFUSERS_RUNTIME_LABEL
 from tests.config_factories import copy_gguf_package_manifests, make_editor_service_config
-from tests.support.qualification import TEST_QUALIFICATION
+from tests.support.qualification import TEST_FIXTURE_PLAN, TEST_QUALIFICATION
 from tests.support.resource_profiles import resource_block
 
 pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
@@ -165,7 +165,7 @@ def _never_spawn(monkeypatch) -> Any:
 
 def _source() -> bytes:
     image = Image.new("RGB", (WIDTH, HEIGHT), OUTSIDE)
-    image.paste(INSIDE, partial_box(WIDTH, HEIGHT))
+    image.paste(INSIDE, partial_box(WIDTH, HEIGHT, fixture_plan=TEST_FIXTURE_PLAN))
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()
@@ -173,6 +173,7 @@ def _source() -> bytes:
 
 def _probe(base_url: str, **changes: Any) -> EndpointProbe:
     values: dict[str, Any] = {
+        "fixture_plan": TEST_FIXTURE_PLAN,
         "base_url": f"{base_url}/v1",
         "model": SDXL_MODEL_ID,
         "source": _source(),
@@ -835,7 +836,7 @@ def test_candidate_checks_follow_the_route_mask() -> None:
             {"overall_mae": 0.49},
             qualification=TEST_QUALIFICATION,
         )
-    with Image.open(io.BytesIO(overflow_reference())) as tiny:
+    with Image.open(io.BytesIO(overflow_reference(TEST_FIXTURE_PLAN))) as tiny:
         assert (tiny.format, tiny.size) == ("PNG", (16, 16))
 
 
@@ -926,7 +927,7 @@ def test_exercise_refuses_a_refusal_that_reached_the_scheduler(tmp_path: Path) -
 
 def _source_with_outside(color: tuple[int, int, int]) -> bytes:
     image = Image.new("RGB", (WIDTH, HEIGHT), color)
-    image.paste(INSIDE, partial_box(WIDTH, HEIGHT))
+    image.paste(INSIDE, partial_box(WIDTH, HEIGHT, fixture_plan=TEST_FIXTURE_PLAN))
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()
@@ -970,7 +971,9 @@ def test_round_candidates_are_locality_checked(tmp_path: Path, monkeypatch) -> N
         _exercise(tmp_path, window=0.5, rounds=1)
     assert (tmp_path / "candidate-partial_strength.png").is_file()
     round_candidate = (tmp_path / "candidate-round0-caller0.png").read_bytes()
-    metrics = difference_metrics(_source(), round_candidate, partial_box(WIDTH, HEIGHT))
+    metrics = difference_metrics(
+        _source(), round_candidate, partial_box(WIDTH, HEIGHT, fixture_plan=TEST_FIXTURE_PLAN)
+    )
     assert metrics["outside_mae"] > 12.0
 
 
@@ -1032,7 +1035,7 @@ def test_round_analysis_refuses_incomplete_batches(batches: list[dict]) -> None:
 
 def test_mask_locality_bounds_and_metrics() -> None:
     source = _source()
-    box = partial_box(WIDTH, HEIGHT)
+    box = partial_box(WIDTH, HEIGHT, fixture_plan=TEST_FIXTURE_PLAN)
     solid = io.BytesIO()
     Image.new("RGB", (WIDTH, HEIGHT), OUTSIDE).save(solid, format="PNG")
     metrics = difference_metrics(source, solid.getvalue(), box)
@@ -1577,7 +1580,7 @@ def _qwen_source(side: int = 256) -> bytes:
     """A source inside the Qwen-Image listener envelope (minimum side 256, multiple 32)."""
 
     image = Image.new("RGB", (side, side), OUTSIDE)
-    image.paste(INSIDE, partial_box(side, side))
+    image.paste(INSIDE, partial_box(side, side, fixture_plan=TEST_FIXTURE_PLAN))
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()
@@ -1769,6 +1772,22 @@ def test_plan_derives_every_bound_from_the_profile(dev, tmp_path: Path) -> None:
     assert probe.request_timeout_seconds == binding.request_timeout_seconds
     assert probe.strength == 0.6 and probe.model == binding.model
     assert not (resolved.project_paths.root / "runs" / "out").exists()
+
+
+def test_plan_round_budget_is_selected_by_the_profile(dev, tmp_path: Path) -> None:
+    resolved, sha256 = _tmp_project(dev, tmp_path)
+    fixture = TEST_FIXTURE_PLAN.model_validate(
+        {**TEST_FIXTURE_PLAN.model_dump(mode="json"), "max_concurrent_rounds": 10}
+    )
+    criteria = TEST_QUALIFICATION.model_copy(update={"fixture_plan": fixture})
+    resolved = dataclasses.replace(
+        resolved, settings=resolved.settings.model_copy(update={"qualification": criteria})
+    )
+    plan = plan_images_edit_qualification(resolved, **_plan_inputs(sha256, concurrent_rounds=10))
+    assert plan.probe.rounds == 10
+    assert plan.qualification.fixture_plan.max_concurrent_rounds == 10
+    with pytest.raises(ImagesEditQualificationError, match="round count"):
+        plan_images_edit_qualification(resolved, **_plan_inputs(sha256, concurrent_rounds=11))
 
 
 @pytest.mark.parametrize(

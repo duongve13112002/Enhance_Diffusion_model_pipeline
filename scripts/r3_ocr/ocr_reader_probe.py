@@ -137,6 +137,7 @@ def _grid(adapter: Any, image: Any) -> dict[str, Any]:
             "role": "user",
             "content": [
                 {"type": "image", "image": prepared},
+                # Model task protocol, verbatim: ocr_worker_paddle.PROMPTS["spotting"].
                 {"type": "text", "text": "Spotting:"},
             ],
         }
@@ -169,6 +170,7 @@ def _batched(adapter: Any, images: list[Any], size: int) -> dict[str, Any]:
                 "role": "user",
                 "content": [
                     {"type": "image", "image": adapter._prepare(image)},
+                    # Model task protocol, verbatim: ocr_worker_paddle.PROMPTS["spotting"].
                     {"type": "text", "text": "Spotting:"},
                 ],
             }

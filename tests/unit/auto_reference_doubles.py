@@ -560,6 +560,7 @@ class ScriptedPlacement:
             utf8_bytes=len(content.encode("utf-8")),
             response_id=None,
             model=self.model,
+            model_identity=self.model,
             finish_reason="stop",
         )
         try:

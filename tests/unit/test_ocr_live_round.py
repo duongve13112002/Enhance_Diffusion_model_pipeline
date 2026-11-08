@@ -7,6 +7,7 @@ replaced by labelled recorders and the gate's refusals are asserted before they 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import subprocess
@@ -357,6 +358,78 @@ def test_the_plan_names_the_groups_profiles_and_dependency_port(tool: ModuleType
     vlm = tool.plan_front(front_arguments(config=VLM, qwen_config=QWEN))
     assert vlm.groups == ("ocr_reader", "vlm_qwen_gguf") and vlm.profiles == (VLM, QWEN)
     assert vlm.dependency_port == 8080
+
+
+@pytest.mark.parametrize("thinking,temperature", [(True, 0.7), (False, 0.3)])
+def test_vlm_dependency_uses_the_declared_sampling_without_a_fixed_checker(
+    tool: ModuleType, monkeypatch: pytest.MonkeyPatch, thinking: bool, temperature: float
+) -> None:
+    from image_correction import qwen_service
+
+    vision = SimpleNamespace(
+        thinking=thinking,
+        sampling_temperature=temperature,
+        model_alias="CPU double",
+        gguf_sha256="a" * 64,
+    )
+    resolved = SimpleNamespace(settings=SimpleNamespace(vision=vision), project_paths="CPU double")
+    monkeypatch.setattr(tool, "load_runtime_settings", lambda selected, root: resolved)
+    seen: list[object] = []
+
+    class SupervisorDouble:
+        owned_pid = 123
+        base_url = "http://127.0.0.1:1/v1"
+
+        def __init__(self, paths: object, config: object) -> None:
+            seen.extend([paths, config])
+
+        def __enter__(self) -> SupervisorDouble:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            seen.append("closed")
+
+    monkeypatch.setattr(qwen_service, "managed_qwen_server_config", lambda selected: selected)
+    monkeypatch.setattr(qwen_service, "QwenServerSupervisor", SupervisorDouble)
+    with contextlib.ExitStack() as stack:
+        record = tool.enter_qwen(stack, SimpleNamespace(qwen_rel="configs/double.yaml"), ROOT)
+    assert record["profile_thinking"] is thinking
+    assert record["profile_sampling_temperature"] == temperature
+    assert seen == ["CPU double", resolved, "closed"]
+
+
+def test_vlm_dependency_still_refuses_an_absent_vision_profile(
+    tool: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        tool,
+        "load_runtime_settings",
+        lambda *_args: SimpleNamespace(settings=SimpleNamespace(vision=None)),
+    )
+    with contextlib.ExitStack() as stack, pytest.raises(tool.RoundRefused, match="vision profile"):
+        tool.enter_qwen(stack, SimpleNamespace(qwen_rel="configs/double.yaml"), ROOT)
+
+
+def test_paddle_grid_probe_keeps_the_models_exact_spotting_command(probe: ModuleType) -> None:
+    from image_correction.ocr_identity import PADDLE_TASK_PROMPTS
+
+    messages: list[object] = []
+
+    def chat_template(payload: list[object], **_kwargs: object) -> dict[str, object]:
+        messages.extend(payload)
+        return {
+            "image_grid_thw": [SimpleNamespace(tolist=lambda: [1, 2, 3])],
+            "input_ids": SimpleNamespace(shape=(1, 7)),
+        }
+
+    image = SimpleNamespace(size=(10, 20))
+    adapter = SimpleNamespace(
+        _prepare=lambda value: value,
+        _settings={"min_pixels": 200, "max_pixels": 400},
+        _processor=SimpleNamespace(apply_chat_template=chat_template),
+    )
+    assert probe._grid(adapter, image)["prompt_tokens"] == 7
+    assert messages[0]["content"][1]["text"] == PADDLE_TASK_PROMPTS["spotting"] == "Spotting:"
 
 
 @pytest.mark.parametrize("field", ["config", "output_dir"])

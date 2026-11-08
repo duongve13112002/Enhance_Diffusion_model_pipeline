@@ -40,6 +40,7 @@ from image_correction.image_references import (
     IMAGE_READER_UNKNOWN,
 )
 from image_correction.reader_judges import READER_REQUEST_ALLOW_CLOUD
+from tests.support.model_text import labelled_image_answers
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS, ScriptedTransport, real_verifier
 from tests.unit.generation_budget_doubles import word_budget_factory
 from tests.unit.generation_pipeline_doubles import (
@@ -93,6 +94,7 @@ def planner_with(mode: str, *, timeout: float = 6.0) -> Any:
             timeout_seconds=1.0,
         ),
         image_reader=reader_settings(mode, timeout=timeout),
+        model_text_reader=reader_settings("off"),
     )
     return PLANNER.model_copy(update={"language_fields": fields})
 
@@ -108,34 +110,15 @@ class Judge:
         payload = json.loads(user_text)
         self.calls.append(
             {
-                "numbers": [item["object"] for item in payload["keywords"]],
+                "numbers": [
+                    f"image number {index}" for index in payload["fields"][0]["image_indexes"]
+                ],
                 "timeout": timeout_seconds,
                 "veto": READER_REQUEST_ALLOW_CLOUD.get(),
             }
         )
 
-        def verdict(requirement_id: str) -> str:
-            number = int(requirement_id.rsplit("-", 1)[1])
-            if number in self.unknown:
-                return "unknown"
-            return "affirmed" if number in self.affirmed else "negated"
-
-        content = json.dumps(
-            {
-                "request_sha256": payload["request_sha256"],
-                "verdicts": [
-                    {
-                        "keyword_id": item["keyword_id"],
-                        "verdict": verdict(item["requirement_id"]),
-                        "reason": "r",
-                    }
-                    for item in payload["keywords"]
-                ],
-            }
-        )
-        return NegationJudgeReply(
-            content=content, sha256=hashlib.sha256(content.encode()).hexdigest(), model="judge"
-        )
+        return labelled_image_answers(payload, affirmed=self.affirmed, unknown=self.unknown)
 
 
 def built(mode: str, judge: Any, *, timeout: float = 6.0) -> ProductionGenerationStages:
@@ -214,10 +197,13 @@ async def test_a_failed_call_stops_for_review() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("mode", "references"), [("off", 2), ("judge", 0)])
-async def test_off_and_no_attached_image_make_no_call(mode: str, references: int) -> None:
-    judge = Judge(affirmed=(1,))
+async def test_off_makes_no_call_and_zero_attachments_still_reads_presence(
+    mode: str, references: int
+) -> None:
+    judge = Judge()
     outcome = await built(mode, judge).plan(context(references))
-    assert outcome.ledger is not None and judge.calls == []
+    assert outcome.ledger is not None
+    assert len(judge.calls) == int(mode == "judge")
 
 
 @pytest.mark.asyncio
@@ -287,7 +273,7 @@ async def test_the_plan_outcome_carries_the_reading_of_every_exit() -> None:
     assert (passed.image_reading["calls"], passed.image_reading["attached_images"]) == (1, 2)
     none_attached = await built("judge", Judge()).plan(context(0))
     empty = none_attached.image_reading
-    assert empty is not None and (empty["calls"], empty["review"]) == (0, None)
+    assert empty is not None and (empty["calls"], empty["review"]) == (1, None)
     assert (await built("off", Judge()).plan(context(2))).image_reading is None
     for judge, code in (
         (Judge(unknown=(1,)), IMAGE_READER_UNKNOWN),

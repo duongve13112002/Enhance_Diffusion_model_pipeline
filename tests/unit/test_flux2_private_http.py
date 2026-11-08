@@ -37,6 +37,7 @@ from image_correction.flux2_private_http import (
 from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from tests.config_factories import gguf_package_identity, safetensors_package_identity
 from tests.support.module_view import ModuleView
+from tests.support.qualification import TEST_FIXTURE_PLAN
 
 REFERENCE_PROFILE = "configs/r1-private-flux-evaluation.example.yaml"
 FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
@@ -696,7 +697,16 @@ def test_http_caller_cancellation_reaps_owned_service_threads(
     process = SimpleNamespace(poll=lambda: None)
     with pytest.raises(KeyboardInterrupt):
         module._exercise_http_callers(
-            binding, local, requests, project_tmp, process, None, [], [], poll_seconds=0.05
+            binding,
+            local,
+            requests,
+            project_tmp,
+            process,
+            None,
+            [],
+            [],
+            poll_seconds=0.05,
+            fixture_plan=TEST_FIXTURE_PLAN,
         )
     assert events.count("caller_exited") == 2
     assert events.index("owned_process_stopped") < events.index("client_closed")
@@ -753,7 +763,16 @@ def test_injected_two_caller_transport_retains_raw_files_without_live_report(
     binding = SimpleNamespace(base_url="http://127.0.0.1:8101/v1")
     process = SimpleNamespace(poll=lambda: None)
     result = module._exercise_http_callers(
-        binding, local, requests, project_tmp, process, None, [], [], poll_seconds=0.01
+        binding,
+        local,
+        requests,
+        project_tmp,
+        process,
+        None,
+        [],
+        [],
+        poll_seconds=0.01,
+        fixture_plan=TEST_FIXTURE_PLAN,
     )
     assert {item.request_id for item in result["callers"]} == {"flux-http-a", "flux-http-b"}
     assert len(result["candidates"]) == 2
@@ -787,6 +806,7 @@ def test_injected_two_caller_transport_retains_raw_files_without_live_report(
         [],
         poll_seconds=0.01,
         reference_request=capped,
+        fixture_plan=TEST_FIXTURE_PLAN,
     )
     assert probes == ["capped-request"]
     assert result["reference_cap_refusal"] == "refusal" and result["reference_case"] == "case"
@@ -810,6 +830,7 @@ def test_injected_two_caller_transport_retains_raw_files_without_live_report(
             [],
             poll_seconds=0.01,
             reference_request=capped,
+            fixture_plan=TEST_FIXTURE_PLAN,
         )
 
 
@@ -2211,6 +2232,7 @@ def test_reference_request_carries_exact_ordered_hard_limit() -> None:
         prompt="Improve local texture",
         seed=7,
         count=3,
+        fixture_plan=TEST_FIXTURE_PLAN,
     )
     assert request.schema_version == "0.2"
     assert request.request_id == module.REFERENCE_REQUEST_ID
@@ -2243,6 +2265,7 @@ def test_reference_request_carries_exact_ordered_hard_limit() -> None:
         prompt="Improve local texture",
         seed=7,
         count=2,
+        fixture_plan=TEST_FIXTURE_PLAN,
     )
     assert [item.image.descriptor.sha256 for item in two.references] == [
         item.image.descriptor.sha256 for item in request.references[:2]
@@ -2261,6 +2284,7 @@ def test_reference_request_carries_exact_ordered_hard_limit() -> None:
             prompt="Improve local texture",
             seed=7,
             count=2,
+            fixture_plan=TEST_FIXTURE_PLAN,
         )
     for count in (0, 4):
         with pytest.raises(FluxHttpError, match="outside the exercised bound"):
@@ -2272,7 +2296,57 @@ def test_reference_request_carries_exact_ordered_hard_limit() -> None:
                 prompt="Improve local texture",
                 seed=7,
                 count=count,
+                fixture_plan=TEST_FIXTURE_PLAN,
             )
+
+
+def test_reference_fixture_plan_selects_four_variants_and_probe_pixels() -> None:
+    import io
+
+    from PIL import Image
+
+    import image_correction.flux2_private_http as module
+    from image_correction.contracts import ImageSize
+    from image_correction.qualification_settings import QualificationFixturePlan
+
+    document = TEST_FIXTURE_PLAN.model_dump(mode="json")
+    document["reference_variants"].append(
+        {
+            "label": "quarter-turn",
+            "transpose": "ROTATE_90",
+            "role_description": "A rotated surface cue.",
+            "subject": "turned source",
+        }
+    )
+    document.update(
+        allowed_transfers=["texture"],
+        do_not_transfer=["logos"],
+        cap_probe_fill=[4, 16, 64],
+        preservation_text="Retain the background.",
+        region_description="The selected surface.",
+    )
+    plan = QualificationFixturePlan.model_validate(document)
+    request = module._reference_request(
+        _asymmetric_png(),
+        png(64, 64, color=255),
+        ImageSize(width=64, height=64),
+        SimpleNamespace(capabilities=_reference_capabilities(limit=4)),
+        prompt="Change the surface.",
+        seed=11,
+        count=4,
+        fixture_plan=plan,
+    )
+    assert len(request.references) == 4
+    assert request.references[-1].subject == "turned source"
+    assert request.references[-1].role_description == "A rotated surface cue."
+    assert request.references[-1].allowed_transfers == ("texture",)
+    assert request.references[-1].do_not_transfer == ("logos",)
+    assert request.preservation[0].text == "Retain the background."
+    assert request.regions[0].description == "The selected surface."
+    with Image.open(
+        io.BytesIO(module._reference_cap_probe_png(5, fill=plan.cap_probe_fill))
+    ) as image:
+        assert image.getpixel((0, 0)) == (4, 16, 64)
 
 
 def test_reference_case_is_sent_through_the_owned_client_and_rebound(
@@ -2308,6 +2382,7 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
         prompt="Improve local texture",
         seed=7,
         count=3,
+        fixture_plan=TEST_FIXTURE_PLAN,
     )
     candidate_bytes = png(64, 64, color=(40, 50, 60))
     candidate = image_payload("reference-candidate", ImageRole.CANDIDATE, candidate_bytes)
@@ -2554,6 +2629,7 @@ def test_http_harness_sends_each_reference_at_the_size_multiple(
         prompt="Improve local texture",
         seed=7,
         count=2,
+        fixture_plan=TEST_FIXTURE_PLAN,
     )
     capped = module._capped_reference_request(request, local)
     assert [(item.sent_width, item.sent_height) for item in capped.records] == [(sent, sent)] * 2
@@ -2588,6 +2664,7 @@ def test_http_harness_uses_non_default_listener_aspect_tolerance(project_root: P
         prompt="Improve local texture",
         seed=7,
         count=1,
+        fixture_plan=TEST_FIXTURE_PLAN,
     )
     coarse = local.model_copy(
         update={"source_size_multiple": 64, "reference_max_aspect_error": 0.04}
@@ -2827,6 +2904,7 @@ def test_reference_cap_probe_requires_the_listener_refusal(
         prompt="Improve local texture",
         seed=7,
         count=3,
+        fixture_plan=TEST_FIXTURE_PLAN,
     )
     refused = httpx.Response(
         422,
@@ -2861,7 +2939,9 @@ def test_reference_cap_probe_requires_the_listener_refusal(
         "Client",
         lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
     )
-    outcome = module._require_reference_cap_refusal("http://127.0.0.1:8101/v1", request, local, 2.0)
+    outcome = module._require_reference_cap_refusal(
+        "http://127.0.0.1:8101/v1", request, local, 2.0, fixture_plan=TEST_FIXTURE_PLAN
+    )
     # The smallest 16-multiple square above 1 MP: 1040 x 1040 = 1,081,600 pixels.
     assert (outcome.reference_width, outcome.reference_height) == (1040, 1040)
     assert outcome.max_pixels_per_reference == 1_048_576 and outcome.code == "reference_too_large"
@@ -2870,21 +2950,31 @@ def test_reference_cap_probe_requires_the_listener_refusal(
     assert module.REFERENCE_CAP_PROBE_ID.encode() in body
     for _ in range(6):
         with pytest.raises(FluxHttpError):
-            module._require_reference_cap_refusal("http://127.0.0.1:8101/v1", request, local, 2.0)
+            module._require_reference_cap_refusal(
+                "http://127.0.0.1:8101/v1", request, local, 2.0, fixture_plan=TEST_FIXTURE_PLAN
+            )
     # A smaller non-default cap moves the probe with it.
     replies.append(refused)
     smaller = local.model_copy(update={"max_pixels_per_reference": 262_144})
-    probe = module._require_reference_cap_refusal("http://127.0.0.1:8101/v1", request, smaller, 2.0)
+    probe = module._require_reference_cap_refusal(
+        "http://127.0.0.1:8101/v1", request, smaller, 2.0, fixture_plan=TEST_FIXTURE_PLAN
+    )
     assert (probe.reference_width, probe.reference_height) == (528, 528)
     for invalid in (
         local.model_copy(update={"max_pixels_per_reference": None}),
         local.model_copy(update={"max_image_pixels": 1_048_576}),
     ):
         with pytest.raises(FluxHttpError):
-            module._require_reference_cap_refusal("http://127.0.0.1:8101/v1", request, invalid, 2.0)
+            module._require_reference_cap_refusal(
+                "http://127.0.0.1:8101/v1", request, invalid, 2.0, fixture_plan=TEST_FIXTURE_PLAN
+            )
     with pytest.raises(FluxHttpError, match="no reference route"):
         module._require_reference_cap_refusal(
-            "http://127.0.0.1:8101/v1", request.model_copy(update={"references": ()}), local, 2.0
+            "http://127.0.0.1:8101/v1",
+            request.model_copy(update={"references": ()}),
+            local,
+            2.0,
+            fixture_plan=TEST_FIXTURE_PLAN,
         )
 
 

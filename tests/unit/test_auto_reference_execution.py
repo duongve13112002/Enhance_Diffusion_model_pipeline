@@ -59,6 +59,7 @@ from image_correction.reviewed_authorizations import (
     ReviewedExecutionRegistry,
     _authorization_index,
     _encode_authorization,
+    runtime_config_sha256,
 )
 from image_correction.support_assembly import (
     ReferenceImageEvidence,
@@ -78,6 +79,7 @@ from tests.registry_authority_fixtures import (
 from tests.registry_authority_fixtures import (
     review_context as untyped_review_context,
 )
+from tests.support.model_text import fixture_plan_reading
 from tests.unit.auto_reference_doubles import NOW, BuiltBundle, Ref, ScriptedJudge, build_bundle
 from tests.unit.auto_reference_placement_fixture import addition_fixture, attested_addition_store
 from tests.unit.test_auto_reference_stage import _references
@@ -181,11 +183,22 @@ def _support(operation: EditOperationKind = EditOperationKind.ADD) -> SupportAss
     digest = canonical_plan_sha256(plan)
     reviewed = ReviewedPlanReplay(
         plan=plan,
-        provenance=support.reviewed_plan.provenance.model_copy(update={"plan_sha256": digest}),
+        provenance=support.reviewed_plan.provenance.model_copy(
+            update={
+                "plan_sha256": digest,
+                "config_sha256": runtime_config_sha256(addition_fixture()[1]),
+            }
+        ),
     )
     assert support.evidence is not None
     return replace(
-        support, reviewed_plan=reviewed, evidence=replace(support.evidence, plan_sha256=digest)
+        support,
+        reviewed_plan=reviewed,
+        evidence=replace(
+            support.evidence,
+            plan_sha256=digest,
+            config_sha256=reviewed.provenance.config_sha256,
+        ),
     )
 
 
@@ -264,6 +277,21 @@ class Stored:
             audit_template_sha256="a" * 64,
             audit_response_sha256s=(self.reply.sha256,),
             cap_reasons=cap_reasons_for(outcomes, retrieval_failure=None),
+            model_text_reading=fixture_plan_reading(
+                plan.plan,
+                (
+                    {plan.plan.edits[0].id: ["q1"]}
+                    if plan.plan.edits[0].operation is not EditOperationKind.REMOVE
+                    else {}
+                ),
+                original=context.original_prompt,
+                roster=(
+                    request.source_sha256,
+                    *(hashlib.sha256(value).hexdigest() for value in self.built.blobs.values()),
+                ),
+                resolved=addition_fixture()[1],
+                allow_cloud=context.policy.allow_cloud,
+            ),
         )
         if forge is not None:
             self.evidence = forge(self.evidence)
@@ -271,7 +299,7 @@ class Stored:
         root.mkdir(parents=True, exist_ok=True)
         directory = root / "store"
         placement_store, placement_resolved = (
-            attested_addition_store(root) if addition else (None, None)
+            attested_addition_store(root) if addition else (None, addition_fixture()[1])
         )
         self.store = placement_store or CorrectionJobStore(
             root,

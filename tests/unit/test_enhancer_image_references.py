@@ -26,6 +26,7 @@ from image_correction.prompt_enhancement import (
     image_index_refusal,
     stated_image_indexes,
 )
+from tests.support.model_text import clear_reader
 from tests.unit.test_generation_enhancement import GenHarness, attachment
 from tests.unit.test_prompt_enhancement_modes import rewrite
 
@@ -74,10 +75,10 @@ def test_a_stated_reference_refuses_the_rewrite_in_any_language(
 
 
 @pytest.mark.parametrize(("text", "index", "quote"), STATED)
-def test_the_same_prose_with_no_statement_is_accepted_as_model_stated(
+def test_empty_statement_has_no_structural_claim_and_needs_reader_two(
     text: str, index: int, quote: str
 ) -> None:
-    # Recorded residual: the code reads no word, so an empty list passes (nothing to check).
+    # This structural helper grants no semantic authority; the full path requires Reader 2.
     del quote
     assert image_index_refusal(text, 3, subject="candidate") is None
     assert stated_image_indexes(text) == ()
@@ -183,7 +184,19 @@ def test_a_reply_with_statements_parses_to_checked_entries() -> None:
     assert output.image_references == (EnhancerImageReference(index=2, quote="ảnh thứ hai"),)
 
 
-# The enhancer end to end (local lease double): the reply's own list decides.
+# End-to-end structural refusals, after a separately labelled Reader-2 response.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("candidate", "index", "quote"), STATED)
+async def test_reader_two_refuses_omitted_prose_references(candidate, index, quote):
+    del index, quote
+    harness = GenHarness({REWRITE_STAGE: [rewrite(candidate)]})
+    harness.enhancer._model_text_reader = clear_reader(unsafe_texts=(candidate,))
+    result = await harness.run(references=(attachment(1), attachment(2)))
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"].startswith("model_text_reader_")
+    assert [call["stage"] for call in harness.calls] == [REWRITE_STAGE]
 
 
 @pytest.mark.asyncio

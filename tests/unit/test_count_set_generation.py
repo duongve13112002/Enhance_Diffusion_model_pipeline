@@ -1559,10 +1559,26 @@ def _free_port() -> int:
 
 def _alive(pid: int) -> bool:
     if sys.platform == "win32":
-        done = subprocess.run(
-            ["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, check=False
-        )
-        return str(pid) in done.stdout
+        # Query the recorded PID directly; tasklist can return no listing in a restricted host.
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            code = wintypes.DWORD()
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+                raise OSError("owned test process exit code unavailable")
+            return code.value == 259  # STILL_ACTIVE: the Windows process-query protocol.
+        finally:
+            kernel.CloseHandle(handle)
     try:
         import os
 

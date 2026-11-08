@@ -119,6 +119,7 @@ from image_correction.reviewed_authorizations import (
     runtime_config_sha256,
     runtime_settings_identity_payload,
 )
+from tests.support.qualification_migration import without_fixture_plan
 from tests.support.vl_binding_history import revert_vl_binding_payload
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -191,6 +192,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # (the previous digests named in these comments), deleting only ``global_structure`` the D1+D2
 # pin and deleting only ``clarification`` the B1 pin; checked for all 24 pinned keys of this suite,
 # test_call_limit_null and test_vlm_provider_neutral (tasks/R3_AUTO_GAPS_TASK.md).
+# T-LMF-QUEUE: fixture-plan-only delta proved by test_qualification_profile_migration.
 EXPECTED_PROFILE_DIGESTS = {
     # Decision 566 (T-VL-EMBED): the user's dense gate ``knowledge.auto_bundle.min_dense_cosine``
     # 0.75 -> 0.42 moved the eight profiles with the VL-2B knowledge engine alone (dev was
@@ -426,7 +428,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # combined values are recomputed with this test's own procedure (0051bbf9... dev is the
     # pre-fold combined pin, f307d16f... the fold-risks-only pin; digest table in
     # tasks/R3_INTEG_1106_TASK.md).
-    "configs/dev.yaml": "dfc33b1a9e8c7fa9a82b3a3a39008b84c546013e538def25531c9a43187c1d17",
+    "configs/dev.yaml": "324cc2233cbe3de7bdaee75c7e47dfb4358ba9bfe0758c845194f74476eaa62d",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -476,7 +478,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # Decision 540: as dev (58370e75... is the previous digest).
     # T-VLM-GAPS-1B: as dev (c691729c... is the previous digest).
     # T-FOLD-RISKS and T-INTEG-1106: as dev (d75e61b9... pre-fold combined, 0477f16d... fold-only).
-    "configs/linux-h200.yaml": "ecaebd05bb1dffe4858e78496b19438342ed31b5732124062ecf448db9236002",
+    "configs/linux-h200.yaml": "741c0e44145e481c25ffa09f59abb1ec1425cc38e7f5bfe0a7eb55c3e6e2b3b3",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -489,7 +491,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (45a1d69a... is the previous digest).
     "configs/services/correction.example.yaml": (
-        "b39549501d98cf5409db697116be9cbea616fa3bf9cb50bbb6a4a97eb245c288"
+        "339d77b0cc36d8c1c6249358f4597d6edf5fe23c58a868d7dd0c87fa69b6e8ca"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the
@@ -509,7 +511,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # 16ee7022... / 757661fa... / 270bac33... / e7ce8574...; tests/support/vl_binding_history.py
     # reverts exactly those values to reproduce the older tables.
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "868791bfd8b4fcc1e278e8e7becb882cb890842e5bbb6d5bc182891395c6ad89"
+        "82cc43e02d056c89cc9c4d4af7dc4b1113892a16972ee70cdef541668658e0ab"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (6e976745... is the
@@ -523,7 +525,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (5fbd5f56... is the previous digest).
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "807f7681f090c30529d068a865f4929e00abd330088eca9a0e6bb81044417308"
+        "5c6b5135cc3a4420c9818645f03e0508615aa6ef53b32a2dae27bc2fea7265fd"
     ),
     # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (e3bcf5c6... is the
@@ -537,7 +539,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (19c47965... is the previous digest).
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "fa677e3115a3fd07633a6558c05eaaeb9ae04deb96c9516f62c5aed49716bfd3"
+        "f0e483e718176b4aa52e88df7b84558ff22c521b0a76d8f32302318181307a39"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (e2318599... is the pre-change digest).
@@ -552,7 +554,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (aa3433f9... is the previous digest).
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "22ce4a9bc24cd990f6bea09f82497eb0510156d33c539fbb301f8d8a0be08a31"
+        "670e7459b9e457215c9f190aa6c00a77ca96e1d11163b0427ee83e17e065b1cd"
     ),
     # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (209e4582... is the
@@ -566,7 +568,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (a093483e... is the previous digest).
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "60b46199476d7377473b9daec672834888178ee7a24865110f6db41f7da207e0"
+        "6eb1ede654a87d9c94031c7198c96c49ef7ac035ab4fb682d659148196833c49"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (9c16a388... is the pre-change digest).
@@ -581,7 +583,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-AUTO-B1: the ``global_structure`` and ``clarification`` blocks
     # (92cc9863... is the previous digest).
     "configs/r1-white-mug-e2e.example.yaml": (
-        "130ad164e33b1640c6bcfcf61d59c65bb0f96d9019d4c9e516e6b5f87d2f5502"
+        "d39106f49983bcfc043139b56fb818f19cb2562c7a94eea5dce7aca6001898b8"
     ),
 }
 # T-VLM-GAPS-1A (decision 555 part 1A): the pins before the required ``vlm.enhancement.
@@ -780,7 +782,7 @@ UNTRUSTED_BLOCK_PREVIOUS = {
 @pytest.mark.parametrize("profile", sorted(UNTRUSTED_BLOCK_PREVIOUS))
 def test_the_untrusted_ledger_block_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = runtime_settings_identity_payload(settings)
+    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
     assert payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]["mode"] == "on"
     del payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]
     # T-SCHEMA-DIAG (decision 551) and T-AUDIT-NEUTRAL (decision 555): these pins predate the
@@ -829,7 +831,7 @@ CAPTURE_LEAF_PREVIOUS = {
 @pytest.mark.parametrize("profile", sorted(CAPTURE_LEAF_PREVIOUS))
 def test_the_schema_failure_capture_leaf_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = runtime_settings_identity_payload(settings)
+    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
     assert payload["requirement_planner"]["schema_failure_capture"] == {
         "enabled": False,
         "directory": "./runs/planner-schema-failures",
@@ -847,7 +849,7 @@ def test_the_schema_failure_capture_leaf_alone_moved_the_pinned_digest(profile: 
 @pytest.mark.parametrize("profile", sorted(AUDIT_LEAVES_PREVIOUS))
 def test_the_audit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = runtime_settings_identity_payload(settings)
+    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
     planner = payload["requirement_planner"]
     assert planner["audit_provider_id"] == "local"
     assert planner["audit_failure_capture"] == {
@@ -867,7 +869,7 @@ def test_the_audit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
 @pytest.mark.parametrize("profile", sorted(ENHANCEMENT_PROVIDER_PREVIOUS))
 def test_the_enhancement_provider_leaf_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = runtime_settings_identity_payload(settings)
+    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
     assert payload["vlm"]["enhancement"]["provider_id"] == "local"
     del payload["vlm"]["enhancement"]["provider_id"]
     _drop_limit_leaves(payload)
@@ -879,7 +881,7 @@ def test_the_enhancement_provider_leaf_alone_moved_the_pinned_digest(profile: st
 @pytest.mark.parametrize("profile", sorted(LIMIT_LEAVES_PREVIOUS))
 def test_the_limit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = runtime_settings_identity_payload(settings)
+    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
     assert payload["vlm"]["enhancement"]["gemini_max_calls_per_job"] is None
     references = payload["correction"].get("references")
     assert references is None or references["judge_max_calls_per_job"] is None
@@ -892,7 +894,7 @@ def test_the_limit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
 @pytest.mark.parametrize("profile", sorted(GAPS_1B_PREVIOUS))
 def test_the_gaps_1b_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = runtime_settings_identity_payload(settings)
+    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
     verification = payload["generation_pipeline"]["retrieval"]["reference_verification"]
     assert verification["provider_id"] == "local"
     assert verification["max_calls_per_job"] is None
@@ -919,7 +921,7 @@ PROMPT_TEXT_HOLD_PREVIOUS = {
 @pytest.mark.parametrize("profile", sorted(PROMPT_TEXT_HOLD_PREVIOUS))
 def test_the_prompt_text_hold_keys_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = runtime_settings_identity_payload(settings)
+    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
     _drop_prompt_text_hold(payload)
     del payload["requirement_planner"]["edit_fold_check"]
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
@@ -960,7 +962,7 @@ FOLD_CHECK_PREVIOUS = {
 @pytest.mark.parametrize("profile", sorted(FOLD_CHECK_PREVIOUS))
 def test_the_fold_check_leaf_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = runtime_settings_identity_payload(settings)
+    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
     assert payload["requirement_planner"]["edit_fold_check"] == {
         "mode": "off",
         "timeout_seconds": 60.0,

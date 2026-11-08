@@ -1,0 +1,16 @@
+{
+  "schema_version": "wp13-run-plan/1",
+  "base_profile": "configs/dev.yaml",
+  "cases": "tests/fixtures/planner_tuning_wp13.json",
+  "case_schema": "planner-gold-wp13-v2",
+  "request_timeout_seconds": 900.0,
+  "max_input_bytes": 1048576,
+  "max_source_pixels": 4096,
+  "max_planner_attempts": 2,
+  "gpu_probe_timeout_seconds": 5.0,
+  "synthetic_source": {
+    "width": 64,
+    "height": 64,
+    "fill": [128, 128, 128]
+  }
+}

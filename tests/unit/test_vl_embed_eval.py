@@ -17,14 +17,11 @@ import pytest
 
 from scripts.retrieval_eval import vl_embed_eval as ev
 from scripts.retrieval_eval.vl_embed_queries import (
-    PER_CONCEPT,
-    QUERIES,
     QuerySetError,
-    build_rows,
     fold,
     mix_family,
-    validate_rows,
 )
+from tests.support.vl_embed_plan import PER_CONCEPT, PLAN, QUERIES, build_rows, validate_rows
 
 LABELS = {concept: [f"label {concept}"] for concept in QUERIES}
 
@@ -72,8 +69,8 @@ def test_validation_refuses_leaks_duplicates_and_a_changed_concept_set() -> None
         validate_rows(rows, {**LABELS, "concept-extra": ["x"]}, [])
 
 
-def test_fold_ignores_case_accents_and_the_d_stroke() -> None:
-    assert fold("Cầu  Vàng Đà Nẵng") == "cau vang da nang"
+def test_fold_uses_generic_unicode_without_language_transliteration() -> None:
+    assert fold("Cầu  Vàng Đà Nẵng") == "cau vang đa nang"
 
 
 def _scores(values: list[float]) -> Any:
@@ -103,7 +100,7 @@ def test_summary_reports_the_count_beside_every_rate_in_every_slice() -> None:
         {"asset_rank": 3, "concept_rank": 2, "top_score": 0.5},
         {"asset_rank": None, "concept_rank": None, "top_score": 0.1},
     ]
-    table = ev._summarise(queries, outcomes, ["fit", "confirm", "confirm"], 0.95)
+    table = ev._summarise(queries, outcomes, ["fit", "confirm", "confirm"], 0.95, plan=PLAN)
 
     assert table["all|overall"]["queries"] == 3
     assert table["all|overall"]["asset"]["recall_at_1"]["count"] == 1
@@ -146,12 +143,16 @@ def _tables(
 
 
 def test_verdict_passes_only_when_every_frozen_check_holds() -> None:
-    better = ev._verdict(_tables((0.5, 0.8), (0.6, 0.9)), 0.02, 10, REQUIRED)["a1_2048"]
+    better = ev._verdict(_tables((0.5, 0.8), (0.6, 0.9)), 0.02, 10, REQUIRED, plan=PLAN)["a1_2048"]
     assert better["text_default_candidate"]
     assert not better["slices_more_than_margin_worse_need_written_cause"]
-    worse_first = ev._verdict(_tables((0.6, 0.8), (0.5, 0.9)), 0.02, 10, REQUIRED)["a1_2048"]
+    worse_first = ev._verdict(_tables((0.6, 0.8), (0.5, 0.9)), 0.02, 10, REQUIRED, plan=PLAN)[
+        "a1_2048"
+    ]
     assert not worse_first["text_default_candidate"]
-    worse_fifth = ev._verdict(_tables((0.5, 0.9), (0.6, 0.8)), 0.02, 10, REQUIRED)["a1_2048"]
+    worse_fifth = ev._verdict(_tables((0.5, 0.9), (0.6, 0.8)), 0.02, 10, REQUIRED, plan=PLAN)[
+        "a1_2048"
+    ]
     assert not worse_fifth["text_default_candidate"]
     written = worse_fifth["slices_more_than_margin_worse_need_written_cause"]
     assert {item["slice"] for item in written} == {*REQUIRED, "mix_family:en+fr"}
@@ -160,15 +161,17 @@ def test_verdict_passes_only_when_every_frozen_check_holds() -> None:
 def test_a_required_slice_below_the_minimum_or_missing_fails_the_rule() -> None:
     tiny = _tables((0.5, 0.9), (0.6, 0.95))
     tiny["a1_2048"]["confirm|lang:vi"]["queries"] = 5
-    result = ev._verdict(tiny, 0.02, 10, REQUIRED)["a1_2048"]
+    result = ev._verdict(tiny, 0.02, 10, REQUIRED, plan=PLAN)["a1_2048"]
     assert not result["text_default_candidate"]
     assert result["missing_required_slices"] == ["lang:vi"]
     absent = _tables((0.5, 0.9), (0.6, 0.95))
     del absent["a0"]["confirm|mix_family:en+fr"]
     # A slice outside the required list never blocks, whatever it holds.
-    assert ev._verdict(absent, 0.02, 10, REQUIRED)["a1_2048"]["text_default_candidate"]
+    assert ev._verdict(absent, 0.02, 10, REQUIRED, plan=PLAN)["a1_2048"]["text_default_candidate"]
     widened = [*REQUIRED, "mix_family:en+fr"]
-    assert not ev._verdict(absent, 0.02, 10, widened)["a1_2048"]["text_default_candidate"]
+    assert not ev._verdict(absent, 0.02, 10, widened, plan=PLAN)["a1_2048"][
+        "text_default_candidate"
+    ]
 
 
 def test_a_regression_whose_upper_bound_stays_below_the_baseline_blocks() -> None:
@@ -182,31 +185,31 @@ def test_a_regression_whose_upper_bound_stays_below_the_baseline_blocks() -> Non
         return built
 
     # The bound stays below the baseline rate: a blocker even though the margin is not exceeded.
-    result = ev._verdict(tables(0.895), 0.02, 10, required)["a1_2048"]
+    result = ev._verdict(tables(0.895), 0.02, 10, required, plan=PLAN)["a1_2048"]
     assert not result["slices_more_than_margin_worse_need_written_cause"]
     assert [item["slice"] for item in result["blocking_regressions"]] == [family]
     assert not result["text_default_candidate"]
     # A wide interval that still reaches the baseline rate is not a blocker.
-    wide = ev._verdict(tables(0.97), 0.02, 10, required)["a1_2048"]
+    wide = ev._verdict(tables(0.97), 0.02, 10, required, plan=PLAN)["a1_2048"]
     assert not wide["blocking_regressions"]
     assert wide["text_default_candidate"]
     # A slice outside the required list is never a blocker.
-    unrequired = ev._verdict(tables(0.895), 0.02, 10, REQUIRED)["a1_2048"]
+    unrequired = ev._verdict(tables(0.895), 0.02, 10, REQUIRED, plan=PLAN)["a1_2048"]
     assert not unrequired["blocking_regressions"]
 
 
 def test_the_image_channel_needs_to_beat_both_text_arms_and_not_raise_wrong_top1() -> None:
     tables = _tables((0.5, 0.8), (0.6, 0.9))
     tables["a3_2048"] = {k: _table(0.7, 0.95) for k in tables["a1_2048"]}
-    verdict = ev._verdict(tables, 0.02, 10, REQUIRED)
+    verdict = ev._verdict(tables, 0.02, 10, REQUIRED, plan=PLAN)
     assert verdict["a3_2048"]["image_channel_default_on_candidate"]
     tables["a3_2048"] = {k: _table(0.55, 0.95) for k in tables["a1_2048"]}
-    verdict = ev._verdict(tables, 0.02, 10, REQUIRED)
+    verdict = ev._verdict(tables, 0.02, 10, REQUIRED, plan=PLAN)
     assert not verdict["a3_2048"]["image_channel_default_on_candidate"]
     # A required slice missing from the channel arm fails it.
     tables["a3_2048"] = {k: _table(0.7, 0.95) for k in tables["a1_2048"]}
     del tables["a3_2048"]["confirm|lang:vi"]
-    verdict = ev._verdict(tables, 0.02, 10, REQUIRED)
+    verdict = ev._verdict(tables, 0.02, 10, REQUIRED, plan=PLAN)
     assert not verdict["a3_2048"]["image_channel_default_on_candidate"]
 
 
@@ -249,7 +252,7 @@ def test_a_changed_scoring_code_or_an_old_freeze_kind_is_refused(tmp_path: Path)
         ev.verify_freeze(run)
     manifest["kind"] = "vl-embed-freeze-v1"
     (run / ev.FREEZE_NAME).write_text(json.dumps(manifest), encoding="utf-8")
-    with pytest.raises(ev.EvaluationError, match="not a v2 freeze"):
+    with pytest.raises(ev.EvaluationError, match="not a v3 freeze"):
         ev.verify_freeze(run)
 
 
@@ -285,6 +288,6 @@ def test_the_knowledge_heads_are_read_through_the_qualified_sqlite_driver(tmp_pa
 
 
 def test_the_fusion_grid_and_protocol_are_frozen_values() -> None:
-    assert len(ev._grid()) == 27
-    assert ev.PROTOCOL_PARAMETERS["fusion_grid"] == ev.FUSION_GRID
-    assert "Adopt rule" in ev.spec_document()
+    assert len(ev._grid(PLAN)) == 27
+    assert PLAN.model_dump(mode="json")["fusion_grid"] == PLAN.fusion_grid.model_dump(mode="json")
+    assert "Adopt rule" in ev.spec_document(PLAN)

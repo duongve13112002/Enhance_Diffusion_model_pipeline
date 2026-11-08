@@ -1448,6 +1448,16 @@
   },
   {
     "file": "gemini_reference_smoke.py",
+    "function": "load_reference_run_plan",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Required run plan: bounded artifact bytes, stored JSON depth ceiling, duplicate/non-finite refusal, then complete options validation."
+  },
+  {
+    "file": "gemini_reference_smoke.py",
     "function": "_binding",
     "parser": "loads_bounded",
     "ordinal": 1,
@@ -2141,6 +2151,16 @@
     "reason": "A confirmer's reply is untrusted model output: the length cap (4096 characters) and MAX_REQUEST_JSON_DEPTH bound the parse, the duplicate-key hook rejects an ambiguous object, and any failure is a non-confirmation."
   },
   {
+    "file": "model_text_contract.py",
+    "function": "parse_reply",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_object, parse_constant=_reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Reader reply or stored receipt: configured max_envelope_bytes before parsing, stored JSON depth, duplicate/non-finite refusal and complete binding/coverage validation; no truncation."
+  },
+  {
     "file": "ocr_client.py",
     "function": "_read_error_code",
     "parser": "loads_bounded",
@@ -2385,6 +2405,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Explicit MAX_STORED_JSON_DEPTH guard before parsing role snapshots, enhancement replies or original ledger evidence."
+  },
+  {
+    "file": "prompt_enhancement.py",
+    "function": "verify_model_text_reading",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._identity_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Configured role snapshot is already byte-bounded and parsed with the stored JSON depth guard before receipt replay."
   },
   {
     "file": "prompt_enhancement.py",
@@ -3103,6 +3133,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "sam3_parity.py",
+    "function": "_load_plan",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_keys)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit fixture plan: worker frame-byte budget before parsing, stored-artifact depth ceiling, duplicate-key refusal and strict typed fields."
   },
   {
     "file": "sam3_service.py",

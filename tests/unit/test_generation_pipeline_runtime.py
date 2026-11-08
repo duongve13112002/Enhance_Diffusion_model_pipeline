@@ -256,8 +256,12 @@ def test_no_byte_or_character_estimate_budget_remains_in_the_runtime() -> None:
 
     assert not hasattr(runtime_module, "Utf8UpperBoundBudget")
     assert "Utf8UpperBoundBudget" not in runtime_module.__all__
-    source = inspect.getsource(runtime_module)
-    assert ".encode(" not in source and "len(prompt)" not in source
+    # UTF-8 encoding inside SHA bindings is legitimate; token budgeting is still delegated.
+    for name in ("prepare_prompt", "_budget"):
+        method = getattr(runtime_module.ProductionGenerationStages, name, None)
+        if method is not None:
+            method_source = inspect.getsource(method)
+            assert ".encode(" not in method_source and "len(prompt)" not in method_source
 
 
 # --- planning (ES-01, FT-26, FT-27) ----------------------------------------------------------
@@ -320,6 +324,17 @@ async def test_a_ledger_without_a_successful_planner_attempt_fails_closed(
 Outcome = PlannerAttemptOutcome
 LOCAL = ("qwen", "qwen-planner")
 CLAUDE = ("claude-api", "claude-haiku-5-5")
+
+
+@pytest.mark.parametrize("field", ["provider_id", "model_id"])
+@pytest.mark.parametrize("value", [None, ""])
+def test_corrupted_planner_identity_cannot_become_a_string(field, value):
+    ledger = ledger_with_planner()
+    attempt = ledger.planner_attempts[0].model_copy(update={field: value})
+    malformed = ledger.model_copy(update={"planner_attempts": (attempt,)})
+    with pytest.raises(StageFailureError) as raised:
+        runtime_module._planner_identity(malformed)
+    assert raised.value.code == "planner_identity_missing"
 
 
 def produced_ledger(
@@ -1114,11 +1129,12 @@ def test_retrieval_passes_the_job_id_the_cancel_flag_and_never_a_cloud_route(
 
     monkeypatch.setattr(runtime_module, "retrieve_generation_references", retrieve)
     built, _, _ = stages()
-    plan = PlanOutcome(ledger_with_planner(), "keywords", "qwen", "m")  # type: ignore[arg-type]
+    keywords = SimpleNamespace(requested=())  # Labelled empty keyword-set shape.
+    plan = PlanOutcome(ledger_with_planner(), keywords, "qwen", "m")  # type: ignore[arg-type]
     result = built.retrieve(context(), plan, now=NOW, horizon=NOW, generator_max_reference_images=4)
     assert result is outcome and seen["job_id"] == JOB
     assert seen["cloud_route"] is False and seen["generator_max_reference_images"] == 4
-    assert seen["cancelled"]() is False and seen["keyword_set"] == "keywords"
+    assert seen["cancelled"]() is False and seen["keyword_set"] is keywords
     with pytest.raises(StageFailureError):
         built.retrieve(
             context(),

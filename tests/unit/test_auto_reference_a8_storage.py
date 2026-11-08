@@ -287,10 +287,15 @@ async def test_lineage_validation_under_b_and_unrelated_write_impact(
     oracle = Connections(monkeypatch)
     owned = tmp_path / ".tmp" / "tests" / "fixture"
     owned.mkdir(parents=True)
-    h, proposal = await fixture._parent(owned, project_root, monkeypatch)
+    h, proposal = await fixture._parent(
+        owned, project_root, monkeypatch, language_fields=fixture.SIMULATION_FIELDS
+    )
     try:
         result = fixture.fork_reviewed_child(
-            h.composition, fixture._v2(h, proposal), evaluated_at=datetime.now(UTC)
+            h.composition,
+            fixture._v2(h, proposal),
+            evaluated_at=datetime.now(UTC),
+            second_reader=fixture.Judge(),
         )
         fixture._register(h, fixture._decision(h, result.child_job_id, "a8"))
         store = h.runtime.store

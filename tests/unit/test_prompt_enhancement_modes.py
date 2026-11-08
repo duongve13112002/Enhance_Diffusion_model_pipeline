@@ -42,6 +42,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
 from image_correction.vlm_selection import PromptEnhancementSettings
+from tests.support.model_text import clear_reader, fixture_reading_job
 from tests.unit.test_image_generation import client_settings, generated
 from tests.unit.test_image_generation import settings as generation_settings
 
@@ -170,7 +171,9 @@ class Harness:
                 if isinstance(step, BaseException):
                     raise step
                 return SimpleNamespace(
-                    content=step, sha256=hashlib.sha256(step.encode()).hexdigest()
+                    content=step,
+                    sha256=hashlib.sha256(step.encode()).hexdigest(),
+                    model_identity="qwen35-2b",
                 )
 
         @asynccontextmanager
@@ -197,8 +200,10 @@ class Harness:
             project_root=ROOT,
             limits=LIMITS,
             cleanup_timeout_seconds=cleanup_seconds,
+            model_text_reader=clear_reader(),
         )
 
+    @fixture_reading_job
     async def run(
         self,
         original: str = ORIGINAL,

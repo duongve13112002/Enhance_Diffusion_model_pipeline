@@ -1092,6 +1092,16 @@ class GenerationCorrector(Protocol):
 
 
 class GenerationStages(Protocol):
+    async def validate_prompt_reading(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        prompt: PromptOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+    ) -> bool:
+        """Deterministic receipt validation under the stage's configured reader policy."""
+        ...
+
     """The model-facing steps of a job. Production wiring: ``generation_pipeline_runtime``."""
 
     def limits(self, generator_id: str) -> GeneratorLimits: ...
@@ -3429,7 +3439,19 @@ class GenerationPipelineService:
         superseded = False
         try:
             async with self._slots:
-                await self._execute(run, resume)
+                from .model_text_reader import bound_model_text_job
+
+                with bound_model_text_job(
+                    request_id=run.job_id,
+                    request_sha256=hashlib.sha256(
+                        run.submission.prompt.encode("utf-8")
+                    ).hexdigest(),
+                    allow_cloud=run.submission.allow_cloud,
+                    cancelled=run.cancel.is_set,
+                    remaining_seconds=lambda: run.deadline_monotonic - time.monotonic(),
+                    replay=run.resumes > 0,
+                ):
+                    await self._execute(run, resume)
             return
         except _SupersededError:
             superseded = True
@@ -3656,6 +3678,12 @@ class GenerationPipelineService:
             prompt = await self._prepare_prompt(
                 run, plan, trusted, references, send_images, context
             )
+        if prompt.enhanced_prompt is not None:
+            validate_reading = getattr(self._stages, "validate_prompt_reading", None)
+            if not callable(validate_reading) or not await validate_reading(
+                context, plan, prompt, references
+            ):
+                raise StageReviewError("model_text_reading_invalid")
         run.caps.update(prompt.cap_reasons)
         if edit_source is None:
             # Decision 567: memory only. The record below keeps digests of these texts, never text.

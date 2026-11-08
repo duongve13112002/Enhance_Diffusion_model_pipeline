@@ -17,10 +17,10 @@ Attempt 2 of R3-A3 replaces the attempt-1 limit L1 ("no plan synthesis"):
   caps the job at NEEDS_REVIEW with the placement code as the recorded detail.
 * **T3, system-composed instructions.** A reference-carrying edit's instruction is a
   system template naming the keyword's subject (the ENTITY text; A2 has no curator
-  display name), and the subject must be a letters-only noun phrase. Every other text
-  that reaches the editor prompt is checked for numerals, number words, ordinals, Roman
-  numerals and image or position deixis; any doubt keeps every reference out of the
-  call (``prompt_names_image``). Image indices come only from the A1 compiler.
+  display name). Structural subject grammar grants no semantic authority. Reader 2
+  reads every model-authored plan field against the actual ordered image roster;
+  missing, incomplete or unbound evidence keeps every reference out of the call
+  (``prompt_names_image``). Image indices come only from the A1 compiler.
 
 Fail-closed invariant (an allowlist): synthesis runs only for a keyword whose ENTITY and
 transitive dependents are all SATISFIED, none NEGATIVE, in an EDIT or UNCHANGED plan,
@@ -74,6 +74,19 @@ from image_correction.auto_reference_safety import free_text_is_safe, subject_is
 from image_correction.contracts import CorrectionPolicy
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.knowledge_auto_bundles import AutoReferenceBundle
+from image_correction.model_text_contract import (
+    FieldWriter,
+    ModelTextField,
+    PlanTextReading,
+    WriterIdentity,
+    verify_receipt,
+)
+from image_correction.model_text_reader import (
+    MODEL_TEXT_TEMPLATE_SHA256,
+    ModelTextReader,
+    ModelTextReadingError,
+    current_model_text_session,
+)
 from image_correction.observation_audit import (
     _DEFAULT_PRESERVE,
     EditProposal,
@@ -97,6 +110,7 @@ from image_correction.qwen_client import (
     QwenClientError,
     QwenValidatedResult,
 )
+from image_correction.reader_judges import ReaderIdentity
 from image_correction.reference_prompt_compiler import _subject_noun, reference_subject
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_reconciliation import (
@@ -256,6 +270,7 @@ class PlacementSupport:
     original_prompt: str
     owner_run_id: str
     max_extra_calls: int | None
+    writer_provider_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,6 +316,7 @@ class PlannedReferences:
     placement_replies: tuple[OwnedRawResponse, ...] = ()
     placement_proposal: PlacementProposalEvidence | None = None
     placement_prompt: RenderedVlmPrompt | None = None
+    model_text_reading: PlanTextReading | None = None
 
 
 @dataclass(slots=True)
@@ -357,6 +373,10 @@ def plan_reference_edits(
     has_editor_entries: Callable[[str], bool],
     placement: PlacementSupport | None,
     cancelled: Callable[[], bool] = lambda: False,
+    model_text_reader: ModelTextReader | None = None,
+    model_writer: ReaderIdentity | None = None,
+    reference_roster: tuple[str, ...] = (),
+    model_contributors: tuple[ReaderIdentity, ...] = (),
 ) -> PlannedReferences:
     """Decide every keyword (D13 revised), synthesize edits and compose instructions."""
 
@@ -426,6 +446,74 @@ def plan_reference_edits(
             if item.decision == "reference_edit":
                 item.refuse("prompt_names_image")
         final_plan, record = plan, None
+    reading: PlanTextReading | None = None
+    if any(item.decision == "reference_edit" for item in intents):
+        reading_plan = (
+            final_plan
+            if proposal is None
+            else PlacementPlanData.validate_payload(
+                proposal.candidate_plan_payload, context=context
+            )
+        )
+        owners: dict[str, list[str]] = {}
+        for item in intents:
+            if item.decision == "reference_edit":
+                for edit_id in item.edit_ids:
+                    owners.setdefault(edit_id, []).append(item.keyword.candidate.requirement_id)
+        try:
+            if model_text_reader is None or model_writer is None:
+                raise ModelTextReadingError("model_text_reader_unavailable")
+            contributors = list(model_contributors)
+            if replies:
+                if placement is None or not placement.writer_provider_id:
+                    raise ModelTextReadingError("model_text_writer_unverified")
+                for reply in replies:
+                    if not reply.model_identity:
+                        raise ModelTextReadingError("model_text_writer_unverified")
+                    contributors.append(
+                        ReaderIdentity(placement.writer_provider_id, reply.model_identity)
+                    )
+            contributors = list(
+                dict.fromkeys(item for item in contributors if item != model_writer)
+            )
+            fields = _plan_text_fields(reading_plan, owners, model_writer)
+            fields = tuple(
+                ModelTextField(item.path, item.text, item.writer, (), tuple(contributors))
+                for item in fields
+            )
+            receipt = model_text_reader.read(fields, reference_roster)
+            session = current_model_text_session()
+            session.require_active()
+            reading = PlanTextReading(
+                receipt=receipt,
+                settings=model_text_reader.settings,
+                plan_sha256=canonical_sha256(reading_plan.model_dump(mode="json")),
+                max_envelope_bytes=model_text_reader.max_envelope_bytes,
+                roster=reference_roster,
+                allow_cloud=session.allow_cloud,
+                writers=tuple(
+                    FieldWriter(
+                        path=item.path,
+                        provider_id=item.writer.provider_id,
+                        model_id=item.writer.model_id,
+                        additional_writers=tuple(
+                            WriterIdentity(provider_id=author.provider_id, model_id=author.model_id)
+                            for author in item.additional_writers
+                        ),
+                    )
+                    for item in fields
+                ),
+            )
+        except (ModelTextReadingError, ValueError) as error:
+            for item in intents:
+                if item.decision == "reference_edit":
+                    item.refuse(
+                        "prompt_names_image",
+                        error.code
+                        if isinstance(error, ModelTextReadingError)
+                        else "model_text_reading_invalid",
+                    )
+            final_plan, record, proposal = plan, None, None
     return PlannedReferences(
         outcomes=tuple(_outcome(item) for item in intents),
         plan=final_plan,
@@ -433,6 +521,7 @@ def plan_reference_edits(
         placement_replies=tuple(replies),
         placement_proposal=proposal,
         placement_prompt=placement_prompt,
+        model_text_reading=reading,
     )
 
 
@@ -1108,6 +1197,109 @@ def _plan_texts_safe(
     return all(free_text_is_safe(text) for text in texts)
 
 
+def _plan_text_fields(
+    plan: AuditPlan | PlacementPlanData,
+    owners: Mapping[str, Sequence[str]],
+    writer: ReaderIdentity,
+) -> tuple[ModelTextField, ...]:
+    """Enumerate variable text; exact application-owned templates remain protocol-bound."""
+    texts: list[tuple[str, str]] = []
+    for index, item in enumerate(plan.requirements):
+        texts.extend(
+            (
+                (f"requirements[{index}].text", item.text),
+                (f"requirements[{index}].evidence", item.evidence),
+            )
+        )
+    for index, entity in enumerate(plan.entities):
+        texts.append((f"entities[{index}].description", entity.description))
+    for index, decision in enumerate(plan.knowledge_decisions):
+        texts.append((f"knowledge_decisions[{index}].reason", decision.reason))
+    for index, edit in enumerate(plan.edits):
+        if edit.id in owners:
+            ids = owners[edit.id]
+            subject = keyword_subject(plan, ids[0]) if len(ids) == 1 else None
+            if (
+                subject is None
+                or edit.operation not in INSTRUCTION_TEMPLATES
+                or edit.change_instruction != instruction_for(edit.operation, subject)
+            ):
+                raise ValueError("reference instruction is not its exact system template")
+            texts.append((f"edits[{index}].subject", subject))
+        else:
+            texts.append((f"edits[{index}].change_instruction", edit.change_instruction))
+        texts.extend(
+            (f"edits[{index}].preserve_content[{j}]", text)
+            for j, text in enumerate(edit.preserve_content)
+            if text != _DEFAULT_PRESERVE
+        )
+    for index, region in enumerate(plan.regions):
+        texts.extend(
+            (f"regions[{index}].purpose.variable[{j}]", text)
+            for j, text in enumerate(_purpose_variables(region.purpose))
+        )
+        if region.sam_text is not None:
+            texts.append((f"regions[{index}].sam_text", region.sam_text))
+        texts.extend(
+            (f"regions[{index}].target_quotes[{j}]", text)
+            for j, text in enumerate(region.target_quotes or ())
+        )
+    for index, retrieval in enumerate(plan.retrieval_requests):
+        texts.extend(
+            (
+                (f"retrieval_requests[{index}].query", retrieval.query),
+                (f"retrieval_requests[{index}].reason", retrieval.reason),
+            )
+        )
+    texts.extend(
+        (f"open_questions[{index}]", text) for index, text in enumerate(plan.open_questions)
+    )
+    texts.append(("coverage_notes", plan.coverage_notes))
+    return tuple(ModelTextField(path, text, writer, ()) for path, text in texts)
+
+
+def _verify_plan_reading(
+    proof: PlanTextReading | None,
+    plan: AuditPlan | PlacementPlanData,
+    owners: Mapping[str, Sequence[str]],
+) -> bool:
+    """Integrity replay within the caller's already profile-bound evidence; zero model calls."""
+    if (
+        proof is None
+        or not proof.writers
+        or proof.plan_sha256 != canonical_sha256(plan.model_dump(mode="json"))
+    ):
+        return False
+    writers = {item.path: ReaderIdentity(item.provider_id, item.model_id) for item in proof.writers}
+    fields = _plan_text_fields(plan, owners, next(iter(writers.values())))
+    if tuple(writers) != tuple(item.path for item in fields) or len(writers) != len(proof.writers):
+        return False
+    fields = tuple(
+        ModelTextField(
+            item.path,
+            item.text,
+            writers[item.path],
+            (),
+            tuple(
+                ReaderIdentity(author.provider_id, author.model_id)
+                for author in record.additional_writers
+            ),
+        )
+        for item, record in zip(fields, proof.writers, strict=True)
+    )
+    return verify_receipt(
+        proof.receipt,
+        fields=fields,
+        roster=proof.roster,
+        settings=proof.settings,
+        reader=ReaderIdentity(proof.receipt.reader_provider_id, proof.receipt.reader_model_id),
+        request_sha256=proof.receipt.request_sha256,
+        template_sha256=MODEL_TEXT_TEMPLATE_SHA256,
+        allow_cloud=proof.allow_cloud,
+        max_envelope_bytes=proof.max_envelope_bytes,
+    )
+
+
 def _purpose_variables(purpose: str) -> tuple[str, ...]:
     """The variable parts of a recognized system region purpose, else the whole text."""
 
@@ -1298,6 +1490,8 @@ def verify_auto_plan(evidence: AutoReferenceEvidence, plan: AuditPlan | Placemen
             owners.setdefault(edit_id, []).append(keyword.requirement_id)
     if owners and not _plan_texts_safe(plan, owners):
         raise ValueError("a reference edit instruction or plan text is not system-safe")
+    if owners and not _verify_plan_reading(evidence.model_text_reading, plan, owners):
+        raise ValueError("reference plan has no complete model-text reading")
     return base
 
 

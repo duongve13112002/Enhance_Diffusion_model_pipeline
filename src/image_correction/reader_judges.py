@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from image_correction.audit_provider_clients import READER_CALL_KIND
 from image_correction.auto_reference_negation_judge import (
@@ -35,13 +35,17 @@ from image_correction.auto_reference_negation_judge import (
     NegationJudgeReply,
     qwen_negation_judge,
 )
-from image_correction.generation_reference_verification import (
-    ReferenceVerifierError,
-    ReferenceVerifyCallable,
-    VerifierReply,
-)
+
+if TYPE_CHECKING:
+    from image_correction.config import ImageReaderSettings, ResolvedRuntimeSettings
+    from image_correction.generation_reference_verification import ReferenceVerifyCallable
+    from image_correction.requirement_ledger import RequirementLedger
 from image_correction.qwen_client import OwnedRawResponse, QwenClientError
-from image_correction.verification_contracts import VerificationRelation, verification_relation
+from image_correction.verification_contracts import (
+    VerificationRelation,
+    provider_lineage_identity,
+    verification_relation,
+)
 from image_correction.vlm_prompts import RenderedVlmPrompt
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 
@@ -52,11 +56,32 @@ READER_REPLY_MISSING: Final = "reader_reply_missing"
 READER_IMAGES_UNSUPPORTED: Final = "reader_images_unsupported"
 _SHA256: Final = re.compile(r"^[0-9a-f]{64}$")
 
-# The request's own cloud veto: ``None`` is "not stated" (the profile policy decides), ``False``
-# forbids a cloud reader call inside the binding. It can only withdraw, never grant.
+# A cloud reader requires an explicitly bound request policy; absent/False grants no call.
 READER_REQUEST_ALLOW_CLOUD: ContextVar[bool | None] = ContextVar(
     "reader_request_allow_cloud", default=None
 )
+
+
+def configured_reader_identity(
+    resolved: ResolvedRuntimeSettings, settings: ImageReaderSettings
+) -> ReaderIdentity:
+    """Resolve durable reader identity from current profile data without opening a client."""
+    if settings.mode != "judge":
+        raise ValueError("an off reader grants no durable model-text authority")
+    runtime = resolved.settings
+    if settings.provider_id == PROVIDER_LOCAL:
+        if runtime.vlm is None:
+            raise ValueError("the local reader has no configured VLM")
+        return ReaderIdentity(PROVIDER_LOCAL, runtime.vlm.descriptor(settings.role).model_id)
+    if settings.provider_id == PROVIDER_CLAUDE:
+        if runtime.claude is None or not runtime.claude.enabled:
+            raise ValueError("the Claude reader has no enabled profile")
+        return ReaderIdentity(PROVIDER_CLAUDE, runtime.claude.model_id)
+    if settings.provider_id == PROVIDER_GEMINI:
+        if runtime.gemini_vlm is None or not runtime.gemini_vlm.enabled:
+            raise ValueError("the Gemini reader has no enabled profile")
+        return ReaderIdentity(PROVIDER_GEMINI, runtime.gemini_vlm.model)
+    raise ValueError("the reader provider has no identity resolver")
 
 
 @contextmanager
@@ -76,6 +101,46 @@ class ReaderIdentity:
 
     provider_id: str
     model_id: str
+
+
+def ledger_model_authors(ledger: RequirementLedger) -> tuple[ReaderIdentity, ...] | None:
+    """Actual ledger-producing attempts, not every configured planner or the last failed route."""
+    from image_correction.requirement_ledger import ExtractionMethod, PlannerAttemptOutcome
+
+    authored = tuple(
+        item
+        for item in ledger.requirements
+        if item.source.extraction_method is not ExtractionMethod.STRUCTURED
+    )
+    if not authored:
+        return ()
+    if any(not item.source.provider_id for item in authored):
+        return None
+    try:
+        producers = {
+            provider_lineage_identity(item.source.provider_id)
+            for item in authored
+            if item.source.provider_id is not None
+        }
+    except ValueError:
+        return None
+    authors_list = []
+    for attempt in ledger.planner_attempts:
+        if attempt.outcome not in {
+            PlannerAttemptOutcome.SUCCEEDED,
+            PlannerAttemptOutcome.INCOMPLETE_COVERAGE,
+        }:
+            continue
+        if not attempt.provider_id or not attempt.model_id:
+            return None
+        try:
+            if provider_lineage_identity(attempt.provider_id) not in producers:
+                continue
+        except ValueError:
+            return None
+        authors_list.append(ReaderIdentity(attempt.provider_id, attempt.model_id))
+    authors = tuple(dict.fromkeys(authors_list))
+    return authors if len(producers) <= 1 and len(authors) == 1 else None
 
 
 def planner_identities(
@@ -184,7 +249,7 @@ def _cloud_negation_judge(
         response_schema: Mapping[str, Any],
         timeout_seconds: float,
     ) -> NegationJudgeReply:
-        if profile_allow_cloud is not True or READER_REQUEST_ALLOW_CLOUD.get() is False:
+        if profile_allow_cloud is not True or READER_REQUEST_ALLOW_CLOUD.get() is not True:
             raise NegationJudgeError(READER_CLOUD_NOT_ALLOWED)
         digest = _request_digest(response_schema)
         if digest is None:
@@ -225,7 +290,12 @@ def _cloud_negation_judge(
             raise NegationJudgeError(READER_REPLY_MISSING)
         raw = raws[-1]
         # The reply's own text is re-serialised only by the provider; the digest is the client's.
-        return NegationJudgeReply(content=raw.content, sha256=raw.sha256, model=raw.model)
+        return NegationJudgeReply(
+            content=raw.content,
+            sha256=raw.sha256,
+            model=raw.model,
+            model_identity=raw.model_identity,
+        )
 
     return judge
 
@@ -241,6 +311,10 @@ def reader_as_verifier(
     copy of the reply schema. Text only: an image is refused, never dropped. ``None`` in, ``None``
     out (no reader configured: the judge reports it unavailable).
     """
+    from image_correction.generation_reference_verification import (
+        ReferenceVerifierError,
+        VerifierReply,
+    )
 
     if judge is None:
         return None

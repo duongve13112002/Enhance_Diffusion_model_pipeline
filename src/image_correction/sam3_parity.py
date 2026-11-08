@@ -1,6 +1,6 @@
 """Bounded cached-versus-uncached SAM 3 live parity evidence.
 
-Binary masks pass at IoU >= 0.999. PNG hash equality remains diagnostic because
+Binary masks use the fixture plan's IoU threshold. PNG hash equality remains diagnostic because
 numerically equivalent cached and uncached BF16 paths may move a small boundary.
 """
 
@@ -12,7 +12,6 @@ import binascii
 import hashlib
 import io
 import json
-import math
 import os
 import sys
 import time
@@ -20,9 +19,20 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Protocol, TypedDict
+from typing import Any, Literal, Protocol, Self, TypedDict
 
 from PIL import Image, ImageOps
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
+
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 from .config import ResolvedRuntimeSettings, load_runtime_settings
 from .masking import validate_mask_png
@@ -31,13 +41,52 @@ from .resources import TorchPrecisionError, initialize_owned_torch_precision
 from .sam3_adapter import Sam3Adapter, Sam3AdapterConfig, sam3_adapter_config_from_settings
 from .sam3_contracts import SamQuery, SamRequest, SamResponse, SamWorkItem
 
-SCORE_ABSOLUTE_TOLERANCE = 1e-5
-MASK_IOU_MINIMUM = 0.999
 EVIDENCE_FILENAME = "sam3-cached-uncached-parity.json"
 
 
 class Sam3ParityError(RuntimeError):
     """A redacted parity-harness failure."""
+
+
+class ParityFixturePlan(BaseModel):
+    """Explicit image/query identities, input budget and comparison choices."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    schema_version: Literal["sam3-parity-fixture/1"]
+    case_id: StrictStr = Field(min_length=1)
+    image_path: StrictStr = Field(min_length=1)
+    image_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    queries: tuple[SamQuery, ...] = Field(min_length=1)
+    max_image_pixels: StrictInt = Field(gt=0)
+    score_absolute_tolerance: StrictFloat = Field(ge=0, allow_inf_nan=False)
+    mask_iou_minimum: StrictFloat = Field(ge=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_queries_and_probability(self) -> Self:
+        if len({query.query_id for query in self.queries}) != len(self.queries):
+            raise ValueError("parity query IDs must be unique")
+        if self.mask_iou_minimum > 1:
+            # Mathematical domain of intersection-over-union, not a deployment ceiling.
+            raise ValueError("mask IoU threshold must be a probability")
+        return self
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    document: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in document:
+            raise Sam3ParityError("parity plan contains duplicate JSON keys")
+        document[key] = value
+    return document
+
+
+def _load_plan(path: Path, max_bytes: int) -> tuple[ParityFixturePlan, str]:
+    with path.open("rb") as handle:
+        raw = handle.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise Sam3ParityError("parity plan exceeds the configured input frame bound")
+    document = loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_keys)
+    return ParityFixturePlan.model_validate(document), hashlib.sha256(raw).hexdigest()
 
 
 class Sam3ParityAdapter(Protocol):
@@ -90,22 +139,20 @@ def run_sam3_parity(
     output_directory: str | Path,
     adapter_factory: AdapterFactory = Sam3Adapter,
     clock: Callable[[], float] = time.perf_counter,
-    score_tolerance: float = SCORE_ABSOLUTE_TOLERANCE,
 ) -> Sam3ParityResult:
     """Run cached then uncached inference and write redacted comparison evidence."""
 
     segmentation = resolved.settings.segmentation
     if segmentation is None or segmentation.deployment_mode != "managed_local":
         raise Sam3ParityError("SAM 3 parity requires a managed local profile")
-    # The caller chooses the tolerance (no source ceiling, decision 315); the evidence records it.
-    if not math.isfinite(score_tolerance) or score_tolerance < 0:
-        raise ValueError("SAM 3 parity score tolerance must be finite and not negative")
+    if segmentation.worker_max_frame_bytes is None:
+        raise Sam3ParityError("SAM 3 parity needs the configured worker_max_frame_bytes plan bound")
     initialize_owned_torch_precision((segmentation.allow_tf32,), "sam3_parity")
     try:
         fixture_path = resolve_project_path(
             resolved.project_paths.root,
             fixture,
-            approved_directories={"runs"},
+            approved_directories={"configs", "runs"},
             require_exists=True,
         )
         output = resolve_project_path(
@@ -115,17 +162,27 @@ def run_sam3_parity(
         )
     except ProjectPathError as error:
         raise Sam3ParityError(
-            "SAM 3 parity paths must remain under the project runs root"
+            "SAM 3 parity plan/output paths must remain under their project directories"
         ) from error
     if not fixture_path.is_file():
-        raise Sam3ParityError("SAM 3 parity fixture must be one project-local image file")
-    if fixture_path.name != "mugs-edge-multi.png":
-        raise Sam3ParityError("SAM 3 parity requires the mugs-edge-multi fixture")
+        raise Sam3ParityError("SAM 3 parity fixture must be one project-local plan file")
+    fixture_plan, fixture_plan_sha256 = _load_plan(
+        fixture_path, segmentation.worker_max_frame_bytes
+    )
+    image_path = resolve_project_path(
+        resolved.project_paths.root,
+        fixture_plan.image_path,
+        approved_directories={"runs"},
+        require_exists=True,
+    )
+    item = _load_fixture(
+        image_path,
+        segmentation.end_to_end_deadline_seconds,
+        segmentation.max_image_bytes,
+        fixture_plan,
+    )
     output.mkdir(parents=True, exist_ok=True)
     evidence_path = output / EVIDENCE_FILENAME
-    item = _load_fixture(
-        fixture_path, segmentation.end_to_end_deadline_seconds, segmentation.max_image_bytes
-    )
     base_config = sam3_adapter_config_from_settings(resolved)
     cached_config = replace(base_config, reuse_vision_features=True)
     uncached_config = replace(base_config, reuse_vision_features=False)
@@ -139,13 +196,14 @@ def run_sam3_parity(
         _write_evidence(
             evidence_path,
             {
-                "schema_version": "0.1",
+                "schema_version": "0.2",
                 "evidence_type": "gpu_live",
                 "test": "sam3_cached_uncached_parity",
                 "passed": False,
                 "failure_type": type(error).__name__,
                 "fixture_sha256": item.request.image_sha256,
-                "fixture_case": "mugs-edge-multi",
+                "fixture_case": fixture_plan.case_id,
+                "fixture_plan_sha256": fixture_plan_sha256,
                 "source_persisted": False,
                 "raw_payload_persisted": False,
                 "network_allowed": False,
@@ -162,9 +220,11 @@ def run_sam3_parity(
     minimum_iou = min((metric["binary_iou"] for metric in mask_metrics), default=None)
     cached_summary = _response_summary(item, cached.response)
     uncached_summary = _response_summary(item, uncached.response)
-    differences = _compare_summaries(cached_summary, uncached_summary, score_tolerance)
+    differences = _compare_summaries(
+        cached_summary, uncached_summary, fixture_plan.score_absolute_tolerance
+    )
     for metric in mask_metrics:
-        if metric["binary_iou"] < MASK_IOU_MINIMUM:
+        if metric["binary_iou"] < fixture_plan.mask_iou_minimum:
             differences.append(
                 f"query[{metric['query_index']}].candidate[{metric['candidate_index']}].mask_iou"
             )
@@ -172,20 +232,21 @@ def run_sam3_parity(
         differences.append("provenance")
     passed = not differences and cached.unloaded and uncached.unloaded
     evidence = {
-        "schema_version": "0.1",
+        "schema_version": "0.2",
         "evidence_type": "gpu_live",
         "test": "sam3_cached_uncached_parity",
         "passed": passed,
         "profile": resolved.settings.profile,
         "fixture_sha256": item.request.image_sha256,
-        "fixture_case": "mugs-edge-multi",
+        "fixture_case": fixture_plan.case_id,
+        "fixture_plan_sha256": fixture_plan_sha256,
         "image_size": [item.request.image_width, item.request.image_height],
         "query_texts": [query.text for query in item.request.queries],
         "comparison": {
             "exact_fields": ["status", "candidate_count", "box_xyxy"],
-            "score_absolute_tolerance": score_tolerance,
+            "score_absolute_tolerance": fixture_plan.score_absolute_tolerance,
             "mask_hash_equality_is_diagnostic_only": True,
-            "mask_iou_minimum": MASK_IOU_MINIMUM,
+            "mask_iou_minimum": fixture_plan.mask_iou_minimum,
             "minimum_binary_iou": minimum_iou,
             "changed_pixel_count": sum(
                 int(metric["changed_pixel_count"]) for metric in mask_metrics
@@ -256,15 +317,22 @@ def _run_mode(
     return _ModeResult(response=response, elapsed_seconds=elapsed, unloaded=unloaded)
 
 
-def _load_fixture(path: Path, timeout_seconds: float, max_image_bytes: int) -> SamWorkItem:
+def _load_fixture(
+    path: Path, timeout_seconds: float, max_image_bytes: int, plan: ParityFixturePlan
+) -> SamWorkItem:
     try:
-        data = path.read_bytes()
+        with path.open("rb") as handle:
+            data = handle.read(max_image_bytes + 1)
     except OSError as error:
         raise Sam3ParityError("SAM 3 parity fixture could not be read") from error
     if not 0 < len(data) <= max_image_bytes:
         raise Sam3ParityError("SAM 3 parity fixture exceeds its configured bound")
+    if hashlib.sha256(data).hexdigest() != plan.image_sha256:
+        raise Sam3ParityError("SAM 3 parity fixture digest differs from its plan")
     try:
         with Image.open(io.BytesIO(data)) as opened:
+            if opened.width * opened.height > plan.max_image_pixels:
+                raise Sam3ParityError("SAM 3 parity fixture exceeds its configured pixel bound")
             opened.load()
             width, height = ImageOps.exif_transpose(opened).size
     except (OSError, ValueError) as error:
@@ -275,10 +343,7 @@ def _load_fixture(path: Path, timeout_seconds: float, max_image_bytes: int) -> S
         image_sha256=hashlib.sha256(data).hexdigest(),
         image_width=width,
         image_height=height,
-        queries=(
-            SamQuery(query_id="red-ceramic-mug", text="red ceramic mug", selection="all"),
-            SamQuery(query_id="blue-bowl", text="blue bowl", selection="all"),
-        ),
+        queries=plan.queries,
         timeout_seconds=timeout_seconds,
     )
     return SamWorkItem(request=request, image_bytes=data)
@@ -454,7 +519,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Compare cached and uncached SAM 3 inference.")
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--fixture", required=True)
+    parser.add_argument("--fixture", required=True, help="project-local parity fixture plan JSON")
     parser.add_argument("--output-dir", required=True)
     return parser
 

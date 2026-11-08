@@ -50,6 +50,7 @@ from image_correction.vlm_prompts import (
     VlmPromptError,
     VlmPromptRenderer,
 )
+from tests.support.model_text import clear_reader, fixture_reading_job
 from tests.support.partial_off import without_partial_results
 from tests.unit.test_prompt_enhancement_modes import (
     FOX_ITEMS,
@@ -159,7 +160,9 @@ class GenHarness:
                 if isinstance(step, BaseException):
                     raise step
                 return SimpleNamespace(
-                    content=step, sha256=hashlib.sha256(step.encode()).hexdigest()
+                    content=step,
+                    sha256=hashlib.sha256(step.encode()).hexdigest(),
+                    model_identity="qwen35-2b",
                 )
 
         @asynccontextmanager
@@ -184,8 +187,10 @@ class GenHarness:
             limits=LIMITS,
             cleanup_timeout_seconds=1.0,
             generation=generation_settings(**updates),
+            model_text_reader=clear_reader(),
         )
 
+    @fixture_reading_job
     async def run(
         self,
         original: str = CLEAN,

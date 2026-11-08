@@ -72,6 +72,7 @@ from image_correction.vlm_providers import (
     provider_from_registry,
 )
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.qualification_migration import without_fixture_plan
 from tests.support.vl_binding_history import revert_vl_binding_payload
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_claude_escalation import merged
@@ -434,7 +435,7 @@ PINNED_OVERLAY_SHA256 = {
     # R3-CONFIG-CLEANUP: re-pinned to the bytes with that line, the only difference.
     "claude-haiku-primary-arm": "0bcd0d375798a5130cc4b720d217a653d13fc83aee5536cf52bd0bc617d22bb7",
     "claude-haiku-primary-verifier": (
-        "5af18fb8396c1db29f83d3e09e864356d2036ec908c728a98f4d1da6bee76dee"
+        "efede90f1040ff0c14d453b2b38bf45406dc2d115253ed764d994bc87a9e3319"
     ),
     "route-a-generation": "7faebaf0e777ba12e7d7e1667248436a04e046fd89b1476bde9d7d4720fa00ae",
     "route-a-generation-context": (
@@ -711,6 +712,7 @@ POST_R1_DIGESTS = {
 # pc_r2 864d38362..., linux-h200+arm412 aca3a958...; PRE_UNTRUSTED: arm412 7a855f0e..., base439
 # a5d1ed08..., pc_r1 454a933f..., pc_r2 d9554ec9..., linux-h200+arm412 815474b2.... The test sets
 # the cap back to 8192 (``_revert_decision_540``) and every older pin still reproduces (checked).
+# T-LMF-QUEUE: fixture-plan-only delta proved by test_qualification_profile_migration.
 MERGED_DIGESTS = {
     # Decision 566 (T-VL-EMBED): the dense gate ``knowledge.auto_bundle.min_dense_cosine`` 0.75 ->
     # 0.42 moved all eight alone; the test puts 0.75 back with the binding revert below (digests
@@ -763,18 +765,18 @@ MERGED_DIGESTS = {
     # their own tree, so the eight values below are recomputed on the combined tree with this
     # test's own procedure (dev+bare was 0051bbf9... without the fold leaf and f307d16f... on the
     # fold-risks branch without the hold keys; digest table in tasks/R3_INTEG_1106_TASK.md).
-    "dev+bare": "dfc33b1a9e8c7fa9a82b3a3a39008b84c546013e538def25531c9a43187c1d17",
-    "dev+arm412": "008947d67b85bf5a732e6530cbbfa46a3ae2b05ff1ee9b1b16e421b18e3c82af",
-    "dev+base439": "2c569cb493c80a1ff120d70d0c6d7280547b87934b4bc475909c826a0757d5a7",
-    "dev+pc_r1": "2293769dfc12f4c2c04964d8d5578b027f6f8cda56d94a25a0971946e7814f1f",
-    "dev+pc_r2": "1af62cda313aac7f506a2fe9d850e5d65539019d76d86aefe50864ed694ff5a8",
-    "dev+local": "5266f05675fd21e9d166e664b11290de06965a83605cb2a4c31496100a38667b",
+    "dev+bare": "324cc2233cbe3de7bdaee75c7e47dfb4358ba9bfe0758c845194f74476eaa62d",
+    "dev+arm412": "f960b7469cf628daa003c1a063d7f75ed6947b1799706f74c43e39735d04b98b",
+    "dev+base439": "5e0dbccff2c378afe9338796b53bc365366556390fa9a7aed4f5a94a95c9cd20",
+    "dev+pc_r1": "6ae76875e7be3d19ea6715b9400407ca0f192ba24a9a3114fa018e46f1ae6673",
+    "dev+pc_r2": "242a8e632dd349fbd968c77d58c252e2064fb98828e03edfd1a34910e371c6fc",
+    "dev+local": "34560125e1511b8393217d9dc3754d4709c0621ce76611ef5034671ac823bbbe",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "ecaebd05bb1dffe4858e78496b19438342ed31b5732124062ecf448db9236002",
-    "linux-h200+arm412": "1e5511631a8cd4c122d3974c1f52fd09d2748d90faa905af1adf0b336e7a959a",
+    "linux-h200+bare": "741c0e44145e481c25ffa09f59abb1ec1425cc38e7f5bfe0a7eb55c3e6e2b3b3",
+    "linux-h200+arm412": "e13408b73383b5ad2a6aac3a72183592a6bbe4f831d7fe32b3f25c6759fb5a0b",
 }
 # T-FOLD-RISKS (decision 562): the MERGED_DIGESTS before the required ``requirement_planner.
 # edit_fold_check`` leaf, which moved all eight alone; the test deletes the leaf first and the
@@ -918,7 +920,7 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     assert runtime_config_sha256(SimpleNamespace(settings=settings)) == MERGED_DIGESTS[key]
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
-    payload = runtime_settings_identity_payload(settings)
+    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
     # T-FOLD-RISKS (decision 562): the fold check (off) is the very last leaf; deleting it
     # reproduces the pins of the tree before the fold-risks merge.
     planner = payload.get("requirement_planner")

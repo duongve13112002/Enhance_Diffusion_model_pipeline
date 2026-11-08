@@ -60,8 +60,16 @@ from .image_references import (
     image_references_problem,
 )
 from .language_fields import attach_language_record, refuse_ignored_fields
+from .model_text_contract import ModelTextField, ReadingReceipt, verify_receipt
+from .model_text_reader import (
+    ModelTextReader,
+    ModelTextReadingError,
+    current_model_text_session,
+    read_model_text_async,
+)
 from .prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from .qwen_service import SHARED_STARTUP_BUDGET, STARTUP_TIMING
+from .reader_judges import ReaderIdentity
 from .reference_prompt_compiler import prompt_image_indexes
 from .requirement_ledger import (
     LOCAL_PLANNER_PROVIDER_ID,
@@ -527,7 +535,8 @@ def image_index_refusal(
     ``image_reference_invalid`` and recorded as unreliable. ``image_index_unbound`` marks a
     number that names no supplied reference at all (``reference_count`` is how many exist);
     ``contains_image_index`` a number that would collide with the roster. A model that states
-    nothing for a prose reference is accepted as stated (a recorded residual).
+    nothing for a prose reference has supplied no semantic evidence: ``None`` here is only a
+    structural result. Model-written acceptance also requires the complete Reader 2 receipt.
     """
     if references:
         if max_quote_characters is None:
@@ -728,6 +737,9 @@ _ATTEMPT_KEYS: Final = (
     "runtime_revision",
     "rejection_class",
     "image_index_tokens",
+    "model_text_reading",
+    "model_text_writer",
+    "model_text_roster",
 )
 
 
@@ -869,7 +881,7 @@ class GeminiEnhancementClient:
         if not reply.identity_verified:
             # Billed, but a reply that does not prove the profile's model is no evidence.
             raise GeminiEnhancementRefusedError("model_mismatch")
-        return EscalatedRawResponse(reply.content, reply.sha256)
+        return EscalatedRawResponse(reply.content, reply.sha256, provider.model_id)
 
 
 class PromptEnhancer:
@@ -887,6 +899,7 @@ class PromptEnhancer:
         generation: GenerationEnhancementSettings | None = None,
         escalation: ClaudeEscalationController | None = None,
         gemini: GeminiEnhancerRoute | None = None,
+        model_text_reader: ModelTextReader | None = None,
     ) -> None:
         self.settings = PromptEnhancementSettings.model_validate(settings.model_dump())
         on_gemini = self.settings.provider_id == PROVIDER_GEMINI
@@ -900,6 +913,7 @@ class PromptEnhancer:
         ):
             raise ValueError("a Gemini enhancer has no Claude author")
         self._gemini = gemini
+        self._model_text_reader = model_text_reader
         # Decision 236: admitted only when the controller's role switch is on.
         self._escalation = (
             escalation
@@ -960,6 +974,7 @@ class PromptEnhancer:
         generation: GenerationEnhancementSettings | None = None,
         gemini_client_factory: Any = None,
         gemini_secret_loader: Any = None,
+        model_text_reader: ModelTextReader | None = None,
     ) -> PromptEnhancer:
         from contextlib import asynccontextmanager
 
@@ -975,6 +990,15 @@ class PromptEnhancer:
             raise ValueError("VLM enhancement selection is not configured")
         enhancement = selection.enhancement
         planner = resolved.settings.requirement_planner
+        if model_text_reader is None:
+            from .requirement_runtime import configured_model_text_reader
+
+            model_text_reader = configured_model_text_reader(
+                resolved,
+                managed_clients=managed_clients,
+                gemini_client_factory=gemini_client_factory,
+                secret_loader=gemini_secret_loader,
+            )
         limits = (
             None
             if planner is None
@@ -1007,6 +1031,7 @@ class PromptEnhancer:
                 limits=limits,
                 cleanup_timeout_seconds=cleanup,
                 generation=generation,
+                model_text_reader=model_text_reader,
             )
             instance._setup_reason = reason
             return instance
@@ -1059,6 +1084,7 @@ class PromptEnhancer:
                 cleanup_timeout_seconds=cleanup,
                 generation=generation,
                 gemini=GeminiEnhancerRoute(provider, resolved.settings.policy.allow_cloud is True),
+                model_text_reader=model_text_reader,
             )
         try:
             selected = role_settings(resolved, "prompt_enhancer")
@@ -1103,6 +1129,7 @@ class PromptEnhancer:
             cleanup_timeout_seconds=cleanup,
             generation=generation,
             escalation=escalation_controller_from_settings(resolved, "prompt_enhancement"),
+            model_text_reader=model_text_reader,
         )
         instance._managed_clients = clients
         return instance
@@ -1110,6 +1137,57 @@ class PromptEnhancer:
     async def close(self) -> None:
         if self._managed_clients is not None:
             await self._managed_clients.drain_cleanup()
+
+    def verify_model_text_reading(
+        self,
+        *,
+        candidate: str,
+        lineage: Mapping[str, Any],
+        roster: tuple[str, ...],
+        request_sha256: str,
+        allow_cloud: bool,
+        merged_writer: ReaderIdentity | None,
+    ) -> bool:
+        """Recompute a stored enhancement receipt using current configured policy; no calls."""
+        from .model_text_reader import MODEL_TEXT_TEMPLATE_SHA256
+
+        configured = self._model_text_reader
+        if configured is None:
+            return False
+        try:
+            claimed = lineage["model_text_writer"]
+            writer = ReaderIdentity(claimed["provider_id"], claimed["model_id"])
+            if lineage.get("origin") == "merged_vlm":
+                if merged_writer is None or writer != merged_writer:
+                    return False
+            elif lineage.get("origin") == "vlm":
+                identity = loads_bounded(self._identity_json, max_depth=MAX_STORED_JSON_DEPTH)
+                descriptor = identity.get("descriptor", identity.get("configured_descriptor", {}))
+                allowed = {(descriptor.get("provider_id"), descriptor.get("model_id"))}
+                if self._escalation is not None:
+                    allowed.add((self._escalation.provider_id, self._escalation.model_id))
+                if self._gemini is not None:
+                    allowed.add((PROVIDER_GEMINI, self._gemini.provider.model_id))
+                if (writer.provider_id, writer.model_id) not in allowed:
+                    return False
+            else:
+                return False
+            if tuple(lineage["model_text_roster"]) != roster:
+                return False
+            receipt = ReadingReceipt.model_validate(lineage["model_text_reading"])
+            return verify_receipt(
+                receipt,
+                fields=(ModelTextField("enhancer.candidate", candidate, writer, ()),),
+                roster=roster,
+                settings=configured.settings,
+                reader=configured.reader,
+                request_sha256=request_sha256,
+                template_sha256=MODEL_TEXT_TEMPLATE_SHA256,
+                allow_cloud=allow_cloud,
+                max_envelope_bytes=configured.max_envelope_bytes,
+            )
+        except (KeyError, TypeError, ValueError):
+            return False
 
     async def enhance(
         self,
@@ -1129,6 +1207,7 @@ class PromptEnhancer:
         merged_candidate: str | None = None,
         merged_structured_only: bool = True,
         merged_image_references: tuple[EnhancerImageReference, ...] | None = None,
+        merged_writer_identity: ReaderIdentity | None = None,
     ) -> EnhancementResult:
         """Resolve the prompt to generate from; a failure is a recorded plain-prompt fallback.
 
@@ -1205,6 +1284,11 @@ class PromptEnhancer:
             }
 
         def result(reason: str, prompt: str | None = None) -> EnhancementResult:
+            if prompt is not None and "model_text_reading" in lineage:
+                try:
+                    current_model_text_session().require_active()
+                except ModelTextReadingError as error:
+                    reason, prompt = error.code, None
             lineage["reason"] = reason
             if prompt is not None:
                 lineage["enhancement_status"] = "accepted"
@@ -1212,6 +1296,9 @@ class PromptEnhancer:
             else:
                 # A fallback never keeps evidence of an accepted candidate.
                 lineage["verified"] = False
+                lineage.pop("model_text_reading", None)
+                lineage.pop("model_text_writer", None)
+                lineage.pop("model_text_roster", None)
                 if generation is not None:
                     lineage["added_details"] = []
                     for key in ("composed_prompt_refusal", "roster_over_budget"):
@@ -1321,6 +1408,8 @@ class PromptEnhancer:
             "reference_count": len(supplied_references),
             "compose": compose,
             "image_references": merged_image_references or (),
+            "reference_roster": tuple(item.sha256 for item in supplied_references),
+            "model_writer": merged_writer_identity,
         }
         # Decision 236. Lineage top level always describes the attempt whose result is
         # returned (the local one when every attempt failed); ``escalation`` keeps the other.
@@ -1693,6 +1782,8 @@ class PromptEnhancer:
         references: Sequence[InlineImageAttachment],
         reference_count: int,
         compose: Callable[[str], str] | None,
+        reference_roster: tuple[str, ...],
+        model_writer: ReaderIdentity | None,
         image_references: tuple[EnhancerImageReference, ...] = (),
         timing: dict[str, Any] | None = None,
         structured_only: bool = False,
@@ -1734,11 +1825,19 @@ class PromptEnhancer:
             )
             candidate = output.prompt
             image_references = output.image_references
+            actual_model = getattr(raw, "model_identity", None)
+            if (
+                actual_model != lineage.get("enhancer_model_id")
+                or not actual_model
+                or not isinstance(lineage.get("enhancer_provider_id"), str)
+                or not lineage["enhancer_provider_id"]
+            ):
+                return None, "candidate_writer_identity_unverified"
+            model_writer = ReaderIdentity(str(lineage["enhancer_provider_id"]), actual_model)
             lineage["candidate_prompt_sha256"] = hashlib.sha256(candidate.encode()).hexdigest()
         if generation is not None:
-            # Before any ledger call: the code roster is the only source of index tokens. The
-            # numbers the model stated for this candidate are machine-checked, never read from
-            # words.
+            # Wire claims and invisible controls can refuse before spending a reading call.
+            # An empty structural claim still needs Reader 2 before any acceptance below.
             assert self._limits is not None
             refusal = image_index_refusal(
                 candidate,
@@ -1752,6 +1851,33 @@ class PromptEnhancer:
                     stated_image_indexes(candidate, image_references)
                 )
                 return None, refusal
+        if lineage["origin"] in {"vlm", "merged_vlm"}:
+            if self._model_text_reader is None or model_writer is None:
+                return None, "model_text_reader_unavailable"
+            try:
+                receipt = await read_model_text_async(
+                    self._model_text_reader,
+                    (
+                        ModelTextField(
+                            "enhancer.candidate",
+                            candidate,
+                            model_writer,
+                            tuple(item.index for item in image_references),
+                        ),
+                    ),
+                    reference_roster,
+                )
+                current_model_text_session().require_active()
+            except ModelTextReadingError as error:
+                return None, error.code
+            if receipt.fields[0].presence != "absent":
+                return None, "candidate_contains_image_index"
+            lineage["model_text_reading"] = receipt.model_dump(mode="json")
+            lineage["model_text_writer"] = {
+                "provider_id": model_writer.provider_id,
+                "model_id": model_writer.model_id,
+            }
+            lineage["model_text_roster"] = list(reference_roster)
         refusal = self._budget_refusal(budget, candidate, generator_identity, generator_limit)
         if refusal is not None:
             return None, refusal

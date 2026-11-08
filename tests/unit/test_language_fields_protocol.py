@@ -113,6 +113,14 @@ def block(**overrides: Any) -> dict[str, Any]:
             "require_different_model": False,
             "timeout_seconds": 30.0,
         },
+        "model_text_reader": {
+            "mode": "off",
+            "provider_id": "local",
+            "role": "audit",
+            "require_different_model": False,
+            "timeout_seconds": 30.0,
+            "max_calls": 1,
+        },
         "image_reader": {
             "mode": "off",
             "provider_id": "local",

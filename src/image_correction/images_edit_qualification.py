@@ -191,7 +191,11 @@ from .openai_transport_safety import reject_ambient_openai_configuration
 from .outbound_tls import client_verify, resolve_ca_bundle
 from .owned_service_diagnostics import CREDENTIALS_REFUSED, SETUP_REFUSED, startup_failure
 from .process_origin import child_origin_environment
-from .qualification_settings import QualificationCriteria, qualification_from_runtime
+from .qualification_settings import (
+    QualificationCriteria,
+    QualificationFixturePlan,
+    qualification_from_runtime,
+)
 from .qwen_client import validate_base_url
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .r1_cli_manifests import runtime_settings_sha256
@@ -233,26 +237,10 @@ REPORT_TEST = MICRO_BATCH_REPORT_TEST
 IMPLEMENTATION_FILES = MICRO_BATCH_IMPLEMENTATION_FILES
 # Protocol-bound parser limit of this driver's service-info reads.
 MAX_SERVICE_INFO_BYTES = 4 * 1024 * 1024
-MAX_CONCURRENT_ROUNDS = 8
 MAX_SEED = 0x7FFF_FFFF_FFFF_FFFF
 MAX_CPU_SAMPLES = 100_000
 # Protocol-bound probe value: a model name no served endpoint can carry.
 WRONG_MODEL = "images-edit-qualification-wrong-model"
-# Test-fixture geometry, the same centered box the SDXL base qualification uses.
-PARTIAL_MARGIN_DIVISOR = 4
-# Test-fixture geometry of the generated references of the overflow refusal probe. The
-# endpoint refuses that request at the extra image part's header, so the references are
-# kept tiny: the refused tail of the body stays small enough that the loopback server
-# reads it before it closes the connection, and the client receives the 400 response.
-OVERFLOW_REFERENCE_SIDE = 16
-# Test-fixture geometry of the capped listener's geometry refusal probe (R2 WP12-B2d): two
-# uniform references of one and two size multiples in height, both far under the cap.
-GEOMETRY_PROBE_MULTIPLES = ((1, 1), (1, 2))
-# Test-fixture geometry of the capped listener's size-multiple refusal probe (R2 WP12-B2e):
-# one uniform square reference this many pixels narrower than one size multiple, so
-# neither side is a multiple and its area stays under the smallest valid cap (the
-# multiple squared); the cap check, which runs first, therefore never answers it.
-NON_MULTIPLE_PROBE_SHORTFALL_PIXELS = 1
 # Protocol-bound: the capped FLUX.2 Klein listener refuses these before admission with 422.
 _REFERENCE_REFUSAL_STATUS = 422
 # Protocol-bound: only these endpoint refusal codes may enter qualification records.
@@ -301,20 +289,7 @@ _SERVICE_BATCH_OUTCOMES = frozenset(
     }
 )
 _UNRECOGNIZED_BATCH_OUTCOME = "unrecognized_batch_outcome"
-# Test-only probe content (WP12-B2d QA P3-7): the uniform probe references carry geometry
-# only; every probe that uses them is refused, or checked, before any pixel matters.
-# Mid-grey is neither the black nor the white of a mask.
-_UNIFORM_PROBE_FILL = (128, 128, 128)
 _EXTENSION_FIELDS: tuple[ExtensionField, ...] = ("seed", "strength")
-# Test-owned identifiers and cues of the reference case's structured request. Only its
-# projected text is sent, as the ``prompt`` field; none of these is a wire field.
-_REFERENCE_CASE = "images-edit-reference-case"
-_REFERENCE_CASE_ALLOWED = ("color", "lighting", "material")
-_REFERENCE_CASE_FORBIDDEN = ("identity", "new objects", "source layout")
-_REFERENCE_CASE_KEEP = "Keep every part of the source outside the edited area unchanged."
-# Test-owned subject noun of every probe reference (R3-A1); the indexed prompt names each
-# reference by it, with ordinals because the probe references share it.
-_REFERENCE_CASE_SUBJECT = "reference object"
 # Position-indexed projections a reference case can exercise (R3-A1).
 _REFERENCE_PROJECTIONS = frozenset({FLUX_REFERENCE_PROMPT_PROJECTION, QWEN_IMAGE_INDEXED_V1})
 # Served ``capabilities.backend_id`` of each listener backend (protocol-bound names).
@@ -355,6 +330,7 @@ class EndpointProbe:
     poll_seconds: float
     max_response_bytes: int
     max_image_pixels: int
+    fixture_plan: QualificationFixturePlan
     api_key: str = field(repr=False)
     references: tuple[bytes, ...] = ()
     served_reference_limit: int = 0
@@ -678,6 +654,8 @@ def plan_images_edit_qualification(
     listener ``concurrency_mode`` the calling qualification exercises.
     """
 
+    qualification = qualification_from_runtime(resolved)
+    fixture_plan = qualification.fixture_plan
     binding, local = select_served_binding(resolved.settings, route_id)
     assert local.service is not None and local.images_edit is not None
     if local.concurrency_mode != listener_mode:
@@ -688,7 +666,10 @@ def plan_images_edit_qualification(
     if projection is not None and projection not in _REFERENCE_PROJECTIONS:
         raise ImagesEditQualificationError("the binding's reference projection is not exercised")
     paths = resolved.project_paths
-    if type(concurrent_rounds) is not int or not 1 <= concurrent_rounds <= MAX_CONCURRENT_ROUNDS:
+    if (
+        type(concurrent_rounds) is not int
+        or not 1 <= concurrent_rounds <= fixture_plan.max_concurrent_rounds
+    ):
         raise ImagesEditQualificationError("concurrent round count is outside its bound")
     if type(poll_milliseconds) is not int or poll_milliseconds <= 0:
         raise ImagesEditQualificationError("poll interval is outside its bound")
@@ -789,7 +770,9 @@ def plan_images_edit_qualification(
             raise ImagesEditQualificationError("capped listener has no usable size multiple")
         if (
             local.reference_size_policy == "one_size"
-            and local.max_pixels_per_reference < 2 * local.source_size_multiple**2
+            and local.max_pixels_per_reference
+            < max(w * h for w, h in fixture_plan.geometry_probe_multiples)
+            * local.source_size_multiple**2
         ):
             raise ImagesEditQualificationError(
                 "capped listener cannot fit the reference geometry-mismatch probe"
@@ -813,7 +796,9 @@ def plan_images_edit_qualification(
                 )
         side = reference_cap_probe_side(local.max_pixels_per_reference, local.source_size_multiple)
         mismatch_probe_references = (
-            len(GEOMETRY_PROBE_MULTIPLES) if local.reference_size_policy == "one_size" else 1
+            len(fixture_plan.geometry_probe_multiples)
+            if local.reference_size_policy == "one_size"
+            else 1
         )
         if (
             side * side > local.max_image_pixels
@@ -854,6 +839,7 @@ def plan_images_edit_qualification(
         ):
             raise ImagesEditQualificationError("test credential changed during planning")
     probe = EndpointProbe(
+        fixture_plan=fixture_plan,
         base_url=validate_base_url(binding.base_url, allow_remote_endpoint=False),
         model=binding.model,
         source=source,
@@ -896,7 +882,7 @@ def plan_images_edit_qualification(
         probe=probe,
         references=tuple(reference_inputs),
         security_report=security_report,
-        qualification=qualification_from_runtime(resolved),
+        qualification=qualification,
     )
 
 
@@ -1003,17 +989,18 @@ def wire_mask(
     return buffer.getvalue()
 
 
-def overflow_reference() -> bytes:
+def overflow_reference(fixture_plan: QualificationFixturePlan) -> bytes:
     """Return the small generated PNG the reference-overflow refusal sends."""
 
-    return uniform_png(OVERFLOW_REFERENCE_SIDE, OVERFLOW_REFERENCE_SIDE)
+    side = fixture_plan.overflow_reference_side
+    return uniform_png(side, side, fill=fixture_plan.uniform_probe_fill)
 
 
-def uniform_png(width: int, height: int) -> bytes:
+def uniform_png(width: int, height: int, *, fill: tuple[int, int, int]) -> bytes:
     """Return a test-owned uniform PNG; it carries no content, only geometry."""
 
     buffer = io.BytesIO()
-    Image.new("RGB", (width, height), _UNIFORM_PROBE_FILL).save(buffer, format="PNG")
+    Image.new("RGB", (width, height), fill).save(buffer, format="PNG")
     return buffer.getvalue()
 
 
@@ -1049,7 +1036,11 @@ def reference_refusal_probes(
     if probe.listener_reference_size_policy not in ("one_size", "per_reference"):
         raise ImagesEditQualificationError("a capped listener has no reference size policy")
     side = reference_cap_probe_side(cap, multiple)
-    odd = multiple - NON_MULTIPLE_PROBE_SHORTFALL_PIXELS
+    odd = multiple - probe.fixture_plan.non_multiple_probe_shortfall_pixels
+    if odd <= 0 or odd % multiple == 0:
+        raise ImagesEditQualificationError(
+            "configured shortfall does not produce a positive non-multiple probe"
+        )
     probes: tuple[tuple[str, tuple[tuple[int, int], ...]], ...] = (
         ("reference_too_large", ((side, side),)),
         ("reference_size_not_multiple", ((odd, odd),)),
@@ -1060,7 +1051,7 @@ def reference_refusal_probes(
                 "reference_geometry_mismatch",
                 tuple(
                     (width * multiple, height * multiple)
-                    for width, height in GEOMETRY_PROBE_MULTIPLES
+                    for width, height in probe.fixture_plan.geometry_probe_multiples
                 ),
             ),
         )
@@ -1103,13 +1094,20 @@ def mixed_reference_inputs(probe: EndpointProbe) -> tuple[bytes, ...]:
     ):
         return ()
     return tuple(
-        uniform_png(width, height)
+        uniform_png(width, height, fill=probe.fixture_plan.uniform_probe_fill)
         for width, height in mixed_reference_sizes(probe.listener_size_multiple)
     )
 
 
-def partial_box(width: int, height: int) -> tuple[int, int, int, int]:
-    left, top = width // PARTIAL_MARGIN_DIVISOR, height // PARTIAL_MARGIN_DIVISOR
+def partial_box(
+    width: int, height: int, *, fixture_plan: QualificationFixturePlan
+) -> tuple[int, int, int, int]:
+    divisor = fixture_plan.partial_margin_divisor
+    left, top = width // divisor, height // divisor
+    if not (0 < left < width - left < width and 0 < top < height - top < height):
+        raise ImagesEditQualificationError(
+            "configured partial mask needs inside and outside pixels"
+        )
     return left, top, width - left, height - top
 
 
@@ -1184,7 +1182,11 @@ def candidate_metrics(
     if not probe.native_mask:
         metrics = difference_metrics(probe.source, candidate, (0, 0, width, height))
         return {"overall_mae": metrics["overall_mae"]}
-    box = (0, 0, width, height) if full_mask else partial_box(width, height)
+    box = (
+        (0, 0, width, height)
+        if full_mask
+        else partial_box(width, height, fixture_plan=probe.fixture_plan)
+    )
     return difference_metrics(probe.source, candidate, box)
 
 
@@ -2788,49 +2790,52 @@ def reference_case_request(probe: EndpointProbe, capabilities: EditorCapabilitie
     """
 
     width, height = probe.width, probe.height
+    fixture = probe.fixture_plan
     requirement, keep, region, edit = (
-        f"{_REFERENCE_CASE}-{name}" for name in ("requirement", "keep", "region", "edit")
+        f"{fixture.reference_case_id}-{name}" for name in ("requirement", "keep", "region", "edit")
     )
     source = _image_payload(
-        f"{_REFERENCE_CASE}-source", ImageRole.SOURCE, probe.source, width, height
+        f"{fixture.reference_case_id}-source", ImageRole.SOURCE, probe.source, width, height
     )
     references = []
     for index, data in enumerate(probe.references):
         header = read_encoded_image_header(data, max_image_pixels=probe.max_image_pixels)
         references.append(
             EditorReferenceBinding(
-                reference_id=f"{_REFERENCE_CASE}-reference-{index}",
+                reference_id=f"{fixture.reference_case_id}-reference-{index}",
                 image=_image_payload(
-                    f"{_REFERENCE_CASE}-reference-image-{index}",
+                    f"{fixture.reference_case_id}-reference-image-{index}",
                     ImageRole.REFERENCE,
                     data,
                     header.width,
                     header.height,
                 ),
                 role=ReferenceRole.ILLUSTRATION,
-                role_description="An operator reference image that supplies appearance cues.",
+                role_description=fixture.role_description,
                 requirement_ids=(requirement,),
                 edit_ids=(edit,),
                 region_ids=(region,),
-                allowed_transfers=_REFERENCE_CASE_ALLOWED,
-                do_not_transfer=_REFERENCE_CASE_FORBIDDEN,
-                subject=_REFERENCE_CASE_SUBJECT,
+                allowed_transfers=fixture.allowed_transfers,
+                do_not_transfer=fixture.do_not_transfer,
+                subject=fixture.subject,
             )
         )
     native_mask = None
     if probe.native_mask:
-        mask = wire_mask("binary", width, height, partial_box(width, height))
+        mask = wire_mask(
+            "binary", width, height, partial_box(width, height, fixture_plan=probe.fixture_plan)
+        )
         native_mask = NativeMaskBinding(
             image=_image_payload(
-                f"{_REFERENCE_CASE}-mask", ImageRole.NATIVE_MASK, mask, width, height
+                f"{fixture.reference_case_id}-mask", ImageRole.NATIVE_MASK, mask, width, height
             ),
             region_ids=(region,),
             edit_ids=(edit,),
         )
     return EditRequest(
         schema_version="0.2",
-        request_id=_REFERENCE_CASE,
-        plan_id=f"{_REFERENCE_CASE}-plan",
+        request_id=fixture.reference_case_id,
+        plan_id=f"{fixture.reference_case_id}-plan",
         plan_sha256=hashlib.sha256(probe.prompt.encode("utf-8")).hexdigest(),
         source=source,
         requirements=(
@@ -2842,7 +2847,9 @@ def reference_case_request(probe: EndpointProbe, capabilities: EditorCapabilitie
             ),
         ),
         preservation=(
-            PreservationBinding(preservation_id=keep, text=_REFERENCE_CASE_KEEP, mandatory=True),
+            PreservationBinding(
+                preservation_id=keep, text=fixture.preservation_text, mandatory=True
+            ),
         ),
         regions=(
             RegionBinding(
@@ -2851,7 +2858,7 @@ def reference_case_request(probe: EndpointProbe, capabilities: EditorCapabilitie
                 requirement_ids=(requirement,),
                 edit_ids=(edit,),
                 source_sha256=source.descriptor.sha256,
-                description="The area the operator prompt edits.",
+                description=fixture.region_description,
             ),
         ),
         edits=(
@@ -2930,18 +2937,35 @@ def write_exercise_inputs(
         masks = {
             "empty": wire_mask(probe.mask_encoding, width, height, None),
             "full": wire_mask(probe.mask_encoding, width, height, (0, 0, width, height)),
-            "partial": wire_mask(probe.mask_encoding, width, height, partial_box(width, height)),
+            "partial": wire_mask(
+                probe.mask_encoding,
+                width,
+                height,
+                partial_box(width, height, fixture_plan=probe.fixture_plan),
+            ),
             "geometry": wire_mask(
                 probe.mask_encoding,
-                width // 2,
-                height // 2,
-                (0, 0, width // 2, height // 2),
+                width // probe.fixture_plan.invalid_geometry_divisor,
+                height // probe.fixture_plan.invalid_geometry_divisor,
+                (
+                    0,
+                    0,
+                    width // probe.fixture_plan.invalid_geometry_divisor,
+                    height // probe.fixture_plan.invalid_geometry_divisor,
+                ),
             ),
         }
         edit_mask: bytes | None = masks["partial"]
     else:
         # One valid PNG mask part, only to prove an instruction-only route refuses it.
-        masks = {"refused": wire_mask("openai_alpha", width, height, partial_box(width, height))}
+        masks = {
+            "refused": wire_mask(
+                "openai_alpha",
+                width,
+                height,
+                partial_box(width, height, fixture_plan=probe.fixture_plan),
+            )
+        }
         edit_mask = None
     for name, data in masks.items():
         _write_new(output / f"mask-{name}.png", data)
@@ -2969,7 +2993,9 @@ def run_refusals(
     """
 
     width, height = probe.width, probe.height
-    overflow = tuple(overflow_reference() for _ in range(probe.served_reference_limit + 1))
+    overflow = tuple(
+        overflow_reference(probe.fixture_plan) for _ in range(probe.served_reference_limit + 1)
+    )
     refusals: list[tuple[str, dict[str, Any], int, str]] = [
         ("wrong_model", {"mask": edit_mask, "model": WRONG_MODEL}, 400, "model_mismatch"),
     ]
@@ -2983,7 +3009,11 @@ def run_refusals(
     refusals += [
         (
             "size_mismatch",
-            {"mask": edit_mask, "size": f"{width // 2}x{height // 2}"},
+            {
+                "mask": edit_mask,
+                "size": f"{width // probe.fixture_plan.invalid_geometry_divisor}x"
+                f"{height // probe.fixture_plan.invalid_geometry_divisor}",
+            },
             400,
             "size_mismatch",
         ),
@@ -2997,7 +3027,10 @@ def run_refusals(
     probe_sizes: dict[str, tuple[tuple[int, int], ...]] = {}
     for name, sizes in reference_refusal_probes(probe):
         probe_sizes[name] = sizes
-        references = tuple(uniform_png(width, height) for width, height in sizes)
+        references = tuple(
+            uniform_png(width, height, fill=probe.fixture_plan.uniform_probe_fill)
+            for width, height in sizes
+        )
         refusals.append(
             (name, {"mask": edit_mask, "references": references}, _REFERENCE_REFUSAL_STATUS, name)
         )
@@ -4289,7 +4322,9 @@ def run_images_edit_qualification(
         "prompt_sha256": hashlib.sha256(plan.probe.prompt.encode("utf-8")).hexdigest(),
         "seed": plan.probe.seed,
         "strength": plan.probe.strength,
-        "partial_box": list(partial_box(width, height)) if plan.probe.native_mask else None,
+        "partial_box": list(partial_box(width, height, fixture_plan=plan.probe.fixture_plan))
+        if plan.probe.native_mask
+        else None,
         "cases": exercise.cases,
         "rounds": [asdict(item) for item in exercise.rounds],
         "arrival_gaps": gap_summary,

@@ -57,6 +57,12 @@ from image_correction.support_assembly import assemble_correction_pipeline_input
 from image_correction.vlm_prompts import ImageManifestEntry
 from image_correction.vlm_selection import configured_planner_identity
 from tests.support.generation_polarity import required_planner, stated_ledger
+from tests.support.model_text import (
+    FIXTURE_WRITER,
+    configured_clear_reader,
+    enable_fixture_reader,
+    reading_job,
+)
 from tests.unit.auto_reference_doubles import Ref, ScriptedJudge, ScriptedPlacement, build_bundle
 from tests.unit.reviewed_placement_fixtures import placement_fixture, valid_attestation
 from tests.unit.test_auto_reference_client import Service
@@ -111,7 +117,9 @@ async def inherited(tmp_path, project_root, monkeypatch, request):
     data["correction"]["candidate_policy"]["ordered_service_ids"] = ["sdxl-images-edit"]
     data["placement_planning"] = fixture.proposal.placement_settings.model_dump()
     data["placement_semantic_guard"] = fixture.proposal.semantic_guard.model_dump()
-    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(data), project_root)
+    resolved = resolve_runtime_settings(
+        RuntimeSettings.model_validate(enable_fixture_reader(data)), project_root
+    )
     local_root = tmp_path / "project"
     local_root.mkdir()
     resolved = replace(resolved, project_paths=type(resolved.project_paths)(local_root))
@@ -153,25 +161,29 @@ async def inherited(tmp_path, project_root, monkeypatch, request):
         ),
         placement_transport=transport,
         clock=lambda: now,
+        model_text_reader=configured_clear_reader(resolved),
+        placement_writer_provider_id="local",
     )
-    automatic = stage.run(
-        request=request,
-        original=build_prompt_envelope(
-            prompt_id=ledger.original_prompt_id,
-            role=PromptRole.ORIGINAL,
-            raw_content=request.original_prompt,
-            declared_format=PromptFormat.NATURAL_LANGUAGE,
-        ),
-        source=source,
-        explicit_references=False,
-        ledger=ledger,
-        plan=base,
-        context=AuditPlanValidationContext(
-            original_prompt=request.original_prompt, policy=request.policy
-        ),
-    )
+    with reading_job(request.original_prompt, allow_cloud=request.policy.allow_cloud):
+        automatic = stage.run(
+            request=request,
+            model_writer=FIXTURE_WRITER,
+            original=build_prompt_envelope(
+                prompt_id=ledger.original_prompt_id,
+                role=PromptRole.ORIGINAL,
+                raw_content=request.original_prompt,
+                declared_format=PromptFormat.NATURAL_LANGUAGE,
+            ),
+            source=source,
+            explicit_references=False,
+            ledger=ledger,
+            plan=base,
+            context=AuditPlanValidationContext(
+                original_prompt=request.original_prompt, policy=request.policy
+            ),
+        )
     assert automatic.plan is base and automatic.placement_proposal is not None, (
-        automatic.evidence.retrieval_failure
+        automatic.evidence.keywords
     )
     assert len(transport.calls) == 1
     runtime_root = tmp_path / "runtime" / ".tmp" / "tests" / "fixture"

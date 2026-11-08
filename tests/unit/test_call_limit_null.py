@@ -828,7 +828,7 @@ PINNED_FILES: dict[str, str] = {
         "0bcd0d375798a5130cc4b720d217a653d13fc83aee5536cf52bd0bc617d22bb7"
     ),
     "configs/overlays/claude-haiku-primary-verifier.example.yaml": (
-        "5af18fb8396c1db29f83d3e09e864356d2036ec908c728a98f4d1da6bee76dee"
+        "efede90f1040ff0c14d453b2b38bf45406dc2d115253ed764d994bc87a9e3319"
     ),
     # Route-A tip f0deb25f: comment-only change on the day-cap paragraph (no value moved).
     "configs/overlays/route-a-measurement.example.yaml": (
@@ -1537,6 +1537,8 @@ _CAPTURE_LEAF = {
     "correction": {"references": {"judge_max_calls_per_job"}},
 }
 _GRANTED_ROLES = {
+    # T-LMF-QUEUE: replay the old stack without the added plan; pin its value separately below.
+    "qualification": {"fixture_plan"},
     "claude": {
         "escalation": {"primary_vlm_arm": {"granted_roles"}},
         "role_inference": {"sam_concept"},
@@ -1555,6 +1557,14 @@ def test_the_resolved_settings_of_every_shipped_stack_are_unchanged(name: str) -
     dump = settings.model_dump_json(exclude=_GRANTED_ROLES)
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == RESOLVED_STACK_SHA256[name]
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_qualification_fixture_plan_of_every_shipped_stack_is_explicit(name: str) -> None:
+    from tests.support.qualification import TEST_FIXTURE_PLAN
+
+    settings = STACKS[name]()
+    assert settings.qualification.fixture_plan == TEST_FIXTURE_PLAN
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))

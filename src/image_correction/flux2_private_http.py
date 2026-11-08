@@ -115,7 +115,7 @@ from .private_flux_evaluation import (
     load_flux_route_binding,
 )
 from .process_origin import child_origin_refusal
-from .qualification_settings import qualification_from_runtime
+from .qualification_settings import QualificationFixturePlan, qualification_from_runtime
 from .qwen_smoke import _gpu_memory_snapshot
 from .reference_downscale import (
     ReferenceCap,
@@ -149,11 +149,6 @@ REFERENCE_CAP_PROBE_ID = "flux-http-reference-cap-probe"
 MEMORY_BUDGET_CHECK: Literal["enforced", "bypassed_diagnostic"] = "enforced"
 # Deterministic, test-owned reference derivations of the qualification source; they
 # carry no third-party content and exist only to exercise ordered reference transport.
-_REFERENCE_TRANSPOSES = (
-    ("mirror", "FLIP_LEFT_RIGHT"),
-    ("flip", "FLIP_TOP_BOTTOM"),
-    ("rotate", "ROTATE_180"),
-)
 IMPLEMENTATION_FILES = (
     "qualification_settings.py",
     "flux2_image_backend.py",
@@ -542,6 +537,8 @@ IMPLEMENTATION_FILES = (
     "capture_directory_guard.py",
     "reference_judge_providers.py",
     "reader_judges.py",
+    "model_text_contract.py",
+    "model_text_reader.py",
     # Decision 555 (1B): the provider-neutral reference verifier, memory confirmers, concept call.
     "claude_reference_verifier.py",
     "concept_provider_clients.py",
@@ -1062,7 +1059,7 @@ def run_flux_http_qualification(
 ) -> FluxHttpReport:
     """Run two real multipart callers, plus the reference case, against an owned service."""
 
-    qualification_from_runtime(resolved)
+    qualification = qualification_from_runtime(resolved)
     binding = load_flux_route_binding(resolved, route_id)
     route = resolved.settings.editor.services[route_id]
     local = resolved.settings.editor.local_for_route(route_id)
@@ -1154,6 +1151,7 @@ def run_flux_http_qualification(
                 prompt=prompt,
                 seed=seed_a,
                 count=local.reference_hard_limit,
+                fixture_plan=qualification.fixture_plan,
             ),
             local,
         )
@@ -1281,6 +1279,7 @@ def run_flux_http_qualification(
                 route.http_qualification.readiness_poll_milliseconds
             ),
             reference_request=reference_request,
+            fixture_plan=qualification.fixture_plan,
         )
         expected_requests = 2 + (reference_request is not None)
         # The cap probe is refused before admission, so it adds no scheduler request.
@@ -1726,6 +1725,7 @@ def _exercise_http_callers(
     rss_samples: list[int],
     *,
     poll_seconds: float,
+    fixture_plan: QualificationFixturePlan,
     reference_request: _CappedReferenceRequest | None = None,
 ) -> dict[str, Any]:
     config = _client_config(binding, local)
@@ -1759,6 +1759,7 @@ def _exercise_http_callers(
                 reference_request.request,
                 local,
                 local.end_to_end_deadline_seconds,
+                fixture_plan=fixture_plan,
             )
             after_probe = _service_info(binding.base_url, local.end_to_end_deadline_seconds)
             if after_probe["concurrency"] != before_probe["concurrency"]:
@@ -1896,6 +1897,7 @@ def _reference_request(
     prompt: str,
     seed: int,
     count: int,
+    fixture_plan: QualificationFixturePlan,
 ) -> EditRequest:
     """Build one schema 0.2 request with exactly ``count`` ordered synthetic references.
 
@@ -1903,7 +1905,7 @@ def _reference_request(
     (decision 54), which the served Images Edit endpoint would pass for the same request.
     """
 
-    if not 1 <= count <= len(_REFERENCE_TRANSPOSES):
+    if type(count) is not int or not 1 <= count <= len(fixture_plan.reference_variants):
         raise FluxHttpError("FLUX HTTP reference count is outside the exercised bound")
     import io
 
@@ -1916,9 +1918,9 @@ def _reference_request(
     edit_id = template.edits[0].edit_id
     region_id = template.regions[0].region_id
     references = []
-    for index, (label, transpose) in enumerate(_REFERENCE_TRANSPOSES[:count]):
+    for index, variant in enumerate(fixture_plan.reference_variants[:count]):
         encoded = io.BytesIO()
-        base_image.transpose(getattr(Image.Transpose, transpose)).save(
+        base_image.transpose(getattr(Image.Transpose, variant.transpose)).save(
             encoded, format="PNG", optimize=False
         )
         references.append(
@@ -1928,14 +1930,13 @@ def _reference_request(
                     f"reference-image-{index}", ImageRole.REFERENCE, encoded.getvalue(), size
                 ),
                 role=ReferenceRole.ILLUSTRATION,
-                role_description=f"Test-owned {label} derivation of the source supplies cues.",
+                role_description=variant.role_description,
                 requirement_ids=(requirement_id,),
                 edit_ids=(edit_id,),
                 region_ids=(region_id,),
-                allowed_transfers=("color", "lighting", "material"),
-                do_not_transfer=("identity", "new objects", "source layout"),
-                # Test-owned subject noun of the derived references (R3-A1).
-                subject=f"{label} source derivation",
+                allowed_transfers=fixture_plan.allowed_transfers,
+                do_not_transfer=fixture_plan.do_not_transfer,
+                subject=variant.subject,
             )
         )
     if len({item.image.descriptor.sha256 for item in references}) != len(references):
@@ -1944,6 +1945,14 @@ def _reference_request(
         update={
             "schema_version": "0.2",
             "requirements": (template.requirements[0].model_copy(update={"text": prompt}),),
+            "preservation": tuple(
+                item.model_copy(update={"text": fixture_plan.preservation_text})
+                for item in template.preservation
+            ),
+            "regions": tuple(
+                item.model_copy(update={"description": fixture_plan.region_description})
+                for item in template.regions
+            ),
             "edits": (
                 template.edits[0].model_copy(
                     update={
@@ -2280,13 +2289,13 @@ def _validate_sent_references(
             )
 
 
-def _reference_cap_probe_png(side: int) -> bytes:
+def _reference_cap_probe_png(side: int, *, fill: tuple[int, int, int]) -> bytes:
     """Return a test-owned, uniform square PNG (it carries no content, only geometry)."""
 
     from PIL import Image
 
     encoded = io.BytesIO()
-    Image.new("RGB", (side, side), (96, 128, 160)).save(encoded, format="PNG", optimize=False)
+    Image.new("RGB", (side, side), fill).save(encoded, format="PNG", optimize=False)
     return encoded.getvalue()
 
 
@@ -2295,6 +2304,8 @@ def _require_reference_cap_refusal(
     reference_request: EditRequest,
     local: LocalEditorSettings,
     timeout: float,
+    *,
+    fixture_plan: QualificationFixturePlan,
 ) -> HttpReferenceCapRefusal:
     """Prove the live listener refuses one reference just above its cap (decision 59).
 
@@ -2309,7 +2320,7 @@ def _require_reference_cap_refusal(
     side = (math.isqrt(cap) // multiple + 1) * multiple
     if side * side > local.max_image_pixels or side * side > local.max_total_reference_pixels:
         raise FluxHttpError("FLUX HTTP reference cap probe exceeds another listener bound")
-    data = _reference_cap_probe_png(side)
+    data = _reference_cap_probe_png(side, fill=fixture_plan.cap_probe_fill)
     template = reference_request.references[0]
     probe_reference = template.model_copy(
         update={

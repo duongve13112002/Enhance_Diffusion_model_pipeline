@@ -36,6 +36,7 @@ from image_correction.image_references import (
 from image_correction.language_fields import _digits_problem, _unique_span
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import build_structured_requirement_ledger
+from tests.support.model_text import labelled_image_answers
 from tests.unit.test_language_fields_image_carrier import _ledger_with
 from tests.unit.test_language_fields_runtime import invocation
 
@@ -183,21 +184,14 @@ class Reader:
     def __call__(self, *, user_text: str, timeout_seconds: float, **_: Any) -> NegationJudgeReply:
         payload = json.loads(user_text)
         self.calls.append({"payload": payload, "timeout": timeout_seconds})
-        content = json.dumps(
-            {
-                "request_sha256": payload["request_sha256"],
-                "verdicts": [
-                    {
-                        "keyword_id": item["keyword_id"],
-                        "verdict": self.verdicts.get(item["requirement_id"], self.default),
-                        "reason": "r",
-                    }
-                    for item in payload["keywords"]
-                ],
-            }
-        )
-        return NegationJudgeReply(
-            content=content, sha256=hashlib.sha256(content.encode()).hexdigest(), model="judge"
+        answers = {
+            index: self.verdicts.get(f"image-{index}", self.default)
+            for index in payload["fields"][0]["image_indexes"]
+        }
+        return labelled_image_answers(
+            payload,
+            affirmed=tuple(index for index, label in answers.items() if label == "affirmed"),
+            unknown=tuple(index for index, label in answers.items() if label == "unknown"),
         )
 
 
@@ -226,6 +220,16 @@ def ledger_for(text: str) -> Any:
 def read(
     reader: Any, ledger: Any, text: str | None = None, *, attached: int = 3, **extra: Any
 ) -> Any:
+    extra.setdefault("reader_identity", IDENTITY)
+    extra.setdefault(
+        "reference_roster",
+        tuple(
+            hashlib.sha256(f"owned-image-{index}".encode()).hexdigest() for index in range(attached)
+        ),
+    )
+    extra.setdefault("max_envelope_bytes", 65536)
+    extra.setdefault("owner_run_id", "reader-fixture")
+    extra.setdefault("remaining_seconds", lambda: 10.0)
     return run_image_reader(
         reader,
         ledger=ledger,
@@ -260,9 +264,7 @@ def test_equal_sets_stand_and_one_call_is_made_with_the_profile_timeout() -> Non
     assert reading.stated == (2, 5) and reading.confirmed == (2, 5)
     assert reading.review is None and (reading.calls, reading.failure) == (1, None)
     assert len(reader.calls) == 1 and reader.calls[0]["timeout"] == 4.5
-    assert [item["object"] for item in reader.calls[0]["payload"]["keywords"]] == [
-        f"image number {number}" for number in range(1, 6)
-    ]
+    assert reader.calls[0]["payload"]["fields"][0]["image_indexes"] == list(range(1, 6))
 
 
 # A number reader 1 missed: any language, a number word or digits, a mixed-script sentence. The
@@ -302,7 +304,7 @@ def test_a_stated_number_beyond_the_attached_images_goes_to_review() -> None:
     assert (reading.stated, reading.confirmed, reading.review) == (
         (2, 5),
         (),
-        IMAGE_READER_MISMATCH,
+        IMAGE_READER_FAILED,
     )
 
 
@@ -321,22 +323,23 @@ def test_any_unknown_goes_to_review_whether_or_not_reader_one_stated_it(
     assert reading.unknown == (4,) and reading.review == IMAGE_READER_UNKNOWN
 
 
-def test_off_and_no_attached_image_ask_nothing_and_never_review() -> None:
+def test_off_asks_nothing_and_zero_attachments_still_require_a_presence_reading() -> None:
     reader = Reader()
     off = read(reader, ledger_two(), settings=JUDGE_OFF)
     assert (off.confirmed, off.calls, off.review, reader.calls) == ((), 0, None, [])
-    none = read(reader, ledger_two(), attached=0)
-    assert (none.confirmed, none.calls, none.review, reader.calls) == ((), 0, None, [])
+    none = read(reader, ledger_for("A plain cat"), "A plain cat", attached=0)
+    assert (none.confirmed, none.calls, none.review) == ((), 1, None)
+    assert len(reader.calls) == 1
 
 
 def test_a_missing_judge_a_failed_call_and_a_wrong_request_go_to_review() -> None:
-    absent = read(None, ledger_two())
+    absent = read(None, ledger_two(), attached=5)
     assert (absent.confirmed, absent.calls, absent.review) == ((), 0, IMAGE_READER_UNAVAILABLE)
 
     def broken(**_: Any) -> NegationJudgeReply:
         raise RuntimeError("transport")
 
-    failed = read(broken, ledger_two())
+    failed = read(broken, ledger_two(), attached=5)
     assert (failed.confirmed, failed.failure, failed.calls) == ((), "vlm_failed", 1)
     assert failed.review == IMAGE_READER_FAILED
     other = Reader()
@@ -398,7 +401,7 @@ def test_every_exit_of_the_reader_has_a_valid_evidence_record() -> None:
         "unknown": read(Reader({"image-1": "unknown"}, default="negated"), ledger_for("x"), "x"),
         "unavailable": read(None, ledger_for("x"), "x"),
         "off": read(Reader(), ledger_for("x"), "x", settings=JUDGE_OFF),
-        "no_image": read(Reader(), ledger_for("x"), "x", attached=0),
+        "no_image": read(Reader(default="negated"), ledger_for("x"), "x", attached=0),
         "deadline": read(Reader(), ledger_for("x"), "x", remaining_seconds=lambda: 0.0),
     }
     reasons = {name: evidence_of(item).review for name, item in exits.items()}

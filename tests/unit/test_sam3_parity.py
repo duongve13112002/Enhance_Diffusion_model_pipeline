@@ -25,7 +25,7 @@ from image_correction.sam3_contracts import (
 )
 from image_correction.sam3_parity import (
     EVIDENCE_FILENAME,
-    MASK_IOU_MINIMUM,
+    ParityFixturePlan,
     Sam3ParityError,
     _require_project_venv,
     run_sam3_parity,
@@ -53,6 +53,20 @@ def _resolved(project_tmp: Path) -> object:
     )
 
 
+def test_absent_plan_byte_bound_refuses_before_adapter_initialization(project_tmp: Path) -> None:
+    from dataclasses import replace
+
+    resolved = _resolved(project_tmp)
+    segmentation = resolved.settings.segmentation.model_copy(
+        update={"worker_max_frame_bytes": None}
+    )
+    resolved = replace(
+        resolved, settings=resolved.settings.model_copy(update={"segmentation": segmentation})
+    )
+    with pytest.raises(Sam3ParityError, match="worker_max_frame_bytes"):
+        run_sam3_parity(resolved, fixture="configs/no-plan.json", output_directory="runs/no-load")
+
+
 def _fixture(resolved: object) -> Path:
     root = resolved.project_paths.root  # type: ignore[attr-defined]
     path = root / "runs" / "fixtures" / "mugs-edge-multi.png"
@@ -61,7 +75,22 @@ def _fixture(resolved: object) -> Path:
     with io.BytesIO() as output:
         image.save(output, format="PNG")
         path.write_bytes(output.getvalue())
-    return path
+    plan = {
+        "schema_version": "sam3-parity-fixture/1",
+        "case_id": "CPU double",
+        "image_path": path.relative_to(root).as_posix(),
+        "image_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "queries": [
+            {"query_id": "mug", "text": "red ceramic mug", "selection": "all"},
+            {"query_id": "bowl", "text": "blue bowl", "selection": "all"},
+        ],
+        "max_image_pixels": WIDTH * HEIGHT,
+        "score_absolute_tolerance": 1e-5,
+        "mask_iou_minimum": 0.999,
+    }
+    plan_path = path.with_suffix(".json")
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    return plan_path
 
 
 def _response(item: SamWorkItem, score: float, *, mask_change: str | None = None) -> SamResponse:
@@ -181,7 +210,8 @@ def test_parity_runs_sequential_modes_and_writes_only_redacted_evidence(
     assert unloads == [True, False]
     evidence = json.loads(result.evidence_path.read_text(encoding="utf-8"))
     assert evidence["comparison"]["score_absolute_tolerance"] == 1e-5
-    assert evidence["comparison"]["mask_iou_minimum"] == MASK_IOU_MINIMUM
+    assert evidence["comparison"]["mask_iou_minimum"] == 0.999
+    assert evidence["fixture_plan_sha256"] == hashlib.sha256(fixture.read_bytes()).hexdigest()
     assert evidence["comparison"]["minimum_binary_iou"] == pytest.approx(4095 / 4096)
     assert evidence["comparison"]["changed_pixel_count"] == 2
     assert all(not pair["hash_equal"] for pair in evidence["comparison"]["mask_pairs"])
@@ -221,27 +251,75 @@ def test_parity_reports_score_difference_and_still_unloads_both_modes(project_tm
     ]
 
 
+def test_parity_uses_alternative_queries_and_threshold_from_the_plan(project_tmp: Path) -> None:
+    resolved = _resolved(project_tmp)
+    fixture = _fixture(resolved)
+    document = json.loads(fixture.read_text(encoding="utf-8"))
+    document.update(
+        case_id="alternative",
+        mask_iou_minimum=0.5,
+        queries=[
+            {"query_id": "alternative", "text": "green teapot", "selection": "all"},
+        ],
+    )
+    fixture.write_text(json.dumps(document), encoding="utf-8")
+    records: list[tuple[bool, tuple[str | None, ...]]] = []
+    result = run_sam3_parity(
+        resolved,  # type: ignore[arg-type]
+        fixture=fixture,
+        output_directory="runs/alternative-parity",
+        adapter_factory=lambda config: _FakeAdapter(config, records, [], mask_mismatch=True),
+    )
+    assert result.passed
+    assert records == [(True, ("green teapot",)), (False, ("green teapot",))]
+    report = json.loads(result.evidence_path.read_text(encoding="utf-8"))
+    assert report["fixture_case"] == "alternative"
+    assert report["comparison"]["mask_iou_minimum"] == 0.5
+
+
+@pytest.mark.parametrize(
+    "key", ["queries", "image_sha256", "score_absolute_tolerance", "mask_iou_minimum"]
+)
+def test_parity_plan_refuses_missing_choices(project_tmp: Path, key: str) -> None:
+    fixture = _fixture(_resolved(project_tmp))
+    document = json.loads(fixture.read_text(encoding="utf-8"))
+    del document[key]
+    with pytest.raises(ValueError):
+        ParityFixturePlan.model_validate(document)
+
+
+def test_parity_refuses_tampered_image_before_loading_an_adapter(project_tmp: Path) -> None:
+    resolved = _resolved(project_tmp)
+    fixture = _fixture(resolved)
+    document = json.loads(fixture.read_text(encoding="utf-8"))
+    document["image_sha256"] = "0" * 64
+    fixture.write_text(json.dumps(document), encoding="utf-8")
+
+    def forbidden(_config: Sam3AdapterConfig) -> _FakeAdapter:
+        raise AssertionError("tampered image reached adapter")
+
+    with pytest.raises(Sam3ParityError, match="digest differs"):
+        run_sam3_parity(
+            resolved, fixture=fixture, output_directory="runs/tampered", adapter_factory=forbidden
+        )  # type: ignore[arg-type]
+
+
 def test_parity_score_tolerance_is_a_caller_value_with_no_source_ceiling(
     project_tmp: Path,
 ) -> None:
     resolved = _resolved(project_tmp)
     fixture = _fixture(resolved)
+    plan = json.loads(fixture.read_text(encoding="utf-8"))
     for invalid in (-1e-6, float("nan"), float("inf")):
-        with pytest.raises(ValueError, match="score tolerance"):
-            run_sam3_parity(
-                resolved,  # type: ignore[arg-type]
-                fixture=fixture,
-                output_directory=f"runs/parity-tolerance-{uuid4().hex}",
-                adapter_factory=lambda config: _FakeAdapter(config, [], []),
-                score_tolerance=invalid,
-            )
+        with pytest.raises(ValueError, match="score_absolute_tolerance"):
+            ParityFixturePlan.model_validate({**plan, "score_absolute_tolerance": invalid})
     # Decision 315: a tolerance above the former 1e-3 ceiling is accepted and recorded.
+    fixture.write_text(json.dumps({**plan, "score_absolute_tolerance": 0.01}), encoding="utf-8")
     result = run_sam3_parity(
         resolved,  # type: ignore[arg-type]
         fixture=fixture,
         output_directory=f"runs/parity-tolerance-{uuid4().hex}",
         adapter_factory=lambda config: _FakeAdapter(config, [], []),
-        score_tolerance=0.01,
     )
     evidence = json.loads(result.evidence_path.read_text(encoding="utf-8"))
     assert evidence["comparison"]["score_absolute_tolerance"] == 0.01

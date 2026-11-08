@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from image_correction.audit_plan import (
     ObservationType,
     RequirementStatus,
 )
+from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.auto_reference_stage import AutoReferenceStage, AutoReferenceStageResult
 from image_correction.config import CorrectionReferenceSettings
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
@@ -35,6 +37,7 @@ from image_correction.correction_gate import (
     PreEditorStatus,
     RequirementAuditCoordinator,
 )
+from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.observation_audit import EditProposal, ObservationVerdict, assemble_audit_plan
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import LocalImageAttachment
@@ -50,6 +53,7 @@ from image_correction.requirement_planner import (
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.vlm_prompts import ImageManifestEntry
 from tests.support.generation_polarity import required_planner, stated_ledger
+from tests.support.model_text import FIXTURE_WRITER, clear_reader, reading_job
 from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle, png
 from tests.unit.test_auto_reference_client import Service
 from tests.unit.test_auto_reference_client import _client as knowledge_client
@@ -191,6 +195,7 @@ class Harness:
             project_root=root,
             max_source_bytes=1_000_000,
             clock=lambda: NOW,
+            model_text_reader=clear_reader(),
         )
 
     def plan(self, operation: EditOperationKind = EditOperationKind.ATTRIBUTE) -> AuditPlan:
@@ -230,9 +235,11 @@ def _run(
         "ledger": ledger,
         "plan": harness.plan(),
         "context": _context(),
+        "model_writer": FIXTURE_WRITER,
     }
     values.update(kwargs)
-    return harness.stage.run(**values)
+    with reading_job(values["request"].original_prompt):
+        return harness.stage.run(**values)
 
 
 def test_mismatch_trigger_audits_matched_keywords_and_records_the_bundle(tmp_path: Path) -> None:
@@ -406,6 +413,7 @@ def _gate_stage(tmp_path: Path, *, trigger: str = "on_vlm_mismatch", raw: float 
         project_root=tmp_path,
         max_source_bytes=1_000_000,
         clock=lambda: NOW,
+        model_text_reader=clear_reader(),
     )
     return harness
 
@@ -447,6 +455,19 @@ class ComposedAuditor(ScriptedAuditor):
             execution,
             plan=plan,
             reconciliation=reconcile_audit_plan(invocation.trusted_requirement_ledger, plan),
+            # Labelled receipt metadata; this double is never reported as a live audit.
+            qwen_live_receipt=QwenAuditExecutionReceipt(
+                request_id=invocation.request.request_id,
+                source_sha256=invocation.source_image.manifest.sha256,
+                original_prompt_sha256=hashlib.sha256(
+                    invocation.request.original_prompt.encode()
+                ).hexdigest(),
+                plan_sha256=canonical_plan_sha256(plan),
+                model_id=FIXTURE_WRITER.model_id,
+                response_stage="audit_plan",
+                response_sha256=canonical_plan_sha256(plan),
+                response_artifact_relative_path="runs/labelled-audit-double.json",
+            ),
         )
 
 
@@ -462,6 +483,7 @@ def _auditable_gate_invocation(tmp_path: Path):  # type: ignore[no-untyped-def]
     return replace(
         invocation,
         request=request,
+        deadline_monotonic=time.monotonic() + 60.0,
         planning=invocation.planning.model_copy(
             update={
                 "source_image": invocation.planning.source_image.model_copy(

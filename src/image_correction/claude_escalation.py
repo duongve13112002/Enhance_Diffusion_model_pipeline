@@ -257,6 +257,7 @@ class EscalatedRawResponse:
 
     content: str
     sha256: str
+    model_identity: str | None = None
 
 
 class ClaudeEnhancementClient:
@@ -319,4 +320,5 @@ class ClaudeEnhancementClient:
         completed = await self._controller.complete(
             request, dict, job_id=self._job_id, trigger=self._trigger, deadline=deadline
         )
-        return EscalatedRawResponse(completed.content, completed.sha256)
+        # ClaudeClient refuses a response whose canonical model differs from this identity.
+        return EscalatedRawResponse(completed.content, completed.sha256, self._controller.model_id)

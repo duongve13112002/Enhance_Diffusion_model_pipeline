@@ -67,6 +67,7 @@ from image_correction.generation_untrusted_keywords import (
     judgement_record,
 )
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.model_text import fixture_enhancement_lineage, verify_fixture_enhancement
 from tests.unit.auto_reference_doubles import NOW
 from tests.unit.generation_acceptance_doubles import (
     LISTED_GATE,
@@ -369,7 +370,17 @@ class ScriptedStages:
         self._log("prepare_prompt", context)
         await self._behave(self.on_prepare, context)
         if self.prompt_override is not None:
-            return self.prompt_override
+            prompt = self.prompt_override
+            if prompt.enhanced_prompt is not None:
+                prompt = replace(
+                    prompt,
+                    lineage=fixture_enhancement_lineage(
+                        prompt.enhanced_prompt,
+                        tuple(item.blob_id for item in references),
+                        prompt.lineage,
+                    ),
+                )
+            return prompt
         roster = "".join(
             f"\nImage {item.roster_index} shows the {item.subject}." for item in references
         )
@@ -380,6 +391,15 @@ class ScriptedStages:
             cap_reasons=(),
             enhancer_saw=(),
             lineage={"double": True},
+        )
+
+    async def validate_prompt_reading(self, context, plan, prompt, references):
+        return prompt.enhanced_prompt is None or verify_fixture_enhancement(
+            prompt.enhanced_prompt,
+            tuple(item.blob_id for item in references),
+            prompt.lineage,
+            request_sha256=hashlib.sha256(context.submission.prompt.encode()).hexdigest(),
+            allow_cloud=context.submission.allow_cloud,
         )
 
     async def fallback_prompt(

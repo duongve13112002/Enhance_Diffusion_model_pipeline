@@ -75,6 +75,8 @@ class NegationJudgeReply:
     content: str
     sha256: str
     model: str
+    # Canonical identity proved by the provider client; an API alias alone proves nothing.
+    model_identity: str | None = None
 
     def __repr__(self) -> str:
         return f"NegationJudgeReply(sha256={self.sha256!r}, content=<redacted>)"
@@ -136,7 +138,12 @@ def qwen_negation_judge(
                 if isinstance(item, OwnedRawResponse)
             ]
             raise NegationJudgeError(error.code, received[-1:]) from None
-        return NegationJudgeReply(content=raw.content, sha256=raw.sha256, model=raw.model)
+        return NegationJudgeReply(
+            content=raw.content,
+            sha256=raw.sha256,
+            model=raw.model,
+            model_identity=getattr(raw, "model_identity", None),
+        )
 
     return judge
 

@@ -1,0 +1,34 @@
+{
+  "compositions": {
+    "dev+arm412": "008947d67b85bf5a732e6530cbbfa46a3ae2b05ff1ee9b1b16e421b18e3c82af",
+    "dev+bare": "dfc33b1a9e8c7fa9a82b3a3a39008b84c546013e538def25531c9a43187c1d17",
+    "dev+base439": "2c569cb493c80a1ff120d70d0c6d7280547b87934b4bc475909c826a0757d5a7",
+    "dev+local": "5266f05675fd21e9d166e664b11290de06965a83605cb2a4c31496100a38667b",
+    "dev+pc_r1": "2293769dfc12f4c2c04964d8d5578b027f6f8cda56d94a25a0971946e7814f1f",
+    "dev+pc_r2": "1af62cda313aac7f506a2fe9d850e5d65539019d76d86aefe50864ed694ff5a8",
+    "linux-h200+arm412": "1e5511631a8cd4c122d3974c1f52fd09d2748d90faa905af1adf0b336e7a959a",
+    "linux-h200+bare": "ecaebd05bb1dffe4858e78496b19438342ed31b5732124062ecf448db9236002"
+  },
+  "files": {
+    "configs/evaluation/haiku-arm-jobs-20261017.json": "b3c229f02c69db965844ed1227cbd5e191cba76851c6c1d80f7ab36aa05685c8",
+    "configs/evaluation/haiku-arm-jobs-439-20261021.json": "10f1d5c1d443450541aa7bdb3ebb217abd41823102a1c9e5bf92bb3e1e312981",
+    "configs/evaluation/haiku-arm-jobs.example.json": "ac87de1234710ddf20d520313756ce7d4159ff59d6b23b275192b409e4611158",
+    "configs/evaluation/pcr2-measure-jobs-451.json": "4ece2bf98cbc10acf88b89120e10f531510516f8e95a14ccccf4e0599f2318ae",
+    "configs/overlays/claude-haiku-primary-arm.example.yaml": "0bcd0d375798a5130cc4b720d217a653d13fc83aee5536cf52bd0bc617d22bb7",
+    "configs/overlays/claude-haiku-primary-verifier.example.yaml": "5af18fb8396c1db29f83d3e09e864356d2036ec908c728a98f4d1da6bee76dee",
+    "configs/overlays/merged-concepts.example.yaml": "92ad65f512d69f3b7d7e57864558356714cb5614774966ef9df691d4b88d213a",
+    "configs/overlays/route-a-generation.example.yaml": "7faebaf0e777ba12e7d7e1667248436a04e046fd89b1476bde9d7d4720fa00ae",
+    "configs/overlays/route-a-measurement.example.yaml": "55469a19cf8107695f111b05ed10cb90d7c9df8b8f0bb9fe563332c92987b432"
+  },
+  "profiles": {
+    "configs/dev.yaml": "dfc33b1a9e8c7fa9a82b3a3a39008b84c546013e538def25531c9a43187c1d17",
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": "868791bfd8b4fcc1e278e8e7becb882cb890842e5bbb6d5bc182891395c6ad89",
+    "configs/external-vllm-omni-flux2-klein.example.yaml": "807f7681f090c30529d068a865f4929e00abd330088eca9a0e6bb81044417308",
+    "configs/linux-h200.yaml": "ecaebd05bb1dffe4858e78496b19438342ed31b5732124062ecf448db9236002",
+    "configs/r1-c06-three-route-evaluation.example.yaml": "fa677e3115a3fd07633a6558c05eaaeb9ae04deb96c9516f62c5aed49716bfd3",
+    "configs/r1-gemini-planner-e2e.example.yaml": "22ce4a9bc24cd990f6bea09f82497eb0510156d33c539fbb301f8d8a0be08a31",
+    "configs/r1-private-flux-evaluation.example.yaml": "60b46199476d7377473b9daec672834888178ee7a24865110f6db41f7da207e0",
+    "configs/r1-white-mug-e2e.example.yaml": "130ad164e33b1640c6bcfcf61d59c65bb0f96d9019d4c9e516e6b5f87d2f5502",
+    "configs/services/correction.example.yaml": "b39549501d98cf5409db697116be9cbea616fa3bf9cb50bbb6a4a97eb245c288"
+  }
+}

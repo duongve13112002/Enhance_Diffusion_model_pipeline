@@ -83,6 +83,12 @@ EXTRA_ROOTS: tuple[tuple[str, str, str], ...] = (
     ("wp8_evaluation", "image_correction.wp8_contracts", "WP8Settings"),
     ("reranker", "image_correction.reranker", "RerankerProfile"),
     ("diacritics_restorer", "image_correction.diacritics_restoration", "RestorerSettings"),
+    ("sam3_parity", "image_correction.sam3_parity", "ParityFixturePlan"),
+    (
+        "gemini_reference_options",
+        "image_correction.gemini_reference_smoke",
+        "GeminiReferenceOptions",
+    ),
 )
 
 # Roots that were evaluated and are not scanned (F3). ``discover_validated_classes`` finds every
@@ -194,6 +200,18 @@ _RECORD = (
     "settings keys"
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
+    (
+        "model_text_contract.ReadingReceipt",
+        "durable wire evidence, not deployment configuration; validated against current "
+        "reader policy, writer, request, field texts and image roster before promotion; "
+        "test_model_text_enhancement.py exercises exact replay and corrupt bindings",
+    ),
+    (
+        "model_text_contract.ReadingReply",
+        "versioned model response, not deployment configuration: the configured envelope cap, "
+        "stored JSON depth/duplicate/non-finite guards and complete field/index/binding checks "
+        "bound parse_reply; tested by test_model_text_reader.py and test_model_text_plan.py",
+    ),
     (
         "image_references.EnhancerImageReference",
         "model-authored image-index evidence parsed from an enhancer response and bound to "
@@ -656,6 +674,13 @@ def _mapping(
 
 CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
     *_mapping(
+        "sam3_adapter.py",
+        "Sam3Adapter._prepare_prompts",
+        "Parity plan queries travel in SamRequest; the adapter forwards box prompts and labels "
+        "to the processor. The scanner does not connect this nested request handoff.",
+        ("sam3_contracts.SamQuery.boxes", "sam3_contracts.SamQuery.box_labels"),
+    ),
+    *_mapping(
         "external_openai_services.py",
         "openai_images_config_from_settings",
         "The served adapter passes the entire configured qualification record to its bound "
@@ -666,6 +691,22 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "qualification_settings.QualificationCriteria.empty_mask_max_mae",
             "qualification_settings.QualificationCriteria.outside_mask_max_mae",
             "qualification_settings.QualificationCriteria.edit_region_min_mae",
+            "qualification_settings.QualificationFixturePlan.partial_margin_divisor",
+            "qualification_settings.QualificationFixturePlan.max_concurrent_rounds",
+            "qualification_settings.QualificationFixturePlan.minimum_fraction_floor",
+            "qualification_settings.QualificationFixturePlan.minimum_ab_margin_floor",
+            "qualification_settings.QualificationFixturePlan.overflow_reference_side",
+            "qualification_settings.QualificationFixturePlan.geometry_probe_multiples",
+            "qualification_settings.QualificationFixturePlan.non_multiple_probe_shortfall_pixels",
+            "qualification_settings.QualificationFixturePlan.uniform_probe_fill",
+            "qualification_settings.QualificationFixturePlan.invalid_geometry_divisor",
+            "qualification_settings.QualificationFixturePlan.reference_case_id",
+            "qualification_settings.QualificationFixturePlan.subject",
+            "qualification_settings.QualificationFixturePlan.role_description",
+            "qualification_settings.ReferenceVariant.label",
+            "qualification_settings.ReferenceVariant.transpose",
+            "qualification_settings.ReferenceVariant.role_description",
+            "qualification_settings.ReferenceVariant.subject",
         ),
         token="qualification",
     ),
@@ -1179,6 +1220,45 @@ _ROOT_MARKER_REASON = MARKER_REASON + "; the cited loader model_validates the ro
 
 
 EXEMPTIONS: tuple[Exemption, ...] = (
+    Exemption(
+        "gemini_reference_smoke.GeminiReferenceOptions.experiment",
+        EVIDENCE_IDENTITY,
+        "Selects the existing v4 or diagonal-two-v1 immutable pre-registration namespace; "
+        "arbitrary identities cannot open a renewed ledger. Fixture/metric bytes and the "
+        "one-use binding are checked independently of output/run-plan selection.",
+        "gemini_reference_smoke.py|_binding_directory",
+    ),
+    *_exempt(
+        TOOL_PREFIX + "src/image_correction/gemini_reference_smoke.py",
+        "The standalone qualification tool reads this required run plan; options are retained "
+        "in the bound report and the loader checks the authoritative profile's floors.",
+        "",
+        (
+            "gemini_reference_smoke.GeminiReferenceOptions.max_calls",
+            "gemini_reference_smoke.GeminiReferenceOptions.allow_cloud",
+            "gemini_reference_smoke.GeminiReferenceOptions.output_directory",
+            "gemini_reference_smoke.GeminiReferenceOptions.color_distance",
+            "gemini_reference_smoke.GeminiReferenceOptions.minimum_fraction",
+            "gemini_reference_smoke.GeminiReferenceOptions.minimum_ab_margin",
+            "gemini_reference_smoke.GeminiReferenceOptions.diagnostic_only",
+            "gemini_reference_smoke.GeminiReferenceOptions.diagnostics",
+        ),
+    ),
+    *_exempt(
+        TOOL_PREFIX + "src/image_correction/sam3_parity.py",
+        "The parity tool consumes the selected fixture identity, queries, decode budget and "
+        "comparison thresholds; test_sam3_parity covers alternative choices and refusals.",
+        "",
+        (
+            "sam3_parity.ParityFixturePlan.case_id",
+            "sam3_parity.ParityFixturePlan.image_path",
+            "sam3_parity.ParityFixturePlan.image_sha256",
+            "sam3_parity.ParityFixturePlan.queries",
+            "sam3_parity.ParityFixturePlan.max_image_pixels",
+            "sam3_parity.ParityFixturePlan.score_absolute_tolerance",
+            "sam3_parity.ParityFixturePlan.mask_iou_minimum",
+        ),
+    ),
     *_exempt(
         DEFECT_PREFIX + "R3-FEATURES-E2E",
         (
@@ -1486,6 +1566,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
                 "sam_count_sweep_profile.py|load_sweep_profile",
             ),
             ("wp8_contracts.WP8Settings.schema_version", "wp8_contracts.py|parse_wp8_settings"),
+            ("sam3_parity.ParityFixturePlan.schema_version", "sam3_parity.py|_load_plan"),
         )
     ),
     *_exempt(

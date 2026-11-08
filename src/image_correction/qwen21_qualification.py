@@ -655,6 +655,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "capture_directory_guard.py",
     "reference_judge_providers.py",
     "reader_judges.py",
+    "model_text_contract.py",
+    "model_text_reader.py",
     # Decision 555 (1B): the provider-neutral reference verifier, memory confirmers, concept call.
     "claude_reference_verifier.py",
     "concept_provider_clients.py",

@@ -33,6 +33,7 @@ from image_correction.merged_concept_evidence import (
     MergedConceptEvidence,
     edit_reason_for,
 )
+from image_correction.model_text_contract import PlanTextReading
 
 # Protocol-bound schema identifiers. A change is an evidence contract change.
 AUTO_REFERENCE_EVIDENCE_VERSION: Literal["auto-reference-evidence-v1"] = (
@@ -130,6 +131,7 @@ _REFERENCE_EDIT_REASONS = frozenset({"covered_edit", "synthesized_edit"})
 # Text-only reasons that may carry a fixed detail code (a placement or refusal code).
 _DETAILED_REASONS = frozenset(
     {
+        "prompt_names_image",
         "synthesis_refused",
         "placement_not_permitted",
         "placement_rejected",
@@ -239,7 +241,9 @@ class AutoKeywordOutcome(AutoEvidenceModel):
         ):
             raise ValueError("a contradicting reference is always dropped with its reason")
         if self.detail is not None and self.decision_reason not in _DETAILED_REASONS:
-            raise ValueError("only a synthesis or placement refusal carries a detail code")
+            raise ValueError(
+                "only a synthesis, placement or model-reading refusal carries a detail code"
+            )
         return self
 
 
@@ -423,6 +427,9 @@ class AutoReferenceEvidence(AutoEvidenceModel):
         default=(), max_length=MAX_PLACEMENT_REPLIES
     )
     plan_synthesis: AutoPlanSynthesis | None = None
+    model_text_reading: PlanTextReading | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     cap_reasons: tuple[RegistryId, ...] = Field(max_length=32)
     # Option 4: omitted in the default word-list mode, so its evidence bytes are unchanged.
     negation_judgement: AutoNegationJudgement | None = Field(

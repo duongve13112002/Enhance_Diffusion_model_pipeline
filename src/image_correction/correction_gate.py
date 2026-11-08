@@ -84,7 +84,8 @@ from image_correction.merged_vlm_edit import (
     withdraw_rewrite,
 )
 from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE
-from image_correction.reader_judges import bound_reader_request_policy
+from image_correction.model_text_reader import bound_model_text_job
+from image_correction.reader_judges import ReaderIdentity, bound_reader_request_policy
 from image_correction.region_replan import (
     MALFORMED_AUDIT_CODES,
     AttemptDetail,
@@ -496,7 +497,26 @@ class RequirementAuditCoordinator:
         if not isinstance(invocation, CorrectionGateInvocation):
             raise TypeError("gate invocation is invalid")
         trace = _MergedTrace()
-        outcome = await self._run(invocation, trace)
+        cancellation = threading.Event()
+        with bound_model_text_job(
+            request_id=invocation.request.request_id,
+            request_sha256=hashlib.sha256(
+                invocation.request.original_prompt.encode("utf-8")
+            ).hexdigest(),
+            allow_cloud=invocation.request.policy.allow_cloud is True,
+            cancelled=cancellation.is_set,
+            remaining_seconds=lambda: (
+                0.0
+                if invocation.deadline_monotonic is None
+                else invocation.deadline_monotonic - time.monotonic()
+            ),
+            replay=invocation.prior is not None,
+        ):
+            try:
+                outcome = await self._run(invocation, trace)
+            except asyncio.CancelledError:
+                cancellation.set()
+                raise
         update: dict[str, object] = {}
         honoured = None if outcome.ledger is None else self._honoured_clarification(outcome.ledger)
         if honoured is not None:
@@ -574,11 +594,16 @@ class RequirementAuditCoordinator:
                     request_text=invocation.planning.original_prompt.raw_content,
                     settings=settings,
                     attached_images=len(invocation.audit.images),
+                    reader_identity=self._image_reader_identity,
+                    reference_roster=tuple(
+                        item.manifest.sha256 for item in invocation.audit.images
+                    ),
+                    max_envelope_bytes=self._planner.max_response_bytes,
                     owner_run_id=invocation.planning.request_id,
                     remaining_seconds=(
-                        None
+                        (lambda: settings.timeout_seconds)
                         if deadline is None
-                        else lambda: remaining_seconds(deadline, time.monotonic()) or 0.0
+                        else (lambda: remaining_seconds(deadline, time.monotonic()) or 0.0)
                     ),
                 )
 
@@ -738,7 +763,7 @@ class RequirementAuditCoordinator:
                 audit_plan_sha256=plan_sha256,
             )
         if reconciliation.outcome is ReconciliationOutcome.NO_OP:
-            auto = await self._run_auto_references(invocation, ledger, execution.plan, merged_plan)
+            auto = await self._run_auto_references(invocation, ledger, execution, merged_plan)
             if isinstance(auto, PreEditorOutcome):
                 return auto
             if auto is not None and auto.placement_proposal is not None:
@@ -844,7 +869,7 @@ class RequirementAuditCoordinator:
                     audit_plan_sha256=plan_sha256,
                     region_replan=region_replan,
                 )
-        auto = await self._run_auto_references(invocation, ledger, execution.plan, merged_plan)
+        auto = await self._run_auto_references(invocation, ledger, execution, merged_plan)
         if isinstance(auto, PreEditorOutcome):
             return auto
         if auto is not None and auto.placement_proposal is not None:
@@ -1269,7 +1294,7 @@ class RequirementAuditCoordinator:
         self,
         invocation: CorrectionGateInvocation,
         ledger: RequirementLedger,
-        plan: AuditPlan,
+        execution: AuditExecution,
         merged_plan: MergedEditPlan | None = None,
     ) -> AutoReferenceStageResult | PreEditorOutcome | None:
         """Run the R3-A3 stage in a worker thread; None when references are off.
@@ -1283,6 +1308,10 @@ class RequirementAuditCoordinator:
         stage = self._auto_references
         if stage is None:
             return None
+        plan = execution.plan
+        receipt = execution_audit_receipt(execution)
+        view = None if receipt is None else audit_receipt_view(receipt)
+        writer = None if view is None else ReaderIdentity(view.provider_id, view.model_id)
         request = invocation.request
         merged_input = None
         if merged_plan is not None and self._merged is not None:
@@ -1316,12 +1345,16 @@ class RequirementAuditCoordinator:
                 cancelled=cancel.is_set,
                 frozen=None if invocation.prior is None else invocation.prior.frozen_bundle,
                 merged=merged_input,
+                model_writer=writer,
             )
         )
         try:
             result = await asyncio.shield(task)
         except asyncio.CancelledError:
             cancel.set()
+            from image_correction.model_text_reader import invalidate_model_text_job
+
+            invalidate_model_text_job("model_text_reader_cancelled")
             with contextlib.suppress(Exception):
                 await wait_non_abandonable_task(task)
             raise
@@ -1561,6 +1594,17 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
     if bundle.qwen_live_receipt is not None and bundle.audit_receipt is not None:
         raise ValueError("review bundle carries two audit receipts")
     receipt = bundle.qwen_live_receipt if bundle.audit_receipt is None else bundle.audit_receipt
+    proof = None if bundle.auto_references is None else bundle.auto_references.model_text_reading
+    if proof is not None:
+        if not proof.roster or proof.roster[0] != bundle.source_sha256:
+            raise ValueError("model-text reading source roster differs from the review bundle")
+        if receipt is not None:
+            author = audit_receipt_view(receipt)
+            if any(
+                (item.provider_id, item.model_id) != (author.provider_id, author.model_id)
+                for item in proof.writers
+            ):
+                raise ValueError("model-text reading writer differs from the actual audit author")
     if receipt is not None:
         try:
             bind_audit_receipt(
@@ -1585,6 +1629,11 @@ def _validate_auto_reference_binding(
 
     if evidence.ledger_sha256 != ledger.sha256:
         raise ValueError("automatic reference evidence belongs to another ledger")
+    if (
+        evidence.model_text_reading is not None
+        and evidence.model_text_reading.receipt.request_sha256 != ledger.original_prompt_sha256
+    ):
+        raise ValueError("model-text reading belongs to another original request")
     entities = {item.id for item in ledger.requirements if item.kind is RequirementKind.ENTITY}
     recorded = {item.requirement_id for item in evidence.keywords}
     recorded |= {item.requirement_id for item in evidence.excluded}

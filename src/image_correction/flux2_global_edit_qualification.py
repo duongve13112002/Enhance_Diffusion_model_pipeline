@@ -215,10 +215,19 @@ def _run_global_refusals(
     """Send the mask-less refusal probes and require their fixed status and code."""
 
     width, height = probe.width, probe.height
-    overflow = tuple(overflow_reference() for _ in range(probe.served_reference_limit + 1))
+    overflow = tuple(
+        overflow_reference(probe.fixture_plan) for _ in range(probe.served_reference_limit + 1)
+    )
     refusals: tuple[tuple[str, dict[str, Any], str], ...] = (
         ("wrong_model", {"model": WRONG_MODEL}, "model_mismatch"),
-        ("size_mismatch", {"size": f"{width // 2}x{height // 2}"}, "size_mismatch"),
+        (
+            "size_mismatch",
+            {
+                "size": f"{width // probe.fixture_plan.invalid_geometry_divisor}x"
+                f"{height // probe.fixture_plan.invalid_geometry_divisor}"
+            },
+            "size_mismatch",
+        ),
         ("reference_overflow", {"references": overflow}, "reference_limit_exceeded"),
     )
     for name, call, expected_code in refusals:

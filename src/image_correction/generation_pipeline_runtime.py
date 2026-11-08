@@ -199,7 +199,11 @@ from image_correction.prompt_enhancement import (
     prompt_budget_refusal,
 )
 from image_correction.qwen_client import InlineImageAttachment
-from image_correction.reader_judges import bound_reader_request_policy, reader_as_verifier
+from image_correction.reader_judges import (
+    ReaderIdentity,
+    bound_reader_request_policy,
+    reader_as_verifier,
+)
 from image_correction.reference_generation import ReferenceGenerationClient
 from image_correction.requirement_ledger import (
     PlannerAttemptOutcome,
@@ -308,12 +312,16 @@ def _planner_identity(plan_ledger: Any) -> tuple[str, str]:
         if item.source.provider_id is not None
     }
     identities = {
-        (str(attempt.provider_id), str(attempt.model_id))
+        (attempt.provider_id, attempt.model_id)
         for attempt in plan_ledger.planner_attempts
         if attempt.outcome in _LEDGER_BEARING_OUTCOMES
         and (not producers or attempt.provider_id in producers)
     }
-    if len(producers) > 1 or len(identities) != 1:
+    if (
+        len(producers) > 1
+        or len(identities) != 1
+        or any(not provider or not model for provider, model in identities)
+    ):
         raise StageFailureError("planner_identity_missing", _planner_record(plan_ledger))
     return next(iter(identities))
 
@@ -632,6 +640,11 @@ class ProductionGenerationStages:
                     request_text=context.submission.prompt,
                     settings=fields.image_reader,
                     attached_images=attached,
+                    reader_identity=self._image_reader_identity,
+                    reference_roster=tuple(
+                        item.sha256 for item in context.submission.user_references or ()
+                    ),
+                    max_envelope_bytes=self._planner_settings.max_response_bytes,
                     owner_run_id=context.job_id,
                     cancelled=context.cancelled,
                     remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
@@ -1271,6 +1284,11 @@ class ProductionGenerationStages:
                             if not merged_rewrite or plan.merged is None
                             else plan.merged.candidate_image_references
                         ),
+                        merged_writer_identity=(
+                            ReaderIdentity(*_planner_identity(plan.ledger))
+                            if merged_rewrite
+                            else None
+                        ),
                     )
             finally:
                 ENHANCEMENT_TIMING_SINK.reset(token)
@@ -1323,6 +1341,44 @@ class ProductionGenerationStages:
             lineage=lineage,
         )
 
+    async def validate_prompt_reading(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        prompt: PromptOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+    ) -> bool:
+        """Live and resumed model rewrites need the same receipt; replay never calls a reader."""
+        if prompt.enhanced_prompt is None:
+            return True
+        if prompt.lineage.get("origin") == "caller":
+            return prompt.enhanced_prompt == context.submission.enhanced_prompt
+        if self._enhancer is None:
+            return False
+        roster = prompt.lineage.get("model_text_roster")
+        if not isinstance(roster, (tuple, list)):
+            return False
+        full_roster = tuple(item.blob_id for item in references)
+        actual = tuple(roster)
+        if actual not in ((), full_roster) or (prompt.send_references and actual != full_roster):
+            return False
+        try:
+            writer = (
+                ReaderIdentity(*_planner_identity(plan.ledger))
+                if prompt.lineage.get("origin") == "merged_vlm"
+                else None
+            )
+        except StageFailureError:
+            return False
+        return self._enhancer.verify_model_text_reading(
+            candidate=prompt.enhanced_prompt,
+            lineage=prompt.lineage,
+            roster=actual,
+            request_sha256=hashlib.sha256(context.submission.prompt.encode("utf-8")).hexdigest(),
+            allow_cloud=context.submission.allow_cloud is True,
+            merged_writer=writer,
+        )
+
     async def generate_call(
         self,
         context: StageContext,
@@ -1330,6 +1386,12 @@ class ProductionGenerationStages:
         prompt: str,
         references: Sequence[bytes],
     ) -> GeneratedChunk:
+        from .model_text_reader import ModelTextReadingError, require_model_text_promotions_active
+
+        try:
+            require_model_text_promotions_active()
+        except ModelTextReadingError as error:
+            raise StageReviewError(error.code) from None
         generator_id = context.submission.generator_id
         binding = self._binding(generator_id)
         # The orchestrator's enhancement-timeout fallback sends a prompt no stage measured.
@@ -1489,6 +1551,12 @@ class ProductionGenerationStages:
         references: tuple[GenerationReferenceItem, ...],
         cap_reasons: tuple[str, ...],
     ) -> GenerationAcceptanceResult:
+        from .model_text_reader import ModelTextReadingError, require_model_text_promotions_active
+
+        try:
+            require_model_text_promotions_active()
+        except ModelTextReadingError as error:
+            raise StageReviewError(error.code) from None
         acceptance = self._settings.acceptance
         try:
             dino = self._dino_factory()
@@ -1661,7 +1729,10 @@ def build_production_stages(
         None
         if settings.vlm is None
         else PromptEnhancer.from_resolved(
-            resolved, managed_clients=managed, generation=pipeline.enhancement
+            resolved,
+            managed_clients=managed,
+            generation=pipeline.enhancement,
+            model_text_reader=requirement_runtime.model_text_reader,
         )
     )
     merged_step = merged_generation_step(settings, requirement_runtime, enhancer)

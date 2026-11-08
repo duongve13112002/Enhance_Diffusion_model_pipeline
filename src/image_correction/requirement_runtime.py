@@ -88,6 +88,7 @@ from image_correction.merged_vlm_service import (
     MergedVlmTransport,
     QwenMergedTransport,
 )
+from image_correction.model_text_reader import ModelTextReader
 from image_correction.observation_audit import (
     EMPTY_SEMANTIC_VETOES,
     PlacementLimits,
@@ -162,6 +163,7 @@ class RequirementAuditRuntime:
     # Decision 589, reader 2 of a model-stated image number: the judge of the profile's
     # ``language_fields.image_reader.role``; None unless ``image_reader.mode`` is ``judge``.
     image_reader: NegationJudgeCallable | None = field(repr=False, default=None)
+    model_text_reader: ModelTextReader | None = field(repr=False, default=None)
     # The evidence of each reader (``reader_judges.reader_identity_record``: provider, model, the
     # relation to the planner chain, ``same_model``); None while that reader is off.
     second_reader_identity: dict[str, Any] | None = field(repr=False, default=None)
@@ -556,9 +558,11 @@ def requirement_audit_runtime_from_settings(
     image_reader: NegationJudgeCallable | None = None
     second_reader_identity: dict[str, Any] | None = None
     image_reader_identity: dict[str, Any] | None = None
+    model_text_reader: ModelTextReader | None = None
     if (
         language_fields_block.reviewed_second_reader.mode == "judge"
         or language_fields_block.image_reader.mode == "judge"
+        or language_fields_block.model_text_reader.mode == "judge"
     ):
         # Decision 589: the readers' models come from the profile. The planner's identities come
         # from the same configured chain, so the relation is derived, never assumed.
@@ -593,6 +597,7 @@ def requirement_audit_runtime_from_settings(
         readers = (
             language_fields_block.reviewed_second_reader,
             language_fields_block.image_reader,
+            language_fields_block.model_text_reader,
         )
         wanted = {reader.provider_id for reader in readers if reader.mode == "judge"}
         cloud_readers: dict[str, ReaderStageClient] = {}
@@ -636,6 +641,13 @@ def requirement_audit_runtime_from_settings(
             planners=planners,
             profile_allow_cloud=settings.policy.allow_cloud is True,
         )
+        model_text_reader = model_text_reader_from_clients(
+            language_fields_block.model_text_reader,
+            stage_clients=reader_stages,
+            cloud_clients=cloud_readers,
+            profile_allow_cloud=settings.policy.allow_cloud is True,
+            max_envelope_bytes=planner_settings.max_response_bytes,
+        )
     return RequirementAuditRuntime(
         coordinator=RequirementAuditCoordinator(
             planner=planner,
@@ -652,6 +664,7 @@ def requirement_audit_runtime_from_settings(
                 placement_provider_id=audit_provider,
                 gemini_vlm_client_factory=gemini_vlm_client_factory,
                 secret_loader=secret_loader,
+                model_text_reader=model_text_reader,
             ),
             merged=merged_step,
             clarification_max_characters=_clarification_limit(resolved),
@@ -667,6 +680,7 @@ def requirement_audit_runtime_from_settings(
         merged_concept_source=merged_concept_source if merged_on else None,
         second_reader=second_reader,
         image_reader=image_reader,
+        model_text_reader=model_text_reader,
         second_reader_identity=second_reader_identity,
         image_reader_identity=image_reader_identity,
         _managed_clients=managed_clients,
@@ -755,8 +769,31 @@ def reader_from_settings(
     reader, else the record states it (``same_model`` is always visible in the evidence).
     """
 
-    if settings.mode == "off":
+    stage = reader_stage_from_settings(
+        name, settings, stage_clients=stage_clients, cloud_clients=cloud_clients
+    )
+    if stage is None:
         return None, None
+    identity = ReaderIdentity(stage.provider_id, stage.model_id)
+    relation = require_reader_independence(
+        name, identity, planners, require_different_model=settings.require_different_model
+    )
+    judge = reader_judge(stage.provider_id, stage.context, profile_allow_cloud=profile_allow_cloud)
+    return judge, reader_identity_record(
+        identity, relation, require_different_model=settings.require_different_model
+    )
+
+
+def reader_stage_from_settings(
+    name: str,
+    settings: ReviewedSecondReaderSettings | ImageReaderSettings,
+    *,
+    stage_clients: Mapping[str, ReaderStageClient],
+    cloud_clients: Mapping[str, ReaderStageClient],
+) -> ReaderStageClient | None:
+    """Shared reader selection; actual-writer relation is checked when model text is read."""
+    if settings.mode == "off":
+        return None
     if settings.provider_id == PROVIDER_LOCAL:
         stage = stage_clients.get(settings.role)
     else:
@@ -766,13 +803,86 @@ def reader_from_settings(
             f"language_fields.{name} ({settings.provider_id}, role {settings.role}) "
             "has no wired client"
         )
-    identity = ReaderIdentity(stage.provider_id, stage.model_id)
-    relation = require_reader_independence(
-        name, identity, planners, require_different_model=settings.require_different_model
+    if stage.provider_id != settings.provider_id:
+        raise ValueError(f"language_fields.{name} wired provider differs from its explicit policy")
+    return stage
+
+
+def model_text_reader_from_clients(
+    settings: ImageReaderSettings,
+    *,
+    stage_clients: Mapping[str, ReaderStageClient],
+    cloud_clients: Mapping[str, ReaderStageClient],
+    profile_allow_cloud: bool,
+    max_envelope_bytes: int,
+) -> ModelTextReader | None:
+    stage = reader_stage_from_settings(
+        "model_text_reader", settings, stage_clients=stage_clients, cloud_clients=cloud_clients
     )
-    judge = reader_judge(stage.provider_id, stage.context, profile_allow_cloud=profile_allow_cloud)
-    return judge, reader_identity_record(
-        identity, relation, require_different_model=settings.require_different_model
+    if stage is None:
+        return None
+    return ModelTextReader(
+        settings,
+        ReaderIdentity(stage.provider_id, stage.model_id),
+        reader_judge(stage.provider_id, stage.context, profile_allow_cloud=profile_allow_cloud),
+        max_envelope_bytes,
+    )
+
+
+def configured_model_text_reader(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    managed_clients: ManagedQwenClientPool | None,
+    claude_client_factory: Any = None,
+    gemini_client_factory: Any = None,
+    secret_loader: SecretLoader | None = None,
+) -> ModelTextReader | None:
+    """Compose the same reader factory for a standalone enhancer, without opening a client."""
+    planner = resolved.settings.requirement_planner
+    if planner is None:
+        return None
+    settings = planner.language_fields.model_text_reader
+    if settings.mode == "off":
+        return None
+    stages = reader_stage_clients(
+        resolved,
+        planner_context=_external_stage_context_factory(resolved, "planner"),
+        managed_clients=managed_clients,
+        context_injected=False,
+    )
+    cloud: dict[str, ReaderStageClient] = {}
+    if settings.provider_id == PROVIDER_CLAUDE:
+        block = resolved.settings.claude
+        if block is None or not block.enabled:
+            raise ValueError("a model text Claude reader requires its enabled block")
+        cloud[PROVIDER_CLAUDE] = ReaderStageClient(
+            PROVIDER_CLAUDE,
+            block.model_id,
+            claude_audit_context_factory(
+                resolved,
+                ledger=ClaudeCallLedger(resolved.project_paths, block.ledger),
+                client_factory=claude_client_factory,
+                secret_loader=secret_loader,
+                role="reader",
+            ),
+        )
+    if settings.provider_id == PROVIDER_GEMINI:
+        gemini_block = resolved.settings.gemini_vlm
+        if gemini_block is None or not gemini_block.enabled:
+            raise ValueError("a model text Gemini reader requires its enabled block")
+        cloud[PROVIDER_GEMINI] = ReaderStageClient(
+            PROVIDER_GEMINI,
+            gemini_block.model,
+            gemini_reader_context_factory(
+                resolved, client_factory=gemini_client_factory, secret_loader=secret_loader
+            ),
+        )
+    return model_text_reader_from_clients(
+        settings,
+        stage_clients=stages,
+        cloud_clients=cloud,
+        profile_allow_cloud=resolved.settings.policy.allow_cloud is True,
+        max_envelope_bytes=planner.max_response_bytes,
     )
 
 
@@ -862,6 +972,7 @@ def auto_reference_stage_from_settings(
     placement_provider_id: str = PROVIDER_LOCAL,
     gemini_vlm_client_factory: Any | None = None,
     secret_loader: SecretLoader | None = None,
+    model_text_reader: ModelTextReader | None = None,
 ) -> AutoReferenceStage | None:
     """Compose the R3-A3 stage when ``correction.references.mode`` is ``auto``.
 
@@ -936,7 +1047,9 @@ def auto_reference_stage_from_settings(
             else None
         ),
         cloud_judge=cloud_judge,
+        model_text_reader=model_text_reader,
         project_root=resolved.project_paths.root,
+        placement_writer_provider_id=placement_provider_id,
         max_source_bytes=resolved.settings.require_vision().max_image_bytes,
         placement_limits=placement_limits,
         placement_transport=(

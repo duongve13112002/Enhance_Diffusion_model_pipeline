@@ -495,7 +495,7 @@ class SampleGatedRuntimeDouble(RuntimeDouble):
 def job_inputs(root: Path, settings: driver.LauncherSettings) -> driver.LauncherSettings:
     from image_correction.images_edit_qualification import uniform_png
 
-    source = uniform_png(64, 64)
+    source = uniform_png(64, 64, fill=(128, 128, 128))
     (root / ".tmp").mkdir(exist_ok=True)
     (root / ".tmp/source.png").write_bytes(source)
     envelope = {

@@ -963,8 +963,8 @@ async def test_external_fixed_negative_prompt_refuses_changed_value(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("count", [0, 9])
-async def test_smoke_count_ceiling_refuses_before_artifacts(tmp_path: Path, count: int) -> None:
+@pytest.mark.parametrize("count", [0, -1])
+async def test_smoke_invalid_count_refuses_before_artifacts(tmp_path: Path, count: int) -> None:
     spec = importlib.util.spec_from_file_location(
         "generation_smoke_count_test", ROOT / "scripts/qwen21_generation_smoke.py"
     )

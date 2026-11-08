@@ -23,6 +23,7 @@ from image_correction.reviewed_placement import (
     parse_source_attestation,
     proposal_sha256,
 )
+from tests.support.model_text import enable_fixture_reader
 from tests.unit.reviewed_placement_fixtures import (
     persist_placement_fixture,
     placement_fixture,
@@ -54,7 +55,9 @@ def addition_fixture():
     # Decision 301d: every verified route has its own edit-batching maximum.
     batching = data["correction"]["edit_batching"]["max_edits_per_request_by_route"]
     batching["route-local"] = batching["sdxl-images-edit"]
-    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(data), root)
+    resolved = resolve_runtime_settings(
+        RuntimeSettings.model_validate(enable_fixture_reader(data)), root
+    )
     service = resolved.settings.correction.service
     child = proposal.child_request.model_copy(update={"request_id": "job-1"})
     proposal = proposal.model_copy(

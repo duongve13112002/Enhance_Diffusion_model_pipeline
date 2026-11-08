@@ -2265,7 +2265,13 @@ def run_service_probe(
 ) -> None:
     if abort.is_set():
         raise concurrent.futures.CancelledError
-    source = uniform_png(probe.width, probe.height)
+    from .qualification_settings import qualification_from_runtime
+
+    source = uniform_png(
+        probe.width,
+        probe.height,
+        fill=qualification_from_runtime(overlay.resolved).fixture_plan.uniform_probe_fill,
+    )
     parts: list[tuple[str, str | None, str | None, bytes]]
     if service == "sam3":
         request = SamRequest(

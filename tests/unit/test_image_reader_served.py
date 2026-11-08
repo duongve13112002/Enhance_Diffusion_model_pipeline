@@ -8,7 +8,6 @@ call and a missing reader go to review; one call per request on the final ledger
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Any, ClassVar
@@ -25,6 +24,7 @@ from image_correction.correction_gate import (
     RequirementAuditCoordinator,
 )
 from image_correction.image_references import (
+    IMAGE_READER_FAILED,
     IMAGE_READER_MISMATCH,
     IMAGE_READER_UNAVAILABLE,
     IMAGE_READER_UNKNOWN,
@@ -46,6 +46,7 @@ from image_correction.requirement_planner import (
 )
 from image_correction.vlm_prompts import ImageManifestEntry
 from tests.config_factories import make_requirement_planner_service
+from tests.support.model_text import labelled_image_answers
 from tests.unit.test_correction_gate import (
     PROMPT,
     SOURCE,
@@ -88,7 +89,9 @@ class Judge:
         payload = json.loads(user_text)
         self.calls.append(
             {
-                "numbers": [item["object"] for item in payload["keywords"]],
+                "numbers": [
+                    f"image number {index}" for index in payload["fields"][0]["image_indexes"]
+                ],
                 "timeout": timeout_seconds,
                 "request_veto": READER_REQUEST_ALLOW_CLOUD.get(),
             }
@@ -96,32 +99,7 @@ class Judge:
         if self.events is not None:
             self.events.append("read")
 
-        def verdict(requirement_id: str) -> str:
-            number = int(requirement_id.rsplit("-", 1)[1])
-            return (
-                "unknown"
-                if number in self.unknown
-                else "affirmed"
-                if number in self.affirmed
-                else "negated"
-            )
-
-        content = json.dumps(
-            {
-                "request_sha256": payload["request_sha256"],
-                "verdicts": [
-                    {
-                        "keyword_id": item["keyword_id"],
-                        "verdict": verdict(item["requirement_id"]),
-                        "reason": "r",
-                    }
-                    for item in payload["keywords"]
-                ],
-            }
-        )
-        return NegationJudgeReply(
-            content=content, sha256=hashlib.sha256(content.encode()).hexdigest(), model="judge"
-        )
+        return labelled_image_answers(payload, affirmed=self.affirmed, unknown=self.unknown)
 
 
 class StatingPlanner(RequirementPlannerService):
@@ -352,7 +330,7 @@ async def test_a_number_beyond_the_source_and_references_goes_to_review(tmp_path
     judge = Judge(affirmed=())
     coordinator, auditor = gate(stated=(4,), judge=judge)
     outcome = await coordinator.run(invocation(tmp_path, references=2))
-    assert (outcome.reason_codes, auditor.calls) == ((IMAGE_READER_MISMATCH,), 0)
+    assert (outcome.reason_codes, auditor.calls) == ((IMAGE_READER_FAILED,), 0)
 
 
 @pytest.mark.asyncio

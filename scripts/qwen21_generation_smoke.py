@@ -36,8 +36,8 @@ async def run(args: argparse.Namespace) -> int:
     root = Path(args.project_root).resolve(strict=True)
     if not Path(image_correction.__file__).resolve().is_relative_to(root / "src"):
         raise ValueError("smoke import origin differs from selected project")
-    if not 1 <= args.count <= 8:
-        raise ValueError("smoke count must be 1..8")
+    if type(args.count) is not int or args.count < 1:
+        raise ValueError("smoke count must be a positive integer")
     # Step 1 of every GPU run (decision 337(2)): before any client call or output.
     refused = enforce_preflight(
         root,

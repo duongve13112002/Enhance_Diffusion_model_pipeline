@@ -709,10 +709,8 @@ def enter_qwen(stack: contextlib.ExitStack, plan: FrontPlan, root: Path) -> dict
     assert plan.qwen_rel is not None
     resolved = load_runtime_settings(plan.qwen_rel, root)
     vision = resolved.settings.vision
-    if vision is None or vision.thinking or vision.sampling_temperature != 0.0:
-        raise RoundRefused(
-            "qwen_profile", "the VLM profile must set thinking off and temperature 0"
-        )
+    if vision is None:
+        raise RoundRefused("qwen_profile", "the VLM dependency needs a validated vision profile")
     supervisor = stack.enter_context(
         QwenServerSupervisor(resolved.project_paths, managed_qwen_server_config(resolved))
     )
@@ -721,6 +719,9 @@ def enter_qwen(stack: contextlib.ExitStack, plan: FrontPlan, root: Path) -> dict
         "base_url": supervisor.base_url,
         "model_alias": vision.model_alias,
         "gguf_sha256": vision.gguf_sha256,
+        # Server profile provenance; OCR request sampling comes from the OCR profile's vlm block.
+        "profile_thinking": vision.thinking,
+        "profile_sampling_temperature": vision.sampling_temperature,
     }
 
 

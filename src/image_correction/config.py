@@ -5270,6 +5270,7 @@ class LanguageFieldsSettings(FrozenConfigModel):
     authority: tuple[LanguageFieldAuthorityIdentity, ...]
     reviewed_second_reader: ReviewedSecondReaderSettings
     image_reader: ImageReaderSettings
+    model_text_reader: ImageReaderSettings
 
     @model_validator(mode="before")
     @classmethod
@@ -5284,11 +5285,13 @@ class LanguageFieldsSettings(FrozenConfigModel):
             self.authority
             or self.reviewed_second_reader.mode != "off"
             or self.image_reader.mode != "off"
+            or self.model_text_reader.mode != "off"
         ):
             # An ignored value is never kept (decision 315): ``off`` has no authority to list.
             raise ValueError(
                 "requirement_planner.language_fields.mode off takes no authority list, "
-                "reviewed_second_reader.mode off and image_reader.mode off"
+                "reviewed_second_reader.mode off, image_reader.mode off "
+                "and model_text_reader.mode off"
             )
         identities = [(item.provider_id, item.model) for item in self.authority]
         if len(set(identities)) != len(identities):
@@ -12636,6 +12639,7 @@ class RuntimeSettings(FrozenConfigModel):
             for reader, per_request in (
                 (fields.reviewed_second_reader, 1),
                 (fields.image_reader, fields.image_reader.max_calls),
+                (fields.model_text_reader, fields.model_text_reader.max_calls),
             ):
                 if reader.mode == "judge":
                     calls[reader.provider_id] = calls.get(reader.provider_id, 0) + per_request

@@ -1,12 +1,8 @@
 # ruff: noqa: RUF001 (lookalike letters, digits and quotes are the fixtures under test)
-"""R3-A3 structural prompt-safety check (invariant I3; decisions 576, 577, 589).
+"""Structural shape alone grants no authority; Reader 2 consumers are tested separately.
 
-``auto_reference_safety`` reads no word, vocabulary or number table. Its invariant is
-structural: an editor-bound variable text is non-blank, free of control, invisible and
-compatibility characters, free of a numeric character of any script and of any image index the
-prompt compiler reads, and written in at most one letter-script family. Whether a user text is
-a plain thing name or points at an image is the planner's statement, tested in
-``test_polarity_authority.py``. Pure functions only; no doubles are needed.
+Numbers, compatibility glyphs and mixed scripts are data. These pure checks reject invisible
+characters and malformed wire shapes; model-text receipt tests cover semantic promotion.
 """
 
 from __future__ import annotations
@@ -58,14 +54,14 @@ def test_the_a1_sweep_has_23_forms() -> None:
 
 
 @pytest.mark.parametrize("form", [form for form in A1_SWEEP_FORMS if form not in WORDS_ONLY_FORMS])
-def test_a_form_with_a_digit_or_an_index_is_refused_in_every_position(form: str) -> None:
-    assert not free_text_is_safe(form)
-    assert not free_text_is_safe(f"match the colour of {form} exactly")
-    assert not free_text_is_safe(f"keep it\n{form}\nplease")
+def test_image_like_text_is_data_until_reader_two_decides_its_meaning(form: str) -> None:
+    assert free_text_is_safe(form)
+    assert free_text_is_safe(f"match the colour of {form} exactly")
+    assert free_text_is_safe(f"keep it\n{form}\nplease")
 
 
 @pytest.mark.parametrize("form", WORDS_ONLY_FORMS)
-def test_a_words_only_pointer_is_the_named_limit_l4_not_refused_here(form: str) -> None:
+def test_word_pointers_also_require_a_model_reading(form: str) -> None:
     # Limit L4: no word list decides this. The planner's ``image_index`` and
     # ``plain_noun_phrase`` fields are the only authority, so a user text no planner item
     # spans earns no automatic reference authority (``user_span_refusal``).
@@ -90,22 +86,23 @@ def test_a_one_script_text_without_a_number_is_safe_in_every_language(text: str)
 
 
 @pytest.mark.parametrize("digit", ["2", "٣", "२", "Ⅷ", "²", "½", "２", "๓"])
-def test_a_numeric_character_of_any_script_is_refused(digit: str) -> None:
-    assert not free_text_is_safe(f"hat {digit}")
-    assert not free_text_is_safe(f"{digit}")
+def test_numeric_characters_are_data_in_every_script(digit: str) -> None:
+    assert free_text_is_safe(f"hat {digit}")
+    assert free_text_is_safe(f"{digit}")
 
 
 @pytest.mark.parametrize(
     "text",
-    ["", "   ", "\n", "red​hat", "red‮hat", "red\x00hat", "red⠀hat", "ﬁsh"],
+    ["", "   ", "\n", "red​hat", "red‮hat", "red\x00hat", "red⠀hat"],
 )
-def test_a_blank_invisible_or_compatibility_text_is_refused(text: str) -> None:
+def test_a_blank_or_invisible_text_is_refused(text: str) -> None:
     assert not free_text_is_safe(text)
 
 
-def test_a_mixed_script_text_is_refused_and_a_single_script_is_not() -> None:
-    assert not free_text_is_safe("red шляпа")
-    assert not free_text_is_safe("red 帽子")
+def test_mixed_scripts_and_compatibility_glyphs_use_the_same_reader_contract() -> None:
+    assert free_text_is_safe("red шляпа")
+    assert free_text_is_safe("red 帽子")
+    assert free_text_is_safe("ﬁsh")
     assert free_text_is_safe("шляпа")
 
 
@@ -137,7 +134,7 @@ def test_a_transfer_phrase_without_punctuation_or_number_is_safe(text: str) -> N
 
 @pytest.mark.parametrize(
     "text",
-    ["warm tone.", "warm; cool", "warm: cool", "what?", "<warm>", "a\nb", "a\tb", "warm 2"],
+    ["warm tone.", "warm; cool", "warm: cool", "what?", "<warm>", "a\nb", "a\tb"],
 )
 def test_a_transfer_phrase_with_punctuation_a_line_break_or_a_number_is_refused(
     text: str,
@@ -155,8 +152,8 @@ def test_a_transfer_phrase_beyond_the_subject_bound_is_refused() -> None:
     st.sampled_from(["red hat", "mũ đỏ", "红色帽子", "красная шляпа", ""]),
     st.integers(min_value=0, max_value=1),
 )
-def test_a_numeric_character_refuses_wherever_it_sits_and_whatever_the_language(
+def test_numbers_never_become_a_language_dependent_semantic_checker(
     digits: str, base: str, side: int
 ) -> None:
     text = f"{digits} {base}" if side else f"{base} {digits}"
-    assert not free_text_is_safe(text)
+    assert free_text_is_safe(text)

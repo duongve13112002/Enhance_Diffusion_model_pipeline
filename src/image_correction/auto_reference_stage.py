@@ -123,6 +123,7 @@ from image_correction.language_fields import (
 )
 from image_correction.merged_concept_evidence import edit_reason_for
 from image_correction.merged_vlm_references import MergedConceptInput
+from image_correction.model_text_reader import ModelTextReader
 from image_correction.observation_audit import PlacementLimits
 from image_correction.paths import ProjectPathError, resolve_project_path
 from image_correction.prompt_segments import segment_prompt
@@ -133,6 +134,7 @@ from image_correction.qwen_client import (
     OwnedRawResponse,
     QwenClientError,
 )
+from image_correction.reader_judges import ReaderIdentity, ledger_model_authors
 from image_correction.reference_judge_providers import GeminiReferenceJudge, bound_judge_session
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.reviewed_placement import PendingPlacementEvidence
@@ -204,6 +206,8 @@ class AutoReferenceStage:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         negation_judge: NegationJudgeCallable | None = None,
         cloud_judge: GeminiReferenceJudge | None = None,
+        model_text_reader: ModelTextReader | None = None,
+        placement_writer_provider_id: str | None = None,
     ) -> None:
         if not isinstance(settings, CorrectionReferenceSettings) or settings.mode != "auto":
             raise ValueError("the automatic reference stage needs references mode auto")
@@ -224,6 +228,8 @@ class AutoReferenceStage:
             )
         assert judge is not None
         self._cloud = cloud_judge
+        self._model_text_reader = model_text_reader
+        self._placement_writer_provider_id = placement_writer_provider_id
         self._destination: Literal["local", "cloud"] = "local" if cloud_judge is None else "cloud"
         if type(max_source_bytes) is not int or max_source_bytes < 1:
             raise ValueError("the automatic reference source bound must be positive")
@@ -264,6 +270,7 @@ class AutoReferenceStage:
         cancelled: Callable[[], bool] = lambda: False,
         frozen: FrozenBundleInput | None = None,
         merged: MergedConceptInput | None = None,
+        model_writer: ReaderIdentity | None = None,
     ) -> AutoReferenceStageResult:
         cloud = self._cloud
         if cloud is None:
@@ -278,6 +285,7 @@ class AutoReferenceStage:
                 cancelled=cancelled,
                 frozen=frozen,
                 merged=merged,
+                model_writer=model_writer,
             )
         prompt_sha256 = hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
         if prompt_sha256 != ledger.original_prompt_sha256:
@@ -300,6 +308,7 @@ class AutoReferenceStage:
                 cancelled=cancelled,
                 frozen=frozen,
                 merged=merged,
+                model_writer=model_writer,
             )
         receipt = cloud.finish(session)
         evidence = result.evidence
@@ -359,6 +368,7 @@ class AutoReferenceStage:
         cancelled: Callable[[], bool],
         frozen: FrozenBundleInput | None,
         merged: MergedConceptInput | None,
+        model_writer: ReaderIdentity | None,
     ) -> AutoReferenceStageResult:
         settings = self._settings
         if merged is not None:
@@ -548,6 +558,7 @@ class AutoReferenceStage:
                 original_prompt=request.original_prompt,
                 owner_run_id=f"{request.request_id}.auto-reference-placement"[:256],
                 max_extra_calls=request.policy.extra_vlm_calls_left(audit_extra_spent),
+                writer_provider_id=self._placement_writer_provider_id,
             )
         )
         # Decision 555: a cloud placement transport names the job by this digest and is told the
@@ -556,6 +567,9 @@ class AutoReferenceStage:
             hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
         )
         cloud_token = PLACEMENT_ALLOW_CLOUD.set(request.policy.allow_cloud is True)
+        contributors = ledger_model_authors(ledger) if self._model_text_reader is not None else ()
+        if contributors is None:
+            model_writer = None
         try:
             decided = plan_reference_edits(
                 planned,
@@ -570,6 +584,16 @@ class AutoReferenceStage:
                 ),
                 placement=placement,
                 cancelled=cancelled,
+                model_text_reader=self._model_text_reader,
+                model_writer=model_writer,
+                model_contributors=contributors or (),
+                reference_roster=(
+                    source.manifest.sha256,
+                    *(
+                        hashlib.sha256(value).hexdigest()
+                        for value in (() if retrieved is None else retrieved.blobs.values())
+                    ),
+                ),
             )
         finally:
             PLACEMENT_ALLOW_CLOUD.reset(cloud_token)
@@ -601,6 +625,7 @@ class AutoReferenceStage:
             audit_response_sha256s=audit_digests,
             placement_response_sha256s=tuple(item.sha256 for item in placement_replies),
             plan_synthesis=decided.synthesis,
+            model_text_reading=decided.model_text_reading,
             cap_reasons=cap_reasons_for(
                 decided.outcomes, retrieval_failure=failure, excluded=extraction.excluded
             ),

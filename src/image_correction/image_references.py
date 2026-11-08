@@ -24,7 +24,7 @@ is never imported by ``config.py`` (evidence hash scopes).
 
 from __future__ import annotations
 
-import uuid
+import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal
@@ -42,7 +42,6 @@ from pydantic import (
 from image_correction.auto_reference_keywords import NegationQuestion
 from image_correction.auto_reference_negation_judge import (
     NegationJudgeCallable,
-    run_negation_judgement,
 )
 from image_correction.config import ImageReaderSettings
 from image_correction.language_fields import (
@@ -274,68 +273,85 @@ def run_image_reader(
     owner_run_id: str | None = None,
     cancelled: Callable[[], bool] = lambda: False,
     remaining_seconds: Callable[[], float] | None = None,
+    reader_identity: Mapping[str, Any] | None = None,
+    reference_roster: tuple[str, ...] | None = None,
+    max_envelope_bytes: int | None = None,
 ) -> ImageReading:
-    """Ask the configured reader which attached image numbers the request refers to, and compare.
+    """Read user text with the same whole-text/per-index contract as model text.
 
-    ``off`` and a request with no attached image ask nothing and leave the numbers as they are
-    (no image number can bind without an attached image). Otherwise one call answers every number;
-    a call that was made and failed (transport, timeout, an unbound or malformed reply) is tried
-    again up to ``settings.max_calls`` calls in all, the profile's call cap, each bounded by the
-    smaller of ``settings.timeout_seconds`` and ``remaining_seconds()``. Any difference between
-    the two sets, any ``unknown``, a failed call, a missing judge or an exhausted deadline sets a
-    closed ``review`` reason. Never raises for a model failure.
+    Zero attachments still require the presence question. Missing identity, real roster or
+    envelope configuration refuses; no image digest or model identity is invented from a count.
+    The user's reader allowance is separate from the model-text allowance. A failed batch is
+    final, so a retry cannot turn incomplete evidence into authority.
     """
+    from image_correction.model_text_contract import UserTextField
+    from image_correction.model_text_reader import (
+        ModelTextReader,
+        ModelTextReadingError,
+        bound_model_text_job,
+    )
+    from image_correction.reader_judges import READER_REQUEST_ALLOW_CLOUD, ReaderIdentity
 
     stated = ledger_stated_numbers(ledger)
-    if settings.mode == "off" or attached_images < 1:
+    if settings.mode == "off":
         return ImageReading(stated, (), (), 0, None, None)
-    if judge is None:
+    if (
+        judge is None
+        or reader_identity is None
+        or reference_roster is None
+        or len(reference_roster) != attached_images
+        or max_envelope_bytes is None
+        or owner_run_id is None
+        or remaining_seconds is None
+    ):
         return ImageReading(stated, (), (), 0, None, IMAGE_READER_UNAVAILABLE)
-    questions = image_reader_questions(attached_images)
-    calls = 0
-    failure: str | None = None
-    for _ in range(settings.max_calls):
-        timeout = settings.timeout_seconds
-        if remaining_seconds is not None:
-            timeout = min(timeout, remaining_seconds())
-        if timeout <= 0:
-            return ImageReading(stated, (), (), calls, failure, IMAGE_READER_DEADLINE)
-        run = run_negation_judgement(
-            judge,
-            questions=questions,
-            request_text=request_text,
-            ledger=ledger,
-            timeout_seconds=timeout,
-            owner_run_id=owner_run_id or f"image-reader-{uuid.uuid4().hex}",
-            cancelled=cancelled,
-        )
-        calls += run.calls
-        failure = run.failure
-        verdicts = run.verdicts
-        if verdicts is not None:
-            answers = {
-                index: verdicts.get(_QUESTION_ID.format(index=index))
-                for index in range(1, attached_images + 1)
-            }
-            confirmed = tuple(index for index, verdict in answers.items() if verdict == "affirmed")
-            unknown = tuple(
-                index
-                for index, verdict in answers.items()
-                if verdict not in ("affirmed", "negated")
+    if any(
+        not isinstance(reader_identity.get(key), str) or not reader_identity[key]
+        for key in ("provider_id", "model_id")
+    ):
+        return ImageReading(stated, (), (), 0, None, IMAGE_READER_UNAVAILABLE)
+    if hashlib.sha256(request_text.encode("utf-8")).hexdigest() != ledger.original_prompt_sha256:
+        return ImageReading(stated, (), (), 0, "request_binding_mismatch", IMAGE_READER_FAILED)
+    identity = ReaderIdentity(str(reader_identity["provider_id"]), str(reader_identity["model_id"]))
+    configured = ModelTextReader(settings, identity, judge, max_envelope_bytes)
+    with bound_model_text_job(
+        request_id=f"{owner_run_id}:user-image-reader",
+        request_sha256=ledger.original_prompt_sha256,
+        allow_cloud=READER_REQUEST_ALLOW_CLOUD.get() is True,
+        cancelled=cancelled,
+        remaining_seconds=remaining_seconds,
+        replay=False,
+    ) as session:
+        try:
+            receipt = configured.read(
+                (UserTextField("user.request", request_text, stated),), reference_roster
             )
+        except ModelTextReadingError as error:
             review = (
-                IMAGE_READER_UNKNOWN
-                if unknown
-                else None
-                if confirmed == stated
+                IMAGE_READER_DEADLINE
+                if error.code == "model_text_reader_deadline"
+                else IMAGE_READER_UNKNOWN
+                if error.unknown
                 else IMAGE_READER_MISMATCH
+                if error.code == "model_text_reader_mismatch"
+                else IMAGE_READER_FAILED
             )
-            return ImageReading(stated, confirmed, unknown, calls, None, review)
-        # Only a call that was made and failed may be tried again; a binding mismatch or a cancel
-        # made no call and would fail the same way.
-        if run.calls == 0:
-            break
-    return ImageReading(stated, (), (), calls, failure, IMAGE_READER_FAILED)
+            failure = (
+                None
+                if review in {IMAGE_READER_MISMATCH, IMAGE_READER_UNKNOWN}
+                else "vlm_failed"
+                if error.code == "model_text_reader_failed"
+                else error.code
+            )
+            return ImageReading(
+                stated, error.confirmed, error.unknown, session.spent, failure, review
+            )
+        confirmed = tuple(
+            item.index
+            for item in receipt.fields[0].indexes
+            if item.verdict in {"affirmed", "negated"}
+        )
+        return ImageReading(stated, confirmed, (), session.spent, None, None)
 
 
 __all__ = [
