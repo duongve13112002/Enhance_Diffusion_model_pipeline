@@ -9,7 +9,7 @@ Both projects run on one maintainer workstation: one laptop with one shared 8 GB
 agent session (the PM) and CLI worker sessions.
 
 ## Machine load
-- At most 3 busy workers per project.
+- At most 5 busy workers per project.
 - At most 2 test runs at once per project, enforced by each repo's `test_slot.py`. Neither side waits for the other.
 - While developing, run targeted tests only. Run broad sweeps only right before a push.
 - Each project keeps its own `pytest -n` rule. A heavy run is announced when it would load the machine for a long

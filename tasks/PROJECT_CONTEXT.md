@@ -12,7 +12,7 @@ Authoritative compact snapshot, rewritten 2026-10-11 (documentation release 0.26
 ## State: R3 `TESTING` and `REVIEWING` after code freeze (2026-10-11)
 
 - R1 and R2 closed. R3 code is frozen on batch branch `r3-batch-20261011`; main holds docs and decisions only (no R3 code). Merge rule (decision 260): batch -> main + push is pre-approved once branch CI is green and the GPU batch is done; the PM runs GitHub Actions without asking but rarely, batching fixes (277, replacing 258); CI loops fix -> push -> redispatch until green (259). R3 code reaches main once (166).
-- User presence: see STATUS (mode line). Mode: Claude Code CLI workers chosen by difficulty (232, 233; Codex ended, 209).
+- User presence: see STATUS (mode line). Mode: CLI workers on Claude and Codex chosen by difficulty and role (232, 596, 612; at most 5 busy, 613).
 - **Live now:** see STATUS "Active, blocked and pending".
 - **Done since freeze:** LINTFIX, GPU batch run 1 (FLUX, Qwen-2048, embedding requalified; SDXL, Qwen 1536 HTTP and Qwen refs/base not), REQUAL-DIAG, PLANNER-DIAG (2B planner does not decompose long prompts; jobs end unverified, never pass), CIFIX (34 local failures; CI-only block `not_run: needs CI log`), HAIKU-PLANNER-DIAG (10 calls; no trusted ledger on first reply), e2e run 2 user judgement (user: all 11 images pass; the system marked them unverified, so planner and verification are the gap). Details: [STATUS.md](STATUS.md).
 - **Decisions 258-277:** merge pre-approval and CI loop (259, 260, 269, 270; Actions without asking but rarely, 277), planner/Haiku/Vast answers (261, 262, 265, 271, 274-276), document budgets (263), step-3 items (264), curator PIN (267), workflow ideas (272), provisional AUTO-ADD and PRES-REPORT limits (273).

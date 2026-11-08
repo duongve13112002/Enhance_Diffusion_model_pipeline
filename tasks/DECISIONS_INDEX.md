@@ -69,7 +69,7 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 463 | 2026-10-22 | Generate+edit flow tested on laptop and Vast. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | R-261, GPU and Vast rounds |
 | 464 | 2026-10-22 | Generate+edit measured as two calls; job-id follow-up later. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | R-261, GPU and Vast rounds; later task |
 | 466 | 2026-10-22 | Cut orchestration waste, never gates. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | PM_POLICY |
-| 474 | 2026-10-23 | User "Ok nha theo bạn đề xuất nha": object-fit margin is a profile option, default off (1.0x), never over protected regions or outside the frame; smart-fit spike after run 439. | applied: pending | Object fit | Option merged (`b572aa55`); smart-fit spike after run 439 still open |
+| 474 | 2026-10-23 | Object-fit margin option. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | Object fit |
 | 480 | 2026-10-23 | User "Ok nha nhưng tui cho call max là 10 lần nha": the live Gemini VLM check runs after run 439, at most 10 calls. | applied: pending | Gemini VLM |
 | 408 | 2026-10-16 | Vast GPU round VLM order (board `q-408`, q-409, q-410): (1) B: official `Qwen/Qwen3.8-27B-FP8` on SGLang and vLLM through the OpenAI-compatible API … (condensed) | applied: pending | Remainder: Vast GPU round; [full](archive/DECISIONS_INDEX-pending-full-20261016.md) |
 | 481 | 2026-10-23 | One worker per related batch, batches parallel, queue never paused. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | practice since Vast batches A-D |
@@ -123,10 +123,10 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 577 | 2026-11-06 | "Option A": S-LANG-AUDIT lists -> model fields before requal, UI; proven on a mixed set. | applied: pending | T-LANG-MODEL-FIRST |
 | 578 | 2026-11-06 | Second labeller: Gemini via agy, never GPT-OSS. | applied: pending | LMF-1 labels |
 | 579 | 2026-11-06 | "Ok nha" (1A): LMF run 2 narrow miss, 0 false authority -> cut over, unsure -> review, shortfall reported. | applied: pending | LMF |
-| 580 | 2026-11-06 | (2A): run 2 adds a Haiku planner effort-low arm (~40 pool-563 calls); default moves only if quality holds. | applied: pending | LMF |
-| 597 | 2026-11-07 | Codex first; Claude only after Codex retries fail (B8). Claude at threshold: Codex + Gemini only. | applied: pending | ops |
+| 580 | 2026-11-06 | Haiku planner effort-low arm. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | LMF |
+| 597 | 2026-11-07 | Codex first. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 598 | 2026-11-08 | "A": Codex backend up to 2 more fix rounds past the cap (336). | applied: pending | ops |
-| 599 | 2026-11-08 | Haiku pool +1000 calls; after LMF merge + green CI: enhancer ~14, compile probe, edit11 <= 3, gen5 <= 6. L40S still needs a go. | applied: pending | ops |
+| 599 | 2026-11-08 | Haiku pool +1000 calls. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 600 | 2026-11-08 | Read-only base Python grant; Codex runs the real `.venv`. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 601 | 2026-11-08 | Codex hooks, then Antigravity parity, applied once the caption PM shares them. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 603 | 2026-11-08 | 98% stop; superseded by 611. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: tasks/DECISIONS_INDEX.md | ops |
@@ -134,12 +134,16 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 605 | 2026-11-08 | "làm ngay": `agy --sandbox` now, `icacls /reset` on worktrees only (exception to the no-ACL rule). | applied: pending | ops |
 | 606 | 2026-11-08 | New agy flow replaces the old one once all checks pass. | applied: pending | ops |
 | 607 | 2026-11-08 | "1 ok": editor evidence requalified once in the GPU round (SDXL, FLUX laptop; Qwen L40S). | applied: pending | GPU round |
-| 611 | 2026-11-08 | "98% bỏ nha cứ dùng cho đến hết": no stop at 98%; use Claude until the limit; note kept current. | applied: pending | ops |
-| 610 | 2026-11-08 | "96% thì mới lo": Claude as needed; from 96% weekly prefer Codex/Gemini (was 90/95%, 597). | applied: pending | ops |
-| 609 | 2026-11-08 | "A+B nha còn D làm cho xong": LMF-CAPS reviewed once after 5a; a second Codex worker runs the independent LMF queue (reader 2, scripts, gates) in parallel; agy parity is finished, not stopped. | applied: pending | LMF |
+| 611 | 2026-11-08 | No 98% stop. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
+| 612 | 2026-11-08 | Codex and agy get Claude-worker rights. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
+| 613 | 2026-11-08 | 5 busy, all families, no minimum. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: docs/shared/AGENT_PEER_RULES.md | ops |
+| 614 | 2026-11-08 | No admin; CLI trust by write boundary. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
+| 615 | 2026-11-08 | One more agy round. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
+| 610 | 2026-11-08 | Claude as needed. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
+| 609 | 2026-11-08 | LMF-CAPS one review; parallel LMF queue; agy parity finished. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | LMF |
 | 608 | 2026-11-08 | "Ok": ACL option A, root and `.tmp` keep their flags; worktree reset only; agy parity keeps both reviews. | applied: pending | ops |
 | 602 | 2026-11-08 | Codex image tool on: prompt vs model-limit check, failed jobs only, 1 image; never R-261 evidence. | applied: pending | ops |
-| 596 | 2026-11-07 | Codex back (reverses 209): full worker "giống claude code"; `.secrets` blocked, PM commits; effort by task, never cut for quota; `~/.codex` stays (profile exception). | applied: pending | ops |
+| 596 | 2026-11-07 | Codex back as full worker. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 595 | 2026-11-07 | "B": no usage saving this week; value per token, code quality. | applied: pending | ops |
 | 594 | 2026-11-07 | Docs updated often, none outdated. | applied: pending | ops |
 | 593 | 2026-11-07 | Fable 5.1 iff Opus 5.5 cannot. | applied: pending | ops |

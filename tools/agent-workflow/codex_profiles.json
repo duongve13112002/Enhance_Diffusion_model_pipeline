@@ -28,7 +28,7 @@
   },
   "roles": {
     "codex-dev": {"model": "<codex model id>", "effort": "high", "web_search": "disabled", "timeout_minutes": 240, "hook_allowed_tools": ["Bash", "apply_patch", "view_image"]},
-    "codex-review": {"model": "<codex model id>", "effort": "high", "web_search": "disabled", "timeout_minutes": 120, "hook_allowed_tools": ["Bash", "view_image"]},
+    "codex-review": {"model": "<codex model id>", "effort": "high", "web_search": "disabled", "timeout_minutes": 120, "hook_allowed_tools": ["Bash", "apply_patch", "view_image"]},
     "codex-research": {"model": "<codex model id>", "effort": "high", "web_search": "live", "timeout_minutes": 120, "hook_allowed_tools": ["Bash", "view_image", "webrun"]},
     "codex-docs": {"model": "<codex model id>", "effort": "high", "web_search": "cached", "timeout_minutes": 120, "hook_allowed_tools": ["Bash", "apply_patch", "view_image", "webrun"]},
     "codex-scout": {"model": "<codex model id>", "effort": "medium", "web_search": "cached", "timeout_minutes": 60, "hook_allowed_tools": ["Bash", "view_image", "webrun"]},

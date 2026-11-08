@@ -313,8 +313,6 @@ def test_patch_parser_malformed_siblings_refuse(patch: str) -> None:
         ".\uff27\uff29\uff34/config",
         ".git./config",
         "x:stream",
-        "tools/agent-workflow/hooks/codex_guard.py",
-        "tools/agent-workflow/guard_config.json",
         "a/../../out",
         "\\\\?\\C:\\file",
     ],
@@ -830,6 +828,31 @@ def test_image_output_cannot_target_runtime_or_link(world: World) -> None:
         )
         with pytest.raises(SystemExit):
             worker_dict(world)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["tools/agent-workflow/hooks/codex_guard.py", "TOOLS/Agent-Workflow/guard_config.json"],
+)
+def test_worktree_copy_of_workflow_tools_is_writable_like_claude(
+    admitted: tuple, path: str
+) -> None:
+    # Decision 612: same rights as Claude workers; hooks run and hash from the root.
+    worker, _policy, body = admitted
+    cwd = Path(worker["cwd"])
+    assert guard.target(path, cwd, Path(body["root"])) == (cwd / path).resolve()
+    patch = f"*** Begin Patch\n*** Add File: {path}\n+ok\n*** End Patch"
+    invoke(admitted, event(worker, args={"command": patch}))
+
+
+def test_root_workflow_tools_stay_protected(admitted: tuple) -> None:
+    worker, _policy, body = admitted
+    root = Path(body["root"])
+    # cwd == root reaches the host-path rule itself, not the earlier outside-cwd refusal.
+    with pytest.raises(ValueError, match="host hook path is protected"):
+        guard.target("tools/agent-workflow/guard_config.json", root, root)
+    with pytest.raises(ValueError, match="target outside worker cwd"):
+        guard.target(str(root / "tools/agent-workflow/guard_config.json"), Path(worker["cwd"]), root)
 
 
 @pytest.mark.parametrize("path", ["NUL", "CON.txt", "COM1", "folder/aux.log", "LPT9.txt"])

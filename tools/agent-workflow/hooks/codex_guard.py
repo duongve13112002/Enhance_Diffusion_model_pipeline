@@ -93,16 +93,10 @@ def target(raw: str, cwd: Path, root: Path) -> Path:
             folded = [unicodedata.normalize("NFKC", p).casefold() for p in candidate.parts]
             if any(p in (".secrets", ".git", ".agents", ".claude") for p in folded):
                 raise ValueError("protected target")
-            # Worktree copies are protected too, even though they cannot affect
-            # the root policy. Deny the whole guard directory/config by structure.
-            relative = (
-                candidate.relative_to(cwd.resolve())
-                if candidate.is_relative_to(cwd.resolve())
-                else candidate
-            )
-            components = [p.casefold() for p in relative.parts]
-            if components[:2] == ["tools", "agent-workflow"]:
-                raise ValueError("hook/launcher files are protected")
+            # Same rights as Claude workers (decision 612): the worktree copy of
+            # tools/agent-workflow is ordinary reviewed code. Hooks, helpers and
+            # guard config always run and are hashed from the root, so a worker
+            # copy cannot change the policy that guards it; the root stays denied.
             if candidate == root or candidate.is_relative_to(root / "tools" / "agent-workflow"):
                 raise ValueError("host hook path is protected")
         if resolved.exists() and resolved.is_file() and resolved.stat().st_nlink > 1:
