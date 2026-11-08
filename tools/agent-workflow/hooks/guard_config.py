@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -26,6 +27,82 @@ class ConfigError(ValueError):
 
 
 Check = Callable[[Any, str], Any]
+
+
+def is_unc(value: str) -> bool:
+    """Safety invariant: either separator in both leading positions is UNC."""
+    text = unicodedata.normalize("NFKC", value)
+    return len(text) >= 2 and all(char in "/\\" for char in text[:2])
+
+
+# Well-known broad identities may never be trusted as installation writers.
+BROAD_SIDS = frozenset(
+    {"S-1-1-0", "S-1-5-11", "S-1-5-32-545", "S-1-5-4", "S-1-5-7", "S-1-15-2-1", "S-1-15-2-2"}
+)
+# Win32 protocol identity; this service is already a builtin writer, never an extra.
+TRUSTED_INSTALLER_SID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+
+
+def _sid(value: Any, where: str) -> str:
+    """One canonical Win32 SID grammar for policy and effective descriptor identities."""
+    if not isinstance(value, str) or not re.fullmatch(r"S-1-[0-9]+(?:-[0-9]+){1,15}", value):
+        raise ConfigError(f"{where}: exact SID required")
+    numbers = value.split("-")[2:]
+    if (
+        any(str(int(v)) != v for v in numbers)
+        or int(numbers[0]) >= 2**48
+        or any(int(v) >= 2**32 for v in numbers[1:])
+    ):
+        raise ConfigError(f"{where}: noncanonical/out-of-range SID")
+    return value
+
+
+def _extra_principal(value: Any, where: str) -> str:
+    error = (
+        f"{where}: trusted extra {value!r} refused; allowed SID shapes: "
+        "domain/machine S-1-5-21-a-b-c-RID, service S-1-5-80-..., capability S-1-15-3-...; "
+        "builtin writers are not configurable extras"
+    )
+    try:
+        sid = _sid(value, where)
+    except ValueError:
+        raise ConfigError(error) from None
+    # Safety-bound positive shapes; the canonical parser above enforces wire ranges.
+    if (
+        not re.fullmatch(
+            r"(?:S-1-5-21(?:-[0-9]+){4}|S-1-5-80(?:-[0-9]+)+|S-1-15-3(?:-[0-9]+)+)", sid
+        )
+        or sid in BROAD_SIDS
+        or sid == TRUSTED_INSTALLER_SID
+    ):
+        raise ConfigError(error)
+    return sid
+
+
+def _worker_principal(value: Any, where: str) -> str | int:
+    if type(value) is int and value >= 0:
+        return value
+    return _sid(value, where)
+
+
+def native_principals(value: Any) -> dict[str, Any]:
+    if (
+        not isinstance(value, dict)
+        or not {"trusted_extra_principals", "worker_principals"} <= value.keys()
+    ):
+        raise ConfigError(
+            "native authority requires trusted_extra_principals and worker_principals"
+        )
+    extra = _list(_extra_principal, allow_empty=True)(
+        value["trusted_extra_principals"], "trusted_extra_principals"
+    )
+    workers = _list(_worker_principal, allow_empty=True)(
+        value["worker_principals"], "worker_principals"
+    )
+    overlap = set(extra) & set(workers)
+    if overlap:
+        raise ConfigError(f"worker principal cannot be a trusted extra writer: {sorted(overlap)}")
+    return {"trusted_extra_principals": extra, "worker_principals": workers}
 
 
 def _mode(choices: tuple[str, ...]) -> Check:
@@ -77,7 +154,8 @@ def _relative_dir(value: Any, where: str) -> str:
     _text(value, where)
     parts = value.split("/")
     if (
-        "\\" in value
+        is_unc(value)
+        or "\\" in value
         or value.startswith("/")
         or re.match(r"^[A-Za-z]:", value)
         or any(p in ("", ".", "..") for p in parts)
@@ -88,9 +166,9 @@ def _relative_dir(value: Any, where: str) -> str:
     return str(value)
 
 
-def _list(item: Check, *, unique: bool = True) -> Check:
+def _list(item: Check, *, unique: bool = True, allow_empty: bool = False) -> Check:
     def check(value: Any, where: str) -> list[Any]:
-        if not isinstance(value, list) or not value:
+        if not isinstance(value, list) or (not value and not allow_empty):
             raise ConfigError(f"{where} must be a non-empty list, got {value!r}")
         out = [item(v, f"{where}[{i}]") for i, v in enumerate(value)]
         if unique and len(set(map(str, out))) != len(out):
@@ -180,11 +258,50 @@ def _version(value: Any, where: str) -> int:
     return SCHEMA_VERSION
 
 
+def _native_path(value: Any, where: str) -> str:
+    text = _text(value, where)
+    path = PureWindowsPath(text) if re.match(r"^[A-Za-z]:", text) else PurePosixPath(text)
+    if (
+        not path.is_absolute()
+        or is_unc(text)
+        or any(c in text for c in "\x00\r\n<>|&;%$~*?[]")
+        or unicodedata.normalize("NFKC", text) != text
+        or any(p in {".", ".."} or p.rstrip(" .") != p for p in re.split(r"[\\/]", text) if p)
+        or ":" in text[2:]
+        or path.suffix.lower() in {".cmd", ".bat", ".ps1", ".py", ".sh"}
+    ):
+        raise ConfigError(f"{where} requires an absolute native executable")
+    return text
+
+
+def _native_state(value: Any, where: str) -> str:
+    text = _relative_dir(value, where)
+    parts = text.split("/")
+    if (
+        parts[:2] != ["tools", "agent-workflow"]
+        or len(parts) < 3
+        or any(
+            unicodedata.normalize("NFKC", p) != p
+            or p.rstrip(" .") != p
+            or p.casefold()
+            in {".secrets", ".git", ".agents", ".claude", ".codex", ".gemini", ".venv"}
+            for p in parts
+        )
+    ):
+        raise ConfigError(f"{where} requires a literal directory under root-owned tooling")
+    return text
+
+
 SCHEMA = _section(
     {
         "schema_version": _version,
         "max_command_chars": _positive_int,
         "git_timeout_seconds": _positive_int,
+        "native_git": _section({"windows": _native_path, "posix": _native_path}),
+        "native_state_dir": _native_state,
+        "trusted_extra_principals": _list(_extra_principal, allow_empty=True),
+        "worker_principals": _list(_worker_principal, allow_empty=True),
+        "native_taskkill": _section({"command": _native_path, "timeout_seconds": _positive_int}),
         "tool_broken": _section(
             {
                 "mode": _mode(MODES),
@@ -272,6 +389,8 @@ def resolve_path(text: str | None) -> Path:
     """The config path from `--config` (relative to the project root), contained in the root."""
     if not text:
         return DEFAULT_PATH
+    if is_unc(text):
+        raise ConfigError("UNC config refused before resolution")
     path = Path(text)
     path = (path if path.is_absolute() else ROOT / path).resolve()
     try:
@@ -283,6 +402,7 @@ def resolve_path(text: str | None) -> Path:
 
 def validate(data: Any, where: str = "guard_config") -> dict[str, Any]:
     cfg: dict[str, Any] = SCHEMA(data, where)
+    native_principals(cfg)
     return cfg
 
 

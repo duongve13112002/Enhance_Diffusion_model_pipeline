@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import uuid
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -20,31 +21,33 @@ import codex_backend as backend
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, capture_output=True, text=True, check=False, **kwargs)
+def run(
+    argv: list[str], *, authority_policy: dict[str, Any] | None = None, **kwargs: Any
+) -> subprocess.CompletedProcess[str]:
+    native = backend.acl_module().native
+    native.absolute(argv[0], allow_scripts=True)
+    if Path(argv[0]).resolve() == Path(sys.executable).resolve():
+        native.bootstrap_identity(ROOT, Path(argv[0]), policy=authority_policy)
+    else:
+        native.cli_identity(ROOT, argv[0], policy=authority_policy)
+    kwargs["cwd"] = str(ROOT)
+    if "env" not in kwargs:
+        raise ValueError("probe requires an explicit validated environment")
+    kwargs.update(capture_output=True, text=True, check=False)
+    return subprocess.run(argv, **kwargs)
 
 
-def dacl_flag(folder: Path, timeout: int) -> str:
+def dacl_flag(folder: Path, timeout: int, *, acl_policy: dict[str, Any]) -> str:
     if sys.platform != "win32":
         return "not_applicable (POSIX)"
-    # Fixed PowerShell code; the exact owned path is a positional argument.
-    result = run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "& { param($p) (Get-Acl -LiteralPath $p).Sddl }",
-            str(folder),
-        ],
-        timeout=timeout,
+    return "D:" + str(
+        backend.acl_module().flags(
+            ROOT,
+            folder,
+            {**acl_policy, "timeout_seconds": timeout},
+            partial(run, authority_policy=acl_policy),
+        )
     )
-    if result.returncode:
-        raise ValueError(f"cannot inspect DACL of owned folder {folder}: rc={result.returncode}")
-    sddl = result.stdout.strip()
-    if "D:" not in sddl:
-        raise ValueError(f"missing DACL in {folder}")
-    return "D:" + sddl.split("D:", 1)[1].split("(", 1)[0]
 
 
 def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
@@ -73,7 +76,7 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
     output: dict[str, Any] = {}
     try:
         output["folder"] = str(folder)
-        output["dacl_flag"] = dacl_flag(folder, cx["check_timeout_seconds"])
+        output["dacl_flag"] = dacl_flag(folder, cx["check_timeout_seconds"], acl_policy=cx["acl"])
         print(f"fresh folder {folder}; DACL flag {output['dacl_flag']}", flush=True)
 
         def read_canary(
@@ -87,8 +90,14 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
                 backend.reader_interpreter(cx, ROOT), reader, canary, echo
             )
             backend.check_argv(command, "sandbox", cx["write"])
+            backend.acl_check(worker)
+            backend.executable_identity(cx)
             return run(
-                [*cx["command"], *command], cwd=cwd, env=env, timeout=cx["check_timeout_seconds"]
+                [*cx["command"], *command],
+                cwd=cwd,
+                env=env,
+                timeout=cx["check_timeout_seconds"],
+                authority_policy=cx["acl"],
             )
 
         control = read_canary(cx, echo=True)
@@ -137,6 +146,7 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
             ]
             adapter = run(
                 adapter_argv,
+                authority_policy=cx["acl"],
                 input=json.dumps(event),
                 cwd=cwd,
                 env=env,
@@ -174,6 +184,7 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
             )
             allowed = run(
                 adapter_argv,
+                authority_policy=cx["acl"],
                 input=json.dumps(event),
                 cwd=cwd,
                 env=env,

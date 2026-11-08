@@ -1,0 +1,755 @@
+"""Guarded Antigravity backend (R-261, decisions 596/605/606).
+
+Only explicitly profiled, host-qualified operations are admitted. No import makes
+a provider call or reads user authentication/settings. Protocol vocabulary and
+integrity checks below are not model, deployment or resource defaults.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import uuid
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+CONFIG = HERE / "agy_profiles.json"
+RUNTIME_PLATFORM = sys.platform
+# Parser-bound bootstrap envelope, before user configuration is available.
+CONFIG_BYTES = 1048576
+CONFIG_DEPTH = 64
+RUNTIME_KEYS = {
+    "agy_command",
+    "tested_agy_version",
+    "platform",
+    "venv_dir",
+    "scratch_dir",
+    "check_timeout_seconds",
+    "shutdown_timeout_seconds",
+    "tree_poll_milliseconds",
+    "max_output_bytes",
+    "env_allow",
+    "extra_deny_paths",
+    "shared_write_paths",
+    "external_deny_paths",
+    "tool_schemas",
+    "command_policy",
+    "qualification_file",
+    "acl",
+    "hooks",
+}
+ROLE_KEYS = {
+    "model",
+    "effort",
+    "access",
+    "timeout_minutes",
+    "print_timeout_minutes",
+    "allowed_tools",
+    "report_paths",
+}
+HOOK_KEYS = {
+    "deny_exit_code",
+    "policy_dir",
+    "guard_config",
+    "hook_name",
+    "timeout_seconds",
+    "max_input_bytes",
+    "max_depth",
+}
+# Measured hook names only. Argument shapes need explicit host qualification.
+TOOLS = {"run_command", "read_file", "write_file", "edit_file"}
+PROTECTED = {".secrets", ".git", ".venv", ".agents", ".claude", ".codex", ".gemini"}
+USAGE_KEYS = {"cache_warn_ratio"}
+SESSION = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+
+
+def module(name: str) -> Any:
+    existing = sys.modules.get(name)
+    if existing is not None:
+        origin = getattr(existing, "__file__", None)
+        if not isinstance(origin, str) or Path(origin).resolve() != HERE / (name + ".py"):
+            raise ValueError("foreign worker module refused")
+        return existing
+    spec = importlib.util.spec_from_file_location(name, HERE / (name + ".py"))
+    if spec is None or spec.loader is None:
+        raise ValueError(f"cannot load host module {name}")
+    loaded = importlib.util.module_from_spec(spec)
+    sys.modules[name] = loaded
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+def shape(value: object, keys: set[str], owner: str) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) != keys:
+        raise ValueError(f"{owner}: required keys {sorted(keys)}")
+    return dict(value)
+
+
+def plain(value: object, owner: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or value != value.strip()
+        or any(c in value for c in "\0\r\n<>")
+    ):
+        raise ValueError(f"{owner}: nonempty text without placeholders required")
+    return value
+
+
+def positive(value: object, owner: str) -> int:
+    if type(value) is not int or value <= 0:
+        raise ValueError(f"{owner}: positive integer required")
+    return value
+
+
+def relative(value: object, owner: str) -> str:
+    text = plain(value, owner)
+    if module("native_authority").is_unc(text):
+        raise ValueError("UNC path refused before resolution")
+    if (
+        "\\" in text
+        or ":" in text
+        or Path(text).is_absolute()
+        or any(p in {"", ".", ".."} or p.rstrip(" .") != p or "~" in p for p in text.split("/"))
+    ):
+        raise ValueError(f"{owner}: unambiguous project-relative path required")
+    if any(p.casefold() in PROTECTED for p in text.split("/")):
+        raise ValueError(f"{owner}: protected path")
+    return text
+
+
+def strings(value: object, owner: str) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError(f"{owner}: list required")
+    result = [plain(item, owner) for item in value]
+    if len(set(result)) != len(result):
+        raise ValueError(f"{owner}: duplicate entries")
+    return result
+
+
+def strict_json(data: bytes, limit: int, depth: int) -> Any:
+    if len(data) > limit:
+        raise ValueError("JSON exceeds configured byte limit")
+    text = data.decode("utf-8-sig", errors="strict")
+    nesting, quoted, escaped = 0, False, False
+    for char in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            nesting += 1
+            if nesting > depth:
+                raise ValueError("JSON exceeds configured depth")
+        elif char in "]}":
+            nesting -= 1
+
+    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    def invalid(value: str) -> Any:
+        raise ValueError(f"nonfinite JSON constant: {value}")
+
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=invalid)
+
+
+def read_json(path: Path, limit: int, depth: int) -> Any:
+    if any(part.casefold() in PROTECTED - {".agents"} for part in path.parts):
+        raise ValueError("private/protected JSON input refused before opening")
+    module("worktree_acl").no_links(path)
+    if path.stat().st_nlink != 1:
+        raise ValueError("shared file refused")
+    with path.open("rb") as handle:
+        data = handle.read(limit + 1)
+    return strict_json(data, limit, depth)
+
+
+def validate_hooks(value: object) -> dict[str, Any]:
+    hooks = shape(value, HOOK_KEYS, "runtime.hooks")
+    for field in ("policy_dir", "guard_config"):
+        hooks[field] = relative(hooks[field], "hooks." + field)
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", plain(hooks["hook_name"], "hook_name")):
+        raise ValueError("invalid hook name")
+    for field in ("timeout_seconds", "max_input_bytes", "max_depth", "deny_exit_code"):
+        positive(hooks[field], "hooks." + field)
+    return hooks
+
+
+def validate_runtime(value: object) -> dict[str, Any]:
+    rt = shape(value, RUNTIME_KEYS, "agy runtime")
+    command = plain(rt["agy_command"], "agy_command")
+    if not Path(command).is_absolute() or Path(command).suffix.lower() in {".cmd", ".bat", ".ps1"}:
+        raise ValueError("agy_command: absolute native executable required")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", plain(rt["tested_agy_version"], "tested_agy_version")):
+        raise ValueError("tested_agy_version: exact version required")
+    plain(rt["platform"], "platform")
+    for field in ("scratch_dir", "qualification_file"):
+        rt[field] = relative(rt[field], field)
+    # The environment itself is read-only; .venv is allowed here but never as a grant.
+    venv = plain(rt["venv_dir"], "venv_dir")
+    if (
+        Path(venv).is_absolute()
+        or "\\" in venv
+        or ":" in venv
+        or any(p in {"", ".", ".."} for p in venv.split("/"))
+    ):
+        raise ValueError("venv_dir: relative path required")
+    if not rt["scratch_dir"].startswith(".tmp/"):
+        raise ValueError("scratch_dir must be under worktree .tmp/<task>")
+    for field in (
+        "check_timeout_seconds",
+        "shutdown_timeout_seconds",
+        "tree_poll_milliseconds",
+        "max_output_bytes",
+    ):
+        positive(rt[field], field)
+    rt["env_allow"] = strings(rt["env_allow"], "env_allow")
+    cb = module("codex_backend")
+    if any(
+        cb.CREDENTIAL_NAME.search(n)
+        or n.upper() == "PSMODULEPATH"
+        or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", n)
+        for n in rt["env_allow"]
+    ):
+        raise ValueError("env_allow: credential-like or invalid name refused")
+    for field in ("extra_deny_paths", "shared_write_paths"):
+        rt[field] = [relative(p, field) for p in strings(rt[field], field)]
+    rt["external_deny_paths"] = strings(rt["external_deny_paths"], "external_deny_paths")
+    if not rt["external_deny_paths"] or any(
+        not Path(p).is_absolute() for p in rt["external_deny_paths"]
+    ):
+        raise ValueError("external_deny_paths: explicit absolute private/auth boundaries required")
+    rt["hooks"] = validate_hooks(rt["hooks"])
+    policy = shape(
+        rt["command_policy"],
+        {"interpreter_stems", "forbidden_stems", "allowed_tool_classes"},
+        "command_policy",
+    )
+    for field in ("interpreter_stems", "forbidden_stems", "allowed_tool_classes"):
+        values = strings(policy[field], "command_policy." + field)
+        if not values or any(not re.fullmatch(r"[a-z0-9_-]+", item) for item in values):
+            raise ValueError("nonempty canonical command-policy values required")
+    if not set(policy["allowed_tool_classes"]) <= {"command", "read", "write"}:
+        raise ValueError("unsupported tool adapter class")
+    schemas = shape(rt["tool_schemas"], TOOLS, "tool_schemas")
+    for name, raw in schemas.items():
+        schema = shape(
+            raw, {"path_key", "command_key", "required", "optional", "types"}, "tool schema"
+        )
+        required = strings(schema["required"], "required arguments")
+        optional = strings(schema["optional"], "optional arguments")
+        if (
+            set(required) & set(optional)
+            or not isinstance(schema["types"], dict)
+            or set(schema["types"]) != set(required + optional)
+        ):
+            raise ValueError("closed argument types must cover required/optional fields exactly")
+        if any(kind not in {"text", "positive_int", "bool"} for kind in schema["types"].values()):
+            raise ValueError("unrecognized argument type")
+        selected = "command_key" if name == "run_command" else "path_key"
+        unused = "path_key" if name == "run_command" else "command_key"
+        if (
+            schema[unused] is not None
+            or plain(schema[selected], selected) not in required
+            or schema["types"][schema[selected]] != "text"
+        ):
+            raise ValueError("tool must bind a required typed command/path argument")
+        if name == "run_command" and schema[selected] != "CommandLine":
+            raise ValueError("unmeasured command key")
+    rt["acl"] = module("worktree_acl").validate(rt["acl"])
+    return rt
+
+
+def validate_role(value: object) -> dict[str, Any]:
+    role = shape(value, ROLE_KEYS, "agy role")
+    for field in ("model", "effort"):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", plain(role[field], field)):
+            raise ValueError(f"invalid {field}")
+    if role["access"] not in {"write", "readonly"}:
+        raise ValueError("access must be write or readonly")
+    for field in ("timeout_minutes", "print_timeout_minutes"):
+        positive(role[field], field)
+    if role["print_timeout_minutes"] >= role["timeout_minutes"]:
+        raise ValueError("print timeout must be below the owned process deadline")
+    role["allowed_tools"] = strings(role["allowed_tools"], "allowed_tools")
+    if not role["allowed_tools"] or not set(role["allowed_tools"]) <= TOOLS:
+        raise ValueError("unmeasured or empty tool allowlist refused")
+    role["report_paths"] = [
+        relative(p, "report_paths") for p in strings(role["report_paths"], "report_paths")
+    ]
+    if role["access"] == "readonly" and any(
+        not p.startswith(("tasks/", ".tmp/")) for p in role["report_paths"]
+    ):
+        raise ValueError("readonly report path overlaps source")
+    return role
+
+
+def validate_usage(value: object) -> dict[str, Any]:
+    usage = shape(value, USAGE_KEYS, "usage")
+    ratio = usage["cache_warn_ratio"]
+    if type(ratio) not in {int, float} or not 0 <= ratio <= 1:
+        raise ValueError("cache_warn_ratio must be a finite fraction")
+    return usage
+
+
+def load_config(path: Path = CONFIG, *, root: Path | None = None) -> dict[str, Any]:
+    if module("native_authority").is_unc(str(path)):
+        raise ValueError("UNC config refused before resolution")
+    base = HERE.parents[1] if root is None else root.resolve()
+    if not path.is_absolute() or not path.is_relative_to(base):
+        raise ValueError("config must be an absolute project-local path")
+    cfg = shape(
+        read_json(path, CONFIG_BYTES, CONFIG_DEPTH), {"runtime", "roles", "usage"}, "agy config"
+    )
+    cfg["runtime"] = validate_runtime(cfg["runtime"])
+    if not isinstance(cfg["roles"], dict) or not cfg["roles"]:
+        raise ValueError("roles: nonempty object required")
+    cfg["roles"] = {
+        plain(name, "role name"): validate_role(role) for name, role in cfg["roles"].items()
+    }
+    cfg["usage"] = validate_usage(cfg["usage"])
+    return cfg
+
+
+def contained(root: Path, relative_path: str) -> Path:
+    path = root / relative_path
+    module("worktree_acl").no_links(path)
+    resolved = path.resolve()
+    if resolved == root.resolve() or not resolved.is_relative_to(root.resolve()):
+        raise ValueError("path leaves root")
+    if path.exists() and path.is_file() and path.stat().st_nlink != 1:
+        raise ValueError("hard-linked path refused")
+    return resolved
+
+
+def digest(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
+
+
+def host_platform() -> dict[str, str]:
+    return {
+        "os": RUNTIME_PLATFORM,
+        "machine": platform.machine(),
+        "version": platform.version(),
+        "host": platform.node(),
+    }
+
+
+def require_supported_platform() -> None:
+    # Capability refusal, not a selectable deployment default. A process group
+    # cannot account for descendants that create another session/group.
+    if RUNTIME_PLATFORM != "win32":
+        raise ValueError(
+            "unsupported: Agy requires Windows Job ownership; Linux needs a qualified kernel-backed descendant owner"
+        )
+
+
+def guard_digest(config: Mapping[str, Any], root: Path) -> str:
+    # Artifact-bound trust closure: the launcher, adapter and every guard dependency.
+    files = (
+        "agy_backend.py",
+        "agy_hooks.py",
+        "agy_hook_probe.py",
+        "worktree_acl.py",
+        "native_authority.py",
+        "owned_process_tree.py",
+        "agy_spawn.py",
+        "cli_worker.py",
+        "codex_backend.py",
+        "hooks/agy_guard.py",
+        "hooks/tool_guard.py",
+        "hooks/process_guard.py",
+        "hooks/guard_config.py",
+        "hooks/shell_targets.py",
+        "hooks/tool_health.py",
+    )
+    hashes = {p: hashlib.sha256((HERE / p).read_bytes()).hexdigest() for p in files}
+    guard_config = contained(root, config["runtime"]["hooks"]["guard_config"])
+    hashes["configured_guard_policy"] = hashlib.sha256(guard_config.read_bytes()).hexdigest()
+    return digest(hashes)
+
+
+def qualification(ax: Mapping[str, Any]) -> dict[str, Any]:
+    rt, root = ax["config"]["runtime"], Path(ax["root"])
+    path = contained(root, rt["qualification_file"])
+    record = read_json(path, rt["hooks"]["max_input_bytes"], rt["hooks"]["max_depth"])
+    expected = {
+        "platform": host_platform(),
+        "agy_version": rt["tested_agy_version"],
+        "guard_sha256": guard_digest(ax["config"], root),
+        "profile_sha256": digest(ax["config"]),
+        "executable": executable_identity(ax),
+    }
+    record = shape(record, set(expected) | {"schema", "cells", "tools"}, "qualification")
+    if record["schema"] != "agy-qualification/4" or any(
+        record[k] != v for k, v in expected.items()
+    ):
+        raise ValueError("missing or stale host qualification; PM must run agy_hook_probe.py")
+    module("agy_hook_probe").validate_cells(record["cells"])
+    if not set(ax["settings"]["allowed_tools"]) <= set(strings(record["tools"], "qualified tools")):
+        raise ValueError("role contains tools not measured in host qualification")
+    return record
+
+
+def executable_identity(ax: Mapping[str, Any]) -> dict[str, Any]:
+    native = module("native_authority")
+    expected = ax["executable"]
+    if not native.valid_identity(expected):
+        raise ValueError("missing executable identity; retire/requalify")
+    return dict(
+        native.cli_identity(
+            Path(ax["root"]),
+            ax["config"]["runtime"]["agy_command"],
+            expected,
+            policy=ax["config"]["runtime"]["acl"],
+        )
+    )
+
+
+def resolve_worker(
+    cfg: dict[str, Any],
+    role: str,
+    root: Path,
+    cwd: Path,
+    name: str,
+    config_path: Path,
+    overrides: Mapping[str, Any],
+) -> dict[str, Any]:
+    if role not in cfg["roles"]:
+        raise ValueError(f"unknown agy role: {role}")
+    if set(overrides) - {"model", "effort", "timeout_minutes"}:
+        raise ValueError("unknown agy override")
+    settings = validate_role({**cfg["roles"][role], **overrides})
+    rt = cfg["runtime"]
+    require_supported_platform()
+    if rt["platform"] != RUNTIME_PLATFORM:
+        raise ValueError("agy platform requires separate host qualification")
+    module("worktree_acl").no_links(root)
+    module("worktree_acl").no_links(cwd)
+    root, cwd = root.resolve(), cwd.resolve()
+    container = contained(root, rt["acl"]["worktrees_dir"])
+    if cwd == container or not cwd.is_relative_to(container):
+        raise ValueError("agy cwd must be under configured worktrees_dir")
+    module("worktree_acl").no_links(cwd)
+    venv = contained(root, rt["venv_dir"])
+    cb = module("codex_backend")
+    writes = [str(contained(root, p)) for p in rt["shared_write_paths"]]
+    if any(Path(p).is_relative_to(container) or container.is_relative_to(Path(p)) for p in writes):
+        raise ValueError("shared grant overlaps worktrees")
+    cb.refuse_venv_writes(venv, [cwd, *writes], root)
+    scratch = contained(cwd, rt["scratch_dir"]) / (uuid.uuid4().hex)
+    reports = [str(contained(cwd, p)) for p in settings["report_paths"]]
+    ax = {
+        "root": str(root),
+        "cwd": str(cwd),
+        "name": plain(name, "worker name"),
+        "role": role,
+        "config_path": str(config_path.resolve()),
+        "config": cfg,
+        "settings": settings,
+        "scratch": str(scratch),
+        "reports": reports,
+        "shared": writes,
+        "executable": module("native_authority").cli_identity(
+            root, rt["agy_command"], policy=rt["acl"]
+        ),
+    }
+    validate_binding(ax)
+    return ax
+
+
+def validate_binding(value: object) -> dict[str, Any]:
+    ax = shape(
+        value,
+        {
+            "root",
+            "cwd",
+            "name",
+            "role",
+            "config_path",
+            "config",
+            "settings",
+            "scratch",
+            "reports",
+            "shared",
+            "executable",
+        },
+        "stored agy; retire and restart",
+    )
+    cfg = shape(ax["config"], {"runtime", "roles", "usage"}, "stored agy config")
+    rt = validate_runtime(cfg["runtime"])
+    if not module("native_authority").valid_identity(ax["executable"]):
+        raise ValueError("missing executable identity; retire/requalify")
+    if Path(rt["agy_command"]).is_relative_to(Path(ax["root"])):
+        raise ValueError("host CLI must be outside the entire project/worktrees/shared namespace")
+    validate_usage(cfg["usage"])
+    settings = validate_role(ax["settings"])
+    if not isinstance(cfg["roles"], dict) or ax["role"] not in cfg["roles"]:
+        raise ValueError("stored role missing")
+    original = validate_role(cfg["roles"][ax["role"]])
+    if any(settings[k] != original[k] for k in ROLE_KEYS - {"model", "effort", "timeout_minutes"}):
+        raise ValueError("stored role permissions changed")
+    root, cwd = Path(plain(ax["root"], "root")), Path(plain(ax["cwd"], "cwd"))
+    config_path = Path(plain(ax["config_path"], "config_path"))
+    if not config_path.is_absolute() or not config_path.is_relative_to(root):
+        raise ValueError("config path must be project-local")
+    module("worktree_acl").no_links(config_path)
+    if (
+        not root.is_absolute()
+        or not cwd.is_absolute()
+        or cwd == root
+        or not cwd.is_relative_to(contained(root, rt["acl"]["worktrees_dir"]))
+    ):
+        raise ValueError("stored agy cwd is invalid; retire and restart")
+    module("worktree_acl").no_links(cwd)
+    scratch = Path(plain(ax["scratch"], "scratch"))
+    if scratch.parent != contained(cwd, rt["scratch_dir"]) or not re.fullmatch(
+        r"[0-9a-f]{32}", scratch.name
+    ):
+        raise ValueError("stored scratch binding changed")
+    if ax["reports"] != [str(contained(cwd, p)) for p in settings["report_paths"]] or ax[
+        "shared"
+    ] != [str(contained(root, p)) for p in rt["shared_write_paths"]]:
+        raise ValueError("stored write grants changed")
+    protected = [
+        HERE,
+        Path(rt["agy_command"]),
+        Path(ax["config_path"]),
+        contained(root, rt["hooks"]["policy_dir"]),
+        contained(root, rt["qualification_file"]),
+        contained(root, rt["hooks"]["guard_config"]),
+        contained(root, rt["acl"]["lease_dir"]),
+    ]
+    grants = [scratch, *map(Path, ax["shared"]), *map(Path, ax["reports"])] + (
+        [cwd] if settings["access"] == "write" else []
+    )
+    for grant in grants:
+        module("worktree_acl").no_links(grant)
+        if any(
+            p.resolve().is_relative_to(grant) or grant.is_relative_to(p.resolve())
+            for p in protected
+        ):
+            raise ValueError("worker grant overlaps host code/policy")
+        if any(
+            grant.is_relative_to(Path(p)) or Path(p).is_relative_to(grant)
+            for p in rt["external_deny_paths"]
+        ):
+            raise ValueError("write grant overlaps private boundary")
+    module("codex_backend").refuse_venv_writes(contained(root, rt["venv_dir"]), grants, root)
+    if any(
+        Path(p).is_relative_to(contained(root, rt["acl"]["worktrees_dir"]))
+        or contained(root, rt["acl"]["worktrees_dir"]).is_relative_to(Path(p))
+        for p in ax["shared"]
+    ):
+        raise ValueError("stored shared grant overlaps worktrees")
+    return ax
+
+
+def require_worker(worker: Mapping[str, Any]) -> dict[str, Any]:
+    try:
+        ax = validate_binding(worker["agy"])
+        if (
+            worker["cwd"] != ax["cwd"]
+            or worker["model"] != ax["settings"]["model"]
+            or worker["effort"] != ax["settings"]["effort"]
+        ):
+            raise ValueError("top-level worker binding mismatch")
+        if (
+            "timeout_minutes" in worker
+            and worker["timeout_minutes"] != ax["settings"]["timeout_minutes"]
+        ):
+            raise ValueError("top-level timeout binding mismatch")
+        if type(worker.get("agy_usage_gap", 0)) is not int or worker.get("agy_usage_gap", 0) < 0:
+            raise ValueError("invalid usage gap")
+        return ax
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        raise ValueError(f"incompatible Agy registry row; retire and restart: {exc}") from exc
+
+
+def child_env(worker: Mapping[str, Any], base: Mapping[str, str]) -> dict[str, str]:
+    ax = require_worker(worker)
+    rt = ax["config"]["runtime"]
+    allowed = {n.upper() for n in rt["env_allow"]}
+    env = {
+        k: v
+        for k, v in base.items()
+        if k.upper() in allowed
+        and k.upper() != "PSMODULEPATH"
+        and not module("codex_backend").CREDENTIAL_NAME.search(k)
+    }
+    env.update(
+        PYTHONNOUSERSITE="1",
+        PYTHONDONTWRITEBYTECODE="1",
+        PYTHONPATH=(Path(ax["cwd"]) / "src").as_posix(),
+    )
+    scripts, _ = module("codex_backend").venv_layout(contained(Path(ax["root"]), rt["venv_dir"]))
+    env["PATH"] = str(scripts) + os.pathsep + env.get("PATH", "")
+    for key in ("TEMP", "TMP", "TMPDIR"):
+        env[key] = ax["scratch"]
+    return env
+
+
+def build_command(worker: Mapping[str, Any], message_file: Path, resume: bool) -> list[str]:
+    ax = require_worker(worker)
+    rt, settings = ax["config"]["runtime"], ax["settings"]
+    prompt = (
+        "Read the complete task message at "
+        + message_file.as_posix()
+        + ". Work in "
+        + Path(ax["cwd"]).as_posix()
+        + ". Run commands in the foreground; do not start background or detached tasks."
+    )
+    if any(c in prompt for c in "\0\r\n"):
+        raise ValueError("invalid prompt path")
+    command = [
+        rt["agy_command"],
+        "-p",
+        prompt,
+        "--sandbox",
+        "--settings",
+        json.dumps(module("agy_hooks").settings(ax), separators=(",", ":")),
+        "--model",
+        settings["model"],
+        "--effort",
+        settings["effort"],
+        "--output-format",
+        "json",
+        "--print-timeout",
+        f"{settings['print_timeout_minutes']}m",
+    ]
+    if settings["access"] == "write":
+        command += ["--mode", "accept-edits"]
+    if resume:
+        conversation = worker.get("conversation_id")
+        if not isinstance(conversation, str) or SESSION.fullmatch(conversation) is None:
+            raise ValueError("missing recorded conversation; retire and restart")
+        command += ["--conversation", conversation]
+    return command
+
+
+def preflight(worker: Mapping[str, Any], *, runner: Any = subprocess.run) -> None:
+    require_supported_platform()
+    if worker.get("tree_unverified"):
+        raise ValueError(
+            "owned tree exit is unverified; PM must inspect ownership and retained lease"
+        )
+    ax = require_worker(worker)
+    rt = ax["config"]["runtime"]
+    if rt["platform"] != RUNTIME_PLATFORM:
+        raise ValueError("platform mismatch")
+    qualification(ax)
+    executable = module("native_authority").absolute(rt["agy_command"])
+    executable_identity(ax)
+    result = runner(
+        [executable, "--version"],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=rt["check_timeout_seconds"],
+        check=False,
+        executable=executable,
+        cwd=ax["root"],
+        env=module("native_authority").environment(
+            Path(ax["root"]), Path(executable), rt["acl"]["state_dir"]
+        ),
+    )
+    versions = re.findall(r"(?<![\d.])\d+\.\d+\.\d+(?![\d.\w-])", result.stdout.strip())
+    if result.returncode or versions != [rt["tested_agy_version"]]:
+        raise ValueError("Agy version mismatch; PM must requalify")
+
+
+def prepare_scratch(worker: Mapping[str, Any]) -> Path:
+    ax = require_worker(worker)
+    scratch = Path(ax["scratch"])
+    module("worktree_acl").no_links(scratch)
+    scratch.mkdir(parents=True, exist_ok=False)
+    try:
+        (scratch / ".agy-owner").write_text(worker["session_id"], encoding="utf8")
+    except BaseException:
+        scratch.rmdir()
+        raise
+    return scratch
+
+
+def clean_scratch(worker: Mapping[str, Any]) -> None:
+    ax = require_worker(worker)
+    scratch = Path(ax["scratch"])
+    if not scratch.exists():
+        return
+    module("worktree_acl").no_links(scratch)
+    marker = scratch / ".agy-owner"
+    if marker.read_text("utf8") != worker["session_id"] or marker.stat().st_nlink != 1:
+        raise ValueError("scratch owner differs; cleanup refused")
+    # Refuse all links before deleting anything; never recurse through a junction.
+    for directory, folders, files in os.walk(scratch, followlinks=False):
+        for name in (*folders, *files):
+            module("worktree_acl").no_links(Path(directory) / name)
+    import shutil
+
+    shutil.rmtree(scratch)
+
+
+def parse_log(
+    data: bytes, ax: Mapping[str, Any], rc: int, conversation: str | None
+) -> dict[str, Any]:
+    rt = ax["config"]["runtime"]
+    result = strict_json(data, rt["max_output_bytes"], rt["hooks"]["max_depth"])
+    if not isinstance(result, dict):
+        raise ValueError("Agy result must be an object")
+    session, response = result.get("conversation_id"), result.get("response")
+    denied = result.get("denied_actions", [])
+    if (
+        rc
+        or result.get("status") != "SUCCESS"
+        or not isinstance(response, str)
+        or not response.strip()
+        or not isinstance(denied, list)
+        or denied
+    ):
+        raise ValueError("incomplete Agy turn: exit/status/response/denied_actions")
+    if (
+        not isinstance(session, str)
+        or SESSION.fullmatch(session) is None
+        or (conversation is not None and session != conversation)
+    ):
+        raise ValueError("invalid or mismatched Agy conversation")
+    usage = result.get("usage")
+    fields = {
+        "input_tokens": "input_tokens",
+        "cached_input_tokens": "cache_read_tokens",
+        "output_tokens": "output_tokens",
+    }
+    totals = {
+        name: (
+            usage.get(key)
+            if isinstance(usage, dict) and type(usage.get(key)) is int and usage[key] >= 0
+            else None
+        )
+        for name, key in fields.items()
+    }
+    totals["cache_write_input_tokens"] = None
+    return {
+        "conversation_id": session,
+        "response": response,
+        "usage": totals if isinstance(usage, dict) else None,
+    }

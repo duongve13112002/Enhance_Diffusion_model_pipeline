@@ -82,6 +82,24 @@ class World:
         (self.root / ".venv" / "bin").mkdir()
         (self.root / ".venv" / "bin" / "python").write_text("", encoding="utf-8")
         self.venv_dir = self.root / ".venv"
+        # Native installation trust is a boundary double for the explicit Python
+        # fake CLI only; byte/file identity and stored-row checks stay real.
+        native = cb.acl_module().native
+        original_resolve = native.resolve
+        monkeypatch.setattr(
+            native,
+            "resolve",
+            lambda root, command, **kw: (
+                Path(sys.executable)
+                if command == sys.executable
+                else original_resolve(root, command, **kw)
+            ),
+        )
+        monkeypatch.setattr(
+            native,
+            "bootstrap_identity",
+            lambda root, command, **kw: {"labelled_bootstrap_double": str(command)},
+        )
         # Labelled synthetic root: no real root policy or home is modified.
         for relative in cb.hook_module().TRUST_FILES:
             dest = self.root / "tools" / "agent-workflow" / relative
@@ -103,6 +121,8 @@ class World:
         monkeypatch.setattr(cw, "lint_gate", lambda *args, **kwargs: None)
         monkeypatch.setattr(cb, "validate_command", seam_validate_command)
         monkeypatch.setattr(cb, "check_prefix", seam_check_prefix)
+        # Labelled layout fixture is not a Git worktree; real ACL/Git commands forbidden.
+        monkeypatch.setattr(cb, "acl_check", lambda worker: None)
         monkeypatch.setenv("FAKE_CODEX_PLAN", str(self.plan_file))
         for name, value in {
             "ANTHROPIC_API_KEY": "ambient-anthropic",
@@ -131,6 +151,9 @@ class World:
                 "env_allow": ["FAKE_CODEX_PLAN", "FAKE_ALLOWED"],
                 "disabled_features": sorted(cb.hook_module().DISABLED_FEATURES),
                 "tested_codex_version": "0.167.0",
+                "acl": json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))[
+                    "runtime"
+                ]["acl"],
                 "hooks": json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))[
                     "runtime"
                 ]["hooks"],
@@ -510,12 +533,13 @@ def test_a_prefix_that_smuggles_a_flag_cannot_start_a_worker(world: World) -> No
     world.write_config(put(RUNTIME + ["codex_command"], smuggled))
     with pytest.raises(SystemExit, match="one executable path"):
         world.start()
-    # A single string that merely contains the flags is one (non-existent) path: preflight refuses it, nothing runs.
+    # A command-like relative spelling is refused before filesystem/process access.
     world.write_config(put(RUNTIME + ["codex_command"], 'codex.exe -c service_tier="fast"'))
-    with pytest.raises(SystemExit, match="codex executable not found"):
+    with pytest.raises(SystemExit, match="absolute canonical executable path"):
         world.start()
     assert not cw.REGISTRY.exists() and world.calls() == []
     # Even a stored registry value is re-checked where the argv is assembled.
+    world.write_config()
     worker = worker_dict(world, command=smuggled)
     with pytest.raises(SystemExit, match="refused command prefix"):
         cb.build_command(worker, False, world.tmp / "r.md")
@@ -1439,6 +1463,7 @@ def test_startup_check_refuses_when_the_codex_command_cannot_start(world: World)
     world.write_config(put(RUNTIME + ["codex_command"], str(world.tmp / "missing" / "codex.exe")))
     with pytest.raises(SystemExit, match="codex executable not found"):
         world.start()
+    world.write_config()
     worker = worker_dict(world, command=[str(world.tmp / "missing" / "codex.exe")])
     with pytest.raises(SystemExit, match="could not run"):
         cb.startup_check(worker, world.root, dict(os.environ))

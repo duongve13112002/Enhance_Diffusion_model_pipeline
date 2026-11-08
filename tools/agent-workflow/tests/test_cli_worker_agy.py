@@ -1,0 +1,649 @@
+"""Agy worker CPU contracts; no real Agy, ACL, auth, provider or Git mutation."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+import agy_backend as agy  # noqa: E402 - select the staged tool module explicitly
+
+SESSION = "11111111-1111-4111-8111-111111111111"
+
+
+@pytest.fixture
+def agy_world(tmp_path, monkeypatch):
+    # Windows contract double on either test host; Linux production is unsupported.
+    monkeypatch.setattr(agy, "RUNTIME_PLATFORM", "win32")
+    monkeypatch.setattr(
+        agy.module("native_authority"),
+        "windows_roots",
+        lambda: (tmp_path / "native-os", tmp_path / "native-programs"),
+    )
+    root = tmp_path / "root"
+    cwd = root / ".tmp/worktrees/worker"
+    cwd.mkdir(parents=True)
+    (root / ".venv/Scripts").mkdir(parents=True)
+    cfg = json.loads((TOOLS / "agy_profiles.json").read_text("utf8"))
+    native = agy.module("native_authority")
+    monkeypatch.setattr(native, "windows_host_sid", lambda: "S-1-5-21-1-2-3-1000")
+    installation = tmp_path / "native-programs"
+    installation.mkdir()
+    executable = installation / "agy.exe"
+    executable.write_bytes(b"inert trusted-installation fixture; never executed")
+    monkeypatch.setattr(
+        native, "protected_file", lambda path, **kw: None
+    )  # OS metadata double only
+    monkeypatch.setattr(
+        native,
+        "bootstrap_identity",
+        lambda root, command, **kw: {"labelled_bootstrap_double": str(command)},
+    )
+    cfg["runtime"]["agy_command"] = str(executable)
+    cfg["runtime"]["platform"] = "win32"
+    cfg["runtime"]["external_deny_paths"] = [str(tmp_path / "private-canary")]
+    # Synthetic adapter schemas only; never claimed as measured Agy arguments.
+    cfg["runtime"]["tool_schemas"] = {
+        "run_command": {
+            "path_key": None,
+            "command_key": "CommandLine",
+            "required": ["CommandLine"],
+            "optional": [],
+            "types": {"CommandLine": "text"},
+        },
+        "read_file": {
+            "path_key": "AbsolutePath",
+            "command_key": None,
+            "required": ["AbsolutePath"],
+            "optional": [],
+            "types": {"AbsolutePath": "text"},
+        },
+        "write_file": {
+            "path_key": "TargetFile",
+            "command_key": None,
+            "required": ["TargetFile", "CodeContent"],
+            "optional": [],
+            "types": {"TargetFile": "text", "CodeContent": "text"},
+        },
+        "edit_file": {
+            "path_key": "TargetFile",
+            "command_key": None,
+            "required": ["TargetFile", "TargetContent", "ReplacementContent"],
+            "optional": [],
+            "types": {"TargetFile": "text", "TargetContent": "text", "ReplacementContent": "text"},
+        },
+    }
+    for role in cfg["roles"].values():
+        role.update(model="test-model", effort="high")
+    config = root / ".tmp/pm-state/agy.local.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps(cfg), encoding="utf8")
+    guard_config = root / "tools/agent-workflow/guard_config.json"
+    guard_config.parent.mkdir(parents=True)
+    guard_config.write_bytes((TOOLS / "guard_config.json").read_bytes())
+    cfg = agy.load_config(config, root=root)
+    ax = agy.resolve_worker(cfg, "agy-dev", root, cwd, "worker", config, {})
+    worker = {
+        "backend": "agy",
+        "agy": ax,
+        "cwd": str(cwd),
+        "model": "test-model",
+        "effort": "high",
+        "conversation_id": None,
+        "session_id": SESSION,
+        "turns": 0,
+    }
+    return SimpleNamespace(root=root, cwd=cwd, cfg=cfg, config=config, ax=ax, worker=worker)
+
+
+def result(**kw):
+    return json.dumps(
+        {
+            "status": "SUCCESS",
+            "response": "done",
+            "conversation_id": SESSION,
+            "denied_actions": [],
+            **kw,
+        }
+    ).encode()
+
+
+def test_start_command_is_sandboxed_and_uses_profile(agy_world):
+    w = agy_world
+    command = agy.build_command(w.worker, w.root / "brief.md", False)
+    assert command[0] == w.cfg["runtime"]["agy_command"]
+    assert "--sandbox" in command and "--settings" in command
+    assert command[command.index("--model") + 1] == "test-model"
+    assert "--mode" in command and "--conversation" not in command
+
+
+def test_resume_uses_only_recorded_conversation_and_refuses_mismatch(agy_world):
+    w = agy_world
+    with pytest.raises(ValueError, match="recorded conversation"):
+        agy.build_command(w.worker, w.root / "brief.md", True)
+    w.worker["conversation_id"] = SESSION
+    assert agy.build_command(w.worker, w.root / "brief.md", True)[-2:] == [
+        "--conversation",
+        SESSION,
+    ]
+    with pytest.raises(ValueError, match="conversation"):
+        agy.parse_log(
+            result(conversation_id="22222222-2222-4222-8222-222222222222"), w.ax, 0, SESSION
+        )
+
+
+def test_success_status_with_empty_response_is_incomplete(agy_world):
+    with pytest.raises(ValueError, match="incomplete"):
+        agy.parse_log(result(response=" "), agy_world.ax, 0, None)
+
+
+@pytest.mark.parametrize(
+    "payload,rc",
+    [
+        (b'{"status":', 0),
+        (result(denied_actions=[{"action": "read_file"}]), 0),
+        (result(), 1),
+        (result(status="PENDING"), 0),
+        (result(denied_actions=None), 0),
+    ],
+)
+def test_denied_actions_partial_json_or_nonzero_exit_never_succeed(agy_world, payload, rc):
+    with pytest.raises(ValueError):
+        agy.parse_log(payload, agy_world.ax, rc, None)
+
+
+def test_cumulative_usage_gap_and_unknown_fields_are_truthful(agy_world):
+    parsed = agy.parse_log(
+        result(usage={"input_tokens": 120, "cache_read_tokens": 30, "output_tokens": 4}),
+        agy_world.ax,
+        0,
+        None,
+    )
+    assert parsed["usage"] == {
+        "input_tokens": 120,
+        "cached_input_tokens": 30,
+        "output_tokens": 4,
+        "cache_write_input_tokens": None,
+    }
+    assert agy.parse_log(result(), agy_world.ax, 0, None)["usage"] is None
+    delta, basis, folded = agy.module("codex_backend").attribute_usage(parsed["usage"], None, 2)
+    assert delta == parsed["usage"] and basis == "aggregate" and folded == 2
+
+
+def test_child_env_drops_credentials_and_anthropic_base_url(agy_world):
+    env = agy.child_env(
+        agy_world.worker,
+        {
+            "PATH": "owned",
+            "ANTHROPIC_BASE_URL": "forbidden",
+            "API_KEY": "dummy",
+            "PYTHONPATH": "foreign",
+        },
+    )
+    assert "ANTHROPIC_BASE_URL" not in env and "API_KEY" not in env
+    assert env["PYTHONPATH"] == (agy_world.cwd / "src").as_posix()
+    assert env["TEMP"] == agy_world.ax["scratch"]
+
+
+def test_every_required_field_missing_invalid_or_placeholder_refuses(agy_world):
+    rt = agy_world.cfg["runtime"]
+    for key in rt:
+        missing = dict(rt)
+        missing.pop(key)
+        with pytest.raises(ValueError):
+            agy.validate_runtime(missing)
+    for key in agy_world.ax["settings"]:
+        missing = dict(agy_world.ax["settings"])
+        missing.pop(key)
+        with pytest.raises(ValueError):
+            agy.validate_role(missing)
+    with pytest.raises(ValueError, match="placeholder"):
+        agy.load_config(TOOLS / "agy_profiles.json")
+
+
+def test_every_operational_field_override_changes_observed_behavior(agy_world):
+    w = agy_world
+    ax = agy.resolve_worker(
+        w.cfg,
+        "agy-dev",
+        w.root,
+        w.cwd,
+        "other",
+        w.config,
+        {"model": "different-model", "effort": "medium", "timeout_minutes": 300},
+    )
+    changed = {**w.worker, "agy": ax, "model": "different-model", "effort": "medium"}
+    command = agy.build_command(changed, w.root / "brief.md", False)
+    assert "different-model" in command and "medium" in command
+    assert ax["settings"]["timeout_minutes"] == 300
+
+
+def test_stored_profile_tamper_or_missing_keys_refuses(agy_world):
+    for key in agy_world.ax:
+        worker = copy.deepcopy(agy_world.worker)
+        worker["agy"].pop(key)
+        with pytest.raises(ValueError, match="retire and restart"):
+            agy.require_worker(worker)
+    worker = copy.deepcopy(agy_world.worker)
+    worker["model"] = "tampered"
+    with pytest.raises(ValueError, match="binding"):
+        agy.require_worker(worker)
+
+
+def test_version_or_qualification_mismatch_refuses_before_spawn(agy_world):
+    calls = []
+    with pytest.raises((ValueError, OSError)):
+        agy.preflight(agy_world.worker, runner=lambda *a, **kw: calls.append(a))
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "path", ["../outside", "src/code.py", ".tmp/../escape", "tasks/../src/code.py"]
+)
+def test_link_escape_venv_overlap_and_protected_paths_refuse(agy_world, path):
+    settings = dict(agy_world.ax["settings"], access="readonly", report_paths=[path])
+    with pytest.raises(ValueError):
+        agy.validate_role(settings)
+
+
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789_- ;\n", min_size=1, max_size=30))
+def test_property_argv_cannot_disable_sandbox_or_select_implicit_resume(agy_world, model):
+    w = agy_world
+    try:
+        ax = agy.resolve_worker(
+            w.cfg, "agy-dev", w.root, w.cwd, "generated", w.config, {"model": model}
+        )
+    except ValueError:
+        return
+    worker = {**w.worker, "agy": ax, "model": model}
+    argv = agy.build_command(worker, w.root / "brief.md", False)
+    assert argv.count("--sandbox") == 1
+    assert not set(argv) & {"--continue", "--last", "--dangerously-skip-permissions", "--add-dir"}
+    assert argv[argv.index("--model") + 1] == model
+    worker["conversation_id"] = SESSION
+    assert agy.build_command(worker, w.root / "brief.md", True)[-2:] == ["--conversation", SESSION]
+
+
+@pytest.fixture
+def launcher(agy_world, monkeypatch):
+    w = agy_world
+    cw = agy.module("cli_worker")
+    state = w.root / ".tmp/pm-state"
+    monkeypatch.setattr(cw, "ROOT", w.root)
+    monkeypatch.setattr(cw, "REGISTRY", state / "cli-workers.json")
+    monkeypatch.setattr(cw, "LOCK", state / "cli-workers.lock")
+    monkeypatch.setattr(cw, "JOBS", w.root / ".tmp/cli-jobs")
+    monkeypatch.setattr(cw, "LEDGER", state / "ledger.jsonl")
+    monkeypatch.setattr(
+        cw, "BACKENDS", (*cw.BACKENDS, "agy") if "agy" not in cw.BACKENDS else cw.BACKENDS
+    )
+    monkeypatch.setattr(cw, "lint_gate", lambda *a: None)
+    monkeypatch.setattr(
+        cw, "guard_config", lambda: {"git_guard": {"worktrees_dir": ".tmp/worktrees"}}
+    )
+    # Explicit labelled doubles: source/qualification/preflight and ACL are tested
+    # separately; this fixture cannot run the real CLI or an ACL executable.
+    w.events = []
+    monkeypatch.setattr(agy, "preflight", lambda *a: w.events.append("preflight"))
+    monkeypatch.setattr(
+        agy, "qualification", lambda ax: agy.executable_identity(ax)
+    )  # lifecycle double only
+    monkeypatch.setattr(
+        agy.module("worktree_acl"),
+        "check",
+        lambda *a, **kw: w.events.append("acl-after" if kw.get("after") else "acl-before"),
+    )
+    monkeypatch.setattr(agy.module("agy_hooks"), "prepare", lambda *a: w.events.append("hooks"))
+    monkeypatch.setattr(agy.module("agy_hooks"), "read_receipts", lambda *a: None)
+    w.real_launch = cw.launch_turn
+    w.fake_jobs = []
+
+    def contained(worker, directory, python, wrapper, identity):
+        from test_owned_process_tree import Group
+
+        layer = agy.module("owned_process_tree")
+        group = Group(w.events)
+        w.fake_jobs.append(group)
+        return layer.OwnedTree(
+            worker,
+            directory,
+            python,
+            wrapper,
+            identity,
+            platform="win32",
+            job_factory=lambda: group,
+        )
+
+    monkeypatch.setattr(agy.module("owned_process_tree"), "factory", contained)
+
+    def launch(name, worker, command, env, log, timeout, **kwargs):
+        assert "--sandbox" in command
+        assert "ANTHROPIC_BASE_URL" not in env
+        w.events.append("turn")
+        log.write_bytes(
+            result(usage={"input_tokens": 100, "cache_read_tokens": 20, "output_tokens": 5})
+        )
+        kwargs["stderr_file"].write_text("", encoding="utf8")
+        worker["_owned_process_exit"] = True  # Explicit zero-members double, not native evidence.
+        return 0
+
+    monkeypatch.setattr(cw, "launch_turn", launch)
+    w.message = w.root / "message.md"
+    w.message.write_text("labelled offline task", encoding="utf8")
+    w.cw = cw
+    w.monkeypatch = monkeypatch
+
+    def invoke(*args):
+        monkeypatch.setattr(sys, "argv", ["cli_worker.py", *args])
+        return cw.main()
+
+    w.invoke = invoke
+    w.start = [
+        "start",
+        "--backend",
+        "agy",
+        "--agy-config",
+        str(w.config),
+        "--profile",
+        "agy-dev",
+        "--name",
+        "worker",
+        "--cwd",
+        str(w.cwd),
+        "--message-file",
+        str(w.message),
+    ]
+    return w
+
+
+def test_start_send_status_retire_and_notify_contract(launcher, capsys):
+    w = launcher
+    assert w.invoke(*w.start) == 0
+    entry = w.cw.load()["worker"]
+    assert entry["status"] == "idle" and entry["conversation_id"] == SESSION
+    assert w.invoke("send", "--name", "worker", "--message-file", str(w.message)) == 0
+    assert w.cw.load()["worker"]["turns"] == 2
+    assert w.invoke("status", "--json") == 0
+    capsys.readouterr()
+    assert w.invoke("status") == 0
+    assert "agy:test-model/high" in capsys.readouterr().out
+    entry = w.cw.load()["worker"]
+    entry["status"] = "busy"
+    data = w.cw.load()
+    data["worker"] = entry
+    w.cw.save(data)
+    with pytest.raises(SystemExit, match="mid-turn inbox"):
+        w.cw.notify("worker", "offline message")
+    entry["status"] = "idle"
+    data["worker"] = entry
+    w.cw.save(data)
+    assert w.invoke("retire", "--name", "worker", "--purge-transcript") == 0
+    assert w.cw.load()["worker"]["status"] == "retired"
+
+
+def test_finish_gate_uses_native_exit_instead_of_success_summary(launcher):
+    w = launcher
+    write_success = w.cw.launch_turn
+
+    def failed_native(*args, **kwargs):
+        write_success(*args, **kwargs)
+        return 23
+
+    w.monkeypatch.setattr(w.cw, "launch_turn", failed_native)
+    assert w.invoke(*w.start) == 1
+    entry = w.cw.load()["worker"]
+    assert entry["status"] == "error incomplete"
+    assert entry["conversation_id"] is None
+    assert "acl-after" in w.events
+
+
+@pytest.mark.parametrize("outcome", ["success", "error", "timeout", "cancel"])
+def test_acl_order_start_resume_success_error_timeout_cancel(launcher, outcome):
+    w = launcher
+    if outcome != "success":
+
+        def bad(*args, **kwargs):
+            w.events.append("turn")
+            args[1]["_owned_process_exit"] = True  # This labelled double never creates a process.
+            if outcome == "cancel":
+                raise KeyboardInterrupt()
+            if outcome == "timeout":
+                raise subprocess.TimeoutExpired("fake", 1)
+            raise OSError("labelled failure")
+
+        w.monkeypatch.setattr(w.cw, "launch_turn", bad)
+    if outcome == "cancel":
+        with pytest.raises(KeyboardInterrupt):
+            w.invoke(*w.start)
+    else:
+        assert w.invoke(*w.start) == (0 if outcome == "success" else 1)
+    assert w.events == ["preflight", "preflight", "acl-before", "hooks", "turn", "acl-after"]
+    assert w.cw.load()["worker"]["status"] != "busy"
+    if outcome == "success":
+        w.events.clear()
+        assert w.invoke("send", "--name", "worker", "--message-file", str(w.message)) == 0
+        assert w.events == ["preflight", "preflight", "acl-before", "hooks", "turn", "acl-after"]
+
+
+def test_post_acl_failure_overrides_model_success(launcher):
+    w = launcher
+
+    def failed(*args, **kwargs):
+        if kwargs.get("after"):
+            raise ValueError("postcheck failed")
+
+    w.monkeypatch.setattr(agy.module("worktree_acl"), "check", failed)
+    assert w.invoke(*w.start) == 1
+    assert w.cw.load()["worker"]["status"] == "error incomplete"
+    rows = [json.loads(x) for x in w.cw.LEDGER.read_text("utf8").splitlines()]
+    assert "post-turn ACL" in rows[-1]["result"]
+
+
+def test_background_or_timeout_stops_owned_tree_and_records_failure(launcher):
+    w = launcher
+    from test_owned_process_tree import Gate
+
+    class Process:
+        pid = 67891
+        waits = 0
+        returncode = None
+        stdin = Gate(w.events)
+
+        def wait(self, timeout):
+            self.waits += 1
+            if self.waits == 1:
+                raise subprocess.TimeoutExpired("labelled-process", timeout)
+            assert 0 < timeout <= w.cfg["runtime"]["shutdown_timeout_seconds"]
+            self.returncode = -9
+            return -9
+
+    w.monkeypatch.setattr(w.cw, "launch_turn", w.real_launch)
+    w.monkeypatch.setattr(w.cw.subprocess, "Popen", lambda *args, **kwargs: Process())
+    w.monkeypatch.setattr(w.cw, "own_start", lambda pid: 123.0)
+    w.monkeypatch.setattr(w.cw, "entry_process_state", lambda *a: (67891, w.cw.GONE))
+    assert w.invoke(*w.start) == 1
+    assert w.fake_jobs[0].terminated is True
+    assert w.cw.load()["worker"]["status"] == "error incomplete"
+
+
+def test_registry_replacement_is_not_overwritten(launcher):
+    w = launcher
+    original = w.cw.launch_turn
+
+    def replace(*args, **kwargs):
+        rc = original(*args, **kwargs)
+        data = w.cw.load()
+        data["worker"]["session_id"] = "replacement"
+        data["worker"]["status"] = "idle"
+        w.cw.save(data)
+        return rc
+
+    w.monkeypatch.setattr(w.cw, "launch_turn", replace)
+    assert w.invoke(*w.start) == 1
+    assert w.cw.load()["worker"]["session_id"] == "replacement"
+
+
+def test_cleanup_never_follows_links_or_deletes_unowned_paths(agy_world):
+    w = agy_world
+    scratch = agy.prepare_scratch(w.worker)
+    (scratch / ".agy-owner").write_text("different-owner", encoding="utf8")
+    with pytest.raises(ValueError, match="owner"):
+        agy.clean_scratch(w.worker)
+    assert scratch.exists()
+    (scratch / ".agy-owner").write_text(SESSION, encoding="utf8")
+    agy.clean_scratch(w.worker)
+    assert not scratch.exists()
+
+
+def test_legacy_snapshot_flow_files_unchanged():
+    # Test-only identities survive checkout newline conversion and scratch relocation.
+    identities = {
+        "gemini-review.ps1": "e8d0ed829858435fd39f319a7afd473436dec33285d4efc6cfce6648a386acab",
+        "gemini-launch.ps1": "3d0eeb8577ff3780e955ab3e9178c178e28af4887f674802eabdd3b8a3c2fd31",
+        "gemini-ws.ps1": "2b05c5db7874b6dc75c9cd6f525cd2f638783e5b083e91205d7f8c89a4f4b01f",
+    }
+    for name, expected in identities.items():
+        assert (
+            hashlib.sha256((TOOLS / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+            == expected
+        )
+
+
+def test_failed_native_tree_kill_is_not_reported_as_success(monkeypatch):
+    cw = agy.module("cli_worker")
+    monkeypatch.setattr(cw, "process_state", lambda *a: cw.ALIVE)
+    monkeypatch.setattr(cw.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=1))
+    native = cw.sibling("native_authority")
+    monkeypatch.setattr(native, "resolve", lambda root, command, **kw: Path(command))
+    monkeypatch.setattr(native, "windows_roots", lambda: (Path("C:/Windows"),))
+    if sys.platform == "win32":
+        assert cw.kill_tree(12345, 123.0) is False
+
+
+def test_untrusted_native_tree_kill_refuses_without_execution(monkeypatch):
+    cw = agy.module("cli_worker")
+    monkeypatch.setattr(cw, "process_state", lambda *a: cw.ALIVE)
+    native = cw.sibling("native_authority")
+
+    def refuse(*a, **k):
+        raise ValueError("untrusted native authority double")
+
+    monkeypatch.setattr(native, "resolve", refuse)
+    monkeypatch.setattr(
+        cw.subprocess, "run", lambda *a, **k: pytest.fail("untrusted native tool executed")
+    )
+    if sys.platform == "win32":
+        assert cw.kill_tree(12345, 123.0) is False
+
+
+def test_native_tree_kill_uses_configured_command_deadline_and_state(monkeypatch):
+    cw = agy.module("cli_worker")
+    calls = []
+    cfg = {
+        "native_taskkill": {"command": "D:/ProtectedOS/custom-taskkill.exe", "timeout_seconds": 17},
+        "native_state_dir": "tools/agent-workflow/.tmp/kill-unit",
+    }
+    monkeypatch.setattr(cw, "guard_config", lambda: cfg)
+    monkeypatch.setattr(cw, "process_state", lambda *a: cw.ALIVE)
+    monkeypatch.setattr(
+        cw.sibling("native_authority"),
+        "run",
+        lambda *a, **k: calls.append((a, k)) or SimpleNamespace(returncode=0),
+    )
+    if sys.platform == "win32":
+        assert cw.kill_tree(12345, 123.0)
+        args, kw = calls[0]
+        assert args[:3] == (
+            cw.ROOT,
+            [cfg["native_taskkill"]["command"], "/T", "/F", "/PID", "12345"],
+            17,
+        )
+        assert kw["state_dir"] == cfg["native_state_dir"]
+
+
+def test_shared_codex_launch_binds_absolute_executable_and_session_cwd(tmp_path, monkeypatch):
+    cw = agy.module("cli_worker")
+    calls = []
+    worker = {"backend": "codex", "cwd": str(tmp_path / "worker"), "session_id": "unit-session"}
+    native = cw.sibling("native_authority")
+    monkeypatch.setattr(
+        native, "resolve", lambda root, command, **kw: Path(command)
+    )  # installation double
+    worker["codex"] = {
+        "command": [sys.executable],
+        "acl": {"trusted_extra_principals": [], "worker_principals": []},
+        "project_root": str(tmp_path),
+        "executable": native.file_identity(Path(sys.executable)),
+    }
+    monkeypatch.setattr(
+        cw.subprocess,
+        "Popen",
+        lambda command, **kw: (
+            calls.append((command, kw)) or SimpleNamespace(pid=12345, wait=lambda **k: 0)
+        ),
+    )
+    monkeypatch.setattr(cw, "own_start", lambda pid: 123.0)
+    monkeypatch.setattr(cw, "update_entry", lambda *a: True)
+    command = [sys.executable, "-C", worker["cwd"]]
+    assert cw.launch_turn("unit", worker, command, {}, tmp_path / "unit.log", 1) == 0
+    assert calls[0][1]["cwd"] == worker["cwd"]
+    with pytest.raises(ValueError, match="qualified executable"):
+        cw.launch_turn("unit", worker, ["codex.exe"], {}, tmp_path / "refused.log", 1)
+    assert len(calls) == 1
+
+
+def test_unreaped_worker_keeps_identity_and_refuses_acl_reset(launcher):
+    w = launcher
+
+    def unreaped(name, worker, *args, **kwargs):
+        worker["_owned_process_exit"] = False
+        w.cw.update_entry(
+            name, worker["session_id"], {"worker_pid": 67891, "worker_created": 123.0}
+        )
+        raise subprocess.TimeoutExpired("labelled-unreaped-worker", 1)
+
+    w.monkeypatch.setattr(w.cw, "launch_turn", unreaped)
+    assert w.invoke(*w.start) == 1
+    entry = w.cw.load()["worker"]
+    assert entry["worker_pid"] == 67891
+    assert "acl-after" not in w.events
+    assert Path(entry["agy"]["scratch"]).exists()
+    # No native process was created; restore the labelled fixture's owned scratch.
+    agy.clean_scratch(entry)
+
+
+def test_shutdown_timeout_override_reaches_owned_wait(launcher):
+    w = launcher
+    w.cfg["runtime"]["shutdown_timeout_seconds"] = 23
+    w.config.write_text(json.dumps(w.cfg), encoding="utf8")
+    waits = []
+    from test_owned_process_tree import Gate
+
+    class Process:
+        pid = 67891
+        returncode = None
+        stdin = Gate(w.events)
+
+        def wait(self, timeout):
+            waits.append(timeout)
+            if len(waits) == 1:
+                raise subprocess.TimeoutExpired("labelled-process", timeout)
+            self.returncode = -9
+            return -9
+
+    w.monkeypatch.setattr(w.cw, "launch_turn", w.real_launch)
+    w.monkeypatch.setattr(w.cw.subprocess, "Popen", lambda *a, **kw: Process())
+    w.monkeypatch.setattr(w.cw, "own_start", lambda pid: 123.0)
+    assert w.invoke(*w.start) == 1
+    assert waits[0] == 240 * 60 and 0 < waits[1] <= 23

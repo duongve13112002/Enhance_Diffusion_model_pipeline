@@ -1,0 +1,269 @@
+"""Decision 605: repair inheritance only on an owned, registered Git worktree.
+
+AI and the reset switches are safety-bound, not deployment choices. All executable
+locations, the worktree container and the subprocess deadline come from profiles.
+Tests inject runners; importing this module performs no process or ACL operation.
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import hashlib
+import importlib.util
+import os
+import re
+import stat
+import subprocess
+import sys
+import uuid
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any, NamedTuple
+
+
+def native_module() -> Any:
+    """The host loads siblings explicitly, including under isolated Python."""
+    source = Path(__file__).resolve().with_name("native_authority.py")
+    existing = sys.modules.get("native_authority")
+    if existing is not None:
+        origin = getattr(existing, "__file__", None)
+        if not isinstance(origin, str) or Path(origin).resolve() != source:
+            raise ValueError("native authority imported from an untrusted source")
+        return existing
+    spec = importlib.util.spec_from_file_location("native_authority", source)
+    if spec is None or spec.loader is None:
+        raise ValueError("missing host native authority resolver")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["native_authority"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+native = native_module()
+
+KEYS = {
+    "worktrees_dir",
+    "lease_dir",
+    "git_command",
+    "powershell_command",
+    "icacls_command",
+    "timeout_seconds",
+    "state_dir",
+    "trusted_extra_principals",
+    "worker_principals",
+}
+RESET_FLAGS = ("/reset", "/T", "/C", "/Q")
+READ_SDDL = "& { param($b) $p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)); (Get-Acl -LiteralPath $p).Sddl }"
+
+
+class TreeUnverifiedError(RuntimeError):
+    """Retain the worktree lease until PM establishes complete tree exit."""
+
+
+class TurnBinding(NamedTuple):
+    """Immutable snapshot bound after acquiring the selected worktree's lease."""
+
+    backend: str
+    cwd: str
+    session_id: str | None
+
+    def matches(self, entry: object) -> bool:
+        return (
+            isinstance(entry, dict)
+            and entry.get("backend") == self.backend
+            and entry.get("cwd") == self.cwd
+            and (self.session_id is None or entry.get("session_id") == self.session_id)
+        )
+
+
+def validate(value: object) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) != KEYS:
+        raise ValueError(f"acl requires exactly {sorted(KEYS)}")
+    result = dict(value)
+    native.guard_paths().native_principals(value)
+    for field in KEYS - {"timeout_seconds", "trusted_extra_principals", "worker_principals"}:
+        item = value[field]
+        if not isinstance(item, str) or not item or any(c in item for c in "\x00\r\n<>|&;"):
+            raise ValueError(f"acl.{field}: nonempty native path required")
+        if field.endswith("command"):
+            native.absolute(item)
+    for field in ("worktrees_dir", "lease_dir"):
+        directory = value[field]
+        if (
+            Path(directory).is_absolute()
+            or any(p in {"", ".", ".."} or p.rstrip(" .") != p for p in directory.split("/"))
+            or "\\" in directory
+            or ":" in directory
+        ):
+            raise ValueError(f"acl.{field}: unambiguous relative directory required")
+    native.state_relative(value["state_dir"])
+    if type(value["timeout_seconds"]) is not int or value["timeout_seconds"] <= 0:
+        raise ValueError("acl.timeout_seconds: positive integer required")
+    return result
+
+
+def no_links(path: Path) -> None:
+    if native.is_unc(str(path)):
+        raise ValueError("UNC path refused before metadata")
+    for part in (path, *path.parents):
+        if part.is_symlink() or part.is_junction():
+            raise ValueError(f"linked ACL target refused: {part}")
+
+
+@contextlib.contextmanager
+def lease(root: Path, cwd: Path, policy: object) -> Iterator[Path]:
+    """Serialize turns sharing an ACL target, including their preflight and reset.
+
+    No automatic stale-lock deletion: after launcher death the PM must verify the
+    recorded owner and repair its worktree before removing the exact stale lease.
+    """
+    cfg = validate(policy)
+    no_links(root)
+    no_links(cwd)
+    directory = root / cfg["lease_dir"]
+    no_links(directory)
+    root, cwd = root.resolve(), cwd.resolve()
+    if cwd == root or not cwd.is_relative_to(root) or not directory.resolve().is_relative_to(root):
+        raise ValueError("worktree lease paths must stay inside canonical root")
+    directory.mkdir(parents=True, exist_ok=True)
+    identity = hashlib.sha256(os.path.normcase(str(cwd)).encode()).hexdigest()
+    target = directory / (identity + ".lock")
+    no_links(target)
+    token = f"{os.getpid()} {uuid.uuid4().hex}"
+    try:
+        with target.open("x", encoding="ascii") as handle:
+            handle.write(token)
+    except FileExistsError as exc:
+        raise ValueError(
+            "worktree turn lease is held; wait or ask PM to inspect a stale owner"
+        ) from exc
+    retain = False
+    try:
+        yield target
+    except TreeUnverifiedError:
+        retain = True
+        raise
+    finally:
+        no_links(target)
+        if target.stat().st_nlink != 1 or target.read_text("ascii") != token:
+            raise ValueError("worktree lease ownership changed; cleanup refused")
+        if not retain:
+            target.unlink()
+
+
+def execute(argv: list[str], cfg: dict[str, Any], runner: Callable[..., Any], *, root: Path) -> Any:
+    try:
+        result = native.run(
+            root, argv, cfg["timeout_seconds"], runner, state_dir=cfg["state_dir"], policy=cfg
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"worktree ACL command failed: {type(exc).__name__}") from exc
+    if result.returncode:
+        raise ValueError(f"worktree ACL command refused: rc={result.returncode}")
+    return result
+
+
+def registered(root: Path, cwd: Path, cfg: dict[str, Any], runner: Callable[..., Any]) -> Path:
+    no_links(root)
+    no_links(cwd)
+    no_links(root / cfg["worktrees_dir"])
+    root, cwd = root.resolve(), cwd.resolve()
+    container = (root / cfg["worktrees_dir"]).resolve()
+    if cwd in (root, container) or not cwd.is_relative_to(container) or not cwd.is_dir():
+        raise ValueError("ACL target must be strictly inside the configured worktrees_dir")
+    listing = execute(
+        [cfg["git_command"], "-C", str(root), "worktree", "list", "--porcelain", "-z"],
+        cfg,
+        runner,
+        root=root,
+    ).stdout
+    if not isinstance(listing, str):
+        raise ValueError("invalid Git worktree listing")
+    paths = [
+        Path(row.removeprefix("worktree "))
+        for row in listing.split("\x00")
+        if row.startswith("worktree ")
+    ]
+    if not any(p.is_absolute() and p.resolve() == cwd for p in paths):
+        raise ValueError("ACL target is not a registered Git worktree of this repository")
+    # A listing is insufficient: require both ends of Git's worktree metadata.
+    gitfile = cwd / ".git"
+    no_links(gitfile)
+    if not gitfile.is_file() or gitfile.stat().st_nlink != 1:
+        raise ValueError("worktree reciprocal gitdir metadata missing")
+    text = gitfile.read_text("utf8").strip()
+    if not text.startswith("gitdir: ") or "\n" in text:
+        raise ValueError("invalid worktree gitdir pointer")
+    pointer = Path(text.removeprefix("gitdir: "))
+    metadata = pointer if pointer.is_absolute() else cwd / pointer
+    no_links(metadata)
+    metadata = metadata.resolve()
+    expected = root / ".git/worktrees"
+    no_links(expected)
+    if metadata.parent != expected or not metadata.is_dir():
+        raise ValueError("foreign worktree gitdir refused")
+    reverse = metadata / "gitdir"
+    no_links(reverse)
+    if not reverse.is_file() or reverse.stat().st_nlink != 1:
+        raise ValueError("worktree reciprocal gitdir missing")
+    backlink = Path(reverse.read_text("utf8").strip())
+    if not backlink.is_absolute() or backlink.resolve() != gitfile:
+        raise ValueError("worktree reciprocal gitdir mismatch")
+    # /T must never traverse a junction, even one whose target stays in the tree.
+    for directory, folders, files in os.walk(cwd, followlinks=False):
+        for name in (*folders, *files):
+            item = Path(directory) / name
+            info = item.lstat()
+            if (
+                stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                raise ValueError(f"reparse descendant prevents recursive ACL reset: {item}")
+    return cwd
+
+
+def flags(root: Path, cwd: Path, cfg: dict[str, Any], runner: Callable[..., Any]) -> str:
+    output = execute(
+        [
+            cfg["powershell_command"],
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            READ_SDDL,
+            base64.b64encode(str(cwd).encode("utf8")).decode("ascii"),
+        ],
+        cfg,
+        runner,
+        root=root,
+    ).stdout
+    match = re.search(r"D:([A-Z]*)(?=\(|$)", output.strip()) if isinstance(output, str) else None
+    if not match:
+        raise ValueError("cannot inspect worktree DACL flags")
+    return match[1]
+
+
+def check(
+    root: Path,
+    cwd: Path,
+    policy: object,
+    *,
+    after: bool = False,
+    runner: Callable[..., Any] = subprocess.run,
+    platform: str | None = None,
+) -> list[dict[str, str]]:
+    cfg = validate(policy)
+    if (sys.platform if platform is None else platform) != "win32":
+        return []
+    target = registered(root, cwd, cfg, runner)
+    before = flags(root, target, cfg, runner)
+    observations = [{"phase": "before", "path": str(target), "flags": before}]
+    if after or "AI" not in before:
+        # Revalidate immediately before mutation, not merely at turn admission.
+        target = registered(root, cwd, cfg, runner)
+        execute([cfg["icacls_command"], str(target), *RESET_FLAGS], cfg, runner, root=root)
+        result = flags(root, target, cfg, runner)
+        observations.append({"phase": "after", "path": str(target), "flags": result})
+        if "AI" not in result:
+            raise ValueError("worktree DACL still lacks AI after reset; turn refused")
+    return observations

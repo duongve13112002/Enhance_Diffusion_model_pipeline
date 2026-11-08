@@ -30,6 +30,7 @@ _SHIPPED = gc.load()
 # The push marker is tested in test_push_guard.py; here `git push` cases only exercise the force-push rules.
 CFG = {**_SHIPPED, "push_guard": {**_SHIPPED["push_guard"], "mode": "off"}}
 PY = sys.executable
+pytestmark = pytest.mark.usefixtures("native_installation_double")
 
 
 def verdict(
@@ -1230,18 +1231,18 @@ def test_a_launcher_with_too_many_arguments_fails_closed_only_under_a_trigger(
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Win32 extended-length path prefixes")
-def test_an_extended_length_path_is_checked_like_the_plain_path(guard_repo: Path) -> None:
-    # N9: the `?` of `\\?\` and `//?/` is no wildcard; the path is checked, never a crash that blocks.
+def test_an_extended_length_path_refuses_before_path_access(guard_repo: Path) -> None:
+    # All leading separator pairs refuse, including device namespace spellings.
     for prefix, tool, sep, root in (
         ("\\\\?\\", "PowerShell", "\\", str(guard_repo)),
         ("//?/", "Bash", "/", guard_repo.as_posix()),
     ):
         base = prefix + root + sep
         got, messages = verdict(guard_repo, f"echo d > {base}.tmp{sep}x.txt", tool, mode="worker")
-        assert got == "A", messages
+        assert got == "B", messages
         command = f"echo d > {base}tasks{sep}STATUS.md"
         got, messages = verdict(guard_repo, command, tool, mode="worker")
-        assert got == "B" and "outside the shell-write allowlist" in " ".join(messages), messages
+        assert got == "B", messages
 
 
 @pytest.mark.parametrize("quote", ["", '"', "'", '`"'])

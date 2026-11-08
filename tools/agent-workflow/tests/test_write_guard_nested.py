@@ -23,6 +23,7 @@ from hypothesis import given
 from hypothesis import strategies as s
 
 NESTED = [".tmp", ".cache/tmp"]
+pytestmark = pytest.mark.usefixtures("native_installation_double")
 CASE_INSENSITIVE = os.name == "nt"
 ZERO_WIDTH = chr(0x200B)  # a Cf character the guard refuses in any target
 FULLWIDTH_DOT = chr(0xFF0E)

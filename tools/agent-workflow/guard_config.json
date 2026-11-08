@@ -1,7 +1,12 @@
 {
   "schema_version": 1,
+  "trusted_extra_principals": [],
+  "worker_principals": [],
   "max_command_chars": 16384,
   "git_timeout_seconds": 10,
+  "native_git": {"windows": "C:/Program Files/Git/cmd/git.exe", "posix": "/usr/bin/git"},
+  "native_state_dir": "tools/agent-workflow/.tmp/native-authority",
+  "native_taskkill": {"command": "C:/Windows/System32/taskkill.exe", "timeout_seconds": 10},
   "tool_broken": {
     "mode": "block",
     "streak_length": 2,

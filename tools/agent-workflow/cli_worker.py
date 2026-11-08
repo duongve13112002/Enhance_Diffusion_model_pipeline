@@ -146,7 +146,7 @@ PROFILES = Path(__file__).resolve().parent / "worker_profiles.json"
 PROFILE_REQUIRED = ("autocompact_window", "ctx_nudge", "cache_ttl")
 PROFILE_OPTIONAL = ("model", "effort")
 CACHE_TTLS = ("5m", "1h")
-BACKENDS = ("claude", "codex")
+BACKENDS = ("claude", "codex", "agy")
 # One JSONL row per worker turn (usage_snapshot.append_ledger); same state directory as the registry.
 LEDGER = ROOT / ".tmp" / "pm-state" / "worker-ledger.jsonl"
 # Turn limit of a Claude worker when `--timeout-minutes` is not given (a Codex worker takes its role's value).
@@ -729,7 +729,20 @@ def kill_tree(pid: int, created: float | None) -> bool:
     if created is None or process_state(pid, created) != ALIVE:
         return False
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+        try:
+            cfg = guard_config()
+            policy = cfg["native_taskkill"]
+            result = sibling("native_authority").run(
+                ROOT,
+                [policy["command"], "/T", "/F", "/PID", str(pid)],
+                policy["timeout_seconds"],
+                subprocess.run,
+                state_dir=cfg["native_state_dir"],
+                policy=cfg,
+            )
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return False
+        return bool(result.returncode == 0)
     else:
         with contextlib.suppress(OSError):
             os.killpg(pid, signal.SIGKILL)
@@ -1183,6 +1196,8 @@ def status_rows(include_retired: bool) -> list[dict[str, Any]]:
             continue
         if w.get("backend") == "codex" and w.get("status") != "retired":
             sibling("codex_backend").require_worker(w)
+        if w.get("backend") == "agy" and w.get("status") != "retired":
+            sibling("agy_backend").require_worker(w)
         row: dict[str, Any] = {
             "name": name,
             "backend": w.get("backend", "claude"),
@@ -1235,7 +1250,7 @@ def format_row(row: dict[str, Any]) -> str:
                 f"active {row['log_idle_minutes']} min ago" + live
             )
     return (
-        f"{row['name']}: {'codex:' if row.get('backend') == 'codex' else ''}{row['model']}/{row['effort']}"
+        f"{row['name']}: {str(row['backend']) + ':' if row.get('backend') in {'codex', 'agy'} else ''}{row['model']}/{row['effort']}"
         f"{'+advisor:' + row['advisor'] if row.get('advisor') else ''} {row['status']} {idle} ctx={context} "
         f"window={window} turns={row['turns']} task={row['label']}"
         f"{' profile=' + row['profile'] if row.get('profile') else ''}{live}"
@@ -1250,43 +1265,153 @@ def launch_turn(
     log: Path,
     timeout_minutes: float,
     stdin_file: Path | None = None,
+    stderr_file: Path | None = None,
+    shutdown_timeout_seconds: int | None = None,
 ) -> int:
     """Run one worker turn's process, its output in `log`; returns the exit code (-9 after a timeout kill).
 
     The recorded PID and creation time make `send` refuse while the child runs, even if this launcher is killed;
     a timeout or an interrupted launcher stops the child's whole process tree (sandbox children included)."""
+    if worker.get("backend") == "agy":
+        return launch_agy_process(name, worker, cmd, env, log, timeout_minutes, stderr_file)
+    if worker.get("backend") == "codex":
+        if cmd[: len(worker["codex"]["command"])] != worker["codex"]["command"]:
+            raise ValueError("host command differs from qualified executable")
+        sibling("codex_backend").executable_identity(worker["codex"])
     try:
         with log.open("w", encoding="utf-8") as out, contextlib.ExitStack() as stack:
             stdin = stack.enter_context(stdin_file.open("rb")) if stdin_file else subprocess.DEVNULL
+            errors = (
+                stack.enter_context(stderr_file.open("w", encoding="utf-8"))
+                if stderr_file
+                else subprocess.STDOUT
+            )
             proc = subprocess.Popen(
                 cmd,
+                # Worker CLI cwd is session context (Codex resume has no -C here).
+                # Native authority queries use their separate fixed host cwd.
                 cwd=worker["cwd"],
                 env=env,
                 stdout=out,
-                stderr=subprocess.STDOUT,
+                stderr=errors,
                 stdin=stdin,
                 start_new_session=os.name != "nt",
             )
-            created = own_start(proc.pid)
-            recorded: dict[str, Any] = {"worker_pid": proc.pid}
-            if created is not None:
-                recorded["worker_created"] = created
-            update_entry(name, worker["session_id"], recorded)
+            created = None
+            worker["_owned_process_exit"] = False
             try:
+                created = own_start(proc.pid)
+                recorded: dict[str, Any] = {"worker_pid": proc.pid}
+                if created is not None:
+                    recorded["worker_created"] = created
+                update_entry(name, worker["session_id"], recorded)
                 rc = proc.wait(timeout=timeout_minutes * 60)
+                worker["_owned_process_exit"] = True
             except subprocess.TimeoutExpired:
                 stop_worker(
                     proc, created
                 )  # only this worker's own process, verified by creation time
+                if shutdown_timeout_seconds is not None:
+                    proc.wait(timeout=shutdown_timeout_seconds)
+                    worker["_owned_process_exit"] = True
                 rc = -9
             except BaseException:
                 stop_worker(
                     proc, created
                 )  # interrupted launcher: never leave the worker running unsupervised
+                if shutdown_timeout_seconds is not None:
+                    proc.wait(timeout=shutdown_timeout_seconds)
+                    worker["_owned_process_exit"] = True
                 raise
     except BaseException as exc:
         # A launcher that dies here (missing executable, Ctrl-C) must not leave the worker `busy` forever.
         mark_error(name, f"error {type(exc).__name__}", worker["session_id"])
+        raise
+    return rc
+
+
+def launch_agy_process(
+    name: str,
+    worker: dict[str, Any],
+    cmd: list[str],
+    env: dict[str, str],
+    log: Path,
+    timeout_minutes: float,
+    stderr_file: Path | None,
+) -> int:
+    backend = sibling("agy_backend")
+    ax = backend.require_worker(worker)
+    runtime = ax["config"]["runtime"]
+    tree: Any = None
+    rc, natural_exit = -1, False
+    worker["_owned_process_exit"] = True  # No process has been spawned yet.
+
+    def on_spawn(proc: Any, owner: Path) -> float | None:
+        created = own_start(proc.pid)
+        tree.created = created
+        fields: dict[str, Any] = {
+            "worker_pid": proc.pid,
+            "tree_owner": str(owner),
+            "tree_unverified": True,
+        }
+        if created is not None:
+            fields["worker_created"] = created
+        worker.update(fields)
+        tree.record("gated")
+        if not update_entry(name, worker["session_id"], fields):
+            raise ValueError("registry binding changed before wrapper release")
+        return created
+
+    try:
+        try:
+            if stderr_file is None:
+                raise ValueError("Agy requires its separate stderr artifact")
+            _, python = sibling("codex_backend").venv_layout(
+                backend.contained(Path(ax["root"]), runtime["venv_dir"])
+            )
+            sibling("native_authority").bootstrap_identity(
+                Path(ax["root"]), python, policy=ax["config"]["runtime"]["acl"]
+            )
+            tree = sibling("owned_process_tree").factory(
+                worker,
+                backend.contained(Path(ax["root"]), runtime["hooks"]["policy_dir"]),
+                python,
+                Path(__file__).with_name("agy_spawn.py"),
+                lambda pid, created: process_state(pid, created) == ALIVE,
+            )
+            with (
+                log.open("w", encoding="utf8") as out,
+                stderr_file.open("w", encoding="utf8") as errors,
+            ):
+                backend.qualification(ax)
+                if cmd[0] != runtime["agy_command"]:
+                    raise ValueError("Agy host command differs from qualified executable")
+                tree.start(
+                    cmd,
+                    {"cwd": worker["cwd"], "env": env, "stdout": out, "stderr": errors},
+                    on_spawn,
+                    popen=subprocess.Popen,
+                )
+                rc = tree.proc.wait(timeout=timeout_minutes * 60)
+                natural_exit = True
+        except subprocess.TimeoutExpired:
+            rc = -9
+        finally:
+            if tree is not None:
+                leaked = tree.finish(
+                    runtime["shutdown_timeout_seconds"],
+                    runtime["tree_poll_milliseconds"],
+                    natural_exit,
+                )
+                if leaked:
+                    raise ValueError("owned descendants outlived the worker; turn is incomplete")
+    except BaseException as exc:
+        update_entry(
+            name,
+            worker["session_id"],
+            {"status": f"error {type(exc).__name__}"},
+            drop=PROCESS_KEYS if worker.get("_owned_process_exit") is True else (),
+        )
         raise
     return rc
 
@@ -1333,6 +1458,8 @@ def record_ledger(
     the turn: it is printed."""
     if worker.get("backend") == "codex":
         sibling("codex_backend").require_worker(worker)
+    if worker.get("backend") == "agy":
+        sibling("agy_backend").require_worker(worker)
     settings = worker.get("_usage")
     if not settings:
         return
@@ -1443,6 +1570,7 @@ def run_codex_turn(
     session_file_limit = worker["_usage"]["session_file_limit"]
     before = snap.ledger_usage(snap.codex_snapshot(home, time.time(), stale, session_file_limit))
     started = time.monotonic()
+    backend.acl_check(worker)
     rc = launch_turn(name, worker, cmd, env, log, timeout_minutes, stdin_file=prompt_file)
     seconds = time.monotonic() - started
     leftovers = clean_scratch(cx, worker["cwd"])
@@ -1533,6 +1661,157 @@ def run_codex_turn(
     return 0 if ok else 1
 
 
+def run_agy_turn(
+    name: str,
+    worker: dict[str, Any],
+    message: str,
+    resume: bool,
+    timeout_minutes: float,
+    log_number: int,
+) -> int:
+    """One explicitly bound Agy turn; failures never become success-shaped results."""
+    backend = sibling("agy_backend")
+    ax = backend.require_worker(worker)
+    job_dir = JOBS / name
+    job_dir.mkdir(parents=True, exist_ok=True)
+    log = job_dir / f"{log_number:03d}.jsonl"
+    errors = job_dir / f"{log_number:03d}.stderr.txt"
+    result_file = job_dir / f"{log_number:03d}.result.md"
+    prompt_file = job_dir / f"{log_number:03d}.prompt.md"
+    prompt_file.write_text(message, encoding="utf-8", newline="\n")
+    turn = worker.get("turns", 0) + 1
+    started, admitted, interrupted = time.monotonic(), False, None
+    problems: list[str] = []
+    parsed: dict[str, Any] = {}
+    rc = -1
+    worker["_owned_process_exit"] = True  # No spawn is possible before launch_turn.
+    try:
+        backend.preflight(worker)
+        sibling("worktree_acl").check(
+            Path(ax["root"]), Path(ax["cwd"]), ax["config"]["runtime"]["acl"]
+        )
+        admitted = True
+        backend.prepare_scratch(worker)
+        policy_file = sibling("agy_hooks").prepare(worker)
+        cmd = backend.build_command(worker, prompt_file, resume)
+        env = backend.child_env(worker, os.environ)
+        worker["_owned_process_exit"] = False
+        rc = launch_turn(
+            name,
+            worker,
+            cmd,
+            env,
+            log,
+            timeout_minutes,
+            stderr_file=errors,
+            shutdown_timeout_seconds=ax["config"]["runtime"]["shutdown_timeout_seconds"],
+        )
+        # Known headless diagnostics from recorded failed turns are protocol
+        # failures even when the CLI returns a SUCCESS object and exit zero.
+        diagnostics = errors.read_text(encoding="utf-8", errors="replace")
+        if any(
+            marker in diagnostics
+            for marker in ("background task", "auto-denied", "no output produced")
+        ):
+            raise ValueError("Agy reported incomplete or background execution")
+        with log.open("rb") as stream:
+            output = stream.read(ax["config"]["runtime"]["max_output_bytes"] + 1)
+        parsed = backend.parse_log(
+            output, ax, rc, worker.get("conversation_id") if resume else None
+        )
+        sibling("agy_hooks").read_receipts(worker, policy_file)
+    except BaseException as exc:
+        problems.append(type(exc).__name__ + ": " + str(exc))
+        if not isinstance(exc, (Exception, SystemExit)):
+            interrupted = exc
+    finally:
+        exit_established = worker.get("_owned_process_exit") is True
+        if not exit_established:
+            problems.append(
+                "owned tree exit is not established; ACL reset and scratch cleanup refused"
+            )
+            admitted = False
+        if admitted:
+            try:
+                sibling("worktree_acl").check(
+                    Path(ax["root"]), Path(ax["cwd"]), ax["config"]["runtime"]["acl"], after=True
+                )
+            except (OSError, ValueError) as exc:
+                problems.append("post-turn ACL: " + str(exc))
+        if exit_established:
+            try:
+                backend.clean_scratch(worker)
+            except (OSError, ValueError) as exc:
+                problems.append("scratch cleanup: " + str(exc))
+    ok = not problems
+    result_file.write_text(
+        parsed.get("response") or "INCOMPLETE: " + "; ".join(problems),
+        encoding="utf-8",
+        newline="\n",
+    )
+    given = parsed.get("usage")
+    gap = worker.get("agy_usage_gap", 0)
+    tokens, basis, folded = sibling("codex_backend").attribute_usage(
+        given, worker.get("agy_usage_total"), gap
+    )
+    conversation = parsed.get("conversation_id") or worker.get("conversation_id")
+    with RegistryLock():
+        data = load()
+        current = data.get(name)
+        if isinstance(current, dict) and current.get("session_id") == worker["session_id"]:
+            backend.require_worker(current)
+            for key in (*PROCESS_KEYS, "current_log") if exit_established else ("current_log",):
+                current.pop(key, None)
+            if exit_established:
+                current.pop("tree_unverified", None)
+                current.pop("tree_owner", None)
+            else:
+                current["tree_unverified"] = True
+                current.update({key: worker[key] for key in PROCESS_KEYS if key in worker})
+                if worker.get("tree_owner"):
+                    current["tree_owner"] = worker["tree_owner"]
+            current.update(
+                turns=turn,
+                last_used=now(),
+                status="idle" if ok else "error incomplete",
+                conversation_id=conversation,
+                context_tokens=None,
+                minutes_last_turn=round((time.monotonic() - started) / 60, 1),
+            )
+            if given is None:
+                current["agy_usage_gap"] = gap + 1
+            else:
+                current["agy_usage_total"] = given
+                current.pop("agy_usage_gap", None)
+            save(data)
+        else:
+            problems.append("registry binding changed; result not attached to replacement worker")
+            ok = False
+    record_ledger(
+        worker,
+        name,
+        turn,
+        time.monotonic() - started,
+        "ok" if ok else "error: " + "; ".join(problems),
+        tokens,
+        None,
+        None,
+        basis,
+        folded,
+    )
+    print(
+        f"worker {name} turn {turn} rc={rc} {'ok' if ok else 'ERROR'} conversation={conversation}"
+    )
+    print(f"result file: {result_file}")
+    if not exit_established:
+        raise sibling("worktree_acl").TreeUnverifiedError(
+            "owned tree exit unverified; worktree lease retained for PM"
+        )
+    if interrupted is not None:
+        raise interrupted
+    return 0 if ok else 1
+
+
 def run_turn(
     name: str,
     worker: dict[str, Any],
@@ -1543,6 +1822,8 @@ def run_turn(
 ) -> int:
     if worker.get("backend") == "codex":
         return run_codex_turn(name, worker, message, resume, timeout_minutes, log_number)
+    if worker.get("backend") == "agy":
+        return run_agy_turn(name, worker, message, resume, timeout_minutes, log_number)
     job_dir = JOBS / name
     job_dir.mkdir(parents=True, exist_ok=True)
     turn = worker.get("turns", 0) + 1
@@ -1636,6 +1917,8 @@ def notify(name: str, message: str) -> int:
                 f"worker {name} is a Codex worker: Codex has no PostToolUse hook, so nothing can deliver a message "
                 "during a turn; wait for the turn to end and use send"
             )
+        if w.get("backend") == "agy":
+            raise SystemExit("Agy has no qualified mid-turn inbox; wait and use send")
         hooks = w.get("hooks") or {}
         if hooks.get("ctx_nudge", "off") == "off" and not hooks.get("loop_window"):
             raise SystemExit(
@@ -1675,6 +1958,7 @@ def main() -> int:
         "--codex-config",
         help="codex backend: a local copy of codex_profiles.json (default: the tracked file, whose placeholders are refused)",
     )
+    s.add_argument("--agy-config", help="Agy backend: validated local agy_profiles.json copy")
     s.add_argument(
         "--profile",
         help=(
@@ -1805,12 +2089,101 @@ def main() -> int:
     if a.cmd in ("start", "send") and a.timeout_minutes is not None and a.timeout_minutes <= 0:
         ap.error("--timeout-minutes must be positive")
     codex_start: dict[str, Any] | None = None
+    agy_start: dict[str, Any] | None = None
     if a.cmd == "start":
+        if a.backend != "agy" and a.agy_config:
+            ap.error("--agy-config applies to Agy workers only")
         if a.backend == "codex":
             codex_start = codex_start_fields(ap, a)
+        elif a.backend == "agy":
+            agy_start = agy_start_fields(ap, a)
         else:
             apply_profile(ap, a)
 
+    return leased_worker_command(ap, a, codex_start, agy_start)
+
+
+def leased_worker_command(
+    ap: argparse.ArgumentParser,
+    a: argparse.Namespace,
+    codex_start: dict[str, Any] | None,
+    agy_start: dict[str, Any] | None,
+) -> int:
+    native = codex_start is not None or agy_start is not None
+    if a.cmd == "send":
+        selected = load().get(a.name)
+        native = isinstance(selected, dict) and selected.get("backend") in {"codex", "agy"}
+    if not native:
+        return worker_command(ap, a, codex_start, agy_start)
+    acl = sibling("worktree_acl")
+    try:
+        return execute_leased_command(ap, a, codex_start, agy_start)
+    except acl.TreeUnverifiedError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def execute_leased_command(
+    ap: argparse.ArgumentParser,
+    a: argparse.Namespace,
+    codex_start: dict[str, Any] | None,
+    agy_start: dict[str, Any] | None,
+) -> int:
+    with contextlib.ExitStack() as leases:
+        lease_root = None
+        agy_lease = agy_start is not None
+        binding = None
+        lease_session = None
+        if codex_start is not None:
+            lease_root = (Path(a.cwd), codex_start["codex"]["acl"])
+        elif agy_start is not None:
+            lease_root = (Path(a.cwd), agy_start["agy"]["config"]["runtime"]["acl"])
+        elif a.cmd == "send":
+            lease_entry = load().get(a.name)
+            if isinstance(lease_entry, dict) and lease_entry.get("backend") in {"codex", "agy"}:
+                backend = sibling(lease_entry["backend"] + "_backend")
+                backend.require_worker(lease_entry)
+                policy = (
+                    lease_entry["codex"]["acl"]
+                    if lease_entry["backend"] == "codex"
+                    else lease_entry["agy"]["config"]["runtime"]["acl"]
+                )
+                lease_root = (Path(lease_entry["cwd"]), policy)
+                agy_lease = lease_entry["backend"] == "agy"
+                lease_session = lease_entry["session_id"]
+                if not isinstance(lease_session, str) or not lease_session:
+                    raise SystemExit(
+                        "native worker stored session identity is missing; PM must inspect and restart"
+                    )
+        if lease_root is not None:
+            leases.enter_context(sibling("worktree_acl").lease(ROOT, *lease_root))
+            backend_name = "agy" if agy_lease else "codex"
+            binding = sibling("worktree_acl").TurnBinding(
+                backend_name,
+                str(lease_root[0].resolve()),
+                lease_session,
+            )
+        try:
+            return worker_command(ap, a, codex_start, agy_start, binding)
+        finally:
+            if lease_root is not None and agy_lease:
+                for tree in sibling("owned_process_tree").PENDING.values():
+                    if (
+                        not tree.empty
+                        and Path(tree.worker["cwd"]).resolve() == lease_root[0].resolve()
+                    ):
+                        raise sibling("worktree_acl").TreeUnverifiedError(
+                            "owned tree exit unverified; worktree lease retained for PM"
+                        )
+
+
+def worker_command(
+    ap: argparse.ArgumentParser,
+    a: argparse.Namespace,
+    codex_start: dict[str, Any] | None,
+    agy_start: dict[str, Any] | None,
+    lease_binding: Any = None,
+) -> int:
     if a.cmd == "status":
         rows = status_rows(a.all)
         if a.json:
@@ -1828,6 +2201,10 @@ def main() -> int:
             entry = data.get(a.name)
             if not isinstance(entry, dict):
                 raise SystemExit(f"worker {a.name} is not registered")
+            if entry.get("tree_unverified"):
+                raise SystemExit(
+                    "owned tree exit unverified; PM must inspect its ownership before retirement"
+                )
             running = live_processes(entry)
             if running:
                 raise SystemExit(
@@ -1850,6 +2227,11 @@ def main() -> int:
                 entry.pop(key, None)
             save(data)
             failed: list[str] = []
+            if entry.get("backend") == "agy":
+                try:
+                    sibling("agy_backend").clean_scratch(entry)
+                except (OSError, ValueError) as exc:
+                    print(f"Agy cleanup skipped: incompatible or unsafe binding: {exc}")
             if entry.get("backend") == "codex":
                 # Host-side cleanup of the worker's own scratch directory (Codex cannot delete what it created there).
                 problem = sibling("codex_backend").stored_codex_problem(entry.get("codex"))
@@ -1860,7 +2242,11 @@ def main() -> int:
                 else:
                     failed += clean_scratch(entry["codex"], str(entry["cwd"]), drop_directory=True)
             if a.purge_transcript:
-                if entry.get("backend") == "codex":
+                if entry.get("backend") == "agy":
+                    print(
+                        "Agy auth/conversation stores are never inspected or purged by this launcher"
+                    )
+                elif entry.get("backend") == "codex":
                     thread = entry.get("thread_id")
                     deleted = (
                         sibling("codex_backend").purge_session(
@@ -1889,9 +2275,49 @@ def main() -> int:
 
     message = Path(a.message_file).read_text(encoding="utf-8-sig")
     lint_gate(a.cmd, a.name, message, a.lint_waive)
-    usage_settings = turn_usage_settings(a, codex_start)
+    agy_checked: str | None = None
+    send_snapshot = load().get(a.name) if a.cmd == "send" else None
+    if a.cmd == "send":
+        if lease_binding is not None and not lease_binding.matches(send_snapshot):
+            raise SystemExit(
+                "worker lease binding changed; retry the command against the current row"
+            )
+        if (
+            isinstance(send_snapshot, dict)
+            and send_snapshot.get("backend") in {"codex", "agy"}
+            and lease_binding is None
+        ):
+            raise SystemExit("native worker turn requires its bound worktree lease")
+    if agy_start is not None:
+        ax = agy_start["agy"]
+        sibling("agy_backend").preflight(
+            {
+                "agy": ax,
+                "cwd": ax["cwd"],
+                "model": ax["settings"]["model"],
+                "effort": ax["settings"]["effort"],
+            }
+        )
+        usage_settings = agy_start["agy"]["config"]["usage"]
+    elif isinstance(send_snapshot, dict) and send_snapshot.get("backend") == "agy":
+        agy_entry = send_snapshot
+        if a.effort or a.timeout_minutes is not None:
+            ap.error(
+                "Agy send retains the qualified stored role; restart with an explicit start override"
+            )
+        sibling("agy_backend").preflight(agy_entry)
+        agy_checked = agy_entry["session_id"]
+        usage_settings = agy_entry["agy"]["config"]["usage"]
+    else:
+        usage_settings = turn_usage_settings(a, codex_start)
     with RegistryLock():
         data = load()
+        if (
+            a.cmd == "send"
+            and lease_binding is not None
+            and not lease_binding.matches(data.get(a.name))
+        ):
+            raise SystemExit("worker lease binding changed after preflight; no turn started")
         if a.cmd == "start":
             old = data.get(a.name)
             if isinstance(old, dict):
@@ -1907,10 +2333,23 @@ def main() -> int:
                 if unverified:
                     raise SystemExit(unverifiable_message(a.name, unverified))
             cwd = Path(a.cwd).resolve()
+            if a.backend in {"codex", "agy"} and (
+                lease_binding is None
+                or not lease_binding.matches({"backend": a.backend, "cwd": str(cwd)})
+            ):
+                raise SystemExit("native worker start requires its bound worktree lease")
             if not cwd.is_relative_to(ROOT):
                 raise SystemExit("cwd must be inside the project root")
             worktrees = (ROOT / guard_config()["git_guard"]["worktrees_dir"]).resolve()
             task_file = validate_task_file(a.task_file, cwd, worktrees)
+            if agy_start is not None and task_file:
+                ax = agy_start["agy"]
+                if ax["settings"]["access"] == "readonly" and Path(task_file) not in list(
+                    map(Path, ax["reports"])
+                ):
+                    raise SystemExit(
+                        "Agy task file must be an explicitly configured report path for this readonly role"
+                    )
             if a.git_guard == "merge":
                 if a.tool_guard != "on":
                     raise SystemExit("--git-guard merge needs --tool-guard on")
@@ -1918,7 +2357,24 @@ def main() -> int:
                     raise SystemExit(
                         f"--git-guard merge needs --cwd inside a worktree under {worktrees}"
                     )
-            if codex_start is not None:
+            if agy_start is not None:
+                ax = agy_start["agy"]
+                data[a.name] = {
+                    "backend": "agy",
+                    "session_id": str(uuid.uuid4()),
+                    "conversation_id": None,
+                    "model": ax["settings"]["model"],
+                    "effort": ax["settings"]["effort"],
+                    "cwd": str(cwd),
+                    "created": now(),
+                    "turns": 0,
+                    "profile": a.profile,
+                    "timeout_minutes": ax["settings"]["timeout_minutes"],
+                    "autocompact_window": None,
+                    "hooks": {"task_file": task_file},
+                    "agy": ax,
+                }
+            elif codex_start is not None:
                 # A fresh binding: new registry id, no thread id until the first turn reports one (a retired name
                 # restarted never resumes its predecessor's thread).
                 data[a.name] = {
@@ -1944,6 +2400,12 @@ def main() -> int:
                 raise SystemExit(f"worker {a.name} is not available")
             if w.get("backend") == "codex":
                 sibling("codex_backend").require_worker(w)
+            if w.get("backend") == "agy":
+                if w.get("session_id") != agy_checked:
+                    raise SystemExit("Agy worker changed after preflight; send refused")
+                sibling("agy_backend").require_worker(w)
+                if not w.get("conversation_id"):
+                    raise SystemExit("Agy worker has no recorded conversation; retire and restart")
             running = live_processes(w)
             if running:
                 raise SystemExit(
@@ -1965,7 +2427,7 @@ def main() -> int:
                     else a.effort
                 )
             ttl_minutes = 60 if w.get("cache_ttl", "1h") == "1h" else 5
-            if w.get("last_used") and w.get("backend") != "codex":
+            if w.get("last_used") and w.get("backend", "claude") == "claude":
                 idle_minutes = (
                     dt.datetime.now() - dt.datetime.fromisoformat(w["last_used"])
                 ).total_seconds() / 60
@@ -2048,6 +2510,30 @@ CLAUDE_ONLY_FLAGS = (
     ("advisor", "off"),
     ("git_guard", "readonly"),
 )
+
+
+def agy_start_fields(ap: argparse.ArgumentParser, a: argparse.Namespace) -> dict[str, Any]:
+    backend = sibling("agy_backend")
+    for attr, default in CLAUDE_ONLY_FLAGS:
+        if getattr(a, attr) != default:
+            ap.error(f"--{attr.replace('_', '-')} applies to Claude only")
+    if not a.profile:
+        ap.error("--backend agy needs an explicit --profile")
+    if a.codex_config:
+        ap.error("--codex-config applies to Codex only")
+    config_path = Path(a.agy_config).resolve() if a.agy_config else backend.CONFIG
+    cfg = backend.load_config(config_path, root=ROOT)
+    given = {"model": a.model, "effort": a.effort, "timeout_minutes": a.timeout_minutes}
+    ax = backend.resolve_worker(
+        cfg,
+        a.profile,
+        ROOT,
+        Path(a.cwd),
+        a.name,
+        config_path,
+        {key: value for key, value in given.items() if value is not None},
+    )
+    return {"agy": ax}
 
 
 def codex_start_fields(ap: argparse.ArgumentParser, a: argparse.Namespace) -> dict[str, Any]:

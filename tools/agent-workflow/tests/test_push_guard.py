@@ -24,6 +24,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 CFG = gc.load()
+pytestmark = pytest.mark.usefixtures("native_installation_double")
 MARKER_DIR = ".tmp/pm-state/prepush-ok"
 SCRIPT = Path(__file__).resolve().parents[1] / "prepush_mark.py"
 spec = importlib.util.spec_from_file_location("prepush_mark", SCRIPT)
@@ -397,7 +398,7 @@ def test_commit_and_push_in_one_command_is_blocked_even_with_the_old_marker(proj
     )  # the push runs at the marked HEAD
 
 
-def test_undeterminable_repository_fails_open(
+def test_undeterminable_repository_cannot_authorize_push(
     proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(
@@ -405,10 +406,10 @@ def test_undeterminable_repository_fails_open(
     )  # tmp_path may sit inside a work tree
     not_a_repo = tmp_path / "plain"
     not_a_repo.mkdir()
-    assert verdict(proj, "git push", cwd=not_a_repo)[0] == "A"
-    assert verdict(proj, "git -C $DIR push")[0] == "A"
-    assert verdict(proj, "cd $DIR && git push")[0] == "A"
-    assert verdict(proj, "git --git-dir=x push")[0] == "A"
+    assert verdict(proj, "git push", cwd=not_a_repo)[0] == "B"
+    assert verdict(proj, "git -C $DIR push")[0] == "B"
+    assert verdict(proj, "cd $DIR && git push")[0] == "B"
+    assert verdict(proj, "git --git-dir=x push")[0] == "B"
 
 
 def test_force_push_stays_blocked_by_the_git_guard_with_a_marker(proj: Path) -> None:
@@ -452,7 +453,7 @@ def test_override_marker_dir_and_lint_command(proj: Path) -> None:
     assert verdict(proj, "git push", cfg=cfg)[0] == "A"
 
 
-def test_a_crash_in_the_check_fails_open_and_is_logged(
+def test_a_crash_in_the_check_refuses_push_and_is_logged(
     proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def boom(_ctx: Any) -> list[str]:
@@ -460,16 +461,18 @@ def test_a_crash_in_the_check_fails_open_and_is_logged(
 
     monkeypatch.setattr(tg, "_push_reasons", boom)
     monkeypatch.setattr(tg, "CRASH_LOG", tmp_path / "crash.log")
-    assert verdict(proj, "git push")[0] == "A"
+    assert verdict(proj, "git push")[0] == "B"
     assert "push_guard" in (tmp_path / "crash.log").read_text(encoding="utf-8")
 
 
-def test_git_failure_fails_open(proj: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_native_git_failure_cannot_authorize_push(
+    proj: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     def broken(*_a: Any, **_k: Any) -> Any:
         raise OSError("no git")
 
     monkeypatch.setattr(subprocess, "run", broken)
-    assert verdict(proj, "git push")[0] == "A"
+    assert verdict(proj, "git push")[0] == "B"
 
 
 @pytest.mark.parametrize(

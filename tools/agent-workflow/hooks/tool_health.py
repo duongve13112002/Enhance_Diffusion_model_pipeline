@@ -168,8 +168,13 @@ def probe_shell(cfg: dict[str, Any]) -> tuple[str | None, str]:
     spec = cfg["tool_broken"]["probe_shell"][platform_key()]
     named = os.environ.get(spec["env"], "")
     if named:
-        if os.path.isabs(named) and os.path.isfile(named):
-            return named, f"${spec['env']}"
+        configured = next(
+            (p for p in spec["paths"] if os.path.normcase(p) == os.path.normcase(named)), None
+        )
+        if configured is None:
+            return None, f"${spec['env']} does not name a configured shell"
+        if os.path.isabs(configured) and os.path.isfile(configured):
+            return configured, f"${spec['env']}"
         return None, f"${spec['env']} names no file: {named[:160]!r}"
     for candidate in spec["paths"]:
         if os.path.isfile(candidate):
@@ -191,17 +196,21 @@ def probe(cfg: dict[str, Any]) -> str | None:
     if shell is None:
         return how
     try:
-        proc = subprocess.run(
+        import shell_targets
+
+        proc = shell_targets.native_authority().run(
+            gc.ROOT,
             [shell, *tb["probe_args"]],
-            capture_output=True,
-            timeout=tb["probe_timeout_seconds"],
-            check=False,
-            stdin=subprocess.DEVNULL,
+            tb["probe_timeout_seconds"],
+            subprocess.run,
+            state_dir=cfg["native_state_dir"],
+            policy=cfg,
+            text=False,
         )
     except subprocess.TimeoutExpired:
         return f"probe of {shell} timed out after {tb['probe_timeout_seconds']} s"
-    except OSError as exc:
-        return f"probe could not start {shell}: {exc.strerror or exc}"
+    except (OSError, ValueError) as exc:
+        return f"probe could not start {shell}: {type(exc).__name__}"
     out = _decode(proc.stdout).strip()
     if proc.returncode != 0 or out != tb["probe_expect"]:
         err = _decode(proc.stderr).strip().splitlines()

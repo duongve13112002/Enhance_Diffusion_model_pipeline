@@ -1,0 +1,306 @@
+"""Authority-boundary doubles; real executable shadows are PM host checks."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import native_authority as native
+
+STATE = "tools/agent-workflow/.tmp/native-unit"
+
+
+def descriptor_trusted(data):
+    return (
+        native.descriptor_problem(
+            data, Path("descriptor-double"), "file", {"S-1-5-18", "S-1-5-32-544"}, set()
+        )
+        is None
+    )
+
+
+@pytest.fixture
+def authority_world(tmp_path, monkeypatch):
+    root, installation = tmp_path / "project", tmp_path / "protected-installation"
+    root.mkdir()
+    installation.mkdir()
+    executable = installation / "git.exe"
+    executable.write_bytes(b"owned inert fixture, never executed")
+    monkeypatch.setattr(native, "windows_roots", lambda: (installation,))
+    monkeypatch.setattr(native, "protected_file", lambda path, **kw: None)
+    monkeypatch.setattr(native, "windows_host_sid", lambda: "S-1-5-21-1-2-3-1000")
+    native._pin.cache_clear()
+    yield SimpleNamespace(root=root, executable=executable, installation=installation)
+    native._pin.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git",
+        "powershell.exe",
+        "icacls.exe",
+        "./git.exe",
+        "../git.exe",
+        "//server/share/git.exe",
+        r"\\server\share\git.exe",
+    ],
+)
+def test_bare_relative_and_unc_authority_refuses_before_metadata_or_execution(
+    authority_world, monkeypatch, command
+):
+    w = authority_world
+    monkeypatch.setattr(
+        native, "no_links", lambda *a, **k: pytest.fail("untrusted name reached metadata")
+    )
+    with pytest.raises(ValueError):
+        native.run(
+            w.root,
+            [command],
+            7,
+            lambda *a, **kw: pytest.fail("shadow executed"),
+            state_dir=STATE,
+            policy={"trusted_extra_principals": [], "worker_principals": []},
+        )
+
+
+def test_current_directory_and_path_shadows_cannot_replace_pinned_command(
+    authority_world, monkeypatch
+):
+    w = authority_world
+    (w.root / "git.exe").write_bytes(b"inert current-directory shadow")
+    shadow = w.root / "path-shadow"
+    shadow.mkdir()
+    (shadow / "git.exe").write_bytes(b"inert PATH shadow")
+    monkeypatch.chdir(w.root)
+    monkeypatch.setenv("PATH", str(shadow))
+    monkeypatch.setenv("PSModulePath", str(shadow))
+    monkeypatch.setenv("LD_PRELOAD", "owned-untrusted-loader")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    calls = []
+    native.run(
+        w.root,
+        [str(w.executable), "--control"],
+        13,
+        lambda argv, **kw: calls.append((argv, kw)) or SimpleNamespace(returncode=0),
+        state_dir=STATE,
+        policy={"trusted_extra_principals": [], "worker_principals": []},
+    )
+    argv, options = calls[0]
+    assert argv[0] == options["executable"] == str(w.executable)
+    assert options["cwd"] == str(w.root)
+    assert str(shadow) not in options["env"]["PATH"]
+    assert not {"PSMODULEPATH", "LD_PRELOAD", "GIT_CONFIG_COUNT"} & {
+        key.upper() for key in options["env"]
+    }
+    assert options["env"]["TEMP"] == str(w.root / STATE)
+    assert options["timeout"] == 13
+
+
+def test_shared_git_authority_overrides_reach_runner_and_absence_refuses(
+    authority_world, monkeypatch
+):
+    import shell_targets
+
+    w = authority_world
+    calls = []
+    monkeypatch.setattr(
+        native.subprocess,
+        "run",
+        lambda argv, **kw: calls.append((argv, kw)) or SimpleNamespace(returncode=0, stdout=b""),
+    )
+    policy = shell_targets.PathPolicy(
+        w.root,
+        [".tmp"],
+        19,
+        str(w.executable),
+        STATE,
+        authority_policy={"trusted_extra_principals": [], "worker_principals": []},
+    )
+    assert policy._git(w.root, "status") == (0, b"")
+    argv, options = calls[0]
+    assert argv == [str(w.executable), "-C", str(w.root), "status"]
+    assert options["timeout"] == 19 and options["env"]["TEMP"] == str(w.root / STATE)
+    assert options["cwd"] == str(w.root)
+    assert shell_targets.PathPolicy(w.root, [".tmp"], 19)._git(w.root, "status")[0] == -1
+    assert len(calls) == 1
+
+
+def test_project_or_worktree_executable_never_becomes_authority(authority_world):
+    w = authority_world
+    candidate = w.root / "worktree-copy.exe"
+    candidate.write_bytes(b"inert worker-owned fixture")
+    with pytest.raises(ValueError, match="outside project"):
+        native.resolve(
+            w.root, str(candidate), policy={"trusted_extra_principals": [], "worker_principals": []}
+        )
+
+
+def test_linked_or_writable_authority_refuses_before_runner(authority_world, monkeypatch):
+    w = authority_world
+
+    def unsafe(path, **kw):
+        raise ValueError("worker-writable native fixture")
+
+    monkeypatch.setattr(native, "protected_file", unsafe)
+    with pytest.raises(ValueError, match="worker-writable"):
+        native.run(
+            w.root,
+            [str(w.executable)],
+            7,
+            lambda *a, **k: pytest.fail("unsafe authority executed"),
+            state_dir=STATE,
+            policy={"trusted_extra_principals": [], "worker_principals": []},
+        )
+    monkeypatch.setattr(
+        native, "no_links", lambda *a, **k: (_ for _ in ()).throw(ValueError("linked fixture"))
+    )
+    with pytest.raises(ValueError, match="linked"):
+        native.resolve(
+            w.root,
+            str(w.executable),
+            policy={"trusted_extra_principals": [], "worker_principals": []},
+        )
+
+
+def test_identity_change_after_pinning_refuses(authority_world):
+    w = authority_world
+    native.resolve(
+        w.root, str(w.executable), policy={"trusted_extra_principals": [], "worker_principals": []}
+    )
+    w.executable.write_bytes(b"different owned inert fixture, not executed")
+    with pytest.raises(ValueError, match="pinned native authority changed"):
+        native.resolve(
+            w.root,
+            str(w.executable),
+            policy={"trusted_extra_principals": [], "worker_principals": []},
+        )
+
+
+def test_posix_authority_requires_root_owner_and_readonly_to_other_users(tmp_path, monkeypatch):
+    monkeypatch.setattr(native.sys, "platform", "linux")
+    monkeypatch.setattr(native.os, "getuid", lambda: 19, raising=False)
+    for owner, mode in [(17, 0o755), (0, 0o775), (0, 0o757)]:
+        monkeypatch.setattr(
+            Path,
+            "stat",
+            lambda *a, owner=owner, mode=mode, **k: SimpleNamespace(st_uid=owner, st_mode=mode),
+        )
+        with pytest.raises(ValueError):
+            native.protected_file(tmp_path, position="file", allowed=set(), workers=set())
+    monkeypatch.setattr(Path, "stat", lambda *a, **k: SimpleNamespace(st_uid=0, st_mode=0o755))
+    native.protected_file(tmp_path, position="file", allowed=set(), workers=set())
+
+
+@given(st.integers(min_value=1, max_value=2**32 - 1))
+def test_property_untrusted_sid_cannot_receive_any_write_or_unknown_mask(mask):
+    descriptor = f"O:SYD:(A;;0x{mask:x};;;S-1-5-21-1-2-3-1001)"
+    assert descriptor_trusted(descriptor) == (mask & ~native.READ_MASK == 0)
+
+
+@pytest.mark.parametrize(
+    "descriptor",
+    [
+        "O:BUD:(A;;FA;;;SY)",
+        "O:SY",
+        "O:SYD:NO_ACCESS_CONTROL",
+        "O:SYD:(XA;;FR;;;BU)",
+        "O:SYD:(A;;FA;;;BU)",
+        "O:SYD:(A;;FW;;;AU)",
+        "O:SYD:(A;;UNKNOWN;;;WD)",
+    ],
+)
+def test_unknown_or_user_writable_security_descriptor_is_never_trusted(descriptor):
+    assert descriptor_trusted(descriptor) is False
+
+
+def test_protected_descriptor_positive_controls():
+    assert descriptor_trusted("O:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)")
+    assert descriptor_trusted("O:SYD:(A;OICIIO;FA;;;CO)(A;;0x1200a9;;;BU)")
+
+
+@pytest.mark.parametrize("failure", [None, "get", "convert"])
+def test_windows_security_reader_frees_only_owned_buffers_and_loads_system_dlls(
+    monkeypatch, failure
+):
+    """Win32 ABI/lifecycle double; no registry, ACL or kernel API is called."""
+    monkeypatch.setattr(native.sys, "platform", "win32")
+    value = ctypes.create_unicode_buffer("O:SYD:(A;;FRFX;;;BU)")
+    freed, loaded = [], []
+
+    def get(*args):
+        ctypes.cast(args[-1], ctypes.POINTER(ctypes.c_void_p))[0] = 123
+        return 5 if failure == "get" else 0
+
+    def convert(*args):
+        if failure == "convert":
+            return 0
+        ctypes.cast(args[3], ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(value)
+        return 1
+
+    def free(pointer):
+        freed.append(pointer.value)
+
+    advapi = SimpleNamespace(
+        GetNamedSecurityInfoW=get, ConvertSecurityDescriptorToStringSecurityDescriptorW=convert
+    )
+    kernel = SimpleNamespace(LocalFree=free)
+
+    def dll(name, **kwargs):
+        loaded.append((name, kwargs))
+        return advapi if name == "advapi32" else kernel
+
+    monkeypatch.setattr(ctypes, "WinDLL", dll, raising=False)
+    if failure:
+        with pytest.raises(ValueError):
+            native.windows_descriptor(Path("C:/owned-inert-canary"))
+        assert freed == [123]
+    else:
+        assert native.windows_descriptor(Path("C:/owned-inert-canary")) == value.value
+        assert freed == [ctypes.addressof(value), 123]
+    assert loaded == [
+        (name, {"use_last_error": True, "winmode": native.SYSTEM32_DLLS})
+        for name in ("advapi32", "kernel32")
+    ]
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        ".tmp/writable-native",
+        "tools/agent-workflow/../escape",
+        "tools/agent-workflow/.secrets",
+        "tools/agent-workflow//empty",
+    ],
+)
+def test_native_state_outside_root_guard_namespace_refuses(state):
+    with pytest.raises(ValueError):
+        native.state_relative(state)
+
+
+@pytest.mark.skipif(
+    os.environ.get("AGY_PM_HOST_TESTS") != "1",
+    reason="PM host only: real native installation and executable-shadow validation",
+)
+@pytest.mark.parametrize("field", ["git_command", "powershell_command", "icacls_command"])
+def test_host_native_installation_refuses_executable_shadows(tmp_path, monkeypatch, field):
+    tools = Path(__file__).resolve().parents[1]
+    root = tools.parents[1]
+    cfg = json.loads((tools / "agy_profiles.json").read_text("utf8"))["runtime"]["acl"]
+    for name in ["git.exe", "powershell.exe", "icacls.exe"]:
+        (tmp_path / name).write_bytes(b"owned shadow canary; never execute")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(ValueError):
+        native.resolve(root, Path(cfg[field]).name, policy=cfg)
+    pinned = native.resolve(root, cfg[field], policy=cfg)
+    assert pinned != tmp_path / pinned.name and pinned.is_absolute()

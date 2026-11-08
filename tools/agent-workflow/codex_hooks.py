@@ -6,6 +6,7 @@ No imports or configuration are selected by worker stdin. See README.md, Codex h
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -18,6 +19,26 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+
+
+def native_module() -> Any:
+    source = Path(__file__).resolve().with_name("native_authority.py")
+    existing = sys.modules.get("native_authority")
+    if existing is not None:
+        origin = getattr(existing, "__file__", None)
+        if not isinstance(origin, str) or Path(origin).resolve() != source:
+            raise ValueError("native authority imported from an untrusted source")
+        return existing
+    spec = importlib.util.spec_from_file_location("native_authority", source)
+    if spec is None or spec.loader is None:
+        raise ValueError("missing host native authority resolver")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["native_authority"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+native = native_module()
 
 # Protocol names, not deployment defaults. Unknown names never broaden admission.
 DISABLED_FEATURES = frozenset(
@@ -54,6 +75,9 @@ OPTION_KEYS = (
     "image_output_dir",
 )
 TRUST_FILES = (
+    "codex_backend.py",
+    "worktree_acl.py",
+    "native_authority.py",
     "codex_hooks.py",
     "guard_config.json",
     "hooks/codex_guard.py",
@@ -335,6 +359,11 @@ def check_version(
     expected = cx["tested_codex_version"]
     help_text = "PM must pass tools/agent-workflow/codex_hook_probe.py on the host before updating tested_codex_version"
     try:
+        if not native.valid_identity(cx.get("executable")):
+            raise ValueError("missing Codex executable identity; retire/restart")
+        native.cli_identity(
+            Path(cx["project_root"]), cx["command"][0], cx["executable"], policy=cx["acl"]
+        )
         result = runner(
             [*cx["command"], "--version"],
             env=dict(env),
@@ -342,6 +371,7 @@ def check_version(
             text=True,
             timeout=cx["check_timeout_seconds"],
             check=False,
+            cwd=cx["project_root"],
         )
         actual = result.stdout.strip()
         if result.returncode != 0 or actual != "codex-cli " + expected:

@@ -29,7 +29,7 @@ def test_probe_fresh_canary_denial_and_dacl_are_required(
     monkeypatch.setattr(cb.hook_module(), "check_version", lambda *args: None)
     folders: list[Path] = []
 
-    def dacl(folder: Path, timeout: int) -> str:
+    def dacl(folder: Path, timeout: int, **kwargs) -> str:
         assert (
             folder.parent == world.cwd
             and (folder / "canary.txt").read_bytes() == b"owned non-secret canary"
@@ -103,7 +103,25 @@ def test_dacl_flag_reports_auto_inheritance_without_assuming_it(
                 returncode=0, stdout="O:SYG:SY" + flag + "(A;;FA;;;SY)"
             ),
         )
-        assert probe.dacl_flag(tmp_path, 5) == flag
+        monkeypatch.setattr(
+            cb.acl_module().native, "resolve", lambda root, command, **kw: Path(command)
+        )
+        monkeypatch.setattr(
+            cb.acl_module().native, "windows_roots", lambda: (tmp_path / "native-os",)
+        )
+        assert (
+            probe.dacl_flag(
+                tmp_path,
+                5,
+                acl_policy={
+                    "powershell_command": str(tmp_path / "native-powershell.exe"),
+                    "state_dir": "tools/agent-workflow/.tmp/native-unit",
+                    "trusted_extra_principals": [],
+                    "worker_principals": [],
+                },
+            )
+            == flag
+        )
 
 
 @pytest.mark.parametrize(
@@ -118,7 +136,7 @@ def test_probe_rejects_a_deliberately_broken_adapter(
     monkeypatch.setattr(probe, "backend", cb)
     monkeypatch.setattr(cb, "startup_check", lambda *args: None)
     monkeypatch.setattr(cb.hook_module(), "check_version", lambda *args: None)
-    monkeypatch.setattr(probe, "dacl_flag", lambda *args: "D:AI")
+    monkeypatch.setattr(probe, "dacl_flag", lambda *args, **kwargs: "D:AI")
     monkeypatch.setattr(
         guard, "__file__", str(world.root / "tools/agent-workflow/hooks/codex_guard.py")
     )
@@ -171,7 +189,7 @@ def test_probe_wrong_canary_control_path_cannot_pass(
     monkeypatch.setattr(probe, "backend", cb)
     monkeypatch.setattr(cb, "startup_check", lambda *args: None)
     monkeypatch.setattr(cb.hook_module(), "check_version", lambda *args: None)
-    monkeypatch.setattr(probe, "dacl_flag", lambda *args: "D:AI")
+    monkeypatch.setattr(probe, "dacl_flag", lambda *args, **kwargs: "D:AI")
     monkeypatch.setattr(
         probe,
         "run",

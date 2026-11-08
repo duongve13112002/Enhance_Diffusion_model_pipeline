@@ -1,5 +1,7 @@
 # Agent workflow tools (PM tooling, not product code)
 
+**Agy worker (R-261):** [contract and qualification](../../docs/note/R3-agy-parity.md). `start --backend agy --agy-config <local profile> --profile <role>` requires explicit measured settings and host qualification v4 (executable identity bound). All shipped roles may edit their own worktree, including tooling copies (decision 612); root guard/policy and private metadata remain protected. Native authority requires configured absolute tools with explicit host/worker writer allowlists, trusted cwd and minimal environment; migrate required trusted_extra_principals/worker_principals in both ACL profiles and shared guard settings. No admin or Program Files requirement; immutable identity and per-launch checks stay required. Windows job containment gates teardown; Linux production refuses unsupported. Unknown exit retains ownership and the worktree lease. Existing snapshot wrappers remain until PM acceptance (decision 606).
+
 Launcher, guard hooks and measurement scripts for Claude Code CLI workers (decisions 232, 249). The guard ideas were
 reimplemented from the evaluation in `.tmp/ecc-research/report.md`; no external code was copied and the external package is not installed.
 How to run Claude CLI sessions as subagents, check prompt caching and usage, and run Gemini jobs: [CLAUDE_CLI_SUBAGENTS.md](CLAUDE_CLI_SUBAGENTS.md).

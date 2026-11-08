@@ -59,6 +59,24 @@ def git(repo: Path, *args: str) -> str:
     return proc.stdout
 
 
+@pytest.fixture
+def native_installation_double(monkeypatch):
+    """Double installation trust only; Git/parser tests still query owned repos.
+
+    OS permissions and shadow execution require the PM host qualification suite.
+    Absolute command binding, explicit cwd and minimal environment remain real.
+    """
+    import shell_targets
+
+    native = shell_targets.native_authority()
+    monkeypatch.setattr(
+        native, "resolve", lambda root, command, **kw: Path(native.absolute(command))
+    )
+    monkeypatch.setattr(
+        native, "windows_roots", lambda: (Path("C:/Windows"), Path("C:/Program Files"))
+    )
+
+
 def make_link(link: Path, target: Path) -> bool:
     """A directory junction (Windows) or symlink (POSIX); False when the platform refuses."""
     try:

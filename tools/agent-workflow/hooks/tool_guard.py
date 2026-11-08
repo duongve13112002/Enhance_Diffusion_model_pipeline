@@ -6,8 +6,7 @@ Checks (each with a mode in guard_config.json: block, warn or off):
 - git_guard: `--git-mode pm` blocks force pushes and pushing aliases; `worker` allows read-only git only;
   `worker-merge --worktree D` also allows `merge` and `add` inside that worktree.
 - push_guard (`--git-mode pm`): `git push` is blocked unless `<marker_dir>/<full HEAD id of the pushing repository>`
-  exists (written by prepush_mark.py after the lint is clean); `--dry-run`, an undeterminable repository and the
-  check's own errors pass.
+  exists (written by prepush_mark.py after the lint is clean). Dry runs pass; unknown candidates and errors refuse.
 - inline_interp: no multi-line or long `python -c`/`node -e`, no interpreter reading its program from stdin.
 - pytest_slot: pytest runs only through a configured launcher (test_slot.py).
 - read_router (warn): file reads, Select-String and recursive listings that the Read/Grep/Glob tools do better.
@@ -31,7 +30,7 @@ import traceback
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import guard_config as gc
@@ -353,7 +352,12 @@ def check_write(ctx: Context) -> list[str]:
         return reasons
     bases = ctx.bases()
     policy = st.PathPolicy(
-        ctx.root, ctx.cfg["write_guard"]["allowed_dirs"], ctx.cfg["git_timeout_seconds"]
+        ctx.root,
+        ctx.cfg["write_guard"]["allowed_dirs"],
+        ctx.cfg["git_timeout_seconds"],
+        ctx.cfg["native_git"]["windows" if st.WINDOWS else "posix"],
+        ctx.cfg["native_state_dir"],
+        authority_policy=ctx.cfg,
     )
     for target in writes.targets:
         if bases is None:
@@ -374,12 +378,16 @@ def check_write(ctx: Context) -> list[str]:
 
 
 def _inside(path: Path, top: Path) -> bool:
+    if gc.is_unc(str(path)) or gc.is_unc(str(top)):
+        return False
     here = os.path.normcase(os.path.realpath(path))
     root = os.path.normcase(os.path.realpath(top))
     return here == root or here.startswith(root.rstrip("\\/") + os.sep)
 
 
 def _resolve_all(word: str, bases: list[Path]) -> list[Path] | None:
+    if gc.is_unc(word):
+        return None
     if not word or any(ch in word for ch in "$`%{}@(") or word.startswith("~"):
         return None
     path = Path(word)
@@ -390,6 +398,8 @@ def _merge_worktree(ctx: Context) -> tuple[Path | None, str]:
     """The merge job's worktree, or None with the reason merge/add are refused."""
     if ctx.args.git_mode != "worker-merge":
         return None, "only a merge job (`cli_worker.py start --git-guard merge`) may run it"
+    if gc.is_unc(str(ctx.args.worktree)):
+        return None, "UNC merge worktree refused before metadata"
     worktree = Path(ctx.args.worktree)
     worktrees = ctx.root / ctx.cfg["git_guard"]["worktrees_dir"]
     real = Path(os.path.realpath(worktree))
@@ -512,16 +522,45 @@ def _push_force(args: list[str]) -> str | None:
     return None
 
 
-def _git_alias(ctx: Context, name: str) -> tuple[str | None, str | None]:
-    """(alias text, error) from `git config --get alias.<name>` in the session's directory."""
+def _git_alias(
+    ctx: Context, name: str, directories: list[Path] | None = None
+) -> tuple[str | None, str | None]:
+    """Every possible directory must have a successful alias/absence lookup."""
+    bases = directories if directories is not None else ctx.bases()
+    if not bases:
+        return None, "unverified possible alias directory"
+    aliases = []
+    for directory in bases:
+        value, error = _alias_at(ctx, directory, name)
+        if error is not None:
+            return None, error
+        if value is not None:
+            aliases.append(value)
+    dangerous = next(
+        (value for value in aliases if value.startswith("!") or re.search(r"\bpush\b", value)), None
+    )
+    return dangerous if dangerous is not None else "\n".join(aliases) if aliases else None, None
+
+
+def _alias_at(ctx: Context, directory: Path, name: str) -> tuple[str | None, str | None]:
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(ctx.cwd), "config", "--get", f"alias.{name}"],
-            capture_output=True,
-            timeout=ctx.cfg["git_timeout_seconds"],
-            check=False,
+        proc = st.native_authority().run(
+            ctx.root,
+            [
+                ctx.cfg["native_git"]["windows" if st.WINDOWS else "posix"],
+                "-C",
+                str(directory),
+                "config",
+                "--get",
+                f"alias.{name}",
+            ],
+            ctx.cfg["git_timeout_seconds"],
+            subprocess.run,
+            state_dir=ctx.cfg["native_state_dir"],
+            policy=ctx.cfg,
+            text=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         return None, type(exc).__name__
     if proc.returncode == 1:
         return None, None  # no such alias
@@ -538,7 +577,9 @@ def _git_command(cmd: st.Cmd, ctx: Context) -> str | None:
     gg = ctx.cfg["git_guard"]
     worker = mode != "pm"
     args = [str(a) for a in cmd.args]
-    bases = ctx.bases() or [ctx.cwd]
+    bases = ctx.bases()
+    if not bases:
+        return "possible Git directories are unverified"
     c_dirs: list[str] = []
     k = 0
     sub: str | None = None
@@ -580,12 +621,12 @@ def _git_command(cmd: st.Cmd, ctx: Context) -> str | None:
         return None  # `git --version`, `git -C x` alone
     if any(ch in sub for ch in "$`%(){}@") or not sub:
         return f"git subcommand `{sub}` is computed at run time"
+    alias_dirs = bases
     for c_dir in c_dirs:
-        paths = _resolve_all(c_dir, bases)
-        if paths is None:
-            if worker:
-                return f"`git -C {c_dir}` is a run-time directory"
-            continue
+        paths = _resolve_all(c_dir, alias_dirs)
+        if not paths:
+            return f"`git -C {c_dir}` is a run-time directory"
+        alias_dirs = paths
         if worker and not all(_inside(p, ctx.root) for p in paths):
             return f"`git -C {c_dir}` leaves the project root"
     if not worker:
@@ -597,7 +638,7 @@ def _git_command(cmd: st.Cmd, ctx: Context) -> str | None:
         if sub == "config":
             return _config_alias(rest)
         if sub not in gg["readonly_subcommands"] and sub not in gg["merge_subcommands"]:
-            alias, error = _git_alias(ctx, sub)
+            alias, error = _git_alias(ctx, sub, alias_dirs)
             if error:
                 return f"cannot resolve whether `git {sub}` is an alias ({error})"
             if alias and (alias.startswith("!") or re.search(r"\bpush\b", alias)):
@@ -609,7 +650,12 @@ def _git_command(cmd: st.Cmd, ctx: Context) -> str | None:
         worktree, why = _merge_worktree(ctx)
         if worktree is None:
             return f"`git {sub}` is not read-only: {why}"
-        dirs = [p for c in c_dirs for p in (_resolve_all(c, bases) or [])] or bases
+        dirs = bases
+        for c_dir in c_dirs:
+            resolved = _resolve_all(c_dir, dirs)
+            if not resolved:
+                return "possible merge directory is unverified"
+            dirs = resolved
         if not all(_inside(d, worktree) for d in dirs):
             return f"`git {sub}` must run inside the merge worktree {worktree}"
         return _merge_args(sub, rest, dirs, worktree)
@@ -810,19 +856,41 @@ def _moves_head(sub: str, rest: list[str], alias_cfg: bool = False) -> bool:
     return True
 
 
-def _head_sha(repo: Path, timeout: int) -> str | None:
-    """Full HEAD commit id of the repository at `repo`, or None when git cannot tell."""
+class HeadLookup(NamedTuple):
+    status: str  # Protocol-bound: known or unverified, never inferred from truthiness.
+    sha: str
+
+
+def _head_sha(
+    repo: Path,
+    timeout: int,
+    *,
+    root: Path | None = None,
+    native_git: str | None = None,
+    native_state_dir: str | None = None,
+    authority_policy: dict[str, Any] | None = None,
+) -> HeadLookup:
+    """Preserve unavailable/error/no-HEAD as unverified; none proves no repository."""
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "HEAD"],
-            capture_output=True,
-            timeout=timeout,
-            check=False,
+        if root is None or native_git is None or native_state_dir is None:
+            raise ValueError("missing bound native Git authority")
+        proc = st.native_authority().run(
+            root,
+            [native_git, "-C", str(repo), "rev-parse", "HEAD"],
+            timeout,
+            subprocess.run,
+            state_dir=native_state_dir,
+            policy=authority_policy,
+            text=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return HeadLookup("unverified", "")
     sha = proc.stdout.decode("ascii", "replace").strip().lower()
-    return sha if proc.returncode == 0 and COMMIT_ID.fullmatch(sha) else None
+    return (
+        HeadLookup("known", sha)
+        if proc.returncode == 0 and COMMIT_ID.fullmatch(sha)
+        else HeadLookup("unverified", "")
+    )
 
 
 def _push_reasons(ctx: Context) -> list[str]:
@@ -830,7 +898,7 @@ def _push_reasons(ctx: Context) -> list[str]:
     cfg = ctx.cfg["push_guard"]
     bases = ctx.bases()
     if bases is None:
-        return []
+        return ["cannot verify the pre-push marker: possible directories are unknown"]
     markers = ctx.root / cfg["marker_dir"]
     walked = ctx.walk()
     reasons: list[str] = []
@@ -855,7 +923,12 @@ def _push_reasons(ctx: Context) -> list[str]:
             if _moves_head(sub, rest, alias_cfg):
                 moved = moved or f"git {sub}" + ("" if sub in HEAD_MOVERS else " (maybe an alias)")
                 continue
-            if sub != "push" or redirected or _push_dry_run(rest):
+            if sub != "push" or _push_dry_run(rest):
+                continue
+            if redirected:
+                reasons.append(
+                    "cannot verify the pre-push marker: redirected repository is unverified"
+                )
                 continue
             if moved:
                 # The lint cannot have marked a commit that does not exist yet.
@@ -867,8 +940,30 @@ def _push_reasons(ctx: Context) -> list[str]:
             for c_dir in c_dirs:
                 dirs = _resolve_all(c_dir, dirs) if dirs is not None else None
             if dirs is None:
-                continue  # a run-time directory: the repository is not provable
-            heads = [h for h in (_head_sha(d, ctx.cfg["git_timeout_seconds"]) for d in dirs) if h]
+                reasons.append("cannot verify the pre-push marker: possible directory is unknown")
+                continue
+            lookups = [
+                _head_sha(
+                    d,
+                    ctx.cfg["git_timeout_seconds"],
+                    root=ctx.root,
+                    native_git=ctx.cfg["native_git"]["windows" if st.WINDOWS else "posix"],
+                    native_state_dir=ctx.cfg["native_state_dir"],
+                    authority_policy=ctx.cfg,
+                )
+                for d in dirs
+            ]
+            if not lookups or any(
+                not isinstance(result, HeadLookup)
+                or result.status != "known"
+                or not COMMIT_ID.fullmatch(result.sha)
+                for result in lookups
+            ):
+                reasons.append(
+                    "cannot verify the pre-push marker: at least one candidate has unverified native Git/HEAD"
+                )
+                continue
+            heads = [result.sha for result in lookups]
             # The parser does not keep `cd` scoping (`cd X && ...`, `(cd X; ...)`, `Set-Location X`, `pushd X`): the
             # start directory stays a candidate next to every target. Any of them may be the pushing repository, so
             # each one with a HEAD needs its marker; a marked start directory must not vouch for a `cd` target.
@@ -886,14 +981,14 @@ def _push_reasons(ctx: Context) -> list[str]:
 
 
 def check_push(ctx: Context) -> list[str]:
-    """PM mode: `git push` needs the marker the prepush lint writes for the pushed HEAD. Fails open on its own errors."""
+    """PM mode: unknown native authority or HEAD cannot authorize a push."""
     if ctx.args.git_mode != "pm" or not re.search(r"(?i)\bpush\b", ctx.trigger_text):
         return []
     try:
         reasons = _push_reasons(ctx)
     except Exception:
         _crash_log("push_guard", ctx)
-        return []
+        return ["cannot verify the pre-push marker: guard failed"]
     if reasons:
         reasons.append(
             f"Run {ctx.cfg['push_guard']['lint_command']} on the commit to push, then push"

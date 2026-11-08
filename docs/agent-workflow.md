@@ -10,7 +10,7 @@ Rules: [CLAUDE.md section 13](../CLAUDE.md#13-project-management-and-multi-agent
 | PM | The primary agent: plans, briefs, dispatches, integrates, commits | [PM_POLICY](../tasks/PM_POLICY.md) |
 | Claude CLI workers | Haiku, Sonnet, Opus 5.5 and Fable 5.1 as persistent `claude -p` sessions | [CLAUDE_CLI_SUBAGENTS](../tools/agent-workflow/CLAUDE_CLI_SUBAGENTS.md) |
 | Codex workers | `cli_worker.py --backend codex`, roles `codex-*` (596, 612) | [CODEX_JOBS](../tools/agent-workflow/CODEX_JOBS.md) |
-| Gemini via agy | Gemini 3.8 Flash high: pre-mortems, reviews, easy/medium work | PM_POLICY "Gemini through Antigravity" |
+| Gemini via agy | [Windows worker candidate](note/R3-agy-parity.md); Linux unsupported | PM_POLICY |
 
 **Find past decisions first:** `recall.py build`, then `recall.py search "<words>"` ([usage](../tools/agent-workflow/README.md#recall-local-full-text-search-decision-272)); settled points are never re-asked (decision 299e).
 

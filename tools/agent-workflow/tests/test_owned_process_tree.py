@@ -1,0 +1,683 @@
+"""Owned containment contracts; every kernel/process effect is a labelled double."""
+
+from __future__ import annotations
+
+import ctypes
+import io
+import json
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from test_cli_worker_agy import agy
+from test_cli_worker_agy import agy_world as agy_world
+from test_cli_worker_agy import launcher as launcher
+
+tree = agy.module("owned_process_tree")
+spawn = agy.module("agy_spawn")
+
+
+class Gate:
+    def __init__(self, events):
+        self.events, self.closed = events, False
+
+    def write(self, value):
+        self.events.append(("go", value))
+        return len(value)
+
+    def flush(self):
+        self.events.append("flush")
+
+    def close(self):
+        self.closed = True
+        self.events.append("gate-close")
+
+
+class Process:
+    pid = 67891
+    _handle = 2**40 + 7
+
+    def __init__(self, events):
+        self.events, self.returncode = events, None
+        self.stdin = Gate(events)
+
+    def wait(self, timeout):
+        self.events.append(("parent-wait", timeout))
+        self.returncode = 0 if self.returncode is None else self.returncode
+        return self.returncode
+
+    def kill(self):
+        self.events.append("childless-kill")
+        self.returncode = -9
+
+
+class Group:
+    """Synthetic assigned process set; no kernel calls or PIDs are queried."""
+
+    def __init__(self, events, *, stuck=False):
+        self.events, self.proc = events, None
+        self.stuck, self.terminated = stuck, False
+
+    def assign(self, proc):
+        self.events.append("assign")
+        self.proc = proc
+
+    def active(self):
+        result = 1 if self.stuck else int(self.proc is not None and self.proc.returncode is None)
+        self.events.append(("active", result))
+        return result
+
+    def terminate(self):
+        self.events.append("terminate")
+        self.terminated = True
+        if self.proc is not None:
+            self.proc.returncode = -9
+
+    def close(self):
+        self.events.append("job-close")
+
+
+@pytest.fixture
+def owned_world(tmp_path):
+    events = []
+    worker = {"session_id": "synthetic-owned-tree", "cwd": str(tmp_path)}
+    proc, group = Process(events), Group(events)
+    controller = tree.OwnedTree(
+        worker,
+        tmp_path / "owners",
+        tmp_path / "python.exe",
+        tmp_path / "agy_spawn.py",
+        lambda *a: True,
+        platform="win32",
+        job_factory=lambda: group,
+    )
+    yield SimpleNamespace(
+        events=events, worker=worker, proc=proc, group=group, controller=controller
+    )
+    # Only these labelled doubles are removed from host ownership after assertions.
+    tree.PENDING.pop(str(controller.receipt), None)
+
+
+def start(w, on_spawn=None):
+    def popen(command, **options):
+        assert command[:6] == [
+            str(w.controller.python),
+            "-B",
+            "-I",
+            "-S",
+            str(w.controller.wrapper),
+            "--",
+        ]
+        assert command[6:] == ["synthetic-agy", "--sandbox"]
+        assert options["stdin"] == subprocess.PIPE
+        assert options["start_new_session"] is False
+        w.events.append("spawn-gated")
+        return w.proc
+
+    def record(proc, receipt):
+        assert proc is w.proc and receipt.is_file()
+        w.events.append("record-owner")
+        return 123.0
+
+    w.controller.start(["synthetic-agy", "--sandbox"], {}, on_spawn or record, popen=popen)
+
+
+def test_wrapper_is_assigned_and_recorded_before_go(owned_world):
+    w = owned_world
+    start(w)
+    assert w.events[:4] == ["spawn-gated", "record-owner", "assign", ("go", tree.GO)]
+    assert w.controller.released and w.proc.stdin.closed
+    assert json.loads(w.controller.receipt.read_text("utf8"))["state"] == "running"
+    w.proc.wait(2)
+    assert w.controller.finish(3, 17, True) is False
+    assert w.worker["_owned_process_exit"] is True and not w.controller.receipt.exists()
+    assert w.events[-2:] == [("active", 0), "job-close"]
+
+
+@pytest.mark.parametrize("failure", ["assign", "owner", "gate", "popen"])
+def test_launcher_failures_never_release_unassigned_worker_and_reap(
+    owned_world, monkeypatch, failure
+):
+    w = owned_world
+
+    def fail(*a, **kw):
+        raise OSError("synthetic " + failure)
+
+    if failure == "assign":
+        monkeypatch.setattr(w.group, "assign", fail)
+    if failure == "gate":
+        monkeypatch.setattr(w.proc.stdin, "write", fail)
+    with pytest.raises(OSError):
+        if failure == "popen":
+            w.controller.start(["synthetic"], {}, lambda *a: 123.0, popen=fail)
+        else:
+            start(w, fail if failure == "owner" else None)
+    if failure in {"assign", "owner", "popen"}:
+        assert not any(isinstance(x, tuple) and x[0] == "go" for x in w.events)
+    w.controller.finish(2, 5, False)
+    assert w.worker["_owned_process_exit"] is True
+    assert str(w.controller.receipt) not in tree.PENDING
+
+
+def test_zero_member_barrier_is_required_even_after_parent_wait(owned_world, monkeypatch):
+    w = owned_world
+    start(w)
+    w.proc.wait(2)
+    w.group.stuck = True
+
+    def cannot_establish(*a, **kw):
+        raise tree.TreeError("synthetic tree still contains a descendant")
+
+    monkeypatch.setattr(tree, "wait_empty", cannot_establish)
+    with pytest.raises(tree.TreeError, match="descendant"):
+        w.controller.finish(3, 17, True)
+    assert not w.controller.empty and w.worker["_owned_process_exit"] is False
+    assert w.worker["tree_unverified"] is True
+    assert str(w.controller.receipt) in tree.PENDING
+    assert "job-close" not in w.events
+
+
+def test_parent_that_leaves_descendants_is_incomplete_after_safe_reap(owned_world):
+    w = owned_world
+    start(w)
+    w.proc.wait(2)
+    w.proc.returncode = None  # Synthetic descendant remains in the assigned set.
+    assert w.controller.finish(2, 1, True) is True
+    assert w.worker["_owned_process_exit"] is True and "terminate" in w.events
+
+
+def test_poll_override_and_deadline_are_observable_without_sleeping():
+    current, sleeps = [0.0], []
+    group = SimpleNamespace(active=lambda: 1)
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        current[0] += seconds
+
+    with pytest.raises(tree.TreeError, match="deadline"):
+        tree.wait_empty(group, 0.025, 10, clock=lambda: current[0], sleep=sleep)
+    assert sleeps == pytest.approx([0.01, 0.01, 0.005])
+    assert current[0] == pytest.approx(0.025)
+
+
+@pytest.mark.parametrize("data", [b"", b"x", b"\x00"])
+def test_wrapper_eof_or_wrong_gate_byte_starts_nothing(monkeypatch, data):
+    monkeypatch.setattr(spawn.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(data)))
+    monkeypatch.setattr(
+        spawn.subprocess, "call", lambda *a, **k: pytest.fail("unreleased worker started")
+    )
+    assert spawn.main(["--", "synthetic-agy"]) == 1
+
+
+def test_wrapper_forwards_only_after_go_and_keeps_child_foreground(monkeypatch):
+    calls = []
+    monkeypatch.setattr(spawn.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(tree.GO)))
+    monkeypatch.setattr(spawn.subprocess, "call", lambda *a, **k: calls.append((a, k)) or 23)
+    assert spawn.main(["--", "synthetic-agy", "--sandbox"]) == 23
+    assert calls == [((["synthetic-agy", "--sandbox"],), {"stdin": subprocess.DEVNULL})]
+
+
+class Function:
+    def __init__(self, name, kernel):
+        self.name, self.kernel = name, kernel
+
+    def __call__(self, *args):
+        self.kernel.calls.append((self.name, args))
+        if self.kernel.failure == self.name:
+            return 0
+        if self.name == "CreateJobObjectW":
+            assert args == (None, None)
+            return 2**40 + 11
+        if self.name == "SetInformationJobObject":
+            assert args[1] == 9 and args[3] == ctypes.sizeof(tree.ExtendedLimits)
+            assert args[2]._obj.BasicLimitInformation.LimitFlags == 0x2000
+        if self.name == "QueryInformationJobObject":
+            assert args[1] == 1 and args[3] == ctypes.sizeof(tree.Accounting)
+            args[2]._obj.ActiveProcesses = self.kernel.members
+        return 1
+
+
+class Kernel:
+    def __init__(self, failure=None):
+        self.failure, self.calls, self.members = failure, [], 3
+        for name in [
+            "CreateJobObjectW",
+            "SetInformationJobObject",
+            "AssignProcessToJobObject",
+            "QueryInformationJobObject",
+            "TerminateJobObject",
+            "CloseHandle",
+        ]:
+            setattr(self, name, Function(name, self))
+
+
+def test_win32_abi_layout_widths_and_typed_calls():
+    assert ctypes.sizeof(tree.Accounting) == 48
+    assert tree.Accounting.ActiveProcesses.offset == 40
+    assert ctypes.sizeof(tree.ExtendedLimits) == (
+        144 if ctypes.sizeof(ctypes.c_void_p) == 8 else 112
+    )
+    kernel = Kernel()
+    job = tree.WindowsJob(kernel)
+    job.assign(SimpleNamespace(_handle=2**40 + 7))
+    assert kernel.calls[-1][1] == (2**40 + 11, 2**40 + 7)
+    assert job.active() == 3
+    job.terminate()
+    job.close()
+    assert job.handle is None
+    assert kernel.CreateJobObjectW.restype is ctypes.c_void_p
+    assert len(kernel.QueryInformationJobObject.argtypes) == 5
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "CreateJobObjectW",
+        "SetInformationJobObject",
+        "AssignProcessToJobObject",
+        "QueryInformationJobObject",
+        "TerminateJobObject",
+        "CloseHandle",
+    ],
+)
+def test_every_win32_failure_refuses_and_retains_authority(name):
+    kernel = Kernel(name)
+    with pytest.raises(tree.TreeError):
+        job = tree.WindowsJob(kernel)
+        if name == "AssignProcessToJobObject":
+            job.assign(SimpleNamespace(_handle=123))
+        elif name == "QueryInformationJobObject":
+            job.active()
+        elif name == "TerminateJobObject":
+            job.terminate()
+        else:
+            job.close()
+
+
+def test_posix_group_requires_matching_creation_identity_before_signal(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tree, "POSIX_SIGNALS", SimpleNamespace(SIGKILL=9))
+    monkeypatch.setattr(
+        tree,
+        "POSIX_OS",
+        SimpleNamespace(getpgid=lambda pid: pid, killpg=lambda pid, sig: calls.append((pid, sig))),
+    )
+    group = tree.PosixGroup(SimpleNamespace(pid=123), lambda: False)
+    with pytest.raises(tree.TreeError, match="identity"):
+        group.terminate()
+    assert calls == []
+    group.identity_matches = lambda: True
+    group.terminate()
+    assert calls == [(123, 9)]
+
+
+def test_posix_group_absence_never_proves_descendant_exit(monkeypatch):
+    group = tree.PosixGroup(SimpleNamespace(pid=123), lambda: True)
+
+    def fail(*a):
+        raise ProcessLookupError()
+
+    monkeypatch.setattr(tree, "POSIX_OS", SimpleNamespace(killpg=fail))
+    with pytest.raises(tree.TreeError, match="cannot prove descendant exit"):
+        group.active()
+
+    def denied(*a):
+        raise PermissionError()
+
+    monkeypatch.setattr(tree, "POSIX_OS", SimpleNamespace(killpg=denied))
+    with pytest.raises(tree.TreeError, match="cannot prove descendant exit"):
+        group.active()
+
+
+@pytest.mark.parametrize("reason", ["query", "terminate", "deadline"])
+@pytest.mark.parametrize(
+    "outcome", ["success", "failure", "timeout", "cancel", "launcher_exception"]
+)
+def test_all_turn_paths_keep_lease_identity_and_refuse_reset_until_tree_empty(
+    launcher, monkeypatch, reason, outcome
+):
+    w = launcher
+    events = w.events
+    proc, group = Process(events), Group(events, stuck=True)
+
+    def factory(worker, owner_dir, python, wrapper, identity):
+        controller = tree.OwnedTree(
+            worker,
+            owner_dir,
+            python,
+            wrapper,
+            identity,
+            platform="win32",
+            job_factory=lambda: group,
+        )
+        w.controller = controller
+        return controller
+
+    monkeypatch.setattr(tree, "factory", factory)
+    monkeypatch.setattr(w.cw, "launch_turn", w.real_launch)
+    monkeypatch.setattr(w.cw.subprocess, "Popen", lambda *a, **k: proc)
+    monkeypatch.setattr(w.cw, "own_start", lambda pid: 123.0)
+    original_wait = proc.wait
+
+    def wait(timeout):
+        if proc.returncode is None:
+            if outcome == "timeout":
+                raise subprocess.TimeoutExpired("synthetic-parent", timeout)
+            if outcome == "cancel":
+                raise KeyboardInterrupt()
+            proc.returncode = 1 if outcome == "failure" else 0
+        return original_wait(timeout)
+
+    monkeypatch.setattr(proc, "wait", wait)
+    if outcome == "launcher_exception":
+        monkeypatch.setattr(
+            proc.stdin, "write", lambda value: (_ for _ in ()).throw(OSError("synthetic gate"))
+        )
+
+    def fail(*a, **kw):
+        raise tree.TreeError("synthetic " + reason)
+
+    if reason == "query":
+        monkeypatch.setattr(group, "active", fail)
+    elif reason == "terminate":
+        monkeypatch.setattr(group, "terminate", fail)
+    else:
+        monkeypatch.setattr(tree, "wait_empty", fail)
+    try:
+        assert w.invoke(*w.start) == 1
+        entry = w.cw.load()["worker"]
+        assert entry["status"] == "error incomplete" and entry["tree_unverified"] is True
+        assert entry["worker_pid"] == proc.pid
+        assert Path(entry["tree_owner"]).is_file()
+        assert "acl-after" not in events and Path(entry["agy"]["scratch"]).exists()
+        assert list((w.root / w.cfg["runtime"]["acl"]["lease_dir"]).glob("*.lock"))
+        with pytest.raises(ValueError, match="lease is held"):
+            w.invoke(*w.start)
+        with pytest.raises(SystemExit, match="PM must inspect"):
+            w.invoke("retire", "--name", "worker", "--force")
+    finally:
+        if hasattr(w, "controller"):
+            tree.PENDING.pop(str(w.controller.receipt), None)
+
+
+def test_poll_override_reaches_actual_containment_barrier(launcher, monkeypatch):
+    w = launcher
+    w.cfg["runtime"]["tree_poll_milliseconds"] = 7
+    w.config.write_text(json.dumps(w.cfg), encoding="utf8")
+    seen = []
+    monkeypatch.setattr(w.cw, "launch_turn", w.real_launch)
+    proc = Process(w.events)
+    group = Group(w.events)
+    monkeypatch.setattr(w.cw.subprocess, "Popen", lambda *a, **k: proc)
+    monkeypatch.setattr(w.cw, "own_start", lambda pid: 123.0)
+    monkeypatch.setattr(
+        tree,
+        "factory",
+        lambda worker, directory, python, wrapper, identity: tree.OwnedTree(
+            worker,
+            directory,
+            python,
+            wrapper,
+            identity,
+            platform="win32",
+            job_factory=lambda: group,
+        ),
+    )
+    real = tree.wait_empty
+
+    def barrier(group, deadline, poll):
+        seen.append(poll)
+        return real(group, deadline, poll)
+
+    monkeypatch.setattr(tree, "wait_empty", barrier)
+    assert w.invoke(*w.start) == 1  # Empty synthetic stdout is an incomplete turn.
+    assert seen == [7] and w.events.index(("active", 0)) < w.events.index("acl-after")
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "success",
+        "failure",
+        "timeout",
+        "cancel",
+        "gate_exception",
+        "registry_exception",
+        "popen_exception",
+        "factory_exception",
+    ],
+)
+def test_completed_tree_barrier_precedes_reset_on_every_path(launcher, monkeypatch, outcome):
+    from test_cli_worker_agy import result
+
+    w = launcher
+    proc, group = Process(w.events), Group(w.events)
+    controllers = []
+
+    def fail(*a, **k):
+        raise OSError("synthetic " + outcome)
+
+    def factory(worker, owner_dir, python, wrapper, identity):
+        if outcome == "factory_exception":
+            fail()
+        controller = tree.OwnedTree(
+            worker,
+            owner_dir,
+            python,
+            wrapper,
+            identity,
+            platform="win32",
+            job_factory=lambda: group,
+        )
+        controllers.append(controller)
+        return controller
+
+    def popen(command, **options):
+        if outcome == "popen_exception":
+            fail()
+        options["stdout"].write(result().decode())
+        return proc
+
+    original_wait = proc.wait
+
+    def wait(timeout):
+        if proc.returncode is None:
+            if outcome == "timeout":
+                raise subprocess.TimeoutExpired("synthetic", timeout)
+            if outcome == "cancel":
+                raise KeyboardInterrupt()
+            proc.returncode = 1 if outcome == "failure" else 0
+        return original_wait(timeout)
+
+    monkeypatch.setattr(tree, "factory", factory)
+    monkeypatch.setattr(proc, "wait", wait)
+    monkeypatch.setattr(w.cw, "launch_turn", w.real_launch)
+    monkeypatch.setattr(w.cw.subprocess, "Popen", popen)
+    monkeypatch.setattr(w.cw, "own_start", lambda pid: 123.0)
+    if outcome == "gate_exception":
+        monkeypatch.setattr(proc.stdin, "write", fail)
+    if outcome == "registry_exception":
+        monkeypatch.setattr(w.cw, "update_entry", fail)
+    if outcome == "cancel":
+        with pytest.raises(KeyboardInterrupt):
+            w.invoke(*w.start)
+    else:
+        assert w.invoke(*w.start) == (0 if outcome == "success" else 1)
+    assert "acl-after" in w.events
+    if controllers:
+        assert controllers[0].empty is True
+        assert ("active", 0) in w.events
+        assert w.events.index(("active", 0)) < w.events.index("acl-after")
+    assert not list((w.root / w.cfg["runtime"]["acl"]["lease_dir"]).glob("*.lock"))
+    entry = w.cw.load()["worker"]
+    assert "tree_unverified" not in entry and "worker_pid" not in entry
+
+
+def test_linux_production_refuses_before_wrapper_or_go(owned_world, monkeypatch):
+    w = owned_world
+    w.controller.platform = "linux"
+    calls = []
+    monkeypatch.setattr(
+        tree,
+        "POSIX_OS",
+        SimpleNamespace(killpg=lambda *a: (_ for _ in ()).throw(ProcessLookupError())),
+    )
+
+    def popen(command, **options):
+        calls.append(options)
+        return w.proc
+
+    with pytest.raises(tree.TreeError, match="unsupported"):
+        w.controller.start(["synthetic"], {}, lambda *a: 123.0, popen=popen)
+    assert not calls and ("go", tree.GO) not in w.events
+
+
+def test_posix_unverifiable_leader_never_opens_gate_and_reaps_childless_wrapper(
+    owned_world, monkeypatch
+):
+    w = owned_world
+    w.controller.platform = "linux"
+    monkeypatch.setattr(
+        tree,
+        "POSIX_OS",
+        SimpleNamespace(killpg=lambda *a: (_ for _ in ()).throw(ProcessLookupError())),
+    )
+    with pytest.raises(tree.TreeError, match="unsupported"):
+        w.controller.start(["synthetic"], {}, lambda *a: None, popen=lambda *a, **k: w.proc)
+    assert not any(isinstance(x, tuple) and x[0] == "go" for x in w.events)
+    with pytest.raises(tree.TreeError, match="unsupported"):
+        w.controller.finish(2, 3, False)
+    assert "childless-kill" not in w.events and w.controller.empty
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 0.5, "10"])
+def test_invalid_tree_poll_profile_refuses(agy_world, value):
+    with pytest.raises(ValueError):
+        agy.validate_runtime({**agy_world.cfg["runtime"], "tree_poll_milliseconds": value})
+
+
+def test_unverified_tree_refuses_before_any_version_or_worker_spawn(agy_world):
+    worker = {**agy_world.worker, "tree_unverified": True}
+    with pytest.raises(ValueError, match="PM must inspect"):
+        agy.preflight(
+            worker, runner=lambda *a, **k: pytest.fail("unverified worker reached native CLI")
+        )
+
+
+@pytest.mark.parametrize("failure", ["registry", "owner_receipt"])
+def test_bookkeeping_exception_and_unknown_exit_keep_recorded_pid_and_creation(
+    launcher, monkeypatch, failure
+):
+    w = launcher
+    proc, group = Process(w.events), Group(w.events)
+    controllers = []
+
+    def factory(worker, directory, python, wrapper, identity):
+        controller = tree.OwnedTree(
+            worker,
+            directory,
+            python,
+            wrapper,
+            identity,
+            platform="win32",
+            job_factory=lambda: group,
+        )
+        controllers.append(controller)
+        if failure == "owner_receipt":
+            original = controller.record
+            gated = []
+
+            def record(state):
+                if state == "gated":
+                    gated.append(state)
+                    if len(gated) == 2:
+                        raise OSError("synthetic owner receipt update failure")
+                return original(state)
+
+            monkeypatch.setattr(controller, "record", record)
+        return controller
+
+    def failed_bookkeeping(*a, **k):
+        raise OSError("synthetic registry write failure")
+
+    def failed_accounting():
+        raise tree.TreeError("synthetic accounting failure")
+
+    monkeypatch.setattr(tree, "factory", factory)
+    monkeypatch.setattr(w.cw, "launch_turn", w.real_launch)
+    monkeypatch.setattr(w.cw.subprocess, "Popen", lambda *a, **k: proc)
+    monkeypatch.setattr(w.cw, "own_start", lambda pid: 123.0)
+    if failure == "registry":
+        monkeypatch.setattr(w.cw, "update_entry", failed_bookkeeping)
+    monkeypatch.setattr(group, "active", failed_accounting)
+    try:
+        assert w.invoke(*w.start) == 1
+        entry = w.cw.load()["worker"]
+        assert entry["worker_pid"] == proc.pid and entry["worker_created"] == 123.0
+        owner = json.loads(Path(entry["tree_owner"]).read_text("utf8"))
+        assert owner["pid"] == proc.pid and owner["created"] == 123.0
+        assert entry["tree_unverified"] is True and "acl-after" not in w.events
+        assert not any(isinstance(x, tuple) and x[0] == "go" for x in w.events)
+    finally:
+        for controller in controllers:
+            tree.PENDING.pop(str(controller.receipt), None)
+
+
+@pytest.mark.parametrize("stage", ["after_lease", "after_preflight"])
+@pytest.mark.parametrize("replacement", ["session", "worktree"])
+def test_send_refuses_registry_replacement_outside_its_acquired_lease(
+    launcher, monkeypatch, stage, replacement
+):
+    import contextlib
+
+    w = launcher
+    assert w.invoke(*w.start) == 0
+    w.events.clear()
+    acl = agy.module("worktree_acl")
+    original_lease = acl.lease
+
+    def replace():
+        data = w.cw.load()
+        entry = data["worker"]
+        entry["session_id"] = "replacement-session"
+        if replacement == "worktree":
+            other = w.cwd.parent / "replacement"
+            other.mkdir(exist_ok=True)
+            entry["agy"] = agy.resolve_worker(
+                w.cfg, "agy-dev", w.root, other, "worker", w.config, {}
+            )
+            entry["cwd"] = str(other)
+        data["worker"] = entry
+        w.cw.save(data)
+
+    @contextlib.contextmanager
+    def lease(*a, **kw):
+        with original_lease(*a, **kw) as owned:
+            if stage == "after_lease":
+                replace()
+            yield owned
+
+    monkeypatch.setattr(acl, "lease", lease)
+    if stage == "after_preflight":
+        monkeypatch.setattr(agy, "preflight", lambda *a: replace())
+    with pytest.raises(SystemExit, match="lease binding changed"):
+        w.invoke("send", "--name", "worker", "--message-file", str(w.message))
+    assert "turn" not in w.events and "acl-before" not in w.events
+    assert w.cw.load()["worker"]["session_id"] == "replacement-session"
+
+
+@pytest.mark.parametrize("session", [None, ""])
+def test_missing_native_session_identity_refuses_before_lease(launcher, monkeypatch, session):
+    w = launcher
+    assert w.invoke(*w.start) == 0
+    data = w.cw.load()
+    data["worker"]["session_id"] = session
+    w.cw.save(data)
+    w.events.clear()
+    monkeypatch.setattr(
+        agy.module("worktree_acl"), "lease", lambda *a: pytest.fail("invalid session leased")
+    )
+    with pytest.raises(SystemExit, match="session identity is missing"):
+        w.invoke("send", "--name", "worker", "--message-file", str(w.message))
+    assert "turn" not in w.events and "acl-before" not in w.events

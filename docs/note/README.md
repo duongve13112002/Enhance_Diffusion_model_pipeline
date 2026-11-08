@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Agy full-worker candidate](R3-agy-parity.md): role rights (612), writer-boundary native authority (614), positive extra-SID shapes and effective descriptor identity validation (615), Unicode boundaries, Windows tree ownership and qualification v4 (R-261); Linux unsupported. Usage: PM qualification/migration; focused CPU tables/property/regressions and four mutation kills, host qualification/adoption pending.
+
 - [Codex host hook contract](R3-codex-hooks.md): pinned event/trust/tool/image/context contracts for workflow launch and admission (R-261). Raw-source research and CPU doubles; live Codex/DACL/Linux qualification remains PM-owned.
 
 This index manages project-relevant research notes. It is a document registry, not an additional model/agent in the inference pipeline. Update it whenever a note is added, revised, superseded or found to be wrong. Read the relevant notes before implementing their affected modules.
