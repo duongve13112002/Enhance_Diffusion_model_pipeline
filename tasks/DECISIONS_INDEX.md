@@ -69,7 +69,7 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 463 | 2026-10-22 | Generate+edit flow tested on laptop and Vast. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | R-261, GPU and Vast rounds |
 | 464 | 2026-10-22 | Generate+edit measured as two calls; job-id follow-up later. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | R-261, GPU and Vast rounds; later task |
 | 466 | 2026-10-22 | Cut orchestration waste, never gates. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | PM_POLICY |
-| 474 | 2026-10-23 | User "Ok nha theo bạn đề xuất nha": object-fit margin is a profile option, default off (1.0x), never over protected regions or outside the frame; smart-fit spike after run 439. | applied: pending | Object fit | Option merged (`b572aa55`); smart-fit spike after run 439 still open |
+| 474 | 2026-10-23 | Object-fit margin option. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | Object fit |
 | 480 | 2026-10-23 | User "Ok nha nhưng tui cho call max là 10 lần nha": the live Gemini VLM check runs after run 439, at most 10 calls. | applied: pending | Gemini VLM |
 | 408 | 2026-10-16 | Vast GPU round VLM order (board `q-408`, q-409, q-410): (1) B: official `Qwen/Qwen3.8-27B-FP8` on SGLang and vLLM through the OpenAI-compatible API … (condensed) | applied: pending | Remainder: Vast GPU round; [full](archive/DECISIONS_INDEX-pending-full-20261016.md) |
 | 481 | 2026-10-23 | One worker per related batch, batches parallel, queue never paused. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | practice since Vast batches A-D |
@@ -137,7 +137,8 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 611 | 2026-11-08 | No 98% stop. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 612 | 2026-11-08 | Codex and agy get Claude-worker rights. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 613 | 2026-11-08 | 5 busy, all families, no minimum. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: docs/shared/AGENT_PEER_RULES.md | ops |
-| 614 | 2026-11-08 | "Phương án 1 nha", no admin: user-installed CLI trusted if outside project, not worker-writable, hash pinned per launch. | applied: pending | ops |
+| 614 | 2026-11-08 | No admin; CLI trust by write boundary. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
+| 615 | 2026-11-08 | One more agy round. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 610 | 2026-11-08 | Claude as needed. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 609 | 2026-11-08 | LMF-CAPS one review; parallel LMF queue; agy parity finished. [row](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | LMF |
 | 608 | 2026-11-08 | "Ok": ACL option A, root and `.tmp` keep their flags; worktree reset only; agy parity keeps both reviews. | applied: pending | ops |

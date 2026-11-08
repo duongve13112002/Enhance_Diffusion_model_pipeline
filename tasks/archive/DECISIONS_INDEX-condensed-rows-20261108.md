@@ -27,3 +27,6 @@
 | 611 | 2026-11-08 | "98% bỏ nha cứ dùng cho đến hết": no stop at 98%; use Claude until the limit; note kept current. | applied: pending | ops |
 | 610 | 2026-11-08 | "96% thì mới lo": Claude as needed; from 96% weekly prefer Codex/Gemini (was 90/95%, 597). | applied: pending | ops |
 | 613 | 2026-11-08 | "Ok tui đồng ý nha": at most 5 busy workers per project (peer rules, both repos); save usage, max quality, no overload. | applied: docs/shared/AGENT_PEER_RULES.md | ops |
+| 614 | 2026-11-08 | "Phương án 1 nha", no admin: user-installed CLI trusted if outside project, not worker-writable, hash pinned per launch. | applied: pending | ops |
+| 615 | 2026-11-08 | "Ok thêm 1 vòng sửa cho hoàn thiễn nha": one more agy fix round (past the 614 round) for AGY-R4-01 (trusted extra principals by positive SID-shape allowlist) and AGY-R4-02; then fresh Codex + Gemini delta check. | applied: pending | ops |
+| 474 | 2026-10-23 | User "Ok nha theo bạn đề xuất nha": object-fit margin is a profile option, default off (1.0x), never over protected regions or outside the frame; smart-fit spike after run 439. | applied: pending | Object fit | Option merged (`b572aa55`); smart-fit spike after run 439 still open |
