@@ -62,26 +62,26 @@ ENGLISH_TAGS: tuple[str, ...] = ("en",)
 
 
 # Test-only registry: the checked reading a planner would have registered for each fixture text of
-# the coordinator tests (basis, value, unit, digit_bound). A text absent here has no reading, which
-# stands for a count the model could not read; nothing reads these words in ``src``.
-FIXTURE_READINGS: dict[str, tuple[str, int, str, bool]] = {
-    "2 apples": ("total", 2, "single", True),
-    "3 apples": ("total", 3, "single", True),
-    "two apples": ("total", 2, "single", False),
-    "2 cups": ("total", 2, "single", True),
-    "2 pears": ("total", 2, "single", True),
-    "2 apples on a table": ("total", 2, "single", True),
-    "2 dozen apples": ("total", 2, "dozen", True),
-    "add two more apples": ("added", 2, "single", False),
-    "Remove one of the cups": ("removed", 1, "single", False),
-    "Remove two of the cups": ("removed", 2, "single", False),
+# the coordinator tests (basis, value, unit, digit_bound, noun quote). An absent text has
+# no reading, standing for a count the model could not read; no source prose parser is used.
+FIXTURE_READINGS: dict[str, tuple[str, int, str, bool, str]] = {
+    "2 apples": ("total", 2, "single", True, "apples"),
+    "3 apples": ("total", 3, "single", True, "apples"),
+    "two apples": ("total", 2, "single", False, "apples"),
+    "2 cups": ("total", 2, "single", True, "cups"),
+    "2 pears": ("total", 2, "single", True, "pears"),
+    "2 apples on a table": ("total", 2, "single", True, "apples"),
+    "2 dozen apples": ("total", 2, "dozen", True, "apples"),
+    "add two more apples": ("added", 2, "single", False, "apples"),
+    "Remove one of the cups": ("removed", 1, "single", False, "cups"),
+    "Remove two of the cups": ("removed", 2, "single", False, "cups"),
 }
 
 
 def fixture_carrier_fields(
     plan: Any,
     tags: tuple[str, ...] = ENGLISH_TAGS,
-    extra: dict[str, tuple[str, int, str, bool]] | None = None,
+    extra: dict[str, tuple[str, int, str, bool] | tuple[str, int, str, bool, str]] | None = None,
 ) -> dict[str, Any]:
     """Test-only ``support_request.evidence`` carrier fields for ``plan``'s registered texts.
 
@@ -97,7 +97,7 @@ def fixture_carrier_fields(
     for item in requirements:
         found = table.get(item.get("text")) if isinstance(item, dict) else None
         if found is not None:
-            basis, value, unit, digit_bound = found
+            basis, value, unit, digit_bound, *noun_quotes = found
             approvals.append(
                 CountReadingApproval(
                     requirement_id=item["id"],
@@ -105,6 +105,7 @@ def fixture_carrier_fields(
                     value=value,
                     unit=unit,  # type: ignore[arg-type]
                     digit_bound=digit_bound,
+                    noun_quote=noun_quotes[0] if noun_quotes else None,
                 )
             )
     return {

@@ -85,9 +85,6 @@ def tight_ledger(text: str, items: list[Any]) -> Any:
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.99,
         order_verdicts=None,
     )
 
@@ -355,7 +352,6 @@ def test_r1_3_two_exact_case_unquoted_occurrences_stay_ambiguous_and_never_pick_
     bound, issues = resolve_planner_payload(
         env(prompt),
         payload([entry("open", "identity", TEXT)]),
-        max_atomic_excerpt_units=4,
     )
     assert not [found for found in bound if found.kind is RequirementKind.IDENTITY]
     assert {issue.code for issue in issues} >= {"text_unbound"}

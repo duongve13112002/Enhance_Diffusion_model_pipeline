@@ -69,6 +69,7 @@ def reply(**overrides: Any) -> str:
             "count_value": 2,
             "count_unit": "single",
             "count_quote": "two",
+            "count_noun_quote": "tails",
         },
         {
             "segment": 0,
@@ -78,10 +79,15 @@ def reply(**overrides: Any) -> str:
             "negation_quote": "no",
         },
     ]
+    for index, item in enumerate(items):
+        item["atomic"] = True
+        if item["kind"] != "entity":
+            item["depends_on"] = [0] if index == 1 else []
     items[3].update(overrides)
     return json.dumps(
         {
-            "contract_version": "2",
+            "contract_version": "3",
+            "coverage_complete": True,
             "stage": "requirement_planning",
             "requirements": items,
             "non_visual": [{"segment": 0, "excerpt": "A"}, {"segment": 0, "excerpt": "with"}],
@@ -96,9 +102,6 @@ def plan(
     service = make_requirement_planner_service(
         qwen=provider,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=4,
         timeout_seconds=30.0,
@@ -165,10 +168,7 @@ def test_the_service_refuses_a_bound_that_does_not_belong_to_its_mode(
     with pytest.raises(ValueError, match="language_fields_max_quote_characters"):
         make_requirement_planner_service(
             primary=object(),
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             include_source_image=False,
-            max_atomic_excerpt_units=4,
             primary_repair_attempts=0,
             max_attempts=4,
             language_fields_mode=mode,

@@ -231,7 +231,6 @@ def fallback_prompt() -> tuple[Any, Any]:
         attempt=PlannerAttemptKind.FALLBACK,
         previous_content=None,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
 
 
@@ -1171,10 +1170,7 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
         busy_timeout_ms=5_000,
     )
     service = make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=qwen,
         fallback=GeminiLedgerPlannerProvider(provider=raw, call_ledger=ledger, position="fallback"),
         fallback_enabled=True,
@@ -1200,7 +1196,6 @@ async def test_prompt_only_extraction_sends_no_source_image_part() -> None:
         attempt=PlannerAttemptKind.FALLBACK,
         previous_content=None,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
     )
     transport, factory, _loader = provider(FakeModels(response()))
 

@@ -1,4 +1,5 @@
 # ruff: noqa: RUF001
+# Exact multilingual and confusable fixture text is intentional.
 """T-LANG-MODEL-FIRST S2: wire-v8, prompt V23, merged template v02, profile key and callers.
 
 ``language_fields.mode: off`` is the shipped protocol byte for byte (prompt V22, wire-v7, merged
@@ -44,14 +45,13 @@ from image_correction.merged_vlm_contract import (
 from image_correction.paths import ProjectPaths
 from image_correction.planner_wire_schema import (
     PLANNER_WIRE_SCHEMA_REVISION,
-    PLANNER_WIRE_SCHEMA_REVISION_V10,
+    PLANNER_WIRE_SCHEMA_REVISION_V13,
     project_requirement_planner_wire_schema,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import PlannerAttemptKind
 from image_correction.requirement_planner import (
     PLANNER_PROMPT_REVISION,
-    PLANNER_PROMPT_REVISION_V24,
     render_requirement_planner_prompt_for_envelopes,
 )
 from tests.config_factories import make_requirement_planner_service
@@ -80,7 +80,6 @@ def render(**kwargs: Any) -> Any:
         source_image=None,
         attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
-        max_atomic_excerpt_units=4,
         **kwargs,
     )
 
@@ -139,7 +138,7 @@ def block(**overrides: Any) -> dict[str, Any]:
 def test_mode_off_renders_the_shipped_v22_protocol_byte_for_byte() -> None:
     default, off = render(), render(language_fields=False)
     assert default == off
-    assert off.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V22"
+    assert off.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V27"
     payload = json.loads(off.user_text)
     assert payload["output_schema_revision"] == PLANNER_WIRE_SCHEMA_REVISION
     assert "polarity" not in json.dumps(off.response_schema)
@@ -148,9 +147,9 @@ def test_mode_off_renders_the_shipped_v22_protocol_byte_for_byte() -> None:
 
 def test_mode_required_renders_v23_and_wire_v10() -> None:
     rendered = render(language_fields=True)
-    assert rendered.prompt_revision == PLANNER_PROMPT_REVISION_V24 == "REQUIREMENT_LEDGER_V24"
+    assert rendered.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V27"
     payload = json.loads(rendered.user_text)
-    assert payload["output_schema_revision"] == PLANNER_WIRE_SCHEMA_REVISION_V10
+    assert payload["output_schema_revision"] == PLANNER_WIRE_SCHEMA_REVISION_V13
     assert payload["output_schema_sha256"] != json.loads(render().user_text)["output_schema_sha256"]
     assert "negation_quote" in rendered.system_text
     schema = rendered.response_schema
@@ -475,10 +474,7 @@ def test_the_service_refuses_an_unknown_mode_and_keeps_the_mode_it_was_given() -
     with pytest.raises(ValueError, match="off or required"):
         make_requirement_planner_service(
             primary=object(),
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             include_source_image=False,
-            max_atomic_excerpt_units=4,
             primary_repair_attempts=0,
             max_attempts=4,
             language_fields_mode="maybe",

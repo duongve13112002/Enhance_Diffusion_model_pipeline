@@ -1,45 +1,7 @@
-"""Reference keywords from the trusted requirement ledger (R3-A3, design section 3).
-
-Fail-closed invariant I2 (an allowlist, not a denylist): a keyword is emitted only for
-an ENTITY requirement that passes every positive test below. Anything else yields no
-keyword, and the reason is recorded.
-
-1. The ledger's application-computed negative scope (``structural_negative_scope``: every
-   NEGATIVE requirement, its targets, overlapping spans, every segment under a declared
-   NEGATIVE key and every dependent; no word is read and no undeclared key name is judged:
-   the planner reads the whole key path, step 4) does not contain it. If that scope cannot be
-   proven, no keyword is emitted at all.
-2. No reviewed REMOVE edit names it.
-3. No COUNT requirement that depends on it is a proven zero: the planner's carried exact
-   count of zero (``language_fields.ledger_count_readings``), or a count text with at least
-   one Unicode ``Nd`` decimal number in which every such number is zero (any script), is
-   ``count_zero``. A count with no carried reading and no such digits excludes nothing
-   (decision 538): the count stays a requirement the verifier checks, which ends unverifiable
-   without its reading, and negation in words is caught by steps 1 and 4, never by a word list.
-4. The planner's checked item (``polarity_authority.polarity_decisions``, no word read:
-   decisions 576, 577) says the ENTITY is affirmative (the caller's tags or keys alone do not:
-   they type a value, not its text); a ledger without the checked record
-   (``language_fields.mode: off``) or a non-affirmative item is ``negation_scope_unproven``,
-   which caps the job. With a ``negation_judge`` (option 4,
-   ``auto_reference_negation_judge``) the VLM's ``affirmed`` verdict is the proof instead:
-   ``negated`` excludes the keyword, ``unknown`` is ``negation_scope_unproven``, and a
-   judgement that returns no complete verdict set emits no keyword at all.
-5. Its query (its own prompt span plus the spans of its affirmative ATTRIBUTE
-   dependents, merged in source order) normalizes under the knowledge contract, stays
-   within the contract's query bound and uses one letter-script family.
-
-Stated attributes and facets (T2, decision 157 Q1): the normalized spans of those
-affirmative ATTRIBUTE dependents are the keyword's stated attributes, which the audit
-and identity judgement compare the reference against. A dependent whose span reads
-``name: value`` or ``name=value`` with an A2 facet name is also sent as that facet; two
-different values for one facet name make the query unsupported. Every facet name not
-stated is unconstrained. Only the original prompt is read; the enhanced prompt never
-creates a keyword (decision D6).
-"""
+"""Reference queries from model-declared entities, attributes, polarity and counts."""
 
 from __future__ import annotations
 
-import re
 import unicodedata
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -55,18 +17,14 @@ from image_correction.config import (
     KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS,
     RequirementPlannerSettings,
 )
-from image_correction.knowledge_auto_bundles import (
-    AUTO_FACET_NAMES,
-    AutoBundleError,
-    letter_script_families,
-    normalize_ingress_text,
-)
 from image_correction.language_fields import CountReading, ledger_count_readings
-from image_correction.polarity_authority import checked_item_ok, polarity_decisions
-from image_correction.prompt_segments import PromptSegmentationError
+from image_correction.polarity_authority import (
+    checked_item_ok,
+    model_negative_scope,
+    polarity_decisions,
+)
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import LedgerRequirement, RequirementLedger
-from image_correction.reviewed_ledger import ReviewedLedgerError, structural_negative_scope
 
 KeywordStatus = Literal["request", "query_unsupported", "keyword_limit_exceeded"]
 Exclusion = Literal["negated", "removed", "count_zero", "negation_scope_unproven"]
@@ -77,9 +35,6 @@ _VERDICT_EXCLUSION: dict[str, Exclusion | None] = {
     "negated": "negated",
     "unknown": "negation_scope_unproven",
 }
-# Protocol-bound: a facet statement is "name: value" or "name=value" in one span; the
-# name uses the A2 facet-name alphabet (spaces and hyphens read as underscores).
-_FACET_STATEMENT = re.compile(r"^\s*([A-Za-z][A-Za-z _-]{0,63}?)\s*[:=]\s*(\S(?:.*\S)?)\s*$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,9 +110,8 @@ def extract_reference_keywords(
         # A bare string would otherwise be read as a set of one-character identifiers.
         raise TypeError("removed_requirement_ids must be a collection of identifiers")
     entities = [item for item in ledger.requirements if item.kind is RequirementKind.ENTITY]
-    try:
-        negative = structural_negative_scope(ledger, original=original, settings=planner_settings)
-    except (ReviewedLedgerError, PromptSegmentationError):
+    negative = model_negative_scope(ledger, original)
+    if negative is None:
         return KeywordExtraction(candidates=(), excluded=(), failure="negation_scope_unproven")
     decisions = polarity_decisions(ledger, original, planner_settings)
     readings = ledger_count_readings(ledger)
@@ -268,28 +222,9 @@ def _exclusion(
         # Allowlist: only a proven zero excludes; a count without a carried reading never does.
         reading = readings.get(item.id)
         carried_zero = reading is not None and reading.basis == "total" and reading.value == 0
-        if carried_zero or _states_zero(item.text):
+        if carried_zero:
             return "count_zero"
     return None
-
-
-def _states_zero(text: str) -> bool:
-    """Whether ``text`` holds at least one decimal digit and every decimal digit is zero.
-
-    Only Unicode ``Nd`` characters count (they alone have a decimal value): Latin, fullwidth,
-    Arabic-Indic, Devanagari and Thai digits alike, so no per-language numeral list is
-    involved. Other numeric characters (Han zero, Roman numerals, fractions, circled digits)
-    never prove a zero. Every number is zero exactly when every digit is, so "0.5", "0,5", "3
-    cats and 0 dogs" and "2 cans of 0% cola" leave the count unproven while "0", "00" and "0.0"
-    prove it.
-    """
-
-    digits = [value for value in map(_decimal_value, text) if value is not None]
-    return bool(digits) and not any(digits)
-
-
-def _decimal_value(character: str) -> int | None:
-    return unicodedata.decimal(character, None)
 
 
 def _query(
@@ -301,15 +236,13 @@ def _query(
     """Merge the entity span and its affirmative attribute spans in source order."""
 
     fallback = " ".join(entity.text.split())[:KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS] or "?"
-    # The negative scope is closed over dependents, so an attribute of a negated object
-    # is itself in scope; an attribute that depends on any negated requirement is left out.
+    # Each attribute keeps its own model polarity; dependencies never propagate negation.
     attributes = [
         item
         for item in requirements
         if item.kind is RequirementKind.ATTRIBUTE
         and entity.id in item.depends_on
         and item.id not in negative
-        and not negative.intersection(item.depends_on)
     ]
     spans: list[tuple[int, int]] = []
     for item in (entity, *attributes):
@@ -318,7 +251,8 @@ def _query(
             start is None
             or end is None
             or item.source.prompt_sha256 != original.sha256
-            or original.raw_content[start:end] != item.source.excerpt
+            or unicodedata.normalize("NFC", original.raw_content[start:end])
+            != unicodedata.normalize("NFC", item.source.excerpt)
         ):
             return _Query(fallback, False, ())
         spans.append((start, end))
@@ -330,14 +264,17 @@ def _query(
         else:
             merged.append([start, end])
     raw = " ".join(original.raw_content[start:end] for start, end in merged)
+    query = unicodedata.normalize("NFC", raw)
     try:
-        query = normalize_ingress_text(raw, field="keyword")
-    except AutoBundleError:
+        query.encode("utf-8")
+    except UnicodeEncodeError:
+        return _Query(fallback, False, bound)
+    if any(unicodedata.category(character) in {"Cc", "Cf", "Cs"} for character in query):
         return _Query(fallback, False, bound)
     if len(query) > KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS:
         return _Query(fallback, False, bound)
     stated = _stated(original, attributes)
-    if stated is None or len(letter_script_families(query)) > 1:
+    if stated is None:
         return _Query(query, False, bound)
     texts, facets = stated
     return _Query(query, True, bound, texts, facets)
@@ -349,43 +286,13 @@ def _stated(
     """Normalized attribute texts and A2 facets; None when any cannot be stated exactly."""
 
     texts: list[str] = []
-    facets: dict[str, str] = {}
     for item in sorted(attributes, key=lambda value: (value.source.start or 0, value.id)):
-        excerpt = item.source.excerpt
-        try:
-            text = normalize_ingress_text(excerpt, field="facet")
-        except AutoBundleError:
-            return None
-        if len(text) > MAX_STATED_TEXT_CHARACTERS or len(letter_script_families(text)) > 1:
+        text = unicodedata.normalize("NFC", item.source.excerpt)
+        if len(text) > MAX_STATED_TEXT_CHARACTERS:
             return None
         if text not in texts:
             texts.append(text)
-        statement = _FACET_STATEMENT.fullmatch(excerpt)
-        if statement is None:
-            continue
-        name = re.sub(r"[ -]+", "_", statement.group(1).strip()).casefold()
-        if name not in AUTO_FACET_NAMES:
-            continue
-        try:
-            value = normalize_ingress_text(statement.group(2), field="facet")
-        except AutoBundleError:
-            return None
-        if len(value) > MAX_STATED_TEXT_CHARACTERS or len(letter_script_families(value)) > 1:
-            return None
-        if facets.get(name, value) != value:
-            # Two different values for one facet are a stated contradiction.
-            return None
-        facets[name] = value
     if len(texts) > MAX_STATED_ITEMS:
         return None
-    return tuple(texts), tuple(sorted(facets.items()))
-
-
-__all__ = [
-    "NEGATION_VERDICTS",
-    "KeywordCandidate",
-    "KeywordExtraction",
-    "NegationJudge",
-    "NegationQuestion",
-    "extract_reference_keywords",
-]
+    # ATTRIBUTE is a model field. A prose "name: value" is not a structured facet.
+    return tuple(texts), ()

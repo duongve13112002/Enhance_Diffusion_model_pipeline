@@ -356,7 +356,6 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
             "ledger_status": "complete",
             "issue_codes": [],
             "repair_used": False,
-            "max_atomic_excerpt_units": limit,
             "requirements": [],
             "evaluation_path": "qwen_path",
             "path_check": "unexpected_no_qwen"
@@ -549,7 +548,7 @@ def test_fixture_path_metadata_matches_real_structured_prepass() -> None:
                 raw_content=case["prompt"],
                 declared_format=PromptFormat(case["format"]),
             )
-            ledger = build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
+            ledger = build_structured_requirement_ledger(original)
             row = runner._record(case, ledger, runner.segment_prompt(original), 4, 2)
             if ledger.status.value == "complete":
                 deterministic.append(case["id"])

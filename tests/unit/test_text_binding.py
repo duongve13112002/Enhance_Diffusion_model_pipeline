@@ -1,3 +1,5 @@
+# ruff: noqa: RUF001
+# Exact multilingual and confusable fixture text is intentional.
 """T-E2d: binding of text carriers in the ledger and the repair holds around them.
 
 Fail-closed invariants under test (pre-mortem ``.tmp/agy-work/pm-e2d/REVIEW.md`` items in names):
@@ -15,7 +17,6 @@ double; nothing here is live evidence. English, Vietnamese and Chinese; no keywo
 """
 
 # Quote characters and decomposed letters are the test data here, not typos.
-# ruff: noqa: RUF001
 
 from __future__ import annotations
 
@@ -89,9 +90,6 @@ def ledger(text: str, items: list[Item], *, segment: int = 0) -> RequirementLedg
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1000,
-        max_uncovered_unit_fraction=0.99,
         order_verdicts=None,
     )
 
@@ -99,9 +97,7 @@ def ledger(text: str, items: list[Item], *, segment: int = 0) -> RequirementLedg
 def codes(text: str, items: list[Item], *, segment: int = 0) -> list[str]:
     return [
         found.code
-        for found in resolve_planner_payload(
-            env(text), payload(items, segment=segment), max_atomic_excerpt_units=4
-        )[1]
+        for found in resolve_planner_payload(env(text), payload(items, segment=segment))[1]
     ]
 
 
@@ -270,7 +266,7 @@ DOOR_CONFLICT = [entry("the door", "entity", "attribute"), entry("the door", "en
 
 
 def carriers(items: list[Item]) -> frozenset[Any] | None:
-    return text_carrier_spans(env(SIGN), payload(items), max_atomic_excerpt_units=4)
+    return text_carrier_spans(env(SIGN), payload(items))
 
 
 def test_the_carrier_spans_of_a_reply_are_its_joined_text_spans() -> None:
@@ -281,7 +277,7 @@ def test_the_carrier_spans_of_a_reply_are_its_joined_text_spans() -> None:
     split = carriers([*HEAD, entry("OPEN", "identity", TEXT), entry("NOW", "identity", TEXT)])
     assert split == spans
     assert carriers(HEAD) == frozenset()
-    assert text_carrier_spans(env(SIGN), None, max_atomic_excerpt_units=4) is None
+    assert text_carrier_spans(env(SIGN), None) is None
 
 
 def reply_json(items: list[Item]) -> dict[str, Any]:

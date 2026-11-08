@@ -81,7 +81,6 @@ from image_correction.reference_bundles import _digest as reference_bundle_diges
 from image_correction.references import BindingStrength, ReferenceRole
 from image_correction.requirement_ledger import (
     RequirementLedger,
-    build_structured_requirement_ledger,
 )
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionRegistry,
@@ -100,6 +99,7 @@ from image_correction.support_assembly import (
     policy_sha256,
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.tracked_configs import copy_tracked_tree
 
 ROUTE = "sdxl-images-edit"
@@ -141,9 +141,7 @@ class _Harness:
 def _qwen_auditor(root: Path, invocation: Any, calls: list[str]) -> QwenAuditService:
     """Real Qwen audit service over a labelled fake transport that counts calls."""
 
-    ledger = build_structured_requirement_ledger(
-        invocation.planning.original_prompt, max_atomic_excerpt_units=4
-    )
+    ledger = annotated_model_ledger(invocation.planning.original_prompt)
     encoded = (
         ScriptedAuditor()
         .audit(replace(invocation.audit, trusted_requirement_ledger=ledger))

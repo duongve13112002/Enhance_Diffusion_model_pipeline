@@ -132,10 +132,7 @@ class _Hanging(ScriptedProvider):
 
 def _queue_service(qwen: ScriptedProvider) -> RequirementPlannerService:
     return make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=qwen,
         max_concurrency=1,
         max_queue_size=1,
@@ -172,10 +169,7 @@ class _Silent(ScriptedProvider):
 async def test_a_planner_timeout_is_a_system_failure() -> None:
     qwen = _Silent(PlannerProviderKind.LOCAL, [])
     service = make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=qwen,
         timeout_seconds=0.3,
         cleanup_timeout_seconds=0.1,
@@ -208,10 +202,7 @@ def _short_service(
     qwen: ScriptedProvider, *, escalation: ClaudePlannerEscalation | None = None
 ) -> RequirementPlannerService:
     return make_requirement_planner_service(
-        min_blocking_uncovered_run_units=2,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=qwen,
         escalation=escalation,
         timeout_seconds=0.5,
@@ -325,9 +316,7 @@ def _structured_ledger(
     raw: str = "A red fox with exactly two tails and no hat.",
 ) -> RequirementLedger:
     case = invocation("sweep", raw=raw)
-    return build_structured_requirement_ledger(
-        case.original_prompt, case.enhanced_prompt, max_atomic_excerpt_units=4
-    )
+    return build_structured_requirement_ledger(case.original_prompt, case.enhanced_prompt)
 
 
 def _with(

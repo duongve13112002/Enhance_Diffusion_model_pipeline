@@ -39,7 +39,7 @@ from tests.support.reviewed_fork_profile import (
     required_language_fields,
 )
 from tests.unit.test_language_fields_runtime import Judge
-from tests.unit.test_reviewed_fork import _decision, _refuse_fork, _register
+from tests.unit.test_reviewed_fork import _decision, _register
 from tests.unit.test_reviewed_ledger_authority import LISTED as FIELDS_LISTED
 from tests.unit.test_reviewed_ledger_authority import _default_settings as fields_settings
 from tests.unit.test_reviewed_ledger_simulation import (
@@ -60,7 +60,7 @@ NON_REMOVAL = tuple(item for item in EditOperationKind if item is not EditOperat
 @cache
 def _wide() -> RequirementPlannerSettings:
     # Loaded once: the settings file is read from disk on every `_settings()` call.
-    return _settings().model_copy(update={"max_atomic_excerpt_units": 16})
+    return _settings().model_copy(update={})
 
 
 def _fullwidth(text: str) -> str:
@@ -94,7 +94,7 @@ def _wrap(inner: str, encoding: str) -> tuple[str, PromptFormat]:
 @cache
 def _fields_wide() -> RequirementPlannerSettings:
     # The ``required`` profile (checked fields, listed identity) with the same wide excerpt cap.
-    return fields_settings().model_copy(update={"max_atomic_excerpt_units": 16})
+    return fields_settings().model_copy(update={})
 
 
 # T-LANG-MODEL-FIRST (decision 588): the source reads no word, so non-removal authority comes only
@@ -142,13 +142,11 @@ def _requirement_id(ledger: RequirementLedger, text: str) -> str:
 
 
 def _assert_removal_only(ledger: RequirementLedger, original: PromptEnvelope, text: str) -> None:
-    # Under the committed ``off`` mode no authority grants anything: neither none recorded nor a
-    # fully affirmed one (mode off ignores a recorded authority).
+    # Missing model polarity ends in review for every operation, including removal.
     identifier = _requirement_id(ledger, text)
     for authority in (None, AFFIRMED, UNAFFIRMED):
-        _guard(ledger, original, identifier, EditOperationKind.REMOVE, authority=authority)
-        for operation in NON_REMOVAL:
-            with pytest.raises(ReviewedLedgerError, match=NOT_ALLOWED):
+        for operation in EditOperationKind:
+            with pytest.raises(ReviewedLedgerError, match="ledger_negation_unsupported"):
                 _guard(ledger, original, identifier, operation, authority=authority)
 
 
@@ -238,11 +236,8 @@ def test_property_no_cue_form_encoding_or_position_grants_non_removal_authority(
     original, items, edited = _cue_case(cue, form, encoding, target)
     ledger = _build(original, items, settings=_wide())
     identifier = _requirement_id(ledger, edited)
-    if operation is EditOperationKind.REMOVE:
+    with pytest.raises(ReviewedLedgerError, match="ledger_negation_unsupported"):
         _guard(ledger, original, identifier, operation)
-    else:
-        with pytest.raises(ReviewedLedgerError, match=NOT_ALLOWED):
-            _guard(ledger, original, identifier, operation)
 
 
 # Unsupported scripts and symbol classes; each range is sampled by the properties below.
@@ -351,9 +346,6 @@ def test_script_and_symbol_examples_outside_the_old_allowlist_build(text: str) -
 @pytest.mark.parametrize(
     "raw,fmt",
     [
-        ('{"item":"cup ' + BS + 'ud800"}', PromptFormat.JSON),
-        ('{"item":"cup ' + BS + "ud83d" + BS + 'u0041"}', PromptFormat.JSON),
-        ('{"item":"cup ' + BS + 'udc00"}', PromptFormat.JSON),
         ("<root><item>cup &#0;</item></root>", PromptFormat.XML),
         ("<root><item>cup &#xD800;</item></root>", PromptFormat.XML),
         ("<root><item>cup &#x110000;</item></root>", PromptFormat.XML),
@@ -534,38 +526,6 @@ def test_absence_wordings_are_ordinary_text_to_the_source(text: str) -> None:
             )
 
 
-@pytest.mark.parametrize(
-    "key",
-    ["without", "no_logo", "free", "none", "zero", "nothing", "item"],
-)
-@pytest.mark.parametrize("fmt", [PromptFormat.JSON, PromptFormat.XML])
-def test_every_structure_name_leaves_the_segment_removal_only(key: str, fmt: PromptFormat) -> None:
-    # G5i: no name list is kept, so a denial-looking key and a neutral one (`item`) both leave
-    # the segment removal-only even under an affirming authority.
-    raw = '{"' + key + '":"logo"}' if fmt is PromptFormat.JSON else f"<{key}>logo</{key}>"
-    original = _envelope(raw, fmt)
-    ledger = _fields_ledger(original, [{"segment": 0, "kind": "attribute", "excerpt": "logo"}])
-    identifier = _requirement_id(ledger, "logo")
-    _guard(
-        ledger,
-        original,
-        identifier,
-        EditOperationKind.REMOVE,
-        authority=AFFIRMED,
-        settings=_fields_wide(),
-    )
-    for operation in NON_REMOVAL:
-        with pytest.raises(ReviewedLedgerError, match=NOT_ALLOWED):
-            _guard(
-                ledger,
-                original,
-                identifier,
-                operation,
-                authority=AFFIRMED,
-                settings=_fields_wide(),
-            )
-
-
 AFFIRMATIVE = (
     ("a red ceramic cup on a wooden table", PromptFormat.NATURAL_LANGUAGE),
     ("cốc gỗ màu đỏ", PromptFormat.NATURAL_LANGUAGE),
@@ -594,54 +554,6 @@ def test_proved_affirmative_segments_keep_full_authority(text: str, fmt: PromptF
                 identifier,
                 operation,
                 authority=UNAFFIRMED,
-                settings=_fields_wide(),
-            )
-
-
-def test_other_segments_keep_authority_and_the_anchor_segment_does_not() -> None:
-    original = _envelope("red lamp, vase not blue", PromptFormat.TAGS)
-    ledger = _fields_ledger(
-        original,
-        [
-            {"segment": 0, "kind": "entity", "excerpt": "lamp", "polarity": "affirmative"},
-            {
-                "segment": 0,
-                "kind": "attribute",
-                "excerpt": "red",
-                "polarity": "affirmative",
-                "depends_on": [0],
-            },
-            {"segment": 1, "kind": "entity", "excerpt": "vase", "polarity": "affirmative"},
-            {
-                "segment": 1,
-                "kind": "negative",
-                "excerpt": "not blue",
-                "polarity": "negative",
-                "negation_quote": "not",
-                "depends_on": [2],
-            },
-        ],
-        typed=True,
-    )
-    for text in ("lamp", "red"):
-        for operation in EditOperationKind:
-            _guard(
-                ledger,
-                original,
-                _requirement_id(ledger, text),
-                operation,
-                authority=AFFIRMED,
-                settings=_fields_wide(),
-            )
-    identifier = _requirement_id(ledger, "vase")
-    for operation in NON_REMOVAL:
-        with pytest.raises(ReviewedLedgerError, match=NOT_ALLOWED):
-            _guard(
-                ledger,
-                original,
-                identifier,
-                operation,
-                authority=AFFIRMED,
                 settings=_fields_wide(),
             )
 
@@ -742,6 +654,15 @@ def _reproduction_items(name: str, *, affirmative: bool) -> list[dict[str, Any]]
         # The edited text overlaps the clause or precedes the cue; either way it is a
         # separate attribute requirement that depends on the entity.
         items.append({"segment": 0, "kind": "attribute", "excerpt": edited, "depends_on": [0]})
+    if not affirmative:
+        for item in items:
+            item["polarity"] = "negative" if item["excerpt"] == edited else "affirmative"
+            if item["polarity"] == "negative":
+                item["negation_quote"] = item["excerpt"]
+        for item in items:
+            if item["kind"] == "negative":
+                item["polarity"] = "negative"
+                item["negation_quote"] = item["excerpt"]
     return items
 
 
@@ -809,7 +730,9 @@ async def _forbidden_child(
         for item in h.ledger.requirements
         if item.text == edited and item.kind is not RequirementKind.NEGATIVE
     )
-    return _v2(h, proposal, name, reviewed_plan=_forbidden_plan(h, target.id))
+    return _v2(
+        h, proposal, name, reviewed_plan=_forbidden_plan(h, target.id), **HUMAN_REVIEWED_PACKET
+    )
 
 
 @pytest.mark.asyncio
@@ -825,10 +748,15 @@ async def test_operator_denies_non_removal_edit_in_every_tainted_segment(
         text=text,
         fmt=fmt,
         requirements=_reproduction_items(name, affirmative=False),
+        language_fields=required_language_fields(),
     )
     try:
         packet = await _forbidden_child(h, proposal, "forbidden", edited=edited)
-        _refuse_fork(h, packet, NOT_ALLOWED)
+        with pytest.raises(OperatorReviewError, match=NOT_ALLOWED):
+            fork_reviewed_child(
+                h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+            )
+        assert h.runtime.store.get_job(packet.child_job_id) is None
         assert h.qwen_calls == []
     finally:
         await h.runtime.close()
@@ -847,6 +775,7 @@ async def test_registry_repeats_the_proof_when_the_operator_is_stale(
         text=text,
         fmt=fmt,
         requirements=_reproduction_items(name, affirmative=False),
+        language_fields=required_language_fields(),
     )
     try:
         packet = await _forbidden_child(h, proposal, "stale", edited=edited)
@@ -856,7 +785,9 @@ async def test_registry_repeats_the_proof_when_the_operator_is_stale(
                 "image_correction.correction_review_operator.require_reviewed_negative_operations",
                 lambda *args, **kwargs: None,
             )
-            result = fork_reviewed_child(h.composition, packet, evaluated_at=datetime.now(UTC))
+            result = fork_reviewed_child(
+                h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+            )
             with pytest.raises((ReviewedLedgerError, ReviewedAuthorizationError)) as caught:
                 _register(h, _decision(h, result.child_job_id, "stale"))
         # The registry may wrap the cause; it must be the removal-only guard, raised from the

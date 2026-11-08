@@ -1,4 +1,5 @@
 # ruff: noqa: RUF001
+# Exact multilingual and confusable fixture text is intentional.
 """T-LANG-MODEL-FIRST S4: a relation envelope on a planner-made ledger needs the second reader.
 
 A planner-made ledger has no lineage authority. The application asks the profile's configured
@@ -77,7 +78,7 @@ def _settings(*, listed: bool = True, reader: dict[str, Any] | None = None) -> A
         reviewed_second_reader=JUDGE if reader is None else reader,
         authority=[row] if listed else [],
     )
-    return planner.model_copy(update={"max_atomic_excerpt_units": 16})
+    return planner.model_copy(update={})
 
 
 def _items(case: Case) -> list[dict[str, Any]]:

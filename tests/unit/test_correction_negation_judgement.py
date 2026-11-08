@@ -1,3 +1,5 @@
+# ruff: noqa: RUF001
+# Exact multilingual and confusable fixture text is intentional.
 """R3-ADD-OPTIONS option 4: VLM judgement of correction-side keyword negation.
 
 Ledgers, keyword extraction, the judgement runner, evidence models, the stage and the
@@ -55,12 +57,13 @@ from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, b
 from image_correction.qwen_client import OwnedRawResponse, QwenClientError
 from image_correction.requirement_ledger import (
     RequirementLedger,
-    build_structured_requirement_ledger,
 )
 from image_correction.reviewed_authorizations import (
     ReviewedAuthorizationError,
     runtime_config_sha256,
 )
+from tests.support.generation_polarity import stated_ledger
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.unit.auto_reference_doubles import NOW, plan_double
 from tests.unit.test_auto_reference_client import _client as knowledge_client
 from tests.unit.test_auto_reference_config import ROOT, _with_references
@@ -142,7 +145,7 @@ def _tags(text: str) -> tuple[PromptEnvelope, RequirementLedger]:
         raw_content=text,
         declared_format=PromptFormat.TAGS,
     )
-    return original, build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
+    return original, stated_ledger(annotated_model_ledger(original))
 
 
 def _extract(
@@ -306,15 +309,12 @@ def test_stage_refuses_a_judge_that_does_not_match_the_mode(project_tmp: Path) -
 # Keyword extraction with the judgement (allowlist: only "affirmed" proves T4).
 
 
-def test_a_typed_value_without_a_planner_item_is_unproven_and_judged_by_the_vlm() -> None:
-    # The caller's tags type a value, not its text: no planner item, no proof (decision 576).
+def test_checked_model_record_supplies_polarity_without_an_extra_judge_call() -> None:
     text = "entity:cat, entity:Hut ohne Federn"
-    unproven, runs, ledger = _extract(text, None)
+    extracted, runs, ledger = _extract(text, None)
     assert runs == []
-    assert [item.reason for item in unproven.excluded] == [
-        "negation_scope_unproven",
-        "negation_scope_unproven",
-    ]
+    assert extracted.failure is None and extracted.excluded == ()
+    assert [item.status for item in extracted.candidates] == ["request", "request"]
     judged, runs, ledger = _extract(text, NegationDouble())
     assert judged.failure is None and judged.excluded == ()
     assert [item.status for item in judged.candidates] == ["request", "request"]
@@ -392,7 +392,7 @@ def test_multilingual_negated_objects_never_become_keywords_4_1(text: str, negat
     "tag",
     # Verbatim pre-mortem 4.2 fixtures: the Cyrillic letters are intended.
     [
-        "Не оставляй комнату без часов",  # noqa: RUF001
+        "Не оставляй комнату без часов",
         "Đảm bảo căn phòng không thể không có đồng hồ",
     ],
 )

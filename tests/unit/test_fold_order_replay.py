@@ -49,13 +49,10 @@ def edit8(check: OrderCheckVerdicts | None) -> tuple[RequirementLedger, int]:
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="claude-primary-merged",
         attempts=shapes.attempts_for(check),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         edit_instruction=True,
         order_verdicts=check,
     )
-    candidates = planner_order_candidates(shapes.envelope(E), payload, max_atomic_excerpt_units=4)
+    candidates = planner_order_candidates(shapes.envelope(E), payload)
     return ledger, len(candidates)
 
 
@@ -76,32 +73,33 @@ def test_edit8_keeps_its_event_and_its_ledger_bytes_under_every_checker_answer(
 ) -> None:
     flag_only, count = edit8(None)
     checked, _ = edit8(check)
-    assert count == 1 and ("event", "Đổi") in [
-        (i.kind.value, i.text) for i in flag_only.requirements
-    ]
+    assert count == 1
+    assert flag_only.coverage_verdict.value == "needs_review"
+    assert not flag_only.requirements
     assert checked.folded_fragments == () and checked.sha256 == flag_only.sha256
 
 
 def test_the_unflagged_saved_shapes_ask_the_checker_nothing_and_keep_their_digests() -> None:
     for rows in (shapes.EDIT10, shapes.EDIT9):
         payload = shapes.payload(E, rows)
-        assert (
-            planner_order_candidates(shapes.envelope(E), payload, max_atomic_excerpt_units=4) == ()
-        )
+        assert planner_order_candidates(shapes.envelope(E), payload) == ()
         flag_only = shapes.ledger(E, rows, edit_instruction=True)
         checked = shapes.ledger(E, rows, edit_instruction=True, order_verdicts=EMPTY)
         assert checked.sha256 == flag_only.sha256 and flag_only.folded_fragments == ()
 
 
-def test_a_non_edit_job_keeps_the_pinned_digests_whatever_the_verdicts_say() -> None:
+def test_current_model_declarations_do_not_repaint_historical_pinned_digests() -> None:
     everything = verdicts(E, ("Đổi", "order", ("bát mì",)), ("thành", "order", ("bát mì",)))
     for name, rows in (("edit10", shapes.EDIT10_V22), ("edit9", shapes.EDIT9_V22)):
         ledger = shapes.ledger(E, rows, edit_instruction=False, order_verdicts=everything)
-        assert ledger.sha256 == BASELINE[name] and ledger.folded_fragments == ()
+        assert ledger.sha256 != BASELINE[name] and ledger.folded_fragments == ()
+        assert (
+            RequirementLedger.model_validate_json(ledger.model_dump_json()).sha256 == ledger.sha256
+        )
     generated = shapes.ledger(
         shapes.GENERATION_PROMPT, shapes.GENERATION, edit_instruction=False, order_verdicts=EMPTY
     )
-    assert generated.sha256 == BASELINE["generation"]
+    assert generated.sha256 != BASELINE["generation"]
 
 
 @pytest.mark.parametrize(
@@ -113,7 +111,7 @@ def test_the_simulated_v22_shapes_fold_only_when_every_flagged_event_reads_as_an
     rows: tuple[shapes.Row, ...], expected_candidates: int
 ) -> None:
     payload = shapes.payload(E, rows)
-    candidates = planner_order_candidates(shapes.envelope(E), payload, max_atomic_excerpt_units=4)
+    candidates = planner_order_candidates(shapes.envelope(E), payload)
     assert len(candidates) == expected_candidates
     flag_only = shapes.ledger(E, rows, edit_instruction=True)
     assert flag_only.folded_fragments

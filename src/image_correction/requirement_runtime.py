@@ -90,9 +90,7 @@ from image_correction.merged_vlm_service import (
 )
 from image_correction.model_text_reader import ModelTextReader
 from image_correction.observation_audit import (
-    EMPTY_SEMANTIC_VETOES,
     PlacementLimits,
-    SemanticVetoTable,
 )
 from image_correction.outbound_tls import resolve_ca_bundle
 from image_correction.planner_failure_capture import planner_failure_capture_from_settings
@@ -448,9 +446,6 @@ def requirement_audit_runtime_from_settings(
         cleanup_timeout_seconds=planner_settings.cleanup_timeout_seconds,
         max_response_bytes=planner_settings.max_response_bytes,
         include_source_image=planner_settings.include_source_image,
-        max_atomic_excerpt_units=planner_settings.max_atomic_excerpt_units,
-        min_blocking_uncovered_run_units=planner_settings.min_blocking_uncovered_run_units,
-        max_uncovered_unit_fraction=planner_settings.max_uncovered_unit_fraction,
         escalation=planner_escalation,
         primary_repair_attempts=primary_repair_attempts,
         # Protocol-bound floor: without a local member the value is never read.
@@ -1044,19 +1039,6 @@ def require_merged_inputs(
         )
 
 
-def semantic_vetoes_from_settings(
-    guard: PlacementSemanticGuardSettings | None,
-) -> SemanticVetoTable:
-    """Map the validated veto table; an absent guard adds no veto (it can only add)."""
-
-    if guard is None:
-        return EMPTY_SEMANTIC_VETOES
-    return SemanticVetoTable(
-        hypernyms=tuple((item.term, item.covers) for item in guard.veto_hypernyms),
-        synonyms=guard.veto_synonyms,
-    )
-
-
 def auto_reference_stage_from_settings(
     resolved: ResolvedRuntimeSettings,
     *,
@@ -1235,7 +1217,6 @@ def placement_limits_from_settings(
     if settings is None or not settings.enabled:
         return None
     return PlacementLimits(
-        semantic_vetoes=semantic_vetoes_from_settings(semantic_guard),
         ordinal_requests=ordinal_requests,
         automatic=automatic,
         planning_budget_seconds=planning_budget_seconds,

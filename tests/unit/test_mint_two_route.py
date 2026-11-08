@@ -78,7 +78,7 @@ ATOMIC_UNITS = 4
 
 
 def planner_reply(envelope: Any, items: tuple[tuple[str, str], ...]) -> dict[str, Any]:
-    segments = planner_segments(envelope, max_atomic_excerpt_units=ATOMIC_UNITS)
+    segments = planner_segments(envelope)
     return {
         "contract_version": "2",
         "stage": "requirement_planning",
@@ -164,15 +164,12 @@ async def counted_harness(
         # The fake Qwen transport replays this ledger's plan; it must be the planner's own.
         return ledger_from_planner_payload(
             edit_instruction=False,
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             original=envelope,
             enhanced=None,
             payload=RequirementPlannerPayload.model_validate(planner_reply(envelope, items)),
             extraction_method=ExtractionMethod.LOCAL,
             provider_id="qwen-requirement-planner",
             attempts=(),
-            max_atomic_excerpt_units=max_atomic_excerpt_units,
             order_verdicts=None,
         )
 

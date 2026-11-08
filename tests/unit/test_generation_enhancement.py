@@ -527,7 +527,6 @@ def test_untrusted_ledgers_are_refused_by_the_additive_check_too() -> None:
             raw_content=ORIGINAL,
             declared_format=PromptFormat.NATURAL_LANGUAGE,
         ),
-        max_atomic_excerpt_units=8,
     )
     good = trusted_ledger(ORIGINAL)
     assert ledger_additive_mismatch(good, review) == "candidate_ledger_untrusted"

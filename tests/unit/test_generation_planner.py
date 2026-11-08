@@ -147,9 +147,6 @@ def make_service(
         max_concurrency=max_concurrency,
         max_queue_size=max_queue_size,
         include_source_image=include_source_image,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=4,
     )
@@ -234,7 +231,6 @@ def test_rendered_prompt_binds_source_image_presence() -> None:
     kwargs: dict[str, Any] = {
         "attempt": PlannerAttemptKind.NORMAL,
         "previous_content": None,
-        "max_atomic_excerpt_units": 4,
     }
     plain = render_requirement_planner_prompt(work, include_source_image=False, **kwargs)
     shown = render_requirement_planner_prompt(work, include_source_image=True, **kwargs)
@@ -253,7 +249,6 @@ def test_text_only_render_property(raw: str) -> None:
     kwargs: dict[str, Any] = {
         "attempt": PlannerAttemptKind.NORMAL,
         "previous_content": None,
-        "max_atomic_excerpt_units": 4,
     }
     with pytest.raises(PlannerSourceImageMissingError) as refused:
         render_requirement_planner_prompt(work, include_source_image=True, **kwargs)
@@ -437,9 +432,6 @@ def test_plan_generation_prompt_rejects_unbound_ledger() -> None:
         service = make_requirement_planner_service(
             Substituting,
             qwen=EchoProvider(),
-            max_atomic_excerpt_units=4,
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             include_source_image=False,
             primary_repair_attempts=0,
             max_attempts=4,
@@ -479,7 +471,6 @@ def test_planner_evidence_records_outcomes_and_codes_but_no_text() -> None:
                 ],
             }
         ),
-        max_atomic_excerpt_units=4,
     )
     attempts = (
         PlannerAttemptEvidence(
@@ -726,14 +717,12 @@ def test_providers_refuse_include_without_image(tmp_path: Path) -> None:
         attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
     fallback_prompt = render_requirement_planner_prompt(
         shown,
         attempt=PlannerAttemptKind.FALLBACK,
         previous_content=None,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
     bare = text_only_invocation(allow_cloud=True)
     entered: list[str] = []
@@ -775,11 +764,7 @@ def test_providers_refuse_include_without_image(tmp_path: Path) -> None:
 def test_diagnostic_planner_stage_accepts_text_only_invocation() -> None:
     from image_correction.vlm_diagnostic import planner_stage
 
-    stage_kwargs: dict[str, Any] = {
-        "max_atomic_excerpt_units": 4,
-        "min_blocking_uncovered_run_units": 1,
-        "max_uncovered_unit_fraction": 0.34,
-    }
+    stage_kwargs: dict[str, Any] = {}
     request, _validator = planner_stage(
         text_only_invocation(), include_source_image=False, **stage_kwargs
     )

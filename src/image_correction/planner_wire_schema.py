@@ -35,9 +35,8 @@ from image_correction.requirement_ledger import (
 # the dependent branch, which is the only one that admits a negative item (a reply that omits it
 # means false), and (R-260) the optional root ``clarification`` object (absent = the prompt is
 # clear).
-PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v7"
-# T-LANG-MODEL-FIRST: the wire of a profile with ``requirement_planner.language_fields.mode:
-# required``; ``off`` keeps v7 byte for byte. v8 added the optional language fields as flat scalars
+PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v13"
+# Historical language-field revisions: v8 added optional flat scalars
 # (LMF-1 run 1: the hosted provider accepted it, but its structured-output projection drops
 # ``minLength``/``minimum``, so a model could fill an optional quote with ``""`` or the image index
 # with ``0``). v9 tried to make that unrepresentable with 24 item branches; the provider refused it
@@ -61,16 +60,17 @@ PLANNER_WIRE_SCHEMA_REVISION_V11 = "requirement-planner-wire-v11"
 PLANNER_WIRE_SCHEMA_REVISION_V12 = "requirement-planner-wire-v12"
 
 
+PLANNER_WIRE_SCHEMA_REVISION_V13 = "requirement-planner-wire-v13"
+# All current projections require model completeness and per-obligation atomicity.
+# Legacy revisions remain historical identifiers, never evidence of the current contract.
+
+
 def planner_wire_schema_revision(
     language_fields: bool, *, count_noun: bool = False, relation: bool = False
 ) -> str:
     """The wire revision a request with (or without) the language fields is projected under."""
 
-    if not language_fields:
-        return PLANNER_WIRE_SCHEMA_REVISION
-    if relation:
-        return PLANNER_WIRE_SCHEMA_REVISION_V12
-    return PLANNER_WIRE_SCHEMA_REVISION_V11 if count_noun else PLANNER_WIRE_SCHEMA_REVISION_V10
+    return PLANNER_WIRE_SCHEMA_REVISION_V13
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -85,32 +85,13 @@ def _canonical_bytes(value: object) -> bytes:
 # Characters that must be escaped inside a regular-expression character class.
 _CLASS_SPECIAL = frozenset("\\]^-[")
 _JSON_UNSAFE = frozenset('"\\')
+EXCERPT_CHARACTER_PATTERN = r"^[\s\S]+$"
 
 
 def excerpt_character_pattern(texts: Sequence[str]) -> str:
-    """Return a regex that admits only characters occurring in the given segment texts.
+    """No lexical alphabet gate: JSON syntax and exact NFC binding validate model quotes."""
 
-    Both cases of each cased character and a plain space are admitted, so tag words
-    joined by separators may be quoted with spaces. A grammar-constrained model can
-    then quote in any script but cannot translate or invent unrelated text; exact
-    substring binding is still verified by the application.
-    """
-
-    characters: set[str] = set()
-    for text in texts:
-        for character in text:
-            if character.isspace() and character != " ":
-                continue
-            characters.update({character, character.lower(), character.upper()})
-    # Grammar converters splice the pattern into the JSON string body, where a quote or
-    # backslash would let the model end or corrupt the string. Excerpt binding treats
-    # punctuation as a separator, so omitting them cannot hide a requirement.
-    admitted = {item for item in characters if len(item) == 1 and item not in _JSON_UNSAFE}
-    if not any(item.isalnum() for item in admitted):
-        raise ValueError("planner excerpt pattern requires segment text")
-    admitted.add(" ")
-    escaped = "".join("\\" + item if item in _CLASS_SPECIAL else item for item in sorted(admitted))
-    return f"^[{escaped}]+$"
+    return EXCERPT_CHARACTER_PATTERN
 
 
 def _language_field_properties(
@@ -182,6 +163,7 @@ def project_planner_requirement_item_schema(
         # Keep excerpt before kind in each branch for the small-model grammar.
         properties = {
             "segment": segment,
+            "atomic": {"type": "boolean"},
             "excerpt": excerpt,
             "kind": {
                 "type": "string",
@@ -195,13 +177,13 @@ def project_planner_requirement_item_schema(
             # model cannot invent a kind; the local ledger stays the authority on its use.
             "change_kind": {"type": "string", "enum": [kind.value for kind in ChangeKind]},
         }
-        required = ["segment", "excerpt", "kind", "change_kind"]
+        required = ["segment", "excerpt", "kind", "change_kind", "atomic"]
         if dependent:
             # v7: optional on purpose, omitted means false, so a model that never removes anything
             # cannot be forced to emit it; the local ledger refuses it on any kind but negative or
             # event (decision 561: on an event it is the edit command). v10 requires it: the
-            # provider counts every optional property, ``depends_on`` must stay optional (absent =
-            # infer, ``[]`` = an assertion), and ``false`` is exactly what an omitted flag meant.
+            # provider counts every optional property. Wire v13 now requires explicit
+            # ``depends_on`` (including []); missing participants are never inferred.
             properties["requested_edit"] = {"type": "boolean"}
             properties["depends_on"] = {
                 "type": "array",
@@ -212,6 +194,12 @@ def project_planner_requirement_item_schema(
                     "maximum": MAX_LEDGER_REQUIREMENTS - 1,
                 },
             }
+            properties["covered_by"] = {
+                "type": "array",
+                "maxItems": MAX_LEDGER_REQUIREMENTS,
+                "items": {"type": "integer", "minimum": 0, "maximum": MAX_LEDGER_REQUIREMENTS - 1},
+            }
+            required.append("depends_on")
             if language_fields:
                 required.append("requested_edit")
         if language_fields:
@@ -245,12 +233,14 @@ def project_requirement_planner_wire_schema(
 ) -> dict[str, Any]:
     """Return the reply schema that admits only the given untyped segment indices.
 
-    ``language_fields`` projects wire-v10 (see ``planner_wire_schema_revision``); the default is the
-    v7 schema, and every production caller passes the profile's mode explicitly.
+    Every projection uses wire-v13 model coverage and atomicity declarations. The configured
+    language-field mode controls its additional semantic fields.
     """
 
     if not isinstance(excerpt_pattern, str) or not excerpt_pattern:
         raise ValueError("planner wire schema requires an excerpt character pattern")
+    if excerpt_pattern != EXCERPT_CHARACTER_PATTERN:
+        raise ValueError("planner quote patterns may not filter source characters")
     indices = list(segment_indices)
     if (
         not indices
@@ -265,8 +255,15 @@ def project_requirement_planner_wire_schema(
     schema: dict[str, Any] = {
         "type": "object",
         "additionalProperties": False,
-        "required": ["contract_version", "stage", "requirements", "non_visual"],
+        "required": [
+            "contract_version",
+            "stage",
+            "requirements",
+            "non_visual",
+            "coverage_complete",
+        ],
         "properties": {
+            "coverage_complete": {"type": "boolean"},
             "contract_version": {"type": "string", "const": PLANNER_PAYLOAD_CONTRACT_VERSION},
             "stage": {"type": "string", "const": "requirement_planning"},
             "requirements": {

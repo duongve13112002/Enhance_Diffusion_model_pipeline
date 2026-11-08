@@ -156,13 +156,6 @@ ROWS: list[tuple[str, Any, str, str, str]] = [
         "binding_target_kind",
     ),
     (
-        "binding_segment",
-        _reply(requirements=[ITEM, {**ITEM, "segment": 1, "kind": "count", "depends_on": [0]}]),
-        "planner_binding_segment",
-        "root",
-        "binding_segment",
-    ),
-    (
         "field_missing",
         _reply(requirements=[{"segment": 0, "kind": "entity"}]),
         "missing",
@@ -300,7 +293,6 @@ _VALIDATORS: dict[str, frozenset[str]] = {
             "planner_binding_cycle",
             "planner_binding_kind",
             "planner_binding_target_kind",
-            "planner_binding_segment",
         }
     ),
     "PlannerRequirementItem.excerpt_is_not_blank": frozenset({"planner_excerpt_blank"}),

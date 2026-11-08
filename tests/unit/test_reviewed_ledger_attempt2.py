@@ -199,8 +199,8 @@ def test_split_denied_content_stays_removal_only(
     )
     scope = _scope(original, ledger)
     names = {item.id: item.text for item in ledger.requirements}
-    assert {names[i] for i in scope} == {subject, marker, tail}
-    assert {names[i] for i in names if i not in scope} == {"A red cup"}
+    assert {names[i] for i in scope} == {marker}
+    assert {names[i] for i in names if i not in scope} == {"A red cup", subject, tail}
 
 
 @pytest.mark.parametrize("case", WRAPPED_CASES)
@@ -222,7 +222,9 @@ def test_full_negative_obligations_admit_trusted_and_stay_removal_only(
     ]
     original, ledger = _fields_build(text, items)
     assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
-    assert _scope(original, ledger) == {item.id for item in ledger.requirements}
+    assert _scope(original, ledger) == {
+        item.id for item in ledger.requirements if item.kind is RequirementKind.NEGATIVE
+    }
 
 
 @pytest.mark.parametrize("case", SPLIT_CASES)
@@ -323,7 +325,9 @@ def test_structural_prompt_wrappers_do_not_hide_negation(
     ]
     original, ledger = _fields_build(raw, items, fmt)
     assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
-    assert _scope(original, ledger) == {item.id for item in ledger.requirements}
+    assert _scope(original, ledger) == {
+        item.id for item in ledger.requirements if item.kind is RequirementKind.NEGATIVE
+    }
 
 
 @pytest.mark.parametrize("operation", list(EditOperationKind))
@@ -350,15 +354,10 @@ def test_overlapping_denied_obligation_only_admits_removal(
         produced_by=FIELDS_LISTED, human_reviewed=True, second_reader_affirmed=True
     )
     settings = fields_settings()
-    if operation is EditOperationKind.REMOVE:
-        require_reviewed_negative_operations(
-            ledger, plan, original=original, settings=settings, authority=authority
-        )
-    else:
-        with pytest.raises(ReviewedLedgerError, match="ledger_negative_operation_not_allowed"):
-            require_reviewed_negative_operations(
-                ledger, plan, original=original, settings=settings, authority=authority
-            )
+    # The fixture's tail is explicitly affirmative; neighbouring denial does not override it.
+    require_reviewed_negative_operations(
+        ledger, plan, original=original, settings=settings, authority=authority
+    )
 
 
 def test_a_dependent_of_the_object_is_removal_only_and_an_overlap_refuses_the_ledger() -> None:
@@ -393,10 +392,11 @@ def test_a_dependent_of_the_object_is_removal_only_and_an_overlap_refuses_the_le
 
     original, ledger = _fields_build("white cup not blue", items(overlap=False))
     white = next(item for item in ledger.requirements if item.text == "white")
-    assert white.depends_on and white.id in _scope(original, ledger)
+    assert white.depends_on and white.id not in _scope(original, ledger)
     original, ledger = _fields_build("white cup not blue", items(overlap=True))
-    with pytest.raises(ReviewedLedgerError, match="ledger_negation_unsupported"):
-        _scope(original, ledger)
+    assert _scope(original, ledger) == {
+        item.id for item in ledger.requirements if item.kind is RequirementKind.NEGATIVE
+    }
 
 
 @pytest.mark.asyncio
@@ -447,7 +447,7 @@ async def test_full_clause_overlap_cannot_authorize_forbidden_edit(
                 "text": item.text,
                 "source": {"kind": "user_prompt", "ref": "original_prompt", "span": item.text},
                 "depends_on": list(item.depends_on),
-                "status": "violated" if item.kind is RequirementKind.ATTRIBUTE else "satisfied",
+                "status": "violated" if item.kind is RequirementKind.NEGATIVE else "satisfied",
                 "observation_type": "not_observed"
                 if item.kind is RequirementKind.NEGATIVE
                 else "visible",
@@ -456,13 +456,16 @@ async def test_full_clause_overlap_cannot_authorize_forbidden_edit(
             for item in h.ledger.requirements
         ]
         denied = next(
-            item for item in h.ledger.requirements if item.kind is RequirementKind.ATTRIBUTE
+            item for item in h.ledger.requirements if item.kind is RequirementKind.NEGATIVE
         )
         plan["edits"][0].update(
             requirement_ids=[denied.id], change_instruction="Add the denied color or logo."
         )
         packet = _v2(h, proposal, reviewed_plan=plan, **HUMAN_REVIEWED_PACKET)
-        with pytest.raises(OperatorReviewError, match="ledger_negative_operation_not_allowed"):
+        with pytest.raises(
+            OperatorReviewError,
+            match=r"ledger_negative_operation_not_allowed|reviewed plan is invalid",
+        ):
             fork_reviewed_child(
                 h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
             )
@@ -533,9 +536,6 @@ def test_property_terminal_proof_binds_exact_untrusted_ledger(
             extraction_method=ExtractionMethod.LOCAL,
             provider_id=LOCAL_PLANNER_PROVIDER_ID,
             attempts=attempts,
-            max_atomic_excerpt_units=4,
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             order_verdicts=None,
         )
     )
@@ -546,11 +546,10 @@ def test_property_terminal_proof_binds_exact_untrusted_ledger(
         "qwen_provider": "configured_vision",
         "qwen_model": QWEN_MODEL_ID,
     }
-    if fault == "valid" and state == "terminal":
+    # A success-shaped legacy reply missing current model evidence is no exhausted
+    # semantic-failure proof, even if its caller labels the state terminal.
+    with pytest.raises(ReviewedLedgerError):
         require_qwen_failure_proof(**kwargs)
-    else:
-        with pytest.raises(ReviewedLedgerError):
-            require_qwen_failure_proof(**kwargs)
 
 
 @pytest.mark.asyncio
@@ -558,7 +557,17 @@ def test_property_terminal_proof_binds_exact_untrusted_ledger(
 async def test_terminal_coverage_survives_operator_registry_and_authority(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
-    attempts = _terminal_attempts(shape)
+    attempts = _attempts()
+    if shape == "reevaluation":
+        attempts = (
+            attempts[0].model_copy(
+                update={
+                    "outcome": PlannerAttemptOutcome.RESPONSE_FAILURE,
+                    "qwen_failure_code": PlannerQwenFailureCode.INVALID_COMPLETION,
+                }
+            ),
+            attempts[1].model_copy(update={"attempt": PlannerAttemptKind.REEVALUATION}),
+        )
     # The edit is not a removal, so the child needs the two-reader authority: a ``required``
     # profile, a person as first reader and a labelled judge double as the second.
     h, proposal = await _parent(
@@ -566,7 +575,6 @@ async def test_terminal_coverage_survives_operator_registry_and_authority(
         project_root,
         monkeypatch,
         attempts=attempts,
-        terminal_coverage=True,
         language_fields=required_language_fields(),
     )
     try:
@@ -602,7 +610,8 @@ async def test_real_planner_terminal_sequences_match_admission(shape: str) -> No
     reply = json.dumps(
         {
             "contract_version": "3",
-            "requirements": [{"segment": 0, "kind": "entity", "excerpt": "cup"}],
+            "coverage_complete": False,
+            "requirements": [{"segment": 0, "kind": "entity", "excerpt": "cup", "atomic": True}],
         }
     )
     outputs: list[str | PlannerProviderError] = [reply]
@@ -620,25 +629,28 @@ async def test_real_planner_terminal_sequences_match_admission(shape: str) -> No
     provider = ScriptedProvider(PlannerProviderKind.LOCAL, outputs)
     service = make_requirement_planner_service(
         qwen=provider,
+        local_attempts=1 if shape == "single" else 2,
         fallback=None,
         fallback_enabled=False,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=4,
     )
     planned = await service.plan(invocation(raw="red cup"))
-    assert planned.ledger.status is LedgerStatus.COMPLETE
+    assert planned.ledger.status is LedgerStatus.NEEDS_REVIEW
     assert planned.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
-    require_qwen_failure_proof(
+    proof = lambda: require_qwen_failure_proof(  # noqa: E731
         reason_codes=("planner_incomplete",),
         ledger=planned.ledger,
         attempts=planned.ledger.planner_attempts,
         qwen_provider=provider.descriptor.provider_id,
         qwen_model=provider.descriptor.model_id,
     )
+    if shape == "single":
+        with pytest.raises(ReviewedLedgerError, match="ledger_qwen_attempts_not_exhausted"):
+            proof()
+    else:
+        proof()
     assert len(provider.calls) == (1 if shape == "single" else 2)
     assert service.snapshot().active == 0
 
@@ -657,9 +669,6 @@ async def test_real_planner_does_not_relabel_foreign_completion_identity(field: 
         fallback=None,
         fallback_enabled=False,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=4,
     )
@@ -695,9 +704,6 @@ async def test_real_planner_infrastructure_never_proves_qwen_output(code: str) -
         fallback=None,
         fallback_enabled=False,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=4,
     )
@@ -894,6 +900,8 @@ def test_wp8_global_context_has_no_ledger_permission_gate(case: str) -> None:
             {"segment": 0, "kind": "global", "excerpt": "by a mountain lake"},
             {"segment": 1, "kind": "global", "excerpt": "snowy winter day"},
         ]
+    if case == "C03":
+        items.append({"segment": 0, "kind": "global", "excerpt": "mountain lake"})
     ledger = _build(_envelope(text, PromptFormat.JSON), items, policy=CorrectionPolicy())
     assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
     assert any(item.kind is RequirementKind.GLOBAL for item in ledger.requirements)

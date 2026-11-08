@@ -16,11 +16,11 @@ never raises a status.
 - I1: the planner states the form and the number (``reading_claim``). The reply's form and
   number must be that claim (``claim_agrees``), and the application compares the observed
   count with the claim itself; the reply can only demote.
-- I2: the reply is the second reader. A decimal or Han numeral of the text that is not a number
-  of the claim demotes (``digits_contradict``, Unicode numeric values, no script list). A
-  requested number is *typed* only through ``reading_agrees``, so a range is never typed.
-- I3: the counted noun is the reading's noun quote, else the ledger entities the COUNT item is
-  bound to (``depends_on``); it must occur in the text (``quotes_bound``).
+- I2: the reply is the second reader. The surface spelling
+  of the claim is not parsed. A requested number is typed only through agreement between
+  the structured readings (``reading_agrees``).
+- I3: the counted noun is the reading's explicit noun quote, bound by exact NFC
+  occurrence (``quotes_bound``). Entity-label spelling supplies no fallback or veto.
 
 A relative edit requirement (decision 302c, R-REL: "add two more mugs", "remove one of the
 cups") is never a total. The reading states its signed change (``reading_change``), the reply
@@ -44,16 +44,9 @@ from typing import Final, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
-from image_correction.add_counts import (
-    COUNT_VALUE_MAX,
-    CountUnreadableError,
-    numeral_tokens,
-    numeral_values,
-)
+from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementStatus
-from image_correction.language_fields import NUMERIC_CATEGORIES
 from image_correction.language_fields import CountReading as FieldCountReading
-from image_correction.prompt_segments import occurs_as_whole_words
 
 # Protocol-bound wire tokens for "the requirement states no number" and "I cannot count".
 NO_NUMBER: Final = "none"
@@ -281,99 +274,48 @@ def _in_count_range(value: int, low: int) -> bool:
 
 
 def noun_without_numeral(text: str, *, plain_noun_phrase: bool | None) -> bool:
-    """Whether ``text`` names a plain noun phrase with no quantity in it (T-LANG-MODEL-FIRST).
+    """Use the model's noun classification; numeric names and mixed scripts are valid."""
 
-    Two independent checks, both required. The planner states ``plain_noun_phrase`` (the phrase
-    holds no quantity, multiplier or comparison, in any language): ``None`` (not stated) or False
-    refuses, so a spelled number is caught only by that field and never by a word table. The text
-    must also carry no character of a Unicode numeric category (Nd, Nl, No), so a digit in any
-    script refuses whatever the planner said; this also refuses a name such as "iPhone 15", the same
-    fail-closed result as before (the count is then unverifiable, never a wrong pass).
-    """
-
-    return (
-        plain_noun_phrase is True
-        and bool(text.strip())
-        and not any(unicodedata.category(character) in NUMERIC_CATEGORIES for character in text)
-    )
+    return plain_noun_phrase is True and bool(text.strip())
 
 
 def _normalized(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+    return unicodedata.normalize("NFC", text)
 
 
 def quotes_bound(text: str, quotes: tuple[str, ...]) -> bool:
-    """Whether every quote of the counted thing occurs in ``text`` (T-LANG-MODEL-FIRST G2).
-
-    The binding stays on the SOURCE side: ``quotes`` are verbatim texts of the requirement's own
-    language, and each must occur in the requirement text as whole words after Unicode
-    normalization (NFKC, casefold, whitespace), so "cup" does not bind "cupcakes" (the shared
-    word-edge rule of ``prompt_segments``). No quote, a blank quote or one that is not in the text
-    is an unbound count: it is never attested, whatever the reading says. An English SAM concept
-    is never a quote: it is bound by its record (``same_quote``). Structure only: no word list, no
-    translation and no per-language rule.
-    """
+    """Bind every model noun quote by exact NFC occurrence, without word-edge rules."""
 
     folded = _normalized(text)
     parts = tuple(_normalized(quote) for quote in quotes)
-    return bool(parts) and all(part and occurs_as_whole_words(folded, part) for part in parts)
+    return bool(parts) and all(part.strip() and part in folded for part in parts)
 
 
 def same_quote(first: str | None, second: str | None) -> bool:
-    """Whether two verbatim quotes of the source are one quote (NFKC, casefold, whitespace).
-
-    Two model statements about the prompt agree here or the concept is unbound: never a contains
-    check, so "cups" is not the source of a concept of "red cups".
-    """
+    """Compare two source quotes by NFC equality only."""
 
     return first is not None and second is not None and _normalized(first) == _normalized(second)
 
 
 def counted_quotes(reading: FieldCountReading | None, entities: tuple[str, ...]) -> tuple[str, ...]:
-    """What a checked reading counts: the planner's noun quote, else the bound ENTITY texts.
+    """Use the model noun quote; absent noun evidence grants no count authority."""
 
-    The noun quote is the count item's own verbatim field, so every counter and the translator
-    read that text and an ENTITY of another noun cannot be counted in its place. A reading with no
-    noun quote (a wire-v10 reply) keeps the ENTITY texts, which must then occur in the requirement.
-    """
-
-    return entities if reading is None or reading.noun is None else (reading.noun,)
+    return () if reading is None or reading.noun is None else (reading.noun,)
 
 
 def _counted_bound(text: str, quotes: tuple[str, ...], reading: FieldCountReading | None) -> bool:
+    # Callers bind target IDs structurally. Their execution labels need not spell the
+    # source noun (for example an English SAM label for a French quoted noun).
     return quotes_bound(text, counted_quotes(reading, quotes))
-
-
-def digits_contradict(text: str, claim: CountClaim) -> bool:
-    """Whether a decimal or Han numeral of ``text`` is not a number of ``claim`` (I2, digits only).
-
-    Digits are read by Unicode numeric value (``add_counts.numeral_values``), never a script list;
-    a numeral that cannot be read contradicts (fail closed). A number written as a word is not
-    read here: it is typed only through the reading and the reply's independent agreement.
-    """
-
-    for start, end in numeral_tokens(text):
-        try:
-            values = numeral_values(text[start:end])
-        except CountUnreadableError:
-            return True
-        if any(value not in claim.numbers() for value in values):
-            return True
-    return False
 
 
 def reading_agrees(
     reading: FieldCountReading | None, text: str, bound: CountBound, requested: int | None
 ) -> CountClaim | None:
-    """The claim of ``reading`` when the reply's form and number are that claim (I1, I2).
-
-    The reply reads the requirement independently of the planner, so it is the second reader: a
-    word-bound count is typed only through this agreement, and a digit-bound count needs it too.
-    A text whose digits disagree with the claim never agrees.
-    """
+    """Require agreement between structured model counts; prose adds no veto."""
 
     claim = reading_claim(reading)
-    if claim is None or not claim_agrees(claim, bound, requested) or digits_contradict(text, claim):
+    if claim is None or not claim_agrees(claim, bound, requested):
         return None
     return claim
 
@@ -715,7 +657,6 @@ __all__ = [
     "compare_observation",
     "count_check_status",
     "cross_check_attests",
-    "digits_contradict",
     "effective_change",
     "expected_total",
     "noun_without_numeral",

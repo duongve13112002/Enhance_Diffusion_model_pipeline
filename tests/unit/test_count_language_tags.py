@@ -1,13 +1,11 @@
 """T-LANG-MODEL-FIRST G2d batch 1: language tags and the plain noun check, no grammar.
 
 The language of a count reading is the planner's BCP 47 tag, compared by primary subtag; a spelled
-number inside a noun rests on the planner's ``plain_noun_phrase`` field, and a digit in any script
-refuses on its own. Nothing here reads a word of a prompt.
+number inside a noun rests on the planner's ``plain_noun_phrase`` field, including numeric names
+and mixed scripts. Nothing here reads a word of a prompt.
 """
 
 from __future__ import annotations
-
-import unicodedata
 
 import pytest
 from hypothesis import given
@@ -140,16 +138,13 @@ def test_a_noun_the_planner_did_not_vouch_for_is_refused(noun: str, flag: bool |
         "ⓧ① cup",  # enclosed digit (No)
     ],
 )
-def test_a_digit_of_any_script_refuses_even_a_vouched_noun(noun: str) -> None:
-    assert any(unicodedata.category(character).startswith("N") for character in noun)
-    assert not noun_without_numeral(noun, plain_noun_phrase=True)
+def test_numeric_spelling_does_not_override_the_model_noun_reading(noun: str) -> None:
+    assert noun_without_numeral(noun, plain_noun_phrase=True)
 
 
 @pytest.mark.parametrize("noun", ["iPhone 15", "Boeing 747", "Studio 4", "A4 paper"])
-def test_an_alphanumeric_name_refuses_closed_not_with_an_error(noun: str) -> None:
-    # Risk row 3 of the approach note: a model designation is refused (the count is then
-    # unverifiable, as before the cutover), never a crash and never a pass.
-    assert noun_without_numeral(noun, plain_noun_phrase=True) is False
+def test_a_numeric_name_uses_the_model_reading(noun: str) -> None:
+    assert noun_without_numeral(noun, plain_noun_phrase=True)
 
 
 @pytest.mark.parametrize("noun", ["", " ", "\t\n"])
@@ -157,7 +152,8 @@ def test_a_blank_noun_is_refused(noun: str) -> None:
     assert not noun_without_numeral(noun, plain_noun_phrase=True)
 
 
-@given(st.text(max_size=24))
-def test_no_numeric_character_ever_passes(text: str) -> None:
-    if any(unicodedata.category(character) in {"Nd", "Nl", "No"} for character in text):
-        assert not noun_without_numeral(text, plain_noun_phrase=True)
+@given(st.text(max_size=24), st.one_of(st.none(), st.booleans()))
+def test_noun_acceptance_depends_on_the_model_field(text: str, flag: bool | None) -> None:
+    assert noun_without_numeral(text, plain_noun_phrase=flag) == (
+        flag is True and bool(text.strip())
+    )

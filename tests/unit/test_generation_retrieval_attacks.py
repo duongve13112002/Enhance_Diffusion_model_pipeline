@@ -92,7 +92,7 @@ def _prose(
         raw_content=text,
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
-    segments = planner_segments(envelope, max_atomic_excerpt_units=PLANNER.max_atomic_excerpt_units)
+    segments = planner_segments(envelope)
     requirements: list[dict[str, Any]] = []
     for kind, excerpt, depends_on in items:
         segment = next(item.index for item in segments if excerpt in item.text)
@@ -101,7 +101,11 @@ def _prose(
             entry["depends_on"] = list(depends_on)
         requirements.append(entry)
     payload = RequirementPlannerPayload.model_validate(
-        {"contract_version": "3", "requirements": with_fields(requirements)}
+        {
+            "contract_version": "3",
+            "coverage_complete": True,
+            "requirements": with_fields(requirements),
+        }
     )
     ledger = ledger_from_planner_payload(
         edit_instruction=False,
@@ -113,9 +117,6 @@ def _prose(
         attempts=(),
         # Test-only: these fixtures bind whole-sentence event excerpts to exercise index and
         # number heads on a trusted ledger; the atomic coverage rule is tested elsewhere.
-        max_atomic_excerpt_units=FIXTURE_ATOMIC_LIMIT,
-        min_blocking_uncovered_run_units=PLANNER.min_blocking_uncovered_run_units,
-        max_uncovered_unit_fraction=PLANNER.max_uncovered_unit_fraction,
         order_verdicts=None,
     )
     assert ledger.status is LedgerStatus.COMPLETE
@@ -951,7 +952,7 @@ def test_a_requirement_overlapping_a_negative_span_is_denied_to_the_caller() -> 
 def test_the_correction_path_needs_a_checked_planner_item() -> None:
     original, _stated = _tags("entity:golden retriever, entity:cat")
     # The raw caller-typed ledger (``_tags`` returns the stated double): no record, no authority.
-    ledger = build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
+    ledger = build_structured_requirement_ledger(original)
     correction = extract_reference_keywords(
         ledger, None, original=original, planner_settings=PLANNER, max_keywords=4
     )

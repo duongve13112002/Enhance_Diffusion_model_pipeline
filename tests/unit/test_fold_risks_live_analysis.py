@@ -33,9 +33,6 @@ from tests.unit.test_fold_risks_set import SET_SHA256
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "r3_a0" / "fold_risks_live.py"
 LIMITS: dict[str, Any] = {
-    "max_atomic_excerpt_units": 4,
-    "min_blocking_uncovered_run_units": 1,
-    "max_uncovered_unit_fraction": 0.34,
     "max_response_bytes": 65_536,
 }
 
@@ -317,9 +314,7 @@ def checker_prompt() -> Any:
     )
 
     payload = RequirementPlannerPayload.model_validate_json(HAT_REPLY)
-    candidates = planner_order_candidates(
-        shapes.envelope(HAT), payload, max_atomic_excerpt_units=LIMITS["max_atomic_excerpt_units"]
-    )
+    candidates = planner_order_candidates(shapes.envelope(HAT), payload)
     return render_order_check(candidates)
 
 

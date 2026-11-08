@@ -52,7 +52,7 @@ from image_correction.requirement_planner import REPAIR_CHANGED_TEXT_CODE
 from tests.unit.test_merged_vlm_repair_edit_flag import RUNNERS, Runner, route_for, run
 from tests.unit.test_merged_vlm_repair_edit_flag import item as merged_item
 from tests.unit.test_merged_vlm_repair_edit_flag import reply as merged_reply
-from tests.unit.test_planner_attempt_detail import FIXTURES, UNITS, envelope, reply, strings_of
+from tests.unit.test_planner_attempt_detail import FIXTURES, envelope, reply, strings_of
 from tests.unit.test_planner_binding_invariants import PROVIDERS
 from tests.unit.test_planner_contract_v3 import invocation, planner_service
 from tests.unit.test_text_binding import entry, ledger, reply_json
@@ -68,7 +68,7 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "image_correction"
 
 
 def analysed(raw: str, *items: Any) -> Any:
-    return analyse_planner_reply(envelope(raw), reply(*items), max_atomic_excerpt_units=UNITS)
+    return analyse_planner_reply(envelope(raw), reply(*items))
 
 
 def issue_rows(analysis: Any, code: str) -> list[Any]:
@@ -199,7 +199,7 @@ def _wrapper_args(raw: str = TWICE) -> tuple[Any, Any]:
 
 def test_resolve_planner_payload_keeps_its_two_tuple() -> None:
     original, payload = _wrapper_args()
-    result = resolve_planner_payload(original, payload, max_atomic_excerpt_units=UNITS)
+    result = resolve_planner_payload(original, payload)
     assert len(result) == 2
     bound, issues = result
     assert not bound and {found.code for found in issues} >= {"text_unbound"}
@@ -207,24 +207,16 @@ def test_resolve_planner_payload_keeps_its_two_tuple() -> None:
 
 def test_resolve_planner_payload_traced_keeps_its_trace() -> None:
     original, payload = _wrapper_args()
-    bound, issues, trace = resolve_planner_payload_traced(
-        original, payload, max_atomic_excerpt_units=UNITS
-    )
-    assert (bound, issues) == resolve_planner_payload(
-        original, payload, max_atomic_excerpt_units=UNITS
-    )
+    bound, issues, trace = resolve_planner_payload_traced(original, payload)
+    assert (bound, issues) == resolve_planner_payload(original, payload)
     assert trace.item_spans == (None,)
     assert trace.duplicate_of == (None,)
 
 
 def test_resolve_planner_credit_keeps_its_credited_spans() -> None:
     original, payload = _wrapper_args()
-    bound, issues, credited = resolve_planner_credit(
-        original, payload, max_atomic_excerpt_units=UNITS
-    )
-    assert (bound, issues) == resolve_planner_payload(
-        original, payload, max_atomic_excerpt_units=UNITS
-    )
+    bound, issues, credited = resolve_planner_credit(original, payload)
+    assert (bound, issues) == resolve_planner_payload(original, payload)
     places = sorted((a, b) for _, a, b in credited)
     first = TWICE.index("OPEN")
     second = TWICE.rindex("OPEN")
@@ -412,7 +404,7 @@ def test_any_reply_over_repeated_texts_yields_a_valid_bounded_detail(
         payload = reply(*items)
     except ValidationError:
         return  # a shape the reply parser already refuses (for example a duplicate tag)
-    analysis = analyse_planner_reply(envelope(PROMPT), payload, max_atomic_excerpt_units=UNITS)
+    analysis = analyse_planner_reply(envelope(PROMPT), payload)
     detail = analysis.detail
     assert detail.item_count == len(items)
     for found in detail.items:

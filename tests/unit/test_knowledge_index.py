@@ -95,10 +95,10 @@ from image_correction.references import (
 from image_correction.requirement_ledger import (
     LedgerRequirement,
     RequirementLedger,
-    build_structured_requirement_ledger,
 )
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.store_transfer import (
     LabelledStoreProductionService as ConcreteKnowledgeProductionService,
 )
@@ -365,7 +365,7 @@ def _requirement() -> LedgerRequirement:
         raw_content="identity:blue shoulder insignia",
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4).requirements[0]
+    return annotated_model_ledger(envelope).requirements[0]
 
 
 def _ledger() -> RequirementLedger:
@@ -375,7 +375,7 @@ def _ledger() -> RequirementLedger:
         raw_content="identity:blue shoulder insignia",
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+    return annotated_model_ledger(envelope)
 
 
 def _context(**overrides: object) -> RequirementApplicabilityContext:

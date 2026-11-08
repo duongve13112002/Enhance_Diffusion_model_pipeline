@@ -32,8 +32,6 @@ ROOT = Path(__file__).resolve().parents[2]
 def guard(**changes: Any) -> dict[str, Any]:
     raw: dict[str, Any] = {
         "supported_languages": ["en"],
-        "veto_hypernyms": [{"term": "animal", "covers": ["dog", "cat"]}],
-        "veto_synonyms": [["sofa", "couch"]],
     }
     raw.update(changes)
     return raw
@@ -111,13 +109,10 @@ def test_an_attestation_in_an_unconfigured_language_is_refused_with_no_base_fall
         validate_source_attestation(proposal, _attested(proposal, language))
 
 
-def test_the_review_page_prints_the_tags_and_the_veto_table_size() -> None:
+def test_the_review_page_prints_tags_without_a_veto_table() -> None:
     fixture = placement_fixture()
     page = placement_review_html(fixture.proposal, fixture.source_bytes).decode()
     assert "Supported languages: en." in page
     guard_settings = fixture.proposal.semantic_guard
     assert guard_settings is TEST_GUARD or guard_settings == TEST_GUARD
-    assert (
-        f"Veto table: {len(TEST_GUARD.veto_synonyms)} synonym groups, "
-        f"{len(TEST_GUARD.veto_hypernyms)} hypernym relations."
-    ) in page
+    assert "Veto table:" not in page

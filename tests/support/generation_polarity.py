@@ -70,17 +70,24 @@ def with_fields(
     *,
     negation_quotes: Mapping[int, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Add the model-stated polarity of a hand-written reply: NEGATIVE items are negative and quote
-    their first whitespace-separated token unless ``negation_quotes`` (item index) names another;
-    every other item is affirmative."""
+    """Declare atomic model fixture items and their polarity, without reading the prose.
+
+    A NEGATIVE wire item cites its full supplied excerpt unless the fixture supplies
+    another quote. Participant IDs must be supplied explicitly; an empty list states none.
+    """
 
     quotes = {} if negation_quotes is None else negation_quotes
     result: list[dict[str, Any]] = []
     for index, entry in enumerate(entries):
+        entry = {"atomic": True, **entry}
+        if entry["kind"] == RequirementKind.ENTITY.value:
+            entry = {"plain_noun_phrase": True, **entry}
+        if entry["kind"] not in {"entity", "global"}:
+            entry = {"depends_on": [], **entry}
         if "polarity" in entry:
             result.append(entry)
         elif entry["kind"] == RequirementKind.NEGATIVE.value:
-            quote = quotes.get(index, entry["excerpt"].split()[0])
+            quote = quotes.get(index, entry["excerpt"])
             result.append({**entry, "polarity": "negative", "negation_quote": quote})
         else:
             result.append({**entry, "polarity": "affirmative"})

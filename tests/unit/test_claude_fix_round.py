@@ -330,7 +330,6 @@ async def test_planner_setup_ledger_refusal_is_typed_and_closes(
         attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
     )
     with pytest.raises(PlannerProviderError) as refused:
         await provider.complete(

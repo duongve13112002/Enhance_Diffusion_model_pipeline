@@ -1,12 +1,8 @@
 """T-LANG-MODEL-FIRST G2: the count agreement rule on model fields (decisions 576, 588).
 
-A count a model reports (``count_basis``/``count_value``/``count_unit``/``count_quote``) attests an
-equality with an observed count only when it is a ``total`` of ``single`` things with a value of at
-least one, and then alone only when digits in the quote bind the value (read by Unicode numeric
-value, never a script list); a word-bound count needs the second reader's agreement and without it
-stays ``unquantified`` (review). The module under test holds no word list: every language below is
-test data. Labelled double: ``reader_agrees`` stands in for the verifier reply that reads the same
-requirement text independently.
+The model supplies the integer and raw noun/quantity quotes. Code binds those quotes by
+exact NFC and requires the independent reader to agree. Digit spelling gives no authority.
+All multilingual number spellings below are test-only fixtures.
 """
 
 from __future__ import annotations
@@ -60,14 +56,14 @@ readings = st.builds(
 
 
 @given(readings, st.booleans())
-def test_property_attests_exactly_for_a_single_total_bound_by_digits_or_a_reader(
+def test_property_a_single_total_attests_only_with_reader_agreement(
     reading: CountReading, reader_agrees: bool
 ) -> None:
     status = count_status(reading, reader_agrees=reader_agrees)
     eligible = reading.basis == "total" and reading.unit == "single" and reading.value >= 1
     if not eligible:
         assert status == "never"
-    elif reading.digit_bound or reader_agrees:
+    elif reader_agrees:
         assert status == "attests"
     else:
         assert status == "unquantified"
@@ -104,7 +100,7 @@ def test_no_reading_never_attests() -> None:
 
 
 def _evaluate(text: str, **fields: Any) -> Any:
-    item = {"segment": 0, "kind": "count", "excerpt": text, **fields}
+    item = {"segment": 0, "kind": "count", "excerpt": text, "count_noun_quote": "cats", **fields}
     payload = RequirementPlannerPayload.model_validate(
         {"contract_version": "3", "requirements": [item]}
     )
@@ -116,7 +112,7 @@ def _numeral(value: int, zero: int) -> str:
 
 
 @given(st.integers(min_value=1, max_value=999), st.sampled_from(_ZEROS))
-def test_property_digits_of_any_decimal_script_bind_the_stated_value(value: int, zero: int) -> None:
+def test_property_numeric_quotes_need_a_second_reader(value: int, zero: int) -> None:
     quote = _numeral(value, zero)
     verdict = _evaluate(
         f"Draw {quote} cats",
@@ -125,8 +121,8 @@ def test_property_digits_of_any_decimal_script_bind_the_stated_value(value: int,
         count_unit="single",
         count_quote=quote,
     )
-    assert verdict.count is not None and verdict.count.digit_bound
-    assert count_status(verdict.count, reader_agrees=False) == "attests"
+    assert verdict.count is not None and not verdict.count.digit_bound
+    assert count_status(verdict.count, reader_agrees=False) == "unquantified"
 
 
 @given(
@@ -134,9 +130,7 @@ def test_property_digits_of_any_decimal_script_bind_the_stated_value(value: int,
     st.integers(min_value=1, max_value=999),
     st.sampled_from(_ZEROS),
 )
-def test_property_digits_that_disagree_with_the_stated_value_are_refused(
-    value: int, stated: int, zero: int
-) -> None:
+def test_property_code_does_not_parse_the_numeric_quote(value: int, stated: int, zero: int) -> None:
     if value == stated:
         return
     quote = _numeral(value, zero)
@@ -147,7 +141,8 @@ def test_property_digits_that_disagree_with_the_stated_value_are_refused(
         count_unit="single",
         count_quote=quote,
     )
-    assert verdict.count is None and "digits_mismatch" in verdict.reasons
+    assert verdict.count is not None and verdict.count.value == stated
+    assert count_status(verdict.count, reader_agrees=False) == "unquantified"
 
 
 @pytest.mark.parametrize(("word", "value"), _WORDS)
@@ -164,9 +159,7 @@ def test_a_number_word_in_any_language_is_never_digit_bound(word: str, value: in
     assert count_status(verdict.count, reader_agrees=True) == "attests"
 
 
-def test_a_han_numeral_is_bound_by_its_unicode_numeric_value_not_a_script_list() -> None:
-    # The deterministic digit reader (``add_counts.numeral_values``) reads Han numerals by value,
-    # so they bind like digits; a wrong stated value is refused like a wrong digit.
+def test_a_han_quantity_uses_the_model_integer_and_reader_agreement() -> None:
     verdict = _evaluate(
         "Draw 三 cats",
         count_basis="total",
@@ -174,7 +167,7 @@ def test_a_han_numeral_is_bound_by_its_unicode_numeric_value_not_a_script_list()
         count_unit="single",
         count_quote="三",
     )
-    assert verdict.count is not None and verdict.count.digit_bound
+    assert verdict.count is not None and not verdict.count.digit_bound
     wrong = _evaluate(
         "Draw 三 cats",
         count_basis="total",
@@ -182,7 +175,8 @@ def test_a_han_numeral_is_bound_by_its_unicode_numeric_value_not_a_script_list()
         count_unit="single",
         count_quote="三",
     )
-    assert wrong.count is None and "digits_mismatch" in wrong.reasons
+    assert wrong.count is not None and wrong.count.value == 4
+    assert count_status(wrong.count, reader_agrees=False) == "unquantified"
 
 
 @pytest.mark.parametrize("unit", ["pair", "dozen", "set", "group", "other"])
@@ -193,6 +187,7 @@ def test_a_non_single_unit_never_attests_even_with_digits_and_a_reader(unit: str
         count_value=2,
         count_unit=unit,
         count_quote="2",
+        count_noun_quote="shoes",
     )
     assert verdict.count is not None
     assert count_status(verdict.count, reader_agrees=True) == "never"

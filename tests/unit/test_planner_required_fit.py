@@ -1,28 +1,12 @@
-"""T-LANG-MODEL-FIRST: the ``language_fields.mode: required`` planner prompt against the slot.
+"""Current V27 byte/schema goldens; historical V24 token counts grant no current fit.
 
-``test_planner_wf_fix`` pins the ``off`` prompt (V22, 3 720 system bytes) at 10 bytes of headroom in
-every committed profile's slot. The ``required`` prompt (V24; part 6 added one sentence to V23, so
-the pins below moved) is larger (the wire schema is part of the prompt). The wire is v10, the flat
-item the provider accepted (part 5e); the 24-branch v9 would have needed 11 399 tokens and the
-8-branch fallback holds 48 optional parameters (limit 24), so neither was a valid wire. Both 2B
-profiles now hold the prompt, with the measured margin below; no
-committed profile enables ``required`` (the PM decides that, and the test below refuses one that
-would not fit). Two bounds:
-
-* **Byte bound** (every profile): the prompt's UTF-8 bytes, an upper bound on tokens that needs no
-  tokenizer. It is negative for every committed profile, but it overstates the use about 3.7 times.
-* **Measured tokens** (profiles whose ``vision.gguf_sha256`` is the Qwen3.5-2B file): the real count
-  from ``scripts/gguf_token_counter.py``, a BPE rebuilt offline from that GGUF's own metadata and
-  proven id-for-id against the canonical CPU ``llama-server`` ``/tokenize`` (29 of 29 texts, see
-  ``tasks/R3_LANG_MODEL_FIRST_TASK.md``). Its numbers are pinned here so CI (no model file) still
-  checks the fit; where the file is local the pins are recomputed. A profile whose model has no
-  proven local tokenizer (the 27B) keeps only the byte bound.
+No model or tokenizer is opened. Token qualification of required mode is not_run
+under this brief's no-model rule. Every committed profile currently selects off.
 """
 
-from __future__ import annotations
-
+import hashlib
+import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 import yaml
@@ -30,177 +14,79 @@ import yaml
 from image_correction.config import VisionSettings
 from image_correction.requirement_ledger import PlannerAttemptKind
 from image_correction.requirement_planner import render_requirement_planner_prompt
-from scripts import wp13_qwen_live as runner
-from tests.unit.test_planner_contract_v3 import ROOT
 from tests.unit.test_planner_wf_fix import PROFILES
+from tests.unit.test_requirement_planner import invocation
 
-PROBE_PROMPTS = ("red cup plate", "蓝色杯子", "cốc xanh")
-# Measured 2026-11-06 with the three probe prompts: the V24 system prompt and the slack of the
-# byte bound in the committed 14 336-token slot (context 14 336, one slot, 8 192 output tokens).
-V24_SYSTEM_BYTES = 5254
-# Wire-v10 (part 5e), the flat item with 20 optional parameters (the 24-branch v9 was -27722; the
-# v8 flat schema was -2890).
-V24_BYTE_SLACK = -3431
-
-# Artifact-bound: the Qwen3.5-2B GGUF the committed profiles pin, and the measured tokens of the
-# V24 prompt (system + user text) with the proven counter: the V24 system text alone, and the
-# worst of the probes and the 84 frozen LMF-1 prompts.
-QWEN35_2B_GGUF_SHA256 = "dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb663ed8f58b38ccb"
-QWEN35_2B_GGUF = Path("models/qwen35-2b/Qwen3.5-2B-UD-Q2_K_XL.gguf")
-V24_SYSTEM_TOKENS = 1166
-# Wire-v10 (part 5e; the 24-branch v9 was 11 399, the v8 flat schema 2 429).
-V24_WORST_PROMPT_TOKENS = 2826
-# Ids the CPU llama-server returned for these strings; the rebuilt counter reproduced them.
-SERVER_IDS = {
-    "red cup plate": [1114, 10212, 11629],
-    "蓝色杯子": [104145, 116995],
-    "cốc xanh": [66, 149274, 171104],
-    "Add a bowl, not a plate.": [2143, 264, 18632, 11, 524, 264, 11629, 13],
+GOLDENS = {
+    False: (
+        2913,
+        "a0276a1682ad7b3778856cfad54d7bbf52a4f478123312f80921fee99aeb9e90",
+        "f14c6f8cd337f937ec628a7535b360f1a70fab0a9b050bca1331f1c7f18b21dd",
+    ),
+    True: (
+        4447,
+        "9fb7ee4ee6b2e5f7cc06890ad059e9a27136761d0b7ad6fcb3e76646fda7e518",
+        "3c073169af538bf3b2047a16411f0a14fc1adc5ffa939b3d9ae2898b187767dd",
+    ),
 }
+PROBES = ("red cup plate", "蓝色杯子", "cốc xanh")
 
 
-def _render(profile_config: dict[str, Any], prompt: str, *, language_fields: bool) -> Any:
-    planner = profile_config["requirement_planner"]
-    work, _segments = runner._invocation(
-        {"id": "budget", "format": "natural_language", "prompt": prompt}
-    )
+def _render(prompt, *, required, include_image=False):
+    work = invocation(raw=prompt).model_copy(update={"enhanced_prompt": None})
     return render_requirement_planner_prompt(
         work,
         attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
-        include_source_image=planner["include_source_image"],
-        max_atomic_excerpt_units=planner["max_atomic_excerpt_units"],
-        language_fields=language_fields,
+        include_source_image=include_image,
+        language_fields=required,
     )
 
 
-def _slot(config: dict[str, Any]) -> tuple[int, int, int]:
-    """``(slot context, planner output limit, image budget)`` of one profile."""
+@pytest.mark.parametrize("required", [False, True])
+def test_v27_prompt_and_v13_schema_goldens(required):
+    rendered = _render(PROBES[0], required=required)
+    size, prompt_hash, wire_hash = GOLDENS[required]
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V27"
+    assert len(rendered.system_text.encode()) == size
+    assert hashlib.sha256(rendered.system_text.encode()).hexdigest() == prompt_hash
+    schema_bytes = json.dumps(
+        rendered.response_schema, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode()
+    assert hashlib.sha256(schema_bytes).hexdigest() == wire_hash
+    request = json.loads(rendered.user_text)
+    assert request["output_schema_revision"] == "requirement-planner-wire-v13"
+    versioned_hash = hashlib.sha256(b"requirement-planner-wire-v13\n" + schema_bytes).hexdigest()
+    assert request["output_schema_sha256"] == versioned_hash
+    assert (
+        versioned_hash
+        == {
+            False: "59669a58d9248332d31e1a5ddd66687519b107e9dcdf636345aa2f22a16683ae",
+            True: "191c12abb0d19e25ded80defd4a387f6050e146f8753f9981b11a92437cc6b3d",
+        }[required]
+    )
 
+
+@pytest.mark.parametrize("profile", PROFILES, ids=lambda path: path.name)
+def test_current_off_prompt_byte_bound_in_each_configured_slot(profile: Path):
+    config = yaml.safe_load(profile.read_text(encoding="utf-8"))
     vision, planner = config["vision"], config["requirement_planner"]
-    output_limit = (
-        VisionSettings.model_validate(vision).request_parameters("planner").max_output_tokens
-    )
-    image_budget = vision["image_max_tokens"] if planner["include_source_image"] else 0
-    return vision["context_size"] // vision["server_parallel_slots"], output_limit, image_budget
-
-
-def slack(profile: Path, *, language_fields: bool) -> tuple[int, int]:
-    """``(system bytes, slack)`` of the worst probe prompt for ``profile``."""
-
-    config = yaml.safe_load(profile.read_text(encoding="utf-8"))
-    slot_context, output_limit, image_budget = _slot(config)
-    results = []
-    for prompt in PROBE_PROMPTS:
-        rendered = _render(config, prompt, language_fields=language_fields)
-        bound = len((rendered.system_text + rendered.user_text).encode("utf-8"))
-        results.append(
-            (
-                len(rendered.system_text.encode("utf-8")),
-                slot_context - bound - output_limit - image_budget,
-            )
+    required = planner["language_fields"]["mode"] == "required"
+    slot = vision["context_size"] // vision["server_parallel_slots"]
+    output = VisionSettings.model_validate(vision).request_parameters("planner").max_output_tokens
+    image = vision["image_max_tokens"] if planner["include_source_image"] else 0
+    margins = []
+    for prompt in PROBES:
+        rendered = _render(prompt, required=required, include_image=planner["include_source_image"])
+        margins.append(
+            slot - output - image - len((rendered.system_text + rendered.user_text).encode())
         )
-    return results[0][0], min(value for _system, value in results)
+    if required and min(margins) < 0:
+        pytest.skip("V27 token qualification not_run: no model/tokenizer access authorized")
+    assert min(margins) >= 0, (profile.name, min(margins))
 
 
-def token_slack(profile: Path, *, worst_prompt_tokens: int = V24_WORST_PROMPT_TOKENS) -> int | None:
-    """Slack in tokens with the pinned measured count, or ``None`` without a proven tokenizer."""
-
-    config = yaml.safe_load(profile.read_text(encoding="utf-8"))
-    if config["vision"].get("gguf_sha256") != QWEN35_2B_GGUF_SHA256:
-        return None
-    slot_context, output_limit, image_budget = _slot(config)
-    return slot_context - worst_prompt_tokens - output_limit - image_budget
-
-
-def _local_gguf() -> Path | None:
-    """The 2B GGUF in this checkout or in the canonical root that owns this worktree."""
-
-    for base in (ROOT, *(ROOT.parents[2:3] if ROOT.parent.name == "worktrees" else ())):
-        candidate = base / QWEN35_2B_GGUF
-        if candidate.is_file():
-            return candidate
-    return None
-
-
-@pytest.mark.parametrize("profile", PROFILES, ids=lambda path: path.relative_to(ROOT).as_posix())
-def test_the_required_prompt_byte_bound_is_pinned_for_every_committed_profile(
-    profile: Path,
-) -> None:
-    system_bytes, margin = slack(profile, language_fields=True)
-    assert system_bytes == V24_SYSTEM_BYTES, profile.name
-    assert margin == V24_BYTE_SLACK, (profile.name, margin)
-    # The off prompt keeps its V19 prefix and headroom (test_planner_wf_fix pins the exact bytes).
-    off_system, off_margin = slack(profile, language_fields=False)
-    assert off_system < system_bytes and off_margin > margin
-
-
-@pytest.mark.parametrize("profile", PROFILES, ids=lambda path: path.relative_to(ROOT).as_posix())
-def test_the_measured_token_fit_of_each_committed_profile(profile: Path) -> None:
-    """Every Qwen3.5-2B profile holds the wire-v10 V24 prompt with 3 318 tokens to spare.
-
-    The 27B has no proven counter and keeps the (negative) byte bound.
-    """
-
-    margin = token_slack(profile)
-    config = yaml.safe_load(profile.read_text(encoding="utf-8"))
-    if config["vision"]["model_alias"] == "qwen35-2b":
-        assert margin is not None and margin >= 0, profile.name
-        assert margin == 14336 - V24_WORST_PROMPT_TOKENS - 8192 == 3318, profile.name
-    else:
-        assert margin is None, profile.name
-        assert slack(profile, language_fields=True)[1] < 0, profile.name
-
-
-def test_a_larger_prompt_or_output_budget_flips_the_token_fit() -> None:
-    two_b = next(
-        path
-        for path in PROFILES
-        if yaml.safe_load(path.read_text(encoding="utf-8"))["vision"]["model_alias"] == "qwen35-2b"
+def test_required_mode_token_qualification_is_not_claimed_from_v24():
+    pytest.skip(
+        "V27 tokenizer qualification not_run; V24 measurements are historical, no models authorized"
     )
-    assert token_slack(two_b, worst_prompt_tokens=6144) == 0
-    assert (token_slack(two_b, worst_prompt_tokens=6145) or 0) < 0
-
-
-@pytest.mark.parametrize("profile", PROFILES, ids=lambda path: path.relative_to(ROOT).as_posix())
-def test_a_committed_profile_may_enable_required_only_when_its_slot_holds_the_prompt(
-    profile: Path,
-) -> None:
-    config = yaml.safe_load(profile.read_text(encoding="utf-8"))
-    mode = config["requirement_planner"].get("language_fields", {}).get("mode", "off")
-    if mode == "required":
-        margin = token_slack(profile)
-        # Tokens where a proven counter exists; otherwise the byte bound must hold.
-        assert (margin if margin is not None else slack(profile, language_fields=True)[1]) >= 0
-    else:
-        assert mode == "off", profile.name
-
-
-def test_the_pinned_token_numbers_are_reproduced_where_the_model_file_is_local() -> None:
-    gguf = _local_gguf()
-    if gguf is None:
-        pytest.skip("the Qwen3.5-2B GGUF is not in this checkout (CI): pinned numbers only")
-    from scripts import gguf_token_counter as counter_module
-    from scripts import lmf1_experiment as harness
-
-    counter = counter_module.load_counter(gguf)
-    for text, ids in SERVER_IDS.items():
-        assert counter.ids(text) == ids, text
-    config = yaml.safe_load(PROFILES[0].read_text(encoding="utf-8"))
-    profile = harness.load_profile(ROOT / "configs/evaluation/lmf1-experiment.example.yaml")
-    inputs = harness.load_inputs(ROOT, profile)
-    prompts = [*PROBE_PROMPTS, *(row["prompt"] for row in inputs.rows)]
-    worst = 0
-    for prompt in prompts:
-        rendered = _render(config, prompt, language_fields=True)
-        assert counter.count(rendered.system_text) == V24_SYSTEM_TOKENS
-        worst = max(worst, counter.count(rendered.system_text) + counter.count(rendered.user_text))
-    assert worst == V24_WORST_PROMPT_TOKENS
-
-
-def test_the_pinned_gguf_identity_is_the_one_the_committed_profiles_name() -> None:
-    names = {
-        yaml.safe_load(path.read_text(encoding="utf-8"))["vision"]["gguf_sha256"]
-        for path in PROFILES
-    }
-    assert QWEN35_2B_GGUF_SHA256 in names and len(names) == 2

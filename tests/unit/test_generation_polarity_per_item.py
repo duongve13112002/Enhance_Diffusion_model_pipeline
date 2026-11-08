@@ -1,3 +1,5 @@
+# ruff: noqa: RUF001
+# Exact multilingual and confusable fixture text is intentional.
 """Per-item polarity admission of generation keywords (T-LANG-MODEL-FIRST G5e, PM decision 591).
 
 Invariant: a requirement earns non-removal authority only from the planner ITEM that covers it,
@@ -59,18 +61,22 @@ def _ledger(text: str, entries: Sequence[Entry]) -> tuple[PromptEnvelope, Requir
         raw_content=text,
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
-    segments = planner_segments(envelope, max_atomic_excerpt_units=PLANNER.max_atomic_excerpt_units)
+    segments = planner_segments(envelope)
     requirements: list[dict[str, Any]] = []
     for kind, excerpt, polarity in entries:
         segment = next(item.index for item in segments if excerpt in item.text)
         entry: dict[str, Any] = {"segment": segment, "kind": kind, "excerpt": excerpt}
         if polarity == "negative":
-            entry |= {"polarity": "negative", "negation_quote": excerpt.split()[0]}
+            entry |= {"polarity": "negative", "negation_quote": excerpt}
         elif polarity is not None:
             entry["polarity"] = polarity
         requirements.append(entry)
     payload = RequirementPlannerPayload.model_validate(
-        {"contract_version": "3", "requirements": with_fields(requirements)}
+        {
+            "contract_version": "3",
+            "coverage_complete": True,
+            "requirements": with_fields(requirements),
+        }
     )
     ledger = ledger_from_planner_payload(
         edit_instruction=False,
@@ -80,9 +86,6 @@ def _ledger(text: str, entries: Sequence[Entry]) -> tuple[PromptEnvelope, Requir
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="planner-double",
         attempts=(),
-        max_atomic_excerpt_units=ATOMIC_LIMIT,
-        min_blocking_uncovered_run_units=PLANNER.min_blocking_uncovered_run_units,
-        max_uncovered_unit_fraction=PLANNER.max_uncovered_unit_fraction,
         order_verdicts=None,
     )
     return envelope, carry(ledger, payload, envelope)
@@ -130,12 +133,12 @@ MIXED = [
         "không mũ",
         "cái đèn",
     ),
-    ("zh", "黑猫没有狗灯", "黑猫，没有狗，灯", "黑猫", "没有狗", "灯"),  # noqa: RUF001
+    ("zh", "黑猫没有狗灯", "黑猫，没有狗，灯", "黑猫", "没有狗", "灯"),
     (
         "tr",
-        "Sarı bir köpek kedi yok lamba",  # noqa: RUF001
-        "Sarı bir köpek, kedi yok, lamba",  # noqa: RUF001
-        "Sarı bir köpek",  # noqa: RUF001
+        "Sarı bir köpek kedi yok lamba",
+        "Sarı bir köpek, kedi yok, lamba",
+        "Sarı bir köpek",
         "kedi yok",
         "lamba",
     ),
@@ -248,12 +251,12 @@ def test_an_affirmative_item_that_carries_a_reason_is_not_affirmative_enough() -
     assert not decided["A cat"][0] and decided["a lamp"][0]
 
 
-def test_two_items_overlapping_one_entity_need_both_affirmative() -> None:
+def test_overlapping_item_does_not_change_model_affirmative_entity() -> None:
     envelope, ledger = _ledger(
         "A cat on a mat, no hat",
         [("entity", "A cat on a mat", None), ("negative", "no hat", None)],
     )
-    # Stretch the negative item over the entity's span: the entity is then denied by an overlap.
+    # Forged overlap cannot replace that entity's own model reading.
     record = ledger.language_fields
     assert record is not None
     item = record.items[1].model_copy(update={"start": 0})
@@ -261,7 +264,8 @@ def test_two_items_overlapping_one_entity_need_both_affirmative() -> None:
         update={"language_fields": record.model_copy(update={"items": (record.items[0], item)})}
     )
     decided = _decided(envelope, stretched)
-    assert not decided["A cat on a mat"][0]
+    assert decided["A cat on a mat"][0]
+    assert _requested(envelope, stretched) == []  # the negative's own binding is now missing
 
 
 def test_mode_off_or_no_record_admits_nothing_and_is_reported() -> None:
@@ -282,7 +286,7 @@ def test_mode_off_or_no_record_admits_nothing_and_is_reported() -> None:
         max_keywords=4,
     )
     assert extraction.candidates == ()
-    assert {item.reason for item in extraction.excluded} == {"negation_scope_unproven"}
+    assert extraction.failure == "negation_scope_unproven"
 
 
 # Property: admission iff the item conditions and ``affirmed`` all hold (a hand-built record, no

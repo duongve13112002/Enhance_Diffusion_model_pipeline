@@ -204,7 +204,7 @@ def test_a_primary_arm_attempt_is_the_first_one_and_has_no_standing_ledger() -> 
 
     original = envelope_of("A red fox with exactly two tails and no hat.")
     payload = RequirementPlannerPayload.model_validate(json.loads(CATCH_ALL))
-    analysis = analyse_planner_reply(original, payload, max_atomic_excerpt_units=4)
+    analysis = analyse_planner_reply(original, payload)
     attempt = PlannerAttemptEvidence(
         provider_id="claude-api",
         model_id="claude-haiku-5-5",
@@ -219,7 +219,6 @@ def test_a_primary_arm_attempt_is_the_first_one_and_has_no_standing_ledger() -> 
         None,
         attempts=(attempt,),
         code="trusted_ledger_incomplete",
-        max_atomic_excerpt_units=4,
     )
     record = attribute_ledger(ledger, trusted=False).as_record()
     assert record["untrusted_reason"] == "planner_segment_not_atomic"

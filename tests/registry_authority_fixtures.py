@@ -82,7 +82,7 @@ def request_digest(request_bytes, source_bytes, reference_bytes=b""):
 
 
 def review_bundle(plan: ReviewedPlanReplay, context=None):
-    """Complete synthetic gate evidence; never a production approval."""
+    """Complete synthetic model declarations; never a production approval."""
     context = context or review_context()
     provenance = plan.provenance
     ledger = RequirementLedger.model_validate(
@@ -93,19 +93,22 @@ def review_bundle(plan: ReviewedPlanReplay, context=None):
             "original_prompt_sha256": provenance.prompt_sha256,
             "status": "complete",
             "coverage_verdict": "trusted",
+            "model_coverage_complete": True,
             "requirements": [
                 {
                     "id": item.id,
                     "kind": item.kind,
                     "text": item.text,
                     "depends_on": item.depends_on,
+                    "model_atomic": True,
                     "source": {
                         "prompt_id": "original_prompt",
                         "prompt_sha256": provenance.prompt_sha256,
                         "locator": "test-fixture",
                         "excerpt": item.source.span,
                         "excerpt_sha256": hashlib.sha256(item.source.span.encode()).hexdigest(),
-                        "extraction_method": "structured",
+                        "extraction_method": "local",
+                        "provider_id": "local",
                     },
                 }
                 for item in plan.plan.requirements

@@ -1,9 +1,7 @@
-"""R3-COUNT-READING: the bound ledger entities reach the count check (invariant I3).
+"""R3-COUNT-READING: model noun evidence reaches count verification.
 
-A COUNT text is read only when its counted noun phrase is the recorded text of the one ledger
-ENTITY the COUNT item is bound to by id; without a bound entity every form is unverifiable.
-These tests follow the entities from the trusted ledger through the verification request and
-the wire to the application's comparison.
+Explicit model participants and noun quotes travel from the trusted ledger to verification.
+Entity-label spelling never supplies a missing noun or overrides a checked model reading.
 """
 
 from __future__ import annotations
@@ -26,29 +24,37 @@ from tests.support.field_readings import fielded_ledger
 from tests.unit.generation_acceptance_doubles import generation_candidate
 from tests.unit.test_reviewed_ledger_simulation import _build, _envelope
 
-# The count span contains the entity span, so the ledger binds them structurally.
-BOUND = ("At least three horses.", 0, "horses", 0, "At least three horses")
-# The entity stands in another sentence and the count names no binding: it is unbound.
-UNBOUND = ("Horses. At least three horses.", 0, "Horses", 1, "At least three horses")
+# Explicit model participant declarations; source containment has no authority.
+BOUND = ("At least three horses.", 0, "horses", 0, "At least three horses", (0,))
+UNBOUND = ("Horses. At least three horses.", 0, "Horses", 1, "At least three horses", ())
 _MAX_RESPONSE_BYTES = 65_536
 _SATISFIED = "yes - clearly shown"
 # The planner's checked reading of "at least three" (labelled double; the words are never read).
-_AT_LEAST_THREE = CountReading("at_least", 3, None, "single", False)
+_AT_LEAST_THREE = CountReading("at_least", 3, None, "single", False, "horses")
 
 
-def _request(case: tuple[str, int, str, int, str] = BOUND):
-    prompt, entity_segment, entity, count_segment, count = case
+def _request(
+    case: tuple[str, int, str, int, str, tuple[int, ...]] = BOUND,
+    *,
+    reading: CountReading = _AT_LEAST_THREE,
+):
+    prompt, entity_segment, entity, count_segment, count, participants = case
     ledger = _build(
         _envelope(prompt),
         [
             {"segment": entity_segment, "kind": "entity", "excerpt": entity},
-            {"segment": count_segment, "kind": "count", "excerpt": count},
+            {
+                "segment": count_segment,
+                "kind": "count",
+                "excerpt": count,
+                "depends_on": list(participants),
+            },
         ],
     )
     return build_generation_verification_request(
         job_id="job-plumbing",
         candidate=generation_candidate(0),
-        ledger=fielded_ledger(ledger, overrides={count: _AT_LEAST_THREE}),
+        ledger=fielded_ledger(ledger, overrides={count: reading}),
         original_prompt=prompt,
         references=(),
         planner_provider_id="qwen",
@@ -98,11 +104,10 @@ def test_the_bound_entity_text_is_recorded_on_the_count_row() -> None:
     assert row.count_entities == ("horses",)
 
 
-def test_an_unbound_count_records_no_entity_and_stays_off_the_wire() -> None:
+def test_the_model_noun_is_carried_even_without_entity_participants() -> None:
     request = _request(UNBOUND)
-    assert _count_row(request).count_entities == ()
-    # The empty tuple is left off, so the request hash of an unbound count is unchanged.
-    assert "count_entities" not in _count_row(request).model_dump(mode="json")
+    assert _count_row(request).count_entities == ("horses",)
+    assert _count_row(request).model_dump(mode="json")["count_entities"] == ["horses"]
     assert "count_entities" in _count_row(_request()).model_dump(mode="json")
 
 
@@ -110,10 +115,14 @@ def test_binding_the_entity_changes_the_request_digest() -> None:
     assert _request().validation_context() != _request(UNBOUND).validation_context()
 
 
-def test_the_lenient_claim_lifts_only_for_a_bound_entity() -> None:
+def test_the_checked_model_noun_does_not_require_an_entity_label_match() -> None:
     assert _count_status(_request()) == "satisfied"
-    # I3: without the binding the strict rule applies, so "at least 3" with 5 shown demotes.
-    assert _count_status(_request(UNBOUND)) == "unverifiable"
+    assert _count_status(_request(UNBOUND)) == "satisfied"
+
+
+def test_a_missing_model_noun_cannot_be_recovered_from_an_entity_label() -> None:
+    missing = CountReading("at_least", 3, None, "single", False)
+    assert _count_status(_request(reading=missing)) == "unverifiable"
 
 
 def test_the_reply_cannot_lift_a_lenient_claim_it_does_not_match() -> None:
@@ -194,6 +203,6 @@ def test_the_assembly_applies_the_entities_it_is_given() -> None:
         count_entities={"req_b": ("mugs",)},
         count_readings=readings,
     )
-    assert plain["checks"][1]["status"] == "unverifiable"
+    assert plain["checks"][1]["status"] == "satisfied"
     assert bound["checks"][1]["status"] == "satisfied"
-    assert other["checks"][1]["status"] == "unverifiable"
+    assert other["checks"][1]["status"] == "satisfied"

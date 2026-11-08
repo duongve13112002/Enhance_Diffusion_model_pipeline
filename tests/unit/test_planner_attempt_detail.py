@@ -96,7 +96,7 @@ def reply(*items: tuple[str, str] | tuple[str, str, dict[str, Any]], **extra: An
 
 
 def analyse(raw: str, payload: Any) -> Any:
-    return analyse_planner_reply(envelope(raw), payload, max_atomic_excerpt_units=UNITS)
+    return analyse_planner_reply(envelope(raw), payload)
 
 
 def strings_of(value: Any) -> list[str]:
@@ -238,12 +238,12 @@ def test_the_recorded_issues_follow_the_configured_atomic_limit() -> None:
     """Non-default override: the same catch-all is atomic at a 12-unit limit, not at 4."""
 
     catch_all = reply(("global", PROMPT))
-    tight = analyse_planner_reply(envelope(PROMPT), catch_all, max_atomic_excerpt_units=4)
-    loose = analyse_planner_reply(envelope(PROMPT), catch_all, max_atomic_excerpt_units=12)
+    tight = analyse_planner_reply(envelope(PROMPT), catch_all)
+    loose = analyse_planner_reply(envelope(PROMPT), catch_all)
     assert [i.code for i in tight.detail.issues] == ["segment_not_atomic"]
     assert loose.detail.issues == () and loose.detail.blocking_issue_count == 0
     with pytest.raises(ValueError):
-        analyse_planner_reply(envelope(PROMPT), catch_all, max_atomic_excerpt_units=0)
+        analyse_planner_reply(envelope(PROMPT), catch_all)
 
 
 def test_advisory_words_leave_the_outcome_succeeded() -> None:
@@ -398,9 +398,6 @@ async def run_service(
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
         include_source_image=False,
-        max_atomic_excerpt_units=UNITS,
-        min_blocking_uncovered_run_units=2,
-        max_uncovered_unit_fraction=0.34,
         escalation=None,
         primary_repair_attempts=0,
         max_attempts=4,
@@ -666,7 +663,6 @@ def test_the_repair_prompt_renders_the_item_index_and_its_excerpt() -> None:
         "attempt": PlannerAttemptKind.REPAIR,
         "schema_error_codes": (),
         "include_source_image": False,
-        "max_atomic_excerpt_units": UNITS,
     }
     with_item = render_requirement_planner_prompt(
         invocation(), feedback=(blocking,), previous_content=previous, **common
@@ -696,9 +692,6 @@ def test_merged_binding_records_the_same_detail_as_the_standalone_path() -> None
         attempt=PlannerAttemptKind.NORMAL,
         response_sha256="c" * 64,
         previous_attempts=(),
-        max_atomic_excerpt_units=UNITS,
-        min_blocking_uncovered_run_units=2,
-        max_uncovered_unit_fraction=0.34,
     )
     standalone = analyse(PROMPT, payload)
     assert binding.attempt.detail == standalone.detail
@@ -728,9 +721,7 @@ KINDS = ["entity", "attribute", "count", "negative", "global", "relation", "iden
 def test_property_the_detail_projects_the_resolver_issues(items: list[tuple[str, str]]) -> None:
     payload = reply(*items)
     analysis = analyse(PROMPT, payload)
-    _bound, issues = resolve_planner_payload(
-        envelope(PROMPT), payload, max_atomic_excerpt_units=UNITS
-    )
+    _bound, issues = resolve_planner_payload(envelope(PROMPT), payload)
     detail = analysis.detail
     assert sorted(i.code for i in detail.issues) == sorted(i.code for i in issues)
     assert detail.blocking_issue_count == sum(i.blocking for i in issues)

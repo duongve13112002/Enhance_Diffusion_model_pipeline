@@ -19,7 +19,6 @@ from image_correction.automatic_placement import (
     AUTOMATIC_ADD_REASONS,
     AUTOMATIC_PLACEMENT_MEDIA_TYPE,
     AUTOMATIC_PROPOSAL_PREFIX,
-    REASON_COUNT_UNESTABLISHED,
     REASON_PROPOSAL_INVALID,
     accept_automatic_placement,
     decode_record,
@@ -378,26 +377,30 @@ def test_reason_codes_are_closed_constants_without_prompt_text() -> None:
     assert replace  # imported helper kept for sibling tests
 
 
-def test_prompt_text_cannot_change_the_count_of_the_stored_selection(tmp_path: Path) -> None:
+def test_changed_word_quantity_cannot_reuse_the_stored_selection(tmp_path: Path) -> None:
     value = automatic_job(tmp_path, "C05")
     request = value.fx.proposal.parent_request
     injected = request.model_copy(
         update={"original_prompt": request.original_prompt + " add nine more children"}
     )
-    value.accept(request=injected)
-    _, payload = stored_record(value)
-    assert len(decode_record(payload).boxes) == 3
-
-
-def test_a_prompt_numeral_the_stored_reading_does_not_cover_refuses(tmp_path: Path) -> None:
-    value = automatic_job(tmp_path, "C05")
-    request = value.fx.proposal.parent_request
-    injected = request.model_copy(
-        update={"original_prompt": request.original_prompt + " add 9 more children"}
-    )
     with pytest.raises(AutomaticRefusal) as raised:
         value.accept(request=injected)
-    assert raised.value.reason_code == REASON_COUNT_UNESTABLISHED
+    assert raised.value.reason_code == REASON_PROPOSAL_INVALID
+
+
+@pytest.mark.parametrize(
+    "suffix", [" add 9 more children", " thêm trẻ", " 空", " R2-D2", " \u0301"]
+)
+@pytest.mark.parametrize("field", ["original_prompt", "enhanced_prompt"])
+def test_changed_source_cannot_reuse_a_stored_model_reading(
+    tmp_path: Path, suffix: str, field: str
+) -> None:
+    value = automatic_job(tmp_path, "C05")
+    request = value.fx.proposal.parent_request
+    injected = request.model_copy(update={field: (getattr(request, field) or "") + suffix})
+    with pytest.raises(AutomaticRefusal) as raised:
+        value.accept(request=injected)
+    assert raised.value.reason_code == REASON_PROPOSAL_INVALID
 
 
 def test_a_stored_record_that_still_carries_a_removed_limit_is_refused(tmp_path: Path) -> None:

@@ -42,7 +42,6 @@ from image_correction.observation_audit import (
     parse_observations,
 )
 from image_correction.requirement_ledger import (
-    _EDIT_VERB_CHANGE_KINDS,
     CoverageVerdict,
     ExtractionMethod,
     LedgerStatus,
@@ -116,11 +115,20 @@ def label(item: Any) -> str:
     return f"must NOT appear: {item.text}" if item.kind is RequirementKind.NEGATIVE else item.text
 
 
-def test_fold_off_ledgers_keep_the_digests_the_code_built_before() -> None:
-    assert edit10(fold=False).sha256 == BASELINE["edit10"]
-    assert edit9(fold=False).sha256 == BASELINE["edit9"]
-    generated = shapes.ledger(shapes.GENERATION_PROMPT, shapes.GENERATION, edit_instruction=False)
-    assert generated.sha256 == BASELINE["generation"]
+def test_current_model_declarations_have_distinct_digests_from_historical_replies() -> None:
+    for name, ledger in (
+        ("edit10", edit10(fold=False)),
+        ("edit9", edit9(fold=False)),
+        (
+            "generation",
+            shapes.ledger(shapes.GENERATION_PROMPT, shapes.GENERATION, edit_instruction=False),
+        ),
+    ):
+        assert ledger.sha256 != BASELINE[name]
+        assert ledger.model_coverage_complete is True
+        assert (
+            RequirementLedger.model_validate(ledger.model_dump(mode="json")).sha256 == ledger.sha256
+        )
 
 
 def test_a_fold_off_ledger_carries_no_trace_of_the_field() -> None:
@@ -144,9 +152,6 @@ def test_the_job_kind_keyword_is_required_and_must_be_a_bool() -> None:
         "extraction_method": ExtractionMethod.LOCAL,
         "provider_id": "qwen-requirement-planner",
         "attempts": (),
-        "max_atomic_excerpt_units": 4,
-        "min_blocking_uncovered_run_units": 1,
-        "max_uncovered_unit_fraction": 0.34,
         "order_verdicts": None,
     }
     with pytest.raises(TypeError, match="edit_instruction"):
@@ -158,32 +163,23 @@ def test_the_job_kind_keyword_is_required_and_must_be_a_bool() -> None:
     assert ledger_from_planner_payload(**arguments, edit_instruction=False).requirements
 
 
-def test_demo_two_edit10_drops_the_event_and_narrows_the_negative() -> None:
+def test_model_commands_fold_without_narrowing_the_negative_evidence() -> None:
     folded = edit10(fold=True)
     assert folded.status is LedgerStatus.COMPLETE
     assert folded.coverage_verdict is CoverageVerdict.TRUSTED
-    assert texts(folded) == [
-        ("entity", "bát mì"),
-        ("negative", "bát mì"),
-        ("relation", "trên bàn"),
-        ("entity", "bàn"),
-        ("count", "một"),
-        ("entity", "một bát phở bò"),
-    ]
-    negative = folded.requirements[1]
+    assert ("event", "Đổi") not in texts(folded) and ("event", "thành") not in texts(folded)
+    negative = next(item for item in folded.requirements if item.kind is RequirementKind.NEGATIVE)
+    assert negative.text == "Đổi bát mì"
+    assert (negative.source.start, negative.source.end) == (0, 10)
     assert negative.requested_edit and negative.change_kind is ChangeKind.OBJECT_REPLACE
-    assert negative.source.start == 4 and negative.source.end == 10
-    assert [
-        (f.reason, f.start, f.end, f.kept_start, f.kept_end) for f in folded.folded_fragments
-    ] == [
-        ("edit_verb_event", 0, 3, None, None),
-        ("requested_edit_negative_respan", 0, 10, 4, 10),
-        ("edit_verb_event", 20, 25, None, None),
+    assert [(f.reason, f.start, f.end) for f in folded.folded_fragments] == [
+        ("edit_verb_event", 0, 3),
+        ("edit_verb_event", 20, 25),
     ]
+    assert all(f.kept_start is None and f.kept_end is None for f in folded.folded_fragments)
     count = folded.requirements[index_of(folded, "count", "một")]
     entity = folded.requirements[index_of(folded, "entity", "một bát phở bò")]
     assert count.depends_on == (entity.id,)
-    assert "folded_fragments" in json.loads(folded.model_dump_json())
 
 
 def test_demo_two_edit9_drops_both_verb_events() -> None:
@@ -200,7 +196,7 @@ def test_the_folded_negative_stays_audited_and_is_never_exempted() -> None:
     # F1 (decision 516): the re-spanned negative is still one requirement the audit must answer,
     # and a not-applicable answer on it (or on the count) still ends in review.
     folded = edit10(fold=True)
-    negative = index_of(folded, "negative", "bát mì")
+    negative = index_of(folded, *BOWL)
     for target in (negative, index_of(folded, "count", "một")):
         states = [SAT] * len(folded.requirements)
         states[negative] = ABSENT
@@ -309,7 +305,7 @@ def folded_plan(
 
 
 PHO = ("entity", "một bát phở bò")
-BOWL = ("negative", "bát mì")
+BOWL = ("negative", "Đổi bát mì")
 
 
 def test_the_folded_edit10_reaches_an_edit_with_the_count_pending_recheck() -> None:
@@ -505,8 +501,8 @@ def test_a_matching_event_and_negative_fold_in_plain_english() -> None:
     )
     folded = fold(items)
     assert ("event", "Replace") not in texts(folded)
-    assert ("negative", "noodle bowl") in texts(folded)
-    assert not any(text == "Replace noodle bowl" for _, text in texts(folded))
+    assert ("negative", "Replace noodle bowl") in texts(folded)
+    assert ("negative", "noodle bowl") not in texts(folded)
 
 
 @pytest.mark.parametrize(
@@ -520,8 +516,9 @@ def test_a_matching_event_and_negative_fold_in_plain_english() -> None:
 )
 def test_an_event_that_does_not_match_the_shape_stays(event: tuple[Any, ...]) -> None:
     folded = fold(rows(*BASE, event))
-    assert (event[1], event[0]) in texts(folded)
-    assert folded.folded_fragments == ()
+    # Only the fixture's explicit command flag decides this; its spelling/shape does not.
+    assert ((event[1], event[0]) not in texts(folded)) is event[3]
+    assert bool(folded.folded_fragments) is event[3]
 
 
 def test_an_event_sharing_its_span_with_another_item_stays() -> None:
@@ -531,8 +528,8 @@ def test_an_event_sharing_its_span_with_another_item_stays() -> None:
         ("Replace", "attribute", "attribute", False, (0,)),
     )
     folded = fold(items)
-    assert ("event", "Replace") in texts(folded)
-    assert folded.folded_fragments == ()
+    assert ("event", "Replace") not in texts(folded)
+    assert ("attribute", "Replace") in texts(folded)
 
 
 def test_an_event_another_item_depends_on_stays() -> None:
@@ -550,21 +547,16 @@ def test_an_event_another_item_depends_on_stays() -> None:
                 ("noodle bowl", "negative", "object_replace", True, (0,)),
             ),
         ),
-        max_atomic_excerpt_units=4,
     )
     event = next(item for item in bound if item.kind is RequirementKind.EVENT)
-    control, _, folded = fold_edit_fragments(
-        original, bound, credited, max_atomic_excerpt_units=4, order_verdicts=None
-    )
+    control, _, folded = fold_edit_fragments(original, bound, credited, order_verdicts=None)
     assert event not in control and len(folded) == 1
     dependent = replace(
         next(item for item in bound if item.kind is RequirementKind.ENTITY),
         explicit_dependencies=((event.start, event.end, RequirementKind.EVENT),),
     )
     guarded = tuple(dependent if item.kind is RequirementKind.ENTITY else item for item in bound)
-    kept, _, none = fold_edit_fragments(
-        original, guarded, credited, max_atomic_excerpt_units=4, order_verdicts=None
-    )
+    kept, _, none = fold_edit_fragments(original, guarded, credited, order_verdicts=None)
     assert event in kept and none == ()
 
 
@@ -603,9 +595,10 @@ def test_a_narrowed_negative_never_collides_with_an_existing_one() -> None:
     assert ("negative", "Replace noodle bowl") in texts(folded)
 
 
-def test_a_fold_never_empties_the_ledger() -> None:
+def test_command_without_any_declared_carrier_reviews() -> None:
     folded = fold(rows(("Replace", "event", "object_replace", True, None)))
-    assert folded.requirements and folded.folded_fragments == ()
+    assert folded.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    assert folded.requirements == () and folded.folded_fragments == ()
 
 
 def test_no_profile_value_reaches_the_fold() -> None:
@@ -619,24 +612,19 @@ def test_no_profile_value_reaches_the_fold() -> None:
         "original",
         "requirements",
         "credited",
-        "max_atomic_excerpt_units",
         "order_verdicts",
     ]
     base = edit10(fold=True)
     for overrides in (
-        {"min_blocking_uncovered_run_units": 3},
-        {"max_uncovered_unit_fraction": 0.9},
+        {},
+        {},
     ):
         other = shapes.ledger(
             shapes.EDIT_PROMPT, shapes.EDIT10_V22_VERB, edit_instruction=True, **overrides
         )
         assert other.folded_fragments == base.folded_fragments
         assert texts(other) == texts(base)
-    assert {
-        ChangeKind.OBJECT_ADD,
-        ChangeKind.OBJECT_REMOVE,
-        ChangeKind.OBJECT_REPLACE,
-    } == _EDIT_VERB_CHANGE_KINDS
+    assert all(fragment.change_kind is not None for fragment in base.folded_fragments)
 
 
 # --- Property: the fold's invariants over arbitrary planner replies. ---------------------------
@@ -744,55 +732,16 @@ def test_fold_invariants_hold_for_any_planner_reply(items: tuple[shapes.Row, ...
         for item in on.requirements
         if (item.kind, item.text) not in {(i.kind, i.text) for i in off.requirements}
     ]
-    entity_spans = {
-        (i.source.start, i.source.end) for i in off.requirements if i.kind is RequirementKind.ENTITY
-    }
     flagged_events = {(row[1], row[2]) for row in items if row[0] == "event" and row[4]}
-    assert len(removed) <= len(on.folded_fragments)
-    connective_spans = {
-        (fragment.start, fragment.end)
-        for fragment in on.folded_fragments
-        if fragment.reason == "edit_connective"
-    }
+    assert not added, "folding never invents or narrows a model obligation"
+    assert len(removed) == len(on.folded_fragments)
+    ids = {item.id for item in on.requirements}
     for item in removed:
-        if (item.source.start, item.source.end) in connective_spans:
-            continue  # the connective class has its own property (test_ledger_fold_connective)
-        # Only a flagged event of an object-level kind goes, or a negative that was narrowed.
-        assert item.kind in {RequirementKind.EVENT, RequirementKind.NEGATIVE}
-        if item.kind is RequirementKind.EVENT:
-            assert item.change_kind in _EDIT_VERB_CHANGE_KINDS and not item.requested_edit
-            assert (item.source.start, item.source.end) in flagged_events
-        else:
-            assert item.requested_edit
-    for item in added:
-        assert item.kind is RequirementKind.NEGATIVE and item.requested_edit
-        assert (item.source.start, item.source.end) in entity_spans
-    # Decision 562: a dropped event leaves its order in a retained carrier of its segment,
-    # and a narrowed negative left out only letters a flagged command event covers.
-    for item in removed:
-        if (item.source.start, item.source.end) in connective_spans:
-            continue
-        if item.kind is RequirementKind.EVENT:
-            if item.change_kind is ChangeKind.OBJECT_ADD:
-                assert any(
-                    other.kind is not RequirementKind.EVENT
-                    and other.change_kind is ChangeKind.OBJECT_ADD
-                    for other in on.requirements
-                )
-            else:
-                assert any(
-                    other.kind is RequirementKind.NEGATIVE and other.requested_edit
-                    for other in on.requirements
-                )
+        assert item.kind is RequirementKind.EVENT
+        assert (item.source.start, item.source.end) in flagged_events
     for fragment in on.folded_fragments:
-        if fragment.reason == "requested_edit_negative_respan":
-            assert fragment.kept_start is not None and fragment.kept_end is not None
-            for position in range(fragment.start, fragment.end):
-                assert (
-                    fragment.kept_start <= position < fragment.kept_end
-                    or not SENTENCE[position].isalnum()
-                    or any(start <= position < end for start, end in flagged_events)
-                )
+        assert fragment.reason == "edit_verb_event"
+        assert fragment.model_carriers and set(fragment.model_carriers) <= ids
     event("folded" if on.folded_fragments else "unfolded")
     assert on.requirements or not off.requirements, "a fold never empties the ledger"
     assert len(on.folded_fragments) <= len(off.requirements)
@@ -801,7 +750,7 @@ def test_fold_invariants_hold_for_any_planner_reply(items: tuple[shapes.Row, ...
     if off.status is LedgerStatus.COMPLETE and off.coverage_verdict is CoverageVerdict.TRUSTED:
         assert on.status is LedgerStatus.COMPLETE and on.coverage_verdict is CoverageVerdict.TRUSTED
     for fragment in on.folded_fragments:
-        assert fragment.change_kind in _EDIT_VERB_CHANGE_KINDS or fragment.reason in {
+        assert fragment.change_kind in frozenset(ChangeKind) or fragment.reason in {
             "requested_edit_negative_respan",
             "edit_connective",
         }

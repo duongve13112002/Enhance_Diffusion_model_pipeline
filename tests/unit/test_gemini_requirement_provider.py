@@ -58,7 +58,6 @@ async def test_planner_wrapper_drains_settlement_before_repeated_cancellation(
         attempt=PlannerAttemptKind.FALLBACK,
         previous_content=None,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
     task = asyncio.create_task(
         provider.complete(
@@ -106,7 +105,6 @@ async def test_gemini_fallback_claims_and_settles_shared_planner_ledger(
         attempt=PlannerAttemptKind.FALLBACK,
         previous_content=None,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
 
     result = await provider.complete(
@@ -154,7 +152,6 @@ async def test_gemini_planner_failure_is_settled_without_a_second_transport(
         attempt=PlannerAttemptKind.FALLBACK,
         previous_content=None,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
 
     with pytest.raises(PlannerProviderError) as captured:
@@ -201,7 +198,6 @@ async def test_gemini_planner_retries_only_explicit_safe_provider_failures(
         attempt=PlannerAttemptKind.FALLBACK,
         previous_content=None,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
 
     result = await provider.complete(
@@ -253,7 +249,6 @@ async def test_gemini_planner_does_not_retry_ambiguous_deadline(
         attempt=PlannerAttemptKind.FALLBACK,
         previous_content=None,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
 
     with pytest.raises(PlannerProviderError):
@@ -304,7 +299,6 @@ async def test_gemini_planner_ignores_retry_safe_flag_for_provider_failure(
         attempt=PlannerAttemptKind.FALLBACK,
         previous_content=None,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
 
     with pytest.raises(PlannerProviderError) as captured:
@@ -346,7 +340,6 @@ async def test_gemini_accounting_adapter_rejects_non_fallback_attempt(
         attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
 
     with pytest.raises(ValueError, match="fallback"):
@@ -405,7 +398,6 @@ async def test_gemini_ledger_settlement_is_bounded_by_absolute_deadline() -> Non
         attempt=PlannerAttemptKind.FALLBACK,
         previous_content=None,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
     loop = asyncio.get_running_loop()
 

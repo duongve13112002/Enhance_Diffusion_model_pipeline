@@ -64,7 +64,6 @@ from image_correction.deliverable_label import (
 from image_correction.requirement_ledger import (
     CoverageVerdict,
     PlannerClarification,
-    build_structured_requirement_ledger,
 )
 from image_correction.requirement_planner import (
     PlannerServiceDecision,
@@ -73,6 +72,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningResult,
 )
 from tests.config_factories import make_requirement_planner_service
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 
 State = CorrectionJobState
 QUESTION = "Where should it go?"
@@ -94,9 +94,7 @@ class ClarifyingPlanner(RequirementPlannerService):
     untrusted: ClassVar[bool] = False
 
     async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
-        ledger = build_structured_requirement_ledger(
-            invocation.original_prompt, max_atomic_excerpt_units=4
-        )
+        ledger = annotated_model_ledger(invocation.original_prompt)
         update: dict[str, Any] = {"clarification": type(self).clarification}
         if type(self).untrusted:
             update["coverage_verdict"] = CoverageVerdict.NEEDS_REVIEW
@@ -124,9 +122,6 @@ def gate(
         planner_class,
         qwen=UnusedQwenProvider(),
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=4,
     )

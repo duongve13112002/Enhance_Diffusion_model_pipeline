@@ -37,7 +37,6 @@ from tests.unit.merged_vlm_service_doubles import (
     EDIT_PROMPT,
     FAST,
     GEN_PROMPT,
-    PLANNING,
     TAG_PROMPT,
     TransportDouble,
     fast_planning,
@@ -192,9 +191,7 @@ def test_a_plan_the_planner_model_refuses_keeps_its_fixed_schema_codes_as_eviden
 
 
 def test_structured_trusted_shortcut_discards_model_plan_and_preserves_trusted_ledger() -> None:
-    standing = build_structured_requirement_ledger(
-        tags(), None, max_atomic_excerpt_units=PLANNING.max_atomic_excerpt_units
-    )
+    standing = build_structured_requirement_ledger(tags(), None)
     assert standing.status is LedgerStatus.COMPLETE
     transport = TransportDouble(default=MergedVlmDouble.malformed(GOLD, "plan_unexpected"))
     service = service_for(transport, planning=fast_planning(), **FAST)
@@ -317,9 +314,6 @@ def test_plan_authority_is_strictly_gated_by_the_trusted_predicate(
         attempt=PlannerAttemptKind.NORMAL,
         response_sha256="0" * 64,
         previous_attempts=(),
-        max_atomic_excerpt_units=PLANNING.max_atomic_excerpt_units,
-        min_blocking_uncovered_run_units=PLANNING.min_blocking_uncovered_run_units,
-        max_uncovered_unit_fraction=PLANNING.max_uncovered_unit_fraction,
         order_check=None,
     )
 

@@ -35,7 +35,6 @@ from image_correction.reader_judges import READER_REQUEST_ALLOW_CLOUD
 from image_correction.requirement_ledger import (
     LanguageImageRecord,
     LanguageItemRecord,
-    build_structured_requirement_ledger,
 )
 from image_correction.requirement_planner import (
     PlannerImage,
@@ -46,6 +45,7 @@ from image_correction.requirement_planner import (
 )
 from image_correction.vlm_prompts import ImageManifestEntry
 from tests.config_factories import make_requirement_planner_service
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.model_text import labelled_image_answers
 from tests.unit.test_correction_gate import (
     PROMPT,
@@ -112,9 +112,7 @@ class StatingPlanner(RequirementPlannerService):
     async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
         for _ in range(type(self).attempts):
             # A planner repair is more than one attempt inside this one call.
-            ledger = build_structured_requirement_ledger(
-                invocation.original_prompt, max_atomic_excerpt_units=4
-            )
+            ledger = annotated_model_ledger(invocation.original_prompt)
         record = BASE_LEDGER.language_fields
         assert record is not None
         items = tuple(
@@ -154,9 +152,6 @@ def gate(
         ),
         qwen=UnusedQwenProvider(),
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=4,
     )

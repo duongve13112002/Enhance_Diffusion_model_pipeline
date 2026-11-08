@@ -256,9 +256,6 @@ async def test_each_binding_failure_reaches_bounded_repair_without_rewriting(
         fallback=None,
         fallback_enabled=False,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=4,
     ).plan(invocation(raw="red cup table"))
@@ -284,9 +281,6 @@ async def test_precise_schema_repair_can_return_a_complete_legacy_payload() -> N
         fallback=None,
         fallback_enabled=False,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=4,
     ).plan(invocation())
@@ -307,9 +301,6 @@ async def test_precise_schema_repair_can_return_a_complete_v3_payload() -> None:
         fallback=None,
         fallback_enabled=False,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=4,
     ).plan(invocation(raw="red cup table"))
@@ -332,7 +323,6 @@ def test_repair_schema_feedback_rejects_arbitrary_or_unbounded_labels(
             previous_content="{}",
             schema_error_codes=cast(tuple[PlannerSchemaCode, ...], codes),
             include_source_image=False,
-            max_atomic_excerpt_units=4,
         )
 
 
@@ -345,14 +335,12 @@ def test_schema_feedback_is_only_admissible_on_repair_and_prompt_states_omission
             previous_content=None,
             schema_error_codes=("binding_kind",),
             include_source_image=False,
-            max_atomic_excerpt_units=4,
         )
     rendered = render_requirement_planner_prompt(
         work,
         attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
     )
     assert "Entity and global items must omit depends_on entirely, even an empty array" in (
         rendered.system_text

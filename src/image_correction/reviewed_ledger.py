@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -15,28 +14,19 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from image_correction.audit_plan import AuditPlan, EditOperationKind, RequirementKind
 from image_correction.config import RequirementPlannerSettings
 from image_correction.contracts import CorrectionPolicy, RegistryId, Sha256Digest
-from image_correction.json_depth import decode_string_token, require_json_depth
 from image_correction.language_fields import (
     AuthorityDecision,
     AuthorityScope,
     attach_language_record,
+    ledger_requirement_decisions,
     ledger_segment_decisions,
     refuse_ignored_fields,
     requirement_segments,
 )
+from image_correction.polarity_authority import model_negative_scope
 from image_correction.production_prompt_formats import build_verified_prompt_envelope
-from image_correction.prompt_segments import (
-    _JSON_SCALAR,
-    _XML_ATTRIBUTE,
-    _XML_TOKEN,
-    DECLARED_KIND_KEYS,
-    PromptSegment,
-    PromptSegmentationError,
-    excerpt_units,
-    locate_excerpt,
-    segment_prompt,
-)
-from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, PromptRole, TagToken
+from image_correction.prompt_segments import locate_excerpt, segment_prompt
+from image_correction.prompts import ParseStatus, PromptEnvelope, PromptRole
 from image_correction.requirement_ledger import (
     LEDGER_CONTRACT_VERSION,
     LOCAL_PLANNER_PROVIDER_ID,
@@ -55,58 +45,6 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.vlm_provider_ids import same_stored_identity
 
-# Safety-bound character-class rule (T-LANG-MODEL-FIRST, decisions 576 and 588). A structure
-# name is folded and compared only after every character passed this rule: a control other than
-# the four whitespace characters, a format or bidi character, a private-use code point, an
-# unassigned one or a surrogate gives no proof and refuses the ledger. The rule names Unicode
-# general categories, never a script or a word, so every script passes. Whether a segment is
-# affirmative is no longer read from words here: it comes from the model's checked language
-# fields and a second reader (`reviewed_segment_decisions`).
-_REFUSED_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cn", "Cs"})
-_VIEW_WHITESPACE = frozenset(" \t\n\r")
-# Protocol-bound: the prose locator of `prompt_segments` (`sentence[N]`).
-_SENTENCE_LOCATOR = re.compile(r"sentence\[[0-9]+\]")
-# Protocol-bound: the member or attribute name that the structured-prompt protocol reads
-# as an explicit requirement-kind declaration (`prompt_segments`). Any name whose
-# recognition view reads as it, or whose view cannot be built, is a declaration here.
-_DECLARATION_NAME = "kind"
-# Protocol-bound: the JSON value-text member that a `kind` declaration binds, and the
-# segmenter's JSON whitespace set and nesting bound, mirrored so the structural view
-# walks exactly the segmenter's tokens.
-_DECLARED_TEXT_MEMBER = "text"
-_JSON_SPACE = frozenset(" \t\r\n")
-_JSON_MAX_DEPTH = 256
-_JSON_DECODER = json.JSONDecoder()
-# Fixed refusal: a structured prompt whose structure cannot be derived strictly.
-_STRUCTURE_UNPARSED = "ledger_structure_unparsed"
-# Protocol-bound: the one XML declaration form exempted, and only at offset 0 (the XML
-# 1.0 `XMLDecl` restricted to version 1.0, an optional UTF-8 encoding in any letter case
-# and an optional standalone yes or no, in that order, either quote style). Any other
-# declaration, comment, processing instruction, DOCTYPE or CDATA section is markup the
-# proof does not read as one unit, so no leaf of such a prompt is proven.
-_XML_SPACE = r"[ \t\r\n]"
-_XML_EQ = rf"{_XML_SPACE}*={_XML_SPACE}*"
-_XML_DECLARATION = re.compile(
-    rf"<\?xml{_XML_SPACE}+version{_XML_EQ}(?:\"1\.0\"|'1\.0')"
-    rf"(?:{_XML_SPACE}+encoding{_XML_EQ}(?:\"(?i:utf-8)\"|'(?i:utf-8)'))?"
-    rf"(?:{_XML_SPACE}+standalone{_XML_EQ}(?:\"(?:yes|no)\"|'(?:yes|no)'))?"
-    rf"{_XML_SPACE}*\?>"
-)
-# Protocol-bound: JSON string escapes (RFC 8259) and XML references (XML 1.0).
-_JSON_SIMPLE_ESCAPES = {
-    '"': '"',
-    "\\": "\\",
-    "/": "/",
-    "b": "\b",
-    "f": "\f",
-    "n": "\n",
-    "r": "\r",
-    "t": "\t",
-}
-_JSON_HEX = re.compile(r"[0-9a-fA-F]{4}")
-_XML_REFERENCE = re.compile(r"&(?:#([0-9]+)|#x([0-9a-fA-F]+)|(amp|lt|gt|quot|apos));")
-_XML_NAMED = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'"}
-_XML_MAX_REFERENCE_DIGITS = 16
 # Protocol-bound: the planner implements one normal call and one bounded retry.
 _RETRY_FAILURES = frozenset(
     {
@@ -130,6 +68,12 @@ _QWEN_OUTPUT_FAILURES = frozenset(
 
 class ReviewedLedgerError(ValueError):
     """Fixed, redacted admission code; no proposed text is exposed."""
+
+
+def _view_character_allowed(character: str) -> bool:
+    """Shared transport guard for evidence text; no script or spelling classification."""
+
+    return character in " \t\r\n" or unicodedata.category(character) not in {"Cc", "Cf", "Cs"}
 
 
 class ReviewedLedgerProposal(BaseModel):
@@ -247,654 +191,6 @@ def request_prompt_envelopes(request: object) -> tuple[PromptEnvelope, PromptEnv
     return original, enhanced
 
 
-# A recognition view is the meaning of a segment as a reader sees it: the declared
-# format's string decoding, then NFKC, case folding and the closed character classes.
-# Every view character keeps the raw offsets of the characters it came from. The raw
-# prompt, its spans and the ledger IDs are never rewritten; the view only recognizes.
-_DecodedCharacters = list[tuple[str, int, int]]
-
-
-@dataclass(frozen=True, slots=True)
-class _View:
-    text: str
-    ranges: tuple[tuple[int, int], ...]
-
-
-def _inexact() -> ReviewedLedgerError:
-    return ReviewedLedgerError("ledger_recognition_unsupported")
-
-
-def _identity_characters(raw: str, start: int, end: int) -> _DecodedCharacters:
-    return [(raw[index], index, index + 1) for index in range(start, end)]
-
-
-def _decode_json(raw: str, start: int, end: int) -> _DecodedCharacters:
-    """Decode JSON string escapes exactly; anything else refuses (no proof)."""
-
-    characters: _DecodedCharacters = []
-    index = start
-    while index < end:
-        character = raw[index]
-        if character != "\\":
-            characters.append((character, index, index + 1))
-            index += 1
-            continue
-        if index + 1 >= end:
-            raise _inexact()
-        code = raw[index + 1]
-        if code in _JSON_SIMPLE_ESCAPES:
-            characters.append((_JSON_SIMPLE_ESCAPES[code], index, index + 2))
-            index += 2
-            continue
-        if code != "u" or index + 6 > end or _JSON_HEX.fullmatch(raw, index + 2, index + 6) is None:
-            raise _inexact()
-        value = int(raw[index + 2 : index + 6], 16)
-        if 0xD800 <= value <= 0xDBFF:
-            low = (
-                int(raw[index + 8 : index + 12], 16)
-                if index + 12 <= end
-                and raw[index + 6 : index + 8] == "\\u"
-                and _JSON_HEX.fullmatch(raw, index + 8, index + 12) is not None
-                else -1
-            )
-            if not 0xDC00 <= low <= 0xDFFF:
-                raise _inexact()
-            characters.append(
-                (chr(0x10000 + ((value - 0xD800) << 10) + (low - 0xDC00)), index, index + 12)
-            )
-            index += 12
-            continue
-        if 0xDC00 <= value <= 0xDFFF:
-            raise _inexact()
-        characters.append((chr(value), index, index + 6))
-        index += 6
-    return characters
-
-
-def _decode_xml(raw: str, start: int, end: int) -> _DecodedCharacters:
-    """Decode XML character and predefined entity references; `&` otherwise is literal."""
-
-    characters: _DecodedCharacters = []
-    index = start
-    while index < end:
-        character = raw[index]
-        match = _XML_REFERENCE.match(raw, index, end) if character == "&" else None
-        if match is None:
-            characters.append((character, index, index + 1))
-            index += 1
-            continue
-        if match.group(3) is not None:
-            decoded = _XML_NAMED[match.group(3)]
-        else:
-            digits, base = (
-                (match.group(1), 10) if match.group(1) is not None else (match.group(2), 16)
-            )
-            value = int(digits, base) if len(digits) <= _XML_MAX_REFERENCE_DIGITS else -1
-            if not (
-                value in (0x9, 0xA, 0xD)
-                or 0x20 <= value <= 0xD7FF
-                or 0xE000 <= value <= 0xFFFD
-                or 0x10000 <= value <= 0x10FFFF
-            ):
-                raise _inexact()
-            decoded = chr(value)
-        characters.append((decoded, index, match.end()))
-        index = match.end()
-    return characters
-
-
-def _fold(text: str) -> str:
-    """NFKC, case folding, NFKC. Nothing is removed."""
-
-    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
-
-
-def _view_character_allowed(character: str) -> bool:
-    return (
-        character in _VIEW_WHITESPACE or unicodedata.category(character) not in _REFUSED_CATEGORIES
-    )
-
-
-def _build_view(characters: Sequence[tuple[str, int, int]]) -> _View:
-    """Normalize decoded characters with an exact view-to-raw mapping, or refuse."""
-
-    chunks: list[list[tuple[str, int, int]]] = []
-    for item in characters:
-        # A combining mark folds together with its base; other starters stand alone.
-        if chunks and unicodedata.combining(item[0]):
-            chunks[-1].append(item)
-        else:
-            chunks.append([item])
-    pieces: list[str] = []
-    ranges: list[tuple[int, int]] = []
-    for chunk in chunks:
-        piece = _fold("".join(character for character, _, _ in chunk))
-        span = (min(start for _, start, _ in chunk), max(end for _, _, end in chunk))
-        pieces.append(piece)
-        ranges.extend([span] * len(piece))
-    text = "".join(pieces)
-    # A chunking that does not reproduce whole-text normalization is not an exact map.
-    if text != _fold("".join(character for character, _, _ in characters)):
-        raise _inexact()
-    # The allowlist applies to the whole view: anything else gives no proof.
-    if not all(_view_character_allowed(character) for character in text):
-        raise _inexact()
-    return _View(text, tuple(ranges))
-
-
-@dataclass(frozen=True, slots=True)
-class _Declaration:
-    """A requirement-kind declaration found on a structure path.
-
-    `kind` is the kind its value decodes to exactly (format decoding only), or None when
-    the value is not exactly a kind. `bound` is True only where the segmenter binds the
-    declaration to this very leaf.
-    """
-
-    kind: RequirementKind | None
-    bound: bool
-
-
-@dataclass(frozen=True, slots=True)
-class _PathLeaf:
-    """A structural leaf with every name and declaration on its root-to-leaf path."""
-
-    locator: str
-    start: int
-    end: int
-    names: tuple[str, ...]
-    declarations: tuple[_Declaration, ...]
-    # A leaf under a `kind` member, which the segmenter consumes when it binds it.
-    droppable: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class _TypedSegment:
-    """A planner segment, the segmenter's own declaration and the structure proof."""
-
-    segment: PromptSegment
-    declared: RequirementKind | None
-    structured: bool
-    # A declaration on the path (any ancestor, the segment itself or a `kind` member) says
-    # NEGATIVE or cannot be read: the prompt's own declared protocol denies the segment.
-    declared_denial: bool = False
-    # The segmenter's declaration was dropped because the value is longer than the atomic bound.
-    over_bound: bool = False
-
-
-def _structure_error() -> ReviewedLedgerError:
-    return ReviewedLedgerError(_STRUCTURE_UNPARSED)
-
-
-def _exact_kind(value: str) -> RequirementKind | None:
-    try:
-        return RequirementKind(value)
-    except ValueError:
-        return None
-
-
-def _declaration_like(name: str) -> bool:
-    """A name reads as the declaration name, or it cannot be proven not to.
-
-    The letters of its recognition view are compared, so case, compatibility forms,
-    spacing and punctuation (`KIND`, `kind `, `_kind`, `@kind`) are declarations too.
-    """
-
-    try:
-        view = _build_view(_identity_characters(name, 0, len(name)))
-    except ReviewedLedgerError:
-        return True
-    return "".join(character for character in view.text if character.isalpha()) == (
-        _DECLARATION_NAME
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class _JsonNode:
-    """A JSON value with exact raw offsets (string content, scalar token or container)."""
-
-    start: int
-    end: int
-    value: str | None
-    string: bool = False
-    members: tuple[tuple[str, _JsonNode], ...] | None = None
-    items: tuple[_JsonNode, ...] | None = None
-    # The members of an object whose names are declarations (see `_declaration_like`).
-    declarations: tuple[tuple[str, _JsonNode], ...] = ()
-
-
-def _json_tree(raw: str) -> _JsonNode:
-    """Re-walk a strictly parsed JSON prompt over the segmenter's own token rules."""
-    try:
-        require_json_depth(raw, max_depth=_JSON_MAX_DEPTH)
-    except ValueError:
-        raise _structure_error() from None
-
-    def skip(index: int) -> int:
-        while index < len(raw) and raw[index] in _JSON_SPACE:
-            index += 1
-        return index
-
-    def string(index: int) -> tuple[str, int]:
-        value, end = decode_string_token(_JSON_DECODER, raw, index)
-        if not isinstance(value, str):
-            raise _structure_error()
-        # Names and declarations use the recognition view's own JSON decoding.
-        if "".join(item[0] for item in _decode_json(raw, index + 1, end - 1)) != value:
-            raise _inexact()
-        return value, end
-
-    def node(index: int, depth: int) -> tuple[_JsonNode, int]:
-        if depth > _JSON_MAX_DEPTH:
-            raise _structure_error()
-        index = skip(index)
-        start = index
-        character = raw[index]
-        if character == "{":
-            members: list[tuple[str, _JsonNode]] = []
-            index = skip(index + 1)
-            if raw[index] != "}":
-                while True:
-                    if raw[index] != '"':
-                        raise _structure_error()
-                    name, index = string(index)
-                    index = skip(index)
-                    if raw[index] != ":":
-                        raise _structure_error()
-                    child, index = node(index + 1, depth + 1)
-                    members.append((name, child))
-                    index = skip(index)
-                    if raw[index] == ",":
-                        index = skip(index + 1)
-                        continue
-                    if raw[index] != "}":
-                        raise _structure_error()
-                    break
-            return _JsonNode(
-                start,
-                index + 1,
-                None,
-                members=tuple(members),
-                declarations=tuple(item for item in members if _declaration_like(item[0])),
-            ), index + 1
-        if character == "[":
-            items: list[_JsonNode] = []
-            index = skip(index + 1)
-            if raw[index] != "]":
-                while True:
-                    child, index = node(index, depth + 1)
-                    items.append(child)
-                    index = skip(index)
-                    if raw[index] == ",":
-                        index = skip(index + 1)
-                        continue
-                    if raw[index] != "]":
-                        raise _structure_error()
-                    break
-            return _JsonNode(start, index + 1, None, items=tuple(items)), index + 1
-        if character == '"':
-            decoded, end = string(index)
-            return _JsonNode(index + 1, end - 1, decoded, string=True), end
-        match = _JSON_SCALAR.match(raw, index)
-        if match is None:
-            raise _structure_error()
-        text = match.group(0)
-        return _JsonNode(match.start(), match.end(), None if text == "null" else text), match.end()
-
-    try:
-        root, end = node(0, 0)
-    except (IndexError, json.JSONDecodeError) as error:
-        raise _structure_error() from error
-    if skip(end) != len(raw):
-        raise _structure_error()
-    return root
-
-
-# One step per container on a JSON path: the container and the member key (None for an
-# array position).
-_JsonSteps = tuple[tuple[_JsonNode, str | None], ...]
-
-
-def _json_pointer(pointer: str, token: str) -> str:
-    escaped = token.replace("~", "~0").replace("/", "~1")
-    return f"/{escaped}" if pointer == "/" else f"{pointer}/{escaped}"
-
-
-def _json_leaves(raw: str) -> list[_PathLeaf]:
-    """Every JSON scalar leaf with the keys and declarations of its whole path."""
-
-    leaves: list[_PathLeaf] = []
-
-    def leaf(node: _JsonNode, pointer: str, steps: _JsonSteps) -> _PathLeaf:
-        names: list[str] = []
-        declarations: list[_Declaration] = []
-        last = len(steps) - 1
-        for position, (container, key) in enumerate(steps):
-            if key is None:
-                continue
-            names.append(key)
-            keyed = DECLARED_KIND_KEYS.get(key.casefold())
-            if keyed is not None:
-                # A declared key binds the leaves it reaches through arrays only.
-                nearest = all(item is None for _, item in steps[position + 1 :])
-                declarations.append(_Declaration(keyed, nearest))
-            for member, value in container.declarations:
-                exact = _exact_kind(value.value) if value.string and value.value else None
-                # The segmenter binds `kind` to the scalar `text` member of the same object.
-                bound = (
-                    member == _DECLARATION_NAME
-                    and value.string
-                    and position == last
-                    and key == _DECLARED_TEXT_MEMBER
-                )
-                declarations.append(_Declaration(exact, bound))
-        return _PathLeaf(
-            pointer,
-            node.start,
-            node.end,
-            tuple(names),
-            tuple(declarations),
-            droppable=any(key == _DECLARATION_NAME for _, key in steps),
-        )
-
-    def walk(node: _JsonNode, pointer: str, steps: _JsonSteps) -> None:
-        if node.members is not None:
-            for key, child in node.members:
-                walk(child, _json_pointer(pointer, key), (*steps, (node, key)))
-        elif node.items is not None:
-            for position, child in enumerate(node.items):
-                walk(child, _json_pointer(pointer, str(position)), (*steps, (node, None)))
-        elif node.value is not None:
-            leaves.append(leaf(node, pointer, steps))
-
-    walk(_json_tree(raw), "/", ())
-    return leaves
-
-
-@dataclass(slots=True)
-class _XmlElement:
-    tag: str
-    xpath: str
-    # The tag and every attribute name of the element.
-    names: tuple[str, ...]
-    # (exact kind, binds the element's own text) for each declaration on the element.
-    declarations: tuple[tuple[RequirementKind | None, bool], ...]
-    children: dict[str, int]
-
-
-def _xml_path_leaf(
-    locator: str, start: int, end: int, path: Sequence[_XmlElement], *, text: bool
-) -> _PathLeaf:
-    owner = path[-1]
-    return _PathLeaf(
-        locator,
-        start,
-        end,
-        tuple(name for element in path for name in element.names),
-        tuple(
-            _Declaration(kind, binds and text and element is owner)
-            for element in path
-            for kind, binds in element.declarations
-        ),
-    )
-
-
-def _xml_leaves(raw: str) -> list[_PathLeaf]:
-    """Every XML text and attribute value with the names and declarations of its path."""
-
-    leaves: list[_PathLeaf] = []
-    stack: list[_XmlElement] = []
-    root_seen = False
-    unread = False
-    text_counts: dict[str, int] = {}
-
-    def add_text(start: int, end: int) -> None:
-        if not stack:
-            if raw[start:end].strip():
-                raise _structure_error()
-            return
-        xpath = stack[-1].xpath
-        text_counts[xpath] = text_counts.get(xpath, 0) + 1
-        locator = f"{xpath}/text()[{text_counts[xpath]}]"
-        leaves.append(_xml_path_leaf(locator, start, end, stack, text=True))
-
-    position = 0
-    for token in _XML_TOKEN.finditer(raw):
-        add_text(position, token.start())
-        position = token.end()
-        if token.group("cdata") is not None:
-            # In XML a CDATA section continues the surrounding character data, but the
-            # segmenter cuts the run at its edges, so a cue split across them (`wi` CDATA
-            # `thout`) would be in no segment: the section gives no proof.
-            unread = True
-            add_text(token.start("cdata"), token.end("cdata"))
-        elif token.group("close") is not None:
-            if not stack or stack[-1].tag != token.group("close"):
-                raise _structure_error()
-            stack.pop()
-        elif token.group("open") is not None:
-            tag = token.group("open")
-            if stack:
-                siblings = stack[-1].children
-                siblings[tag] = siblings.get(tag, 0) + 1
-                xpath = f"{stack[-1].xpath}/{tag}[{siblings[tag]}]"
-            else:
-                if root_seen:
-                    raise _structure_error()
-                root_seen = True
-                xpath = f"/{tag}[1]"
-            offset = token.start("attrs")
-            names = [tag]
-            declarations: list[tuple[RequirementKind | None, bool]] = []
-            values: list[tuple[str, int, int]] = []
-            for attribute in _XML_ATTRIBUTE.finditer(token.group("attrs")):
-                name = attribute.group(1)
-                group = 2 if attribute.group(2) is not None else 3
-                start = offset + attribute.start(group)
-                end = offset + attribute.end(group)
-                names.append(name)
-                if _declaration_like(name):
-                    decoded = "".join(item[0] for item in _decode_xml(raw, start, end))
-                    # The segmenter reads only an exact `kind` whose raw value is the kind.
-                    declarations.append(
-                        (
-                            _exact_kind(decoded),
-                            name == _DECLARATION_NAME and decoded == raw[start:end],
-                        )
-                    )
-                if name != _DECLARATION_NAME:
-                    values.append((f"{xpath}/@{name}", start, end))
-            tag_kind = DECLARED_KIND_KEYS.get(tag.casefold())
-            if tag_kind is not None:
-                declarations.append((tag_kind, True))
-            element = _XmlElement(tag, xpath, tuple(names), tuple(declarations), {})
-            path = (*stack, element)
-            for locator, start, end in values:
-                leaves.append(_xml_path_leaf(locator, start, end, path, text=False))
-            if not token.group("selfclose"):
-                stack.append(element)
-        elif not (token.start() == 0 and _XML_DECLARATION.fullmatch(token.group(0))):
-            unread = True
-    add_text(position, len(raw))
-    if stack or not root_seen:
-        raise _structure_error()
-    if unread:
-        # A comment, processing instruction (`<?kind negative?>`), other XML declaration
-        # or DOCTYPE is never read, and CDATA splits one text run, so a denial it carries
-        # or splits cannot be bound: no leaf of this prompt is proven.
-        unbound = _Declaration(None, False)
-        return [
-            _PathLeaf(
-                leaf.locator,
-                leaf.start,
-                leaf.end,
-                leaf.names,
-                (*leaf.declarations, unbound),
-                leaf.droppable,
-            )
-            for leaf in leaves
-        ]
-    return leaves
-
-
-def _tag_leaves(raw: str, parsed: object) -> list[_PathLeaf]:
-    """Every tags-format token with its key as the path name and declaration."""
-
-    if not isinstance(parsed, (tuple, list)):
-        raise _structure_error()
-    leaves: list[_PathLeaf] = []
-    for position, token in enumerate(parsed, start=1):
-        if not isinstance(token, TagToken) or raw[token.start : token.end] != token.value:
-            raise _structure_error()
-        locator = f"tag[{position}]"
-        separator = ":" if ":" in token.value else "=" if "=" in token.value else None
-        if separator is None:
-            leaves.append(_PathLeaf(locator, token.start, token.end, (), ()))
-            continue
-        key, value = token.value.split(separator, 1)
-        name = key.strip()
-        declarations: list[_Declaration] = []
-        keyed = DECLARED_KIND_KEYS.get(name.casefold())
-        typed = keyed is not None and bool(value.strip())
-        if keyed is not None:
-            declarations.append(_Declaration(keyed, typed))
-        if _declaration_like(name):
-            declarations.append(_Declaration(None, False))
-        start = token.start + len(key) + len(separator) if typed else token.start
-        leaves.append(_PathLeaf(locator, start, token.end, (name,), tuple(declarations)))
-    return leaves
-
-
-def _align(
-    raw: str, leaves: Sequence[_PathLeaf], sources: Sequence[PromptSegment]
-) -> tuple[_PathLeaf, ...]:
-    """Pair each segment with exactly one structural leaf, or refuse."""
-
-    pending: dict[tuple[str, int, int], _PathLeaf] = {}
-    for leaf in leaves:
-        start, end = leaf.start, leaf.end
-        while start < end and raw[start].isspace():
-            start += 1
-        while end > start and raw[end - 1].isspace():
-            end -= 1
-        if end <= start or not any(character.isalnum() for character in raw[start:end]):
-            continue
-        key = (leaf.locator, start, end)
-        if key in pending:
-            raise _structure_error()
-        pending[key] = leaf
-    aligned: list[_PathLeaf] = []
-    for source in sources:
-        source_key = (source.locator, source.start, source.end)
-        if source_key not in pending:
-            raise _structure_error()
-        aligned.append(pending.pop(source_key))
-    # Only a `kind` value that the segmenter consumed as a declaration may be absent.
-    if not all(leaf.droppable for leaf in pending.values()):
-        raise _structure_error()
-    return tuple(aligned)
-
-
-def _path_proven(leaf: _PathLeaf, declared: RequirementKind | None) -> bool:
-    """A leaf with no structure name on its path is proven, unless declared NEGATIVE.
-
-    No list says which structure names are affirmative (decisions 576, 588), so a leaf under
-    any JSON key, XML tag or attribute, or tags key stays removal-only. Every declaration on
-    the path must still decode exactly to a non-NEGATIVE kind that the segmenter bound to
-    this leaf, and the segmenter's own declaration must be one of them.
-    """
-
-    if declared is RequirementKind.NEGATIVE:
-        return False
-    if leaf.names:
-        return False
-    if not all(
-        item.bound
-        and item.kind is not None
-        and item.kind is not RequirementKind.NEGATIVE
-        and item.kind is declared
-        for item in leaf.declarations
-    ):
-        return False
-    return declared is None or any(item.kind is declared for item in leaf.declarations)
-
-
-def _typed_segments(
-    original: PromptEnvelope, settings: RequirementPlannerSettings
-) -> tuple[_TypedSegment, ...]:
-    """Planner segments with the segmenter's declaration and the path-wide proof.
-
-    A prompt declared JSON, XML or tags must parse strictly; its structure is re-derived
-    here over the segmenter's own tokens, with every name and declaration on each leaf's
-    path, and must align one to one with the segments. There is no prose fallback for
-    authority: prose proves structure only for a prompt declared natural language. The
-    declared kind is the segmenter's own, even where `planner_segments` dropped it from
-    a value longer than the atomic bound.
-    """
-
-    prompt_format = original.declared_format
-    if (
-        original.parse_status is not ParseStatus.PARSED
-        or original.detected_format is not prompt_format
-        or prompt_format is PromptFormat.OPAQUE
-    ):
-        raise _structure_error()
-    raw = original.raw_content
-    try:
-        sources = segment_prompt(original)
-        segments = planner_segments(
-            original, max_atomic_excerpt_units=settings.max_atomic_excerpt_units
-        )
-    except PromptSegmentationError as error:
-        raise _structure_error() from error
-    if len(segments) != len(sources):
-        raise _structure_error()
-    if prompt_format is PromptFormat.NATURAL_LANGUAGE:
-        if not all(_SENTENCE_LOCATOR.fullmatch(item.locator) for item in sources):
-            raise _structure_error()
-        paths = tuple(_PathLeaf(item.locator, item.start, item.end, (), ()) for item in sources)
-    elif prompt_format is PromptFormat.JSON:
-        paths = _align(raw, _json_leaves(raw), sources)
-    elif prompt_format is PromptFormat.XML:
-        paths = _align(raw, _xml_leaves(raw), sources)
-    else:
-        paths = _align(raw, _tag_leaves(raw, original.parsed_content), sources)
-    return tuple(
-        _TypedSegment(
-            segment,
-            source.declared_kind,
-            _path_proven(path, source.declared_kind),
-            source.declared_kind is RequirementKind.NEGATIVE
-            or any(
-                item.kind is None or item.kind is RequirementKind.NEGATIVE
-                for item in path.declarations
-            ),
-            source.declared_kind is not None
-            and excerpt_units(source.text) > settings.max_atomic_excerpt_units,
-        )
-        for segment, source, path in zip(segments, sources, paths, strict=True)
-    )
-
-
-def _structure_tainted(typed: _TypedSegment) -> bool:
-    """Whether the prompt's own structure denies a segment non-removal authority.
-
-    A segment the parser declared NEGATIVE but whose kind was dropped (a value longer than the
-    atomic bound) cannot be proven by structure, so the ledger is refused; otherwise a segment is
-    tainted when its structure path is not proven affirmative. No word is read here.
-    """
-
-    # A kind dropped only because an ancestor key is undeclared stays tainted, never refused: the
-    # planner types that segment from the whole key path and the NEGATIVE declaration denies it.
-    if (
-        typed.declared is RequirementKind.NEGATIVE
-        and typed.segment.declared_kind is None
-        and (typed.segment.path_declared or typed.over_bound)
-    ):
-        raise ReviewedLedgerError("ledger_negation_unsupported")
-    return not typed.structured
-
-
 def construct_reviewed_ledger(
     proposal: ReviewedLedgerProposal,
     *,
@@ -917,21 +213,20 @@ def construct_reviewed_ledger(
         or proposal.enhanced_prompt_sha256 != (None if enhanced is None else enhanced.sha256)
     ):
         raise ReviewedLedgerError("ledger_prompt_identity_mismatch")
-    typed = _typed_segments(original, settings)
-    by_index = {item.segment.index: item.segment for item in typed}
+    if original.parse_status is not ParseStatus.PARSED:
+        raise ReviewedLedgerError("ledger_structure_unparsed")
+    by_index = {item.index: item for item in planner_segments(original)}
     for item in proposal.payload.requirements:
         segment = by_index.get(item.segment)
         if segment is None or segment.declared_kind is not None:
             raise ReviewedLedgerError("ledger_segment_invalid")
         span = locate_excerpt(original.raw_content, segment, item.excerpt)
-        # The planner can align separators, but reviewed proposals must be verbatim.
-        if span is None or original.raw_content[span[0] : span[1]] != item.excerpt:
+        if span is None or (
+            unicodedata.normalize("NFC", original.raw_content[span[0] : span[1]])
+            != unicodedata.normalize("NFC", item.excerpt)
+        ):
             raise ReviewedLedgerError("ledger_excerpt_not_exact")
-        if excerpt_units(item.excerpt) > settings.max_atomic_excerpt_units:
-            raise ReviewedLedgerError("ledger_segment_not_atomic")
-    _bound, issues = resolve_planner_payload(
-        original, proposal.payload, max_atomic_excerpt_units=settings.max_atomic_excerpt_units
-    )
+    _bound, issues = resolve_planner_payload(original, proposal.payload)
     if any(
         item.blocking or item.code in {"excerpt_not_found", "segment_invalid"} for item in issues
     ):
@@ -940,8 +235,6 @@ def construct_reviewed_ledger(
     # polarity fields are checked structurally (`attach_language_record` below) and scope comes
     # from them plus a second reader; under ``off`` a field is refused (an ignored value) and
     # no segment earns non-removal authority.
-    for typed_segment in typed:
-        _structure_tainted(typed_segment)
     fields = settings.language_fields
     if fields.mode == "off" and refuse_ignored_fields(proposal.payload, fields.mode):
         raise ReviewedLedgerError("ledger_fields_not_enabled")
@@ -952,9 +245,6 @@ def construct_reviewed_ledger(
         extraction_method=ExtractionMethod.REVIEWED_REPLAY,
         provider_id=provider_id,
         attempts=(),
-        max_atomic_excerpt_units=settings.max_atomic_excerpt_units,
-        min_blocking_uncovered_run_units=settings.min_blocking_uncovered_run_units,
-        max_uncovered_unit_fraction=settings.max_uncovered_unit_fraction,
         # T-LEDGER-FOLD: a reviewed replay is bound to the saved proposal digest, which holds no
         # job kind; the fold stays off so the replayed ledger is exactly the reviewed one.
         edit_instruction=False,
@@ -965,11 +255,6 @@ def construct_reviewed_ledger(
         or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
     ):
         raise ReviewedLedgerError("ledger_coverage_not_trusted")
-    for requirement in ledger.requirements:
-        # Kinds record requirements, not edit permission. The plan validator enforces
-        # the immutable policy, including global, pose and layout operations.
-        if requirement.kind is RequirementKind.NEGATIVE and not requirement.depends_on:
-            raise ReviewedLedgerError("ledger_negative_anchor_missing")
     proposal_digest = hashlib.sha256(
         json.dumps(
             proposal.model_dump(mode="json"),
@@ -1087,20 +372,12 @@ def structural_negative_scope(
     original: PromptEnvelope,
     settings: RequirementPlannerSettings,
 ) -> frozenset[str]:
-    """What the prompt's own declared protocol denies, with no word read and no key name judged.
+    """Compatibility entry point: only checked model polarity establishes scope."""
 
-    Every NEGATIVE requirement, its targets, overlapping spans, every requirement of a segment
-    whose path holds a declaration (``DECLARED_KIND_KEYS``, a ``kind`` member or attribute) that
-    says NEGATIVE or cannot be read, and every dependent. An undeclared key name adds nothing:
-    what it means is the planner's polarity, read from the whole key path it receives (the
-    caller needs a checked planner record for that). It cannot grant authority: a caller that
-    needs non-removal authority uses :func:`reviewed_negative_scope`, which also keeps every
-    segment under any key name removal-only.
-    """
-
-    return _negative_scope(
-        ledger, original=original, settings=settings, decisions=None, fields=False, by_name=False
-    )
+    scope = model_negative_scope(ledger, original)
+    if scope is None:
+        raise ReviewedLedgerError("ledger_negation_unsupported")
+    return scope
 
 
 def reviewed_negative_scope(
@@ -1110,97 +387,33 @@ def reviewed_negative_scope(
     settings: RequirementPlannerSettings,
     authority: ReviewedAuthority | None,
 ) -> frozenset[str]:
-    """IDs that carry removal-only edit authority.
+    """Requirements without checked model polarity and configured reader authority review."""
 
-    A requirement may carry non-removal authority only when its whole segment earned
-    ``NON_REMOVAL`` from the model's checked fields and a second reader
-    (:func:`reviewed_segment_decisions`) and its structure path is proven affirmative. Every
-    other segment, including every segment when no authority was recorded, taints every
-    requirement it contains. A segment whose fields say mixed or contradictory refuses the
-    ledger (``ledger_negation_unsupported``).
-    """
-
-    decisions = reviewed_segment_decisions(
-        ledger, original=original, settings=settings, authority=authority
+    scope = structural_negative_scope(ledger, original=original, settings=settings)
+    fields = settings.language_fields
+    if fields.mode == "off" or authority is None:
+        return frozenset(item.id for item in ledger.requirements)
+    listed = [(item.provider_id, item.model) for item in fields.authority]
+    if authority.human_reviewed and authority.produced_by is not None:
+        listed.append(authority.produced_by)
+    spans = [(item.index, item.start, item.end) for item in segment_prompt(original)]
+    decisions = ledger_requirement_decisions(
+        ledger,
+        mode=fields.mode,
+        listed=listed,
+        requirement_segments=requirement_segments(ledger, spans),
+        verdicts=(
+            {item.id: "affirmed" for item in ledger.requirements}
+            if authority.second_reader_affirmed
+            else None
+        ),
+        produced_by=None if authority.produced_by is None else [authority.produced_by],
     )
-    return _negative_scope(
-        ledger, original=original, settings=settings, decisions=decisions, fields=True, by_name=True
+    return scope | frozenset(
+        item.id
+        for item in ledger.requirements
+        if item.id not in decisions or decisions[item.id].scope is not AuthorityScope.NON_REMOVAL
     )
-
-
-def _negative_scope(
-    ledger: RequirementLedger,
-    *,
-    original: PromptEnvelope,
-    settings: RequirementPlannerSettings,
-    decisions: Mapping[int, AuthorityDecision] | None,
-    fields: bool,
-    by_name: bool,
-) -> frozenset[str]:
-    record = ledger.language_fields
-    if fields and record is not None and any(item.shape == "refused" for item in record.shapes):
-        raise ReviewedLedgerError("ledger_negation_unsupported")
-    typed = _typed_segments(original, settings)
-    segments = tuple(item.segment for item in typed)
-    spans: dict[str, tuple[int, int]] = {}
-    for requirement in ledger.requirements:
-        start, end = requirement.source.start, requirement.source.end
-        if start is None or end is None:
-            raise ReviewedLedgerError("ledger_source_offsets_missing")
-        spans[requirement.id] = (start, end)
-
-    def segment_index(identifier: str) -> int:
-        if identifier not in spans:
-            raise ReviewedLedgerError("ledger_source_offsets_missing")
-        start, end = spans[identifier]
-        for segment in segments:
-            if segment.start <= start and end <= segment.end:
-                return segment.index
-        raise ReviewedLedgerError("ledger_source_offsets_missing")
-
-    # Reviewed path (no planner record): any key name leaves a segment removal-only. A ledger
-    # whose polarity comes from the planner's checked record: only the declared protocol denies.
-    tainted = {
-        item.segment.index
-        for item in typed
-        if (_structure_tainted(item) if by_name else item.declared_denial)
-    }
-    if fields:
-        # A segment keeps non-removal authority only with an earned decision; a missing one is
-        # unproven, never affirmative.
-        earned = {
-            index
-            for index, decision in (decisions or {}).items()
-            if decision.scope is AuthorityScope.NON_REMOVAL
-        }
-        tainted.update(item.segment.index for item in typed if item.segment.index not in earned)
-    negatives = [item for item in ledger.requirements if item.kind is RequirementKind.NEGATIVE]
-    for requirement in negatives:
-        tainted.add(segment_index(requirement.id))
-        tainted.update(segment_index(identifier) for identifier in requirement.depends_on)
-    scope = {item.id for item in ledger.requirements if segment_index(item.id) in tainted}
-    for requirement in negatives:
-        scope.add(requirement.id)
-        scope.update(requirement.depends_on)
-    negative_spans = tuple(spans[item.id] for item in negatives)
-    scope.update(
-        identifier
-        for identifier, (start, end) in spans.items()
-        if any(
-            start < negative_end and negative_start < end
-            for negative_start, negative_end in negative_spans
-        )
-    )
-    # An obligation depending on a denied object cannot escape via a different ID.
-    while True:
-        expanded = scope | {
-            requirement.id
-            for requirement in ledger.requirements
-            if scope.intersection(requirement.depends_on)
-        }
-        if expanded == scope:
-            return frozenset(scope)
-        scope = expanded
 
 
 def require_reviewed_negative_operations(

@@ -110,15 +110,12 @@ def minted_noun(prompt: str, payload: dict[str, Any]) -> tuple[str, ...]:
     source = original(prompt)
     ledger = ledger_from_planner_payload(
         edit_instruction=False,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         original=source,
         enhanced=None,
         payload=reply.plan,
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="merged-vlm",
         attempts=(),
-        max_atomic_excerpt_units=8,
         order_verdicts=None,
     )
     ledger = attach_language_record(ledger, reply.plan, source, max_quote_characters=MAX_QUOTE)

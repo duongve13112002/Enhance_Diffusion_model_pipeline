@@ -181,7 +181,6 @@ async def test_qwen_provider_forwards_same_projected_schema_as_prompt() -> None:
         attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
 
     await _provider(client).complete(
@@ -352,10 +351,7 @@ async def test_parallel_qwen_failure_codes_are_fixed_private_and_request_isolate
         request_timeout_seconds=1.0,
     )
     service = make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=provider,
         max_concurrency=2,
         primary_repair_attempts=0,
@@ -499,10 +495,7 @@ async def test_managed_startup_failure_becomes_redacted_review_evidence() -> Non
         request_timeout_seconds=1.0,
     )
     service = make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=provider,
         timeout_seconds=0.05,
         cleanup_timeout_seconds=0.01,
@@ -545,10 +538,7 @@ async def test_planner_deadline_cancels_qwen_and_exits_context_before_returning(
         request_timeout_seconds=1.0,
     )
     service = make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=provider,
         timeout_seconds=0.5,
         cleanup_timeout_seconds=0.2,
@@ -639,10 +629,7 @@ async def test_managed_start_request_and_release_fit_absolute_deadline(
         cleanup_reserve_seconds=0.25,
     )
     service = make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=provider,
         timeout_seconds=0.6,
         cleanup_timeout_seconds=0.25,
