@@ -127,12 +127,13 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 597 | 2026-11-07 | Codex first; Claude only after Codex retries fail (B8). Claude at threshold: Codex + Gemini only. | applied: pending | ops |
 | 598 | 2026-11-08 | "A": Codex backend up to 2 more fix rounds past the cap (336). | applied: pending | ops |
 | 599 | 2026-11-08 | Haiku pool +1000 calls; after LMF merge + green CI: enhancer ~14, compile probe, edit11 <= 3, gen5 <= 6. L40S still needs a go. | applied: pending | ops |
-| 600 | 2026-11-08 | Read-only base Python grant; Codex runs the real `.venv`; `.secrets` deny, write limits, PM commits stay. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
+| 600 | 2026-11-08 | Read-only base Python grant; Codex runs the real `.venv`. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 601 | 2026-11-08 | Codex hooks, then Antigravity parity, applied once the caption PM shares them. [full](archive/DECISIONS_INDEX-condensed-rows-20261108.md) | applied: pending | ops |
 | 603 | 2026-11-08 | "làm 98%": at 98% weekly the PM writes its note, stops clean, resumes after the reset. | applied: pending | ops |
 | 604 | 2026-11-08 | "Dừng chờ": L40S waits for the user; other runnable jobs go on, else stop. | applied: pending | ops |
 | 605 | 2026-11-08 | "làm ngay": `agy --sandbox` now, `icacls /reset` on worktrees only (exception to the no-ACL rule). | applied: pending | ops |
 | 606 | 2026-11-08 | New agy flow replaces the old one once all checks pass. | applied: pending | ops |
+| 607 | 2026-11-08 | "1 ok": editor evidence stale after T-LMF-CAPS; requalify once in the GPU round (SDXL, FLUX laptop; Qwen L40S). | applied: pending | GPU round |
 | 602 | 2026-11-08 | Codex image tool on: prompt vs model-limit check, failed jobs only, 1 image; never R-261 evidence. | applied: pending | ops |
 | 596 | 2026-11-07 | Codex back (reverses 209): full worker "giống claude code"; `.secrets` blocked, PM commits; effort by task, never cut for quota; `~/.codex` stays (profile exception). | applied: pending | ops |
 | 595 | 2026-11-07 | "B": no usage saving this week; value per token, code quality. | applied: pending | ops |
@@ -163,6 +164,6 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 | 561 | 2026-11-05 | V22 edit-verb flag; fold only flagged, on Images Edit jobs. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-LEDGER-FOLD |
 | 559 | 2026-11-04 | "1A 2A": dependent of edited target re-checked; edit negative re-spanned. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-LEDGER-FOLD |
 | 560 | 2026-11-04 | VL-2B 1024 text default; image channel after parity + FLUX residency. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VL-EMBED |
-| 558 | 2026-11-04 | User "A nha": Qwen3-VL-Embedding-2B text + image channel, on a pre-registered set mixing many languages (pairs, triples; own slice). [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VL-EMBED |
+| 558 | 2026-11-04 | Qwen3-VL-Embedding-2B text+image; mixed-language set. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | T-VL-EMBED |
 | 557 | 2026-11-04 | "A nha": Haiku 200 calls/job (439 keeps 500); one job at a time. [full](archive/DECISIONS_INDEX-applied-20261031b.md) | applied: pending | demo 2, 504, e2e-027 |
 
