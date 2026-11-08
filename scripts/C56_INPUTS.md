@@ -93,3 +93,10 @@ The scanner covers source, scripts, tests, tools and configuration, including da
 Shell, PowerShell, JavaScript and other executable/configuration formats require complete
 content-bound review units; their filenames do not exempt them from the inventory.
 An old classification without a matching source SHA-256 cannot approve changed content.
+
+The Qwen condition-size comparison forwards the selected local-editor profile's required
+boolean `reference_manifest_required`; it does not select a reference policy. That field
+requires the matching C3/C4 schema and capability-factory changes at integration.
+Pytest fixture registries use the explicitly supplied absolute task `--basetemp`, validated
+inside the project before allocation. Missing or invalid roots refuse; no shared `.tmp/tests`
+fallback exists. Vast dry-run output includes the same explicit base profile as execution.

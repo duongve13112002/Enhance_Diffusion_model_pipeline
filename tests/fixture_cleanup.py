@@ -1,7 +1,7 @@
 """Test-only ownership and no-follow deletion for project-local fixture trees.
 
 Under the accepted threat model (user decision 170b), concurrent same-user renames
-inside .tmp/tests while tests run are out of scope (residuals R2-F1 and R2-F2).
+inside the configured fixture root while tests run are out of scope (residuals R2-F1 and R2-F2).
 """
 
 from __future__ import annotations
@@ -14,8 +14,11 @@ import shutil
 import stat
 import warnings
 from collections.abc import Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+
+_FIXTURE_ROOT: ContextVar[Path | None] = ContextVar("configured_fixture_root", default=None)
 
 # Win32 wire constants, independent of machine or deployment settings.
 _GENERIC_READ = 0x80000000
@@ -43,7 +46,49 @@ def _directory_info(path: Path) -> os.stat_result:
 def _ancestors(path: Path) -> tuple[Path, ...]:
     if not path.is_absolute() or ".." in path.parts:
         raise ValueError("Fixture paths must be absolute and contain no '..'")
+    if any(part.casefold() == ".secrets" for part in path.parts):
+        raise ValueError("Fixture paths cannot enter a secrets directory")
     return (*reversed(path.parents), path)
+
+
+def _prepare_fixture_root(project_root: Path, fixture_root: Path) -> Path:
+    root, base = Path(project_root), Path(fixture_root)
+    _ancestors(base)
+    if not base.is_relative_to(root):
+        raise ValueError("Fixture root must remain inside the project root")
+    for ancestor in _ancestors(root):
+        _directory_info(ancestor)
+    current = root
+    for component in base.relative_to(root).parts:
+        current /= component
+        current.mkdir(exist_ok=True)
+        _directory_info(current)
+    return base
+
+
+@contextlib.contextmanager
+def fixture_root_scope(project_root: Path, *, fixture_root: Path) -> Iterator[None]:
+    """Bind pytest's explicit basetemp; absent configuration never selects another directory."""
+    base = _prepare_fixture_root(project_root, fixture_root)
+    token = _FIXTURE_ROOT.set(base)
+    try:
+        yield
+    finally:
+        _FIXTURE_ROOT.reset(token)
+
+
+def fixture_root_for(project_root: Path) -> Path:
+    """Intersect a fixture's project subtree with the configured task scratch subtree."""
+    base = _FIXTURE_ROOT.get()
+    if base is None:
+        raise ValueError("Fixture root has not been configured")
+    root = Path(project_root)
+    _ancestors(root)
+    if base.is_relative_to(root):
+        return base
+    if root.is_relative_to(base):
+        return root
+    raise ValueError("Fixture project and configured root do not intersect")
 
 
 @contextlib.contextmanager
@@ -170,32 +215,31 @@ class OwnedFixtureDirectory:
 
     directory: Path
     project_root: Path
+    fixture_root: Path
     identity: os.stat_result
     ancestors: tuple[tuple[Path, os.stat_result], ...]
 
     @classmethod
-    def create(cls, project_root: Path, name: str) -> OwnedFixtureDirectory:
+    def create(cls, project_root: Path, name: str, *, fixture_root: Path) -> OwnedFixtureDirectory:
         if not name or Path(name).name != name or name in {".", ".."}:
             raise ValueError("Fixture name must be one directory component")
         root = Path(project_root)
-        for ancestor in _ancestors(root):
-            _directory_info(ancestor)
-        base = root
-        for component in (".tmp", "tests"):
-            base /= component
-            base.mkdir(exist_ok=True)
-            _directory_info(base)
+        base = _prepare_fixture_root(root, fixture_root)
         ancestors = tuple((path, _directory_info(path)) for path in _ancestors(base))
         directory = base / name
         directory.mkdir()  # Exclusive creation, never adopt another task's tree.
-        return cls(directory, root, _directory_info(directory), ancestors)
+        return cls(directory, root, base, _directory_info(directory), ancestors)
 
     def cleanup(self) -> None:
         """Refuse lost ownership; report deletion failures without hiding test failures."""
         try:
-            base = self.project_root / ".tmp" / "tests"
-            if self.directory.parent != base:
-                raise ValueError("Refusing directory outside direct .tmp/tests children")
+            base = self.fixture_root
+            if (
+                self.directory.parent != base
+                or not base.is_relative_to(self.project_root)
+                or self.ancestors[-1][0] != base
+            ):
+                raise ValueError("Refusing directory outside the recorded fixture root")
             for path, expected in self.ancestors:
                 if not os.path.samestat(expected, _directory_info(path)):
                     raise ValueError(f"Refusing replaced fixture ancestor: {path}")

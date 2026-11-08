@@ -15,7 +15,7 @@
 - **Task difficulty and assigned model:** Code task; user requested Codex Luna. Actual session model is unverified here.
 - **Reasoning effort and reason:** Not reported; not explicitly supplied by the assignment metadata.
 - **Preloaded skills:** None reported.
-- **Current status:** Resumed checks complete; candidate remains partial because ownership/API migrations and independent inventory review prevent acceptance. Required suites734 passed/2 skipped; scanner delta105 passed; resumed delta459 passed with two test callers corrected and3 passed on follow-up; new counter CLI7 passed; all12 continuation mutants killed. The463-file broad run stopped near73% at the240-minute turn limit (PM reports rc-9) and remains `not_run`/incomplete. No shared src/config/tool or Git writes. Do not restart the broad selection.
+- **Current status:** Round4 implements the four C3/C4 dependency requests in owned files; verification is recorded in the Round4 section below. Acceptance remains pending C3/C4 integration, stale cross-owner fixture callers and independent inventory review. Historical checks below describe their original bytes. The463-file broad run remains `not_run`/incomplete after the turn limit. No src/shared-profile/tool or Git writes; do not restart the broad selection.
 - **What was already done:** Approved Step 0, source/caller research, the scoped implementation and CPU checks described below. Branch/HEAD verified read-only: `r3-afix-c56`, `1636b5f1`; no Git writes.
 - **Expected output:** Fix every in-scope confirmed P0–P2 finding and sibling in scripts/tests, classify all 237 t4 rows in `.tmp/afix-input/t4-class.md`, add red-proof regressions, and complete the configuration audit. Done when the scoped audit has no unresolved in-scope P0–P2 findings, required targeted test sets pass, and the task file records every finding, sweep disposition, test, audit row, and `not_run` item.
 - **Constraints and security cautions:** No natural-language word lists or meaning-reading word/regex rules in scripts, test support, tests, tools, or configs; model output or structured fields decide. Fail closed on missing configuration/evidence. No paid calls, GPU, network, credential/auth/secrets access, Git writes, detached children, or `Start-Process`/`start`. Tests only via the foreground test-slot wrapper, max two pytest workers. Read only/edit only this checkout. Never edit A1/A2/C3/C4/C7-owned files; record dependent test files in this task file. No gate relaxation.
@@ -523,16 +523,128 @@ Retained85 small evidence files (1722903 bytes excluding the evidence manifest) 
 
 Environment self-review found that the initial runners did not explicitly set `HYPOTHESIS_STORAGE_DIRECTORY`; `tests/conftest.py:37` otherwise selects worktree `.tmp/hypothesis`, outside the task-specific scratch directory. The default Hypothesis profile has no example database, but that does not prove no auxiliary cache writes. Future child runs explicitly select their owned `.tmp/c56/hypothesis`. Existing run environments cannot be changed retrospectively; the broad run and already-started format check remain subject to this limitation. No shared Hypothesis tree was deleted or attributed to this task without evidence.
 
-## Handoff
+## Handoff — prior continuation (historical)
 
 - **Current status:** Partial candidate with completed focused evidence; acceptance is blocked by the named ownership/API migrations and independent inventory classification. The interrupted broad selection is `not_run`, not green.
 - **What was already done:** Model-only collector authority, structured count/polarity/text doubles, exact NFC binding, wider content-bound scans, required script inputs/resource profile and audit siblings. Rechecked22 t4 I rows and twelve provisional t1 rows. Required suites734 passed/2 skipped; scanner105 passed; resumed459 passed plus corrected callers3 passed; counter CLI7 passed;12 continuation mutants killed. Historical evidence is separate.
 - **What the next agent must do:** PM coordinates A1/A2/C3/C4 caller and generic capability-loader migrations, obtains independent literal/bound classifications bound to final hashes, then requests delta review. Check affected importers/config profiles after integration using focused selections. PM alone commits, removes the policy-blocked scratch and verifies any descendants of the timed-out run.
 - **What must not be repeated:** Do not restart the463-file broad selection, restore compatibility defaults/prose readers, self-approve inventory labels, change frozen fixture hashes, repeat unchanged successful checks, edit another owner's files, or retry denied cleanup/CIM access. Step0 remains approved; no new approval request is needed.
 
+## Round4 — C3/C4 integration dependencies (PM approved, no new Step0)
+
+Baseline737670bd verified clean in the scoped roots. Read `.tmp/afix-input/c34-other-owner-deps.md` and the relevant cd343b60 source through read-only Git. No source/profile cherry-pick or edit. Recall rebuild unchanged242; the scoped query produced no hit, so the PM's explicit contract remains authoritative.
+Research: Qwen comparison validates its selected `LocalEditorSettings`; forward that block's required `reference_manifest_required`. Fixture allocation has three direct callers (conftest, registry fixture helper and cleanup tests); remove the shared `.tmp/tests` path in allocation and cleanup together, preserving no-follow/inode ownership. Run-flow real invocation already forwards `VAST_PROFILE_OUT`; its display must match. Effect consumers are `ReviewedCorrectionComposer.compose` and `GenerationStoreLimits.__post_init__`. Removed WP8 keys must lose obsolete rows, never gain exemptions. Source-resample already has a runtime effect on C3/C4; no redundant mapping.
+
+Integration-only nodes will be listed explicitly because the source schema/required signature changes are not in this checkout. Existing broad-run and cleanup limitations above remain historical; this round runs only its delta and named required suites, never the463-file broad selection.
+
+### Step16 — Implement the four requested dependencies and direct callers
+
+Added the two real C3/C4 consumer rows, removed obsolete WP8 exemptions, forwarded the explicit reference policy, replaced shared fixture storage with validated task basetemp, migrated its three direct callers and corrected Vast's dry-run base-profile display. No new exemption or source/profile change.
+Added CPU contract, negative scanner, fixture configuration and shell-display regressions. Real comparison/profile integration remains deferred to the exact nodes below; labelled doubles are not GPU or provider evidence.
+
+### Round4 Research evidence
+
+| Question | Primary evidence inspected | Result |
+|---|---|---|
+| Where are new fields consumed? | `git show cd343b60:src/image_correction/correction_composition.py`, `generation_jobs.py`, `config.py` | Diagnostic support is read in `ReviewedCorrectionComposer.compose`; resume bound is read in `GenerationStoreLimits.__post_init__`. C3/C4 schema owns validation, profiles and overrides. |
+| What comparison input should be forwarded? | C3/C4 local-editor settings and capability-factory signature; this checkout's comparison settings loader | Forward required `local.reference_manifest_required`, strict boolean, without a default; selected local settings already pass profile validation. No new script config format. |
+| Can pytest provide the task root before import-time registry allocation? | Installed pytest9.1.1 (`_pytest/_version.py:21`), canonical `.venv/Lib/site-packages/_pytest/tmpdir.py`: `pytest_configure`, `TempPathFactory.from_config`, `getbasetemp`; lifecycle regression | Pytest configures `_tmp_path_factory` before session start. Validate explicit basetemp before its factory can create/clear a path; bind context before collection and per test; reset on teardown. Private attribute dependency is covered by the real child-pytest test. |
+| Is the old qualification mapping a real read? | `external_openai_services.py:169`; `qualification_settings.py:98-102` | Keyword label alone is not a read. Map the loaded `qualification_from_runtime` call, which reads and validates the entire qualification record; do not restore keyword credit. |
+| Does dry-run match execution? | `scripts/vast/run_flow.sh:94-101`; isolated Bash block with a labelled `flow_profile` double | Both paths forward the same selected `VAST_PROFILE_OUT`, including spaces. No server or deployment launched. |
+
+### Round4 sibling sweep and dispositions
+
+| Site | Disposition |
+|---|---|
+| `tests/support/config_effect_allowlist.py`: diagnostic-support and resume-bound rows | Required real consumers added; no exemption. Two obsolete WP8 rows removed. |
+| `tests/support/config_effect_scan.py:1436` | Loaded field/parameter/accessor arguments qualify; store-only identifiers, keyword labels and inert field-name strings refuse. Existing reviewed accessor strings and dynamic field tables remain supported. |
+| `tests/support/config_effect_allowlist.py:700-728,854`; `managed_service_server.py:403` (C3/C4, read only) | Qualification sibling changed from keyword token to actual loaded accessor function. Preserve real accessor f-string suffix consumption for the existing hash mapping; inert strings/f-strings do not qualify. |
+| `scripts/qwen21_condition_size_compare.py:111,229` | Sole script capability-factory caller migrated through strict helper. Other source callers belong to C3/C4 and are untouched. |
+| `tests/fixture_cleanup.py:54,70,80,223` | Required explicit root, no source location fallback; missing/disjoint/relative/outside/traversal/secret/reparse paths refuse. Existing inode ownership and exclusive creation retained. Context `None` denotes missing configuration, not a material default. |
+| `tests/conftest.py:81,457,499`; `tests/registry_authority_fixtures.py:198`; cleanup-test `_owned` helper | All direct owned allocator callers pass configured root. Cleanup-test `.tmp/tests` occurrences are explicit synthetic overrides testing storage protection; production never selects that value. |
+| `scripts/vast/run_flow.sh:97,101` | Only arm display/dispatch pair; base argument now identical. Existing required profile input is unchanged. |
+
+### Round4 Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Comparison reference-manifest policy | Existing selected local-editor `reference_manifest_required` from C3/C4 | Required `StrictBool` in C3/C4; owned helper refuses non-bool/missing before capability factory | Existing C3/C4 profiles, not edited here; `scripts/C56_INPUTS.md` records integration dependency | `test_manifest_policy_is_forwarded_without_a_default` covers both booleans; `test_invalid_manifest_policy_refuses_before_capabilities`; actual call-expression regression uses a required-keyword double. Full validated-profile comparison: verify at integration. | configurable |
+| Shared fixture storage | Required keyword `fixture_root`; pytest explicit task `--basetemp`, no fallback | Absolute, no parent traversal, project-contained, no secrets or redirected ancestors; exclusive allocation and inode-bound cleanup. Missing context refuses. | Foreground command JSON in round4 evidence supplies absolute task roots; input docs updated | `test_fixture_root_is_required_and_nondefault`, `test_invalid_fixture_root_refuses_before_creation`, `test_fixture_context_without_a_root_refuses`, `test_generated_fixture_roots_preserve_configured_containment`, root-intersection test and existing no-follow/property/lifecycle cases | configurable path; `None` missing-state marker protocol-bound; `..` and `.secrets` path prohibitions safety-bound; unchanged Win32 flags protocol-bound |
+| Vast arm base profile | Existing explicit `VAST_PROFILE_OUT` | Existing required input unchanged; display now mirrors execution | Existing run instructions; no profile edit | `test_displayed_base_profile_matches_the_real_shell_forward` uses a selected path containing spaces; upstream missing-input checks unchanged, not rerun | configurable; argument names protocol-bound |
+| Diagnostic support, resume bound and source resample | C3/C4 profile fields, not owned here | Mappings point at real consumers; store/keyword/string decoys do not earn scanner read credit | C3/C4 cd343b60 profiles; no duplicate config | Owned mapping/scanner regressions; real schema gate nodes below verify at integration. C3/C4 owns per-field validation/override tests | configurable; AST names and field identifiers protocol-bound |
+| Capability call positional `0`, `False`; synthetic test inputs | Existing source-only diagnostic contract; unchanged from original factory call | These arguments mean zero reference inputs and reference support disabled, matching this diagnostic's source-only request; they do not decide manifest policy. Verified against `_base_capabilities` signature and this script's `qwen21_request` call. | Source-only diagnostic described in script docstring; no reference-input option | Labelled factory forwarding and lifecycle doubles | zero reference arity and disabled reference capability protocol-bound; synthetic fixtures test-only |
+
+No model/provider/device/geometry/threshold/budget/timeout/retry/pass-policy choice was added. No profile changed, so the configs-profile sweep is `not_run`, not applicable to this delta. Mapping rows and machine field identifiers never read human-language meaning.
+
+### Round4 Cross-owner migrations and verify at integration
+
+The configurable fixture root exposes helpers that inferred a project root from the old fixed directory depth. Do not reproduce that shape or restore a fallback. Owners should pass the actual `project_root` fixture/explicit project argument and construct paths in its approved storage. No cross-owner test was edited.
+
+| Owner | File:line | Required migration / evidence |
+|---|---|---|
+| C3/C4 | `tests/unit/test_correction_runtime.py:168,275` | Replace `project_tmp.parents[2]`; required JSON-depth test reproduced ledger refusal at line275. |
+| C3/C4 | `tests/unit/test_artifact_publish_race.py:46`; `test_candidate_coordinator.py:74`; `test_correction_deliverable.py:487` | Same old-depth root inference found by sibling sweep; reasoned, not executed this round. |
+| C3/C4 | `tests/unit/test_correction_jobs.py:43,228,684`; `test_gemini_call_ledger.py:1004,1020`; `test_reviewed_authorizations.py:415` | Same root-depth assumption; reasoned, no edit. |
+| A2 | `tests/unit/test_requirement_planner.py:599` | Same root-depth assumption; pass actual project root, no edit. |
+| C3/C4 | `tests/unit/test_json_depth.py:614` | Same root-depth assumption in runtime-wrapper test; no edit. Exact required-depth failing node below uses the shared correction-runtime helper. |
+
+The initial sibling-search output was truncated after the authorization match; a follow-up formatting command was denied by the pre-tool command guard (computed command name could not be classified). It was not retried/reworded. The additional-match inventory is therefore incomplete; PM must finish that inventory. An unscoped `git diff --check` also emitted `.secrets/README.md: Permission denied`; no contents were returned and the command was not retried. Earlier scoped diff checks passed on their then-current bytes; final acceptance must not infer a current global diff check.
+
+**Verify at integration (exact node IDs):**
+
+- `tests/unit/test_config_key_effect.py::test_every_key_is_effective_or_explained`
+- `tests/unit/test_config_key_effect.py::test_every_single_value_literal_is_pinned_for_a_reason`
+- `tests/unit/test_config_key_effect.py::test_consumer_mappings_are_needed_and_real`
+- `tests/unit/test_qwen_condition_size.py::test_atk_proto_05_comparison_script_aborts_arm_b_if_arm_a_teardown_fails`
+- `tests/unit/test_qwen_condition_size.py::test_atk_conc_03_comparison_script_runs_separate_subprocesses`
+- `tests/unit/test_json_depth.py::test_request_limit_leaves_room_for_measured_wrapping`
+
+The first three currently fail because this checkout retains the removed WP8 keys and lacks the two new schema fields. The qualification sibling has been corrected separately; it is not an integration excuse. The last node fails because the cross-owner helper infers the old fixture directory depth. Qwen end-to-end CPU doubles need the actual merged schema/factory signature and are `not_run` before integration. PM owns these follow-ups.
+
+### Step17 — Verify focused deltas and preserve causal evidence
+
+Final owned delta108 passed/7 Windows symlink skips; required hash/depth/digest selection709 passed/2 platform skips/one cross-owner helper failure. The key-effect run retains the three named integration failures; its final consumer-only check reports only the two absent C3/C4 schema keys. No gate relaxed.
+Final HEAD replay has nine causal failures, plus three changed-line mutants killed. Ruff lint passed; formatter exact output `20 files already formatted`. Commands, logs and hashes retained under `.tmp/c56-reports/round4/`; historical continuation evidence is separate.
+
+### Round4 checks, red proofs and mutants
+
+All pytest commands use the canonical absolute test-slot wrapper, explicit worktree `src`, task-local basetemp/TEMP/TMP/Hypothesis storage, faulthandler and at most two workers. Exact argv, working directory, recorded PID and exit status are in each adjacent JSON. The runner and selected source hashes accompany the reports. Source origin is checked by the first selected node. No profile edit, live inference, network or provider call.
+
+| Check / report under `.tmp/c56-reports/round4/` | Actual result and interpretation |
+|---|---|
+| `unit-final.log/json`: new round4 tests, scanner unit tests, fixture cleanup tests, origin | `108 passed,7 skipped in63.04s`; skips lack Windows symlink privilege. Includes real nested pytest lifecycle and standalone registry-atexit checks. A nested child briefly waits for a limiter slot; no hang was hidden or retried. |
+| `root-property.log/json`: new containment/context-restoration property and origin | `2 passed in3.88s`; property executes25 derandomized generated nested/traversal roots. Added after the108-pass selection; only this new node and origin ran, with no redundant replay of unchanged tests. |
+| `required.log/json`: evidence hash scopes, JSON depth, Gemini/curator/requirement/runtime/WeeLLM pins, knowledge digest, origin | `1 failed,709 passed,2 skipped,2 warnings in232.10s`; sole failure is the exact JSON-depth node and C3/C4 helper root assumption listed above. Skips: POSIX mode bits and unavailable symbolic links; warnings: installed Starlette/AnyIO deprecation. No green aggregate claimed. |
+| `gate3.log/json`: full key-effect gate and early mapping/load deltas | `3 failed,28 passed in39.41s`; exactly two obsolete WP8 schema pins and two new absent keys. No keyword-only qualification error remains. |
+| `gate-final.log/json`: stricter inert-string scanner delta | `3 failed,30 passed in40.93s`; additionally identified the genuine f-string hash accessor case. This was fixed by recognizing a literal suffix only within a call argument, without restoring inert-string credit. |
+| `mapping-final.log/json`: final consumer gate plus origin | `1 failed,1 passed in38.85s`; only the two absent C3/C4 keys remain. No residual qualification/hash consumer errors. Other two schema-dependent gate failures are unchanged, not redundantly rerun. |
+| `red-final.log/json`: 737670bd copies of the four old script/scanner/map files in the owned scratch tree | `9 failed,1 passed in3.82s`: missing required manifest keyword (one), store/keyword/inert-string/f-string false credit (six), missing real mapping/obsolete exemptions (one), mismatched dry-run argv (one). All are causal assertions, not collection/setup errors. Final108-pass delta includes these cases on fixed bytes. |
+| `mutant-policy.log/json` | Killed: `1 failed,2 passed in4.63s`; pinning policy to false ignores configured true. |
+| `mutant-fixture.log/json` | Killed: `1 failed,1 passed in3.73s`; restoring the old project `.tmp/tests` selection ignores the nondefault fixture root. This also gives the causal old-storage regression proof; the full old fixture module cannot be replayed with new root-context imports. |
+| `mutant-read.log/json` (final scanner bytes) | Killed: `6 failed,1 passed in3.60s`; restoring broad token acceptance falsely credits all six non-read decoys. The initial mutation runner stopped before this mutant due to a nonunique edit anchor; that is an invalid experiment, not a kill. It was corrected to a unique source comment and run only for this changed target. |
+| Initial failing deltas retained | `unit`:2 failed/98 passed/7 skipped (missing child basetemp parent; import before root context), both fixed; `unit2`:100 passed/7 skipped before additional negative cases. `gate`:3 failed/22 passed; `gate2`:3 failed/22 passed while qualification keyword mapping was still stale. Historical failed experiments remain visible. |
+| `ruff-lint.log` | Exact output: `All checks passed!` |
+| `ruff-format.log` | Exact output: `20 files already formatted` |
+
+`not_run`: full suite/broad importer replay (forbidden; previous463-file run remains incomplete), remaining cross-owner fixture-depth migrations and their subject suites (ownership; inventory truncation/denied follow-up noted above), real C3/C4 profile comparison nodes (schema/factory not merged), unchanged configs sweep (no profile changes), source-wide mypy repeat (no source change; previous result historical), unchanged historical mutants/checks (no redundant verification), live GPU/provider/network and Linux qualification (not authorized/environment unavailable). Independent scanner inventory approval remains a separate uncompleted review, never self-approved.
+
+Self-review covered required-input forwarding, refusal before side effects, no-follow ownership, child cleanup, strict consumer evidence, shell quoting, schema merge dependencies and scope. All round4 foreground command records have exit statuses; no owned running test/server remains. No scratch cleanup was retried: PM's explicit instruction leaves prior policy-blocked trees for PM deletion. The old timed-out run's descendants remain PM-verifiable only, as recorded above.
+
+### Step18 — Complete the new validation property's evidence
+
+Added a generated-root regression for exact configured containment, traversal refusal and context restoration;25 generated examples passed (2 focused nodes including origin). Existing cleanup properties remain intact and successful.
+Repeated Ruff only for the newly added test bytes: lint `All checks passed!`; formatter `20 files already formatted`. Refreshed round4 source/evidence manifests after the final test addition; no runtime/test changes after retention.
+
+## Handoff — Round4
+
+- **Current status:** Four owned dependency changes implemented and delta verified. Candidate remains partial until the named C3/C4 schema/caller integration and independent inventory review; no acceptance claim.
+- **What was already done:** Real consumer mappings and scanner read checks, required manifest-policy forwarding, task-root fixture allocation/caller migration, matching Vast dry-run argv, input docs, audit and regression evidence. Owned delta108 passed/7 skipped plus new property/origin2 passed; required selection709 passed with one cross-owner failure; nine causal HEAD failures and three mutants killed.
+- **What the next agent must do:** PM merges C3/C4, routes the root-depth helper migrations to C3/C4 and A2, completes the truncated sibling inventory, and runs the exact integration nodes above. Preserve stale-evidence/schema refusals. PM handles commits, parked C7 tooling, inventory approval and policy-blocked scratch/old-orphan cleanup.
+- **What must not be repeated:** No broad/full rerun, cross-owner edits, compatibility defaults, exemptions, fixture-depth emulation, self-approved inventory, denied-action retries, or old unchanged mutant replays. Do not quote historical734-pass/76-file checks as this round's results.
+
 ## Worker completion
 
-- [x] Changes: Owned implementation, test migrations and script input docs recorded above; resumed runtime code unchanged, two stale test callers fixed and counter CLI evidence added. No src/shared-profile/tool edits or Git writes.
-- [x] Checks: Current required suites734 passed/2 skipped; scanner105 passed; resumed delta459 passed and corrected callers3 passed; new CLI7 passed. Twelve continuation mutants killed; HEAD counter red proof is causal. Ruff lint passed; exact formatter output `76 files already formatted`. Broad run is `not_run` after turn timeout. Doubles are never live evidence.
-- [x] Cleanup: Current-byte/evidence manifests and85 small reports retained under `.tmp/c56-reports/continuation/`. All resumed foreground commands exited. The literal cleanup commands for `.tmp/c56-step0-recall` and `.tmp/c56` were previously rejected with `blocked by policy` and were not retried; PM explicitly owns removal. Old limiter PID6576 is absent, but descendant enumeration was denied by CIM and not retried; PM must verify old orphans. No live model/provider server was started.
-- [x] Remaining: A1/A2/C3/C4 caller/API migrations, independent classification of57769 candidates (not57769 confirmed violations), C7 parked tooling, incomplete broad importer/config coverage, and PM-owned scratch/orphan cleanup prevent acceptance. Collector authority and count resource configuration are implemented; no gate was relaxed.
+- [x] Changes: Round4's four owned dependencies, direct fixture callers, scanner siblings, regressions and script input docs implemented. No src/shared-profile/tool edits, cross-owner subject-test edits or Git writes.
+- [x] Checks: Owned delta108 passed/7 skipped plus new property/origin2 passed; required selection709 passed/2 skipped/one cross-owner failure; three schema-dependent gate nodes remain pending integration. Nine causal HEAD failures; three mutants killed. Ruff lint passed; exact formatter output `20 files already formatted`. Doubles are not live evidence; historical broad run remains `not_run`.
+- [x] Cleanup: Round4 commands/logs and source/evidence hashes retained under `.tmp/c56-reports/round4/`; continuation's85 reports remain separate. All current foreground commands exited; no service started. PM explicitly owns policy-blocked scratch deletion and old orphan verification; no denied cleanup/CIM action retried.
+- [x] Remaining: Merge C3/C4 and run exact integration nodes; migrate cross-owner fixture-depth helpers and finish their truncated sibling inventory; resolve earlier A1/A2/C3/C4/C7/API/inventory dependencies. No gate was relaxed and acceptance remains pending those concrete items.

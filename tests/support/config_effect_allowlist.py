@@ -677,6 +677,20 @@ def _mapping(
 
 CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
     *_mapping(
+        "correction_composition.py",
+        "ReviewedCorrectionComposer.compose",
+        "The selected Gemini/OpenAI editor route carries this setting into the composer; "
+        "it selects whether the technical verifier receives the diagnostic support mask.",
+        ("config.EditorServiceSelectionSettings.verify_with_diagnostic_support",),
+    ),
+    *_mapping(
+        "generation_jobs.py",
+        "GenerationStoreLimits.__post_init__",
+        "Runtime construction transfers the configured bound to store limits; the store "
+        "refuses a resume count above that selected bound before accepting work.",
+        ("config.GenerationStoreSettings.max_resumes_bound",),
+    ),
+    *_mapping(
         "sam3_adapter.py",
         "Sam3Adapter._prepare_prompts",
         "Parity plan queries travel in SamRequest; the adapter forwards box prompts and labels "
@@ -711,7 +725,7 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "qualification_settings.ReferenceVariant.role_description",
             "qualification_settings.ReferenceVariant.subject",
         ),
-        token="qualification",
+        token="qualification_from_runtime",
     ),
     *_mapping(
         "vlm_backend.py",
@@ -2126,11 +2140,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "(wp8_evaluation.py:2043), and wiring is tool work"
         ),
         "",
-        (
-            "wp8_contracts.GenerationSettings.images_edit_retries",
-            "wp8_contracts.GenerationSettings.quality_generations_per_row",
-            "wp8_contracts.ResourceSettings.max_resident_heavy_models",
-        ),
+        ("wp8_contracts.GenerationSettings.images_edit_retries",),
     ),
     *(
         Exemption(key, "evidence-identity", reason, evidence)
