@@ -19,4 +19,6 @@
 | 603 | 2026-11-08 | "làm 98%": at 98% weekly the PM writes its note, stops clean, resumes after the reset. | applied: pending | ops |
 | 609 | 2026-11-08 | "A+B nha còn D làm cho xong": LMF-CAPS reviewed once after 5a; a second Codex worker runs the independent LMF queue (reader 2, scripts, gates) in parallel; agy parity is finished, not stopped. | applied: pending | LMF |
 | 596 | 2026-11-07 | Codex back (reverses 209): full worker "giống claude code"; `.secrets` blocked, PM commits; effort by task, never cut for quota; `~/.codex` stays (profile exception). | applied: pending | ops |
+| 599 | 2026-11-08 | Haiku pool +1000 calls; after LMF merge + green CI: enhancer ~14, compile probe, edit11 <= 3, gen5 <= 6. L40S still needs a go. | applied: pending | ops |
+| 580 | 2026-11-06 | (2A): run 2 adds a Haiku planner effort-low arm (~40 pool-563 calls); default moves only if quality holds. | applied: pending | LMF |
 | 374 | 2026-10-15 | (1) R3-NAME-IDENTITY: text the prompt quotes literally is exempt from the no-record identity cap (`quoted_identity_exempt: true`), still read by OCR … (condensed) applied: pending | Remainder: B6 planner typing merged; PaddleOCR-VL tuning task not found; [full](archive/DECISIONS_INDEX-pending-full-20261016.md) |
