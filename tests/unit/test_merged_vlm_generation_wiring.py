@@ -498,7 +498,10 @@ def test_the_real_enhancer_proves_only_an_unchanged_candidate_without_a_model_ca
             TransportDouble(default=oracle({})), concepts=(), enhancer=harness.enhancer
         )
 
-        outcome = _run(built.prepare_prompt(context(PROMPT_TAGS), plan, (), {}))
+        from tests.support.model_text import reading_job
+
+        with reading_job(PROMPT_TAGS):
+            outcome = _run(built.prepare_prompt(context(PROMPT_TAGS), plan, (), {}))
 
         assert outcome.enhanced_prompt == expected
         assert outcome.lineage["origin"] == "merged_vlm"

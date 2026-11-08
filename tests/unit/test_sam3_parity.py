@@ -27,6 +27,8 @@ from image_correction.sam3_parity import (
     EVIDENCE_FILENAME,
     ParityFixturePlan,
     Sam3ParityError,
+    _load_fixture,
+    _load_plan,
     _require_project_venv,
     run_sam3_parity,
 )
@@ -91,6 +93,32 @@ def _fixture(resolved: object) -> Path:
     plan_path = path.with_suffix(".json")
     plan_path.write_text(json.dumps(plan), encoding="utf-8")
     return plan_path
+
+
+@pytest.mark.parametrize("bound", [2**64, 10**100])
+def test_parity_readers_do_not_allocate_the_configured_limit(project_tmp: Path, bound: int) -> None:
+    resolved = _resolved(project_tmp)
+    path = _fixture(resolved)
+    plan, digest = _load_plan(path, bound)
+    image = resolved.project_paths.root / plan.image_path
+    item = _load_fixture(image, 1.0, bound, plan)
+    assert digest == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert item.image_bytes == image.read_bytes()
+    assert item.request.queries == plan.queries
+
+
+def test_parity_readers_keep_exact_configured_byte_refusals(project_tmp: Path) -> None:
+    resolved = _resolved(project_tmp)
+    path = _fixture(resolved)
+    size = path.stat().st_size
+    plan, _ = _load_plan(path, size)
+    with pytest.raises(Sam3ParityError, match="frame bound"):
+        _load_plan(path, size - 1)
+    image = resolved.project_paths.root / plan.image_path
+    image_size = image.stat().st_size
+    assert _load_fixture(image, 1.0, image_size, plan).image_bytes == image.read_bytes()
+    with pytest.raises(Sam3ParityError, match="configured bound"):
+        _load_fixture(image, 1.0, image_size - 1, plan)
 
 
 def _response(item: SamWorkItem, score: float, *, mask_change: str | None = None) -> SamResponse:

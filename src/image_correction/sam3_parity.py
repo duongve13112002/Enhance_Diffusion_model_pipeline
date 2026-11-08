@@ -38,6 +38,7 @@ from .config import ResolvedRuntimeSettings, load_runtime_settings
 from .masking import validate_mask_png
 from .paths import ProjectPathError, resolve_project_path, resolve_project_root
 from .resources import TorchPrecisionError, initialize_owned_torch_precision
+from .safe_artifact_io import read_at_most
 from .sam3_adapter import Sam3Adapter, Sam3AdapterConfig, sam3_adapter_config_from_settings
 from .sam3_contracts import SamQuery, SamRequest, SamResponse, SamWorkItem
 
@@ -82,7 +83,7 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _load_plan(path: Path, max_bytes: int) -> tuple[ParityFixturePlan, str]:
     with path.open("rb") as handle:
-        raw = handle.read(max_bytes + 1)
+        raw = read_at_most(handle, max_bytes + 1)
     if len(raw) > max_bytes:
         raise Sam3ParityError("parity plan exceeds the configured input frame bound")
     document = loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_keys)
@@ -322,7 +323,7 @@ def _load_fixture(
 ) -> SamWorkItem:
     try:
         with path.open("rb") as handle:
-            data = handle.read(max_image_bytes + 1)
+            data = read_at_most(handle, max_image_bytes + 1)
     except OSError as error:
         raise Sam3ParityError("SAM 3 parity fixture could not be read") from error
     if not 0 < len(data) <= max_image_bytes:

@@ -20,6 +20,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction import merged_vlm_edit
+from image_correction.auto_reference_evidence import AutoReferenceEvidence
 from image_correction.correction_gate import (
     CorrectionReviewBundle,
     PreEditorOutcome,
@@ -192,12 +193,31 @@ def test_a_rewrite_beside_automatic_reference_evidence_is_refused_by_the_integri
     monkeypatch.setattr(
         correction_gate, "_validate_auto_reference_binding", lambda *_a: bundle.audit_plan_sha256
     )
-    with_auto = bundle.model_copy(update={"auto_references": object()})
+    evidence = AutoReferenceEvidence(
+        schema_version="auto-reference-evidence-v1",
+        trigger="on_vlm_mismatch",
+        ledger_sha256=bundle.ledger_sha256,
+        destination="local",
+        keywords=(),
+        excluded=(),
+        audit_calls=0,
+        cap_reasons=(),
+    )
+    with_auto = bundle.model_copy(update={"auto_references": evidence})
     without_rewrite = with_auto.model_copy(update={"edit_rewrite": None})
 
     _validate_bundle_integrity(without_rewrite)
     with pytest.raises(ValueError, match="edit rewrite does not match the bundle"):
         _validate_bundle_integrity(with_auto)
+
+
+@pytest.mark.parametrize("invalid", [object(), {"model_text_reading": None}])
+def test_bundle_schema_refuses_untyped_or_incomplete_automatic_evidence(tmp_path, invalid):
+    bundle = run_gate(tmp_path, ORIGINAL).review_bundle
+    assert bundle is not None
+    payload = bundle.model_dump(mode="python") | {"auto_references": invalid}
+    with pytest.raises(ValidationError, match="auto_references"):
+        CorrectionReviewBundle.model_validate(payload)
 
 
 @pytest.mark.parametrize(

@@ -1251,6 +1251,8 @@ def test_the_composition_refuses_a_missing_ledger(project_tmp: Path) -> None:
 def requirement_runtime_of(ledger: ClaudeCallLedger) -> Any:
     from types import SimpleNamespace
 
+    from tests.support.model_text import clear_reader
+
     # Labelled double of the correction host's runtime: only what the composition reads.
     return SimpleNamespace(
         planner=object(),
@@ -1258,6 +1260,7 @@ def requirement_runtime_of(ledger: ClaudeCallLedger) -> Any:
         claude_call_ledger=ledger,
         merged_service=object(),
         merged_concept_source=object(),
+        model_text_reader=clear_reader(),
     )
 
 

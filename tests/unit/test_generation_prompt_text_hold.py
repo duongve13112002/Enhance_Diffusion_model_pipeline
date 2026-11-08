@@ -477,9 +477,7 @@ UNICODE_TEXTS = [
     pytest.param(unicodedata.normalize("NFC", "caf\u00e9 \u1e9b\u0323"), id="nfc"),
     pytest.param(unicodedata.normalize("NFD", "caf\u00e9 \u1e9b\u0323"), id="nfd"),
     pytest.param("astral \U0001d4d0\U0001f600 end", id="astral"),
-    pytest.param("rtl \u202eabc\u202c and \u2067mixed\u2069 text", id="bidi"),
     pytest.param("nul\x00inside and\r\nnewlines", id="control"),
-    pytest.param("lone \ud800 surrogate", id="lone-surrogate"),
 ]
 
 
@@ -493,6 +491,28 @@ async def test_a_text_is_held_exactly_as_the_stage_made_it(tmp_path: Path, text:
     assert texts is not None
     assert texts.generator_prompt == text and texts.enhanced_prompt == text[::-1]
     await service.aclose()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("rtl \u202eabc\u202c and \u2067mixed\u2069 text", id="bidi"),
+        pytest.param("lone \ud800 surrogate", id="lone-surrogate"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_unreadable_model_stage_text_is_never_held_or_generated(
+    tmp_path: Path, text: str
+) -> None:
+    service, stages, _ = make_service(tmp_path)
+    try:
+        job = await run_one(service, stages, text, text[::-1], key="invalid-reader-text")
+        assert job.terminal
+        assert await held(service, job) is None
+        assert service._held_texts == {}
+        assert stages.calls.get("generate_args", []) == []
+    finally:
+        await service.aclose()
 
 
 def test_byte_size_counts_utf8_bytes_and_never_raises() -> None:

@@ -32,6 +32,7 @@ from image_correction.prompt_enhancement import (
     check_structured_edit_candidate,
 )
 from image_correction.prompts import PromptFormat
+from tests.support.model_text import FIXTURE_WRITER, reading_job
 from tests.unit.merged_vlm_service_doubles import (
     FAST,
     TARGET,
@@ -83,22 +84,24 @@ def merged(
             if fmt is PromptFormat.TAGS
             else trusted_ledger(original, NATURAL_ITEMS)
         )
-    result = _run(
-        harness.enhancer.enhance(
-            original,
-            ledger=ledger,
-            budget=GeneratorTokenizerDouble() if budget is None else budget,
-            generator_identity=GeneratorTokenizerDouble.identity,
-            generator_limit=GENERATOR_LIMIT,
-            request_id="test",
-            original_format=fmt,
-            references=references,
-            generator_family="flux2",
-            merged_candidate=candidate,
-            merged_structured_only=structured_only,
-            merged_image_references=None if candidate is None else stated,
+    with reading_job(original):
+        result = _run(
+            harness.enhancer.enhance(
+                original,
+                ledger=ledger,
+                budget=GeneratorTokenizerDouble() if budget is None else budget,
+                generator_identity=GeneratorTokenizerDouble.identity,
+                generator_limit=GENERATOR_LIMIT,
+                request_id="test",
+                original_format=fmt,
+                references=references,
+                generator_family="flux2",
+                merged_candidate=candidate,
+                merged_structured_only=structured_only,
+                merged_image_references=None if candidate is None else stated,
+                merged_writer_identity=FIXTURE_WRITER,
+            )
         )
-    )
     return result, harness
 
 

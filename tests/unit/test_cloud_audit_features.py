@@ -412,6 +412,7 @@ def _auto_reference_placement(
         original_prompt=CAT_PROMPT,
         owner_run_id=f"{invoked.request.request_id}.auto-reference-placement",
         max_extra_calls=max_extra_calls,
+        writer_provider_id=provider,
     )
     token = PLACEMENT_ORIGINAL_PROMPT_SHA256.set(prompt_digest(invoked))
     cloud_token = PLACEMENT_ALLOW_CLOUD.set(allow_cloud) if allow_cloud is not None else None

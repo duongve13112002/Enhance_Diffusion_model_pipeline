@@ -22,8 +22,10 @@ from image_correction.requirement_ledger import (
 )
 from scripts import wp13_planner_score as scorer
 from scripts import wp13_qwen_live as runner
+from tests.unit.test_wp13_qwen_live import plan_document
 
 ROOT = Path(__file__).resolve().parents[2]
+RUN_PLAN = runner.RunPlan.model_validate(plan_document())
 
 
 def payload(excerpt: str = "red", *, depends: list[int] | None = None) -> dict:
@@ -131,9 +133,9 @@ def test_all_compatible_kinds_can_bind_standalone_spans(kind: str) -> None:
 
 def test_standalone_attribute_binding_oracle_is_bound_and_scorable() -> None:
     case = {"id": "oracle", "format": "natural_language", "prompt": "red cup plate"}
-    work, segments = runner._invocation(case)
+    work, segments = runner._invocation(case, RUN_PLAN)
     result = ledger(payload())
-    row = runner._record(case, result, segments, 4)
+    row = runner._record(case, result, segments, 4, RUN_PLAN.max_planner_attempts)
     assert row["planner_payload_version"] == "3"
     assert (
         next(item for item in row["requirements"] if item["kind"] == "attribute")[
@@ -362,7 +364,7 @@ def test_configured_planner_token_budget_upper_bound(profile: str) -> None:
     slot_context = vision["context_size"] // vision["server_parallel_slots"]
     for prompt in ("red cup plate", "蓝色杯子", "cốc xanh"):
         work, _segments = runner._invocation(
-            {"id": "budget", "format": "natural_language", "prompt": prompt}
+            {"id": "budget", "format": "natural_language", "prompt": prompt}, RUN_PLAN
         )
         rendered = render_requirement_planner_prompt(
             work,
@@ -488,8 +490,8 @@ def _normalized_documents(
 ) -> tuple[dict, dict]:
     """Build a synthetic oracle from the real planner-to-WP13 normalization; never live."""
     case = {"id": "normalized", "format": "natural_language", "prompt": prompt}
-    _, segments = runner._invocation(case)
-    row = runner._record(case, ledger(reply, prompt), segments, 4)
+    _, segments = runner._invocation(case, RUN_PLAN)
+    row = runner._record(case, ledger(reply, prompt), segments, 4, RUN_PLAN.max_planner_attempts)
     assert row["ledger_status"] == "complete"
     row["qwen_call_count"] = 1
     ids = {entry["excerpt"]: entry["id"] for entry in row["requirements"]}

@@ -34,6 +34,8 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from tests.support.model_text import clear_reader, reading_job
+
 from image_correction.claude_call_ledger import (
     ClaudeBudgetExhaustedError,
     ClaudeCallLedger,
@@ -1601,7 +1603,7 @@ class LocalEnhancerDouble:
         step = self.script[kwargs["stage"]].pop(0)
         if isinstance(step, BaseException):
             raise step
-        return SimpleNamespace(content=step, sha256=digest(step))
+        return SimpleNamespace(content=step, sha256=digest(step), model_identity="qwen35-2b")
 
 
 async def enhance(
@@ -1624,16 +1626,18 @@ async def enhance(
         limits=LIMITS,
         cleanup_timeout_seconds=1.0,
         escalation=controller,
+        model_text_reader=clear_reader(),
     )
-    return await enhancer.enhance(
-        ORIGINAL,
-        ledger=trusted_ledger(ORIGINAL),
-        budget=GeneratorTokenizerDouble(),
-        generator_identity=GeneratorTokenizerDouble.identity,
-        generator_limit=GENERATOR_LIMIT,
-        request_id="enh-1",
-        escalation_job_id=job,
-    )
+    with reading_job(ORIGINAL):
+        return await enhancer.enhance(
+            ORIGINAL,
+            ledger=trusted_ledger(ORIGINAL),
+            budget=GeneratorTokenizerDouble(),
+            generator_identity=GeneratorTokenizerDouble.identity,
+            generator_limit=GENERATOR_LIMIT,
+            request_id="enh-1",
+            escalation_job_id=job,
+        )
 
 
 @pytest.mark.asyncio

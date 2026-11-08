@@ -14,6 +14,8 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from tests.support.model_text import clear_reader, reading_job
+
 from image_correction.config import RuntimeSettings, UniqueKeySafeLoader
 from image_correction.prompt_enhancement import (
     _ATTEMPT_KEYS as ATTEMPT_KEYS,
@@ -82,24 +84,26 @@ def build_enhancer(
         cleanup_timeout_seconds=1.0,
         escalation=controller,
         generation=generation_settings(**({"claude_ledger_recheck": True} | updates)),
+        model_text_reader=clear_reader(),
     )
 
 
 async def run(
     enhancer: PromptEnhancer, *, references: tuple[Any, ...] = (), **kwargs: Any
 ) -> EnhancementResult:
-    return await enhancer.enhance(
-        ORIGINAL,
-        ledger=trusted_ledger(ORIGINAL),
-        budget=GeneratorTokenizerDouble(),
-        generator_identity=GeneratorTokenizerDouble.identity,
-        generator_limit=GENERATOR_LIMIT,
-        request_id="enh-1",
-        escalation_job_id=JOB,
-        generator_family="flux2",
-        references=references,
-        **kwargs,
-    )
+    with reading_job(ORIGINAL):
+        return await enhancer.enhance(
+            ORIGINAL,
+            ledger=trusted_ledger(ORIGINAL),
+            budget=GeneratorTokenizerDouble(),
+            generator_identity=GeneratorTokenizerDouble.identity,
+            generator_limit=GENERATOR_LIMIT,
+            request_id="enh-1",
+            escalation_job_id=JOB,
+            generator_family="flux2",
+            references=references,
+            **kwargs,
+        )
 
 
 def untrusted_local() -> LocalEnhancerDouble:
