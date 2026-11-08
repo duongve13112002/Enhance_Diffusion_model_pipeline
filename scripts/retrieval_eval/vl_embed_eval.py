@@ -214,7 +214,7 @@ def command_freeze(arguments: argparse.Namespace) -> dict[str, Any]:
     if out.exists():
         raise EvaluationError("the run directory exists; freeze writes a new directory only")
     plan = load_plan(root, arguments.plan)
-    data = load_queries(root, plan)
+    query_data = load_queries(root, plan)
     from image_correction.config import load_runtime_settings
 
     knowledge = load_runtime_settings(arguments.profile, root).settings.knowledge
@@ -222,7 +222,7 @@ def command_freeze(arguments: argparse.Namespace) -> dict[str, Any]:
         raise EvaluationError("the profile has no knowledge section")
     corpus = export_corpus(data_root, rights_path, knowledge.store.sqlite_policy)
     concepts = corpus["concepts"]
-    rows, split = plan_queries(corpus, plan=plan, data=data)
+    rows, split = plan_queries(corpus, plan=plan, data=query_data)
     out.mkdir(parents=True)
     payloads = {
         CORPUS_NAME: _json_bytes(corpus),
@@ -233,8 +233,8 @@ def command_freeze(arguments: argparse.Namespace) -> dict[str, Any]:
         PROTOCOL_NAME: _json_bytes(plan.model_dump(mode="json")),
         SPEC_NAME: spec_document(plan).encode("utf-8"),
     }
-    for name, data in payloads.items():
-        _write_readonly(out / name, data)
+    for name, payload in payloads.items():
+        _write_readonly(out / name, payload)
     counts: dict[str, int] = defaultdict(int)
     for row in rows:
         counts[str(row["language"])] += 1

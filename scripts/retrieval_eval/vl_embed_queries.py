@@ -71,7 +71,7 @@ def validate_rows(
         if any(fragment in text.casefold() for fragment in forbidden):
             raise QuerySetError("query names an id, hash or file name")
         if checked.kind == "positive":
-            if checked.concept_id not in labels:
+            if checked.concept_id is None or checked.concept_id not in labels:
                 raise QuerySetError("query names a concept outside the corpus")
             if key in {fold(name) for name in labels[checked.concept_id]}:
                 raise QuerySetError("query equals a stored label or alias")

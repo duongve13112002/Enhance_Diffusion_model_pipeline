@@ -125,7 +125,9 @@ async def test_failed_reading_refuses_every_enhancement_acceptance_path(
 async def test_invisible_candidate_refuses_before_reader_or_ledger_call(control):
     scripted = ScriptedReader()
     with job():
-        answer, lineage = await call(enhancer(reader(scripted)), f"image{control}2", structured=True)
+        answer, lineage = await call(
+            enhancer(reader(scripted)), f"image{control}2", structured=True
+        )
     assert answer[0] is None
     assert not lineage["verified"]
     assert "model_text_reading" not in lineage

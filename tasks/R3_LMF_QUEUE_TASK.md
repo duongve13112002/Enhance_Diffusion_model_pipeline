@@ -825,3 +825,340 @@ Canonical execution: project `.venv/Scripts/python.exe -B -I .tmp/lmf-queue/test
 - **What was already done:** reused inherited helpers/evidence and proved zero initial input deltas; performed the source/curator sweeps above, two-path scheduling trace, WP13 reproduction/class fix and bounded group completion attempts. Four groups pass their remaining selections; 13 have no pending nodes after allowed subtraction. Three new collection-failing files are base-reproduced; five new test failures have no base verdict. Original 171 residual / 76 unclassified IDs remain separate PM work. All owned commands/Jobs have exited; cleanup verified.
 - **What the next agent must do:** PM must choose/approve generation candidate-collection/admission scheduling (options above) before that path changes. Implement the shared truthful store-source receipt representation and edit/generation/replay transfer enumeration, including prohibited phrases where prompt-bound. After available admission, validate the WP13 importer selections; route five new unclassified IDs separately. Group 024 has **3/39** selected nodes without a terminal result (one started: `test_auto_reference_use_guard.py::test_revocation_interleavings_never_dispatch_revoked_bytes`); group 188 has **11/310** (one started: `test_wp8_live.py::test_an_interrupted_debit_is_recorded_from_the_store_never_redispatched`). Full IDs/commands are in `a3-checkpoint.json`; only a new PM assignment may resume them.
 - **What must not be repeated:** completed-node/group work without changed inputs; the original 171 residual / 76 unclassified IDs; this turn's admission failures in retry loops; the original scratch probe now superseded by tracked regressions; blind pin updates, ratchet increases, T-LMF-CAPS edits, paid/model/GPU calls, Git writes or Batch B work. Keep no-follow cleanup records and the small `a3-*` evidence/helpers; copied trees/test roots are gone. No new setup/profile/dependency requirement.
+
+## Batch B — Step 0, 2026-11-08, 81385e42 (R-261, R-255)
+
+**Goal / finish line:** verify every changed Python file against explicit base `81730098`, complete WP13 importer and 024/188 pending-node selections, attribute the five newly unclassified IDs once, execute 5-10 focused scratch mutants and provide a full queue configuration/literal audit with evidence and remaining gaps. Checkpoint before 150 minutes (start 18:06 +07). **Trivial: no.** PM explicitly approved this scope and continuation without a plan wait; no new product design question. Transfer pre-stamping and docs are separate tasks.
+
+**Unknowns / hazards:** shared-slot admission must not consume pytest's run budget; the old runner does so and is not suitable unchanged. Terminal-node subtraction must preserve exact parametrized IDs, including the 14 still-pending nodes. Base collection/refusal precedence must not become invented attribution. Static findings in previously untyped tests may be inherited; never weaken configuration or pins to clear them. Mutation success requires the intended assertion to fail after an unmutated baseline, not a collection/import error.
+
+**Plan:** (1) freeze the complete `git diff 81730098 HEAD` Python/config manifest and exact pending/five-failure selectors; adapt only owned scratch harnesses to detect admission from the limiter's owned pytest child, then bound execution at 210 seconds. (2) Run the outstanding focused selections and paired base attribution, recording RCA and sibling sweep before any feature-only fix. (3) On final changed bytes run Ruff, exact `ruff format --check`, and mypy over the complete changed-Python inventory; preserve literal output and file hashes. Correct concrete feature findings without editing transfer code. (4) Run about eight riskiest changed-line mutants on frozen scratch trees with origin guards and focused tests. (5) Audit all changed operational fields and retained literals against source, committed examples and existing override/refusal evidence; no full suite, PM-host configs sweep, old 171 residual/76 unclassified IDs, docs pass or transfer change. Clean owned scratch and hand off the four labels.
+
+**Research required before code / evidence:** no external integration. Reuse local source/evidence: canonical `test_slot.py:48-80` waits before spawning its command; `WindowsJob.spawn_project_python` / `process_ids` (`sam3_process_ownership.py:259-339`) provide an owned process tree and terminate/close lifecycle. Source inspection establishes admission when the limiter first has its pytest descendant; the run bound starts then, not when the limiter starts. Existing Reader-2 pre-mortem and regression families supply mutation hazards. Recall rebuilt/searched in owned `b1-recall.sqlite`; canonical `.venv` remains read-only.
+
+**Configuration impact:** initial work changes task/harness/evidence only; no production value, schema, profile, model/provider/device/route/budget/path/lifecycle setting changes. Whole-feature audit covers existing queue changes, not a new configuration choice. Before any feature runtime fix, add its specific impact/RCA/invariant and audit row; source/profile changes trigger their affected checks. Initial audit: None for planning/harness work because production behavior is unchanged.
+
+### Batch B steps
+
+1. Frozen **100 Python files / 148 source/test/config inputs**, base `81730098`, HEAD `81385e42`; `b1-frozen.json` records exact bytes. Retained current evidence supplies the five new failed IDs. Pending-only collection recovers exactly **3 + 11** outstanding IDs (`b1-pending-plan.json`), without executing completed nodes.
+   Harness correction before further runs: Windows venv launch proxies made the first process-count admission heuristic too early; both collect-only commands still passed, but their recorded execution time includes some admission. New runner identifies only an owned descendant whose command contains exact `-m pytest`, using installed **psutil 7.2.2** `Process.cmdline/create_time` (raw `__init__.py` / `_pswindows.py` source inspected), then applies 210 seconds from that process's creation. Proxy count is no longer treated as admission; no foreign process is stopped. Initial malformed argparse separator handling failed before any test/scratch creation and was corrected.
+
+2. **Harness/exclusion findings:** the next matcher also needed to ignore the limiter's forwarded arguments after `--`; fixed before WP13 execution. `b1-pending-024-02` demonstrates **195.157s admission / 16.531s execution**, with a passed result. The first five-node base command never entered pytest and expired under the earlier wrong timer; preserve it as a harness/admission failure, not a base verdict. Its first actual base execution uses the corrected matcher, once, with a new diagnostic label.
+   **Worker mistake / acceptance impact:** the two initial WP13 selections failed to subtract the excluded old sets and executed **35** old IDs. Exact incident index: `b1-exclusion-audit.json`; these results are not new attribution, and no old finding is fixed. All future runner selections subtract the exact 171/76 sets automatically, retaining selection manifests. This violates the brief's no-repeat rule, so this handoff must not be labelled a clean/accepted Batch B even if later checks pass. No transfer/runtime/configuration code was changed.
+
+3. **Static RCA / before edits:** whole-queue Ruff found two fixture import blocks where earlier reader-helper imports were inserted ahead of `image_correction`, plus one overlong reader regression call. Formatter found that call and a manually wrapped synthesis assertion. These are test-only migration formatting defects; sweep of all 100 Python files found no other Ruff/format findings. Fix all four test files together, retaining exact assertions/arguments/imported symbols. **Configuration impact: None**, no runtime/schema/profile/default change. New literals: none; touched fixture text remains test-only. All worktree pytest selections have exited at this boundary; the base attribution uses an immutable separate tree.
+
+4. **Mutation RCA / before regression edit:** eight of nine receipt/reader mutants fail the intended assertion; the raw-byte-hash mutant survives four digit-script cases because their negative replay changes whitespace rather than using an NFKC collision. Production code still hashes raw bytes correctly. Strengthen that existing parametrized test with the exact raw digest and a normalization-collision replay refusal; sibling forms are fullwidth/circled digits (changed under NFKC) and Arabic/Devanagari digits (unchanged). **Configuration impact: None**, test-only assertions, no production or transfer edit. Recheck only the changed test and this survivor on a refreshed scratch copy.
+   All 14 pending nodes received one execution: 13 passed; the revocation property exceeded 210 seconds both here and on base (base wait 0.130s / execution 210.073s). Preserve the property as unresolved shared-bound evidence, not a passing result or a proved feature defect. Full static type checks have terminal failures; no source error appears under `src/`, and imported script/test findings require attribution rather than a blanket inherited label.
+
+5. **Type RCA / before script edits:** the retrieval migration introduces two typing classes: `QueryRow.concept_id` is nullable until the positive-row validator, so mapping membership alone does not narrow it for mypy; `command_freeze` reuses `data` for both query rows and serialized bytes. Make the existing positive-row refusal explicitly exclude `None` and use distinct `query_data` / `payload` names. These preserve accepted inputs and serialized bytes. Sibling sweep: all positive/base/negative row consumers and freeze payload loops; all other script diagnostics occur on unchanged code and remain recorded, not silently fixed. **Configuration impact: None**, no schema/profile/default/limit/route change; `None` is the existing absent-gold protocol sentinel.
+   The first strengthened regression mistakenly accessed a nonexistent `FieldAnswer.text_sha256` (four `AttributeError`s); source inspection corrected it to the behavioral normalization-collision refusal. The full final reader-test module then passed. This is a fixture authoring error, not evidence of a runtime defect; retain its failed log and do not count it as a mutant kill.
+
+6. **Final verification / audit:** final-byte manifests cover all **100 queue Python files** against `81730098`: Ruff/format findings are closed by 93 unchanged clean files + four fixture fixes + three final reader/retrieval files. Mypy remains failed; no ignore, pin, ceiling or configuration relaxation was added. Nine focused mutants are killed after strengthening the normalization-collision regression. The full-feature audit below has **115 rows: 66 covered / 49 evidence gaps**; a complete inventory is not a passing configuration gate.
+   **Cleanup / handoff boundary:** 35 owned scratch roots removed with the inspected canonical no-follow remover; recall database absent, no owned scratch roots remain and all 37 recorded test/collect/mutation jobs are closed. Small logs, manifests, audit reports and helper scripts remain under `.tmp/lmf-queue/`. No transfer, pinned `src`, profile, T-LMF-CAPS, PM-owned status/plan or acceptance-doc edit; no Git write. This is **not an accepted Batch B**, including the exclusion incident below.
+
+### Batch B Research evidence
+
+| Question | Primary evidence / version | Finding / limit |
+|---|---|---|
+| When does slot admission end, and which processes may be stopped? | Canonical `tools/agent-workflow/test_slot.py:49-80`; `src/image_correction/sam3_process_ownership.py:259-341` | Slot acquired before spawning pytest. Only the owned Windows Job supplies process IDs/terminate/close; no name-based or foreign-process stop. |
+| How to recognize pytest rather than a launch proxy / forwarded limiter argv? | Installed **psutil 7.2.2**, `psutil/__init__.py:746-748,775-785`, `_pswindows.py:763-775`; runner source | Read cmdline/create_time only for owned IDs. Ignore args after limiter `--`; exact interpreter-entry `-m pytest` starts the 210-second bound. 195.157s wait / 16.531s execution proves admission is excluded after correction. Initial bad heuristics are retained as failed harness evidence. |
+| Are audit inventories runtime/model probes? | Python **3.12.10** AST/JSON and inspected installed **PyYAML 6.0.3**, `yaml/__init__.py:51`, `nodes.py` | Read committed source/config representation trees only. Explicit SafeLoader compose returns nodes and disposes in finally; no runtime settings/client construction. Source annotation/cross-validator locations and examples are retained per audit row. |
+| Which integrations changed? | Existing queue research tables; project reader/receipt and required-plan source; Ruff **0.16.7**, mypy **2.3.1**, pytest **9.1.1** | No new dependency, provider API, model identity, device or lifecycle design. Existing reader pre-mortem reused for mutants. No fresh upstream OCR `Spotting:` verification; that citation remains an acceptance-doc task, not claimed here. |
+
+### Batch B restriction incident and harness accounting
+
+- The first WP13 selections replayed **35 forbidden old IDs** (17 + 18). Exact index: `.tmp/lmf-queue/b1-exclusion-audit.json`. Their failures are not new findings, are not base-attributed again and are not fixed. Later selections automatically subtract both exact excluded sets. The breach cannot be repaired by relabelling the results, and this report does not claim a clean handoff.
+- One of those excluded IDs, `test_planner_required_fit.py::test_the_pinned_token_numbers_are_reproduced_where_the_model_file_is_local`, reached `load_counter` and **four** `counter.ids` checks before failing at its first `_render` call because WP13 now requires a plan. Source: test lines 179-195, `scripts/gguf_token_counter.py::load_counter/GgufTokenCounter.ids` (read-only GGUF metadata and CPU tokenizer). This unintended artifact/tokenizer work is disclosed; it is not live generation, GPU inference, provider or paid-call evidence. No blanket claim that all executed tests were tiny doubles is made.
+- Initial collector timing counted venv proxies; later timing also needed to exclude forwarded pytest arguments after limiter `--`. The first five-node base command never reached pytest. Its corrected command is the first actual base execution for the four failures; the qualification node initially had a worker-created setup error because the export omitted required root manifests. Completing all 18 tracked root requirement manifests allowed one corrected test-body run. Keep all three command outcomes; this is not a green first attempt or an admission retry loop.
+- The first raw-hash regression edit accessed nonexistent `FieldAnswer.text_sha256`, producing four fixture `AttributeError`s. It was corrected to test behavioral NFKC-collision replay refusal after inspecting `ReadingReceipt`/`binding_payload`. That failed edit is neither a runtime finding nor a mutant kill.
+
+### Batch B RCA and class sweep
+
+| Class / root cause | Siblings swept | Change / evidence |
+|---|---|---|
+| Fixture formatting migration | All 100 queue Python files; two helper imports, one overlong call, one synthesis assertion | Four test-only formatting/import fixes; full four-module selection **252 passed**. No assertions/arguments or production policy changed. |
+| Raw-byte binding regression test missed normalization collisions | Fullwidth/circled digits that NFKC changes, Arabic/Devanagari digits it preserves; whitespace change; other receipt/reader tests | Add collision replay refusal to existing parametrized test. Final reader module **52 passed**; mutant now fails exactly two collision assertions, other two variants pass. Production raw hashing unchanged. |
+| New retrieval nullable-gold typing | Positive/base/extension rows and no-gold N059 negatives | Explicit `None` refusal before positive-row mapping lookup. Same accepted domain already enforced by `QueryRow`; no word/language checker. Three retrieval modules plus script smoke selection **87 passed**. |
+| New retrieval local variable reused across types | Query input, five frozen payload files, read-only freeze/manifest and duplicate/rewrite refusals | Rename query rows to `query_data`, serialized loop value to `payload`; no bytes/policy change. Three new retrieval diagnostics cleared on both final type-check platforms; same 87 tests include real tiny freeze IO. |
+| WP13 configured-byte-read sibling admission | Existing three fixed sites: generic bytes, cases JSON, image bytes; huge/exact/too-small limits | No WP13 source/test edit this batch. Its nine regression cases passed inside the importer selection. No overflow regression found; old excluded fixture/signature/pin failures are not reopened. |
+| Five newly unclassified runtime IDs | Exact IDs below; complete base root manifests after setup correction | All five fail on base; no feature-only runtime fix from items 3-5. Qualification error messages differ, so classify shared path-fixture precedence rather than identical failure text. |
+
+### Batch B five-ID base attribution
+
+| Exact ID | Observed base result / relation to queue | Verdict |
+|---|---|---|
+| `tests/unit/test_bound_scope_ties.py::test_verifier_image_default_covers_the_request_references[GenerationVerificationRequest]` | Required verifier-budget field yields PydanticUndefined; default comparison raises TypeError in base too | Base-reproduced required-budget fixture failure; no hidden default restored |
+| `tests/unit/test_config_preservation.py::test_automatic_review_still_refuses_non_production[strategy0]` | Base refuses earlier for required `mask_dilation_px` rather than fixture's expected refusal | Base-reproduced missing-field/refusal-precedence fixture class |
+| `tests/unit/test_config_preservation.py::test_ordered_routes_may_mix_preservation_strategies[flux2-klein-images-edit]` | Same required `mask_dilation_px` missing on base | Base-reproduced fixture class |
+| `tests/unit/test_config_preservation.py::test_ordered_routes_may_mix_preservation_strategies[sdxl-images-edit]` | Same required `mask_dilation_px` missing on base | Base-reproduced fixture class |
+| `tests/unit/test_images_edit_capacity_one_qualification.py::test_cli_reports_a_refused_plan_without_starting_anything` | After corrected base export, expected poll-interval refusal; actual base `output directory must be new, under an existing parent`. Queue observed `source or output path is outside runs/` | Both fail before intended check; shared path-fixture precedence, **different trace**, no feature-specific attribution proved |
+
+Evidence: `b1-five-base-admission-fixed.log/result.json` (**4 failures + 1 setup error**) and `b1-qualification-base-manifest-fixed.log/result.json` (**1 failure**); exact argv/manifests and original a3 failure indexes retained. The three already base-attributed collection failures were not replayed.
+
+### Batch B check ledger
+
+Canonical invocation is project `.venv/Scripts/python.exe -B -I .tmp/lmf-queue/b1_runner.py <label> -- <selectors>`; copied roots use `--root <owned snapshot>` before the label. Every actual pytest invokes the absolute canonical `test_slot.py -- <canonical interpreter> -B -X faulthandler -m pytest ...`, `-n <= 2`, explicit worktree/copy `src`, owned absolute basetemp/TEMP/TMP, no user-site/bytecode, parent and pytest import-origin guards. Exact argv/selections, separate wait/execution clocks, terminal JUnit and owned-job close flags are in `<label>-manifest/selection/result.json` and `.tmp/lmf-queue/b1-checkpoint.json`. Static checks do not take test slots. `ANTHROPIC_BASE_URL` is unset (also stripped in child environments).
+
+| Check / label | Actual outcome |
+|---|---|
+| Pending-only collect / `b1-collect-024`, `b1-collect-188` | Exactly **3 + 11** outstanding nodes, after subtracting completed nodes; collect-only is not an execution pass. Initial collector timing caveat above. |
+| Group 024 / `b1-pending-024-00..02` | **2 passed / 1 execution timeout**. `test_revocation_interleavings_never_dispatch_revoked_bytes` has no terminal result at 210s; no current-tree retry. |
+| Group 188 / `b1-pending-188-00..10` | **11 passed**, all previously unfinished nodes receive terminal results. |
+| Revocation property base / `b1-revocation-property-base` | Also exceeds 210s; wait **0.130s**, execution **210.073s**. Shared-bound residual; no root cause proved and no pass claimed. |
+| WP13 importer 0 / `b1-wp13-importers-0` | **155 passed / 17 failed**; all 17 failures are excluded old IDs. Nine WP13 read regressions are among passes. Restriction incident above. |
+| WP13 importer 1 / `b1-wp13-importers-1` | **172 passed / 18 failed**; all 18 failures are excluded old IDs. Wait **120.122s**, execution **26.956s** under corrected admission clock. No new runtime failure class found. |
+| Formatting siblings / `b1-format-fixture-siblings` | **252 passed in 38.66s**. |
+| Final reader / `b1-raw-hash-final` | **52 passed in 6.91s**, including all four strengthened digit-script cases. |
+| Retrieval/importers + script smoke / `b1-retrieval-final` | **87 passed in 8.61s**. Scoped search of all test Python found direct imports in the three retrieval tests and their support module; all their consumers are selected. |
+| Ruff / `b1-static-ruff` then `-delta` and `-final-three` | Initial 100-file check: three findings; four fixture edits and three later modified files checked on final bytes, exact delta output **`All checks passed!`**. Hash closure covers **100/100 final files**, no remaining Ruff finding; original nonzero process exit retained. |
+| `ruff format --check` / corresponding format labels | Initial exact summary **`2 files would be reformatted, 98 files already formatted`** (full diagnostic output retained in `b1-static-format.log`). Final exact delta outputs: **`4 files already formatted`**, **`3 files already formatted`**. With 93 unchanged clean files, **100/100 final bytes** covered; no invented 100-file rerun output. |
+| Mypy discovery attempt | Duplicate module identity (`retrieval_eval.vl_embed_queries` / `scripts.retrieval_eval.vl_embed_queries`) stopped analysis. Corrected invocation uses inspected `--explicit-package-bases` and explicit root + src MYPYPATH; no config suppression. |
+| Whole-queue mypy Windows / Linux | **Failed:** exact summaries **`Found 2173 errors in 130 files (checked 100 source files)`** and **`Found 2178 errors in 130 files (checked 100 source files)`**. Win32: 2164 test diagnostics + 9 script diagnostics, none under `src/`. New retrieval three-diagnostic class fixed; six script diagnostics remain on unchanged lines, not automatically certified base failures. Test typing gaps are not blanket-labelled inherited. |
+| Mypy final three changed files, both platforms | **Failed:** exact summary on each **`Found 141 errors in 2 files (checked 3 source files)`**: 140 reader-test typing diagnostics + one unchanged imported `vl_embed_scoring.py` diagnostic. No final diagnostic in either changed retrieval script. 97 unchanged whole-check files + final three checks give **100/100 final-byte coverage**, not a passing mypy gate. Full logs and typed diagnostic index retained; added-line hints are advisory after subsequent line shifts, not attribution proof. |
+| Mutation baseline / `b1-mutant-baseline` | **19 passed in 11.25s** with copy import-origin assertion; final raw-hash baseline is additionally covered by the 52-pass module run. |
+| Mutants | **Initial 8/9 killed, 1 survived**; after regression change, survivor killed by intended NFKC-collision assertion. Final **9/9 distinct mutants killed**; all other original kill tests unchanged. Detailed table below. |
+| Reused audit evidence | Same production/schema/profile bytes verified against inherited `batch-a-catalogue.json`; exact nine deltas listed in `b1-checkpoint.json`. Current reader/retrieval/WP13 delta evidence supersedes older evidence at changed inputs. Old test results are evidence reuse, not fresh executions. |
+| Conditional source gates | `test_evidence_hash_scopes`, `test_config_key_effect`, `test_json_depth`, digest-pin suites: **not_run**, no pinned `src` byte changed this batch. Two script typing fixes do not trigger that condition. No pin or ratchet update. |
+| Explicit exclusions | Full suite (CI), PM-host configs sweep, transfer implementation, acceptance docs, original 171/76 attribution work, GPU/provider/paid calls and live quality/latency: **not_run** by scope. The 35-ID violation/tokenizer exception is disclosed above; it is not hidden behind this exclusion statement. |
+| Git / cleanup | Scoped diff check passed (exit 0 / no output). Eight intended tracked paths: task file; two retrieval scripts; five test files. HEAD remains `81385e42`; no Git write/commit/push. `b1-cleanup-records.json` records 35 removed owned roots, no link traversal; checkpoint confirms no owned scratch roots / all recorded jobs closed. |
+
+### Batch B targeted mutants
+
+All mutations were applied only to `.tmp/lmf-queue/b1-mutant-copy`; no tracked runtime mutation. `b1-mutants.json` and `b1-mutants-final-survivor.json` bind source hashes, exact replacement, node and result. The baseline passed before mutation. Every kill below is an assertion/refusal failure, not import/collection/crash evidence; original logs retained. The nine receipt/job guards were chosen as the riskiest queue lines. Replays of untouched old mutants are not_run (no new information); no in-place mutant/probe.
+
+| Mutant / class | Change / observed intended failure |
+|---|---|
+| `contributors` / author binding | Ignore additional actual writers -> expected independent-reader refusal does not raise |
+| `negated-reference` / complete semantic receipt | Remove mentioned-index equality -> expected negated-reference refusal does not raise |
+| `raw-text-hash` / exact identity | Hash NFKC text instead of raw bytes -> initially four passes (survivor); final fullwidth/circled-digit replays wrongly return True, **2 intended failures / 2 passes** |
+| `shared-cap` / job budget | Disable shared spent cap -> expected cap refusal does not raise |
+| `replay` / zero-call durable verification | Disable replay no-call guard -> expected refusal does not raise |
+| `active-policy` / current profile binding | Replace current reader-settings comparison with True -> cap/timeout policy mismatch assertions wrongly accept |
+| `stored-response-hash` / reply binding | Remove response SHA comparison -> tampered stored response replay wrongly accepts |
+| `canonical-reader` / actual identity | Remove actual model-identity equality -> expected refusal does not raise |
+| `preflight-revocation` / failed-batch atomicity | Ignore failure before any spend -> expected promotion-revoked refusal does not raise |
+
+### Batch B full-feature Configuration audit
+
+The 115 per-setting rows below use shared test/example/source keys to avoid repeating evidence. `.tmp/lmf-queue/b1-configuration-audit.json` retains full source annotations, model cross-validators and terminal-evidence links for every row. `covered` means the named evidence was located; `evidence_gap` fails acceptance. Parent-block refusal does not prove nested-key refusal. Validation/record-only overrides are labelled and do not claim live inference. The same artifact separately inventories 59 changed protocol/session fields and nine supplied corpus-row fields; these are not hidden deployment defaults.
+
+Source keys: S1=src/image_correction/config.py; S2=scripts/wp13_qwen_live.py; S3=scripts/retrieval_eval/vl_embed_plan.py; S4=src/image_correction/qualification_settings.py; S5=src/image_correction/sam3_parity.py; S6=src/image_correction/gemini_reference_smoke.py; S7=src/image_correction/b3_cluster_smoke.py; S8=scripts/qwen21_generation_smoke.py; S9=scripts/r3_ocr/ocr_live_round.py (vision profile provenance); ocr_reader_probe.py actual configured request; S10=src/image_correction/requirement_runtime.py (planner.max_response_bytes); S11=src/image_correction/config.py RuntimeSettings.validate_cloud_readers; ModelTextSession.allow_cloud.
+
+Example keys:
+
+- E1: 24 committed language_fields blocks, e.g. configs/dev.yaml (explicit off).
+- E2: configs/evaluation/wp13-run-plan.example.json.
+- E3: same WP13 example.
+- E4: configs/evaluation/vl-embed-plan.example.json + contained 934-row JSONL/hash.
+- E5: same retrieval example.
+- E6: 35 committed qualification blocks, e.g. configs/dev.yaml.
+- E7: same qualification blocks.
+- E8: configs/evaluation/sam3-parity-fixture.example.json.
+- E9: configs/evaluation/gemini-reference-run-plan.example.json.
+- E10: scripts/b3-launcher.example.json; scripts/b3-launcher.single-gpu.example.json.
+- E11: required CLI argument.
+- E12: existing OCR runtime profile.
+- E13: existing committed requirement_planner.max_response_bytes values.
+- E14: existing managed SAM profiles; parity plan example.
+- E15: committed provider overlays + explicit off reader blocks.
+
+Override/refusal test keys (all doubles are labelled; old completed tests are reused):
+
+- T1: tests/unit/test_model_text_reader_config.py::test_nondefault_required_mode_policy_round_trips_without_reader_fallback; core off/no-authority assertions.
+- T2: tests/unit/test_model_text_reader_config.py::test_every_model_reader_setting_is_required; ::test_invalid_model_reader_policy_refuses.
+- T3: tests/unit/test_model_text_reader_config.py::test_nondefault_required_mode_policy_round_trips_without_reader_fallback; test_model_text_reader_cloud.py provider isolation.
+- T4: tests/unit/test_model_text_reader_config.py::test_nondefault_required_mode_policy_round_trips_without_reader_fallback; test_reader_judges.py::test_a_cloud_reader_does_not_depend_on_the_local_stage_role.
+- T5: test_model_text_reader.py::test_independence_checks_every_actual_contributor_not_only_the_audit_publisher.
+- T6: tests/unit/test_model_text_reader_config.py::test_nondefault_required_mode_policy_round_trips_without_reader_fallback; reader deadline tests (labelled doubles).
+- T7: test_model_text_reader.py::test_shared_job_cap_survives_fields_stages_and_nested_repair_context (plus configured max_calls=9 round-trip).
+- T8: Different schema/operation identity is a different protocol, not a deployment override..
+- T9: tests/unit/test_wp13_run_plan.py::test_run_plan_requires_every_choice; ::test_run_plan_refuses_invalid_choices.
+- T10: not_run: no specific non-default consumer assertion located in retained evidence.
+- T11: tests/unit/test_wp13_run_plan.py::test_case_schema_and_read_budget_are_supplied_by_the_plan (alternate fixture file).
+- T12: tests/unit/test_wp13_run_plan.py::test_case_schema_and_read_budget_are_supplied_by_the_plan.
+- T13: tests/unit/test_wp13_run_plan.py::test_configured_byte_bound_never_preallocates_it (all three readers, huge/exact/too-small).
+- T14: tests/unit/test_wp13_run_plan.py::test_a_synthetic_plan_never_admits_more_pixels_than_its_budget.
+- T15: tests/unit/test_wp13_run_plan.py::test_alternative_source_geometry_fill_and_timeout_are_plan_values; ::test_missing_source_is_refused_without_an_explicit_synthetic_plan.
+- T16: tests/unit/test_wp13_run_plan.py::test_alternative_source_geometry_fill_and_timeout_are_plan_values (decoded PNG pixels).
+- T17: tests/unit/test_wp13_run_plan.py::test_run_plan_refuses_invalid_choices (zero width, exceeded pixels, RGB range); parent required/nullable.
+- T18: tests/unit/test_vl_embed_plan.py::test_every_plan_choice_is_required; ::test_malformed_duplicate_deep_nonfinite_plan_refuses; ::test_missing_confirm_coverage_and_wrong_data_hash_refuse.
+- T19: tests/unit/test_vl_embed_plan.py::test_alternative_corpus_four_language_mix_and_policy_reach_real_consumers.
+- T20: tests/unit/test_vl_embed_plan.py::test_outside_input_and_data_budget_refuse (caller bound changes admission).
+- T21: not_run: no per-field missing/invalid assertion located.
+- T22: tests/unit/test_images_edit_qualification.py::test_plan_round_budget_is_selected_by_the_profile (10 rounds / 11 refused).
+- T23: tests/unit/test_qualification_fixture_plan.py::test_probe_plan_refuses_each_missing_choice; ::test_probe_plan_refuses_indistinguishable_or_invalid_inputs.
+- T24: tests/unit/test_gemini_reference_run_plan.py::test_profile_floor_override_refuses_before_accounting_or_client; ::test_profile_floor_can_change_without_a_source_floor.
+- T25: tests/unit/test_qualification_fixture_plan.py::test_probe_geometry_and_pixels_follow_the_plan.
+- T26: tests/unit/test_qualification_fixture_plan.py::test_reference_probe_geometry_and_transfer_text_follow_the_plan.
+- T27: tests/unit/test_sam3_parity.py::test_parity_uses_alternative_queries_and_threshold_from_the_plan (redacted report records case).
+- T28: tests/unit/test_sam3_parity.py::test_parity_plan_refuses_missing_choices; ::test_parity_refuses_tampered_image_before_loading_an_adapter.
+- T29: tests/unit/test_sam3_parity.py::test_parity_uses_alternative_queries_and_threshold_from_the_plan (actual adapter batch queries).
+- T30: tests/unit/test_sam3_parity.py::test_parity_score_tolerance_is_a_caller_value_with_no_source_ceiling.
+- T31: tests/unit/test_sam3_parity.py::test_parity_uses_alternative_queries_and_threshold_from_the_plan; ::test_parity_rejects_mask_pairs_below_strict_iou_threshold.
+- T32: tests/unit/test_gemini_reference_run_plan.py::test_run_plan_refuses_each_absent_choice; ::test_run_plan_preserves_alternative_choices (duplicate/depth/path/oversize refusals).
+- T33: tests/unit/test_gemini_reference_run_plan.py::test_run_plan_preserves_alternative_choices (0.04 parser round-trip; real metric sibling tests retained).
+- T34: tests/unit/test_gemini_reference_run_plan.py::test_run_plan_preserves_alternative_choices; ::test_profile_floor_override_refuses_before_accounting_or_client.
+- T35: test_b3_cluster_smoke.py::test_probe_setting_override_applied[fill] (decoded pixels).
+- T36: ::test_probe_setting_invalid_refused; ::test_probe_fill_is_required.
+- T37: test_lmf_queue_scripts.py::test_smoke_count_above_eight_reaches_the_configured_client_double (9 jobs).
+- T38: ::test_smoke_refuses_invalid_count_before_preflight.
+- T39: test_ocr_live_round.py::test_vlm_dependency_uses_the_declared_sampling_without_a_fixed_checker.
+- T40: ::test_vlm_dependency_still_refuses_an_absent_vision_profile.
+- T41: test_model_text_reader.py envelope overflow/replay policy tests (same current runtime bytes).
+- T42: oversized payload/reply refusal and envelope-policy mismatch.
+- T43: tests/unit/test_sam3_parity.py::test_parity_readers_do_not_allocate_the_configured_limit (2**64 and 10**100); exact-sized read.
+- T44: tests/unit/test_sam3_parity.py::test_parity_readers_keep_exact_configured_byte_refusals; ::test_absent_plan_byte_bound_refuses_before_adapter_initialization.
+- T45: test_model_text_reader_cloud.py configured-provider/own-window isolation with labelled clients.
+- T46: tests/unit/test_model_text_reader_config.py::test_cloud_model_reader_requires_its_own_enabled_window; reader cloud veto tests.
+
+| ID / operational value | Validated source / field constraint | Example | Override / refusal test | Literal class / result |
+|---|---|---|---|---|---|
+| C001 `requirement_planner.language_fields.model_text_reader.mode` | S1:5229; Literal['off', 'judge']; required | E1 | T1 / T2 | configurable / **covered** |
+| C002 `requirement_planner.language_fields.model_text_reader.provider_id` | S1:5230; StrictStr; required | E1 | T3 / T2 | configurable / **covered** |
+| C003 `requirement_planner.language_fields.model_text_reader.role` | S1:5231; StrictStr; required | E1 | T4 / T2 | configurable / **covered** |
+| C004 `requirement_planner.language_fields.model_text_reader.require_different_model` | S1:5232; StrictBool; required | E1 | T5 / T2 | configurable / **covered** |
+| C005 `requirement_planner.language_fields.model_text_reader.timeout_seconds` | S1:5233; StrictFloat; Field(gt=0, allow_inf_nan=False) | E1 | T6 / T2 | configurable / **covered** |
+| C006 `requirement_planner.language_fields.model_text_reader.max_calls` | S1:5234; StrictInt; Field(ge=1) | E1 | T7 / T2 | configurable / **covered** |
+| C007 `wp13.run_plan.schema_version` | S2:72; Literal['wp13-run-plan/1']; required | E2 | T8 / T9 | protocol-bound / **covered** |
+| C008 `wp13.run_plan.base_profile` | S2:73; StrictStr; Field(min_length=1) | E2 | T10 / T9 | configurable / **evidence_gap** |
+| C009 `wp13.run_plan.cases` | S2:74; StrictStr; Field(min_length=1) | E2 | T11 / T9 | configurable / **covered** |
+| C010 `wp13.run_plan.case_schema` | S2:75; StrictStr; Field(min_length=1) | E2 | T12 / T9 | configurable / **covered** |
+| C011 `wp13.run_plan.request_timeout_seconds` | S2:76; StrictFloat; Field(gt=0, allow_inf_nan=False) | E2 | T10 / T9 | configurable / **evidence_gap** |
+| C012 `wp13.run_plan.max_input_bytes` | S2:77; StrictInt; Field(gt=0) | E2 | T13 / T9 | configurable / **covered** |
+| C013 `wp13.run_plan.max_source_pixels` | S2:78; StrictInt; Field(gt=0) | E2 | T14 / T9 | configurable / **covered** |
+| C014 `wp13.run_plan.max_planner_attempts` | S2:79; StrictInt; Field(gt=0) | E2 | T10 / T9 | configurable / **evidence_gap** |
+| C015 `wp13.run_plan.gpu_probe_timeout_seconds` | S2:80; StrictFloat; Field(gt=0, allow_inf_nan=False) | E2 | T10 / T9 | configurable / **evidence_gap** |
+| C016 `wp13.run_plan.synthetic_source` | S2:81; SyntheticSource \| None; required | E2 | T15 / T9 | configurable / **covered** |
+| C017 `wp13.run_plan.synthetic_source.width` | S2:63; StrictInt; Field(gt=0) | E3 | T16 / T17 | configurable / **covered** |
+| C018 `wp13.run_plan.synthetic_source.height` | S2:64; StrictInt; Field(gt=0) | E3 | T16 / T17 | configurable / **covered** |
+| C019 `wp13.run_plan.synthetic_source.fill` | S2:65; tuple[StrictInt, StrictInt, StrictInt]; required | E3 | T16 / T17 | configurable / **covered** |
+| C020 `retrieval.evaluation_plan.schema_version` | S3:77; Literal['vl-embed-plan/1']; required | E4 | T8 / T18 | protocol-bound / **covered** |
+| C021 `retrieval.evaluation_plan.query_file` | S3:78; Text; required | E4 | T19 / T18 | configurable / **covered** |
+| C022 `retrieval.evaluation_plan.query_sha256` | S3:79; Annotated[StrictStr, Field(pattern='^[0-9a-f]{64}$')]; required | E4 | T19 / T18 | configurable / **covered** |
+| C023 `retrieval.evaluation_plan.max_data_bytes` | S3:80; PositiveInt; required | E4 | T20 / T18 | configurable / **covered** |
+| C024 `retrieval.evaluation_plan.spec_text` | S3:81; Text; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C025 `retrieval.evaluation_plan.labels` | S3:82; Text; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C026 `retrieval.evaluation_plan.seed` | S3:83; StrictInt; required | E4 | T19 / T18 | configurable / **covered** |
+| C027 `retrieval.evaluation_plan.fit_concepts` | S3:84; PositiveInt; required | E4 | T19 / T18 | configurable / **covered** |
+| C028 `retrieval.evaluation_plan.negative_fit_clusters` | S3:85; PositiveInt; required | E4 | T19 / T18 | configurable / **covered** |
+| C029 `retrieval.evaluation_plan.language_codes` | S3:86; Texts; required | E4 | T19 / T18 | configurable / **covered** |
+| C030 `retrieval.evaluation_plan.language_aliases` | S3:87; dict[Text, Text]; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C031 `retrieval.evaluation_plan.tag_groups` | S3:88; dict[Text, Text]; required | E4 | T19 / T18 | configurable / **covered** |
+| C032 `retrieval.evaluation_plan.base_shape` | S3:89; dict[Text, PositiveInt]; required | E4 | T19 / T18 | configurable / **covered** |
+| C033 `retrieval.evaluation_plan.min_query_characters` | S3:90; PositiveInt; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C034 `retrieval.evaluation_plan.max_query_characters` | S3:91; PositiveInt; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C035 `retrieval.evaluation_plan.min_mix_languages` | S3:92; PositiveInt; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C036 `retrieval.evaluation_plan.max_mix_languages` | S3:93; PositiveInt; required | E4 | T19 / T18 | configurable / **covered** |
+| C037 `retrieval.evaluation_plan.extension_cells` | S3:94; dict[Text, PositiveInt]; required | E4 | T19 / T18 | configurable / **covered** |
+| C038 `retrieval.evaluation_plan.negative_counts` | S3:95; dict[Literal['no_match', 'near_miss'], PositiveInt]; required | E4 | T19 / T18 | configurable / **covered** |
+| C039 `retrieval.evaluation_plan.slice_groups` | S3:96; tuple[SliceGroup, ...]; required | E4 | T19 / T18 | configurable / **covered** |
+| C040 `retrieval.evaluation_plan.required_slices` | S3:97; Texts; required | E4 | T19 / T18 | configurable / **covered** |
+| C041 `retrieval.evaluation_plan.text_point_checks` | S3:98; dict[Text, Text]; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C042 `retrieval.evaluation_plan.image_point_slices` | S3:99; Texts; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C043 `retrieval.evaluation_plan.ks` | S3:100; Integers; required | E4 | T19 / T18 | configurable / **covered** |
+| C044 `retrieval.evaluation_plan.gate_k` | S3:101; PositiveInt; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C045 `retrieval.evaluation_plan.fit_objectives` | S3:102; Texts; required | E4 | T19 / T18 | configurable / **covered** |
+| C046 `retrieval.evaluation_plan.confidence` | S3:103; Probability; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C047 `retrieval.evaluation_plan.language_margin` | S3:104; Annotated[StrictFloat, Field(ge=0, le=1, allow_inf_nan=False)]; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C048 `retrieval.evaluation_plan.language_min_queries` | S3:105; PositiveInt; required | E4 | T19 / T18 | configurable / **covered** |
+| C049 `retrieval.evaluation_plan.query_leak_ngram` | S3:106; PositiveInt; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C050 `retrieval.evaluation_plan.forbidden_fragments` | S3:107; tuple[Text, ...]; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C051 `retrieval.evaluation_plan.native_dimensions` | S3:108; PositiveInt; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C052 `retrieval.evaluation_plan.slice_dimensions` | S3:109; Integers; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C053 `retrieval.evaluation_plan.arm_families` | S3:110; dict[Literal['a0', 'a1'], Text]; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C054 `retrieval.evaluation_plan.device_id` | S3:111; Text; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C055 `retrieval.evaluation_plan.fusion_grid` | S3:112; FusionGrid; required | E4 | T19 / T18 | configurable / **covered** |
+| C056 `retrieval.evaluation_plan.scorer` | S3:113; Literal['production_hybrid_v1']; required | E4 | T8 / T18 | protocol-bound / **covered** |
+| C057 `retrieval.evaluation_plan.n059` | S3:114; NegativePolicy; required | E4 | T10 / T18 | configurable / **evidence_gap** |
+| C058 `retrieval.evaluation_plan.slice_groups[].name` | S3:57; Text; required | E5 | T19 / T21 | configurable / **evidence_gap** |
+| C059 `retrieval.evaluation_plan.slice_groups[].scope` | S3:58; Literal['all', 'mono', 'mixed']; required | E5 | T19 / T21 | configurable / **evidence_gap** |
+| C060 `retrieval.evaluation_plan.slice_groups[].languages_any` | S3:59; tuple[Text, ...]; required | E5 | T19 / T21 | configurable / **evidence_gap** |
+| C061 `retrieval.evaluation_plan.slice_groups[].languages_none` | S3:60; tuple[Text, ...]; required | E5 | T19 / T21 | configurable / **evidence_gap** |
+| C062 `retrieval.evaluation_plan.fusion_grid.rrf_k` | S3:64; Integers; required | E5 | T19 / T21 | configurable / **evidence_gap** |
+| C063 `retrieval.evaluation_plan.fusion_grid.image_weight` | S3:65; Annotated[tuple[PositiveFloat, ...], Field(min_length=1)]; required | E5 | T19 / T21 | configurable / **evidence_gap** |
+| C064 `retrieval.evaluation_plan.fusion_grid.top_k` | S3:66; Integers; required | E5 | T19 / T21 | configurable / **evidence_gap** |
+| C065 `retrieval.evaluation_plan.n059.false_accept_bound` | S3:70; Probability; required | E5 | T19 / T21 | configurable / **evidence_gap** |
+| C066 `retrieval.evaluation_plan.n059.min_no_match` | S3:71; PositiveInt; required | E5 | T19 / T21 | configurable / **evidence_gap** |
+| C067 `retrieval.evaluation_plan.n059.min_near_miss` | S3:72; PositiveInt; required | E5 | T19 / T21 | configurable / **evidence_gap** |
+| C068 `qualification.fixture_plan.max_concurrent_rounds` | S4:43; PositiveInt; required | E6 | T22 / T23 | configurable / **covered** |
+| C069 `qualification.fixture_plan.minimum_fraction_floor` | S4:44; StrictFloat; Field(ge=0, allow_inf_nan=False) | E6 | T24 / T23 | configurable / **covered** |
+| C070 `qualification.fixture_plan.minimum_ab_margin_floor` | S4:45; StrictFloat; Field(ge=0, allow_inf_nan=False) | E6 | T24 / T23 | configurable / **covered** |
+| C071 `qualification.fixture_plan.partial_margin_divisor` | S4:46; PositiveInt; required | E6 | T25 / T23 | configurable / **covered** |
+| C072 `qualification.fixture_plan.overflow_reference_side` | S4:47; PositiveInt; required | E6 | T25 / T23 | configurable / **covered** |
+| C073 `qualification.fixture_plan.geometry_probe_multiples` | S4:48; tuple[tuple[PositiveInt, PositiveInt], ...]; Field(min_length=2) | E6 | T26 / T23 | configurable / **covered** |
+| C074 `qualification.fixture_plan.non_multiple_probe_shortfall_pixels` | S4:49; PositiveInt; required | E6 | T26 / T23 | configurable / **covered** |
+| C075 `qualification.fixture_plan.uniform_probe_fill` | S4:50; tuple[StrictInt, StrictInt, StrictInt]; required | E6 | T25 / T23 | configurable / **covered** |
+| C076 `qualification.fixture_plan.cap_probe_fill` | S4:51; tuple[StrictInt, StrictInt, StrictInt]; required | E6 | T10 / T23 | configurable / **evidence_gap** |
+| C077 `qualification.fixture_plan.invalid_geometry_divisor` | S4:52; PositiveInt; required | E6 | T10 / T23 | configurable / **evidence_gap** |
+| C078 `qualification.fixture_plan.reference_case_id` | S4:53; Text; required | E6 | T26 / T23 | configurable / **covered** |
+| C079 `qualification.fixture_plan.allowed_transfers` | S4:54; tuple[Text, ...]; Field(min_length=1) | E6 | T26 / T23 | configurable / **covered** |
+| C080 `qualification.fixture_plan.do_not_transfer` | S4:55; tuple[Text, ...]; Field(min_length=1) | E6 | T26 / T23 | configurable / **covered** |
+| C081 `qualification.fixture_plan.preservation_text` | S4:56; Text; required | E6 | T26 / T23 | configurable / **covered** |
+| C082 `qualification.fixture_plan.subject` | S4:57; Text; required | E6 | T26 / T23 | configurable / **covered** |
+| C083 `qualification.fixture_plan.role_description` | S4:58; Text; required | E6 | T26 / T23 | configurable / **covered** |
+| C084 `qualification.fixture_plan.region_description` | S4:59; Text; required | E6 | T26 / T23 | configurable / **covered** |
+| C085 `qualification.fixture_plan.reference_variants` | S4:60; tuple[ReferenceVariant, ...]; Field(min_length=1) | E6 | T10 / T23 | configurable / **evidence_gap** |
+| C086 `qualification.fixture_plan.reference_variants[].label` | S4:33; Text; required | E7 | T10 / T21 | configurable / **evidence_gap** |
+| C087 `qualification.fixture_plan.reference_variants[].transpose` | S4:34; Transpose; required | E7 | T10 / T21 | configurable / **evidence_gap** |
+| C088 `qualification.fixture_plan.reference_variants[].role_description` | S4:35; Text; required | E7 | T10 / T21 | configurable / **evidence_gap** |
+| C089 `qualification.fixture_plan.reference_variants[].subject` | S4:36; Text; required | E7 | T10 / T21 | configurable / **evidence_gap** |
+| C090 `sam3.parity.fixture.schema_version` | S5:56; Literal['sam3-parity-fixture/1']; required | E8 | T8 / T21 | protocol-bound / **evidence_gap** |
+| C091 `sam3.parity.fixture.case_id` | S5:57; StrictStr; Field(min_length=1) | E8 | T27 / T21 | configurable / **evidence_gap** |
+| C092 `sam3.parity.fixture.image_path` | S5:58; StrictStr; Field(min_length=1) | E8 | T10 / T21 | configurable / **evidence_gap** |
+| C093 `sam3.parity.fixture.image_sha256` | S5:59; StrictStr; Field(pattern='^[0-9a-f]{64}$') | E8 | T10 / T28 | configurable / **evidence_gap** |
+| C094 `sam3.parity.fixture.queries` | S5:60; tuple[SamQuery, ...]; Field(min_length=1) | E8 | T29 / T28 | configurable / **covered** |
+| C095 `sam3.parity.fixture.max_image_pixels` | S5:61; StrictInt; Field(gt=0) | E8 | T10 / T21 | configurable / **evidence_gap** |
+| C096 `sam3.parity.fixture.score_absolute_tolerance` | S5:62; StrictFloat; Field(ge=0, allow_inf_nan=False) | E8 | T30 / T28 | configurable / **covered** |
+| C097 `sam3.parity.fixture.mask_iou_minimum` | S5:63; StrictFloat; Field(ge=0, allow_inf_nan=False) | E8 | T31 / T28 | configurable / **covered** |
+| C098 `gemini.reference_run_plan.experiment` | S6:706; Literal['diagonal-two'] \| None; required | E9 | T8 / T32 | protocol-bound / **covered** |
+| C099 `gemini.reference_run_plan.max_calls` | S6:707; StrictInt; Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND) | E9 | T10 / T32 | configurable / **evidence_gap** |
+| C100 `gemini.reference_run_plan.allow_cloud` | S6:708; StrictBool; required | E9 | T10 / T32 | configurable / **evidence_gap** |
+| C101 `gemini.reference_run_plan.output_directory` | S6:709; str; Field(min_length=1, max_length=512) | E9 | T10 / T32 | configurable / **evidence_gap** |
+| C102 `gemini.reference_run_plan.color_distance` | S6:710; StrictFloat; Field(gt=0.0, le=MAX_COLOR_DISTANCE) | E9 | T33 / T32 | configurable / **covered** |
+| C103 `gemini.reference_run_plan.minimum_fraction` | S6:711; StrictFloat; Field(gt=0.0, le=1.0) | E9 | T34 / T32 | configurable / **covered** |
+| C104 `gemini.reference_run_plan.minimum_ab_margin` | S6:712; StrictFloat; Field(gt=0.0, le=1.0) | E9 | T34 / T32 | configurable / **covered** |
+| C105 `gemini.reference_run_plan.diagnostic_only` | S6:713; StrictBool; required | E9 | T10 / T32 | configurable / **evidence_gap** |
+| C106 `gemini.reference_run_plan.diagnostics` | S6:714; tuple[tuple[Literal['baseline', 'slot-1', 'slot-2', 'slot-3', 'slot-4'], str], ...]; required | E9 | T10 / T32 | configurable / **evidence_gap** |
+| C107 `b3.launcher.sam_probe.fill` | S7:322; required strict RGB8 triple; each channel 0..255 | E10 | T35 / T36 | configurable / **covered** |
+| C108 `b3.launcher.editor_probe.fill` | S7:322; required strict RGB8 triple; each channel 0..255 | E10 | T35 / T36 | configurable / **covered** |
+| C109 `qwen21.generation_smoke.--count` | S8:39; required strict positive integer, no source ceiling | E11 | T37 / T38 | configurable / **covered** |
+| C110 `ocr.vision.thinking` | S9; existing required validated VisionSettings; no source substitution | E12 | T39 / T40 | configurable / **covered** |
+| C111 `ocr.vision.sampling_temperature` | S9; existing required validated VisionSettings; no source substitution | E12 | T39 / T40 | configurable / **covered** |
+| C112 `model_text_reader.max_envelope_bytes` | S10; existing required positive profile byte budget; bound in receipt; no truncation | E13 | T41 / T42 | configurable / **covered** |
+| C113 `sam3.segmentation.worker_max_frame_bytes` | S5:170; existing required managed-worker byte budget, passed unchanged; chunked read plus exact actual-byte refusal | E14 | T43 / T44 | configurable / **covered** |
+| C114 `sam3.segmentation.max_image_bytes` | S5:170; existing required managed-worker byte budget, passed unchanged; chunked read plus exact actual-byte refusal | E14 | T43 / T44 | configurable / **covered** |
+| C115 `model_text_reader.cloud_authority` | S11; existing profile policy plus explicit request True and enabled provider-specific budget window; no client/secret access during construction | E15 | T45 / T46 | configurable / **covered** |
+
+Audit result: {"covered": 66, "evidence_gap": 49}. Gap rows identify missing focused evidence, not a proved ignored setting. Model/provider/endpoint/artifact selection, devices/dtype/memory, worker/concurrency/batching, inference geometry/seed, retries/deadlines, paths/cache and lifecycle continue through the existing validated provider/role/profile objects; this queue introduces no service/backend, dependency, device fallback, warmer or hidden model default. Reader calls reuse those clients and their managed close lifecycle. Profile activation/local-profile migration and PM-host configs sweep remain not_run. The separate transfer-admission class remains open.
+
+
+### Batch B literal classification and inventory limits
+
+`.tmp/lmf-queue/b1-literal-audit.json` inventories **3,679 AST constants** on every introduced/replaced Python line from `81730098` through final bytes (100 Python files): **1,086 protocol-bound / 4 artifact-bound / 2 safety-bound / 2,587 test-only / 0 unclassified defects**. `.tmp/lmf-queue/b1-profile-literal-audit.json` separately inventories changed profile/example leaves: **1,791 configurable / 3 protocol-bound / 1 artifact-bound**, plus the hash-bound **934-row configurable corpus** with nine per-row fields. Source identifiers/keys are protocol, mutable values live in those profiles/data; no model/endpoint/device/budget choice is hidden in a new source constant. Untouched historical lines are not newly certified by this delta inventory. The failed audit rows above remain blockers even though constants are classified.
+
+| Retained family | Exact class / reason |
+|---|---|
+| Models/providers/roles/budgets/timeouts/geometry/fills/thresholds/query text and labels | **configurable** in explicit validated profiles/plans/corpus; source keys are wire identities. Profile reader max_calls=1 is a configured value, not decision 616 and not a source ceiling. |
+| Receipt schemas, ordered indexes, canonical JSON, SHA-256, UTF-8/NFKC, state/error codes and metadata prefixes | **protocol-bound**. SHA hex width 64; `mix:` prefix width 4; `+1` detects overflow; JSON indentation 2 and matrix rank 2 are representation/geometry facts, not model limits. |
+| Bootstrap plan parser 1,048,576 bytes (+ sentinel) | **protocol-bound**, explicit bounded parser envelope. Mutable dataset/image reads use their required configured bounds and safe chunked reads; no source clamp of configured budgets. |
+| RGB8 0..255; at least two unequal geometry probes; partial divisor >2 | **protocol-bound**, representable pixel range / distinguishable valid-vs-invalid geometry. Source retains no chosen fill, output side, attempt/call count or quality floor. |
+| Reader versioned English prompt; historical diagonal experiment / production scorer identities | **artifact-bound**, hashed/versioned implementation namespaces. Different template/implementation bytes require a new identity/freeze; they are not model identity or deployment defaults. No hash pin was changed. |
+| Unicode control/format/surrogate binding rejection | **safety-bound**, exact identity/invisible-input protection; no natural-language word list, numeral parser or per-language semantic admission rule. Meaning comes from the configured reader; this does not prove live multilingual quality. |
+| All synthetic palettes/doubles/test defaults/assertion literals | **test-only**, explicitly labelled. The unintended real tokenizer test above is separately disclosed, not relabelled as a double. |
+
+### Batch B self-review
+
+| Dimension | Result / remaining limit |
+|---|---|
+| Scope / correctness | Reviewed all seven Python diffs and task appendix; assertions/import symbols preserved for four style fixes, new behavioral regression catches the intended collision, retrieval changes preserve valid input/output. No transfer edit, safe-reference dropping, language checker or pin update. |
+| Evidence / configuration | Full manifests cover final Python bytes; literal categories and all 115 audit rows explicit. 49 missing-evidence rows fail acceptance; mypy failures and the timed-out property remain visible. No source-only double is called live evidence. |
+| Security / lifecycle / platform | No secret access, external provider/client/server, network or GPU operation started by this worker; unintended tokenizer metadata/CPU encoding disclosed. Windows ownership/admission handling corrected from inspected primary source. Every recorded owned job is closed; no foreign stop; 35 roots removed without following links. No Linux execution claim: Linux mypy is target-platform analysis on Windows. |
+| Process / restrictions | **Failed clean-handoff rule:** 35 excluded IDs replayed; initial timing/export/regression mistakes retained. No claim of rule-perfect acceptance. No Git writes or acceptance-doc edits; PM owns integration and any follow-up scope. |
+
+### Batch B checkpoint handoff — 2026-11-08, 81385e42
+
+- **Current status:** verification/audit delivered, **Batch B not accepted**: exclusion breach; failed mypy; 49 audit evidence gaps; one shared-bound revocation timeout. Transfer remains separate. This checkpoint is before 150 minutes (start 18:06 +07).
+- **What was already done:** pending groups 2+11 passes and one preserved timeout; WP13 importer outcomes; five-ID base attribution; two script typing fixes, four fixture formatting fixes, one receipt-regression improvement; 100-file static hash coverage, 9/9 killed mutants, 115-row audit/literal inventories. All owned jobs closed; cleanup verified.
+- **What the next agent must do:** PM triage mypy diagnostics and the 49 keyed audit gaps; route the base-timeout property and documented workflow breach. Separate approved store pre-stamping task/pre-mortem comes before acceptance docs and PM-host configs sweep. Preserve the qualification trace distinction; no new runtime feature failure from the five IDs was proved.
+- **What must not be repeated:** completed/passed groups or these nine mutants on unchanged targets; original 171/76 work (the 35 accidental replays do not authorize more); failure/admission loops, tokenizer/pin checks, repins, ratchet increases, T-LMF-CAPS, transfer edits here, model/provider/GPU/paid calls, Git writes or acceptance docs. Keep small cited `b1-*` reports/helpers; removed snapshots must be rebuilt only under a new authorized need.

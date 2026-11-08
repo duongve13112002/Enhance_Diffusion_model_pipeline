@@ -229,6 +229,9 @@ def test_digit_scripts_have_one_normalized_view_but_exact_raw_byte_binding(text)
     )
     assert replay(receipt, fields, (), configured)
     assert not replay(receipt, [field(text + " ")], (), configured)
+    normalized = unicodedata.normalize("NFKC", text)
+    if normalized != text:
+        assert not replay(receipt, [field(normalized)], (), configured)
 
 
 def test_negated_mention_is_present_and_cannot_match_an_empty_writer_set():

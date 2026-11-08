@@ -856,9 +856,9 @@ def test_plan_text_naming_an_image_refuses_every_reference_edit_i3(
     plan = AuditPlan.validate_payload(payload, context=CONTEXT)
     keywords = [_keyword("K1", BENCH_ID, "mismatch"), _keyword("K2", CAT_ID, "mismatch")]
     result = _decide(keywords, plan=plan, unsafe_texts=(purpose or instruction,))
-    assert _outcomes(result) == [
-        ("text_only", "prompt_names_image", "model_text_reader_unbound")
-    ] * 2
+    assert (
+        _outcomes(result) == [("text_only", "prompt_names_image", "model_text_reader_unbound")] * 2
+    )
     assert result.plan is plan and result.synthesis is None
     assert cap_reasons_for(result.outcomes, retrieval_failure=None, excluded=()) == (
         "auto_reference_prompt_names_image",

@@ -34,8 +34,6 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from tests.support.model_text import clear_reader, reading_job
-
 from image_correction.claude_call_ledger import (
     ClaudeBudgetExhaustedError,
     ClaudeCallLedger,
@@ -109,6 +107,7 @@ from image_correction.visual_verifier import (
     VisualVerifierSettings,
 )
 from tests.config_factories import make_requirement_planner_service, verification_settings
+from tests.support.model_text import clear_reader, reading_job
 from tests.support.partial_off import without_partial_results
 from tests.unit.claude_fixtures import (
     ROOT,

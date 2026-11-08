@@ -14,8 +14,6 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from tests.support.model_text import clear_reader, reading_job
-
 from image_correction.config import RuntimeSettings, UniqueKeySafeLoader
 from image_correction.prompt_enhancement import (
     _ATTEMPT_KEYS as ATTEMPT_KEYS,
@@ -28,6 +26,7 @@ from image_correction.prompt_enhancement import (
     PromptEnhancer,
 )
 from image_correction.qwen_client import QwenClientError
+from tests.support.model_text import clear_reader, reading_job
 from tests.unit.claude_fixtures import message
 from tests.unit.test_claude_escalation import (
     BUDGET,
