@@ -1,8 +1,9 @@
-"""Licence-aware official-API reference collection. Fixtures are not live evidence."""
+"""Content-policy official-API collection; source licensing belongs to administrators."""
 
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import html
 import http.client
@@ -42,7 +43,6 @@ if TYPE_CHECKING or __package__:
         ToolError,
         configured_prompts,
         hard_case_selection,
-        license_identity,
         load_config,
         project_path,
         read_bounded,
@@ -59,14 +59,13 @@ else:
         ToolError,
         configured_prompts,
         hard_case_selection,
-        license_identity,
         load_config,
         project_path,
         read_bounded,
         strict_json,
     )
 
-# Protocol-bound licence grammar, raster formats and manifest schema.
+# Protocol-bound raster formats and manifest schema.
 RASTER_TYPES = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
 SCHEMA: Literal["r3-e2e-reference-v1"] = "r3-e2e-reference-v1"
 # Platform-bound: the largest n for which the float 2.0 ** n is finite (retry back-off doubling).
@@ -230,18 +229,10 @@ def scaled_height(original_width: int, original_height: int, width: int) -> int:
 
 class Candidate(StrictModel):
     api: Literal["wikimedia", "openverse"]
-    source_url: StrictStr
     # The URL actually fetched: the scaled rendition, or the original when it already fits.
     download_url: StrictStr
-    license: StrictStr
-    license_url: StrictStr
-    # Jurisdiction port of the licence (R-208) and other licences the file offers beside the
-    # selected one (R-207); both are recorded, neither widens the accepted licence set.
-    license_port: StrictStr | None
-    license_alternatives: list[StrictStr]
-    license_evidence: dict[StrictStr, Any]
-    rights_assessment: RecordedAssessment
-    author_or_attribution: StrictStr = Field(min_length=1)
+    policy_evidence: dict[StrictStr, Any]
+    policy_assessment: RecordedAssessment
     title: StrictStr = Field(min_length=1)
     # Original file as the source API reports it: page id, version timestamp, API SHA1 (of the
     # original, never of a rendition), URL and pixel size.
@@ -261,22 +252,13 @@ class Candidate(StrictModel):
 
     @model_validator(mode="after")
     def validate_identity(self) -> Self:
-        if license_identity(self.license, self.license_url, self.license_port) != self.license:
-            raise ToolError("invalid_license_identity")
-        self.rights_assessment.bind(self.license_evidence)
-        rights = self.rights_assessment.output
-        if (
-            (rights.license_id, rights.license_url, rights.jurisdiction)
-            != (self.license, self.license_url, self.license_port)
-            or self.license_alternatives
-            or not rights.policy_allowed
-        ):
-            raise ToolError("license_evidence_mismatch")
-        public_url(self.source_url)
+        self.policy_assessment.bind(self.policy_evidence)
+        if not self.policy_assessment.output.policy_allowed:
+            raise ToolError("content_policy_not_allowed")
         public_url(self.download_url, THUMBNAIL_HOSTS if self.scaled else ORIGINAL_HOSTS)
         public_url(self.original_url, ORIGINAL_HOSTS)
-        if not self.author_or_attribution.strip() or not self.title.strip():
-            raise ToolError("missing_attribution")
+        if not self.title.strip():
+            raise ToolError("missing_title")
         self.validate_binding()
         return self
 
@@ -291,8 +273,8 @@ class Candidate(StrictModel):
                 raise ToolError("invalid_file_binding")
         elif (
             (self.pageid, self.file_timestamp, self.remote_sha1) != (None, None, None)
-            or self.license_evidence.get("url") != self.original_url
-            or (self.license_evidence.get("width"), self.license_evidence.get("height"))
+            or self.policy_evidence.get("url") != self.original_url
+            or (self.policy_evidence.get("width"), self.policy_evidence.get("height"))
             != (self.original_width, self.original_height)
         ):
             raise ToolError("invalid_file_binding")
@@ -352,16 +334,53 @@ class ReferenceManifest(Candidate):
         return self
 
 
-def not_configured(license_code: str, field: str) -> RefusalError:
-    """A supported licence that collector.accepted_licenses does not list (decision 226 lists
-    CC0 and CC BY / CC BY-SA 2.0-4.0 in the example profile); the report names the licence."""
-    return RefusalError(
-        "license_not_configured",
-        "license_allowlist",
-        license_code,
-        field=field,
-        context=f"{license_code} is not in collector.accepted_licenses",
-    )
+def content_metadata(api: str, raw: dict[str, Any]) -> dict[str, Any]:
+    """Remove obsolete official legal/credit members while retaining all other content evidence."""
+    # Exact API member identities, not prose matching or a semantic admission rule.
+    metadata = copy.deepcopy(raw)
+    if api == "wikimedia":
+        images = metadata.get("imageinfo")
+        if (
+            not isinstance(images, list)
+            or not images
+            or any(not isinstance(info, dict) for info in images)
+        ):
+            raise ToolError("invalid_imageinfo")
+        for info in images:
+            info.pop("descriptionurl", None)
+            ext = info.get("extmetadata")
+            if isinstance(ext, dict):
+                for field in (
+                    "License",
+                    "LicenseShortName",
+                    "LicenseUrl",
+                    "UsageTerms",
+                    "Copyrighted",
+                    "AttributionRequired",
+                    "Attribution",
+                    "Artist",
+                    "Credit",
+                    "Permission",
+                    "Restrictions",
+                    "NonFree",
+                ):
+                    ext.pop(field, None)
+        return metadata
+    if api == "openverse":
+        for members in (metadata, metadata.get("meta_data")):
+            if isinstance(members, dict):
+                for field in (
+                    "license",
+                    "license_version",
+                    "license_url",
+                    "creator",
+                    "creator_url",
+                    "attribution",
+                    "foreign_landing_url",
+                ):
+                    members.pop(field, None)
+        return metadata
+    raise ToolError("unsupported_metadata_source")
 
 
 def commons_candidate(
@@ -369,28 +388,13 @@ def commons_candidate(
 ) -> Candidate:
     if not isinstance(page.get("categories"), list):
         raise ToolError("missing_categories")
-    assessment = rights_model.assess(page)
-    rights = assessment.output
-    if rights.license_id not in config.accepted_licenses:
-        raise not_configured(rights.license_id, "model.license_id")
+    metadata = content_metadata("wikimedia", page)
+    assessment = rights_model.assess(metadata)
     info = page["imageinfo"][0]
-    ext = info["extmetadata"]
-    author = plain(ext["Artist"]["value"])
-    credit = plain(ext["Credit"]["value"])
-    if not author:
-        raise ToolError("missing_attribution")
     return Candidate(
         api="wikimedia",
-        source_url=info["descriptionurl"],
-        license=rights.license_id,
-        license_url=rights.license_url,
-        license_port=rights.jurisdiction,
-        license_alternatives=[],
-        license_evidence=page,
-        rights_assessment=assessment,
-        author_or_attribution=plain(ext["Attribution"]["value"])
-        if "Attribution" in ext
-        else "; ".join(filter(None, (author, credit))),
+        policy_evidence=metadata,
+        policy_assessment=assessment,
         title=plain(page["title"]),
         pageid=page.get("pageid"),
         file_timestamp=info.get("timestamp"),
@@ -478,24 +482,16 @@ def openverse_candidate(
     record: dict[str, Any], config: CollectorConfig, *, rights_model: RightsSession
 ) -> Candidate:
     openverse_source_policy(record, rights_model)
-    assessment = rights_model.assess(record)
-    rights = assessment.output
-    if rights.license_id not in config.accepted_licenses:
-        raise not_configured(rights.license_id, "model.license_id")
+    metadata = content_metadata("openverse", record)
+    assessment = rights_model.assess(metadata)
     width, height = api_pixels(record.get("width")), api_pixels(record.get("height"))
     if max(width, height) > config.rendition_long_side:
         raise RefusalError("rendition_unavailable_oversize", "rendition", f"{width}x{height}")
     return Candidate(
         api="openverse",
-        source_url=record["foreign_landing_url"],
         download_url=record["url"],
-        license=rights.license_id,
-        license_url=rights.license_url,
-        license_port=rights.jurisdiction,
-        license_alternatives=[],
-        license_evidence=record,
-        rights_assessment=assessment,
-        author_or_attribution=plain(record["creator"]),
+        policy_evidence=metadata,
+        policy_assessment=assessment,
         title=plain(record["title"]),
         pageid=None,
         file_timestamp=None,
@@ -951,11 +947,7 @@ def cached_assets(
                 or not concepts_bound(manifest, record)
             ):
                 raise ToolError("stale_review_binding")
-        if (
-            manifest.license not in config.accepted_licenses
-            or any(c.license not in config.accepted_licenses for c in manifest.origins)
-            or manifest.width * manifest.height > config.max_pixels
-        ):
+        if manifest.width * manifest.height > config.max_pixels:
             raise ToolError("cached_policy_mismatch")
         data = read_bounded(image_path, config.max_bytes)
         if (
@@ -973,14 +965,8 @@ def cached_assets(
                 raise AssessmentError("rights_model_required")
             for origin in manifest.origins:
                 if origin.api == "openverse":
-                    openverse_source_policy(origin.license_evidence, rights_model)
-                fresh = rights_model.assess(origin.license_evidence)
-                if (
-                    fresh.output.license_id,
-                    fresh.output.license_url,
-                    fresh.output.jurisdiction,
-                ) != (origin.license, origin.license_url, origin.license_port):
-                    raise AssessmentError("rights_model_cached_verdict_changed")
+                    openverse_source_policy(origin.policy_evidence, rights_model)
+                rights_model.assess(origin.policy_evidence)
         except AssessmentError as error:
             if human_review is None:
                 raise
@@ -988,9 +974,6 @@ def cached_assets(
             continue
         result[manifest.sha256] = manifest
     return result
-
-
-RIGHTS_EVIDENCE_KEYS = ("license", "license_version", "license_url", "source", "mature")
 
 
 def validation_detail(error: ValidationError, *, max_characters: int) -> str:
@@ -1006,7 +989,7 @@ def validation_detail(error: ValidationError, *, max_characters: int) -> str:
 def rejection_evidence(
     prompt_id: str, api: str, raw: Any, error: BaseException, *, limits: Any
 ) -> dict[str, Any]:
-    """What decided a rejection: API, identity, decision site and the bounded raw rights fields."""
+    """Bounded technical/content context for a rejection, without legal or credit fields."""
     entry: dict[str, Any] = {
         "prompt_id": prompt_id,
         "api": api,
@@ -1016,7 +999,7 @@ def rejection_evidence(
         if isinstance(error, RefusalError)
         else None,
         "field": error.field if isinstance(error, RefusalError) else None,
-        "context": (error.context[: limits.permission_evidence_characters] or None)
+        "context": (error.context[: limits.evidence_context_characters] or None)
         if isinstance(error, RefusalError)
         else None,
     }
@@ -1040,28 +1023,10 @@ def rejection_evidence(
         return scalar(value, limit)
 
     if api == "wikimedia":
-        info = raw.get("imageinfo")
-        ext = (
-            info[0].get("extmetadata")
-            if isinstance(info, list) and info and isinstance(info[0], dict)
-            else None
-        )
-        rights: dict[str, Any] = {}
-        if isinstance(ext, dict):
-            for key in sorted(ext):
-                if key != "Attribution":
-                    cell = ext[key]
-                    rights[key] = bounded(
-                        cell.get("value") if isinstance(cell, dict) else cell,
-                        limits.permission_evidence_characters
-                        if key == "Permission"
-                        else limits.evidence_text_characters,
-                    )
         categories = raw.get("categories")
         entry.update(
             title=bounded(raw.get("title")),
             pageid=bounded(raw.get("pageid")),
-            rights=rights,
             categories=[
                 bounded(row.get("title"))
                 for row in (categories if isinstance(categories, list) else [])[
@@ -1074,7 +1039,6 @@ def rejection_evidence(
         entry.update(
             id=bounded(raw.get("id")),
             title=bounded(raw.get("title")),
-            rights={key: bounded(raw.get(key)) for key in RIGHTS_EVIDENCE_KEYS if key in raw},
             width=bounded(raw.get("width")),
             height=bounded(raw.get("height")),
         )
@@ -1599,10 +1563,6 @@ def collect(
                 {
                     "api": c.api,
                     "title": c.title,
-                    "source_url": c.source_url,
-                    "license": c.license,
-                    "license_port": c.license_port,
-                    "license_alternatives": c.license_alternatives,
                     "scaled": c.scaled,
                     "original_size": [c.original_width, c.original_height],
                     "rendition_size": [c.rendition_width, c.rendition_height],

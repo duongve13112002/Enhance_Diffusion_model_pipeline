@@ -169,99 +169,6 @@ def forbid_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "tag",
-    [
-        "",
-        "CC-BY-NC-4.0",
-        "CC-BY-ND-3.0",
-        "CC-BY-NC-SA-4.0",
-        "fair use",
-        "public domain",
-        "PD-old-100",
-        "PD-US-expired",
-        "CC-BY-4.0 OR CC0-1.0",
-        "ＣＣ-BY-4.0",  # noqa: RUF001 - Unicode attack fixture
-        "CC-BY-4.0\x00",
-    ],
-)
-def test_reject_missing_nc_nd_unverified_license(tag: str) -> None:
-    with pytest.raises(ToolError):
-        c.license_identity(tag, "https://creativecommons.org/licenses/by/4.0/")
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        "ftp://creativecommons.org/licenses/by/4.0/",
-        "HTTPS://creativecommons.org/licenses/by/4.0",
-        "https://www.creativecommons.org/licenses/by/4.0",
-        "creativecommons.org/licenses/by/4.0",
-        "https://creativecommons.org:443/licenses/by/4.0",
-        "https://creativecommons.org/licenses/by/4.0/deed.en/",
-        "https://creativecommons.org/licenses/by/4.0/legalcode.en",
-        "https://creativecommons.org/licenses/by/4.0//",
-        "https://creativecommons.org/licenses/by/4.0/de/deed.en",
-        "https://creativecommons.org/licenses/by/4.0?",
-        "https://creativecommons.org/licen\tses/by/4.0",
-        "https://creativecommons.org/licenses/by/4.0.1",
-        "https://creativecommons.org/licenses/by/4.0 ",
-        "https://creativecommons.org/licenses/by-nc/4.0/",
-        "https://creativecommons.org.evil.test/licenses/by/4.0/",
-        "https://creativecommons.org/licenses/by/4.0/?other=nc",
-        "https://creativecommons.org/licenses/by/4.0/#nc",
-        "https://creativecommons.org/licenses/by/3.0/",
-    ],
-)
-def test_reject_license_url_mismatch(url: str) -> None:
-    with pytest.raises(ToolError):
-        c.license_identity("CC-BY-4.0", url)
-
-
-@given(st.text())
-def test_license_parser_allowlist_invariant(tag: str) -> None:
-    try:
-        value = c.license_identity(tag, "https://creativecommons.org/licenses/by/4.0/")
-    except ToolError:
-        return
-    assert value == "CC-BY-4.0"
-    assert tag.strip().upper().replace(" ", "-") == "CC-BY-4.0"
-
-
-@pytest.mark.parametrize(
-    ("tag", "url"),
-    [
-        ("CC0-1.0", "https://creativecommons.org/publicdomain/zero/1.0/"),
-        ("CC-BY-SA-3.0", "https://creativecommons.org/licenses/by-sa/3.0/deed.en"),
-        # Documented template forms (a4): no trailing slash; CC0 http deed.en.
-        ("CC-BY-SA-3.0", "https://creativecommons.org/licenses/by-sa/3.0"),
-        ("CC0-1.0", "http://creativecommons.org/publicdomain/zero/1.0/deed.en"),
-        # Assumed CC deed conventions (a4): scheme-relative, other deed languages, legalcode.
-        ("CC-BY-SA-3.0", "//creativecommons.org/licenses/by-sa/3.0/"),
-        ("CC-BY-SA-3.0", "http://creativecommons.org/licenses/by-sa/3.0/deed.pt_BR"),
-        ("CC0-1.0", "https://creativecommons.org/publicdomain/zero/1.0/legalcode"),
-    ],
-)
-def test_canonical_licenses(tag: str, url: str) -> None:
-    assert c.license_identity(tag, url) in {"CC0-1.0", "CC-BY-SA-3.0"}
-
-
-@pytest.mark.parametrize("field", ["Artist", "Credit"])
-def test_missing_metadata_refused(field: str) -> None:
-    raw = commons()
-    del raw["imageinfo"][0]["extmetadata"][field]
-    with pytest.raises((ToolError, KeyError)):
-        c.commons_candidate(raw, config().collector, rights_model=model_session())
-
-
-@pytest.mark.parametrize("creator", ["", " ", "<span></span>", None])
-def test_reject_missing_attribution_fields(creator: Any) -> None:
-    raw = openverse()
-    raw["creator"] = creator
-    with pytest.raises(ValueError):
-        c.openverse_candidate(raw, config().collector, rights_model=model_session())
-
-
-@pytest.mark.parametrize(
     "extra",
     [
         {"categories": [{"title": "Category:Portraits of dog owners"}]},
@@ -596,7 +503,6 @@ OVERRIDES: dict[str, dict[str, Any]] = {
         "max_api_bytes": 2000000,
         "rendition_long_side": 1024,
         "rendition_max_long_side": 2048,
-        "accepted_licenses": ["CC0-1.0"],
         "request_timeout": 7.0,
         "retries": 1,
         "backoff_seconds": 2.0,
@@ -1133,7 +1039,7 @@ def test_manifest_and_profile_path_policy(tmp_path: Path) -> None:
     with pytest.raises(ToolError, match="overlap"):
         EvaluationConfig.model_validate(raw).validate_paths(tmp_path)
     candidate = c.commons_candidate(commons(), config().collector, rights_model=model_session())
-    assert candidate.author_or_attribution == "Fixture author; Fixture credit"
+    assert "author_or_attribution" not in candidate.model_dump()
     invalid = commons()
     invalid["imageinfo"][0]["extmetadata"]["UsageTerms"]["value"] = "All rights reserved"
     with pytest.raises(ToolError):

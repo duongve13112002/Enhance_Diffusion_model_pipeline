@@ -102,8 +102,6 @@ def _create_synthetic_environment(tmp_path: Path) -> dict[str, Any]:
             ref_list.append(
                 {
                     "path": str(ref_img_path.relative_to(root_dir)),
-                    "license": "CC0 1.0",
-                    "attribution": "Wikimedia Commons test contributor",
                 }
             )
 
@@ -137,6 +135,7 @@ def _create_synthetic_environment(tmp_path: Path) -> dict[str, Any]:
                 "prompt": f"Test prompt description for {case_id}",
                 "checkable_requirements": reqs,
                 "needs_reference": is_ref,
+                "classes": [],
                 "reference_queries": ["synthetic concept"] if is_ref else [],
                 "preferred_edit_scope": scope,
             }
@@ -285,7 +284,7 @@ def test_generator_offline_assets(tmp_path: Path) -> None:
 def test_generator_reference_cases(tmp_path: Path) -> None:
     """Acceptance test 4: Exactly cases e2e-041..050 contain reference drawers with
 
-    license and attribution.
+    local image paths without credit metadata.
     """
     env = _create_synthetic_environment(tmp_path)
     output_dir = env["root_dir"] / "label_page_refs"
@@ -322,10 +321,9 @@ def test_generator_reference_cases(tmp_path: Path) -> None:
     for c in cases_in_html:
         if c.get("needs_reference") and len(c.get("references", [])) > 0:
             ref_cases_found.add(c["case_id"])
-            # Assert license and attribution exist
+            # The page exposes only the local image reference.
             for r in c["references"]:
-                assert r["license"] == "CC0 1.0"
-                assert "Wikimedia Commons" in r["attribution"]
+                assert set(r) == {"path"}
 
     key = json.loads(
         (output_dir.parent / (output_dir.name + "_keys") / "blinding_key.json").read_text(
@@ -1156,8 +1154,6 @@ def test_page_version_from_key(join_bundle: tuple) -> None:
         "missing_image",
         "empty_ref",
         "missing_ref_flag",
-        "bad_license",
-        "empty_credit",
         "bad_ref_path",
     ],
 )
@@ -1178,10 +1174,6 @@ def test_manifest_refusals(tmp_path: Path, fault: str) -> None:
         cases[40]["reference_images"] = []
         if fault == "empty_ref":
             cases[40]["needs_reference"] = True
-    elif fault == "bad_license":
-        cases[40]["reference_images"][0]["license"] = "unlicensed"
-    elif fault == "empty_credit":
-        cases[40]["reference_images"][0]["attribution"] = " "
     else:
         cases[40]["reference_images"][0]["path"] = ""
     env["manifest_file"].write_text(json.dumps(cases), encoding="utf-8")
@@ -1230,7 +1222,7 @@ def test_html_data_is_safe_literal_text() -> None:
         {
             "prompt": evil,
             "checkable_requirements": [evil],
-            "references": [{"path": "assets/ref.png", "license": "CC0 1.0", "attribution": evil}],
+            "references": [{"path": "assets/ref.png"}],
         }
     ]
     page = _gen_mod.build_html_page(evil, 12, cases)
@@ -1243,7 +1235,7 @@ def test_html_data_is_safe_literal_text() -> None:
     assert "<img src=x" not in page
     assert "innerHTML" not in page
     assert "text.textContent" in page
-    assert "credit.textContent" in page
+    assert "credit.textContent" not in page
 
 
 def test_hotkey_guards_and_focused_row_source() -> None:

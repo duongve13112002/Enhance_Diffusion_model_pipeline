@@ -7,13 +7,11 @@ from itertools import pairwise
 from typing import Any
 
 import pytest
-from hypothesis import given, settings
-from hypothesis import strategies as st
 from test_r3_e2e_collector import REAL_EXCHANGE, commons, config
 
 from scripts.r3_e2e import collect_references as c
 from scripts.r3_e2e.tool_config import CollectorConfig, ToolError
-from tests.support.reference_model import LICENSES, model_config
+from tests.support.reference_model import model_config
 
 
 @pytest.fixture(autouse=True)
@@ -27,7 +25,7 @@ def forbid_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def all_licences() -> CollectorConfig:
-    return config().collector.model_copy(update={"accepted_licenses": sorted(LICENSES)})
+    return config().collector
 
 
 LONG = {
@@ -68,61 +66,6 @@ def documented_page(code: str, url: str | None = None, **options: Any) -> dict[s
     for key, value in documented(code, **options).items():
         ext[key] = {"value": value, "source": "commons-desc-page", "hidden": ""}
     return page
-
-
-@settings(max_examples=200, derandomize=True, database=None, deadline=None)
-@given(
-    st.sampled_from(["http://", "https://", "//", "HTTPS://", "ftp://", "", "https:"]),
-    st.sampled_from(["creativecommons.org", "www.creativecommons.org", "CreativeCommons.org"]),
-    st.sampled_from(
-        [
-            "/licenses/by/4.0",
-            "/licenses/by-nc/4.0",
-            "/licenses/by-nd/4.0",
-            "/licenses/by-sa/4.0",
-            "/publicdomain/zero/1.0",
-            "/publicdomain/mark/1.0",
-            "/licenses/by/3.0",
-        ]
-    ),
-    st.sampled_from(
-        [
-            "",
-            "/",
-            "/deed.en",
-            "/deed.fr",
-            "/legalcode",
-            "/legalcode.en",
-            "//",
-            "/deed.en/",
-            "/./",
-            "/%2e/",
-            "/de/deed.en",
-            "?",
-            "#x",
-            ":443",
-            "/deed.e\u0301n",
-            "/deed.EN",
-        ]
-    ),
-    st.sampled_from(["CC-BY-4.0", "CC0-1.0", "CC-BY-SA-4.0"]),
-)
-def test_deed_forms_never_cross_identity(
-    scheme: str, host: str, path: str, suffix: str, tag: str
-) -> None:
-    deed = f"{scheme}{host}{path}{suffix}"
-    try:
-        value = c.license_identity(tag, deed)
-    except ToolError:
-        return
-    expected = {
-        "CC-BY-4.0": "/licenses/by/4.0",
-        "CC-BY-SA-4.0": "/licenses/by-sa/4.0",
-        "CC0-1.0": "/publicdomain/zero/1.0",
-    }[tag]
-    assert value == tag and path == expected and host == "creativecommons.org", deed
-    assert scheme in {"http://", "https://", "//"}, deed
-    assert suffix in {"", "/", "/deed.en", "/deed.fr", "/legalcode"}, deed
 
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
@@ -271,14 +214,3 @@ def test_openverse_to_commons_mix_keeps_configured_pacing(rate: float) -> None:
     assert times[1] == interval
     assert times[2] >= 9.0 and times[4] >= 9.0
     assert times[3] == times[2] + interval and times[5] == times[4] + interval
-
-
-@pytest.mark.parametrize("code", sorted(LICENSES))
-def test_explicit_model_identity_is_recorded(code: str) -> None:
-    from tests.support.reference_model import licence_session
-
-    candidate = c.commons_candidate(
-        documented_page(code), all_licences(), rights_model=licence_session(code)
-    )
-    assert candidate.license == code
-    assert candidate.rights_assessment.output.license_id == code

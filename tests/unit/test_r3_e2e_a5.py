@@ -33,7 +33,7 @@ def openverse_record(code: str) -> dict[str, Any]:
     ["Copyrighted", "AttributionRequired", "Restrictions", "Permission", "unknown-policy-field"],
 )
 @pytest.mark.parametrize("allowed", [False, True])
-def test_full_metadata_is_sent_and_only_model_policy_decides(tmp_path, field, allowed):
+def test_nonlegal_metadata_is_sent_and_only_model_policy_decides(tmp_path, field, allowed):
     page = commons()
     page["imageinfo"][0]["extmetadata"][field] = {"value": "opaque synthetic policy evidence"}
     session = model_session(policy_allowed=allowed)
@@ -43,6 +43,8 @@ def test_full_metadata_is_sent_and_only_model_policy_decides(tmp_path, field, al
     assert client.downloads == int(allowed)
     import json
 
-    assert json.loads(session.transport.calls[0]["messages"][1]["content"]) == page
+    assert json.loads(session.transport.calls[0]["messages"][1]["content"]) == c.content_metadata(
+        "wikimedia", page
+    )
     if not allowed:
         assert report["human_review"][0]["reason"] == "rights_model_review_required"

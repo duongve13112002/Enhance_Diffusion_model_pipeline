@@ -93,7 +93,7 @@ def test_every_model_configuration_key_is_required(key: str) -> None:
         ("transport_factory", "os:system"),
         ("evidence_text_characters", 0),
         ("evidence_category_limit", 0),
-        ("permission_evidence_characters", 0),
+        ("evidence_context_characters", 0),
         ("jurisdiction_codes", ["DE"]),
     ],
 )
@@ -108,7 +108,6 @@ def test_nondefault_identity_and_budget_reach_the_model() -> None:
         provider="fixture-provider",
         model="fixture-model",
         call_budget=1,
-        jurisdiction_codes=("xy",),
     )
     record = {"title": "fixture evidence", "unexpected_rights_key": "complete untrusted metadata"}
     result = session.assess(record)
@@ -120,7 +119,7 @@ def test_nondefault_identity_and_budget_reach_the_model() -> None:
     assert len(session.transport.calls) == 1
 
 
-@pytest.mark.parametrize("field", ["policy_allowed", "commercial_use", "derivative_use"])
+@pytest.mark.parametrize("field", ["policy_allowed"])
 def test_a_negative_structured_model_field_refuses(field: str) -> None:
     with pytest.raises(model.AssessmentError):
         model_session(**{field: False}).assess({"title": "apparently permissive text"})
@@ -155,13 +154,13 @@ def test_invalid_model_output_cannot_collect(mutation: str) -> None:
     def broken(payload):
         reply = good(payload)
         if mutation == "missing":
-            del reply["commercial_use"]
+            del reply["policy_allowed"]
         elif mutation == "wrong_type":
-            reply["commercial_use"] = "true"
+            reply["policy_allowed"] = "true"
         elif mutation == "quote":
-            reply["evidence"]["license_id"][0]["text"] = "unbound"
+            reply["evidence"]["policy_allowed"][0]["text"] = "unbound"
         elif mutation == "path":
-            reply["evidence"]["license_id"][0]["path"] = ["absent"]
+            reply["evidence"]["policy_allowed"][0]["path"] = ["absent"]
         else:
             reply["ignored"] = True
         return reply
@@ -248,22 +247,17 @@ def test_model_request_options_are_effective(key):
 
 
 @pytest.mark.parametrize(
-    "key,fields",
+    "key",
     [
-        ("require_commercial_use", {"commercial_use": False}),
-        ("require_derivative_use", {"derivative_use": False}),
-        ("allow_attribution_duty", {"attribution_duty": True}),
-        ("allow_share_alike", {"share_alike": True}),
+        "require_commercial_use",
+        "require_derivative_use",
+        "allow_attribution_duty",
+        "allow_share_alike",
     ],
 )
-def test_every_configured_rights_policy_changes_admission(key, fields):
-    session = model_session(**fields)
-    permissive = key.startswith("allow_")
-    session.config = model_config(**{key: permissive})
-    session.assess({"title": "fixture"})
-    session.config = model_config(**{key: not permissive})
-    with pytest.raises(model.AssessmentError):
-        session.assess({"title": "fixture"})
+def test_removed_rights_policy_configuration_is_refused(key):
+    with pytest.raises(ValueError, match=key):
+        model_config(**{key: True})
 
 
 def test_metadata_byte_limit_is_effective_before_any_model_call():
@@ -383,13 +377,13 @@ def test_report_limits_are_explicit_and_effective():
     page["categories"] = [{"title": "abcdef"}] * 4
     page["imageinfo"][0]["extmetadata"]["Permission"] = {"value": "abcdefghij"}
     limits = model_config(
-        evidence_text_characters=3, permission_evidence_characters=5, evidence_category_limit=2
+        evidence_text_characters=3, evidence_context_characters=5, evidence_category_limit=2
     )
     entry = collector.rejection_evidence(
         "id", "wikimedia", page, model.AssessmentError("fixture"), limits=limits
     )
     assert entry["title"] == page["title"][:3]
-    assert entry["rights"]["Permission"] == "abcde"
+    assert "rights" not in entry
     assert entry["categories"] == ["abc", "abc"]
 
 
@@ -642,10 +636,9 @@ def test_source_maturity_policy_is_required_and_effective():
         collector.openverse_candidate(record, config().collector, rights_model=session)
     assert session.calls == 0
     session.config = model_config(require_explicit_non_mature=False)
-    assert (
-        collector.openverse_candidate(record, config().collector, rights_model=session).license
-        == "CC-BY-4.0"
-    )
+    assert collector.openverse_candidate(
+        record, config().collector, rights_model=session
+    ).policy_assessment.output.policy_allowed
     record["mature"] = None
     with pytest.raises(collector.ToolError):
         collector.openverse_candidate(record, config().collector, rights_model=session)
@@ -699,16 +692,8 @@ def test_invalid_inference_or_unauthenticated_network_input_refuses(key, value):
         model_config(**{key: value})
 
 
-def test_accepted_licence_choices_have_no_source_policy_ceiling():
-    from tests.support.reference_model import licence_session
-
-    code = "CC-BY-NC-4.0"
-    cfg = config(accepted_licenses=[code]).collector
-    session = licence_session(code, commercial_use=False)
-    with pytest.raises(model.AssessmentError):
-        collector.commons_candidate(commons(), cfg, rights_model=session)
-    session.config = model_config(require_commercial_use=False)
-    candidate = collector.commons_candidate(commons(), cfg, rights_model=session)
-    assert candidate.license == code
-    with pytest.raises(collector.RefusalError, match="license_not_configured"):
-        collector.commons_candidate(commons(), config().collector, rights_model=session)
+def test_obsolete_licence_policy_keys_are_not_configuration():
+    with pytest.raises(ValueError, match="accepted_licenses"):
+        config(accepted_licenses=["CC-BY-NC-4.0"])
+    with pytest.raises(ValueError, match="require_commercial_use"):
+        model_config(require_commercial_use=False)

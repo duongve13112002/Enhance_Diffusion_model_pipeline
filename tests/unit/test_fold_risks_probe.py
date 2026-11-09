@@ -432,7 +432,16 @@ def test_route_local_asks_the_local_primary_and_makes_no_ledger_call(
     monkeypatch.setattr(
         requirement_runtime, "requirement_audit_runtime_from_settings", lambda resolved: runtime
     )
-    code = PROBE.main(route_arguments(local_root, "--route", "local"))
+    recorder = PROBE.Recorder
+    caps = []
+
+    def configured_recorder(*args: Any, **kwargs: Any) -> Any:
+        caps.append(kwargs["max_calls"])
+        return recorder(*args, **kwargs)
+
+    monkeypatch.setattr(PROBE, "Recorder", configured_recorder)
+    code = PROBE.main(route_arguments(local_root, "--route", "local", "--max-calls", "23"))
+    assert caps == [23]
     assert code == 0
     report = json.loads((local_root / "out" / "results.json").read_text(encoding="utf-8"))
     assert report["route"] == "local"

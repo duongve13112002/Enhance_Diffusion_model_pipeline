@@ -167,10 +167,9 @@ def test_fake_transport_not_reached_for_bad_url(url):
     assert not seen
 
 
-def test_configured_license_subset_enforced():
-    cfg = config().collector.model_copy(update={"accepted_licenses": ["CC0-1.0"]})
-    with pytest.raises(ValueError, match="license_not_configured"):
-        c.commons_candidate(commons(), cfg, rights_model=model_session())
+def test_obsolete_license_subset_is_not_configuration():
+    with pytest.raises(ValueError, match="accepted_licenses"):
+        config(accepted_licenses=["CC0-1.0"])
 
 
 def test_private_area_containment_enforced(tmp_path):
@@ -269,8 +268,8 @@ async def test_stale_approval_sweep(tmp_path, promoted, field):
     elif field == "concept_remove":
         raw["prompt_ids_requested"] = ["replacement"]
     elif field == "source_url":
-        raw["source_url"] += "?changed=1"
-        raw["origins"][0]["source_url"] = raw["source_url"]
+        raw["original_url"] += "?changed=1"
+        raw["origins"][0]["original_url"] = raw["original_url"]
     elif field == "origin":
         origin = dict(raw["origins"][0])
         origin["download_url"] += "?alias=1"
@@ -462,6 +461,7 @@ def integrated_page(root, manifest):
         {
             "id": "private-model-case",
             "prompt": "A bell.",
+            "classes": [],
             "checkable_requirements": ["One bell"],
             "preferred_edit_scope": "local",
             "needs_reference": False,

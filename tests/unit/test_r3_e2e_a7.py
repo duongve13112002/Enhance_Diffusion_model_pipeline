@@ -17,8 +17,12 @@ def test_unicode_or_markup_cannot_override_structured_policy(text):
     page = commons()
     page["imageinfo"][0]["extmetadata"]["unknown-key"] = {"value": text}
     allow = model_session()
-    assert c.commons_candidate(page, config().collector, rights_model=allow).license == "CC-BY-4.0"
-    assert json.loads(allow.transport.calls[0]["messages"][1]["content"]) == page
+    assert c.commons_candidate(
+        page, config().collector, rights_model=allow
+    ).policy_assessment.output.policy_allowed
+    sent = json.loads(allow.transport.calls[0]["messages"][1]["content"])
+    assert sent == c.content_metadata("wikimedia", page)
+    assert sent["imageinfo"][0]["extmetadata"]["unknown-key"]["value"] == text
     with pytest.raises(AssessmentError):
         c.commons_candidate(
             page, config().collector, rights_model=model_session(policy_allowed=False)

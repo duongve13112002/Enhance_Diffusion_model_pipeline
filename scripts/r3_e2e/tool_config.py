@@ -45,49 +45,10 @@ OPENVERSE_ANONYMOUS_MAX_DEPTH = 240
 # Protocol-bound signed 64-bit backend seed envelope and parser budget.
 SEED_MAX = (1 << 63) - 1
 CONFIG_BYTES = 1 << 20
-LICENSE_ID_PATTERN = r"(?:CC0-[0-9]+(?:\.[0-9]+)+|CC-[A-Z0-9]+(?:-[A-Z0-9]+)*-[0-9]+(?:\.[0-9]+)+)"
 
 
 class ToolError(ValueError):
     """Fixed category refusal, without upstream response or credential payloads."""
-
-
-def license_identity(tag: str, deed: str, port: str | None = None) -> str:
-    """Validate a CC identifier/deed wire pair without interpreting permission prose."""
-    if re.fullmatch(LICENSE_ID_PATTERN, tag) is None:
-        raise ToolError("invalid_license_identity")
-    family, version = tag.rsplit("-", 1)
-    base = (
-        f"/publicdomain/zero/{version}"
-        if family == "CC0"
-        else f"/licenses/{family[3:].lower()}/{version}"
-    )
-    if port is not None:
-        if not port.isascii() or not port.islower() or not port.isalpha():
-            raise ToolError("invalid_license_identity")
-        base += "/" + port
-    prefix = next(
-        (
-            value
-            for value in (
-                "https://creativecommons.org",
-                "http://creativecommons.org",
-                "//creativecommons.org",
-            )
-            if deed.startswith(value + "/")
-        ),
-        None,
-    )
-    if (
-        prefix is None
-        or re.fullmatch(
-            re.escape(base) + r"(?:/|/deed\.[a-z]{2,3}(?:[-_][A-Za-z0-9]{2,8}){0,2}|/legalcode)?",
-            deed[len(prefix) :],
-        )
-        is None
-    ):
-        raise ToolError("license_url_mismatch")
-    return tag
 
 
 def reserved_component(value: str) -> bool:
@@ -170,7 +131,6 @@ class CollectorConfig(StrictModel):
     # side has its own ceiling. Both are user storage/quality choices, declared in every profile.
     rendition_long_side: StrictInt = Field(ge=1)
     rendition_max_long_side: StrictInt = Field(ge=1)
-    accepted_licenses: list[StrictStr] = Field(min_length=1)
     request_timeout: StrictFloat = Field(gt=0)
     retries: StrictInt = Field(ge=0)
     backoff_seconds: StrictFloat = Field(gt=0)
@@ -199,10 +159,6 @@ class CollectorConfig(StrictModel):
             raise ToolError("invalid_backoff")
         if self.rendition_max_long_side < self.rendition_long_side:
             raise ToolError("invalid_rendition_bounds")
-        if len(set(self.accepted_licenses)) != len(self.accepted_licenses) or any(
-            re.fullmatch(LICENSE_ID_PATTERN, value) is None for value in self.accepted_licenses
-        ):
-            raise ToolError("invalid_license_allowlist")
         return self
 
 
@@ -319,11 +275,9 @@ class KnowledgeExportConfig(StrictModel):
     jsonl_file: StrictStr
     assets_file: StrictStr
     report_file: StrictStr
-    # Only these licence ids may be exported; a record outside the list is refused.
-    accepted_licenses: list[StrictStr] = Field(min_length=1)
     # Publisher id to the publisher name recorded in the knowledge store.
     publishers: dict[StrictStr, StrictStr] = Field(min_length=1)
-    # Source host (lowercase, from the manifest source URL) to a publisher id: the publisher is
+    # Original download host (lowercase) to a publisher id: the publisher is
     # the real source, not the discovery API that listed it (Openverse lists Commons files).
     publisher_hosts: dict[StrictStr, StrictStr] = Field(min_length=1)
     authority_tier: StrictStr = Field(min_length=1, max_length=128)
@@ -338,10 +292,6 @@ class KnowledgeExportConfig(StrictModel):
 
     @model_validator(mode="after")
     def valid_mapping(self) -> Self:
-        if len(set(self.accepted_licenses)) != len(self.accepted_licenses) or any(
-            not item or item != item.strip() for item in self.accepted_licenses
-        ):
-            raise ToolError("invalid_accepted_licenses")
         if any(
             not re.fullmatch(REGISTRY_ID, api) or not name.strip() or len(name) > 1_024
             for api, name in self.publishers.items()
