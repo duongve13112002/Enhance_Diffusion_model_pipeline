@@ -162,7 +162,8 @@ def test_the_tracked_verifier_overlay_on_the_arm_profile_loads_and_names_window_
         )
     )
     assert "schema_version" not in overlay and "profile" not in overlay
-    assert set(overlay) == {"verification", "claude", "count_verification"}
+    assert set(overlay) == {"verification", "claude", "count_verification", "qualification"}
+    assert overlay["qualification"] == raw["qualification"]
     # The overlay is byte-pinned and its 439 window cannot grant sam_concept: method B is off.
     raw = relative_unverified(merged(raw, overlay))
     pipeline = raw["generation_pipeline"]

@@ -227,7 +227,7 @@ def test_a_lone_surrogate_prompt_is_a_closed_input_refusal_in_every_mode() -> No
     from image_correction.generation_pipeline import StageFailureError
 
     on, _step = merged_stages(TransportDouble(default=oracle({})))
-    provider = EchoProvider()
+    provider = EchoProvider(((0, "a red cat"),))
     off, _text, _reference = stages(planner=planner_service(provider))
 
     for built in (on, off):

@@ -34,6 +34,7 @@ from image_correction.merged_vlm_equivalence import (
     render_equivalence_request,
     structure_refusal,
 )
+from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus
 from tests.unit.edit_model_check_support import Item, ScriptedJudge, ledger_for
 from tests.unit.merged_vlm_service_doubles import TextCall
 
@@ -102,10 +103,22 @@ def test_the_system_text_has_the_rules_the_check_depends_on() -> None:
 # ----------------------------------------------------------------------------- structure rules
 
 
+def uncovered_ledger() -> Any:
+    """Labelled model fixture: coverage was explicitly declared incomplete."""
+    ledger = ledger_for(REWRITE, [("Give the child", "event"), ("a bowl of", "entity")])
+    return ledger.model_copy(
+        update={
+            "model_coverage_complete": False,
+            "coverage_verdict": CoverageVerdict.NEEDS_REVIEW,
+            "status": LedgerStatus.NEEDS_REVIEW,
+        }
+    )
+
+
 def test_equal_structures_are_judgeable_and_the_untrusted_cases_are_named() -> None:
     original = ledger_for(ORIGINAL, ORIGINAL_ITEMS)
     candidate = ledger_for(REWRITE, REWRITE_ITEMS)
-    uncovered = ledger_for(REWRITE, [("Give the child", "event"), ("a bowl of", "entity")])
+    uncovered = uncovered_ledger()
     more = ledger_for(REWRITE, [*REWRITE_ITEMS[:1], ("a bowl", "entity"), ("of phở", "entity")])
     kinds = ledger_for(REWRITE, [("Give the child", "entity"), ("a bowl of phở", "entity")])
 
@@ -119,17 +132,24 @@ def test_equal_structures_are_judgeable_and_the_untrusted_cases_are_named() -> N
 def test_a_requirement_that_gains_binding_evidence_changes_the_structure() -> None:
     original = ledger_for(ORIGINAL, ORIGINAL_ITEMS)
     candidate = ledger_for(REWRITE, REWRITE_ITEMS)
-    first, *rest = candidate.requirements
+    first = next(item for item in candidate.requirements if item.kind is RequirementKind.ENTITY)
+    assert first.binding_evidence is None
     # Only the presence of the evidence is read; the marker is never validated by the model copy.
     bound = first.model_copy(update={"binding_evidence": object()})
-    changed = candidate.model_copy(update={"requirements": (bound, *rest)})
+    changed = candidate.model_copy(
+        update={
+            "requirements": tuple(
+                bound if item.id == first.id else item for item in candidate.requirements
+            )
+        }
+    )
 
     assert structure_refusal(original, candidate) is None
     assert structure_refusal(original, changed) == "candidate_structure_differs"
 
 
 def test_a_request_is_built_only_from_judgeable_ledgers() -> None:
-    uncovered = ledger_for(REWRITE, [("Give the child", "event"), ("a bowl of", "entity")])
+    uncovered = uncovered_ledger()
 
     with pytest.raises(ValueError, match="cannot be judged"):
         build_equivalence_request(

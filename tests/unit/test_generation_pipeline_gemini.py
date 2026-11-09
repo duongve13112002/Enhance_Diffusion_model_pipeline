@@ -68,6 +68,7 @@ from image_correction.image_generation import GenerationError
 from image_correction.prompt_enhancement import EnhancementResult
 from image_correction.references import RightsDecision
 from image_correction.vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
+from tests.support.generation_polarity import JudgeDouble
 from tests.unit.auto_reference_doubles import NOW, Ref
 from tests.unit.generation_acceptance_doubles import ScriptedTransport, real_verifier
 from tests.unit.generation_pipeline_doubles import (
@@ -88,6 +89,7 @@ from tests.unit.test_gemini_generator import (
 )
 from tests.unit.test_generation_pipeline_failures import ACTOR, dated, finished
 from tests.unit.test_generation_pipeline_runtime import FakeEnhancer
+from tests.unit.test_generation_polarity_admission import as_reader
 from tests.unit.test_generation_retrieval import (
     PLANNER,
     Service,
@@ -218,15 +220,22 @@ class Harness:
             self.transport, ledger_path=project_tmp / "ledger.sqlite3", now=NOW, **changes
         )
         self.local_clients: list[str] = []
+        fields = PLANNER.language_fields
+        reader = fields.reviewed_second_reader.model_copy(update={"mode": "judge"})
         self.production = ProductionGenerationStages(
             settings=self.settings,
-            planner_settings=PLANNER,
+            planner_settings=PLANNER.model_copy(
+                update={
+                    "language_fields": fields.model_copy(update={"reviewed_second_reader": reader})
+                }
+            ),
             planner=object(),  # type: ignore[arg-type]
             enhancer=None,
             clients=self._no_local_client,
             retrieval_client_factory=lambda: _client(self.service),
             verifier=real_verifier(ScriptedTransport()),
             judge=None,
+            second_reader=as_reader(JudgeDouble({"N1": "affirmed", "N2": "affirmed"})),
             dino_factory=lambda: None,
             prompt_budgets=lambda _id: GeminiCharacterBudget(
                 self.entry, gemini_generator_identity(self.entry)

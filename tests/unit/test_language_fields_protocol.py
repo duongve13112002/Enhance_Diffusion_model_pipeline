@@ -44,6 +44,7 @@ from image_correction.merged_vlm_contract import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.planner_wire_schema import (
+    EXCERPT_CHARACTER_PATTERN,
     PLANNER_WIRE_SCHEMA_REVISION,
     PLANNER_WIRE_SCHEMA_REVISION_V13,
     project_requirement_planner_wire_schema,
@@ -160,8 +161,10 @@ def test_mode_required_renders_v23_and_wire_v10() -> None:
 
 
 def test_wire_v10_adds_only_scalars_so_provider_projections_need_no_new_construct() -> None:
-    schema = project_requirement_planner_wire_schema([0], "^[a-z ]+$", language_fields=True)
-    old = project_requirement_planner_wire_schema([0], "^[a-z ]+$")
+    schema = project_requirement_planner_wire_schema(
+        [0], EXCERPT_CHARACTER_PATTERN, language_fields=True
+    )
+    old = project_requirement_planner_wire_schema([0], EXCERPT_CHARACTER_PATTERN)
     added = set()
     old_names = set().union(
         *(set(b["properties"]) for b in old["properties"]["requirements"]["items"]["anyOf"])
@@ -234,14 +237,24 @@ def test_a_merged_request_without_a_plan_ignores_the_fields_flag() -> None:
 
 
 def test_a_merged_plan_carries_language_fields_only_under_required() -> None:
-    item = {"segment": 0, "kind": "entity", "excerpt": "köpek", "polarity": "affirmative"}
-    plan = {"requirements": [item], "non_visual": [], "language": ["tr"]}
+    item = {
+        "segment": 0,
+        "kind": "entity",
+        "excerpt": "köpek",
+        "polarity": "affirmative",
+        "atomic": True,
+    }
+    plan = {"coverage_complete": True, "requirements": [item], "non_visual": [], "language": ["tr"]}
     assert validate_merged_plan(plan, language_fields=True).language == ("tr",)
     with pytest.raises(MergedReplyError):
         validate_merged_plan(plan)
     with pytest.raises(MergedReplyError):
         validate_merged_plan({"requirements": [item], "non_visual": []})
-    bare = {"requirements": [{k: v for k, v in item.items() if k != "polarity"}], "non_visual": []}
+    bare = {
+        "coverage_complete": True,
+        "requirements": [{k: v for k, v in item.items() if k != "polarity"}],
+        "non_visual": [],
+    }
     assert validate_merged_plan(bare).requirements[0].polarity is None
 
 

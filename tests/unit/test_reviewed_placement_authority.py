@@ -363,6 +363,7 @@ def test_composer_compares_exact_request_after_transform_boundary() -> None:
             preservation=NATIVE_ONLY_PRESERVATION,
         ),
         visual_verifier=visual_verifier,
+        verify_with_diagnostic_support=False,
         cancel_and_cleanup=lambda: None,
     )
     binding = ReviewedCorrectionComposer(route_resolver=lambda _caps: route).compose(

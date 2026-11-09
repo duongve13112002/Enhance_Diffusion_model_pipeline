@@ -24,6 +24,7 @@ from image_correction.config import (
     resolve_runtime_settings,
 )
 from image_correction.prompt_enhancement import (
+    LEDGER_STAGE,
     EnhancementOutput,
     EnhancementResult,
     LedgerExtractionLimits,
@@ -50,6 +51,7 @@ from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.model_text import FIXTURE_WRITER, clear_reader, fixture_reading_job
 from tests.unit.test_image_generation import client_settings, generated
 from tests.unit.test_image_generation import settings as generation_settings
+from tests.unit.test_prompt_enhancement_modes import reply as model_reply
 
 ROOT = Path(__file__).resolve().parents[2]
 _origin = __import__("image_correction").__file__
@@ -249,6 +251,7 @@ async def run_enhancer(
     original: str,
     output: Any,
     *,
+    candidate_items: tuple[tuple[int, str, str], ...] | None,
     budget: Any = None,
     delay: float = 0.0,
     enhancement_settings: Any = None,
@@ -267,8 +270,20 @@ async def run_enhancer(
             calls.append(kwargs)
             if delay:
                 await asyncio.sleep(delay)
+            if kwargs["stage"] == LEDGER_STAGE:
+                assert candidate_items is not None, "unexpected model planner call"
+                payload = json.loads(
+                    model_reply(tuple((kind, text) for _, kind, text in candidate_items))
+                )
+                for entry, (segment, _, _) in zip(
+                    payload["requirements"], candidate_items, strict=True
+                ):
+                    entry["segment"] = segment
+                content = json.dumps(payload)
+            else:
+                content = json.dumps(wire)
             return SimpleNamespace(
-                content=json.dumps(wire), sha256="e" * 64, model_identity=FIXTURE_WRITER.model_id
+                content=content, sha256="e" * 64, model_identity=FIXTURE_WRITER.model_id
             )
 
     @asynccontextmanager
@@ -311,7 +326,10 @@ async def test_atk15_16_ledger_and_verifier_authority_remain_original() -> None:
     original = "entity:cat"
     before = ledger(original)
     result, calls, closed = await run_enhancer(
-        original, {"prompt": "entity:dog"}, budget=GeneratorTokenizerDouble()
+        original,
+        {"prompt": "entity:dog"},
+        candidate_items=((0, "entity", "dog"),),
+        budget=GeneratorTokenizerDouble(),
     )
     assert result.enhanced_prompt is None
     assert result.lineage["reason"] == "candidate_requirements_differ"
@@ -323,33 +341,53 @@ async def test_atk15_16_ledger_and_verifier_authority_remain_original() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "original,candidate,reason",
+    "original,candidate,reason,candidate_items",
     [
-        ("entity:two cats", "entity:three cats", "candidate_requirements_differ"),
-        ("negative:no logo", "entity:logo", "candidate_count_or_negation_differs"),
-        ("entity:猫", "entity:cat", "candidate_requirements_differ"),
-        ("entity:cat", "entity:cat\u200b", "model_text_reader_failed"),
+        (
+            "entity:two cats",
+            "entity:three cats",
+            "candidate_requirements_differ",
+            ((0, "entity", "three cats"),),
+        ),
+        (
+            "negative:no logo",
+            "entity:logo",
+            "candidate_count_or_negation_differs",
+            ((0, "entity", "logo"),),
+        ),
+        ("entity:猫", "entity:cat", "candidate_requirements_differ", ((0, "entity", "cat"),)),
+        ("entity:cat", "entity:cat\u200b", "model_text_reader_failed", None),
         (
             "entity:cat,attribute:red cat",
             "entity:cat,attribute:blue dog",
             "candidate_requirements_differ",
+            ((0, "entity", "cat"), (1, "attribute", "blue dog")),
         ),
     ],
 )
 async def test_atk17_18_unproven_counts_negation_binding_language_fallback(
-    original: str, candidate: str, reason: str
+    original: str,
+    candidate: str,
+    reason: str,
+    candidate_items: tuple[tuple[int, str, str], ...] | None,
 ) -> None:
     result, calls, closed = await run_enhancer(
-        original, {"prompt": candidate}, budget=GeneratorTokenizerDouble()
+        original,
+        {"prompt": candidate},
+        candidate_items=candidate_items,
+        budget=GeneratorTokenizerDouble(),
     )
     assert result.enhanced_prompt is None
     assert result.lineage["reason"] == reason
-    assert result.lineage["calls"] == len(calls) == 1
-    assert result.lineage["verification_calls"] == 0  # Structured ledger, no model call.
     if reason == "model_text_reader_failed":
+        assert result.lineage["calls"] == len(calls) == 1
+        assert result.lineage["verification_calls"] == 0
         assert result.lineage["candidate_ledger_sha256"] is None
         assert "model_text_reading" not in result.lineage
     else:
+        assert result.lineage["calls"] == 1
+        assert len(calls) == 2
+        assert result.lineage["verification_calls"] == 1
         assert result.lineage["candidate_ledger_sha256"] is not None
     assert result.lineage["original_ledger_sha256"] == ledger(original).sha256
     assert closed == [True]
@@ -358,10 +396,10 @@ async def test_atk17_18_unproven_counts_negation_binding_language_fallback(
 @pytest.mark.asyncio
 async def test_atk19_selected_generator_token_budget_and_missing_check_fallback() -> None:
     original = "entity:cat"
-    result, calls, _ = await run_enhancer(original, {"prompt": original})
+    result, calls, _ = await run_enhancer(original, {"prompt": original}, candidate_items=None)
     assert result.lineage["reason"] == "generator_token_budget_unavailable" and calls == []
     result, calls, closed = await run_enhancer(
-        original, {"prompt": original}, budget=GeneratorTokenizerDouble(65)
+        original, {"prompt": original}, candidate_items=None, budget=GeneratorTokenizerDouble(65)
     )
     assert (
         result.enhanced_prompt is None
@@ -369,7 +407,7 @@ async def test_atk19_selected_generator_token_budget_and_missing_check_fallback(
     )
     assert len(calls) == 1 and closed == [True]
     result, _, _ = await run_enhancer(
-        original, {"prompt": original}, budget=GeneratorTokenizerDouble(64)
+        original, {"prompt": original}, candidate_items=None, budget=GeneratorTokenizerDouble(64)
     )
     assert result.enhanced_prompt == original
     assert result.lineage["enhancement_status"] == "accepted"
@@ -382,18 +420,23 @@ async def test_timeout_invalid_output_disabled_and_separate_budget() -> None:
     result, calls, closed = await run_enhancer(
         "entity:cat",
         {"prompt": "entity:cat"},
+        candidate_items=None,
         budget=GeneratorTokenizerDouble(),
         delay=0.05,
         enhancement_settings=settings(call_timeout_seconds=0.01, timeout_seconds=0.02),
     )
     assert result.lineage["reason"] == "timeout" and len(calls) == 1 and closed == [True]
     result, calls, closed = await run_enhancer(
-        "entity:cat", {"wrong": "entity:cat"}, budget=GeneratorTokenizerDouble()
+        "entity:cat",
+        {"wrong": "entity:cat"},
+        candidate_items=None,
+        budget=GeneratorTokenizerDouble(),
     )
     assert result.lineage["reason"] == "invalid_output" and len(calls) == 1
     result, calls, _ = await run_enhancer(
         "entity:cat",
         {"prompt": "entity:cat"},
+        candidate_items=None,
         budget=GeneratorTokenizerDouble(),
         enhancement_settings=settings(mode="off"),
     )

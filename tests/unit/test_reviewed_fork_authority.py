@@ -52,26 +52,16 @@ def _lineage_bytes(h: Any, child_job_id: str) -> bytes:
 
 
 @pytest.mark.asyncio
-async def test_an_off_profile_child_is_the_legacy_shape_and_keeps_removal(
+async def test_an_off_profile_without_model_polarity_refuses_even_a_removal(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h, proposal = await _parent(project_tmp, project_root, monkeypatch)
     try:
-        result = fork_reviewed_child(
-            h.composition,
+        _refuse_fork(
+            h,
             _v2(h, proposal, reviewed_plan=_removal_plan(h.plan_payload)),
-            evaluated_at=datetime.now(UTC),
+            "ledger_negation_unsupported",
         )
-        payload = _lineage_bytes(h, result.child_job_id)
-        review = decode_lineage(payload).ledger_review
-        assert review is not None
-        # Legacy bytes: the new fields are absent, never encoded as null or false.
-        assert review.authority_basis is None and review.second_reader_affirmed is False
-        raw = json.loads(payload)["ledger_review"]
-        assert "authority_basis" not in raw and "second_reader_affirmed" not in raw
-        assert encode_lineage(decode_lineage(payload)) == payload
-        assert reviewed_authority_from_lineage(review) is None
-        assert _register(h, _decision(h, result.child_job_id, "legacy"))[1] is True
     finally:
         await h.runtime.close()
 
@@ -82,7 +72,7 @@ async def test_an_off_profile_child_refuses_a_non_removal_edit_at_the_fork(
 ) -> None:
     h, proposal = await _parent(project_tmp, project_root, monkeypatch)
     try:
-        _refuse_fork(h, _v2(h, proposal), NOT_ALLOWED)
+        _refuse_fork(h, _v2(h, proposal), "ledger_negation_unsupported")
     finally:
         await h.runtime.close()
 
@@ -154,13 +144,19 @@ async def test_a_stored_legacy_child_with_a_non_removal_edit_is_refused_on_load(
             result = fork_reviewed_child(
                 h.composition, _v2(h, proposal), evaluated_at=datetime.now(UTC)
             )
-        review = decode_lineage(_lineage_bytes(h, result.child_job_id)).ledger_review
+        payload = _lineage_bytes(h, result.child_job_id)
+        review = decode_lineage(payload).ledger_review
         assert isinstance(review, ReviewedLedgerLineage) and review.authority_basis is None
+        assert review.second_reader_affirmed is False
+        raw = json.loads(payload)["ledger_review"]
+        assert "authority_basis" not in raw and "second_reader_affirmed" not in raw
+        assert encode_lineage(decode_lineage(payload)) == payload
+        assert reviewed_authority_from_lineage(review) is None
         # Registration loads the stored child through the registry's own recomputation, which is
         # the load path every later resolution repeats; it refuses the non-removal edit because
         # a legacy lineage carries no authority basis.
         with pytest.raises(
-            operator_module.OperatorReviewError, match="negative_operation_not_allowed"
+            operator_module.OperatorReviewError, match="ledger_negation_unsupported"
         ):
             _register(h, _decision(h, result.child_job_id, "stored"))
     finally:

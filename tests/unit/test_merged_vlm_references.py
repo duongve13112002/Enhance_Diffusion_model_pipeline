@@ -225,6 +225,14 @@ def test_the_evidence_contract_version_is_the_wire_contract_version() -> None:
     assert record.max_reason_characters == LIMITS.max_reason_characters
 
 
+def test_evidence_refuses_the_retired_request_reply_version() -> None:
+    record = evidence_for({"c1": "wanted"})
+    with pytest.raises(ValidationError, match="contract_version"):
+        MergedConceptEvidence.model_validate(
+            {**record.model_dump(mode="json"), "contract_version": "merged-vlm-v3"}
+        )
+
+
 @pytest.mark.parametrize("language_fields", [False, True])
 def test_the_evidence_names_the_template_the_request_was_rendered_from(
     language_fields: bool,

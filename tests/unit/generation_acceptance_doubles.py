@@ -29,7 +29,6 @@ from image_correction.editor_contracts import (
     ImagePayload,
     ImageRole,
 )
-from image_correction.language_fields import CountReading
 from image_correction.generation_acceptance import (
     GenerationCandidate,
     GenerationCountGate,
@@ -41,6 +40,7 @@ from image_correction.generation_acceptance import (
     references_sha256,
 )
 from image_correction.generation_planning import is_trusted_generation_ledger
+from image_correction.language_fields import CountReading
 from image_correction.observation_verify import (
     assemble_generation_verification_payload,
     generation_revision,

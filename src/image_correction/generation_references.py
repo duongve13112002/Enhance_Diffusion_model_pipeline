@@ -51,14 +51,14 @@ from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.generation_keyword_gate import generation_subject_is_safe
 from image_correction.knowledge_auto_bundles import (
     GENERATION_PRINCIPAL_ID,
-    AutoBundleError,
     AutoBundleEntry,
+    AutoBundleError,
     AutoProjectionEntry,
     AutoReferenceBundle,
     blob_ids_of,
-    normalize_ingress_text,
     bundle_lapse,
     certified_transfer_entry,
+    normalize_ingress_text,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
 from image_correction.merged_concept_evidence import MergedConceptEvidence

@@ -14,8 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-from image_correction.language_fields import CountReading
 from count_qualification_doubles import bound_settings, suite_route, with_english_carrier
 from test_automatic_config import AUTOMATIC_PROFILES, ROOT
 from test_automatic_coordinator import automatic_settings
@@ -45,6 +43,7 @@ from image_correction.config import (
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.correction_pipeline import CorrectionPipelineResult
 from image_correction.count_observation import CountBound, CountObservation
+from image_correction.language_fields import CountReading
 from tests.support.field_readings import observe_count
 
 SERVICE = "route0"

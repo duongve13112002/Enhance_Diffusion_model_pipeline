@@ -241,7 +241,9 @@ def test_the_committed_capped_routes_state_a_long_side(profile: str, value: int)
 def test_a_route_requires_the_key_and_preserves_an_explicit_value() -> None:
     payload = _raw(VLLM_OMNI)
     del payload["editor"]["openai_images"]["reference_long_side"]
-    with pytest.raises(ValidationError, match="reference_long_side"):
+    with pytest.raises(
+        ValidationError, match="OpenAI Images Edit profile must declare every setting explicitly"
+    ):
         _validate(payload)
     payload["editor"]["openai_images"]["reference_long_side"] = None
     without = _validate(payload)

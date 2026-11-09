@@ -24,8 +24,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-from image_correction.language_fields import CountReading
 from count_qualification_doubles import (
     ENGLISH_SIGNATURES,
     ScriptedVerifier,
@@ -79,6 +77,7 @@ from image_correction.count_route_reading import (
 )
 from image_correction.count_source import SAM_CROSS_CHECK
 from image_correction.editor_contracts import ImageRole
+from image_correction.language_fields import CountReading
 from image_correction.visual_verifier import VisualVerificationRequest
 
 CLAUDE = ("claude-api", "claude-haiku-5-5")

@@ -1,7 +1,7 @@
 """T-LANG-MODEL-FIRST B1/G3: the image number as a checked ledger field, and quotes across a split.
 
 The prompts below are data in several languages; the code under test reads none of their words
-(only decimal numerals by Unicode value, and offsets). Labelled doubles: each planner payload is a
+(only exact NFC quotations and offsets). Labelled doubles: each planner payload is a
 hand-written reply standing for what a model stated; no model is called.
 """
 
@@ -104,12 +104,12 @@ def test_the_turkish_ordinal_prompt_keeps_its_split_and_still_reads_the_number()
 
 
 def test_buy_two_do_not_buy_three_is_split_into_two_segments_with_their_own_meaning() -> None:
-    text = "Buy 2. Do not buy 3."
-    count = {"count_basis": "total", "count_unit": "single"}
+    text = "Buy 2 apples. Do not buy 3."
+    count = {"count_basis": "total", "count_unit": "single", "count_noun_quote": "apples"}
     evaluation = evaluate(
         text,
         [
-            item(0, "Buy 2", count_value=2, count_quote="2", **count),
+            item(0, "Buy 2 apples", count_value=2, count_quote="2", **count),
             {
                 "segment": 1,
                 "kind": "negative",
@@ -125,44 +125,53 @@ def test_buy_two_do_not_buy_three_is_split_into_two_segments_with_their_own_mean
     assert evaluation.shapes[1] is SegmentShape.REMOVAL_ONLY
 
 
-def test_a_repeated_number_in_the_next_sentence_does_not_make_an_inside_quote_ambiguous() -> None:
+def test_a_repeated_quote_is_ambiguous_without_a_proximity_rule() -> None:
     text = "Buy 2 cats. Buy 2 dogs."
     count = {"count_basis": "total", "count_unit": "single", "count_value": 2, "count_quote": "2"}
-    evaluation = evaluate(text, [item(0, "Buy 2 cats", **count), item(1, "Buy 2 dogs", **count)])
-    assert [v.status for v in evaluation.items] == [FieldStatus.OK, FieldStatus.OK]
+    evaluation = evaluate(
+        text,
+        [
+            item(0, "Buy 2 cats", count_noun_quote="cats", **count),
+            item(1, "Buy 2 dogs", count_noun_quote="dogs", **count),
+        ],
+    )
+    assert [v.status for v in evaluation.items] == [FieldStatus.REFUSED, FieldStatus.REFUSED]
+    assert all(v.reasons == ("count_quote_ambiguous",) for v in evaluation.items)
 
 
-def test_a_quote_two_segments_away_is_not_found_and_a_digit_mismatch_is_still_refused() -> None:
+def test_unique_quotes_bind_without_distance_or_numeral_interpretation() -> None:
     text = "Draw 7 cats. A fox. A dog sits"
     far = evaluate(text, [item(2, "A dog sits", image_index=7, image_index_quote="7")])
-    assert "image_quote_not_in_segment" in far.items[0].reasons
+    assert far.items[0].status is FieldStatus.OK
+    assert far.items[0].image_index == 7
     near = evaluate(
         "Bir kedi. 2. resimdeki gibi",
         [item(2, "resimdeki gibi", image_index=3, image_index_quote="2")],
     )
-    assert "digits_mismatch" in near.items[0].reasons
-    assert near.items[0].status is FieldStatus.REFUSED
+    assert near.items[0].status is FieldStatus.OK
+    assert near.items[0].image_index == 3  # The model value, not an integer parsed from the quote.
+    absent = evaluate(text, [item(2, "A dog sits", image_index=7, image_index_quote="missing")])
+    assert absent.items[0].reasons == ("image_quote_not_in_segment",)
 
 
-def test_a_quote_in_a_neighbour_with_a_word_between_is_off_the_item() -> None:
-    # "5" lies in the previous segment, but "foxes" stands between it and the item.
+def test_a_unique_quote_does_not_depend_on_intervening_words() -> None:
     result = evaluate(
         "Zeichne 5 Füchse. Ein Hund sitzt",
         [item(1, "Ein Hund sitzt", image_index=5, image_index_quote="5")],
     )
-    assert result.items[0].reasons == ("image_quote_off_item",)
+    assert result.items[0].status is FieldStatus.OK
+    assert result.items[0].image_index == 5
 
 
-def test_two_touching_places_in_neighbour_segments_stay_ambiguous() -> None:
-    # Neither place is inside the item's own segment, and both touch it: not guessed.
+def test_repeated_quotes_stay_ambiguous_for_every_item_position() -> None:
     text = "1. Foto. 1. Foto"
     parts = segment_prompt(envelope(text))
     assert len(parts) == 4
     both = evaluate(text, [item(1, "Foto", image_index=1, image_index_quote="1")])
     assert both.items[0].reasons == ("image_quote_ambiguous",)
-    # The last "Foto" has one number touching it (the earlier one has a word between).
     last = evaluate(text, [item(3, "Foto", image_index=1, image_index_quote="1")])
-    assert last.items[0].status is FieldStatus.OK
+    assert last.items[0].status is FieldStatus.REFUSED
+    assert last.items[0].reasons == ("image_quote_ambiguous",)
 
 
 def test_the_record_carries_a_checked_image_number_and_omits_it_otherwise() -> None:
@@ -229,10 +238,12 @@ def _ledger_with(spans: list[tuple[int, int]], stated: list[tuple[int, int, int]
     )
 
 
-def test_the_reader_binds_a_number_only_when_exactly_one_item_overlaps_the_requirement() -> None:
-    assert ledger_image_indexes(_ledger_with([(10, 20)], [(12, 18, 2), (30, 40, 5)])) == {
+def test_the_reader_requires_one_exact_requirement_span_and_refuses_overlap() -> None:
+    assert ledger_image_indexes(_ledger_with([(10, 20)], [(10, 20, 2), (30, 40, 5)])) == {
         "item-0": 2
     }
+    assert ledger_image_indexes(_ledger_with([(10, 20)], [(12, 18, 2)])) == {}
+    assert ledger_image_indexes(_ledger_with([(10, 20)], [(10, 20, 2), (10, 20, 3)])) == {}
     assert ledger_image_indexes(_ledger_with([(10, 20)], [(12, 18, 2), (15, 25, 3)])) == {}
     assert ledger_image_indexes(_ledger_with([(10, 20)], [(20, 25, 2)])) == {}
     placed = _ledger_with([(10, 20)], [(12, 18, 2)])
@@ -255,7 +266,7 @@ def test_attach_language_record_reads_the_number_across_a_split_end_to_end() -> 
     other=st.integers(min_value=1, max_value=64),
     word=st.sampled_from(["foto", "resim", "图片", "ảnh", "bild", "изображение"]),
 )
-def test_property_a_carried_number_always_equals_the_digits_of_its_located_quote(
+def test_property_a_carried_number_is_the_explicit_model_value(
     number: int, other: int, word: str
 ) -> None:
     text = f"{word} {number}. {word} x"
@@ -265,7 +276,5 @@ def test_property_a_carried_number_always_equals_the_digits_of_its_located_quote
         text, [item(index, f"{word} x", image_index=other, image_index_quote=str(number))]
     )
     verdict = result.items[0]
-    if verdict.status is FieldStatus.OK and verdict.image_index is not None:
-        assert verdict.image_index == number
-    if other != number:
-        assert verdict.status is FieldStatus.REFUSED
+    assert verdict.status is FieldStatus.OK
+    assert verdict.image_index == other

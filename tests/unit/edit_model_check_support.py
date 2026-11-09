@@ -53,16 +53,23 @@ def planner_reply(
     def locate(excerpt: str) -> int:
         return segment if text is None else segment_of(text, excerpt)
 
-    version = "3" if any(len(item) == 3 for item in requirements) else "2"
     entries: list[dict[str, Any]] = []
     for item in requirements:
-        entry: dict[str, Any] = {"segment": locate(item[0]), "kind": item[1], "excerpt": item[0]}
+        entry: dict[str, Any] = {
+            "segment": locate(item[0]),
+            "kind": item[1],
+            "excerpt": item[0],
+            "atomic": True,
+        }
         if len(item) == 3:
             entry["depends_on"] = list(item[2])  # type: ignore[misc]
+        elif item[1] not in {"entity", "global"}:
+            entry["depends_on"] = []
         entries.append(entry)
     return json.dumps(
         {
-            "contract_version": version,
+            "contract_version": "3",
+            "coverage_complete": True,
             "stage": "requirement_planning",
             "requirements": entries,
             "non_visual": [{"segment": locate(hidden), "excerpt": hidden} for hidden in non_visual],

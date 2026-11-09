@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import json
 import math
 import time
 from collections.abc import AsyncIterator
@@ -221,6 +222,14 @@ def test_an_enabled_claude_enhancement_window_must_fit_too() -> None:
 # --- root cause: one 60 s-style window covered the cold start and both calls ----------------
 
 
+def collar_reply() -> str:
+    """Labelled model reply: each collar/fox attribute names its actual participant."""
+    payload = json.loads(reply(COLLAR_ITEMS))
+    payload["requirements"][1]["depends_on"] = [0]
+    payload["requirements"][4]["depends_on"] = [3]
+    return json.dumps(payload)
+
+
 def cold_start_harness(
     load_seconds: float, call_seconds: float, *, timeout_seconds: float
 ) -> GenHarness:
@@ -229,7 +238,7 @@ def cold_start_harness(
     harness = GenHarness(
         {
             REWRITE_STAGE: [(call_seconds, rewrite(COLLAR_TEXT))],
-            LEDGER_STAGE: [(call_seconds, reply(COLLAR_ITEMS))],
+            LEDGER_STAGE: [(call_seconds, collar_reply())],
         }
     )
     inner = harness.enhancer._context
@@ -497,7 +506,7 @@ async def test_a_server_defect_stays_a_failure_not_a_timeout() -> None:
 @pytest.mark.asyncio
 async def test_a_call_that_runs_out_of_window_records_which_timer_and_the_call_seconds() -> None:
     harness = GenHarness(
-        {REWRITE_STAGE: [rewrite(COLLAR_TEXT)], LEDGER_STAGE: [(1.0, reply(COLLAR_ITEMS))]}
+        {REWRITE_STAGE: [rewrite(COLLAR_TEXT)], LEDGER_STAGE: [(1.0, collar_reply())]}
     )
     harness.enhancer.settings = enhancement_settings(call_timeout_seconds=0.05, timeout_seconds=0.1)
     result = await harness.run()

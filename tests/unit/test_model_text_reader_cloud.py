@@ -56,7 +56,28 @@ def test_author_recovery_uses_the_real_ledger_and_per_requirement_sources(source
     from tests.unit.test_auto_reference_stage import _ledger
     from tests.unit.test_generation_pipeline_runtime import ledger_with_planner
 
-    _, typed = _ledger(stated=False)
+    _, unclaimed = _ledger(stated=False)
+    assert ledger_model_authors(unclaimed) is None
+    from image_correction.requirement_ledger import ExtractionMethod
+
+    typed = unclaimed.model_copy(
+        update={
+            "requirements": tuple(
+                item.model_copy(
+                    update={
+                        "source": item.source.model_copy(
+                            update={
+                                "extraction_method": ExtractionMethod.STRUCTURED,
+                                "provider_id": None,
+                            }
+                        )
+                    }
+                )
+                for item in unclaimed.requirements
+            ),
+            "planner_attempts": (),
+        }
+    )
     assert ledger_model_authors(typed) == ()
     ledger = ledger_with_planner()
     # This real fixture may carry typed source text beside a provider attempt.

@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_
 from image_correction.contracts import Sha256Digest
 
 # Protocol-bound wire version of the request and reply the record is bound to.
-MERGED_CONCEPT_CONTRACT_VERSION: Final = "merged-vlm-v3"
+MERGED_CONCEPT_CONTRACT_VERSION: Final = "merged-vlm-v4"
 
 RuleVerdict = Literal["excluded", "passed"]
 RowVerdict = Literal["wanted", "excluded", "unclear", "unavailable"]
@@ -234,7 +234,7 @@ class MergedConceptEvidence(_Model):
     digest names a stored ``merged_vlm`` reply artifact.
     """
 
-    contract_version: Literal["merged-vlm-v3"]
+    contract_version: Literal["merged-vlm-v4"]
     template_id: str = Field(pattern=_FAMILY_ID_PATTERN)
     template_sha256: Sha256Digest
     request_sha256: Sha256Digest

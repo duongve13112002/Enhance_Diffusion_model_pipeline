@@ -151,7 +151,9 @@ def test_the_profile_long_side_accepts_another_value() -> None:
 def test_an_omitted_long_side_is_refused_and_explicit_none_is_preserved() -> None:
     values = pipeline_settings().reference_send.model_dump()
     values.pop("reference_long_side")
-    with pytest.raises(ValidationError, match="reference_long_side"):
+    with pytest.raises(
+        ValidationError, match="reference_send must declare every setting explicitly"
+    ):
         GenerationReferenceSendSettings.model_validate(values)
     parsed = GenerationReferenceSendSettings.model_validate({**values, "reference_long_side": None})
     assert parsed.reference_long_side is None

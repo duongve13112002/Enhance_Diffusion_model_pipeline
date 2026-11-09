@@ -270,13 +270,12 @@ def test_the_load_time_validator_refuses_an_unnamed_or_retired_provider(provider
 
 
 def _count_case() -> tuple[Any, Any, Any, Any, Any, str]:
+    from image_correction.language_fields import CountReading
     from tests.unit.generation_acceptance_doubles import (
         count_ledger,
         generation_candidate,
         make_report,
     )
-
-    from image_correction.language_fields import CountReading
 
     prompt, ledger = count_ledger(
         readings={1: CountReading("total", 2, None, "single", False, "horses")}, tags=("en",)

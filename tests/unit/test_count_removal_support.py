@@ -50,8 +50,7 @@ from image_correction.count_removal import (
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.editor_contracts import MaskTransport
 from image_correction.evaluation_replay import canonical_plan_sha256
-from image_correction.language_fields import CountReading
-from image_correction.language_fields import ledger_count_readings
+from image_correction.language_fields import CountReading, ledger_count_readings
 from image_correction.masking import combine_masks
 from image_correction.reviewed_authorizations import (
     ReviewedAuthorizationError,

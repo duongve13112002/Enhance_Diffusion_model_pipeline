@@ -577,7 +577,7 @@ def _committed_runtime_profiles() -> list[Path]:
     return found
 
 
-def test_all_committed_profiles_declare_the_five_keys_and_no_legacy_key() -> None:
+def test_all_committed_profiles_declare_selection_and_budget_keys_without_legacy_keys() -> None:
     paths = _committed_runtime_profiles()
     assert len(paths) >= 39
     for path in paths:
@@ -590,6 +590,9 @@ def test_all_committed_profiles_declare_the_five_keys_and_no_legacy_key() -> Non
             "protocol",
             "timeout_seconds",
             "independence_scope",
+            "max_response_bytes",
+            "max_prompt_bytes",
+            "max_images",
         }, path
         # Decision 456: the committed profiles name the local provider and let only it attest.
         assert block["provider_id"] == "local", path
@@ -704,9 +707,15 @@ def _selection_only(selection: Any, **sections: object) -> Any:
     return SimpleNamespace(verification=selection, **sections)
 
 
-def test_qwen_builder_reads_only_budgets_from_vision() -> None:
+def test_qwen_builder_reads_explicit_verification_budgets() -> None:
     selection = RuntimeSettings.model_validate(dev_raw()).verification.model_copy(
-        update={"timeout_seconds": 33.5, "protocol": "full_payload_v06"}
+        update={
+            "timeout_seconds": 33.5,
+            "protocol": "full_payload_v06",
+            "max_response_bytes": 65_536,
+            "max_prompt_bytes": 131_072,
+            "max_images": 3,
+        }
     )
     vision = _PoisonedVision()
     settings = _selection_only(selection, require_vision=lambda: vision)
@@ -715,7 +724,10 @@ def test_qwen_builder_reads_only_budgets_from_vision() -> None:
     assert built.verifier_model_id == APPROVED_QWEN_MODEL_ID
     assert built.verifier_runtime_revision is None
     assert (built.timeout_seconds, built.protocol) == (33.5, "full_payload_v06")
-    assert built.max_response_bytes == vision.max_response_bytes
+    assert built.max_response_bytes == selection.max_response_bytes == 65_536
+    assert built.max_response_bytes != vision.max_response_bytes
+    assert built.max_prompt_bytes == selection.max_prompt_bytes == 131_072
+    assert built.max_images == selection.max_images == 3
 
 
 def test_claude_builder_never_touches_vision_and_binds_the_verified_revision() -> None:
@@ -743,16 +755,16 @@ def test_claude_builder_never_touches_vision_and_binds_the_verified_revision() -
     assert built.verifier_runtime_revision == CLAUDE_RUNTIME_REVISION
     assert built.timeout_seconds == settings.verification.timeout_seconds
     assert built.timeout_seconds != claude.request_timeout_seconds
-    assert built.max_prompt_bytes == claude.max_prompt_bytes
-    assert built.max_images == claude.max_images
+    assert built.max_prompt_bytes == settings.verification.max_prompt_bytes
+    assert built.max_images == settings.verification.max_images
     assert seen == []
 
 
-def test_claude_max_response_bytes_override_reaches_the_verifier_settings() -> None:
+def test_verification_max_response_bytes_override_reaches_the_claude_verifier() -> None:
     raw = claude_api_raw()
-    default = raw["claude"]["max_response_bytes"]
+    default = raw["verification"]["max_response_bytes"]
     assert default != 65_536
-    raw["claude"]["max_response_bytes"] = 65_536
+    raw["verification"]["max_response_bytes"] = 65_536
     built = visual_verifier_settings_from_runtime(RuntimeSettings.model_validate(raw))
     assert built.max_response_bytes == 65_536
 
@@ -989,6 +1001,9 @@ def _settings_kwargs(**overrides: Any) -> dict[str, Any]:
         "verifier_model_id": "qwen35-2b",
         "protocol": "observation_first_v1",
         "timeout_seconds": 90.0,
+        "max_response_bytes": 1_048_576,
+        "max_prompt_bytes": 1_048_576,
+        "max_images": 8,
     }
     base.update(overrides)
     return base

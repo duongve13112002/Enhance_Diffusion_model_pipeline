@@ -77,7 +77,6 @@ from tests.unit.generation_acceptance_doubles import (
     ScriptedTransport,
     png_bytes,
     real_verifier,
-    tags_ledger,
 )
 from tests.unit.test_generation_retrieval import PLANNER, _tags
 
