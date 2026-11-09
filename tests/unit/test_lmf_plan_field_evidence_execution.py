@@ -77,7 +77,6 @@ def test_wp13_choices_reach_run_boundaries(tmp_path: Path, monkeypatch: pytest.M
     planner = SimpleNamespace(
         gemini_fallback=SimpleNamespace(enabled=False),
         request_timeout_seconds=60.0,
-        max_atomic_excerpt_units=8,
     )
     settings = SimpleNamespace(
         require_vision=lambda: vision,
@@ -115,7 +114,7 @@ def test_wp13_choices_reach_run_boundaries(tmp_path: Path, monkeypatch: pytest.M
         return SimpleNamespace(ledger=object(), fallback_used=False)
 
     def record(*args: Any) -> dict[str, Any]:
-        observed["attempts"] = args[4]
+        observed["attempts"] = args[3]
         return {"id": "audit", "path_check": "qwen_called", "evaluation_path": "qwen_path"}
 
     monkeypatch.setattr(runner, "_verify_fresh_profile", derivation)

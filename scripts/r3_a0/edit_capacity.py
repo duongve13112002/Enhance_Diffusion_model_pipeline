@@ -158,7 +158,7 @@ async def planner_stage(
             case.case_id, case.flow, case.text, source.relative_to(root).as_posix()
         )
         ledger = await plan_case(runtime, padded_case, root, request_id, False)
-        result = describe(ledger, resolved.settings.requirement_planner.max_atomic_excerpt_units)
+        result = describe(ledger)
         call_seconds = time.perf_counter() - begin
     finally:
         await runtime.aclose()

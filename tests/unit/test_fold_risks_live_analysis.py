@@ -462,8 +462,7 @@ def test_nearest_rank_percentile() -> None:
 
 # --- enum and verdict fields: compared with the enum members, every analysed field asserted
 
-# HAT_REPLY plus the relation "from": every unit of the sentence is covered, so the ledger is
-# trusted (HAT_REPLY alone leaves "from" uncovered, which the one-unit blocking run refuses).
+# Model-declared complete, atomic fixture; no word-coverage heuristic decides trust.
 COVERED_REPLY = json.dumps(
     {
         **json.loads(HAT_REPLY),
@@ -473,6 +472,7 @@ COVERED_REPLY = json.dumps(
                 "segment": 0,
                 "kind": "relation",
                 "excerpt": "from",
+                "atomic": True,
                 "change_kind": "layout",
                 "depends_on": [0, 1],
             },
@@ -485,7 +485,8 @@ INCOMPLETE_REPLY = json.dumps(
     {
         "contract_version": "3",
         "stage": "requirement_planning",
-        "requirements": [{"segment": 0, "kind": "entity", "excerpt": "the cat"}],
+        "coverage_complete": False,
+        "requirements": [{"segment": 0, "kind": "entity", "excerpt": "the cat", "atomic": True}],
     }
 )
 
@@ -505,8 +506,8 @@ def test_an_incomplete_reply_reads_as_needs_review_not_trusted() -> None:
     assert result["coverage_checked"] == "needs_review"
     assert result["trusted_flag_only"] is False
     assert result["trusted_checked"] is False
-    # One uncovered unit ("from") is already enough to refuse trust.
-    assert analyse(ORDER_TEXT)["trusted_checked"] is False
+    declared_incomplete = json.dumps({**json.loads(HAT_REPLY), "coverage_complete": False})
+    assert analyse(ORDER_TEXT, planner_reply=declared_incomplete)["trusted_checked"] is False
 
 
 def test_the_trusted_fields_follow_the_enum_member_not_a_string() -> None:

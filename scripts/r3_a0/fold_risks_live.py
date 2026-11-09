@@ -394,9 +394,6 @@ def analyse_case(
     planner_reply: str | None,
     check_reply: str | None,
     *,
-    max_atomic_excerpt_units: int,
-    min_blocking_uncovered_run_units: int,
-    max_uncovered_unit_fraction: float,
     max_response_bytes: int,
 ) -> dict[str, Any]:
     """Flag-only and checked folds of one recorded planner reply (pure; no model call)."""
@@ -421,9 +418,7 @@ def analyse_case(
     except ValidationError:
         return result
     result["planner_reply_parsed"] = True
-    candidates = planner_order_candidates(
-        envelope, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
-    )
+    candidates = planner_order_candidates(envelope, payload)
     verdicts = None
     if check_reply is not None:
         try:
@@ -441,9 +436,6 @@ def analyse_case(
         "payload": payload,
         "extraction_method": ExtractionMethod.LOCAL,
         "provider_id": "fold-risks-offline",
-        "max_atomic_excerpt_units": max_atomic_excerpt_units,
-        "min_blocking_uncovered_run_units": min_blocking_uncovered_run_units,
-        "max_uncovered_unit_fraction": max_uncovered_unit_fraction,
         "edit_instruction": True,
     }
     flag_only = ledger_from_planner_payload(**arguments, attempts=(), order_verdicts=None)
@@ -703,9 +695,6 @@ async def run(args: argparse.Namespace) -> int:
                 envelope,
                 planner_reply,
                 check_reply,
-                max_atomic_excerpt_units=planner_settings.max_atomic_excerpt_units,
-                min_blocking_uncovered_run_units=planner_settings.min_blocking_uncovered_run_units,
-                max_uncovered_unit_fraction=planner_settings.max_uncovered_unit_fraction,
                 max_response_bytes=planner_settings.max_response_bytes,
             )
             row["claude_calls"] = (

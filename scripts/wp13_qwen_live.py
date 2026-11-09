@@ -388,7 +388,7 @@ def _invocation(
 
 
 def _record(
-    case: dict[str, Any], ledger: Any, segments: tuple[Any, ...], limit: int, max_attempts: int
+    case: dict[str, Any], ledger: Any, segments: tuple[Any, ...], max_attempts: int
 ) -> dict[str, Any]:
     requirements = []
     for requirement in ledger.requirements:
@@ -452,7 +452,6 @@ def _record(
             diagnostic.code.removeprefix("planner_") for diagnostic in ledger.diagnostics
         ],
         "repair_used": any(attempt["attempt"] != "normal" for attempt in attempts),
-        "max_atomic_excerpt_units": limit,
         "requirements": requirements,
         "segments": [
             {
@@ -578,7 +577,6 @@ def command_run(args: argparse.Namespace) -> int:
                     case,
                     outcome.ledger,
                     segments,
-                    planner.max_atomic_excerpt_units,
                     run_plan.max_planner_attempts,
                 )
                 row["seconds"] = round(time.monotonic() - started, 3)
@@ -588,7 +586,6 @@ def command_run(args: argparse.Namespace) -> int:
                     "ledger_status": "failed",
                     "issue_codes": [type(error).__name__],
                     "repair_used": False,
-                    "max_atomic_excerpt_units": planner.max_atomic_excerpt_units,
                     "requirements": [],
                     "seconds": round(time.monotonic() - started, 3),
                 }

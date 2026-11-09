@@ -419,7 +419,7 @@ def test_planner_only_prints_the_attempt_detail_and_reads_it_against_the_prompt(
     ledger = asyncio.run(
         run_service([valid_payload(bad_source=True), valid_payload(bad_source=True)])
     ).ledger
-    described = planner.describe(ledger, 4)
+    described = planner.describe(ledger)
     evidence = described["evidence"]
     first = evidence["attempts"][0]
     assert first["detail"]["issue_count"] >= 1 and "attribution" in evidence

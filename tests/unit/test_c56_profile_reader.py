@@ -28,8 +28,7 @@ def test_token_probe_keeps_missing_values_and_duplicate_keys_refused(
     profile = tmp_path / "configs/evaluation/r3-gen-8gb.example.yaml"
     profile.parent.mkdir(parents=True)
     profile.write_text(
-        "requirement_planner:\n  include_source_image: false\n  max_atomic_excerpt_units: 4\n"
-        + document,
+        "requirement_planner:\n  include_source_image: false\n" + document,
         encoding="utf-8",
     )
     with pytest.raises(yaml.YAMLError):
@@ -57,7 +56,7 @@ def test_token_probe_uses_the_explicit_profile_and_run_plan(tmp_path, monkeypatc
 
     profile = tmp_path / "selected.yaml"
     profile.write_text(
-        "requirement_planner:\n  include_source_image: true\n  max_atomic_excerpt_units: 19\n",
+        "requirement_planner:\n  include_source_image: true\n",
         encoding="utf-8",
     )
     plan = SimpleNamespace(base_profile="selected.yaml")
@@ -70,7 +69,7 @@ def test_token_probe_uses_the_explicit_profile_and_run_plan(tmp_path, monkeypatc
     def render(invocation_value, **kwargs):
         assert invocation_value is work
         assert kwargs["include_source_image"] is True
-        assert kwargs["max_atomic_excerpt_units"] == 19
+        assert "max_atomic_excerpt_units" not in kwargs
         return "rendered"
 
     monkeypatch.setattr(runner, "_invocation", invocation)

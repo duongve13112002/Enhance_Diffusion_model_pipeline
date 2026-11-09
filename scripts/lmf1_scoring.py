@@ -565,6 +565,8 @@ def oracle_payload(row: Row) -> RequirementPlannerPayload:
             )
             if label.get("value_high") is not None:
                 entry["count_value_high"] = label["value_high"]
+            if "noun_quote" in label:
+                entry["count_noun_quote"] = label["noun_quote"]
         if gold.get("image"):
             entry.update(
                 image_index=gold["image"]["index"], image_index_quote=gold["image"]["quote"]

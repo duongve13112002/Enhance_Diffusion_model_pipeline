@@ -1551,9 +1551,7 @@ def resolve_settings(root: Path, profile: Lmf1Profile, *, arm: str) -> Any:
     return resolved
 
 
-def merged_unit_request(
-    unit: Mapping[str, Any], profile: Lmf1Profile, *, max_atomic_excerpt_units: int
-) -> Any:
+def merged_unit_request(unit: Mapping[str, Any], profile: Lmf1Profile) -> Any:
     """The merged-template request of one M row (generation mode, V23 plan required)."""
 
     from image_correction.generation_planning import generation_prompt_envelope
@@ -1577,13 +1575,12 @@ def merged_unit_request(
             settings.description_max_characters,
             settings.max_reason_characters,
         ),
-        max_atomic_excerpt_units=max_atomic_excerpt_units,
         language_fields=True,
     )
 
 
 def claude_unit_call(
-    arm: str, unit: str, inputs: Inputs, profile: Lmf1Profile, *, max_atomic_excerpt_units: int
+    arm: str, unit: str, inputs: Inputs, profile: Lmf1Profile
 ) -> tuple[Any, Callable[[Mapping[str, Any]], Any], Callable[[ClaudeOutcome], dict[str, Any]]]:
     """The request, the reply validator and the evidence builder of one batch or merged unit."""
 
@@ -1612,7 +1609,7 @@ def claude_unit_call(
 
         return request, validator, batch_evidence
     row = next(item for item in inputs.merged if item["id"] == unit)
-    merged = merged_unit_request(row, profile, max_atomic_excerpt_units=max_atomic_excerpt_units)
+    merged = merged_unit_request(row, profile)
     rendered = render_merged_request(merged)
     request = ClaudeStageRequest(
         role="planner",
@@ -1661,12 +1658,9 @@ async def run_claude_arm(
             credential_root=credential_root,
             deadline_seconds=profile.call_deadline_seconds,
         )
-        excerpt_units = resolved.settings.requirement_planner.max_atomic_excerpt_units
 
         async def execute(unit: str) -> UnitOutcome:
-            request, validator, build_evidence = claude_unit_call(
-                arm, unit, inputs, profile, max_atomic_excerpt_units=excerpt_units
-            )
+            request, validator, build_evidence = claude_unit_call(arm, unit, inputs, profile)
             started = time.perf_counter()
             outcome = await call(request, validator)
             evidence: dict[str, Any] = {

@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
-from collections.abc import Callable
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +37,7 @@ from image_correction.count_qualification import (
     set_digest,
     write_report,
 )
+from image_correction.language_fields import CountReading
 from image_correction.paths import ProjectPaths
 from image_correction.verification_contracts import (
     RequirementCheck,
@@ -61,62 +62,46 @@ ENGLISH_SIGNATURES: frozenset[frozenset[str]] = frozenset({frozenset({"en"})})
 ENGLISH_TAGS: tuple[str, ...] = ("en",)
 
 
-# Test-only registry: the checked reading a planner would have registered for each fixture text of
-# the coordinator tests (basis, value, unit, digit_bound, noun quote). An absent text has
-# no reading, standing for a count the model could not read; no source prose parser is used.
-FIXTURE_READINGS: dict[str, tuple[str, int, str, bool, str]] = {
-    "2 apples": ("total", 2, "single", True, "apples"),
-    "3 apples": ("total", 3, "single", True, "apples"),
-    "two apples": ("total", 2, "single", False, "apples"),
-    "2 cups": ("total", 2, "single", True, "cups"),
-    "2 pears": ("total", 2, "single", True, "pears"),
-    "2 apples on a table": ("total", 2, "single", True, "apples"),
-    "2 dozen apples": ("total", 2, "dozen", True, "apples"),
-    "add two more apples": ("added", 2, "single", False, "apples"),
-    "Remove one of the cups": ("removed", 1, "single", False, "cups"),
-    "Remove two of the cups": ("removed", 2, "single", False, "cups"),
-}
-
-
 def fixture_carrier_fields(
     plan: Any,
-    tags: tuple[str, ...] = ENGLISH_TAGS,
-    extra: dict[str, tuple[str, int, str, bool] | tuple[str, int, str, bool, str]] | None = None,
+    tags: tuple[str, ...],
+    *,
+    readings: Mapping[str, CountReading],
 ) -> dict[str, Any]:
-    """Test-only ``support_request.evidence`` carrier fields for ``plan``'s registered texts.
+    """Bind explicitly declared model readings to stable requirement IDs, without prose lookup."""
+    from image_correction.count_reading_carrier import (
+        CountReadingApproval,
+        CountReadingCarrier,
+        check_carrier,
+    )
+    from tests.support.field_readings import plan_readings
 
-    Stands for an authorization minted from a ledger whose planner tagged the payload ``en`` and
-    checked one reading per registered text; the carrier is digest-bound exactly as the real one.
-    """
-
-    from image_correction.count_reading_carrier import CountReadingApproval, readings_digest
-
-    table = {**FIXTURE_READINGS, **(extra or {})}
-    approvals = []
-    requirements = plan.get("requirements", []) if isinstance(plan, dict) else []
-    for item in requirements:
-        found = table.get(item.get("text")) if isinstance(item, dict) else None
-        if found is not None:
-            basis, value, unit, digit_bound, *noun_quotes = found
-            approvals.append(
-                CountReadingApproval(
-                    requirement_id=item["id"],
-                    basis=basis,  # type: ignore[arg-type]
-                    value=value,
-                    unit=unit,  # type: ignore[arg-type]
-                    digit_bound=digit_bound,
-                    noun_quote=noun_quotes[0] if noun_quotes else None,
-                )
-            )
+    if not isinstance(readings, Mapping):
+        raise ValueError("explicit requirement-ID readings required")
+    declared = plan_readings(plan, readings)
+    approvals = tuple(
+        CountReadingApproval(
+            requirement_id=key,
+            basis=reading.basis,  # type: ignore[arg-type]
+            value=reading.value,
+            value_high=reading.value_high,
+            unit=reading.unit,  # type: ignore[arg-type]
+            digit_bound=reading.digit_bound,
+            noun_quote=reading.noun,
+        )
+        for key, reading in declared.items()
+    )
+    carrier = CountReadingCarrier(approvals, tags)
+    check_carrier(approvals, tags, carrier.digest(), set(declared))
     return {
         "count_readings": [item.model_dump(mode="json") for item in approvals],
         "count_languages": list(tags),
-        "count_readings_sha256": readings_digest(approvals, tags),
+        "count_readings_sha256": carrier.digest(),
     }
 
 
 def with_english_carrier(
-    evidence: Any, plan: Any, tags: tuple[str, ...] = ENGLISH_TAGS
+    evidence: Any, plan: Any, tags: tuple[str, ...], *, readings: Mapping[str, CountReading]
 ) -> dict[str, Any]:
     """``evidence`` (a dict or nothing) plus the carrier fields of ``plan`` (tagged ``tags``).
 
@@ -124,16 +109,19 @@ def with_english_carrier(
     """
 
     base: dict[str, Any] = dict(evidence) if isinstance(evidence, dict) else {}
-    return {**fixture_carrier_fields(plan, tags), **base}
+    return {**fixture_carrier_fields(plan, tags, readings=readings), **base}
 
 
 def with_english_request(
-    request: dict[str, Any], tags: tuple[str, ...] = ENGLISH_TAGS
+    request: dict[str, Any], tags: tuple[str, ...], *, readings: Mapping[str, CountReading]
 ) -> dict[str, Any]:
     """``request`` with a carrier in its evidence, derived from its reviewed plan."""
 
     plan = request.get("reviewed_plan", {}).get("plan")
-    return {**request, "evidence": with_english_carrier(request.get("evidence"), plan, tags)}
+    return {
+        **request,
+        "evidence": with_english_carrier(request.get("evidence"), plan, tags, readings=readings),
+    }
 
 
 def png(gray: int, size: tuple[int, int] = (4, 4)) -> bytes:
@@ -147,8 +135,8 @@ class ScriptedVerifier:
     """A labelled double of ``VisualVerifier.verify_live``: it answers the registered truth.
 
     ``truth`` maps a candidate digest to the true ``(source, candidate)`` counts. ``lies``
-    maps a request id (``case_id.index``) or a claim to the candidate count reported instead
-    (a false reading); ``fail`` maps either to a verifier error code. ``provenance``
+    maps a request id (``case_id.index``) to the candidate count reported instead
+    (a false reading); ``fail`` maps request IDs to a verifier error code. ``provenance``
     overrides provenance fields.
     """
 
@@ -158,8 +146,12 @@ class ScriptedVerifier:
     lies: dict[str, int] = field(default_factory=dict)
     fail: dict[str, str] = field(default_factory=dict)
     provenance: dict[str, Any] = field(default_factory=dict)
-    status: Callable[[str], RequirementStatus | None] = lambda _claim: None
+    status: Mapping[str, RequirementStatus] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.status, Mapping):
+            raise ValueError("explicit request-ID status mapping required")
 
     async def verify_live(
         self, request: VisualVerificationRequest, *, deadline_monotonic: float | None = None
@@ -170,11 +162,11 @@ class ScriptedVerifier:
         self.calls.append(claim)
         await asyncio.sleep(0)
         key = request.request_id
-        code = self.fail.get(key, self.fail.get(claim))
+        code = self.fail.get(key)
         if code is not None:
             raise VisualVerifierError(code, "test-only verifier failure")
         source, observed = self.truth[request.candidate.descriptor.sha256]
-        observed = self.lies.get(key, self.lies.get(claim, observed))
+        observed = self.lies.get(key, observed)
         entities = tuple(row.count_entities)
         # The request row carries the registered checked reading (no word of the claim is read).
         checked = None if row.count_reading is None else row.count_reading.as_reading()
@@ -199,7 +191,7 @@ class ScriptedVerifier:
                 claim, CountBound.EXACT, requested, observed, entities, fields=True, reading=checked
             )
         matched = reading.typed and reading.direction is CountDirection.MATCH
-        status = self.status(claim) or (
+        status = self.status.get(key) or (
             RequirementStatus.SATISFIED if matched else RequirementStatus.VIOLATED
         )
         check = RequirementCheck(
