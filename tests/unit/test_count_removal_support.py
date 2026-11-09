@@ -50,6 +50,7 @@ from image_correction.count_removal import (
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.editor_contracts import MaskTransport
 from image_correction.evaluation_replay import canonical_plan_sha256
+from image_correction.language_fields import CountReading
 from image_correction.masking import combine_masks
 from image_correction.reviewed_authorizations import (
     ReviewedAuthorizationError,
@@ -62,11 +63,11 @@ from image_correction.support_preview import (
     PluralCandidateApproval,
     create_support_preview,
 )
+from tests.support.count_model_context import explicit_count_models, removal_task  # noqa: F401
 from tests.support.field_readings import (
     count_check_status,
+    fielded_ledger,
     observe_count,
-    plan_oracle_readings,  # noqa: F401  (a fixture)
-    removal_task,
 )
 from tests.support.partial_off import without_partial_results
 from tests.unit.test_count_removal import (
@@ -85,7 +86,7 @@ from tests.unit.test_support_assembly import SamExecutor, _capabilities, _mask, 
 from tests.unit.test_support_preview import settings as preview_settings
 
 ROOT = Path(__file__).resolve().parents[2]
-pytestmark = pytest.mark.usefixtures("plan_oracle_readings")
+pytestmark = pytest.mark.usefixtures("explicit_count_models")
 EVIDENCE = "e" * 64
 
 
@@ -207,6 +208,15 @@ def test_a_selection_bound_to_another_plan_never_edits() -> None:
         prompt,
         [("count", "two cups"), ("entity", "cups"), ("relation", "the red cup on the shelf")],
         max_excerpt_units=8,
+        participants={0: (1,)},
+    )
+    ledger = fielded_ledger(
+        ledger,
+        ("en",),
+        readings={
+            ledger.requirements[0].id: CountReading("total", 2, None, "single", False, "cups"),
+        },
+        max_quote_characters=64,
     )
     other, _, _ = count_request(plan=count_plan(ledger, prompt))
     request, _, _ = count_request()
@@ -500,7 +510,7 @@ def test_assembly_edits_only_the_approved_k_property(
         )
     )
     request, _, preview = count_request(
-        plan=count_plan(t1_ledger(prompt, f"{words[total]} cups"), prompt, k=surplus),
+        plan=count_plan(t1_ledger(prompt, f"{words[total]} cups", total=total), prompt, k=surplus),
         masks=column_masks(observed),
         selected=selected,
     )
@@ -623,9 +633,12 @@ def test_operator_proceeds_on_kept_overlap_and_refuses_untyped_trigger_and_absen
     )
     assert approval.selected_candidate_ids == ("cand-01",)
     assert approval.union_mask_sha256 == combine_masks((first,), width=SIDE, height=SIDE).sha256
-    lost = observe_count("two cups", CountBound.EXACT, 2, 1, ("cups",))
+    reading = CountReading("total", 2, None, "single", False, "cups")
+    lost = observe_count("two cups", CountBound.EXACT, 2, 1, ("cups",), reading=reading)
     satisfied = RequirementStatus.SATISFIED
-    assert count_check_status(satisfied, "two cups", lost, ("cups",)) is not satisfied
+    assert (
+        count_check_status(satisfied, "two cups", lost, ("cups",), reading=reading) is not satisfied
+    )
     # Two visible for "two cups" is no surplus: no selection call is spent.
     with pytest.raises(AutomaticRefusal) as exact:
         _approve(never, candidates=sam_candidates(column_masks(2)))

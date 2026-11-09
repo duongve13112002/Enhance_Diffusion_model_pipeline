@@ -155,9 +155,8 @@ WRONG = (RequirementStatus.VIOLATED, ObservationType.VISIBLE)
 HIDDEN = (RequirementStatus.UNVERIFIABLE, ObservationType.OCCLUDED)
 
 
-# test-only: every max_excerpt_units value passed below (4, 8, 16, 24, 64) is a fixture choice that
-# lets one synthetic excerpt count as atomic; the production limit is the configured
-# requirement_planner.max_atomic_excerpt_units, which the contract caps at 64.
+# Historical width arguments have no authority in this fixture. Atomicity is an explicitly
+# authored model declaration below; production has no width-derived atomicity setting.
 def make_ledger(
     prompt: str,
     items: list[tuple[str, str]],
@@ -166,6 +165,7 @@ def make_ledger(
     stated: bool = False,
     relations: dict[int, tuple[str, int]] | None = None,
     negation_quotes: dict[int, str] | None = None,
+    participants: dict[int, tuple[int, ...]] | None = None,
 ) -> RequirementLedger:
     """A planner-double ledger; ``stated`` makes it a v3 reply whose checked items say each text
     is a plain noun phrase (the model's statement that earns automatic reference authority).
@@ -201,6 +201,9 @@ def make_ledger(
             entries[index].update(
                 depends_on=entities, relation_type=relation, relation_anchor=anchor
             )
+    if participants is not None:
+        for index, targets in participants.items():
+            entries[index]["depends_on"] = list(targets)
     payload = RequirementPlannerPayload.model_validate(
         {
             "contract_version": "3",
@@ -1642,6 +1645,7 @@ def _support_request(
         expected_sam_provenance=_sam_provenance(),
         max_image_pixels=64,
         sam_timeout_seconds=120.0,
+        sam_max_candidates=32,
     )
 
 

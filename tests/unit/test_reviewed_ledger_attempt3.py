@@ -644,6 +644,31 @@ REPRODUCTIONS: dict[str, tuple[str, PromptFormat, str, str, str]] = {
 # reached with it; the registry test needs an attribute edit.
 ATTRIBUTE_EDITS = sorted(name for name, case in REPRODUCTIONS.items() if case[2] != case[4])
 
+# Complete model declarations keyed by fixture ID, never by prompt prose.
+REPRODUCTION_MODEL_NEGATION = {
+    "sol_nfd_khong": ((1, 2), _khong()),
+    "sol_nfd_chang": ((1, 2), _chang()),
+    "sol_fullwidth_not": ((1, 2), _fullwidth("not")),
+    "sol_json_escape": ((1, 2), BS + "u006eot"),
+    "sol_xml_reference": ((1, 2), "n&#111;t"),
+    "opus_scope_before_cue": ((1, 2), "not"),
+    "opus_chinese_before_cue": ((0, 1), "不要"),
+    "opus_vietnamese_before_cue": ((0, 1), "không"),
+    "chinese_attribute_before_cue": ((1, 2), "不要"),
+    "vietnamese_attribute_before_cue": ((1, 2), "không"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(REPRODUCTION_MODEL_NEGATION))
+def test_reproduction_negation_evidence_is_explicit_model_data(name: str) -> None:
+    positions, quote = REPRODUCTION_MODEL_NEGATION[name]
+    items = _reproduction_items(name, affirmative=False)
+    assert (
+        tuple(index for index, item in enumerate(items) if item["polarity"] == "negative")
+        == positions
+    )
+    assert all(items[index]["negation_quote"] == quote for index in positions)
+
 
 def _reproduction_items(name: str, *, affirmative: bool) -> list[dict[str, Any]]:
     _, _, entity, clause, edited = REPRODUCTIONS[name]
@@ -655,14 +680,11 @@ def _reproduction_items(name: str, *, affirmative: bool) -> list[dict[str, Any]]
         # separate attribute requirement that depends on the entity.
         items.append({"segment": 0, "kind": "attribute", "excerpt": edited, "depends_on": [0]})
     if not affirmative:
-        for item in items:
-            item["polarity"] = "negative" if item["excerpt"] == edited else "affirmative"
-            if item["polarity"] == "negative":
-                item["negation_quote"] = item["excerpt"]
-        for item in items:
-            if item["kind"] == "negative":
-                item["polarity"] = "negative"
-                item["negation_quote"] = item["excerpt"]
+        positions, quote = REPRODUCTION_MODEL_NEGATION[name]
+        for index, item in enumerate(items):
+            item["polarity"] = "negative" if index in positions else "affirmative"
+            if index in positions:
+                item["negation_quote"] = quote
     return items
 
 

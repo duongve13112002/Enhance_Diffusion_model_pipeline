@@ -180,10 +180,12 @@ class VerificationCountReading(VerificationModel):
     )
     unit: CountUnitName
     digit_bound: StrictBool
+    # Required transport evidence: explicit null is unknown, never an entity-label fallback.
+    noun_quote: Annotated[str, Field(min_length=1, max_length=4_096)] | None
 
     def as_reading(self) -> FieldCountReading:
         return FieldCountReading(
-            self.basis, self.value, self.value_high, self.unit, self.digit_bound
+            self.basis, self.value, self.value_high, self.unit, self.digit_bound, self.noun_quote
         )
 
 

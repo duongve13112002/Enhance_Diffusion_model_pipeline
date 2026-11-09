@@ -417,3 +417,160 @@ stopped in this continuation. General process cleanup is not falsely certified c
   current sessions ended, legacy scratch retained because old-process audit was denied.
 - [x] Remaining: PM/A1 must resolve outside model-evidence/API consumers, finish incomplete
   coverage and acceptance; no claim of an integrated green pipeline, commit or push.
+
+## Integration continuation (r3-int-a2, R-261)
+
+PM authorizes integration fixes without another Step 0 stop. Routing groups are historical
+leads, not current defects. Start from the integrated head; the 56-file A2 owner list runs
+before edits. INT-C34-04/05/07 are included. Shared helper/test ownership follows routing.md;
+cross-owner source is reported with an exact failing path rather than edited.
+
+### Configuration impact
+
+No operational/profile change is planned: retain existing provider, model, endpoint, device,
+resource, concurrency, geometry, retry/deadline, storage and lifecycle configuration. Repair
+only explicit evidence transport/validation or stale constructors after reproduction. Missing
+model fields never receive a source/quote default. Any newly required evidence field is a
+protocol contract change, recorded before its edit with refusal/transport tests; pins and
+qualification stamps are reported to PM, never regenerated. No profile sweep is needed unless
+an actual profile change becomes necessary.
+
+### Research evidence
+
+| Question | Primary evidence / status |
+|---|---|
+| What owns each current fix? | PM integration brief and read-only c34-integration/routing.md: A2 list has 56 disjoint test files; failing source-module owner controls source edits |
+| What are the current failures? | Foreground baseline queued/running from the exact A2-tests.txt through absolute test_slot.py, two pytest workers; results pending |
+| What do historical INT leads mean? | tasks/R3_AUDIT_FIX_C34_TASK.md:401-405 identifies noun transport, excerpt-as-negation fixture, required sam_max_candidates and partial settings doubles; each needs confirmation |
+| Are prior settings/pins permission to restore fallback? | No. Approved model-only/exact-NFC invariant and PM integration brief explicitly prohibit compatibility arguments/defaults, prose-keyed tables and regenerated pins/stamps |
+
+- Integration Step 1: read routing and skills, recalled settled records, inspected the four
+  priority source locations, and started the exact owner baseline on current integrated bytes.
+- Result: working source/test diff was empty before this integration task; runtime edits wait
+  for reproduced failure classification. Prior A2 evidence remains historical and unsummed.
+
+- Integration Step 2: baseline completed: 741 failed / 2650 passed in 329.09s across the exact
+  56 owner files. Largest current roots are missing explicit model readings, sam_max_candidates,
+  retired helper arguments and stale reader stamps. Priority ledger failure is a real seam:
+  locally accepted legacy empty entity/global bindings mint dependent-only binding evidence.
+- Result: fix that evidence discriminator without changing wire acceptance or semantic inference.
+  INT-C34-04 transport change: VerificationCountReading gains a required nullable noun_quote
+  field (explicit None means unknown, omission is refused), forwarded from the existing model
+  reading and back into FieldCountReading. No quote/default, model call or config choice added.
+  All production constructors are swept; outside visual_composition.py:925 is reported to PM.
+
+### Integration findings (current, owner-bound)
+
+| ID / class | Input / observed | Expected / next owner |
+|---|---|---|
+| INT-A2-X01 / C56 shared count double | Baseline 134 failures at count_qualification_doubles.py:239 plus four empty-entity cases: the request's checked reading has noun=None | Preserve explicit model noun evidence, never infer it from registered truth. count_qualification.py Trial.reading still manufactures numeric readings from gold and needs an evidence-bearing intent input design; adding a noun from case.entity is forbidden. Source/contract seam remains open while independent fixes proceed |
+| INT-A2-X02 / outside count transport caller | visual_composition.py:925 constructs VerificationCountReading without the new required noun_quote | Its owner must forward reading.noun explicitly, including None for unknown; A2 does not edit this outside source module |
+| INT-A2-X03 / reader stamp | test_reviewed_authorization_bindings baseline 32 failures end at reviewed_authorizations.py:2346, caused by model_text_contract.StoreTransferSetupError at :383, store_transfer_reader_policy_stale | PM must authorize/update the stale evidence; no stamp or pin regenerated, no guard weakened |
+| INT-A2-X04 / API seam | test_relation_envelope::test_jobs_api_forwards_the_relation_attestation returns 500 correction_internal_error instead of 422; logged at correction_jobs_api.py:1614 | Reproduced, underlying source cause not yet confirmed. Do not weaken the assertion; investigate after constructor/stamp deltas |
+
+- Integration Step 3: three SupportAssemblyRequest fixture builders now declare the same
+  explicit test-owned sam_max_candidates=32 used by the canonical assembly fixture. Current
+  construction delta: 295 passed / 8 failed. Removed retired measurement call arguments only
+  from known A2 call shapes; schema-refusal fixtures and configuration pins are untouched.
+- Result: INT-C34-05's old 99 tests passed but did not catch excerpt-as-negation fallback.
+  Ten new ID-keyed model-declaration tests failed before the fixture fix; the replacement
+  supplies explicit quote/negative-item positions. Count fixtures now migrate to structured
+  participant IDs and a scoped, source-hash-bound test model registry; missing readings remain absent.
+
+- Integration Step 4: count-first completed 275 passed / 31 failed / 6 collection errors;
+  all 109 INT-C34-05 cases passed, including the ten red regressions. The collection errors
+  were my mistaken target_quotes argument (actual EditProposal field is target_quote), corrected.
+- Result: count-second completed 184 passed / 43 failed with no collection errors. Those counts
+  are separate selections, not cumulative. Remaining roots include undeclared fixture readings,
+  fixture totals/bindings, extra repair capability and an obsolete prompt-wording assertion.
+  Updated merged fixtures now carry model coverage_complete; numeric fixture totals come from
+  explicit structured test parameters. A new cross-segment command regression is queued.
+
+Qualification design question remains pending: INT-C34-04 cannot be fixed by adding case.entity
+to Trial.reading, because that property manufactures quantities from gold. A new explicit
+intent-evidence claim contract or a PM-owned migration is needed; no provenance was invented.
+The exact-owner baseline already satisfies the run-first requirement; do not repeat that broad run.
+An unrestricted Git summary encountered a denied .secrets/README.md path; it was not retried.
+Subsequent Git reads are scoped to explicit allowed source/tests/task paths.
+
+- Integration Step 5: three additional source regressions reproduced before their fixes:
+  cross-segment model command coverage (1 failed), and missing-noun fallback plus a folded
+  spelling deleting an unbound preservation obligation (2 failed). See crosssegment-red and
+  count-authority-red reports. Fixed the whole sibling class in count_removal: both concept
+  consumers use model noun evidence, and preservation exclusions use declared entity IDs only.
+- Result: deleted the now-unused NFKC/casefold helper; updated its misleading grammar docs.
+  The order-check consumer now validates entity spans across the whole declared prompt, matching
+  its existing model contract. Green replay is queued through the shared limiter. The historical
+  requirement_runtime priority reduced to two partial-settings fixtures, now explicitly declaring
+  requirement_planner=None; the source retains strict access to configured settings.
+
+- Integration Step 6: count-third completed 206 passed / 7 failed; the full new source
+  regression file passed after adding its explicit completed-check receipt. Corrected the
+  remaining fixture ambiguities (extend the entity quote), participant declarations, uppercase
+  noun quote, and the preservation assertion for a genuinely unbound plates obligation.
+- Result: mandatory suites passed 270 tests (one warning); the only actual mypy invocation
+  succeeded on all six changed source modules. An earlier scratch launcher named types.py
+  shadowed the standard library before mypy started; it was renamed, not counted as a type run.
+  Current focused count replay, five scratch mutants and a provider-schema regression are queued.
+  Importer validation runs as bounded eight-file batches per changed module, never a full suite.
+
+### Integration Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Provider/model/endpoint/device/dtype/resource/lifecycle choices | Unchanged existing RuntimeSettings sections; no service or backend added | Existing validators retained | No profile edited | test_config_key_effect: mandatory run passed; no changed operational key to override | configurable (unchanged) |
+| Worker/batch/geometry/inference/retry/deadline/storage choices | Unchanged existing profile paths | No cap/default/config fallback introduced | No profile edited | Mandatory config/hash/depth suites: 270 passed | configurable (unchanged) |
+| VerificationCountReading.noun_quote evidence | Required nullable model-evidence field, not a deployment choice | Missing field refused; null remains unknown; quote transported losslessly | Not a profile key | Four noun roundtrips plus missing-field refusal in test_a2_integration_seams; current green count-third | protocol-bound; 4096 matches the existing requirement-text wire bound |
+| Legacy empty ENTITY/GLOBAL dependencies | Existing kind enum and binding-evidence discriminator | Independent kinds never mint dependent-only evidence | No profile key | Two legacy-empty-participant regressions, red before / green after | protocol-bound |
+| Command coverage across source segments | Existing covered_by IDs and checked order spans/receipt | Declared entity spans accepted regardless of segment; completion receipt still required | No profile key | Cross-segment regression, red before / green after in count-third | protocol-bound |
+| Count concept/preservation authority | Existing checked noun quotes and participant IDs | No noun fallback; no folded spelling can erase an unbound preservation obligation | No profile key | Missing-noun and unbound-CUPS regressions, red before / green after | protocol-bound |
+| Synthetic model declarations, caps and harness budgets | Tests/scratch only; no runtime defaults added | Explicit readings by ID/source hash; missing records stay absent | Labelled CPU doubles, not live evidence | Count deltas; context refusal tests queued; 32 is the pre-existing canonical SAM fixture cap | test-only |
+| Qualification intent provenance | Existing Trial.reading still gold-derived; no invented replacement | Missing noun currently cannot attest; a genuine intent-evidence contract remains necessary | Historical qualification labels untouched | INT-A2-X01 remains open; no stamp or digest regenerated | defect, explicitly unresolved |
+
+### Integration source findings for other owners
+
+- INT-A2-X05 (reasoned, regression queued): gemini_flash_lite_planner.py:372 replaces the
+  provider schema's required list without coverage_complete. A v13 reply with that model
+  declaration removed is therefore grammar-admissible in Gemini while the Qwen projection
+  refuses it. Expected: every current provider requires coverage_complete; legacy local parsing
+  may remain review-only. A1 owns this source; A2 adds the strict two-provider regression and
+  does not edit the provider implementation or its pins.
+- INT-C34-05 is a stale fixture defect, confirmed and fixed with explicit ID-keyed declarations;
+  no production negation source defect was proven by that historical lead.
+
+- Integration Step 7: all five scratch mutants were killed. The new disabled-field regression
+  failed at planner_schema_diagnostics.py:221 before the fix: profile-disabled fields are locally
+  valid in other modes, so attempting to classify them as a payload-model error raised ValueError.
+- Result: requirement_planner now records their existing payload_validation refusal directly;
+  both sibling refusal consumers were inspected (reviewed_ledger and prompt_enhancement already
+  refuse without that classifier). Final-contract delta: 189 passed / 1 stale merged fixture failed.
+  That fixture now declares coverage/atomicity/change_kind before its deliberately invalid flag.
+  All seven changed source modules passed mypy once each (six-module run, then the newly changed
+  planner alone). Count-observation fixtures now carry explicit nouns; numeric names and differing
+  prose digits cannot veto complete model fields. Missing model readings still cannot attest.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Profile-disabled model fields reach review instead of crashing | Existing requirement_planner.language_fields.mode | Validator unchanged; profile mismatch records schema failure | No profile edited | New unrequested-fields regression: red before, green in final-contract-delta; required/off modes in the same runtime suite | protocol-bound: existing payload_validation category; False is internal rejection state, never a deployment default |
+
+### Confirmed outside integration seams
+
+- INT-A2-X04 is now reproduced to its root on a scratch copy: missing relation_attestation
+  reaches candidate_coordinator.py:1614 and raises CandidateCoordinatorError
+  (relation_candidate_attestation_required). correction_jobs_api.py:1611 catches ValueError but
+  not that typed domain error; :1614 returns HTTP 500. Expected HTTP 422 for this invalid review.
+  Minimal owner fix: translate that specific domain exception at the candidate-review boundary;
+  do not catch arbitrary internal failures or weaken the assertion. Evidence: api-probe.txt and
+  api-exception.txt. No outside source edited. The probe's report path initially used the wrong
+  parent index; the owned report was immediately moved under .tmp/int-a2 and the scratch writer
+  corrected. Prevention: pass a named scratch root, not a parent-depth guess.
+- INT-A2-X05 is reproduced: provider-coverage has 1 passed (Qwen) / 1 failed (Gemini); missing
+  coverage_complete is accepted by the Gemini projection. A1 must fix :372's required list.
+- Importer sweep confirms vlm_diagnostic.py:1578 still passes the deleted measurement kwargs;
+  52 cases fail there. A1 owns this source; remove the obsolete caller fields, never restore the
+  API arguments or profile keys. Additional source/fixture roots and exact cases are indexed in
+  .tmp/int-a2/importer-roots.json; no digest pin, qualification stamp or outside helper was changed.
+
+Current Ruff evidence (before the late planner/fixture delta): exact format output
+`30 files already formatted`; check output `All checks passed!`. Final delta formatting follows.
+The role allowlist denied clock__curr_time; it was not retried or replaced with another clock tool.

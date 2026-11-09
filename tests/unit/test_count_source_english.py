@@ -43,7 +43,9 @@ from image_correction.count_source import (
 from image_correction.count_source import concept_held as _concept_held
 from image_correction.count_source import reusable as _reusable
 from image_correction.sam_count_route import verbatim_concept as _verbatim_concept
-from tests.support.field_readings import plan_readings
+from tests.support.count_model_context import explicit_count_models, model_readings  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("explicit_count_models")
 
 
 def concept_held(
@@ -225,7 +227,7 @@ def test_the_language_set_of_a_claim_is_the_tags_as_stated() -> None:
 
 def test_a_stored_record_without_its_concept_never_lifts_a_row() -> None:
     plan = real_plan()
-    readings = plan_readings(plan)
+    readings = model_readings(plan)
     ((requirement_id, _),) = plan_relative_targets(plan, readings)
     # A record minted before the concept existed parses, but is not served.
     legacy = record(requirement_id=requirement_id, concept=None)

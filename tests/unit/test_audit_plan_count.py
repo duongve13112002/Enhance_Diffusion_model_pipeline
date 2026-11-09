@@ -28,6 +28,7 @@ from image_correction.audit_plan import (
     count_removal_names,
 )
 from image_correction.observation_audit import EditProposal, assemble_audit_plan
+from tests.support.count_model_context import explicit_count_models  # noqa: F401
 from tests.unit.test_count_removal import (
     COUNT_REGION,
     PAIR_PROMPT,
@@ -280,3 +281,7 @@ def test_a_pre_07_plan_keeps_its_canonical_bytes() -> None:
     dumped = plan.model_dump(mode="json")
     assert all("selection_count" not in item for item in dumped["regions"])
     assert "selection_count" not in plan.model_dump_json()
+
+
+# The synthetic ledger builder registers explicit model fields by requirement ID.
+pytestmark = pytest.mark.usefixtures("explicit_count_models")

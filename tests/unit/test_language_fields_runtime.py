@@ -132,7 +132,7 @@ def test_a_required_reply_leaves_its_structure_verdict_on_the_ledger() -> None:
 
 
 def test_the_profile_bound_decides_a_quote_and_the_record_names_it() -> None:
-    wide, _ = plan(reply(), bound=3)
+    wide, _ = plan(reply(), bound=5)
     assert wide.language_fields is not None
     assert [item.status for item in wide.language_fields.items] == ["ok", "ok", "ok", "ok"]
     narrow, _ = plan(reply(), bound=2)
@@ -149,10 +149,30 @@ def test_an_off_service_carries_no_record_and_keeps_the_ledger_bytes() -> None:
     assert "language_fields" not in ledger.model_dump_json()
 
 
+def test_unrequested_model_fields_refuse_as_schema_failure_instead_of_crashing() -> None:
+    from image_correction.requirement_ledger import PlannerAttemptOutcome
+    from image_correction.requirement_planner import PlannerServiceDecision
+
+    provider = ScriptedProvider(PlannerProviderKind.LOCAL, [reply(), reply()])
+    service = make_requirement_planner_service(
+        qwen=provider, include_source_image=False, primary_repair_attempts=0,
+        local_attempts=2, max_attempts=2, language_fields_mode="off",
+        language_fields_max_quote_characters=None,
+    )
+    result = asyncio.run(service.plan(invocation()))
+    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
+    assert not result.ledger.requirements
+    assert len(result.ledger.planner_attempts) == 2
+    assert all(attempt.outcome is PlannerAttemptOutcome.SCHEMA_FAILURE
+               and attempt.schema_error_category == "payload_validation"
+               for attempt in result.ledger.planner_attempts)
+
+
 def _strip(text: str) -> str:
     payload = json.loads(text)
     for item in payload["requirements"]:
-        for name in ("polarity", "negation_quote", "count_basis", "count_value", "count_unit"):
+        for name in ("polarity", "negation_quote", "count_basis", "count_value", "count_unit",
+                     "count_noun_quote"):
             item.pop(name, None)
         item.pop("count_quote", None)
     return json.dumps(payload)

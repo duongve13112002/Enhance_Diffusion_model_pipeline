@@ -2,15 +2,15 @@
 
 A schema-0.7 plan names how many instances of one target a REMOVE edit removes
 (``RegionSelection.COUNT``), never which. At automatic authorization the application
-re-derives that number from the trusted requirement text and the SAM instance count, the
+re-derives that number from checked model count fields and the SAM instance count, the
 configured auditor VLM picks exactly that many of the SAM instances, and the approval binds
 the picked instance ids and mask digests. Support assembly re-derives the same task from
 the plan and the frozen SAM preview and unions only the picked masks.
 
 Fail-closed allowlist (``removal_task``): the number k is accepted only when the
-application reads it itself, never from a reply alone:
+application checks the model's structured reading against the frozen plan and SAM count:
 
-- T1, a COUNT requirement: the closed decision-278 grammar reads an exact total N of a
+- T1, a COUNT requirement: the checked model reading declares an exact total N of a
   ledger entity the item is bound to (``attested_total``, I1/I3), the SAM query is that
   counted noun phrase, and ``observe_count(text, EXACT, N, M)`` over the M SAM instances is
   a typed surplus whose delta is k.
@@ -19,7 +19,7 @@ application reads it itself, never from a reply alone:
   (``count_observation.change_of``; no word of the text is read), it is not itself a total of
   the target, and 1 <= k < M (removing every instance is
   the ALL selection, which keeps G29). "keep 1 cup only" or "make it 5 apples" may state a
-  total, so T2 refuses them. The final image is then checked against the typed M - k
+  total; only a declared removal is admissible here. The final image is checked against M - k
   (decision 302c, ``count_observation.attested_change``).
 
 Decision 306a: one REMOVE edit may own a merged removal of one target, whose requirements
@@ -28,13 +28,12 @@ reads each member's k_i and the region's k must be their sum, still 1 <= k < M. 
 total among them is never merged (the plan refuses it by name).
 
 R3-COUNT-SAME-TARGET: no physical instance is removed by two counted removals. Removals
-whose texts the grammar reads against each other's target merge or refuse at assembly;
+whose structured bindings identify one target merge or refuse at assembly;
 ``check_removals_distinct`` refuses any two whose selections share an instance, at the
 mint and at support assembly.
 
-Every other form (at least, at most, relative, unquantified, negative, unreadable or
-other-language numerals) refuses. The selection reply must report the M visible instances
-and exactly k distinct labels of the SAM set; anything else refuses, nothing is guessed.
+Missing or incompatible model evidence refuses in every language. The selection reply reports
+the M visible instances and exactly k distinct labels of the SAM set; anything else refuses.
 """
 
 from __future__ import annotations
@@ -44,7 +43,6 @@ import binascii
 import hashlib
 import json
 import math
-import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
@@ -69,7 +67,6 @@ from image_correction.count_observation import (
     change_of,
     counted_quotes,
     observe_count,
-    quotes_bound,
     same_quote,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
@@ -192,12 +189,6 @@ def _scaled(value: int, size: int, *, ceiling: bool) -> int:
     return max(0, min(PLACEMENT_COORDINATE_SCALE, number))
 
 
-def _folded(text: str) -> tuple[str, ...]:
-    """NFKC, casefolded words: the one comparison form of requirement and target text."""
-
-    return tuple(unicodedata.normalize("NFKC", text).casefold().split())
-
-
 def concept_recorded(
     sam_text: str | None,
     quotes: Sequence[str] | None,
@@ -226,15 +217,9 @@ def _concept_bound(
     members: Sequence[str],
     readings: Mapping[str, CountReading],
 ) -> bool:
-    """The concept's binding at T1 and T2: its record whenever a member's reading has a noun quote.
+    """Require the model's noun evidence; prompt spelling supplies no missing reading."""
 
-    A reading with no noun quote (a wire-v10 reply) has no source to compare, so the concept must
-    then be a quote of the requirement itself, which only an English requirement can hold.
-    """
-
-    if any((item := readings.get(member)) is not None and item.noun for member in members):
-        return concept_recorded(sam_text, region_quotes, members, readings)
-    return quotes_bound(text, (sam_text or "",))
+    return concept_recorded(sam_text, region_quotes, members, readings)
 
 
 def _t2_removed(
@@ -668,9 +653,8 @@ def removal_task(
     labels = tuple(f"c{number}" for number in range(1, len(candidates) + 1))
     # Every instance another mandatory requirement needs stays (pre-mortem 2.1, review F1):
     # each other item of a keep kind, except the counted items themselves and the ENTITY
-    # items that only name the removal target (bound to a counted item, or its exact SAM
-    # text). Decision 303b: every other counted removal's item is kept whatever its kind.
-    target = _folded(region.sam_text or "")
+    # items the model bound to a counted item. Decision 303b: every other counted
+    # removal's item is kept whatever its kind. Spelling never removes an obligation.
     other_regions = {
         item.id
         for item in plan.regions
@@ -690,10 +674,7 @@ def removal_task(
             item.id in other_removals
             or (
                 item.kind in KEEP_REQUIREMENT_KINDS
-                and not (
-                    item.kind is RequirementKind.ENTITY
-                    and (item.id in depends_on or _folded(item.text) == target)
-                )
+                and not (item.kind is RequirementKind.ENTITY and item.id in depends_on)
             )
         )
     ]

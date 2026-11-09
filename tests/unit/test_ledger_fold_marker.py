@@ -338,6 +338,5 @@ def test_the_merged_repair_hold_refuses_a_raised_event_flag(
         shapes.envelope(TRUSTED),
         first,  # type: ignore[arg-type]
         repaired,
-        max_atomic_excerpt_units=4,
     )
     assert verdict == (REPAIR_RAISED_EDIT_FLAG if refused else None)

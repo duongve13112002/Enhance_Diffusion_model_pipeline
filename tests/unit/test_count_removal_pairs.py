@@ -28,10 +28,7 @@ from image_correction.support_preview import (
     PluralCandidateApproval,
     create_support_preview,
 )
-from tests.support.field_readings import (
-    plan_oracle_readings,  # noqa: F401  (a fixture)
-    removal_task,
-)
+from tests.support.count_model_context import explicit_count_models, removal_task  # noqa: F401
 from tests.unit.test_count_removal import COUNT_REGION, SIDE, column_masks, pair_plan
 from tests.unit.test_count_removal_support import (
     EVIDENCE,
@@ -46,7 +43,7 @@ from tests.unit.test_support_preview import settings as preview_settings
 from tests.unit.test_support_preview_operator import SamDouble
 
 ROOT = Path(__file__).resolve().parents[2]
-pytestmark = pytest.mark.usefixtures("plan_oracle_readings")
+pytestmark = pytest.mark.usefixtures("explicit_count_models")
 PLATES_REGION = "region_count_2"
 
 

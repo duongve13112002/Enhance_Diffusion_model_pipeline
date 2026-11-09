@@ -12,7 +12,10 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.gemini_flash_lite_planner import _provider_response_json_schema
-from image_correction.planner_wire_schema import project_requirement_planner_wire_schema
+from image_correction.planner_wire_schema import (
+    excerpt_character_pattern,
+    project_requirement_planner_wire_schema,
+)
 from image_correction.requirement_ledger import (
     PlannerAttemptKind,
     PlannerSchemaCode,
@@ -39,7 +42,6 @@ BINDING_SIBLINGS = (
     ("cycle", False),
     ("kind", True),
     ("target_kind", False),
-    ("segment", False),
 )
 
 
@@ -79,6 +81,12 @@ def _reply(failure: str) -> dict[str, Any]:
         entity["segment"] = 1
     else:
         raise AssertionError(f"unknown test failure {failure}")
+    reply["coverage_complete"] = True
+    for item in reply["requirements"]:
+        item.update(atomic=True)
+        if item["kind"] not in {"entity", "global"}:
+            item["requested_edit"] = False
+            item.setdefault("depends_on", [])
     return reply
 
 
@@ -136,6 +144,8 @@ def _accepts(schema: dict[str, Any], value: Any, definitions: dict[str, Any]) ->
         return type(value) is int and schema.get("minimum", float("-inf")) <= value <= schema.get(
             "maximum", float("inf")
         )
+    if kind == "boolean":
+        return type(value) is bool
     if kind == "string":
         import re
 
@@ -150,7 +160,9 @@ def _accepts(schema: dict[str, Any], value: Any, definitions: dict[str, Any]) ->
 def _schema(provider: str) -> dict[str, Any]:
     if provider == "gemini":
         return _provider_response_json_schema()
-    return project_requirement_planner_wire_schema([0, 1], "^[a-z ]+$")
+    return project_requirement_planner_wire_schema(
+        [0, 1], excerpt_character_pattern(["red cup table"])
+    )
 
 
 @pytest.mark.parametrize("provider", ["qwen", "gemini"])
@@ -164,6 +176,24 @@ def test_binding_sibling_schema_and_validator_table(
     with pytest.raises(ValidationError) as caught:
         RequirementPlannerPayload.model_validate(reply)
     assert caught.value.errors(include_input=False)[0]["type"] == f"planner_binding_{failure}"
+
+
+@pytest.mark.parametrize("provider", ["qwen", "gemini"])
+def test_explicit_model_participants_may_cross_source_segments(provider: str) -> None:
+    reply = _reply("segment")
+    schema = _schema(provider)
+    assert _accepts(schema, reply, schema.get("$defs", {}))
+    validated = RequirementPlannerPayload.model_validate(reply)
+    assert validated.requirements[1].depends_on == (0,)
+    assert validated.requirements[0].segment == 1
+
+
+@pytest.mark.parametrize("provider", ["qwen", "gemini"])
+def test_current_provider_schema_requires_model_coverage_declaration(provider: str) -> None:
+    reply = _reply("segment")
+    reply.pop("coverage_complete")
+    schema = _schema(provider)
+    assert not _accepts(schema, reply, schema.get("$defs", {}))
 
 
 @pytest.mark.parametrize("provider", ["qwen", "gemini"])
@@ -213,14 +243,17 @@ def test_every_generated_schema_shaped_payload_excludes_kind_and_version_failure
             "excerpt": data.draw(st.sampled_from(["cup", "red", "table"])),
             "kind": data.draw(st.sampled_from(properties["kind"]["enum"])),
             "change_kind": data.draw(st.sampled_from(properties["change_kind"]["enum"])),
+            "atomic": True,
         }
-        if "depends_on" in properties and data.draw(st.booleans()):
+        if "depends_on" in properties:
+            item["requested_edit"] = False
             item["depends_on"] = data.draw(
                 st.lists(st.integers(min_value=0, max_value=511), max_size=12)
             )
         requirements.append(item)
     reply = {
         "contract_version": "3",
+        "coverage_complete": True,
         "stage": "requirement_planning",
         "requirements": requirements,
         "non_visual": [],
@@ -342,12 +375,12 @@ def test_schema_feedback_is_only_admissible_on_repair_and_prompt_states_omission
         previous_content=None,
         include_source_image=False,
     )
-    assert "Entity and global items must omit depends_on entirely, even an empty array" in (
-        rendered.system_text
+    assert "Entity/global items omit depends_on" in rendered.system_text
+    assert (
+        "distinct zero-based entity indexes from this reply across source segments"
+        in rendered.system_text
     )
-    # V21 (decision 554) condensed "exist, occur only once and name entities; must not form a
-    # cycle" to this wording; the same three target rules plus the no-cycle rule remain.
-    assert "Targets must be existing, distinct entity items; no cycles" in rendered.system_text
+    assert "No cycles" in rendered.system_text
 
 
 @pytest.mark.parametrize("provider", ["qwen", "gemini"])

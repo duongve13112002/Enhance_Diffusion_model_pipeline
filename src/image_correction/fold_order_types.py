@@ -24,7 +24,7 @@ class OrderVerdict:
     """The checker's reading of one flagged event: its role and the entities it takes away."""
 
     role: OrderRole
-    # Source spans of the segment's entity items the order removes or replaces.
+    # Source spans of the model-declared entity items the order removes or replaces.
     taken: tuple[Span, ...]
 
 

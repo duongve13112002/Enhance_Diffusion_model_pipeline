@@ -468,6 +468,7 @@ def build_case(
         expected_sam_provenance=_sam_provenance(),
         max_image_pixels=64,
         sam_timeout_seconds=120.0,
+        sam_max_candidates=32,
         support_preview_settings=settings,
     )
     executor = RelationSam({"r-man": holder_boxes, "r-cup": cup_boxes})
@@ -1438,17 +1439,18 @@ def test_negative_scope_gate() -> None:
             ledger, mismatched, group, original=original, settings=planner, authority=reader
         )
     negated = [
-        *affirmative,
+        *affirmative[:2],
+        {**affirmative[2], "polarity": "negative", "negation_quote": "not holding"},
         {
             "segment": 0,
             "kind": "negative",
             "excerpt": "not blue",
             "polarity": "negative",
-            "negation_quote": "not",
+            "negation_quote": "not blue",
             "depends_on": [1],
         },
     ]
-    original, ledger, planner = _ledger("man holding cup not blue", negated)
+    original, ledger, planner = _ledger("man not holding cup not blue", negated)
     hold = next(item for item in ledger.requirements if item.kind is RequirementKind.RELATION)
     with pytest.raises(ReviewedLedgerError, match="relation_envelope_negative_scope"):
         require_affirmative_relation_group(
@@ -1457,7 +1459,7 @@ def test_negative_scope_gate() -> None:
             (hold.id, *hold.depends_on),
             original=original,
             settings=planner,
-            # Even an affirming reader cannot free a group that shares a denied segment.
+            # The relation itself has checked negative polarity; no reader can affirm it away.
             authority=relation_reader_authority(ledger, None, (ledger.sha256,)),
         )
 

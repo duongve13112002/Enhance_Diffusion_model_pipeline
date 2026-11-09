@@ -463,8 +463,10 @@ async def test_a_failed_local_save_leaves_the_planning_result_alone(tmp_path: Pa
 
 def _bad_plan_double() -> MergedVlmDouble:
     plan = {
+        "coverage_complete": True,
         "requirements": [
-            {"segment": 0, "kind": "entity", "excerpt": "red cat", "requested_edit": True}
+            {"segment": 0, "kind": "entity", "excerpt": "red cat", "atomic": True,
+             "change_kind": "object_add", "requested_edit": True}
         ],
         "non_visual": [],
     }

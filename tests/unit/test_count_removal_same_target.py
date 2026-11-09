@@ -30,12 +30,10 @@ from image_correction.count_removal import (
     check_removals_distinct,
 )
 from image_correction.evaluation_replay import canonical_plan_sha256
+from image_correction.language_fields import CountReading
 from image_correction.masking import combine_masks
 from image_correction.reviewed_authorizations import runtime_config_sha256
-from tests.support.field_readings import (
-    count_bindings,
-    plan_oracle_readings,  # noqa: F401  (a fixture)
-)
+from tests.support.count_model_context import count_bindings, explicit_count_models  # noqa: F401
 from tests.support.tracked_configs import copy_tracked_tree, tracked_configs
 from tests.unit.test_count_removal import (
     COUNT_REGION,
@@ -61,7 +59,7 @@ from tests.unit.test_support_assembly import _mask
 from tests.unit.test_support_preview import settings as preview_settings
 
 ROOT = Path(__file__).resolve().parents[2]
-pytestmark = pytest.mark.usefixtures("plan_oracle_readings")
+pytestmark = pytest.mark.usefixtures("explicit_count_models")
 OVERLAP = 0.5
 
 
@@ -87,7 +85,13 @@ def test_removals_of_one_named_target_merge_to_the_summed_k(
 ) -> None:
     # Decisions 576, 577: two removals merge when their target names are the same; another
     # spelling ("cup" against "cups") is no merge here, the SAM instance check separates them.
-    ledger, prompt = ledger_for([("attribute", first[0]), ("attribute", second[0])])
+    ledger, prompt = ledger_for(
+        [("attribute", first[0]), ("attribute", second[0])],
+        readings={
+            0: CountReading("removed", first[2], None, "single", False, first[1]),
+            1: CountReading("removed", second[2], None, "single", False, second[1]),
+        },
+    )
     payload = assemble(ledger, {0: proposal(first[2], first[1]), 1: proposal(second[2], second[1])})
     plan = validate_plan(payload, prompt)
     ids = [item.id for item in ledger.requirements[:2]]
@@ -107,7 +111,15 @@ def test_removals_of_one_name_merge_and_another_spelling_or_synonym_stays_apart(
     # 5.1/5.2: the two "cups" removals are one cluster; "cup" (another spelling) and "mug" (a
     # synonym) stay their own removals, and only the SAM instance check can keep them apart.
     items = ["Remove one cup", "Remove one of the cups", "Remove two cups", "Remove one mug"]
-    ledger, prompt = ledger_for([("attribute", text) for text in items])
+    ledger, prompt = ledger_for(
+        [("attribute", text) for text in items],
+        readings={
+            index: CountReading("removed", value, None, "single", False, noun)
+            for index, (value, noun) in enumerate(
+                ((1, "cup"), (1, "cups"), (2, "cups"), (1, "mug"))
+            )
+        },
+    )
     payload = assemble(
         ledger,
         {
@@ -129,7 +141,12 @@ def test_removals_of_one_name_merge_and_another_spelling_or_synonym_stays_apart(
 def test_a_total_and_a_removal_of_one_named_target_refuse_by_name() -> None:
     # 4.1: "two cups" (COUNT total of "cups") and a removal whose target is the same name.
     ledger, _ = ledger_for(
-        [("count", "two cups"), ("entity", "cups"), ("attribute", "Remove one of the cups")]
+        [("count", "two cups"), ("entity", "two cups"), ("attribute", "Remove one of the cups")],
+        participants={0: (1,)},
+        readings={
+            0: CountReading("total", 2, None, "single", False, "cups"),
+            2: CountReading("removed", 1, None, "single", False, "cups"),
+        },
     )
     payload = assemble(ledger, {0: proposal(1, "cups"), 2: proposal(1, "cups")})
     assert (payload["recommendation"], payload["edits"]) == ("review", [])
@@ -144,7 +161,11 @@ def test_two_targets_of_different_names_never_merge_or_refuse_on_their_words() -
     # Decisions 576, 577: no member text is read against another's target. Different names
     # ("mugs", "cups") are two removals; the SAM instance check separates the instances.
     ledger, _ = ledger_for(
-        [("attribute", "Remove one of the cups"), ("attribute", "Remove one mug")]
+        [("attribute", "Remove one of the cups"), ("attribute", "Remove one mug")],
+        readings={
+            0: CountReading("removed", 1, None, "single", False, "cups"),
+            1: CountReading("removed", 1, None, "single", False, "mug"),
+        },
     )
     payload = assemble(ledger, {0: proposal(1, "mugs"), 1: proposal(1, "cups")})
     assert payload["recommendation"] == "edit" and payload["open_questions"] == []
